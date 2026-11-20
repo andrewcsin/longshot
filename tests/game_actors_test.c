@@ -31,6 +31,11 @@ int hos_site_set(const char *name, HosSiteFn fn) {
     return 1;
 }
 int game_has(uint64_t fn) { return fn == GAME_ACTOR_UPDATE || fn == GAME_RULES_LIFE_APPLY; }
+/* (the writes' call into the game: tests/game_actor_writes_test.c checks those; none is made here) */
+int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret) {
+    (void)c, (void)fn, (void)sp, (void)nargs, (void)args, (void)ret;
+    return 0;
+}
 /* (host/game/rules.c is linked for game_life_type, the reader of an actor's type; its table is not used here) */
 int hos_table_publish(const char *name, const void *table) { (void)name, (void)table; return 1; }
 
@@ -90,7 +95,8 @@ static const GameActor *of(int i) {
 }
 
 int main(void) {
-    CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE));
+    /* (no character controller's method in this made-up build: no position writes) */
+    CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE));
     /* off: nothing set, nothing read */
     poll();
     CHECK(!update_fn && !said[0] && game_actors_count() == 0);

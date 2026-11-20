@@ -82,17 +82,49 @@ actor: `removed` for the old one, `spawned` for it, with a new key.
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
 a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run.
 
+## Writes
+
+With the permission `actors.write` ("Can change the characters and enemies around you: their health, and where they
+stand", a high-risk one the player is asked about in words), a mod sets an actor's health or moves it:
+
+```ts
+import { died, list, setLife } from "longshot/actors";
+
+died.on((e) => {                                         // a defeated enemy's kin heal to full
+  for (const a of list({ type: e.type }))
+    if (a.life !== null && a.maxLife !== null && a.life < a.maxLife) a.actor.setLife(a.maxLife);
+});
+```
+
+| Method | What it does | False when |
+|---|---|---|
+| `actor.setLife(life)` | sets its health, 1 to its `maxLife` (0, more, or a fraction: ArgumentError, never clamped) | not in play; the actor is gone, has no health, was defeated (its life is 0), or is Link (his is `player.set`'s) |
+| `actor.setPosition(position)` | moves it, as the game's own events move a character (its character controller is put at the point; where it stands then is the game's) | not in play; the actor is gone, or the game moves it another way (no character controller: many enemies and objects) |
+
+Both are also the module's functions (`setLife(actor, life)`, `setPosition(actor, position)`), and both answer at the
+call whether the write is taken. **A write is never made at the call**: the game updates each actor on its own threads,
+so the write waits for the actor's next update and is made there, on the game's thread for that actor, before that
+update's hits (a hit in the same frame lowers the new health). `info()` and `list()` show it from the frame after. A
+later write to the same actor in a frame wins; a write its actor does not take within three frames (frozen out of range,
+or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The [pack-heal](../../modapi/examples/pack-heal)
+example heals an enemy's kin when one is defeated.
+
+**Spawning** (`actors.spawn`) is not offered: the game's own way of creating an actor from code was found, but it is
+asynchronous, keeps records the caller must own and release across frames, and its safety from Longshot's frame point is
+not shown ([docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)).
+
 ## Testing
 
-The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position })` (the key is
-the test's own name for it), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the
-game, a placed actor is spawned at the next frame's serial point, after `update`, so a HUD reading `list()` at `update`
-shows it a frame later.
+The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position, movable })` (the
+key is the test's own name for it; `movable: false` is an actor without a character controller, which `setPosition`
+answers false for), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the game, a placed
+actor is spawned at the next frame's serial point, after `update`, so a HUD reading `list()` at `update` shows it a
+frame later. A write a mod makes is applied after the frame's update listeners, as the game makes it at the actor's next
+update: the next frame's `list()` shows it, and `game.actorWrites` lists those made (`{ key, life?, position? }`).
 
 ## Not yet
 
-- **Writes** (`actors.write`: spawning an actor, setting its life or moving it): no point where a mod's write to an
-  actor is safe was found yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#life-writes-from-a-mod-why-not-yet)).
+- **Spawning and removing actors** (the spec's 18): [above](#writes).
 - **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
   each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
 - **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with

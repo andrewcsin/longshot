@@ -227,6 +227,9 @@ export const services = {
   "actors.list": (game, filter = {}) => game._actorInfos(filter),
   "actors.info": (game, actor) => game._actorInfo(actor),
   "actors.alive": (game, actor) => game._actorInfo(actor) !== null,
+  // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)
+  "actors.setLife": (game, actor, life) => game._actorWrite(actor, "life", life),
+  "actors.setPosition": (game, actor, position) => game._actorWrite(actor, "position", position),
 };
 
 /** The rules' limits, and the check of one rule, as host/modapi/rules.c makes them (the same messages). */
@@ -252,6 +255,7 @@ export function checkRule(what, rule) {
     bad("a rule's where.damage is a range of hits from 0, in quarter hearts");
 }
 
+export const ACTOR_WRITES_PER_MOD = 64;   // (actors written a frame by one mod: host/modapi/actors.c)
 /**
  * The rules' arithmetic for one hit, as host/game/rules.c game_rules_life_apply makes it: the life to write.
  * @param {object[]} table  the rules in the order they apply: {side, rule}

@@ -1,6 +1,7 @@
 # The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (host/game/actors.h;
-# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: spawning,
-# life, position) come later: no point where a mod's write to an actor is safe was found yet.
+# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: life
+# and position) are queued at the call and made by the game's own thread for that actor, at its next update (the site
+# actors.write); spawning is not offered: docs/dev/reference/actors.md#spawning says why.
 
 [namespace]
 name = "actors"
@@ -40,6 +41,34 @@ method = true
 doc = "Whether the game still has the actor: false from its `removed` on, for good."
 params = [{ name = "actor", type = "Actor", doc = "The actor." }]
 returns = { type = "bool", doc = "True while it is in the list." }
+
+[[function]]
+name = "setLife"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Sets an actor's health. The write is made at the actor's next update, on the game's own thread for it, before that update's hits are applied; `info()` shows it from the frame after. In play only: outside play, or for an actor that is gone, has no health, was defeated (its life is 0), or is Link (his is `player.set`'s), nothing is written and the call returns false. A value from 1 to its `maxLife` is taken; 0 is not (a defeat is the game's, from a hit) and anything else is refused, not clamped. A mod writes to at most 64 actors a frame (LimitError). A later write to the same actor in the frame wins, and a write its actor does not take within three frames (frozen out of range, gone) is dropped."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
+  { name = "life", type = "QuarterHearts", doc = "Its new health: 1 to its `maxLife`." },
+]
+returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["LimitError"]
+
+[[function]]
+name = "setPosition"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Moves an actor, as the game's own events move a character: its character controller is moved to the point, at the actor's next update, on the game's own thread for it (where it stands then is the game's: a point inside a wall or over a drop is the game's to resolve). `info()` shows it from the frame after. In play only: outside play, for an actor that is gone, or one the game moves another way (without a character controller: many enemies and objects), nothing is written and the call returns false. A point more than 1,000 km from the origin, or not finite, is refused. A later write to the same actor in the frame wins, and one its actor does not take within three frames is dropped."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
+  { name = "position", type = "Vec3", doc = "Where it goes, in metres." },
+]
+returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["LimitError"]
 
 [[event]]
 name = "removed"

@@ -1883,6 +1883,16 @@ static int oot_mod_view(Ctx *c, uint64_t view) {
     oot_write_view(c, view + 8, oe, atan2(x, z), atan2(y, hypot(x, z)));
     return 1;
 }
+
+/* The view matrix the frame is drawn with, once every writer has had its turn (the game's own before this hook, the free
+   camera's or a mod's in it), for World roots and ui.project (host/game/camera.h game_camera_matrix_hook). With nothing
+   watched, the one relaxed load */
+static void oot_record_matrix(Ctx *c, uint64_t view) {
+    if (!game_camera_active()) return;
+    float m[12];
+    for (int i = 0; i < 12; i++) m[i] = oot_load_float(c, view + 8 + (uint64_t)i * 4);
+    game_camera_matrix_hook(m);
+}
 #endif
 
 void hos_oot_free_view(Ctx *c, uint64_t view) {
@@ -1897,11 +1907,11 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
     AcquireSRWLockExclusive(&lock);
     if (oot_mod_view(c, view)) {   /* (a mod's view wins over the free camera: the free camera starts again after it) */
         oot_build_free_view(c, 0, view + 8);
-        ReleaseSRWLockExclusive(&lock);
-        return;
+    } else {
+        const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
+        oot_build_free_view(c, enabled ? view : 0, view + 8);
     }
-    const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
+    oot_record_matrix(c, view);
     ReleaseSRWLockExclusive(&lock);
 #else
     (void)c;

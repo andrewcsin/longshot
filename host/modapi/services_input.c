@@ -130,6 +130,36 @@ int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *ha
     return 1;
 }
 
+extern volatile float hos_wide_ratio;   /* host/hos_main.c: the widescreen picture's ratio, the cameras' (nx2/oot_wide.py); 0 16:9 */
+
+int modrt_game_camera_view(ModRtView *out) {
+    GameCamera cam;
+    const int r = game_camera_last(&cam);
+    if (r <= 0) return r;
+    memset(out, 0, sizeof *out);
+    memcpy(out->eye, cam.eye, sizeof cam.eye);
+    memcpy(out->target, cam.target, sizeof cam.target);
+    out->fov = cam.fov;
+    const float wide = hos_wide_ratio;
+    out->aspect = wide > 0.0f ? (double)wide : 16.0 / 9.0;
+    /* (the matrix is recorded where the eye is, in the same view build: one older than the eye by more than a frame or two
+       is from before a load, and the eye's is used) */
+    if (cam.matrix_ns && cam.at_ns - cam.matrix_ns < 100000000LL && cam.matrix_ns - cam.at_ns < 100000000LL) {
+        out->has_matrix = 1;
+        for (int i = 0; i < 12; i++) out->rows[i / 4][i % 4] = cam.matrix[i];
+        /* (the eye the matrix holds, -R^T t, against the one recorded beside it: a run's check of the layout, said once) */
+        double e[3];
+        for (int k = 0; k < 3; k++)
+            e[k] = -(out->rows[0][k] * out->rows[0][3] + out->rows[1][k] * out->rows[1][3] + out->rows[2][k] * out->rows[2][3]);
+        const double dx = e[0] - cam.eye[0], dy = e[1] - cam.eye[1], dz = e[2] - cam.eye[2];
+        static int told;
+        if (dx * dx + dy * dy + dz * dz > 0.25 && told < 3)
+            told++, hos_log_at(MODRT_LOG_WARN, "mods: camera: the view matrix's eye (%.2f %.2f %.2f) is not the recorded eye (%.2f %.2f %.2f)",
+                            e[0], e[1], e[2], cam.eye[0], cam.eye[1], cam.eye[2]);
+    }
+    return 1;
+}
+
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov) {
     game_camera_set(on, eye, target, fov > 0 ? fov * (3.14159265358979323846 / 180.0) : 0);
 }

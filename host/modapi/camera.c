@@ -186,3 +186,77 @@ lsapi_status lsapi_impl_game_pause_release(lsapi_ctx *ctx, lsapi_handle self) {
 void modrt_camera_gone(ModRt *m) {
     if (over.m == m) release_override();
 }
+
+/* ---- projecting: World roots (ui.c) and ui.project (ui.c's native project) ----
+
+   A world position goes through this frame's view (read once a frame: modrt_game_camera_view) to view space, then
+   through a perspective of the projection's vertical angle and the picture's ratio, as the game's own does:
+
+     view space   v = R p + t, R's rows right, up and back (the game's matrix, host/game/camera.h; when none was recorded,
+                  one built from the eye and the target with the world's up, as hos_main.c oot_write_view lays the free
+                  camera's out); the view looks along -back, so depth = -v.z
+     the picture  u = v.x / (depth tan(fov / 2)), w = v.y / (depth tan(fov / 2)): u from -aspect to aspect left to right,
+                  w from -1 to 1 bottom to top; fx = 0.5 + u / (2 aspect), fy = 0.5 - w / 2
+
+   The 1920x1080 virtual space of a picture of ratio a filling the window: 1080 high and 1080 a wide when a >= 16:9 (the
+   HUD reaches the edges of a wider picture, gpu/vk/modui_layout.cpp screen_for), else 1920 wide and 1920 / a high. */
+static struct {
+    int64_t frame;            /* (the frame it was read at; -1 never) */
+    int have;
+    double rows[3][4], tan_half, aspect;
+} pv = {-1, 0, {{0}}, 0, 0};
+
+/* The rows right, up and back of a view from eye to target with the world's up (oot_write_view's): 0 looking straight up
+   or down, or with the eye on the target */
+static int rows_of(const double eye[3], const double target[3], double rows[3][4]) {
+    const double x = eye[0] - target[0], y = eye[1] - target[1], z = eye[2] - target[2];
+    if (!(hypot(x, z) > 1e-6)) return 0;
+    const double yaw = atan2(x, z), pitch = atan2(y, hypot(x, z));
+    const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
+    const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
+    for (int r = 0; r < 3; r++) {
+        for (int k = 0; k < 3; k++) rows[r][k] = axes[r][k];
+        rows[r][3] = -(axes[r][0] * eye[0] + axes[r][1] * eye[1] + axes[r][2] * eye[2]);
+    }
+    return 1;
+}
+
+/* Rows of unit length at right angles (a rotation): what a view matrix is; anything else is no matrix of a view */
+static int orthonormal(const double rows[3][4]) {
+    for (int a = 0; a < 3; a++)
+        for (int b = a; b < 3; b++) {
+            const double d = rows[a][0] * rows[b][0] + rows[a][1] * rows[b][1] + rows[a][2] * rows[b][2];
+            if (!(fabs(d - (a == b ? 1.0 : 0.0)) < 0.02)) return 0;
+        }
+    return 1;
+}
+
+static int frame_view(void) {
+    if (pv.frame == modrt_frame_no) return pv.have;
+    ModRtView v;
+    const int r = modrt_game_camera_view(&v);
+    if (r < 0) return pv.have;   /* (torn: the last one kept, as camera.state()'s) */
+    pv.frame = modrt_frame_no, pv.have = 0;
+    if (r == 0 || !(v.fov > 0.01 && v.fov < 3.1) || !(v.aspect > 0.1 && v.aspect < 10)) return 0;
+    if (v.has_matrix && orthonormal(v.rows)) memcpy(pv.rows, v.rows, sizeof pv.rows);
+    else if (!rows_of(v.eye, v.target, pv.rows)) return 0;
+    pv.tan_half = tan(v.fov * 0.5), pv.aspect = v.aspect, pv.have = 1;
+    return 1;
+}
+
+int modrt_camera_project(const double world[3], ModRtProjected *out) {
+    memset(out, 0, sizeof *out);
+    if (!frame_view()) return 0;
+    double v[3];
+    for (int r = 0; r < 3; r++) v[r] = pv.rows[r][0] * world[0] + pv.rows[r][1] * world[1] + pv.rows[r][2] * world[2] + pv.rows[r][3];
+    out->depth = -v[2];
+    out->distance = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);   /* (a rotation keeps lengths: from the eye) */
+    out->in_front = out->depth > MODRT_PROJECT_NEAR;
+    const double d = out->in_front ? out->depth : MODRT_PROJECT_NEAR;
+    const double u = v[0] / (d * pv.tan_half), w = v[1] / (d * pv.tan_half);
+    out->fx = 0.5 + u / (2 * pv.aspect), out->fy = 0.5 - w * 0.5;
+    const double vh = pv.aspect >= 16.0 / 9.0 ? 1080.0 : 1920.0 / pv.aspect, vw = vh * pv.aspect;
+    out->x = out->fx * vw, out->y = out->fy * vh;
+    out->on_screen = out->in_front && out->fx >= 0 && out->fx <= 1 && out->fy >= 0 && out->fy <= 1;
+    return 1;
+}

@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Debug Hitboxes: an outline around each enemy within 20 m of Link, drawn in the scene and seen dimmed through walls; a ring
 // on the ground around Link, his sword's reach; and a floating marker over his head with his life. Built on the world layer
 // (gfx.world of longshot/gfx): each shape is a handle the mod moves or releases, and an enemy's box follows its actor, so

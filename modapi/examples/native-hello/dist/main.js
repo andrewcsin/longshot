@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Native Hello's script: it calls the add() its C exports (native/hello.c) through longshot/native, and logs the result.
 // The C itself logs when it loads, counts the frames and the actors' updates, and says so every 600 frames. The
 // script is TypeScript, built to dist/ by `longshot-mod build`; the C stays C, compiled by the player's build.

@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its window
 // (its key: F8 until the player binds another in its page of the Mods tab) has four tabs:
 //   Overview  every mod in a table that sorts by any column: its state, its script's time (this frame, over a second, the
@@ -283,7 +283,7 @@ function LogLines({ lines, withMod, height: hgt }) {
     const items = useMemo(() => keyed(lines), [lines]);
     if (!items.length)
         return h(Text, { size: "small", color: "muted" }, "No log lines here yet");
-    return h((List), { items, height: hgt, keyOf: keyOfLine, render: withMod ? renderLine : renderOwnLine });
+    return h(List, { items, height: hgt, keyOf: keyOfLine, render: withMod ? renderLine : renderOwnLine });
 }
 const VIEW = { tab: 0, width: 1120, height: 880, x: null, y: null, sort: "order", desc: false, mod: "", level: 0,
     logMod: "", logLevel: 0 };
@@ -372,7 +372,7 @@ function Overview({ snap, view, set, height: hgt }) {
     for (const m of snap.mods)
         faults += m.faults, warnings += m.warnings, heap += m.heapBytes, most = Math.max(most, m.maxMs);
     const budget = snap.budget, all = snap.totalMs + (snap.nativeMs ?? 0);
-    return h(Column, { gap: 6, grow: true }, h(Row, { gap: 8, align: "center" }, COLUMNS.map((c) => h(HeaderCell, { key: c.key, c, view, set }))), rows.length ? h((List), { items: rows, keyOf: (m) => m.id, selected: at, height: hgt,
+    return h(Column, { gap: 6, grow: true }, h(Row, { gap: 8, align: "center" }, COLUMNS.map((c) => h(HeaderCell, { key: c.key, c, view, set }))), rows.length ? h(List, { items: rows, keyOf: (m) => m.id, selected: at, height: hgt,
         help: "Choose a mod to see it in the Mod tab",
         onChange: (_i, m) => set({ mod: m.id }), onPress: (m) => set({ mod: m.id, tab: 1 }),
         render: (m) => h(ModRow, { mod: m, budget, selected: m.id === view.mod }) })

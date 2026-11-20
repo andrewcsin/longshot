@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Turbo Remap: three things a controller mod does, each with longshot/input (docs/modding/input.md).
 //
 //  - L and R together are ZL (a remap, in a filter: the game reads the pad as the filter leaves it);

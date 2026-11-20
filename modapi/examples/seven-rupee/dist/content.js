@@ -1,4 +1,4 @@
-// Built from src/content.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/content.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Seven Rupee's content module: run once while the game starts, before it reads its first file (docs/modding/content.md).
 // It declares a new item, a rupee worth seven in the purple rupee's colour, and a pot of its own in Kokiri Forest that
 // drops one. Nothing of the game is in this file: the actors it copies are named, and the game's own copies of them, on

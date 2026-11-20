@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Rupee Alarm: tells the player when Link's wallet passes an amount they choose. The example of docs/modding/settings.md
 // and docs/modding/dev.md: declared settings read and heard (longshot/settings), an optional permission asked for while
 // it runs (longshot/permissions), timers in real and game time (longshot/time, game.after), and state that survives a

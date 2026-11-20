@@ -1,4 +1,4 @@
-// Built from src/main.tsx by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.tsx by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 import { jsx as _jsx, jsxs as _jsxs } from "longshot/ui/jsx-runtime";
 // First Mod: the mod that docs/modding/getting-started.md builds step by step. It writes Link's hearts to the log when
 // they change, and shows them on the HUD, in red at the number of hearts the player chooses in its settings.

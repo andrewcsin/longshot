@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Example Dependent: logs the rupees Link gains and spends. It depends on local/example-lib (>= 1.1.0, in mod.json),
 // so the resolver loads the library first and keeps this mod off without it.
 //

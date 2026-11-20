@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Save Tally: remembers, for each save, the frame of play at which each of a few goals was first done, and, across
 // every save on this PC, how many times each goal has been first done. It shows the three storage scopes, each a
 // Store (the same functions):

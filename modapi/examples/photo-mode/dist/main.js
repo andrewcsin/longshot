@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Photo Mode: press P (or Minus with the right stick pressed in) to stop the game's camera where it is and fly your own;
 // press it again to give it back. Built on longshot/camera and longshot/input (docs/modding/camera.md):
 //

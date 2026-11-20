@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Site Event: a mod's own hook site (sites.toml), the unsafe tier's other half (docs/modding/unsafe.md). The game is built
 // with the site (Rebuild for mods, after the player accepted the mod's warning); its listener hears each time a text
 // pane's letters step, recorded on the game's threads and told at the next frame. Each second it logs how many steps

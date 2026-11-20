@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Pack Heal: when an enemy is defeated, the others of its kind near it heal to full. A write to actors (setLife of
 // longshot/actors, the permission actors.write), no damage rule: no hit is changed, and nothing runs at a hit. The write
 // is taken at the call and made by the game at each actor's next update, on its own thread (docs/modding/actors.md).

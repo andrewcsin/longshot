@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Sound Cues: a chime where an enemy dies, heard from where it fell (to the left or the right, quieter far away), and a
 // ping on a key of the player's choosing (F7 until they change it in the mod's settings page). Built on longshot/audio
 // (docs/modding/audio.md): both files are in the mod's own folder, decoded off the game's thread at the start, and mixed

@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Echo Client: a WebSocket client in its smallest useful form. It connects to an echo server, tells it each map Link
 // enters, and logs what comes back. The server is declared in mod.json's "net", which makes the permission
 // net:wss://echo.example.org; the player grants it, and Longshot's network broker makes the connection

@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Example Library: a small library mod, for local/example-dependent to depend on. It needs no permission.
 //
 // mod.json's "exports" names what other mods may call: `count`, which a dependent imports with

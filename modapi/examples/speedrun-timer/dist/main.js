@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Speedrun Timer: keeps a split for each stretch of the run spent in one area (map), and logs each split as the
 // area changes, then the run's total and the time per area when the game goes back to the title screen.
 //

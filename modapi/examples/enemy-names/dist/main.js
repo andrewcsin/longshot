@@ -1,4 +1,4 @@
-// Built from src/main.tsx by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.tsx by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 import { jsx as _jsx, jsxs as _jsxs } from "longshot/ui/jsx-runtime";
 import { list } from "longshot/actors";
 import game from "longshot/game";

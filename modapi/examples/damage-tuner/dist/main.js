@@ -1,4 +1,4 @@
-// Built from src/main.tsx by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.tsx by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 import { jsx as _jsx } from "longshot/ui/jsx-runtime";
 // Damage Tuner: how much damage Link takes and deals, as data rules (longshot/rules): values the game applies itself, on
 // its own threads, at each hit. No code of the mod runs when a hit lands; the mod only says what the rules are, once,

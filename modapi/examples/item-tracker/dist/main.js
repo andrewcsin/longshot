@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Item Tracker: logs each place Link checks and each item that reaches his inventory, with running counts, and, at the
 // first frame in play, how many he holds of a short list of items.
 //

@@ -312,10 +312,11 @@ since = "0.1"
 [[permission]]
 name = "actors.write"
 risk = "high"
-told = "Can change the characters and enemies around you: their health, and where they stand"
+told = "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move and whether they are seen"
 since = "0.1"
 # (spec 12.4, where it is medium with state.write: high here, as asked for the first writes to actors.) What it allows:
-# longshot/actors' setLife and setPosition, made by the game's own thread for each actor (docs/modding/actors.md).
+# longshot/actors' setLife, setPosition, setRotation, setVelocity and setVisible, made by the game's own thread for each
+# actor (docs/modding/actors.md).
 
 [[permission]]
 name = "items.read"

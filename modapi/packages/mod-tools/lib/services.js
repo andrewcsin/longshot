@@ -231,6 +231,9 @@ export const services = {
   // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)
   "actors.setLife": (game, actor, life) => game._actorWrite(actor, "life", life),
   "actors.setPosition": (game, actor, position) => game._actorWrite(actor, "position", position),
+  "actors.setRotation": (game, actor, rotation) => game._actorWrite(actor, "rotation", rotation),
+  "actors.setVelocity": (game, actor, velocity) => game._actorWrite(actor, "velocity", velocity),
+  "actors.setVisible": (game, actor, visible) => game._actorWrite(actor, "visible", visible),
 };
 
 /** The rules' limits, and the check of one rule, as host/modapi/rules.c makes them (the same messages). */
@@ -358,6 +361,9 @@ export const events = {
   "actors.removed": (game) => game._actorEvents.removed,
   "actors.spawned": (game) => game._actorEvents.spawned,
   "actors.died": (game) => game._actorEvents.died,
+  "actors.lifted": (game) => game._actorEvents.lifted,
+  "actors.thrown": (game) => game._actorEvents.thrown,
+  "actors.dropped": (game) => game._actorEvents.dropped,
 };
 
 export const constants = {

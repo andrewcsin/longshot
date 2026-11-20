@@ -1277,6 +1277,57 @@ def check_actor_writes(exe, tmp, c):
            "\n".join(lines))
 
 
+ACTOR_MORE = r"""
+import { spawned, lifted, thrown, dropped, setRotation, setVelocity, setVisible, info } from "longshot/actors";
+spawned.on((e) => {
+  const i = info(e.actor), w = [];
+  w.push(i.rotation.yaw.toFixed(0) + "/" + i.rotation.pitch.toFixed(0), String(i.visible),
+         i.velocity === null ? "-" : i.speed.toFixed(0), String(i.lift), String(i.onGround), String(i.scale));
+  w.push(String(setRotation(e.actor, { yaw: 90, pitch: 0, roll: 0 })), String(e.actor.setVelocity({ x: 0, y: 12, z: 0 })),
+         String(setVisible(e.actor, false)));
+  for (const bad of [() => setRotation(e.actor, { yaw: NaN, pitch: 0, roll: 0 }),
+                     () => setRotation(e.actor, { yaw: 4000, pitch: 0, roll: 0 }),
+                     () => setRotation(e.actor, { yaw: 1, pitch: 0 }),
+                     () => setVelocity(e.actor, { x: 101, y: 0, z: 0 }),
+                     () => setVisible(e.actor, 1)])
+    try { bad(); w.push("took"); } catch (x) { w.push(x.name); }
+  log.info("more " + e.type + " " + w.join(","));
+});
+lifted.on((e) => log.info("lifted " + e.type + " " + e.lift + " " + e.how + " " + (e.velocity === null)));
+lifted.on((e) => log.info("lifted octorok"), { type: "Enemy_Octorok" });
+thrown.on((e) => log.info("thrown " + e.type + " " + e.lift + " " + JSON.stringify(e.velocity)));
+dropped.on((e) => log.info("dropped " + e.type + " " + e.lift + " " + e.how));
+"""
+
+
+def check_actor_more(exe, tmp, c):
+    """actors.info's other fields, setRotation, setVelocity and setVisible (checked at the call, queued, handed over), and
+    the liftables' events (host/modapi/actors.c over the scripted poll: lifted, thrown with its velocity, dropped)"""
+    mid = "local/more"
+    lines = run_direct(exe, tmp, "more", ACTOR_MORE, grant=("state.read", "actors.read", "actors.write"),
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8",
+                               "actor 0x200 Npc_Mido - -", "actor 0x300 Obj_Pot 6 6", "actorlift 0x300 0"],
+                       after=["frames 1", "actorlift 0x300 2", "frames 1", "actorlift 0x300 3", "frames 1",
+                              "actorlift 0x300 6", "frames 1", "actorlift 0x300 3", "frames 1", "actorlift 0x300 9",
+                              "frames 1", "actorlift 0x300 2", "frames 1", "actorlift 0x300 7", "frames 1"])
+    said = mod_lines(lines, mid)
+    bad = "ArgumentError,ArgumentError,ArgumentError,ArgumentError,ArgumentError"
+    c.eq("actors: info's rotation (yaw/pitch), visible, speed, lift, onGround, scale; setRotation, setVelocity, setVisible "
+         "checked at the call", sorted(l for l in said if l.startswith("more ")), sorted([
+             "more Enemy_Octorok 90/0,true,-,null,null,null,true,true,true," + bad,
+             "more Npc_Mido 90/0,true,-,null,null,null,false,false,true," + bad,
+             "more Obj_Pot 90/0,true,5,free,null,null,true,true,false," + bad]))
+    c.eq("actors: lifted, thrown (its velocity), dropped (put, fell), in order, filtered by type",
+         [l for l in said if l.split(" ")[0] in ("lifted", "thrown", "dropped")], [
+             "lifted Obj_Pot lifting null true", "thrown Obj_Pot thrown {\"x\":0,\"y\":6,\"z\":0}",
+             "lifted Obj_Pot carried null true", "dropped Obj_Pot putAway put", "lifted Obj_Pot lifting null true",
+             "dropped Obj_Pot fell fell"])
+    handed = sorted(l for l in lines if l.startswith("actorwrite "))
+    c.eq("actors: the frame's rotation, velocity and shown writes handed over once, merged per actor", handed, sorted([
+        "actorwrite 1.1 - - rot 1.00,0.00,0.00 vel 0,12,0 shown 0", "actorwrite 2.1 - - shown 0",
+        "actorwrite 3.1 - - rot 1.00,0.00,0.00 vel 0,12,0"]))
+
+
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
     if not (EXAMPLE / "dist" / "main.js").is_file():
@@ -1847,8 +1898,8 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_actors_list, check_list_rows, check_actor_writes, check_input, check_world, check_first_flush,
-                      check_example, check_timers, check_perms, check_switches, check_system):
+                      check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_world,
+                      check_first_flush, check_example, check_timers, check_perms, check_switches, check_system):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

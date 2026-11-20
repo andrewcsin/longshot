@@ -109,6 +109,13 @@ bool modrt_game_has(lsapi_feature f) {
     /* (writes, made by the site actors.write: life with the life component, position with the controller's method) */
     case LSAPI_FEATURE_ACTORS_SET_LIFE: return (game_actors_features() & GAME_ACTORS_WRITE_LIFE) != 0;
     case LSAPI_FEATURE_ACTORS_SET_POSITION: return (game_actors_features() & GAME_ACTORS_WRITE_POS) != 0;
+    case LSAPI_FEATURE_ACTORS_SET_ROTATION: return (game_actors_features() & GAME_ACTORS_WRITE_ROT) != 0;
+    case LSAPI_FEATURE_ACTORS_SET_VELOCITY: return (game_actors_features() & GAME_ACTORS_WRITE_VEL) != 0;
+    case LSAPI_FEATURE_ACTORS_SET_VISIBLE: return (game_actors_features() & GAME_ACTORS_WRITE_SHOWN) != 0;
+    /* (the liftables' events: the liftable component's state, read by the list's poll) */
+    case LSAPI_FEATURE_ACTORS_LIFTED:
+    case LSAPI_FEATURE_ACTORS_THROWN:
+    case LSAPI_FEATURE_ACTORS_DROPPED: return (game_actors_features() & GAME_ACTORS_LIST) != 0;
     default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }

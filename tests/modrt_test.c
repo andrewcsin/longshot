@@ -82,6 +82,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -337,13 +338,16 @@ uint32_t game_flag_hash(const char *name, size_t n) { return modrt_game_flag_has
 
 /* (actors: host/game/actors.c's place. The scripted actors, and the list the last poll made of them, with the same
    rules: a new address is spawned, a missing one removed, a life gone to 0 died; handles are slot and generation) */
-static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max; float pos[3]; } scripted[GAME_ACTORS_MAX];
+static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max, lift; float pos[3]; } scripted[GAME_ACTORS_MAX];
 static int nscripted, actors_on;
 static GameActor alist[GAME_ACTORS_MAX];
 static int nalist;
 static uint32_t agen[GAME_ACTORS_MAX];
 static int adead[GAME_ACTORS_MAX];
-unsigned game_actors_features(void) { return GAME_ACTORS_LIST | (life_component ? GAME_ACTORS_LIFE : 0); }
+unsigned game_actors_features(void) {
+    return GAME_ACTORS_LIST | GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN |
+           (life_component ? GAME_ACTORS_LIFE : 0);
+}
 void game_actors_watch(int on) {
     actors_on = on;
     if (!on) nalist = 0;
@@ -356,6 +360,31 @@ static void scripted_into(GameActor *a, int k) {
     for (int i = 0; i < 3; i++) a->pos[i] = scripted[k].pos[i];
     if (scripted[k].life >= 0 && life_component) a->have |= GAME_ACTOR_HAS_LIFE, a->life = scripted[k].life;
     if (scripted[k].max >= 0 && life_component) a->have |= GAME_ACTOR_HAS_MAX_LIFE, a->max_life = scripted[k].max;
+    /* (facing +x, yaw 90: the 3x3 by rows; a physics body's velocity for "Obj_", a model's shown flag; a liftable's state
+       when the script gave one, actorlift) */
+    static const float yaw90[9] = {0, 0, 1, 0, 1, 0, -1, 0, 0};
+    memcpy(a->rot, yaw90, sizeof a->rot);
+    a->have |= GAME_ACTOR_ROT | GAME_ACTOR_SHOWN;
+    a->shown = 1;
+    if (!strncmp(a->type, "Obj_", 4)) a->have |= GAME_ACTOR_VEL, a->vel[0] = 3, a->vel[1] = 4, a->vel[2] = 0;
+    a->thrown[0] = a->thrown[1] = a->thrown[2] = 0;
+    if (scripted[k].lift >= 0) {
+        a->have |= GAME_ACTOR_LIFT, a->lift = scripted[k].lift;
+        if (a->lift == GAME_LIFT_THROWN) a->thrown[1] = 6;
+    }
+}
+/* (host/game/actors.c's, for the snapshot's rotation: the same arithmetic) */
+void game_rotation_from_angles(double yaw, double pitch, double roll, float m[9]) {
+    const double d = 3.14159265358979323846 / 180.0, cy = cos(yaw * d), sy = sin(yaw * d), cp = cos(pitch * d),
+                 sp = sin(pitch * d), cr = cos(roll * d), sr = sin(roll * d);
+    const double r[9] = {cy * cr - sy * sp * sr, -cy * sr - sy * sp * cr, sy * cp, cp * sr, cp * cr, sp,
+                         -sy * cr - cy * sp * sr, sy * sr - cy * sp * cr, cy * cp};
+    for (int k = 0; k < 9; k++) m[k] = (float)r[k];
+}
+int game_rotation_to_angles(const float m[9], double *yaw, double *pitch, double *roll) {
+    const double d = 3.14159265358979323846 / 180.0;
+    *pitch = asin(m[5]) / d, *yaw = atan2(m[2], m[8]) / d, *roll = atan2(m[3], m[4]) / d;
+    return 1;
 }
 void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
     for (int i = 0; i < nalist;) {   /* (the removed) */
@@ -393,7 +422,15 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
     for (int i = 0; i < nalist; i++) {   /* (each one's values now, and the died) */
         int k = 0;
         while (k < nscripted && scripted[k].address != alist[i].address) k++;
+        const GameActor before = alist[i];
         scripted_into(&alist[i], k);
+        if ((before.have & alist[i].have & GAME_ACTOR_LIFT)) {   /* (the liftables' changes, as actors.c's note_lift) */
+            const int from = before.lift, to = alist[i].lift;
+            if (!GAME_LIFT_BOUND(from) && GAME_LIFT_BOUND(to)) { if (sink->lifted) sink->lifted(user, &alist[i]); }
+            else if (to == GAME_LIFT_THROWN && from != GAME_LIFT_THROWN) { if (sink->thrown) sink->thrown(user, &alist[i]); }
+            else if (GAME_LIFT_BOUND(from) && !GAME_LIFT_BOUND(to) && sink->dropped)
+                sink->dropped(user, &alist[i], to == GAME_LIFT_FELL);
+        }
         if (!(alist[i].have & GAME_ACTOR_HAS_LIFE)) continue;
         if (alist[i].life > 0) adead[i] = 0;
         else if (!adead[i]) {
@@ -420,6 +457,9 @@ int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
                                            a->life < 1 || a->max_life < 1 || !strcmp(a->type, "Player")))
         return 0;
     if ((what & GAME_ACTOR_WRITE_POS) && !strncmp(a->type, "Obj_", 4)) return 0;
+    /* (rotation and velocity: none for "Npc_" here; shown: none for "Obj_") */
+    if ((what & (GAME_ACTOR_WRITE_ROT | GAME_ACTOR_WRITE_VEL)) && !strncmp(a->type, "Npc_", 4)) return 0;
+    if ((what & GAME_ACTOR_WRITE_SHOWN) && !strncmp(a->type, "Obj_", 4)) return 0;
     return 1;
 }
 int game_actors_writes(const GameActorWrite *w, int n) {
@@ -427,7 +467,14 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         char life[16] = "-", pos[64] = "-";
         if (w[i].what & GAME_ACTOR_WRITE_LIFE) snprintf(life, sizeof life, "%d", (int)w[i].life);
         if (w[i].what & GAME_ACTOR_WRITE_POS) snprintf(pos, sizeof pos, "%g,%g,%g", w[i].pos[0], w[i].pos[1], w[i].pos[2]);
-        printf("actorwrite %u.%u %s %s\n", w[i].id, w[i].generation, life, pos);
+        char more[160] = "";   /* (the other fields, when given: the rotation's forward column, the velocity, shown) */
+        if (w[i].what & GAME_ACTOR_WRITE_ROT)
+            snprintf(more + strlen(more), sizeof more - strlen(more), " rot %.2f,%.2f,%.2f", fabs(w[i].rot[2]) < 1e-4 ? 0.0 : w[i].rot[2],
+                     fabs(w[i].rot[5]) < 1e-4 ? 0.0 : w[i].rot[5], fabs(w[i].rot[8]) < 1e-4 ? 0.0 : w[i].rot[8]);
+        if (w[i].what & GAME_ACTOR_WRITE_VEL)
+            snprintf(more + strlen(more), sizeof more - strlen(more), " vel %g,%g,%g", w[i].vel[0], w[i].vel[1], w[i].vel[2]);
+        if (w[i].what & GAME_ACTOR_WRITE_SHOWN) snprintf(more + strlen(more), sizeof more - strlen(more), " shown %d", w[i].shown);
+        printf("actorwrite %u.%u %s %s%s\n", w[i].id, w[i].generation, life, pos, more);
     }
     return n;
 }
@@ -826,7 +873,12 @@ int main(void) {
                 scripted[k].max = strcmp(argv[4], "-") ? atoi(argv[4]) : -1;
                 if (argc == 8)
                     for (int i = 0; i < 3; i++) scripted[k].pos[i] = (float)atof(argv[5 + i]);
+                scripted[k].lift = -1;
             }
+        } else if (!strcmp(c, "actorlift") && argc == 3) {   /* (a liftable's state: GAME_LIFT_*) */
+            const uint64_t address = strtoull(argv[1], NULL, 0);
+            for (int k = 0; k < nscripted; k++)
+                if (scripted[k].address == address) scripted[k].lift = atoi(argv[2]);
         } else if (!strcmp(c, "actors") && argc == 3) {
             const int n = atoi(argv[1]);
             const uint64_t base = strtoull(argv[2], NULL, 0);
@@ -836,6 +888,7 @@ int main(void) {
                 scripted[nscripted].address = base + 0x100u * (uint64_t)i;
                 snprintf(scripted[nscripted].type, sizeof scripted[nscripted].type, "%s", types[i % 10]);
                 scripted[nscripted].life = 8, scripted[nscripted].max = 8;
+                scripted[nscripted].lift = -1;
                 scripted[nscripted].pos[0] = 4.0f * (float)(i % 25), scripted[nscripted].pos[1] = 0;
                 scripted[nscripted].pos[2] = 4.0f * (float)(i / 25);
             }

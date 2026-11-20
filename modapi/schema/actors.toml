@@ -1,7 +1,8 @@
 # The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (host/game/actors.h;
-# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: life
-# and position) are queued at the call and made by the game's own thread for that actor, at its next update (the site
-# actors.write); spawning is not offered: docs/dev/reference/actors.md#spawning says why.
+# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: life,
+# position, rotation, velocity, visibility) are queued at the call and made by the game's own thread for that actor, at
+# its next update (the site actors.write), each through the game's own setter; spawning and scale are not offered:
+# docs/dev/reference/actors.md says why. The liftables' events are the liftable component's state, read at the poll.
 
 [namespace]
 name = "actors"
@@ -62,10 +63,52 @@ since = "0.1"
 permission = "actors.write"
 contexts = ["mod"]
 method = true
-doc = """Moves an actor, as the game's own events move a character: its character controller is moved to the point, at the actor's next update, on the game's own thread for it (where it stands then is the game's: a point inside a wall or over a drop is the game's to resolve). `info()` shows it from the frame after. In play only: outside play, for an actor that is gone, or one the game moves another way (without a character controller: many enemies and objects), nothing is written and the call returns false. A point more than 1,000 km from the origin, or not finite, is refused. A later write to the same actor in the frame wins, and one its actor does not take within three frames is dropped."""
+doc = """Moves an actor, as the game's own events move one: a character's controller is moved to the point, or, for a physics object without one (a bomb, a pot), its rigid body's transform is set (with the rotation it has), at the actor's next update, on the game's own thread for it (where it stands then is the game's: a point inside a wall or over a drop is the game's to resolve). `info()` shows it from the frame after. In play only: outside play, for an actor that is gone, or one with neither, nothing is written and the call returns false. A point more than 1,000 km from the origin, or not finite, is refused. A later write to the same actor in the frame wins, and one its actor does not take within three frames is dropped."""
 params = [
   { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
   { name = "position", type = "Vec3", doc = "Where it goes, in metres." },
+]
+returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["LimitError"]
+
+[[function]]
+name = "setRotation"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Turns an actor, as the game's own events turn one: a character's controller takes the rotation (the method `OneShotCctChangeRotation` calls), or a physics object's rigid body its transform (with the position it has), at the actor's next update, on the game's own thread for it. The actor's own behaviour may turn it again after (an enemy facing Link): the write is one turn, not a lock. `info()` shows it from the frame after. In play only: outside play, for an actor that is gone, or one with neither, nothing is written and the call returns false. An angle that is not finite, or beyond 3,600 degrees, is refused. A later write to the same actor in the frame wins, and one its actor does not take within three frames is dropped."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
+  { name = "rotation", type = "Rotation", doc = "Which way it faces: yaw, pitch and roll in degrees (all three given)." },
+]
+returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["LimitError"]
+
+[[function]]
+name = "setVelocity"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Sets how an actor moves, in metres a second, through the game's own setter: a character's controller takes it as its velocity (what `ExecutePhysicsCctSetLinearVelocityMps` calls, each frame it runs: a character's own behaviour sets its velocity again, so one write moves it for a moment), a physics object's rigid body as its linear velocity (`OneShotPhysicsRigidBodySetVelocityMps`'s: the game then flies it). At the actor's next update, on the game's own thread for it. In play only: outside play, for an actor that is gone, or one with neither, nothing is written and the call returns false. A velocity not finite, or beyond 100 m/s on an axis, is refused. A later write to the same actor in the frame wins, and one its actor does not take within three frames is dropped."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
+  { name = "velocity", type = "Vec3", doc = "Its velocity, in metres a second." },
+]
+returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
+throws = ["LimitError"]
+
+[[function]]
+name = "setVisible"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Shows or hides an actor's model, as the game's event action `OneShotSetModelVisible` does (its model's shown flag, at the actor's next update): a hidden actor is still there, and still hits and can be hit. The game's own events may show or hide it again. In play only: outside play, for an actor that is gone or has no model, nothing is written and the call returns false. A later write to the same actor in the frame wins."""
+params = [
+  { name = "actor", type = "Actor", doc = "The actor, from the list or an event." },
+  { name = "visible", type = "bool", doc = "True to show it, false to hide it." },
 ]
 returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
 throws = ["LimitError"]
@@ -103,3 +146,33 @@ payload = "ActorEvent"
 filter = "ActorFilter"
 doc = """An actor's life went from above 0 to 0 since the last frame (an enemy defeated; Link falling too). Once an \
 actor, until its life comes back above 0. An actor without health never dies here."""
+
+[[event]]
+name = "lifted"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 8
+payload = "ActorLiftEvent"
+filter = "ActorFilter"
+doc = """Something liftable was picked up: its liftable component is bound to its lifter (lifting, carried) since the last frame, and was not. Who lifted it is not read yet (in practice, Link). After `died` in a frame."""
+
+[[event]]
+name = "thrown"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 9
+payload = "ActorLiftEvent"
+filter = "ActorFilter"
+doc = """Something liftable was thrown since the last frame: `velocity` is the one the game threw it with, when it could be read."""
+
+[[event]]
+name = "dropped"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 10
+payload = "ActorLiftEvent"
+filter = "ActorFilter"
+doc = """Something held left the hand without being thrown since the last frame: put down or away (`how` "put"), or dropped by the game (`how` "fell": a bomb going off while held drops it so)."""

@@ -324,7 +324,7 @@ export function longshotCheckout(from) {
  * repository's, the results waited for); else the game itself in its test mode.
  * @returns {{cmd: string, args: string[], env: object, results: string|null, via: string}}
  */
-export function gameCommand({ modDir, game, save, checkout = longshotCheckout(modDir) }) {
+export function gameCommand({ modDir, game, save, window = false, checkout = longshotCheckout(modDir) }) {
   modDir = path.resolve(modDir);
   if (checkout) {
     const args = ["-I", path.join(checkout, "scripts", "dev.py"), "game-tests", modDir, "--json"];
@@ -332,6 +332,8 @@ export function gameCommand({ modDir, game, save, checkout = longshotCheckout(mo
       args.push("--runtime", path.resolve(game));
     if (save)
       args.push("--save", save);
+    if (window)
+      args.push("--window");
     return { cmd: process.platform === "win32" ? "python" : "python3", args, env: {}, results: null, via: "dev.py game-tests" };
   }
   if (!game)
@@ -340,7 +342,9 @@ export function gameCommand({ modDir, game, save, checkout = longshotCheckout(mo
   if (!exe)
     throw new Error(`--game ${game}: no longshot executable there`);
   const folder = path.basename(path.dirname(exe)) === "bin" ? path.dirname(path.dirname(exe)) : path.dirname(exe);
-  return { cmd: exe, args: ["--mod-tests", modDir], env: save ? { HOS_MOD_TESTS_SAVE: save } : {},
+  // (headless unless asked: a test run needs no window, and no one has to watch it)
+  const env = { ...(save ? { HOS_MOD_TESTS_SAVE: save } : {}), ...(window ? {} : { HOS_HEADLESS: "1" }) };
+  return { cmd: exe, args: ["--mod-tests", modDir], env,
     results: path.join(folder, "logs", "mod-tests", "results.json"), via: "the game's test mode" };
 }
 
@@ -368,7 +372,8 @@ export function printResults(results, print) {
  * `longshot-mod test --game <game folder>`: the mod built (src/ and test/), the game started in its test mode, the
  * results printed. Returns the exit code: 0 passed, 1 failed, 2 the run did not finish.
  */
-export async function runGameTests({ modDir = ".", game, save, print = (l) => console.log(l), spawnFn = spawn } = {}) {
+export async function runGameTests({ modDir = ".", game, save, window = false, print = (l) => console.log(l),
+  spawnFn = spawn } = {}) {
   modDir = path.resolve(modDir);
   const { manifest } = readManifest(modDir);
   print(`${manifest.id}: tests in the game${game ? ` (${game})` : ""}`);
@@ -384,7 +389,7 @@ export async function runGameTests({ modDir = ".", game, save, print = (l) => co
     return 1;
   }
   print(`${built.length} test file${built.length === 1 ? "" : "s"} built to dist/test/`);
-  const c = gameCommand({ modDir, game, save });
+  const c = gameCommand({ modDir, game, save, window });
   print(`starting ${c.via}: ${[c.cmd, ...c.args].join(" ")}`);
   const child = spawnFn(c.cmd, c.args, { env: { ...process.env, ...c.env }, stdio: c.results ? "inherit" : ["ignore", "pipe", "inherit"] });
   let out = "";

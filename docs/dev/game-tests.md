@@ -24,13 +24,15 @@ them there; each says so in a comment, and one the build lacks (`has()` false) s
 python -I scripts/dev.py game-tests                          # the whole suite
 python -I scripts/dev.py game-tests tests/game-features/items   # one area (or any mod, or a folder of mods)
 python -I scripts/dev.py game-tests --save kokiri-start --runtime build-linux/rt-base --dry-run
+python -I scripts/dev.py game-tests --window                 # with a window, to watch it (headless by default)
 ```
 
 1. Each mod is built (`longshot-mod build`, src/ to dist/) and its tests (test/ to dist/test/, `buildTests` of
    `modapi/packages/mod-tools/lib/game-test.js`). Needs Node 22 and a TypeScript compiler (the mod's own, one on
    `NODE_PATH`, or Node's type stripping).
 2. One game run, one job of the queue in **shared** mode, through the control bridge's supervisor (as `dev.py ab`'s
-   runs): the runtime (default `rt-<checkout>`, else `rt-base`) started from a copy of the repository save (`--save`,
+   runs), headless (`HOS_HEADLESS=1`) unless `--window`: the runtime (default `rt-<checkout>`, else `rt-base`) started
+   from a copy of the repository save (`--save`,
    default `kokiri-start`) in a user folder of the run's own, with `HOS_MOD_TESTS=<target>` (the game's test mode),
    `HOS_MOD_TESTS_SAVE=<save>` and `HOS_MOD_TESTS_TIMEOUT` (`--timeout`, 1800 s). The test mode loads the newest save
    itself (Skip title screen), so no presses are scripted to reach play.

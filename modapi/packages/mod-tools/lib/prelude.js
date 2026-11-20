@@ -633,6 +633,16 @@
       permissions: modules["longshot/permissions"] });
   }
 
+  // ---- longshot/behaviour's native part, as host/modapi/ui_module.c makes it: attached(), the [type, component] pairs of
+  // the mod's content declarations (content.actor's scripts)
+  function behaviourModules(factory) {
+    const native = Object.assign(Object.create(null), {
+      attached: () => ask("behaviourAttached", "", ""),
+    });
+    return factory(native, { longshot: modules.longshot, actors: modules["longshot/actors"], game: modules["longshot/game"],
+      log: modules["longshot/log"] });
+  }
+
 
   // ---- longshot/mods, longshot/net and longshot/worker's native part, as host/modapi/together.c makes it: made in this
   // realm, so lib/together-runtime.js (generated from modapi/together/runtime.js) gets no host object. Values cross to
@@ -989,6 +999,7 @@
     modules,
     dispatch,
     uiModules,
+    behaviourModules,
     callNow,
     togetherModules,
     modImports,

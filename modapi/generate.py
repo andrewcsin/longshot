@@ -19,6 +19,8 @@ Generated (each names the schema's SHA-256 in its first lines, so a stale copy i
     modapi/packages/mod-tools/lib/together-runtime.js   the same source, for the fake game
     host/modapi/testing_js.h                      the game's mod test runner (modapi/testing/runner.js) as a C string
     modapi/packages/mod-tools/lib/testing-runtime.js   the same source, for the fake game's longshot-mod test
+    host/modapi/behaviour_js.h                    longshot/behaviour's source (modapi/behaviour/runtime.js) as a C string
+    modapi/packages/mod-tools/lib/behaviour-runtime.js  the same source, for the fake game
     host/modapi/system_mods.h                     the system mods the build ships (modapi/system/<name>/): each one's
                                                   name, the hash of its shipped files (nx2/system_mods.py tree_hash) and
                                                   its manifest's "system" defaults, compiled into the game, which trusts
@@ -63,8 +65,10 @@ JS_SOURCES = {
                              "lib": "modapi/packages/mod-tools/lib/ui-runtime.js"},
     "modapi/together/runtime.js": {"c": "host/modapi/together_js.h", "symbol": "modtogether_js_source",
                                    "lib": "modapi/packages/mod-tools/lib/together-runtime.js"},
+    "modapi/behaviour/runtime.js": {"c": "host/modapi/behaviour_js.h", "symbol": "modbehaviour_js_source",
+                                    "lib": "modapi/packages/mod-tools/lib/behaviour-runtime.js"},
 }
-JS_TYPES = {"modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts"}
+JS_TYPES = {"modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts", "modapi/behaviour/longshot-behaviour.d.ts"}
 # JavaScript the host ships that is no module of the API: the test runner of the game's test mode (docs/modding/testing.md;
 # host/modapi/testing.c evaluates it for the runner's "longshot/testing" alone), made into a C string and copied for the
 # fake game (lib/game-test.js takes its game-free parts) as JS_SOURCES are

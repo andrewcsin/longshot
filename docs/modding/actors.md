@@ -196,6 +196,26 @@ that from outside the game's events was not shown safe.
 asynchronous, keeps records the caller must own and release across frames, and its safety from Longshot's frame point is
 not shown ([docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)).
 
+## Behaviour of your own: scripted components
+
+A mod's behaviour for a kind of actor (flee when hurt, glow when lifted) is a **scripted component**: callbacks for an
+actor's spawn, its frames (at a rate the component chooses), its hits, its death and its lift, each actor with a state
+of its own, run from this page's snapshot and events and writing through this page's writes. It is attached to the
+mod's new actors by `content.actor`'s `scripts`, or to any of the game's types with `attach`:
+
+```ts
+import { attach, component } from "longshot/behaviour";
+
+const glow = component("mymod.Glow", {
+  state: () => ({ hits: 0 }),
+  onDamaged(a, s) { s.hits++; },
+  onDied(a, s) { log.info(`${a.type} took ${s.hits} hits`); },
+});
+attach("Enemy_Octorok", glow);
+```
+
+[Behaviour](behaviour.md) is the guide: the callbacks, the rates, the caps, and behaviour trees.
+
 ## Testing
 
 The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position, movable, body,
@@ -212,7 +232,7 @@ velocity?, visible? }`).
 
 - **Spawning and removing actors** (the spec's 18): [above](#writes).
 - **Bombs**: the fuse's time left: [Lifting and throwing](#lifting-and-throwing).
-- **Who lifted something**, an actor's behaviour state, target and alertness: [What an actor reads](#what-an-actor-reads).
+- **Who lifted something**, an actor's behaviour tree's state, target and alertness: [What an actor reads](#what-an-actor-reads).
 - **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
   each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
 - **Who dealt a hit** (`damaged`'s attacker): only its kind is read (`sourceKind`).

@@ -191,6 +191,16 @@ features = ["worker"]
 doc = """Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk \
 by messages. In a worker, the only module besides `longshot` and `longshot/log`."""
 
+[[module]]
+name = "longshot/behaviour"
+js = "modapi/behaviour/runtime.js"
+types = "modapi/behaviour/longshot-behaviour.d.ts"
+guide = "behaviour.md"
+permissions = ["actors.read"]
+doc = """Scripted components (the actor kit): a mod's own behaviour, attached to actor types (its new actors' `scripts`, \
+or `attach()` for the game's), run from the actors' events and the frame's snapshot at the rate the component asks, \
+each actor with a state of its own. JavaScript Longshot ships, over `longshot/actors` and `longshot/game`."""
+
 # ---- where script runs ----
 
 [[context]]

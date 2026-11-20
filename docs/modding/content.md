@@ -96,8 +96,8 @@ import { actor } from "longshot/content";
 const red = actor({
   id: "RedOctorok",
   from: "Enemy_Octorok",
-  params: { EnemyParam: { Life: 12 } },            // a component, by its reference in the actor's parameters
-  rows: { GameActorInfo: { MaxLife: 12 } },        // its row in one of the game's actor tables
+  components: { Life: { "LifeParameters/MaxLife": 12 } },   // a component's values (below: Components)
+  rows: { GameActorInfo: { ModelVariationFmabFrame: 2 } },   // its row in one of the game's actor tables
 });
 ```
 
@@ -105,15 +105,71 @@ A new actor is a **copy** of an existing one (`from`): its pack (`Pack/Actor/<fr
 (and as the mods above yours in the list changed it), under the new name. It behaves as the actor it copies; what you
 change is its parameters, its table rows and its model:
 
-- **`params`**: changes of its component files. The key is the component's reference in the actor's parameters
-  (`PouchContentRef`, `ModelInfoRef`, `EnemyParamRef`...; `Ref` may be left out), the value an object of
-  [paths](files.md#typed-patches-changing-keys-not-whole-files) inside that file and their new values. The copy gets its
-  own copy of that component, with your changes, found through the actor's parents if it inherits it.
+- **`components`** (and `params`, the same with `Ref` always added): changes of its component files, [below](#components).
 - **`rows`**: changes of its rows in `ActorInfo` and `GameActorInfo` (and `PouchActorInfo`, for an item): paths in the
   row and their values. Its rows are copies of the copied actor's, set where the row has the path, added where not.
 - **`model`**: a model of yours (below), in place of the copied one.
 
-Changing behaviour (new AI, new attacks) is not content: it is the actor services and hooks of later API versions.
+It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
+or a changed copy of its [behaviour tree](behaviour.md#trees).
+
+## Components
+
+An actor is made of **components**: its life, its drops, its model, its physics, its behaviour tree's slots... Each is a
+file of parameters its actor names by a **reference** (`LifeRef`, `DropRef`, `BSARef`, `ModelInfoRef`; a few have no
+`Ref`: `CppExecutorParam`). A new actor can change any of them, get new ones and lose some:
+
+```ts
+import { actor } from "longshot/content";
+
+actor({
+  id: "Brave",
+  from: "Enemy_Octorok",
+  components: {
+    Life: { "LifeParameters/MaxLife": { $mul: 3 } },     // three times the Octorok's
+    Drop: { "DropTableResourceList/0/SubTableList/0/Items/2/DropCreateCount": 3 },
+  },
+  add: [{ ref: "LiftableRef", from: "Obj_Pot_A_01" }],   // a pot's liftable component, copied
+  remove: ["AttentionSenderRef"],
+  scripts: ["mymod.Flee"],                               // behaviour.md
+});
+```
+
+- **`components`**: by the reference, with or without `Ref` (`Life` is `LifeRef`, found through the actor's parents'
+  parameters if it inherits it): an object of [paths](files.md#typed-patches-changing-keys-not-whole-files) inside the
+  component's file and their values. The copy gets its own copy of the file, changed. **A path may go through a file the
+  component names**: a component's value `"Work/Life/LifeParameters/X.game__life__LifeParameters.gyml"` is another
+  file of the pack, and `"LifeParameters/MaxLife"` goes on inside it; that file is copied under your actor's name too,
+  and the copy names it (four files down at most: the drop above is three). A path the file lacks but its parent file
+  has is added to the copy.
+- **Relative values**: `{ $add: x }` or `{ $mul: x }` in place of a value changes the number the game's file has (an
+  integer stays one, rounded): your change follows the player's game and the other mods' changes of it.
+- **`add`**: components it gets, at most 32: `{ ref, file }`, a component file the pack has
+  (`Component/<Folder>/<Name>.<type>.bgyml`), or `{ ref, from }`, another actor's component of that reference, copied
+  from that actor's pack with the files it needs.
+- **`remove`**: references it loses, at most 32: the game's own way, the reference set to `""`. A removal is
+  **refused** (and the actor not added: the log says why) when the actor's own behaviour trees have a node of that
+  component's name (`LiftableRef` and a node `Query...Liftable...`). The game's code may also use one it expects:
+  whether a removal is safe for an actor is for your own test in the game ([what a run must
+  confirm](../dev/reference/actor-components.md#what-a-game-run-has-to-confirm)).
+- **`scripts`**: the mod's [scripted components](behaviour.md) every one of these actors runs (at most 16).
+
+Which components an actor has, and which paths each has, are the player's game's: read them with
+[`read.component`](#reading-the-games-data), or have them typed by `longshot-mod types --game`.
+
+### Component types
+
+```sh
+longshot-mod types --game ~/my-dump        # a dump's folder, its romfs, or a runtime's
+```
+
+reads the actor components of **your own copy of the game** and writes `longshot-components.d.ts` and
+`longshot-components.json` beside mod.json: a type for each component type with its paths and their types, and
+`components` typed by them (an unknown path, or a number where the game has a string, is a TypeScript error); the fake
+game checks your content module's components against them too (`game.content.problems`). They are made of the game's
+files: **never commit or ship them** (the examples' `.gitignore` lists them, and `longshot-mod pack` leaves them out).
+Each mod author makes their own, from their own game, and again after a game update. It needs Node 22.15 or later, or
+the `zstd` command.
 
 ## Items
 
@@ -257,6 +313,10 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   decimal text; binary data is `null`. A table the game does not have is `UnknownNameError`.
 - **`text(file, label, { language })`**: a label of a message file in a language's text archive, as plain text (the game's
   control tags, its colours and icons and the player's name, left out), or `null`.
+- **`component(actor, name)`**: an actor's component as the actor has it (`read.component("Enemy_Octorok", "Life")`):
+  its file with what it inherits filled in, and each file it names in that value's place, so a path read
+  (`LifeParameters.MaxLife`) is the path `components` changes. `null` when the actor has no such component. For a value
+  relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
   `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
 - **The language**: the game's own (`language.txt`, the Insert menu's Game language) unless you give one: an archive's
@@ -267,8 +327,10 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   so later reads answer at the next frame. Ask in your start or in `update`, keep what you need.
 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
-"ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US" })` gives the game's data; your content
-module's rows and texts are applied over it, as the game's layers do.
+"ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
+LifeRef: { LifeParameters: { MaxLife: 4 } } } } })` gives the game's data; your content module's rows, texts and
+component changes are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
+changed).
 
 ## Conflicts
 
@@ -300,7 +362,8 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 ## What is not yet
 
 - A slot in the pause menu for a new item, and new item icons in it.
-- New behaviour: a copy behaves as what it copies.
+- New kinds of behaviour tree nodes: a [tree](behaviour.md#trees) is made of the game's own nodes, and a tree node
+  cannot call a mod's script ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
 - The game's control tags in texts.
 - Spawning an actor from the runtime (`actors.write`).

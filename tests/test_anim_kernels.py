@@ -11,6 +11,13 @@ FNMSUB one fused rounding; FNMUL a rounded product negated; the vector adds lane
   into a sum (its pragmas, and an empty asm each product passes through, which -ffp-contract=fast cannot see past: a fused
   multiply-add rounds once where the game rounds twice), and fuses where the game does;
 - built without FMA: every call declined.
+anim_bone_curves (the game's f_814f0620, one bone's animation curves at a frame) against a reference written here as plain
+g3d curve maths in binary64, on inputs where every step is exact (small dyadic frames, keys, scales): every frame type
+(float, s16 in 1/32, u8), key type (float, u16, u8), cubic and linear curves, every pre and post wrap mode (clamp, repeat,
+mirror, relative repeat), frames before, inside and after the span, with the cache records carried from call to call (the
+searches' neighbour and full paths) and fresh; and its declines (a vector first curve, f_814ee4a0's own path, table
+entries it does not know, a NaN / infinite / subnormal frame, a NaN key frame, a zero span, writes over what it reads,
+memory past the window). The tables' entries here are the game's function addresses.
 The sine table here is made by the test (any table will do for the arithmetic). The game itself is not run here: that is
 the job of an exactness run against the game's code, outside this repository (it needs the game).
 
@@ -195,6 +202,185 @@ int main(int argc, char **argv) {
 }
 '''
 
+CURVES_FIXTURE = r'''
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "anim_kernels.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+
+/* guest memory: the bones at 0x10000000, the g3d table slots' page 0x84cb4000 and the tables' page 0x8489a000 */
+#define BASE 0x10000000ull
+static uint8_t win[0x10000], slots[0x1000], tabs[0x1000];
+static void *mem(uint64_t a, uint64_t n) {
+    if (a >= BASE && n <= sizeof win && a - BASE <= sizeof win - n) return win + (a - BASE);
+    if (a >= 0x84cb4000ull && n <= 0x1000 && a - 0x84cb4000ull <= 0x1000 - n) return slots + (a - 0x84cb4000ull);
+    if (a >= 0x8489a000ull && n <= 0x1000 && a - 0x8489a000ull <= 0x1000 - n) return tabs + (a - 0x8489a000ull);
+    return NULL;
+}
+static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static void tables(void) {   /* (g3d's: the search table at 0x8489a600, the cubic one at 0x8489a660, as the game has them) */
+    memset(slots, 0, sizeof slots), memset(tabs, 0, sizeof tabs);
+    put64(slots + 0xdb0, 0x8489a600ull), put64(slots + 0xda8, 0x8489a660ull);
+    const uint64_t search[6] = {0x814ef080, 0x814ef200, 0x814ef380, 0x814ef080, 0x814ef500, 0x814ef6c0};
+    const uint64_t cubic[4] = {0x814ef870, 0x814ef920, 0x814efa00, 0x814efae0};
+    for (int i = 0; i < 6; i++) put64(tabs + 0x600 + 16 * i, search[i]);
+    for (int i = 0; i < 4; i++) put64(tabs + 0x660 + 16 * i, cubic[i]);
+}
+
+/* one bone of one curve: frames (in frame units) and keys (value, slope) as given, laid out as the frame type ft (0 float,
+   1 s16 in 1/32, 2 u8) and key type kt (0 float, 1 u16, 2 u8, with value scale 0.5 offset -4, slope scale 0.25 offset -2);
+   type 2 (linear, one key a frame) has float keys */
+enum { ANIM = 0x0, RES = 0x40, CACHE = 0x100, CURVES = 0x400, FRAMES = 0x800, KEYS = 0xc00 };
+static void bone(int ft, int kt, int type, int pre, int post, const double *fr, const int *kv, const int *ks, int nk,
+                 double start, double end, float delta) {
+    memset(win, 0, sizeof win);
+    put64(win + ANIM + 8, BASE + CURVES), win[ANIM + 0x2e] = 1;
+    uint8_t *c = win + CURVES;
+    const uint16_t flags = (uint16_t)(0x4000 | ft | (kt << 2) | (type << 4) | (pre << 8) | (post << 12)), n16 = (uint16_t)nk;
+    put64(c, BASE + FRAMES), put64(c + 8, BASE + KEYS);
+    memcpy(c + 0x10, &flags, 2), memcpy(c + 0x12, &n16, 2);
+    const uint32_t off = 8;
+    const float se[2] = {(float)start, (float)end}, vso[2] = {0.5f, -4.0f};
+    memcpy(c + 0x14, &off, 4), memcpy(c + 0x18, se, 8), memcpy(c + 0x24, vso, 8), memcpy(c + 0x2c, &delta, 4);
+    const int nf = type == 2 ? 5 : nk;
+    for (int i = 0; i <= nf; i++) {
+        const double f = i < nf ? fr[i] : fr[nf - 1] + 1;
+        if (ft == 0) { const float v = (float)f; memcpy(win + FRAMES + 4 * i, &v, 4); }
+        if (ft == 1) { const int16_t v = (int16_t)lrint(f * 32); memcpy(win + FRAMES + 2 * i, &v, 2); }
+        if (ft == 2) win[FRAMES + i] = (uint8_t)lrint(f);
+    }
+    const float sso[2] = {0.25f, -2.0f};
+    if (type == 2) {
+        for (int i = 0; i < nk; i++) { const float v = (float)kv[i]; memcpy(win + KEYS + 4 * i, &v, 4); }
+    } else if (kt == 0) {
+        for (int i = 0; i < nk; i++) { const float v[2] = {(float)kv[i], (float)ks[i]}; memcpy(win + KEYS + 8 * i, v, 8); }
+    } else {
+        memcpy(win + KEYS, sso, 8);
+        for (int i = 0; i < nk; i++) {
+            if (kt == 1) { const uint16_t v[2] = {(uint16_t)kv[i], (uint16_t)ks[i]}; memcpy(win + KEYS + 8 + 4 * i, v, 4); }
+            else win[KEYS + 8 + 2 * i] = (uint8_t)kv[i], win[KEYS + 8 + 2 * i + 1] = (uint8_t)ks[i];
+        }
+    }
+}
+
+/* the reference: g3d's curve as plain maths in binary64, exact on these inputs (small dyadic numbers) */
+static double key_value(int kt, int type, int v) { return type == 2 || kt == 0 ? v : v * 0.5 - 4; }
+static double key_slope(int kt, int s) { return kt == 0 ? s : s * 0.25 - 2; }
+static double reference(int kt, int type, int pre, int post, const double *fr, const int *kv, const int *ks, int nk,
+                        double start, double end, double delta, double frame) {
+    double fw = frame, acc = 0;
+    if (frame > end || frame < start) {
+        const int p = frame > end, m = p ? post : pre;
+        const double len = end - start, d = p ? frame - start : start - frame, q = d / len;
+        const int qi = (int)q;
+        const double rem = d - len * qi;
+        if (m == 0) fw = p ? end : start;
+        else if (m == 1) fw = p ? start + rem : end - rem;
+        else if (m == 2) fw = (qi & 1) ? end - rem : start + rem;
+        else fw = p ? start + rem : end - rem, acc = delta * (p ? qi : ~qi);
+    }
+    if (type == 2) {
+        const int i = (int)(fw - start);
+        if (i >= nk - 1) return kv[nk - 1] + acc;
+        return kv[i] + (kv[i + 1] - kv[i]) * (fw - (start + i)) + acc;
+    }
+    int i = 0;
+    if (fw >= fr[nk - 1]) i = nk - 1;
+    else while (i + 1 < nk && fr[i + 1] <= fw) i++;
+    const double v0 = key_value(kt, type, kv[i]);
+    if (i == nk - 1) return v0 + acc;
+    const double v1 = key_value(kt, type, kv[i + 1]), s0 = key_slope(kt, ks[i]), s1 = key_slope(kt, ks[i + 1]);
+    const double len = fr[i + 1] - fr[i], dv = v1 - v0, t = (fw - fr[i]) / len;
+    const double c3 = (s0 + s1) * len - 2 * dv, c2 = 3 * dv - len * (2 * s0 + s1), c1 = len * s0;
+    return v0 + c1 * t + (c2 + c3 * t) * t * t + acc;
+}
+
+static AnimCurvesPlan plan;
+static int eval(float frame, float *v, int carry) {
+    if (!carry) memset(win + CACHE, 0, 32);
+    if (!anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CACHE, frame, &plan)) return 0;
+    CHECK(plan.n == 1 && plan.off[0] == 8);
+    if (plan.changed[0]) memcpy(win + CACHE, plan.rec[0], 32);
+    *v = plan.val[0];
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    tables();
+    const double fr[5] = {0, 2, 4, 8, 12};
+    const int kv[13] = {8, 24, 4, 16, 10, 8, 2, 30, 14, 12, 6, 20, 8}, ks[5] = {8, 12, 4, 16, 6};
+    float v;
+    if (argc > 1 && !strcmp(argv[1], "nofma")) {
+        bone(2, 2, 0, 0, 0, fr, kv, ks, 5, 0, 12, 0);
+        CHECK(!eval(3.0f, &v, 0));
+        puts("PASS: curves: built without FMA, every call is declined");
+        return 0;
+    }
+    long n = 0;
+    for (int ft = 0; ft < 3; ft++)
+        for (int kt = 0; kt < 3; kt++)
+            for (int type = 0; type <= 2; type += 2)
+                for (int pre = 0; pre < 4; pre++)
+                    for (int post = 0; post < 4; post++)
+                        for (int carry = 0; carry < 2; carry++) {
+                            const int nk = type == 2 ? 13 : 5;
+                            bone(ft, kt, type, pre, post, fr, kv, ks, nk, 0, 12, 2.0f);
+                            for (double f = -30; f <= 42; f += carry ? 0.25 : 0.75) {
+                                if (!eval((float)f, &v, carry)) {
+                                    fprintf(stderr, "FAIL: declined ft %d kt %d type %d pre %d post %d frame %g\n", ft, kt,
+                                            type, pre, post, f);
+                                    exit(1);
+                                }
+                                const double want = reference(kt, type, pre, post, fr, kv, ks, nk, 0, 12, 2.0, f);
+                                if ((double)v != want) {
+                                    fprintf(stderr, "FAIL: ft %d kt %d type %d pre %d post %d frame %g carry %d: %.9g, want "
+                                            "%.9g\n", ft, kt, type, pre, post, f, carry, (double)v, want);
+                                    exit(1);
+                                }
+                                n++;
+                            }
+                        }
+    printf("PASS: curves: %ld evaluations (frames float, s16, u8; keys float, u16, u8; cubic and linear; every wrap mode before "
+           "and after the span; the cache carried and fresh) equal to the reference\n", n);
+    /* declined */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    win[CURVES + 0x10] |= 0x80;
+    CHECK(!eval(3.0f, &v, 0));   /* (a vector first curve) */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    win[CURVES + 0x11] &= (uint8_t)~0x40;
+    CHECK(!eval(3.0f, &v, 0));   /* (flags bit 14 clear: f_814ee4a0's own evaluation) */
+    bone(2, 3, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    CHECK(!eval(3.0f, &v, 0));   /* (key type 3: a table entry the kernel does not know) */
+    bone(2, 2, 1, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    CHECK(!eval(3.0f, &v, 0));   /* (curve type 1) */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    win[CURVES + 0x11] |= 0x04;
+    CHECK(!eval(3.0f, &v, 0));   /* (the second search table, u8: f_814ef6c0) */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    CHECK(!eval(NAN, &v, 0) && !eval(INFINITY, &v, 0) && !eval(1e-40f, &v, 0));   /* (the frame) */
+    bone(0, 0, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    { const uint32_t nan = 0x7fc00000u; memcpy(win + FRAMES + 4, &nan, 4); }
+    CHECK(!eval(3.0f, &v, 0));   /* (a NaN key frame met by a search) */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 5, 5, 0);
+    CHECK(!eval(9.0f, &v, 0));   /* (a span of zero length: the wrap divides by it) */
+    bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    CHECK(!anim_bone_curves(mem, BASE + ANIM, BASE + CACHE - 8, BASE + CACHE, 3.0f, &plan));    /* (a value over a record) */
+    CHECK(!anim_bone_curves(mem, BASE + ANIM, BASE + CURVES + 0x10, BASE + CACHE, 3.0f, &plan));   /* (over the curve) */
+    CHECK(!anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CURVES - 16, 3.0f, &plan));   /* (a record over it) */
+    CHECK(!anim_bone_curves(mem, BASE + ANIM, 0x9000000000ull, BASE + CACHE, 3.0f, &plan));   /* (past the memory) */
+    puts("PASS: curves: a vector first curve, bit 14 clear, unknown table entries, curve type 1, a NaN, infinite or subnormal "
+         "frame, a NaN key frame, a zero span, writes over what is read, memory past the window: declined");
+    win[ANIM + 0x2e] = 0;
+    CHECK(anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CACHE, 3.0f, &plan) == 1 && plan.n == 0);
+    puts("PASS: curves: a bone with no curves is answered (the game returns at once)");
+    return 0;
+}
+'''
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -212,6 +398,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anim-kernels-") as tmp:
         tmp = Path(tmp)
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
+        (tmp / "curves.c").write_text(CURVES_FIXTURE, encoding="utf-8")
         src = ROOT / "host" / "anim_kernels.c"
         builds = (("as built", ["-mfma"], "fma"), ("-ffp-contract=fast", ["-mfma", "-ffp-contract=fast"], "fma"),
                   ("without FMA", ["-mno-fma"], "nofma"))
@@ -223,10 +410,14 @@ def main():
                            "-o", str(tmp / "fixture.o")], check=True)
             subprocess.run(base + flags + ["-c", str(src), "-o", str(tmp / "kernels.o")], check=True)
             subprocess.run([cc, str(tmp / "fixture.o"), str(tmp / "kernels.o"), "-lm", "-o", str(exe)], check=True)
-            r = subprocess.run([str(exe), arg], capture_output=True, text=True)
-            print("\n".join("%s (%s)" % (line, label) for line in r.stdout.splitlines() if line.startswith("PASS")))
-            if r.returncode:
-                sys.exit("FAIL (%s):\n%s%s" % (label, r.stdout, r.stderr))
+            cexe = tmp / ("curves.exe" if os.name == "nt" else "curves")
+            subprocess.run(base + [f for f in flags if "contract" not in f] + ["-ffp-contract=off", str(tmp / "curves.c"),
+                           str(tmp / "kernels.o"), "-lm", "-o", str(cexe)], check=True)
+            for e in (exe, cexe):
+                r = subprocess.run([str(e), arg], capture_output=True, text=True)
+                print("\n".join("%s (%s)" % (line, label) for line in r.stdout.splitlines() if line.startswith("PASS")))
+                if r.returncode:
+                    sys.exit("FAIL (%s):\n%s%s" % (label, r.stdout, r.stderr))
 
 
 if __name__ == "__main__":

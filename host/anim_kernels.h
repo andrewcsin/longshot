@@ -27,4 +27,26 @@
    overlap (the game reads res after writing rec). */
 int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
 
+/* The game's f_814f0620 (main+0x14d0620), one bone's animation curves evaluated at a frame: for each curve of the bone's
+   animation (0x30 bytes each at [anim+8], their count the byte anim+0x2e) the value at the frame, wrapped into the curve's
+   span by its pre and post wrap modes, stored as a float at result + the curve's u32 +0x14; each curve's 32-byte cache
+   record (cache + 32 i: the segment's frames, its key, its cubic coefficients and their valid byte) brought up to date.
+   Taken: the curves of the path the game takes in play (each with flags bit 14: f_814ee4a0's tail call to f_814efd20), of
+   curve type 0 (cubic; keys float, u16 or u8 with their scales) or 2 (linear on float keys, one key a frame), with frames
+   float, s16 in 1/32 or u8 (the search functions g3d's tables at [0x84cb4db0] and [0x84cb4da8] point at, read each call:
+   another pointer there is declined). Declined: a first curve that is a vector curve (flags bit 7), another curve or key
+   type, a key index out of its array, a scan past the frames, any write over memory the routine reads, and the float
+   rule of the file. The kernel reads guest memory through mem (a guest address and a size to a host pointer, or NULL:
+   declined) and writes nothing: the plan holds what the game writes, for the caller to store in order. */
+#define ANIM_MAX_CURVES 255
+typedef void *(*AnimMem)(uint64_t addr, uint64_t n);
+typedef struct AnimCurvesPlan {
+    uint32_t n;                          /* curves */
+    uint8_t rec[ANIM_MAX_CURVES][32];    /* each curve's cache record after the call */
+    uint8_t changed[ANIM_MAX_CURVES];    /* 1 where the game writes that record */
+    uint32_t off[ANIM_MAX_CURVES];       /* where each value goes: result + off */
+    float val[ANIM_MAX_CURVES];
+} AnimCurvesPlan;
+int anim_bone_curves(AnimMem mem, uint64_t anim, uint64_t result, uint64_t cache, float frame, AnimCurvesPlan *plan);
+
 #endif

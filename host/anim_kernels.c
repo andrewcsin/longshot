@@ -154,3 +154,420 @@ int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, fl
     return 0;
 #endif
 }
+
+/* ---- the animation curves of one bone (f_814f0620 and the curve evaluation below it) ----
+   Scalar: a curve is a handful of operations. Each float the game reads into an operation (not a plain copy, which moves
+   bits only) and each result goes through chk(); the checks are the file's rule, the same as ACC's. Control flow follows
+   the game's compares, which see no NaN once the operands passed (a NaN operand declines first). */
+#if ANIM_HAVE_KERNELS
+static inline uint32_t chk(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    const uint32_t s = u << 1;   /* (the sign gone) */
+    return ((s - 1u) < 0x01ffffffu) | (s >= 0xff000000u);   /* (nonzero below 2^-125; infinity or NaN) */
+}
+typedef struct Cx { uint32_t bad; } Cx;
+static inline float in_(Cx *x, float f) { x->bad |= chk(f); return f; }
+static inline float add_(Cx *x, float a, float b) { float r = a + b; x->bad |= chk(r); return r; }   /* (a zero sum is exact) */
+static inline float sub_(Cx *x, float a, float b) { float r = a - b; x->bad |= chk(r); return r; }
+static inline float mul_(Cx *x, float a, float b) {
+    float r = a * b;
+    OPAQUE(r);
+    x->bad |= chk(r) | ((r == 0.0f) & (a != 0.0f) & (b != 0.0f));
+    return r;
+}
+static inline float div_(Cx *x, float a, float b) {   /* (a zero divisor: DZC or IOC) */
+    x->bad |= (b == 0.0f);
+    float r = a / b;
+    OPAQUE(r);
+    x->bad |= chk(r) | ((r == 0.0f) & (a != 0.0f));
+    return r;
+}
+static inline float fma_(Cx *x, float a, float b, float c) {
+    const float r = __builtin_fmaf(a, b, c);
+    x->bad |= chk(r);
+    if (r == 0.0f) {   /* (exact only when a * b + c is zero in binary64) */
+        volatile double p = (double)a * (double)b;
+        if (p + (double)c != 0.0) x->bad = 1;
+    }
+    return r;
+}
+/* FCVTZS / FCVTMS to 32 bits of a value that passed chk(): declined at or past 2^31 in magnitude (the game's would
+   saturate and raise IOC) */
+static inline int fits32(Cx *x, float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    const int ok = (u & 0x7fffffffu) < 0x4f000000u;
+    x->bad |= !ok;
+    return ok;
+}
+static inline float f32at(const uint8_t *p) { float f; memcpy(&f, p, 4); return f; }
+static inline void f32to(uint8_t *p, float f) { memcpy(p, &f, 4); }
+static inline int32_t i32at(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
+static inline uint16_t u16at(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline uint64_t u64at(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline int32_t arm_sdiv(int32_t a, int32_t b) {   /* (SDIV: by zero 0; INT_MIN / -1 INT_MIN) */
+    if (b == 0) return 0;
+    if (a == INT32_MIN && b == -1) return INT32_MIN;
+    return a / b;
+}
+
+static inline int over(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
+
+/* the guest ranges a call reads, for the test that nothing it writes lands on them */
+typedef struct Reads { uint32_t n; uint64_t at[2 * ANIM_MAX_CURVES + 16], len[2 * ANIM_MAX_CURVES + 16]; } Reads;
+static inline const uint8_t *rd(AnimMem mem, Reads *r, uint64_t a, uint64_t n) {
+    const uint8_t *p = (const uint8_t *)mem(a, n);
+    if (p && r->n < sizeof r->at / sizeof r->at[0]) r->at[r->n] = a, r->len[r->n] = n, r->n++;
+    else p = NULL;
+    return p;
+}
+/* a function pointer of g3d's member-function tables: [slot] is the table, +off the entry (pointer, adjustment) */
+static inline uint64_t table_fn(AnimMem mem, Reads *r, uint64_t slot, uint64_t off) {
+    const uint8_t *s = rd(mem, r, slot, 8);
+    if (!s) return 0;
+    const uint8_t *e = rd(mem, r, u64at(s) + off, 8);
+    return e ? u64at(e) : 0;
+}
+/* (the entries a call has looked up: the game reads them again for every curve; nothing it writes may land on them, so
+   they stay what was read) */
+typedef struct Fns { uint64_t fn[12]; uint16_t have; } Fns;
+static inline uint64_t fn_of(Fns *f, AnimMem mem, Reads *r, int k, uint64_t slot, uint64_t off) {
+    if (!(f->have & (1u << k))) f->fn[k] = table_fn(mem, r, slot, off), f->have |= (uint16_t)(1u << k);
+    return f->fn[k];
+}
+#define CURVE_SEARCH_TABLE 0x84cb4db0ull   /* (frame type: flags bits 0-1, and bit 10 a second table 0x30 on) */
+#define CURVE_CUBIC_TABLE 0x84cb4da8ull    /* (key type: flags bits 2-3) */
+#define FN_SEARCH_F32 0x814ef080ull
+#define FN_SEARCH_S16 0x814ef200ull
+#define FN_SEARCH_U8 0x814ef380ull
+#define FN_CUBIC_F32 0x814ef870ull
+#define FN_CUBIC_U16 0x814ef920ull
+#define FN_CUBIC_U8 0x814efa00ull
+
+/* f_814ef200 (frames s16 in 1/32) and f_814ef380 (frames u8): the cache record r moved to the segment of the frame fw.
+   frames holds nk + 1 elements (the game reads one past the last). 0: declined */
+static int search_int(Cx *x, const uint8_t *c, const uint8_t *frames, int s16, uint8_t *r, float fw) {
+    const uint32_t nk = u16at(c + 0x12);
+    if (!nk) return 0;
+#define E(i) (s16 ? (int32_t)(int16_t)u16at(frames + 2 * (uint32_t)(i)) : (int32_t)frames[(uint32_t)(i)])
+#define LE(a, b) (s16 ? (int32_t)(a) <= (int32_t)(b) : (uint32_t)(a) <= (uint32_t)(b))
+#define CVT(v) (s16 ? (float)(int32_t)(v) * 0.03125f : (float)(uint32_t)(v))   /* (SCVTF #5 / UCVTF: exact) */
+    const float xf = s16 ? mul_(x, fw, 32.0f) : fw;
+    if (x->bad || !fits32(x, xf)) return 0;
+    const int32_t w9 = (int32_t)__builtin_floorf(xf);   /* (FCVTMS) */
+    const int32_t last = (int32_t)nk - 1;
+    const int32_t w12 = E(last);
+    if (LE(w12, w9)) {   /* (at or past the last key) */
+        const float f0 = CVT(w12);
+        memcpy(r + 8, &last, 4), r[0x1c] = 0;
+        f32to(r, f0), f32to(r + 4, add_(x, f0, 1.0f));
+        return 1;
+    }
+    const int32_t w13 = E(0);
+    if (r[0x1c] == 1) {   /* (the cached segment's neighbours first) */
+        const int32_t idx = i32at(r + 8);
+        if (idx < 0 || (uint32_t)idx > nk) return 0;
+        const int32_t w16 = E(idx);
+        if (!LE(w16, w9) || w16 == w9) {   /* (b.hs / b.ge: the key at idx is at or past the frame: the one before?) */
+            const int32_t w14 = idx - 1;
+            if (w14 >= 0 && LE(E(w14), w9)) {
+                const float f0 = f32at(r);
+                memcpy(r + 8, &w14, 4), memcpy(r + 4, &f0, 4);
+                r[0x1c] = 0;
+                f32to(r, CVT(E(w14)));
+                return 1;
+            }
+        } else if (idx < last) {
+            if (!LE(E(idx + 2), w9)) {   /* (the next segment) */
+                const int32_t i1 = idx + 1;
+                const float f1 = f32at(r + 4);
+                memcpy(r + 8, &i1, 4), memcpy(r, &f1, 4);
+                r[0x1c] = 0;
+                f32to(r + 4, CVT(E(idx + 2)));
+                return 1;
+            }
+        }
+    }
+    r[0x1c] = 0;   /* (a full search: from an estimate, then a scan) */
+    const int32_t est = arm_sdiv((int32_t)((uint32_t)(w9 - w13) * nk), w12 - w13);
+    if (est >= (int32_t)nk) {
+        const float f0 = in_(x, f32at(c + 0x1c));
+        memcpy(r + 8, &last, 4);
+        memcpy(r, &f0, 4), f32to(r + 4, add_(x, f0, 1.0f));
+        return 1;
+    }
+    if (est < 0) return 0;   /* (the game would read before the frames) */
+    int32_t i = est;
+    if (LE(E(i), w9)) {
+        while (i + 1 <= last && LE(E(i + 1), w9)) i++;   /* (E(last) is past the frame: the scan stops at last - 1) */
+    } else {
+        do {
+            if (i == 0) return 0;   /* (the game would read before the frames) */
+            i--;
+        } while (!LE(E(i), w9));
+    }
+    memcpy(r + 8, &i, 4);
+    f32to(r, CVT(E(i))), f32to(r + 4, CVT(E(i + 1)));
+    return 1;
+#undef E
+#undef LE
+#undef CVT
+}
+
+/* f_814ef080 (frames float): the same with float frames and float compares */
+static int search_f32(Cx *x, const uint8_t *c, const uint8_t *frames, uint8_t *r, float fw) {
+    const uint32_t nk = u16at(c + 0x12);
+    if (!nk) return 0;
+#define F(i) f32at(frames + 4 * (uint32_t)(i))
+    const int32_t last = (int32_t)nk - 1;
+    const float s1 = in_(x, F(last));
+    if (x->bad) return 0;
+    if (fw >= s1) {
+        memcpy(r + 8, &last, 4), r[0x1c] = 0;
+        memcpy(r, &s1, 4), f32to(r + 4, add_(x, s1, 1.0f));
+        return 1;
+    }
+    const float s2 = in_(x, F(0));
+    if (x->bad) return 0;
+    if (r[0x1c] == 1) {
+        const int32_t idx = i32at(r + 8);
+        if (idx < 0 || (uint32_t)idx > nk) return 0;
+        const float s3 = in_(x, F(idx));
+        if (x->bad) return 0;
+        if (s3 >= fw) {   /* (b.pl) */
+            const int32_t w11 = idx - 1;
+            if (w11 >= 0) {
+                const float p = in_(x, F(w11));
+                if (x->bad) return 0;
+                if (fw >= p) {
+                    const float f0 = f32at(r);
+                    memcpy(r + 8, &w11, 4), memcpy(r + 4, &f0, 4), r[0x1c] = 0;
+                    memcpy(r, &p, 4);
+                    return 1;
+                }
+            }
+        } else if (idx < last) {
+            const float n2 = in_(x, F(idx + 2));
+            if (x->bad) return 0;
+            if (!(n2 <= fw)) {
+                const int32_t i1 = idx + 1;
+                const float f1 = f32at(r + 4);
+                memcpy(r + 8, &i1, 4), memcpy(r, &f1, 4), r[0x1c] = 0;
+                memcpy(r + 4, &n2, 4);
+                return 1;
+            }
+        }
+    }
+    r[0x1c] = 0;
+    const float q = div_(x, mul_(x, sub_(x, fw, s2), (float)nk), sub_(x, s1, s2));
+    if (x->bad || !fits32(x, q)) return 0;
+    const int32_t est = (int32_t)q;   /* (FCVTZS) */
+    if ((int32_t)nk <= est) {
+        const float f0 = in_(x, f32at(c + 0x1c));
+        memcpy(r + 8, &last, 4);
+        memcpy(r, &f0, 4), f32to(r + 4, add_(x, f0, 1.0f));
+        return 1;
+    }
+    if (est < 0) return 0;
+    int32_t i = est;
+    if (fw >= in_(x, F(i))) {   /* (b.pl) */
+        while (1) {
+            if (x->bad || i + 1 > last) return 0;   /* (F(last) is past the frame: never reached) */
+            if (in_(x, F(i + 1)) <= fw) i++;
+            else break;
+        }
+    } else {
+        do {
+            if (x->bad || i == 0) return 0;
+            i--;
+        } while (fw < in_(x, F(i)));
+    }
+    if (x->bad) return 0;
+    memcpy(r + 8, &i, 4);
+    const float f0 = F(i), f1 = F(i + 1);
+    memcpy(r, &f0, 4), memcpy(r + 4, &f1, 4);
+    return 1;
+#undef F
+}
+
+/* f_814efa00 / f_814ef920 / f_814ef870: a cubic curve's value at fw, its segment's coefficients made (and cached) when
+   the record has none. kt: 0 float keys (value and slope), 1 u16 keys, 2 u8 keys (with the curve's value scale and
+   offset at +0x24, the slopes' at the keys' head). 0: declined */
+static int cubic(Cx *x, const uint8_t *c, const uint8_t *keys, uint32_t kbytes, int kt, uint8_t *r, float fw, float *v) {
+    const float f0 = in_(x, f32at(r)), f1 = in_(x, f32at(r + 4));
+    const float len = sub_(x, f1, f0);
+    float c0, c1, c2, c3;
+    if (r[0x1c]) {
+        c2 = in_(x, f32at(r + 0x14)), c3 = in_(x, f32at(r + 0x18)), c0 = in_(x, f32at(r + 0xc)), c1 = in_(x, f32at(r + 0x10));
+    } else {
+        const int32_t idx = i32at(r + 8), last = (int32_t)u16at(c + 0x12) - 1;
+        if (idx < 0 || idx > last) return 0;   /* (a key index out of the keys) */
+        const uint32_t ks = kt == 0 ? 8 : kt == 1 ? 4 : 2, head = kt == 0 ? 0 : 8;
+        if (head + ks * ((uint32_t)idx + (idx < last ? 2 : 1)) > kbytes) return 0;
+        const uint8_t *k0 = keys + head + ks * (uint32_t)idx, *k1 = k0 + ks;
+        float v0, v1 = 0.0f, sl0 = 0.0f, sl1 = 0.0f;
+        if (kt == 0) {
+            v0 = in_(x, f32at(k0));
+        } else {
+            const float vs = in_(x, f32at(c + 0x24)), vo = in_(x, f32at(c + 0x28));
+            v0 = fma_(x, (float)(kt == 1 ? u16at(k0) : k0[0]), vs, vo);
+            if (idx != last) {
+                const float ss = in_(x, f32at(keys)), so = in_(x, f32at(keys + 4));
+                sl0 = fma_(x, (float)(kt == 1 ? u16at(k0 + 2) : k0[1]), ss, so);
+                v1 = fma_(x, (float)(kt == 1 ? u16at(k1) : k1[0]), vs, vo);
+                sl1 = fma_(x, (float)(kt == 1 ? u16at(k1 + 2) : k1[1]), ss, so);
+            }
+        }
+        if (idx == last) {   /* (the last key: its value, nothing cached) */
+            *v = v0;
+            return !x->bad;
+        }
+        if (kt == 0) sl0 = in_(x, f32at(k0 + 4)), v1 = in_(x, f32at(k1)), sl1 = in_(x, f32at(k1 + 4));
+        r[0x1c] = 1;
+        const float dv = sub_(x, v1, v0);
+        c3 = fma_(x, dv, -2.0f, mul_(x, len, add_(x, sl0, sl1)));
+        c2 = fma_(x, dv, 3.0f, -mul_(x, len, fma_(x, sl0, 2.0f, sl1)));   /* (FNMUL, then FMADD) */
+        c1 = mul_(x, len, sl0);
+        c0 = v0;
+        f32to(r + 0xc, c0), f32to(r + 0x10, c1), f32to(r + 0x14, c2), f32to(r + 0x18, c3);
+    }
+    const float t = div_(x, sub_(x, fw, f0), len);
+    const float a = fma_(x, c3, t, c2), b = fma_(x, c1, t, c0);
+    *v = fma_(x, mul_(x, t, a), t, b);
+    return !x->bad;
+}
+
+/* one curve (f_814ee4a0's tail call f_814efd20): the value at the frame, the record r brought up to date. 0: declined */
+static int curve(Cx *x, AnimMem mem, Reads *rs, Fns *fns, const uint8_t *c, uint8_t *r, float frame, float *out) {
+    const uint16_t flags = u16at(c + 0x10);
+    const uint32_t type = (flags >> 4) & 15u, nk = u16at(c + 0x12);
+    if (type != 0 && type != 2) return 0;   /* (types 1 and 3: tables not read here; others: the game aborts) */
+    const float start = in_(x, f32at(c + 0x18)), end = in_(x, f32at(c + 0x1c));
+    if (x->bad) return 0;
+    /* f_814efe40: the frame wrapped into [start, end] (the stack float acc takes a relative repeat's whole periods) */
+    float acc = 0.0f, fw;
+    if (frame > end || frame < start) {
+        const int post = frame > end;
+        const float len = sub_(x, end, start), d = post ? sub_(x, frame, start) : sub_(x, start, frame);
+        const float q = div_(x, d, len);
+        if (x->bad || !fits32(x, q)) return 0;
+        const int32_t qi = (int32_t)q;   /* (FCVTZS, toward zero) */
+        const float qf = (float)qi;      /* (SCVTF) */
+        const float rem = fma_(x, -len, qf, d);   /* (FMSUB: d - len * qf, one rounding) */
+        const uint32_t m = post ? (flags >> 12) & 3u : (flags >> 8) & 3u;
+        if (m == 0) fw = post ? end : start;                     /* clamp */
+        else if (m == 1) fw = post ? add_(x, start, rem) : sub_(x, end, rem);   /* repeat */
+        else if (m == 2) {                                       /* mirror */
+            const float a = add_(x, start, rem), b = sub_(x, end, rem);
+            fw = (qi & 1) ? b : a;
+        } else {                                                 /* relative repeat */
+            const float delta = in_(x, f32at(c + 0x2c));
+            fw = post ? add_(x, start, rem) : sub_(x, end, rem);
+            acc = add_(x, mul_(x, delta, post ? qf : (float)~qi), acc);
+        }
+    } else {
+        fw = frame;
+    }
+    if (x->bad) return 0;
+    const float f1 = in_(x, f32at(r + 4));
+    int search = !(f1 > fw);
+    if (!search) search = fw < in_(x, f32at(r));
+    if (x->bad) return 0;
+    if (search) {
+        if (type == 2) {   /* (one key a frame: the segment from the frame's offset) */
+            const float t = sub_(x, fw, start);
+            if (x->bad || !fits32(x, t)) return 0;
+            const int32_t ti = (int32_t)t;
+            const float s1 = add_(x, start, (float)ti);
+            memcpy(r + 8, &ti, 4), r[0x1c] = 0;
+            f32to(r, s1), f32to(r + 4, add_(x, s1, 1.0f));
+        } else {
+            const uint64_t fn = fn_of(fns, mem, rs, (int)(((flags >> 10) & 1u) * 3u + (flags & 3u)), CURVE_SEARCH_TABLE,
+                                      ((flags >> 10) & 1u) * 0x30u + (flags & 3u) * 16u);
+            const uint32_t es = fn == FN_SEARCH_F32 ? 4 : fn == FN_SEARCH_S16 ? 2 : fn == FN_SEARCH_U8 ? 1 : 0;
+            if (!es) return 0;
+            const uint8_t *frames = rd(mem, rs, u64at(c), (uint64_t)es * (nk + 1u));
+            if (!frames) return 0;
+            if (!(es == 4 ? search_f32(x, c, frames, r, fw) : search_int(x, c, frames, es == 2, r, fw))) return 0;
+        }
+        if (x->bad) return 0;
+    }
+    /* the value by the curve type */
+    float v;
+    if (type == 0) {
+        const uint64_t fn = fn_of(fns, mem, rs, 8 + (int)((flags >> 2) & 3u), CURVE_CUBIC_TABLE, ((flags >> 2) & 3u) * 16u);
+        const int kt = fn == FN_CUBIC_F32 ? 0 : fn == FN_CUBIC_U16 ? 1 : fn == FN_CUBIC_U8 ? 2 : -1;
+        if (kt < 0) return 0;
+        const uint32_t kbytes = kt == 0 ? 8u * nk : 8u + (kt == 1 ? 4u : 2u) * nk;
+        const uint8_t *keys = r[0x1c] ? NULL : rd(mem, rs, u64at(c + 8), kbytes);
+        if (!r[0x1c] && !keys) return 0;
+        if (!cubic(x, c, keys, kbytes, kt, r, fw, &v)) return 0;
+    } else {   /* (type 2, f_814efd20's own: linear on float keys) */
+        float s1, s2;
+        if (r[0x1c]) {
+            s1 = in_(x, f32at(r + 0xc)), s2 = in_(x, f32at(r + 0x10));
+        } else {
+            const int32_t idx = i32at(r + 8), last = (int32_t)nk - 1;
+            if (idx < 0 || idx > last) return 0;
+            const uint8_t *keys = rd(mem, rs, u64at(c + 8), 4u * nk);
+            if (!keys) return 0;
+            s1 = in_(x, f32at(keys + 4u * (uint32_t)idx));
+            if (idx == last) {
+                *out = add_(x, s1, acc);
+                return !x->bad;
+            }
+            memcpy(r + 0xc, &s1, 4);
+            s2 = sub_(x, in_(x, f32at(keys + 4u * (uint32_t)idx + 4)), s1);
+            r[0x1c] = 1, f32to(r + 0x10, s2);
+        }
+        const float g0 = in_(x, f32at(r)), g1 = in_(x, f32at(r + 4));
+        v = add_(x, s1, div_(x, mul_(x, s2, sub_(x, fw, g0)), sub_(x, g1, g0)));
+    }
+    *out = add_(x, v, acc);   /* (FADD value, then the periods) */
+    return !x->bad;
+}
+#endif
+
+int anim_bone_curves(AnimMem mem, uint64_t anim, uint64_t result, uint64_t cache, float frame, AnimCurvesPlan *p) {
+#if ANIM_HAVE_KERNELS
+    Reads rs;   /* (on the stack: 8 KB, nothing initialised but its count) */
+    rs.n = 0;
+    const uint8_t *cnt = rd(mem, &rs, anim + 0x2e, 1);
+    if (!cnt) return 0;
+    const uint32_t n = cnt[0];
+    p->n = n;
+    if (!n) return 1;   /* (the game returns at once) */
+    const uint8_t *ap = rd(mem, &rs, anim + 8, 8);
+    if (!ap) return 0;
+    const uint8_t *cv = rd(mem, &rs, u64at(ap), 0x30ull * n);
+    const uint8_t *cr = (const uint8_t *)mem(cache, 32ull * n);
+    if (!cv || !cr) return 0;
+    if (u16at(cv + 0x10) & 0x80) return 0;   /* (a vector first curve: f_814ee5c0, not taken) */
+    Cx x = {chk(frame)};
+    if (x.bad) return 0;
+    Fns fns;
+    fns.have = 0;
+    uint32_t omin = 0xffffffffu, omax = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *c = cv + 0x30u * i;
+        if (!(u16at(c + 0x10) & 0x4000)) return 0;   /* (f_814ee4a0's own evaluation: not taken) */
+        memcpy(p->rec[i], cr + 32u * i, 32);
+        float v;
+        if (!curve(&x, mem, &rs, &fns, c, p->rec[i], frame, &v) || x.bad) return 0;
+        p->changed[i] = memcmp(p->rec[i], cr + 32u * i, 32) != 0;
+        memcpy(&p->off[i], c + 0x14, 4), p->val[i] = v;
+        if (p->off[i] < omin) omin = p->off[i];
+        if (p->off[i] > omax) omax = p->off[i];
+    }
+    /* nothing written may land on what the routine reads (later curves would read it changed), nor a value on a record */
+    const uint64_t ra = result + omin, rn = (uint64_t)(omax - omin) + 4;
+    if (!mem(ra, rn) || over(ra, rn, cache, 32ull * n)) return 0;
+    for (uint32_t k = 0; k < rs.n; k++)
+        if (over(cache, 32ull * n, rs.at[k], rs.len[k]) || over(ra, rn, rs.at[k], rs.len[k])) return 0;
+    return 1;
+#else
+    (void)mem, (void)anim, (void)result, (void)cache, (void)frame, (void)p;
+    return 0;
+#endif
+}

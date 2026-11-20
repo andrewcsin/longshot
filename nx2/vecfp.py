@@ -8,7 +8,8 @@ compiled as the build does):
     kit's own vectorize_fpx makes 2- and 4-lane FADD/FSUB and 4-lane FMUL one SSE op (13);
   - FMAX, FMIN, FMAXNM, FMINNM (S, D, 2S, 4S): no fast path, an integer body per lane (NaN classes, FZ, the zero signs):
     about 50 for 4 lanes, 370 host instructions;
-  - FCVT between S and D (scalar): no fast path, a software conversion with its rounding modes: 25 to 40.
+  - FCVT between S and D (scalar): no fast path, a software conversion with its rounding modes: 25 to 40;
+  - FADDP (vector, 4S, 2S) and FSQRT (vector, 4S, 2S): a call of the scalar FPX helper per lane, as the by-element forms.
 Here each such instruction's C becomes `if (!a64_vfpx_<form>(c, ...)) { <its C as before> }`: the helper does the op on SSE
 and keeps the result only where FPX1's rules prove it Arm's with no FPSR bit to add (a64_suyu.h's comment: the gate, FPSR.IXC
 already set and FPCR at its default but FZ, and per lane the RECOMP_FPX_KEEP32 family of tests), writing the destination
@@ -21,15 +22,20 @@ the one the exact C gives, and that C is still there for every case the fast pat
     and the NM forms differ only on NaNs. Gate: FPCR at its default but FZ (FPSR.IXC is not needed: nothing is inexact);
   - FCVT S to D: exact for every number (no flag); a NaN, or under FZ a subnormal, declines. Gate as FMAX's;
   - FCVT D to S: FPX1's gate, kept when the result is big (RECOMP_FPX_BIG32: no overflow, no underflow) or the input is a
-    zero (an exact zero of its sign).
+    zero (an exact zero of its sign);
+  - FADDP: the pairs' first elements gathered into one vector and their second into another (lane j adds pair j: n's
+    pairs, then m's), one ADDPS in Arm's operand order, kept as FPX1 keeps a sum (finite; under FZ no subnormal operand
+    and a result big or zero: RECOMP_FPX_FZSUM32), on every lane;
+  - FSQRT: one SQRTPS, kept as FPX1 keeps a root (a zero, itself; else a positive finite operand, under FZ not subnormal),
+    on every lane.
 The helpers' names begin a64_vfpx_ (and take the context first), so nx2/fastfp.py's ff_eligible lets these instructions
 join a fast float region as the lane loops did; inside a region's fast copy they run as they are (SSE with their own tests,
 correct with the region's MXCSR window or without), and their lane loops' scalar helpers are the region's own (FF_CONV).
 
 A64_VECFP (lift time, so in the lift key: an A64_ variable): unset or "1" (also "on", "all", "true", "yes") all of the
 above; "0" ("off", "none", "false", "no") none (the lift as before); or a comma list of the groups: elem (by element), vec
-(vector FMLA/FMLS, FMUL 2S, FDIV), minmax, fcvt. Anything else stops the lift with a message, so a typo cannot turn every
-path off unnoticed.
+(vector FMLA/FMLS, FMUL 2S, FDIV), minmax, fcvt, addp (FADDP), sqrt (FSQRT). Anything else stops the lift with a message,
+so a typo cannot turn every path off unnoticed.
 With A64_VECFP=0 nothing is wrapped and neither this HEADER nor nx2/fastfp.py's FF_VX_HEADER is written: the lift's C and
 a64_fpx.h are main's to the byte. A form the lift's own passes already make a vector op (the kit's 4-lane FMUL, nx2/fastvec.py's
 FMUL 4S by element) is left to them (main_handles). Guest registers as C locals (nx2/guest_locals.py) cover the general
@@ -45,7 +51,7 @@ import os
 import a64emit
 import a64_lift
 
-GROUPS = ("elem", "vec", "minmax", "fcvt")
+GROUPS = ("elem", "vec", "minmax", "fcvt", "addp", "sqrt")
 
 
 def groups():
@@ -99,6 +105,10 @@ def fast_call(w, on):
             return "a64_vfpx_cvtds(c,%s,%s)" % (v % d, v % n)
         if (w & 0xFFFFFC00) == 0x1E624000:   # FCVT Sd, Dn
             return "a64_vfpx_cvtsd(c,%s,%s)" % (v % d, v % n)
+    if "addp" in on and (w & 0xBFE0FC00) == 0x2E20D400:   # FADDP (vector), single
+        return "a64_vfpx_addp32(c,%s,%s,%s,%d)" % (v % d, v % n, v % m, k)
+    if "sqrt" in on and (w & 0xBFFFFC00) == 0x2EA1F800:   # FSQRT (vector), single
+        return "a64_vfpx_sqrt32v(c,%s,%s,%d)" % (v % d, v % n, k)
     return None
 
 
@@ -244,6 +254,42 @@ A64_VX int a64_vfpx_cvtsd(Ctx *c, uint64_t *d, const uint64_t *n) {
     a64_vset64(d, t);
     return 1;
 }
+/* FADDP: lane j of the result adds element pair j (n0+n1, n2+n3, m0+m1, m2+m3; 2 lanes n0+n1, m0+m1), so the pairs' first
+   elements gathered into one vector and their second into another make it one ADDPS, lane for lane and in Arm's operand
+   order (2 lanes: the gathered vectors' top halves zero, so they raise no flag of their own in a region's MXCSR window).
+   Kept as FPX1 keeps a sum (recomp_fpx_add32): finite, and under FZ no subnormal operand and a result big or zero
+   (RECOMP_FPX_FZSUM32: a sum below the normal range is exact there, but FZ flushes it and sets UFC) */
+A64_VX int a64_vfpx_addp32(Ctx *c, uint64_t *d, const uint64_t *n, const uint64_t *m, int k) {
+    if (!RECOMP_FPX_OPEN(c)) return 0;
+    const __m128 x = _mm_loadu_ps((const float *)n), y = _mm_loadu_ps((const float *)m);
+    __m128i a, b;
+    if (k == 4) {
+        a = _mm_castps_si128(_mm_shuffle_ps(x, y, _MM_SHUFFLE(2, 0, 2, 0)));
+        b = _mm_castps_si128(_mm_shuffle_ps(x, y, _MM_SHUFFLE(3, 1, 3, 1)));
+    } else {   /* (x0 y0 x1 y1: its low half the first elements, its high half the second) */
+        const __m128 u = _mm_unpacklo_ps(x, y);
+        a = _mm_move_epi64(_mm_castps_si128(u));
+        b = _mm_castps_si128(_mm_movehl_ps(_mm_setzero_ps(), u));
+    }
+    const __m128i t = _mm_castps_si128(_mm_add_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b)));
+    const __m128i fzbad = _mm_or_si128(_mm_or_si128(a64_vx_subn(a), a64_vx_subn(b)),
+                                       _mm_xor_si128(_mm_or_si128(a64_vx_big(t), a64_vx_zero(t)), _mm_set1_epi32(-1)));
+    if (!a64_vx_none(_mm_or_si128(a64_vx_nonfin(t), _mm_and_si128(a64_vx_fz(c), fzbad)), k)) return 0;
+    a64_vx_store(d, t, k);
+    return 1;
+}
+/* FSQRT: kept as FPX1 keeps a root (recomp_fpx_sqrt32): a zero is itself (SQRTPS keeps its sign); else a positive finite
+   operand, under FZ not subnormal, whose root is normal and raises only IXC (set already: the gate) */
+A64_VX int a64_vfpx_sqrt32v(Ctx *c, uint64_t *d, const uint64_t *n, int k) {
+    if (!RECOMP_FPX_OPEN(c)) return 0;
+    __m128i a = a64_vx_ld(n);
+    if (k != 4) a = _mm_move_epi64(a);   /* (the top lanes zero: no flag of their own) */
+    const __m128i keep = _mm_or_si128(a64_vx_ult(_mm_sub_epi32(a, _mm_set1_epi32(1)), 0x7f7fffffu), a64_vx_zero(a));
+    const __m128i bad = _mm_or_si128(_mm_xor_si128(keep, _mm_set1_epi32(-1)), _mm_and_si128(a64_vx_fz(c), a64_vx_subn(a)));
+    if (!a64_vx_none(bad, k)) return 0;
+    a64_vx_store(d, _mm_castps_si128(_mm_sqrt_ps(_mm_castsi128_ps(a))), k);
+    return 1;
+}
 #else
 #define a64_vfpx_mul32e(c, ...) 0
 #define a64_vfpx_fma32e(c, ...) 0
@@ -257,6 +303,8 @@ A64_VX int a64_vfpx_cvtsd(Ctx *c, uint64_t *d, const uint64_t *n) {
 #define a64_vfpx_minmax64s(c, ...) 0
 #define a64_vfpx_cvtds(c, ...) 0
 #define a64_vfpx_cvtsd(c, ...) 0
+#define a64_vfpx_addp32(c, ...) 0
+#define a64_vfpx_sqrt32v(c, ...) 0
 #endif
 """
 

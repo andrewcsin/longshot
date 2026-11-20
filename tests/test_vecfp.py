@@ -2,24 +2,30 @@
 
 Python, no compiler:
   - fast_call knows each form below (FMUL/FMLA/FMLS by element and vector, FMUL 2S, FDIV, FMAX/FMIN(NM) vector and scalar
-    S and D, FCVT S<->D) and nothing else (FMUL 4S is the kit's vectorize_fpx, FADD is not touched); A64_VECFP=0 and a
-    group list turn them off;
+    S and D, FCVT S<->D, FADDP and FSQRT vector) and nothing else (FMUL 4S is the kit's vectorize_fpx, FADD is not
+    touched); A64_VECFP=0 and a group list turn them off;
+  - A64_VECFP with the groups addp and sqrt, each case in a Python process of its own with its environment set
+    explicitly: unset, 0, 1, each group alone, the list as before them (elem,vec,minmax,fcvt: neither FADDP nor FSQRT
+    wrapped), a misspelt group (the lift stops, naming the switch), and a case run again;
   - the wrapped C keeps the instruction's own C behind the helper, joins a fast float region as before (ff_eligible), and a
     region's fast copy names the region twins (a64_ff_<form>, nx2/fastfp.py's FF_VX) with an unchanged count of float ops.
 
 C (skipped without a compiler or on a host that is not x86-64), with the lift's own headers (a64emit built here): each of
-the 28 hand-written words below translated as the lift does (vecfp on; op_text), its hot copy (inline fast paths), and a
+the 34 hand-written words below translated as the lift does (vecfp on; op_text), its hot copy (inline fast paths), and a
 region made of it alone (A64_FASTFP_MIN 1, the MXCSR window), all against the same word translated with FPX off (the
 exact integer bodies: the reference). Every vector register and FPSR must be equal on 60,000 cases of each kind: normal
 lanes, and lanes mixed with zeros, subnormals, the extreme normals, infinities, quiet and signalling NaNs, products near
 the underflow edge (binary64 values in the registers the D forms read); FPCR.FZ off and on; FPSR with IXC only, with every
 cumulative flag, and with none (the FPX1 gate closed). On the normal cases the fast path itself must be taken (99.9 %
 with IXC set; the min/max and S->D forms whatever FPSR holds), so a fast path that declines everything fails too.
-Built at -march=x86-64-v3 and x86-64-v2 (no FMA3: the fused forms decline there, and are checked to be exact anyway).
+Built at -march=x86-64-v3 and x86-64-v2 (no FMA3: the fused forms decline there, and are checked to be exact anyway); a
+level this CPU lacks is skipped, the driver's main asking first (__builtin_cpu_supports: AVX2, FMA3 and BMI2, which for
+the AVX ones includes the OS saving their state, or SSE4.2 and POPCNT).
 
 It has teeth (each by hand, then restored, 2026-11-17): min/max of two equal values given b's bits (max(+0, -0) is -0:
 mismatches); FMLS without the sign flip (mismatches); the FZ subnormal test dropped from the product's lanes (mismatches
-under FZ); the 2-lane store keeping the top half (mismatches); FCVT D->S keeping a tiny result (UFC missing). It also
+under FZ); the 2-lane store keeping the top half (mismatches); FCVT D->S keeping a tiny result (UFC missing); and
+(2026-11-21) FADDP without its FZ test, FSQRT without its FZ subnormal test (mismatches under FZ). It also
 caught a real fault while vecfp was written: the scalar FMAX/FMIN decode without the type bits took the D forms for S.
 (The same words were also run against Unicorn's AArch64, outside this repository: every register and FPSR equal.)
 
@@ -28,6 +34,7 @@ caught a real fault while vecfp was written: the scalar FMAX/FMIN decode without
 import argparse
 import os
 import platform
+import subprocess
 import sys
 import tempfile
 import time
@@ -58,6 +65,10 @@ WORDS = (
     ("fmax d6, d1, d2", 0x1E624826, 0, 1), ("fmin d7, d1, d2", 0x1E625827, 0, 1),
     ("fmaxnm d8, d1, d2", 0x1E626828, 0, 1), ("fminnm d25, d1, d2", 0x1E627839, 0, 1),
     ("fcvt s26, d1", 0x1E62403A, 1, 1), ("fcvt d27, s1", 0x1E22C03B, 0, 0),
+    ("faddp v28.4s, v1.4s, v2.4s", 0x6E22D43C, 1, 0), ("faddp v29.2s, v1.2s, v2.2s", 0x2E22D43D, 1, 0),
+    ("faddp v1.4s, v2.4s, v1.4s", 0x6E21D441, 1, 0),
+    ("fsqrt v30.4s, v1.4s", 0x6EA1F83E, 1, 2), ("fsqrt v31.2s, v1.2s", 0x2EA1F83F, 1, 2),
+    ("fsqrt v1.4s, v1.4s", 0x6EA1F821, 1, 2),
 )
 FUSED = {0x4F821874, 0x0F821032, 0x4FA55895, 0x0FA850F1, 0x4F811821, 0x4E29CD17, 0x0E22CC30, 0x4EA2CC2F, 0x0EA2CC2E}
 
@@ -96,22 +107,28 @@ static uint64_t ed(void) {
     default: return nd();
     }
 }
-static void fill(Ctx *c, int edge, int dbl) {
+static void fill(Ctx *c, int edge, int dbl) {   /* (dbl 1: binary64 lanes; 2: binary32 lanes, positive when not edge) */
     memset(c, 0, sizeof *c);
     for (int v = 0; v < 32; v++) {
-        if (dbl) { c->vreg[v][0] = edge ? ed() : nd(); c->vreg[v][1] = edge ? ed() : nd(); continue; }
+        if (dbl == 1) { c->vreg[v][0] = edge ? ed() : nd(); c->vreg[v][1] = edge ? ed() : nd(); continue; }
         uint32_t l[4];
-        for (int j = 0; j < 4; j++) l[j] = edge ? ef() : nf();
+        for (int j = 0; j < 4; j++) l[j] = edge ? ef() : dbl == 2 ? nf() & 0x7fffffffu : nf();
         memcpy(c->vreg[v], l, 16);
     }
     if (edge && rbelow(4) == 0) {   /* (equal operands: +0 against -0, and a value against itself) */
-        c->vreg[2][0] = c->vreg[1][0] ^ (rbelow(2) ? 0 : (dbl ? 0x8000000000000000ULL : 0x8000000080000000ULL));
+        c->vreg[2][0] = c->vreg[1][0] ^ (rbelow(2) ? 0 : (dbl == 1 ? 0x8000000000000000ULL : 0x8000000080000000ULL));
         c->vreg[2][1] = c->vreg[1][1];
-        if (rbelow(2)) { c->vreg[1][0] &= dbl ? 0x8000000000000000ULL : 0x8000000080000000ULL; c->vreg[2][0] = c->vreg[1][0] ^ (dbl ? 0x8000000000000000ULL : 0x8000000080000000ULL); }
+        if (rbelow(2)) { c->vreg[1][0] &= dbl == 1 ? 0x8000000000000000ULL : 0x8000000080000000ULL; c->vreg[2][0] = c->vreg[1][0] ^ (dbl == 1 ? 0x8000000000000000ULL : 0x8000000080000000ULL); }
     }
 }
 static int same(const Ctx *a, const Ctx *b) { return !memcmp(a->vreg, b->vreg, sizeof a->vreg) && a->fpsr == b->fpsr; }
 int main(int argc, char **argv) {
+    __builtin_cpu_init();   /* (this build's level, before the words run) */
+#if defined(__AVX2__)
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("bmi2")) return 3;
+#else
+    if (!__builtin_cpu_supports("sse4.2") || !__builtin_cpu_supports("popcnt")) return 3;
+#endif
     const int n = argc > 1 ? atoi(argv[1]) : 60000;
     if ((_mm_getcsr() & 0xffc0) != 0x1f80) { printf("MXCSR %%x: not the FPX1 host contract\n", _mm_getcsr()); return 2; }
     static const uint64_t fpsrs[3] = {0x10, 0x9f, 0x00};
@@ -201,6 +218,39 @@ def check_python():
     print("vecfp: python checks passed")
 
 
+# (the groups addp and sqrt: their words above, which a child process looks up with the A64_VECFP it was given)
+NEW_GROUPS = {"addp": (0x6E22D43C, 0x2E22D43D, 0x6E21D441), "sqrt": (0x6EA1F83E, 0x2EA1F83F, 0x6EA1F821)}
+SWITCH_CHILD = r"""
+import sys
+sys.path[:0] = %r
+import vecfp
+try:
+    on = vecfp.groups()
+except SystemExit as e:
+    print("stop: %%s" %% e)
+    sys.exit(0)
+print(" ".join(g for g, ws in sorted(%r.items()) if all(vecfp.fast_call(w, on) for w in ws)) or "none")
+"""
+
+
+def check_switch():
+    """A64_VECFP with the groups addp and sqrt, each case in a fresh Python process whose environment is set explicitly
+    (no other A64_ variable): which of the two groups' words get a fast path, or the lift's stop"""
+    code = SWITCH_CHILD % ([os.path.join(KIT, "lift"), os.path.join(KIT, "tools"), os.path.join(ROOT, "nx2")], NEW_GROUPS)
+    base = {k: v for k, v in os.environ.items() if not k.startswith("A64_")}
+    for value, want in ((None, "addp sqrt"), ("0", "none"), ("1", "addp sqrt"), ("addp", "addp"), ("sqrt", "sqrt"),
+                        ("elem,vec,minmax,fcvt", "none"), ("addp,sqrtt", "stop: A64_VECFP=addp,sqrtt: unknown sqrtt"),
+                        ("addp", "addp")):
+        env = dict(base) if value is None else dict(base, A64_VECFP=value)
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+        got = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+        if r.returncode or not got.startswith(want):
+            fail("A64_VECFP %s: %r (exit %d), expected %r" % ("unset" if value is None else "=" + value, r.stdout.strip(),
+                                                             r.returncode, want))
+    print("vecfp: A64_VECFP's cases passed, each in a process of its own")
+
+
 def check_main(a64emit, a64_lift):
     """beside main's own vector paths (nx2/fastvec.py installed, as the lift has it): FMUL 4S by element is left to main's
     a64_vfpx_mul32_elem and every other form is wrapped; A64_NO_VFPX_ELEM=1 hands FMUL 4S by element back to vecfp; A64_VECFP=0
@@ -263,6 +313,7 @@ def main():
     p.add_argument("--cxx")
     a = p.parse_args()
     check_python()
+    check_switch()
     if platform.machine().lower() not in ("x86_64", "amd64"):
         print("vecfp: C checks skipped (not an x86-64 host)")
         return
@@ -299,6 +350,9 @@ def main():
                     ["-D_CRT_SECURE_NO_WARNINGS", "-DA64_TEST_FMA=%d" % fma, "-I" + os.path.join(KIT, "rt"), "-I" + tmp,
                      os.path.join(tmp, "vecfp_test.c"), os.path.join(tmp, "a64_suyu.c"), "-o", exe], "the driver at " + march)
             r = S.run([exe])
+            if r.returncode == 3:
+                print("vecfp: %s skipped (this CPU is not %s)" % (march, march))
+                continue
             print("\n".join("%s: %s" % (march, l) for l in r.stdout.rstrip().splitlines()))
             if r.returncode:
                 failed.append(march)

@@ -58,7 +58,11 @@ const char *hos_audio_source_name(int cls);
 
 int main(int argc, char **argv) {
     assert(argc == 4);
-    hos_romfs_dir = argv[1];
+    char romfs[1024];
+    if (!strcmp(argv[3], "full")) {
+        snprintf(romfs, sizeof romfs, "%s/romfs_\xe9\x9b\xaa", argv[1]);
+        hos_romfs_dir = romfs;
+    } else hos_romfs_dir = argv[1];
     FILE *f = fopen(argv[2], "rb");   /* the archive as the game holds it, put at 0x10040 of its memory */
     assert(f);
     const size_t n = fread(guest + 0x10040, 1, sizeof guest - 0x10040, f);
@@ -179,7 +183,7 @@ def main():
     plain = zstandard.ZstdCompressor(write_content_size=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        romfs = tmp / "romfs"
+        romfs = tmp / "romfs_雪"
         (romfs / "Pack").mkdir(parents=True)
         (romfs / "Sound/Resource").mkdir(parents=True)
         (romfs / "Pack/ZsDic.pack.zs").write_bytes(plain.compress(sarc([("pack.zsdic", b"other"), ("zs.zsdic", dictionary.as_bytes())])))
@@ -207,7 +211,7 @@ def main():
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]
             sources.append(str(ROOT / "host/posix/win32_posix.c"))
         subprocess.run(command + sources + ["-o", str(exe)] + ([] if os.name == "nt" else ["-lpthread", "-lm", "-ldl"]), check=True)
-        subprocess.run([str(exe), str(romfs), str(tmp / "navi.bars"), "full"], check=True)
+        subprocess.run([str(exe), str(tmp), str(tmp / "navi.bars"), "full"], check=True)
         subprocess.run([str(exe), str(empty), str(tmp / "navi.bars"), "none"], check=True)
 
 

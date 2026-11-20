@@ -10,7 +10,8 @@ since = "0.1"
 doc = """What a mod adds to the game: new items, actors, models, placements in maps and texts, declared once by the \
 mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
 files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
-and no game file has, the same at every start. Callable only from the content module, which has no game and no frames."""
+and no game file has, the same at every start. The declarations are callable only from the content module, which has \
+no game and no frames; a mod's entry imports this module for `read` (the game's data, `content.read`)."""
 ts_types = """
 /** Text in every language (one string), or by language: `en`, `fr`, `es`, `de`, `it`, `nl`, `pl`, `ru`, `pt`, `ja`,
  *  `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`). A language left out has the manifest's

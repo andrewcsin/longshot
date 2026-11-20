@@ -104,6 +104,9 @@ static const char *desired_language(void) {
     else hos_log("oe: language %s (%s)", lang, from);
     return lang;
 }
+/* (longshot) The game's language, as GetDesiredLanguage gives it ("en-US"...): longshot/content's read texts in it
+   (host/modapi/content_read.c). Read on the main thread (the game asks for it first, at its start) */
+const char *hos_game_language(void) { return desired_language(); }
 HLE(_ZN2nn2oe18GetDesiredLanguageEv) {
     uint64_t v = 0;
     memcpy(&v, desired_language(), strlen(desired_language()));

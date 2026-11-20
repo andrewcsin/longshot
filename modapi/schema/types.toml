@@ -1289,3 +1289,13 @@ doc = """Places it at a point of the world from the next frame on: a voice of `p
 are `PlayOptions`' defaults unless it gave its own), one of `playOn` stops following its actor."""
 params = [{ name = "position", type = "Vec3", doc = "The point, in metres." }]
 returns = { type = "bool", doc = "True when it plays; false once it has ended." }
+
+[[record]]
+name = "ReadTextOptions"
+since = "0.1"
+options = true
+doc = """The options of `read.text` and `read.actorName`. Never null: leave a field out instead."""
+fields = [
+  { name = "language", type = "string", doc = """An archive's code (`USen`, `EUfr`, `JPja`...) or a language (`en`, `fr`, \
+`en-GB`, `zh-Hant`); left out, the game's own language (language.txt, the Insert menu's Game language).""" },
+]

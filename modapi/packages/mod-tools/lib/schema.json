@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "356bcf9127f7cf5975d5edf678aa9ab1c5368f9b753817c44b9f7aebbca197f5",
+ "schemaSha256": "84f4a1cf1158b487fa46327d7988fed7b2a56e69e07196dd7e8778f2a5359162",
  "version": "0.1",
  "modules": [
   {
@@ -409,6 +409,14 @@
    "system": false
   },
   {
+   "name": "content.read",
+   "risk": "low",
+   "told": "Can read the names and data of the game's actors and texts",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "items.grant",
    "risk": "medium",
    "told": "Can give you items, and keeps a list of what it gave",
@@ -660,6 +668,22 @@
   },
   {
    "name": "content.place",
+   "kind": "function"
+  },
+  {
+   "name": "content.read",
+   "kind": "namespace"
+  },
+  {
+   "name": "content.read.actorName",
+   "kind": "function"
+  },
+  {
+   "name": "content.read.row",
+   "kind": "function"
+  },
+  {
+   "name": "content.read.text",
    "kind": "function"
   },
   {
@@ -4146,6 +4170,19 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ReadTextOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "language",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -8543,6 +8580,181 @@
       "kind": "string"
      },
      "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "content.read",
+   "module": "longshot/content",
+   "parent": "content",
+   "member": "read",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "row",
+     "path": "content.read.row",
+     "permission": "content.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "content.read.row",
+     "params": [
+      {
+       "name": "table",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "tables",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "text",
+     "path": "content.read.text",
+     "permission": "content.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "content.read.text",
+     "params": [
+      {
+       "name": "file",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "label",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "ReadTextOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ReadTextOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "actorName",
+     "path": "content.read.actorName",
+     "permission": "content.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "content.read.actorName",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "ReadTextOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ReadTextOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
      "callback": null,
      "subscribes": false,
      "cache": null,

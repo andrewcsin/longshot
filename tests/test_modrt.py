@@ -47,12 +47,14 @@ def build(cc, out):
              "-DMINIZ_NO_TIME"]
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
     # (dev.c's watcher thread too: dev mode's file watch; worker.c's pool and the network engine, host/broker_net.c, take
-    #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it, and
-    #  audio_mix.c's decoding thread, the mods' sounds, takes its thread from it too)
+    #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it,
+    #  content_read.c takes its reader thread from it (longshot/content's read), and audio_mix.c's decoding thread, the
+    #  mods' sounds, takes its thread from it too)
     for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
                       ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
                       ("ui_images.o", "host/modapi/ui_images.c"),
                       ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c"),
+                      ("content_read.o", "host/modapi/content_read.c"),
                       ("audio_mix.o", "host/modapi/audio_mix.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
@@ -68,7 +70,8 @@ def build(cc, out):
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
-            "host/png_decode.c", "third_party/miniz/miniz.c"]
+            "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
+            "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-DMODRT_SYSTEM_TEST",
                     "-I", str(ROOT / "host"),
@@ -2523,6 +2526,58 @@ def check_audio(exe, tmp, c):
     c.eq("audio: load() without the permission", mod_lines(lines, "local/audio2"), ["PermissionError"])
     c.true("audio: no permission, no audio of the mod's", "audiousage none" in lines, "\n".join(lines))
 
+CONTENT_READ = r"""
+import { read, item } from "longshot/content";
+import log from "longshot/log";
+const t = async (name, f) => {
+  try { log.info(name + " = " + JSON.stringify(await f())); } catch (e) { log.info(name + " ! " + e.name); }
+};
+t("row", () => read.row("ActorInfo", "Enemy_Octorok"));
+t("norow", () => read.row("ActorInfo", "Nope"));
+t("notable", () => read.row("Nope", "x"));
+t("badtable", () => read.row("../x", "x"));
+t("text", () => read.text("ActorMsg/Enemy.msbt", "Enemy_Octorok_Caption"));
+t("fr", () => read.text("ActorMsg/Enemy.msbt", "Enemy_Octorok_Name", { language: "fr" }));
+t("nofile", () => read.text("ActorMsg/Nope.msbt", "x"));
+t("badfile", () => read.text("../Enemy.msbt", "x"));
+t("name", () => read.actorName("Npc_Mido"));
+t("noname", () => read.actorName("Obj_Pot"));
+t("lang", () => read.actorName("Npc_Mido", { language: "xx" }));
+t("declare", () => item({ id: "A", from: "Obj_B" }));
+"""
+
+
+def check_content_read(exe, tmp, c):
+    """longshot/content's read (host/modapi/content_read.c) in the real runtime: a mod's entry imports longshot/content,
+    its reads answered by the reader thread at a later frame from the RomFS's files; the refusals at the call"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+    import test_mod_content as mc
+    rom = tmp / "romfs"
+    (rom / "RSDB").mkdir(parents=True)
+    (rom / "Mals").mkdir()
+    rows = [{"__RowId": "Enemy_Octorok", "Life": mc.mp.I(4)}, {"__RowId": "Obj_Pot", "Life": mc.mp.I(1)}]
+    (rom / "RSDB" / "ActorInfo.Product.1.rstbl.byml.zs").write_bytes(mc.mp.byml(rows))   # (the test's zs reads it as it is)
+    en = {"ActorMsg/Enemy.msbt": mc.msbt([("Enemy_Octorok_Name", "Octorok"), ("Enemy_Octorok_Caption", "Spits rocks")]),
+          "ActorMsg/Npc.msbt": mc.msbt([("Npc_Mido_Name", "Mido")])}
+    fr = {"ActorMsg/Enemy.msbt": mc.msbt([("Enemy_Octorok_Name", "Octorok rouge")])}
+    (rom / "Mals" / "USen.Product.1.sarc.zs").write_bytes(mc.arch.sarc(en))
+    (rom / "Mals" / "EUfr.Product.1.sarc.zs").write_bytes(mc.arch.sarc(fr))
+    after = ["frames 1", "readwait", "frames 2"]
+    lines = run_direct(exe, tmp, "cread", CONTENT_READ, before=["romfs %s" % rom], grant=("content.read",), imports=False,
+                       after=after)
+    said = sorted(mod_lines(lines, "local/cread"))
+    c.eq("content.read: rows, texts and names read, the refusals at the call", said, sorted([
+        'row = {"Life":4,"__RowId":"Enemy_Octorok"}', "norow = null", "notable ! UnknownNameError",
+        "badtable ! ArgumentError", 'text = "Spits rocks"', 'fr = "Octorok rouge"', "nofile = null",
+        "badfile ! ArgumentError", 'name = "Mido"', "noname = null", "lang ! ArgumentError", "declare ! ContextError"]))
+    c.true("content.read: each file read once and said", sum("content.read: RSDB/ActorInfo" in l for l in lines) == 1
+           and sum("content.read: Mals/USen" in l for l in lines) == 1, "\n".join(lines))
+    lines = run_direct(exe, tmp, "cnoread", CONTENT_READ, before=["romfs %s" % rom], grant=("state.read",), imports=False,
+                       after=after)
+    said = mod_lines(lines, "local/cnoread")
+    c.true("content.read: without the permission, PermissionError", "row ! PermissionError" in said
+           and "declare ! ContextError" in said, "\n".join(said))
+
 
 # ---- source maps: a fault's and a warning's frames named by the mod's .js.map (host/modapi/sourcemap.c) ----
 
@@ -2621,7 +2676,7 @@ def main():
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
-                      check_dev_shift_f8, check_void_null, check_source_maps):
+                      check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):
             if a.only and a.only not in check.__name__:
                 continue
             sub = tmp / check.__name__

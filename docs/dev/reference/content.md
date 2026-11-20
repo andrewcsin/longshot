@@ -77,10 +77,41 @@ own), and `actors.list({ type })` too.
 The content module runs in context `content` (`modapi/schema/api.toml`): its own QuickJS runtime
 (`modrt_create_content`), made once while the game starts (`hos_mods_init`, before the game's first file is opened) and
 destroyed when its module returns. It imports only `longshot`, `longshot/log`, `longshot/content` and the mod's own files
-(`host/modapi/runtime.c` `content_module`); `longshot/content` is refused anywhere else. A mod with `"content"` needs
+(`host/modapi/runtime.c` `content_module`). A mod's entry imports `longshot/content` too, for its `read`
+([below](#reading-the-merged-data)); the declarations' context is `content`, so they are `ContextError` there. A mod with `"content"` needs
 `"runtime": "js"`, the permission `content.add` (medium: "Can add new items, characters and places to your game"), and
 `"multiplayer"` other than `"local"` (what it adds is part of the world). A mod with a content module and no `entry`
 loads with its content only (no script starts).
+
+## Reading the merged data
+
+`longshot/content`'s `read` (`content.read`, spec 9.3; `modapi/schema/content.read.toml`) gives a mod's entry facts from
+the game's data after every mod's changes: `row(table, key)`, `text(file, label, { language })`, `actorName(actor, {
+language })`. The code: `host/mod_read.c` (the formats: a table's rows indexed by key and made JSON from the bytes as they
+are, a message text made plain), `host/modapi/content_read.c` (the calls, the reader thread and the cache). The fake
+game's twin: `FakeContentData` in `modapi/packages/mod-tools/lib/fake-content.js`.
+
+| What | How | Confidence |
+|---|---|---|
+| The file read | The one the RomFS layers serve for its path (`hos_romfs_resolve`: a mod's whole file, a merged or patched copy in `modcache/files/`, a content stage's rows), else the game's own under `hos_romfs_dir`; a table's file is `RSDB/<table>.Product.<n>.rstbl.byml.zs` and a language's `Mals/<code>.Product.<n>.sarc.zs`, the names listed once from the game's RomFS (the last by name where several) | High for the layers (the game's own reads go the same way); a table a mod adds that the game lacks is not listed |
+| A table | A BYML array of dictionaries, each keyed by `__RowId` (the shape the content stage's rows patches write, read on this PC in `ActorInfo`, `GameActorInfo`, `PouchActorInfo`); indexed by key at its first read (some 8,000 rows in `ActorInfo`, a few ms), the row found made JSON straight from the bytes | High |
+| A text | The message file found in the SARC archive, read with `host/mod_text.c` (kept read, 32 files an archive), its label looked up; the text's control tags left out: in the game's UTF-8 files a tag is `0x0E`, u16 group, u16 type, u16 size and its parameters, `0x0F`, u16 group, u16 type its end (read on this PC: `ActorMsg/Enemy.msbt`'s names start with one, group `0xC9`, type `0x0D`, no parameters) | High for the format; what each tag means is not read |
+| An actor's name | `<actor>_Name` in `ActorMsg/PouchContent.msbt`, then `Enemy.msbt`, then `Npc.msbt` (the labels' pattern above: `Enemy_Octorok_Name` is "Octorok" in `USen`) | High for the labels; that the game names every actor so is not claimed (most objects have no label) |
+| The language | `hos_game_language()` (`host/nn_applet.c`: what `GetDesiredLanguage` gives the game, from `HOS_LANGUAGE` or `language.txt`) mapped to its archive (`en-US` USen, `en-GB` EUen, `fr` EUfr, `fr-CA` USfr, `es` EUes, `es-419` USes, `pt-BR` USpt, `de` EUde, `it` EUit, `nl` EUnl, `pl` EUpl, `ru` EUru, `ja` JPja, `ko` KRko, `zh-Hans` CNzh, `zh-Hant` TWzh) | Medium: which archive the game itself opens for each language was not traced in its code; the codes are the archives' names |
+
+**Threads.** A call runs on the main thread at the acquire phase, as every API call: it checks its arguments (a table is
+letters and digits; a message file a path of letters, digits, `_ - .` and `/` with no empty, `.` or `..` part, so nothing
+escapes the archive; a key or label 1 to 255 bytes), lists the tables and archives the first time (two folders' names),
+resolves a mod's own name (`:id`, `owner/name:id`), queues the request (1,024 at most, every mod's) and returns its Promise.
+The reader thread (made at the first call) reads, decompresses (`hos_zs_read`) and indexes the file the first time it is
+asked for and settles the Promise (`lsapi_host_settle`), which the script sees at the next frame's settling. No table is
+parsed inside a mod's callback, where its CPU budget would count it. With no call, there is no thread, no listing and no
+read (gate 5).
+
+**The cache.** Every file read is kept for the session, 64 MiB at most together (the least recently used let go past it,
+read again when asked); a file that cannot be read is said once in the log (`mods: content.read: <file>: why`) and its
+reads are `null` for the session. Each first read is logged with its size and time (`mods: content.read: RSDB/ActorInfo...
+read (1889 KiB, its rows indexed, 4.2 ms)`). It goes with the process.
 
 ## What a game run has to confirm
 
@@ -101,7 +132,10 @@ Forest, with the log open:
 5. What the game does with a placement whose `SRTHash` is not its own rule, and with an actor that has no `Tag` row: the
    pot is there and breaks (no rejection), or not.
 6. A new actor's name in the pouch: the item is kept across a save and a load (the pouch stores the name: 20 bytes here).
-7. With the mod switched off: the pot is gone, the rupee is not given; a save made with the rupee still loads (an unknown
+7. Its name read back: the log's `its name in this game: Seven Rupee` (`read.actorName(":Rupee7")` over the merged
+   `PouchContent.msbt`), and `mods: content.read: Mals/USen.Product.110.sarc.zs read (...)` once; with the Game language
+   row on French, the French name.
+8. With the mod switched off: the pot is gone, the rupee is not given; a save made with the rupee still loads (an unknown
    pouch name: what the game does with it is the question the spec's profiles answer).
 
 ## Not covered, and next

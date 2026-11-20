@@ -1,0 +1,66 @@
+# content.read (longshot/content's `read`): facts from the game's data as the mods left it (spec 9.3's content.read): a
+# row of one of the game's tables by its key, a text by its label, an actor's display name. Read on the host's reader
+# thread from the files the RomFS layers serve after the mods' changes (host/modapi/content_read.c over host/mod_read.c),
+# each file read once a start and kept; every call answers with a Promise. Docs: docs/modding/content.md#reading-the-games-data,
+# docs/dev/reference/content.md#reading-the-merged-data. The fake game: lib/fake-content.js (game.contentData).
+
+[namespace]
+name = "content.read"
+since = "0.1"
+doc = """Facts from the game's data as it is played, after every mod's changes: rows of its tables, texts by label, \
+actors' names. Facts of play, not the game's files: what is read is a value, never bytes. Each answers with a \
+Promise: the first read of a table or a language's texts in a session reads and keeps that file (on a thread of the \
+host's, never the game's), so later reads answer at the next frame. Needs `content.read`."""
+
+[[function]]
+name = "row"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """A row of one of the game's tables (`RSDB/<table>.Product.<n>.rstbl.byml.zs`: `ActorInfo`, `GameActorInfo`, \
+`PouchActorInfo`, `Location`...) by its key (`__RowId`, an actor's name in the actor tables), as a value: \
+dictionaries as objects, arrays as arrays, numbers and strings as they are (a 64-bit number past 2^53 as its decimal \
+text; a hash map's keys as decimal text; binary data as null). Null when the table has no such row; a table the game \
+does not have is UnknownNameError. A mod's own actor is named by its id too (`:id`, `owner/name:id`)."""
+params = [
+  { name = "table", type = "string", doc = "The table's name: letters and digits, as `ActorInfo`." },
+  { name = "key", type = "string", doc = "The row's key: `Enemy_Octorok`." },
+]
+returns = { type = "value", async = true, doc = "The row, or null." }
+throws = ["UnknownNameError"]
+# (a table the game does not have: UnknownNameError with list "tables" and value the argument `table`)
+unknown_name = { list = "tables", param = "table" }
+ts = "row(table: string, key: string): Promise<Value | null>"
+
+[[function]]
+name = "text"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """A text by its label in one of the game's message files (`ActorMsg/Enemy.msbt`), in the game's language or \
+another, as plain text: the game's control tags (colours, icons, the player's name) left out. Null when the file has \
+no such label; a message file the language's archive lacks is null too. A language the game has no archive of is \
+ArgumentError."""
+params = [
+  { name = "file", type = "string", doc = "The message file in the text archive: `ActorMsg/PouchContent.msbt`." },
+  { name = "label", type = "string", doc = "Its label: `Obj_Rupee_Blue_Name`." },
+  { name = "options", type = "ReadTextOptions", optional = true, doc = "The language; left out, the game's own." },
+]
+returns = { type = "value", async = true, doc = "The text, or null." }
+ts = "text(file: string, label: string, options?: ReadTextOptions): Promise<string | null>"
+
+[[function]]
+name = "actorName"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """An actor's display name, as the game names it to the player (`Enemy_Octorok`: "Octorok"): its `_Name` label in \
+`ActorMsg/PouchContent.msbt`, else `ActorMsg/Enemy.msbt`, else `ActorMsg/Npc.msbt`. Null when none of them names it \
+(most objects have no name). A mod's own actor or item by its id too (`:id`, `owner/name:id`)."""
+params = [
+  { name = "actor", type = "string", doc = "The actor's game name: `Enemy_Octorok`, `Obj_Rupee_Blue`." },
+  { name = "options", type = "ReadTextOptions", optional = true, doc = "The language; left out, the game's own." },
+]
+returns = { type = "value", async = true, doc = "The name, or null." }
+ts = "actorName(actor: string, options?: ReadTextOptions): Promise<string | null>"
+

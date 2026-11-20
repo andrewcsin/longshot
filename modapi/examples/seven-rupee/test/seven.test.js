@@ -56,4 +56,11 @@ export default {
     assert.deepEqual(game._grants.map((g) => [g.item, g.key, g.state]), [[RUPEE, "welcome", "given"]]);
     assert.ok(game.logs.some((l) => l.text === "a seven rupee is on its way"));
   },
+
+  "the script reads the rupee's name as the game shows it, its own text included": async (game, assert) => {
+    game.contentData({ texts: { USen: { "ActorMsg/PouchContent.msbt": { Obj_Rupee_Blue_Name: "Blue Rupee" } } } });
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.ok(game.logs.some((l) => l.text === "its name in this game: Seven Rupee"));
+  },
 };

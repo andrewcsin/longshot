@@ -49,7 +49,9 @@ A switch is an environment variable the game reads ([how switches work](referenc
   unicorn, zstandard) are the exception, not a reason to add more; so are the button prompts' (fontTools, Pillow,
   astc-encoder-py, texture2ddecoder: `nx2/prompt_requirements.txt`), for the button prompts (`nx2/prompt_assets.py`,
   `nx2/prompt_draw.py`) and Pillow for the game's icon (`nx2/make_icon.py`, `nx2/game_title.py`), at build time. Line
-  endings are LF (`.gitattributes`; `*.bat` files are CRLF).
+  endings are LF (`.gitattributes`; `*.bat` files are CRLF). A pin changed in `requirements.txt` needs
+  `python -I scripts/python_lock.py`, which writes the wheels' SHA-256s into `requirements-lock.txt` for the Python that
+  releases ship.
 - **`third_party/` is not modified.** Its parts are upstream copies with their notices in `PROVENANCE.md`. A fix goes
   outside them, in a new folder with its own provenance note. For a deliberate refresh from upstream, say so in the
   part's note and run `python -I scripts/check_third_party.py --update <part>` in the same commit.

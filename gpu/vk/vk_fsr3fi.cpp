@@ -194,7 +194,7 @@ struct Constants {
     float min_max_luminance[2];
     float tan_half_fov;
     /// (longshot) AMD's _pad1: the made frame's place between the frame before (0) and this one (1), which the patched
-    /// passes read (scripts/fsr3_shaders.py FI_PATCHES; AMD's own fix it at 0.5)
+    /// passes read (scripts/shaders.py FI_PATCHES; AMD's own fix it at 0.5)
     float interpolation_t;
     float jitter[2];
     float motion_vector_scale[2];
@@ -244,9 +244,12 @@ static_assert(sizeof(OfSpdConstants) == 32, "cbOF_SPD must match the SDK's layou
 // ---- state ----
 
 constexpr uint32_t kMaxMade = kFsr3fiMaxMade;   ///< made frames between two of the game's (vk_fsr3fi.h)
-/// (longshot) cbFI's dispatchFlags bit the patched interpolation reads: the HUD kept where it is (scripts/fsr3_shaders.py
+/// (longshot) cbFI's dispatchFlags bit the patched interpolation reads: the HUD kept where it is (scripts/shaders.py
 /// FI_PATCHES, KeepStaticPixels). AMD's own bits are 0 to 2, its debug views, which this backend never sets
 constexpr uint32_t kKeepStatic = 1u << 16;
+/// (longshot) And the bit that says the colour's alpha marks the HUD (Inputs::hud_mask; HudMaskInAlpha in the patched
+/// passes): the HUD known, not guessed
+constexpr uint32_t kHudMask = 1u << 17;
 constexpr uint32_t kOfLevels = 7;       ///< advancedAlgorithmIterations in ffx_opticalflow.cpp
 constexpr uint32_t kOfBlockSize = 8;    ///< opticalFlowBlockSize, likewise
 constexpr uint32_t kPyramidMips = 13;   ///< the mip UAVs the two inpainting pyramid passes declare
@@ -324,6 +327,7 @@ struct State {
     bool first_frame = true;
     uint64_t sequence = 0;               ///< Inputs::sequence of the frame kept as the previous source
     bool native_pq = false;
+    bool hudless = false;                ///< the previous source was a HUD-less colour (Inputs::present)
     float max_luminance = 1.0f;
     bool in_general = false;             ///< the UNDEFINED -> GENERAL barriers have been recorded
 };
@@ -336,9 +340,8 @@ constexpr VkImageSubresourceRange ALL_LEVELS{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_RE
 /// The made frames of Frame generation by this backend: at FSR 3.1 FG on the Frame generation by row (the default where DLSS
 /// FG cannot run) all of them, and at DLSS FG where NVIDIA DLSS Frame Generation does not make them (vk_framegen.cpp asks it
 /// first: Frame generation's Auto), at any multiplier. Built-in FG on the row: the renderer's own blend. RX_VK_FSR_FG=1 asks for it over the row, =0 never.
-/// It was opt-in (RX_VK_FSR_FG=1, 2x only) while it moved the HUD with the scene, as this game draws its HUD into the same
-/// picture and has no HUD-less colour: smeared HUD, a ghost trail behind Link, a see-through rectangle (#1635 and seven
-/// duplicates, 2026-11-10). The patched passes keep it where it is (kKeepStatic; RX_VK_FSR_FG_HUD=0: AMD's as they were).
+/// AMD's passes move the HUD with the scene, as this game draws its HUD into the same picture and has no HUD-less colour:
+/// smeared HUD, a ghost trail behind Link, a see-through rectangle. The patched passes keep it where it is (kKeepStatic; RX_VK_FSR_FG_HUD=0: AMD's as they were).
 uint32_t asked() {
     static const int env = []() {
         const char* e = getenv("RX_VK_FSR_FG");
@@ -893,8 +896,11 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     }
 
     const float max_luminance = in.native_pq ? in.max_luminance : 1.0f;
+    // (a frame HUD-less after one with the HUD, or the other way: the previous source is not the same kind of colour)
+    const bool hudless = in.present != VK_NULL_HANDLE;
     const bool reset = in.reset || g.first_frame || in.sequence != g.sequence + 1 ||
-                       g.native_pq != in.native_pq || g.max_luminance != max_luminance;
+                       g.native_pq != in.native_pq || g.max_luminance != max_luminance || g.hudless != hudless;
+    g.hudless = hudless;
     g.first_frame = false;
     if (g.native_pq != in.native_pq || g.max_luminance != max_luminance)
         logf("vk: fsr3fi: captured present %s, SDK luminance maximum %.0f; colour history reset",
@@ -917,14 +923,18 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     k.reset = reset ? 1 : 0;
     memcpy(k.device_to_view_depth, in.camera.device_to_view_depth, sizeof k.device_to_view_depth);
     k.delta_time = in.frame_time_ms;
-    k.hudless_attached_factor = 0;   // (one colour, with whatever the game drew on it)
+    // (HUD-less: color is the picture before the HUD and in.present the frame on top of it; else one colour, with whatever
+    // the game drew on it)
+    k.hudless_attached_factor = hudless ? 1 : 0;
     k.distortion_field_size[0] = 1, k.distortion_field_size[1] = 1;
     // GetOpticalFlowSize() in the GLSL reads this back as (1 / scale) / block size, so the scale is
     // the reciprocal of the display size and nothing else; it is also what turns a flow vector in
     // luma pixels into the UV motion the vector field packs.
     k.optical_flow_scale[0] = 1.0f / (float)uw, k.optical_flow_scale[1] = 1.0f / (float)uh;
     k.optical_flow_block_size = (int32_t)kOfBlockSize;
-    k.dispatch_flags = keep_static_flag();   // (no debug view, no debug bar; the HUD kept where it is)
+    // (no debug view, no debug bar; the HUD kept where it is: marked in the colour's alpha, or else guessed)
+    // (HUD-less: no HUD in either source to keep, and AMD's inpainting lays this frame's over the made one)
+    k.dispatch_flags = hudless ? 0u : keep_static_flag() | (keep_static_flag() && in.hud_mask ? kHudMask : 0u);
     k.max_render_size[0] = rw, k.max_render_size[1] = rh;
     k.optical_flow_half_res_mode = 0;
     k.num_instances = 1;
@@ -1133,7 +1143,7 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
         record_pass(cmd, P_FI_RECONSTRUCT_AND_DILATE, res, 6, render_x, render_y);
     }
     // (longshot) The SDK makes one frame, the midpoint, from here on. This makes `count` of them, each at its own t
-    // (scripts/fsr3_shaders.py FI_PATCHES: the patched passes read it from cbFI): everything above, the flow and the
+    // (scripts/shaders.py FI_PATCHES: the patched passes read it from cbFI): everything above, the flow and the
     // dilated inputs, is once a game frame and shared by them; the vector fields, the made frame's depth, the disocclusion
     // mask and the frame itself depend on t, so each made frame runs them again, from the setup that zeroes them.
     // A reset makes none (nothing to interpolate from), but its setup still runs once: it is what sets the frame counter
@@ -1216,10 +1226,11 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
                                  pyramid(10), pyramid(11), pyramid(12), cb, cb_frame_pyramid};
             record_pass(cmd, P_FI_INPAINTING_PYRAMID, res, 17, frame_groups[0], frame_groups[1]);
         }
-        {   // The present backbuffer and the interpolation source are the same image here: this game has
-            // no separate HUD-less colour, so there is nothing to take the HUD from (the patched interpolation keeps
-            // it where it is instead: kKeepStatic).
-            const Resource res[]{tex(g.of_scd_output), tex(g.fi_inpainting_pyramid), color, color,
+        {   // The present backbuffer (binding 2) and the interpolation source (3). HUD-less (Inputs::present): the frame
+            // with its HUD, laid over the made frame where it differs from the source. Else the same image: there is
+            // nothing to take the HUD from (the patched interpolation keeps it where it is instead: kKeepStatic).
+            const Resource present = hudless ? Resource{in.present} : color;
+            const Resource res[]{tex(g.of_scd_output), tex(g.fi_inpainting_pyramid), present, color,
                                  out, cb};
             record_pass(cmd, P_FI_INPAINTING, res, 6, display_x, display_y);
         }
@@ -1251,5 +1262,17 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
 VkImage made_image(uint32_t i) { return i < g.ready ? g.made[i].image : VK_NULL_HANDLE; }
 
 void reset() { g.first_frame = true; }
+
+void release() {
+    if (g.ready) {
+        size_t n = 0;
+        for (Image* t : all_images()) n += t->image != VK_NULL_HANDLE, drop_image(*t);
+        for (Image& t : g.made) n += t.image != VK_NULL_HANDLE, drop_image(t);
+        g.ready = 0;
+        g.width = g.height = g.render_width = g.render_height = 0;
+        logf("vk: fsr3fi: frame generation off: its %zu images let go", n);
+    }
+    if (!dead.empty()) free_dead();
+}
 
 } // namespace mkwvk::fsr3fi

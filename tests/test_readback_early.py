@@ -17,10 +17,9 @@ after the writer. Cut from the source and run:
     not done; the whole submission otherwise (writer not known, only mirrored pages pending, the part not found); none for a
     range RX_VK_READBACK_LATE reads late;
   - unset: on without mirrors and off with them; =0 off; asked for, on with mirrors too;
-  - with RX_VK_PARALLEL=2 or more the switch is left off (a segment's part never reaches the recordings' timeline);
   - the wiring: note_direct_write notes every in-place write; the early wait comes before the choice of the usual wait, which
     it replaces only when it waited; the replay ends a part after an op that asked, at least RX_VK_READBACK_EARLY_GAP draws
-    into it, maybe_split still ends one every RX_VK_CHUNK draws, and a draw of a program that writes storage buffers builds
+    into it, maybe_split still ends one where the game ends its render pass (from RX_VK_PART_MIN draws, at RX_VK_PART_MAX at the latest), and a draw of a program that writes storage buffers builds
     its descriptors;
   - RX_VK_LOG_EARLY_CHECK (a diagnostic): words changed after a read let go early, by whether the CPU wrote a page they are on
     (ec_compare, a word across a page's end included), the CPU's pages by interval and the second full collection begun after a
@@ -60,6 +59,8 @@ MEMORY = r"""
 #include <vector>
 constexpr uint64_t kPageShift = 12, kChunkPages = 16, kPages = 1024;
 #include "readback_early.h"   // (and its rule; with compat/longshot_env.h's env_on)
+#include "page_marks.h"   // (wb_ever, which wb_pages_note marks: invalidate_quick)
+using mkwvk::PageMarks;
 static void logf(const char*, ...) {}
 static struct { struct { char deviceName[256]; } props; } dev = {{""}};   // (the device's name: not asked; the pools' mirror is)
 static bool replay_render_thread_on() { return false; }
@@ -82,6 +83,7 @@ bool memory_readback_early_active();
 namespace {
 /* PAGES */
 std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0};
+/* REC_PART */
 }  // namespace
 /* WRITERS */
 static int failures;
@@ -230,7 +232,7 @@ static Host host_v;
 static Host* host = &host_v;
 static std::atomic<int64_t> st_early_waits{0}, st_early_ns{0}, st_early_whole{0};
 static std::atomic<int64_t> st_early_rec{0}, st_early_rec_ns{0}, st_early_rec_late{0};
-static const bool unforced = true, by_part = true;
+static const bool unforced = true;
 static int failures;
 static void check(bool ok, const char* what) {
     std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
@@ -306,13 +308,8 @@ static void check(bool ok, const char* what) {
     std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
     failures += !ok;
 }
-int main(int argc, char** argv) {
+int main() {
     double ms = -1;
-    if (argc > 1 && !std::strcmp(argv[1], "off")) {   // (RX_VK_READBACK_EARLY_RECORDED=0)
-        rec_open(5);
-        check(early_recorded_wait(5, &ms) && ms == 0, "RX_VK_READBACK_EARLY_RECORDED=0: no wait for its own recording");
-        return failures ? 1 : 0;
-    }
     check(early_recorded_wait(7, &ms) && ms == 0, "no recording open: no wait");
     rec_open(7);
     check(early_recorded_wait(8, &ms) && ms == 0, "another submission's recording open: no wait");
@@ -532,14 +529,14 @@ def main():
     a = p.parse_args()
     memory = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    pages = between(memory, "std::mutex wb_pages_mu;", "} // namespace\n/// The newest write-back value")
+    pages = between(memory, "std::mutex wb_pages_mu;", "} // namespace\n/// (longshot) Whether any page of")
     writers = between(memory, "namespace {\nthread_local uint32_t wr_what = 0;", "/// (RX_VK_LOG_RB_WRITERS) the writers of a range's pages")
     inv = block(replay, "void invalidate(uint64_t gpu, uint64_t size) {")
     if inv.index("rb_diag_finish(rbd, v);") > inv.index("rb_diag_done(gpu, size, rbd, d / 1e6, line);"):
         raise SystemExit("FAIL: diagnostic snapshot precedes the whole-submission wait")
     diag = block(replay, "void rb_diag_wait(")
     if "rb_diag_early_part(early, part, early_allowed)" not in diag or \
-            "rb_diag_wait(gpu, size, rbd, whole, part, unforced && by_part && whole > completed())" not in inv:
+            "rb_diag_wait(gpu, size, rbd, whole, part, unforced && whole > completed())" not in inv:
         raise SystemExit("FAIL: diagnostic does not use the actual early-wait target and eligibility")
     early = between(inv, "bool early_done = false;", "if (early_done) {")
     # (the writer's part is chosen only once its submission is recorded to its end: a read let go while the rest was recorded took
@@ -619,8 +616,8 @@ def main():
             raise SystemExit("FAIL: %s finishes a recording without closing its RX_VK_LOG_RB_WRITERS span" % where)
     if replay.count("finish_recording(") != replay.count("rb_span_close(), finish_recording(") + 2:   # (+ its declaration, definition)
         raise SystemExit("FAIL: a recording is finished without closing its RX_VK_LOG_RB_WRITERS span")
-    if "++part_work < every" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
-        raise SystemExit("FAIL: maybe_split no longer ends a part by its count")
+    if "++part_work < need" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
+        raise SystemExit("FAIL: maybe_split no longer ends a part only from RX_VK_PART_MIN draws on (RX_VK_PART_FIRST for a first part)")
     # (the end after a writer: at once, or at the next plain draw where a part ends only there, RX_VK_SPLIT_BEFORE_DRAW;
     # tests/test_early_split_before_draw.py runs it)
     ends = block(replay, "void early_split(VkCommandBuffer& cmd) {")
@@ -635,10 +632,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="readback-early-") as tmp:
         tmp = Path(tmp)
         mem_src, mem_exe = tmp / "memory.cpp", tmp / ("memory.exe" if os.name == "nt" else "memory")
-        mem_src.write_text(MEMORY.replace("/* PAGES */", pages).replace("/* WRITERS */", writers), encoding="utf-8")
+        rec_part = between(memory, "std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0};", "void note_in_place_read(")
+        mem_src.write_text(MEMORY.replace("/* PAGES */", pages).replace("/* REC_PART */", rec_part)
+                           .replace("/* WRITERS */", writers), encoding="utf-8")
         env_on = dict(os.environ, RX_VK_READBACK_EARLY="1")
         env_unset = {k: v for k, v in os.environ.items()
-                     if k not in ("RX_VK_READBACK_EARLY", "RX_VK_LOG_RB_WRITERS", "TEST_EARLY_MIRRORS", "RX_VK_PARALLEL")}
+                     if k not in ("RX_VK_READBACK_EARLY", "RX_VK_LOG_RB_WRITERS", "TEST_EARLY_MIRRORS")}
         env_off = dict(env_unset, RX_VK_READBACK_EARLY="0")
         run(a.cxx, mem_src, mem_exe, ["on"], env_on)
         for args, env, what in ((["off"], env_off, "with the switch off (=0)"),
@@ -649,11 +648,6 @@ def main():
             print(r.stdout, end="")
             if r.returncode:
                 raise SystemExit("FAIL: %s\n%s" % (what, r.stderr))
-        env_par = dict(env_on, RX_VK_PARALLEL="3")   # (a parallel replay's segments: their parts never reach the timeline)
-        r = subprocess.run([str(mem_exe), "off"], capture_output=True, text=True, timeout=60, env=env_par)
-        print(r.stdout, end="")
-        if r.returncode:
-            raise SystemExit("FAIL: with RX_VK_PARALLEL=3 the switch is not left off\n" + r.stderr)
         choice_src, choice_exe = tmp / "choice.cpp", tmp / ("choice.exe" if os.name == "nt" else "choice")
         choice_src.write_text(CHOICE.replace("/* EARLY */", early), encoding="utf-8")
         run(a.cxx, choice_src, choice_exe)
@@ -665,13 +659,7 @@ def main():
         rec_src.write_text(RECORDED.replace("/* OPEN */", between(replay, "std::atomic<uint64_t> rec_open_tag{0};", "void rec_close();"))
                            .replace("/* CLOSE */", between(replay, "void rb_release_close(uint64_t value);   // (RX_VK_LOG_RB_WRITERS",
                                                              "static void wait_rec_seq(")), encoding="utf-8")
-        env_rec = {k: v for k, v in os.environ.items() if k != "RX_VK_READBACK_EARLY_RECORDED"}
-        run(a.cxx, rec_src, rec_exe, env=env_rec)
-        r = subprocess.run([str(rec_exe), "off"], capture_output=True, text=True, timeout=60,
-                           env=dict(env_rec, RX_VK_READBACK_EARLY_RECORDED="0"))
-        print(r.stdout, end="")
-        if r.returncode:
-            raise SystemExit("FAIL: RX_VK_READBACK_EARLY_RECORDED=0\n" + r.stderr)
+        run(a.cxx, rec_src, rec_exe)
         probe_src, probe_exe = tmp / "probe.cpp", tmp / ("probe.exe" if os.name == "nt" else "probe")
         probe_src.write_text(PROBE.replace("/* PROBE */", between(replay, "struct RbRelease {",
                                                                   "/// (longshot) invalidate's wait for a write-back's value")),

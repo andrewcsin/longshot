@@ -1,5 +1,5 @@
-"""gpu/vk/menu_i18n.h, the Insert menu's translations: every table's texts are the menu's own (vk_menu.cpp writes each
-English text), every translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu
+"""gpu/vk/menu_i18n.h, the Insert menu's translations: every table's texts are the menu's own (vk_menu.cpp and its modules,
+gpu/vk/menu/, write each English text), every translation keeps its text's printf conversions in order and its leading and trailing spaces (the menu
 joins pieces), and the language list holds what vk_menu_i18n.cpp expects. The controls and Automatic prompt hints
 must remain present in every translated table. No game, no compiler.
 
@@ -7,7 +7,11 @@ Run with: python -I tests/test_menu_i18n.py
 """
 from pathlib import Path
 import re
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_sources  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
@@ -31,23 +35,25 @@ def tables():
     for name, body in re.findall(r'inline constexpr Entry (k\w+)\[\] = \{\n(.*?)\n\};', src, re.S):
         pairs = re.findall(r'^    \{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\},$', body, re.M)
         out[name] = pairs
-    langs = re.findall(r'^    \{"([\w-]+)", "((?:[^"\\]|\\.)*)", (\w+), (\d+)\},$', src, re.M)
+    # (English's row {"en", "English", nullptr, 0}; the others lang(code, name, table), whose count is the table's length)
+    langs = re.findall(r'^    (?:\{|lang\()"([\w-]+)", "((?:[^"\\]|\\.)*)", (\w+)(?:, (\d+)\}|\)),$', src, re.M)
     return out, langs
 
 
 class MenuI18nTests(unittest.TestCase):
     def setUp(self):
         self.tables, self.langs = tables()
-        menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-        self.menu = set(c_strings(menu))
+        self.menu = set(c_strings(menu_sources()))   # (vk_menu.cpp's texts and its modules', gpu/vk/menu/: #1633)
 
     def test_languages(self):
-        self.assertEqual(self.langs[0][:3], ("en", "English", "nullptr"))
+        self.assertEqual(self.langs[0], ("en", "English", "nullptr", "0"))
         codes = [code for code, _, _, _ in self.langs]
         self.assertEqual(len(codes), len(set(codes)), "a language listed twice")
         for code, _, table, count in self.langs[1:]:
             self.assertIn(table, self.tables, code)
-            self.assertEqual(len(self.tables[table]), int(count), "%s: its count is not its table's" % code)
+            # (tests/test_menu_i18n_count.py checks the counts as compiled)
+            self.assertEqual(count, "", "%s: a count written by hand, not lang()'s, its table's length" % code)
+        self.assertEqual(sorted(table for _, _, table, _ in self.langs[1:]), sorted(self.tables), "a table no language reads")
 
     def test_texts_are_the_menus(self):
         for table, pairs in self.tables.items():
@@ -106,7 +112,7 @@ class MenuI18nTests(unittest.TestCase):
                 with self.subTest(table=table, text=text):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
-        source = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+        source = (VK / "menu" / "audio.cpp").read_text(encoding="utf-8")   # (the Audio module's, #1633)
         self.assertIn('std::string(i18n::tr("Selected output"))', source)
         self.assertIn('+ i18n::tr(" (not connected)")', source)
 

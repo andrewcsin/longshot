@@ -96,9 +96,10 @@ typedef struct {
     int merged, inner_lost;                 /* its archives served as one with other mods' copies; the files in them a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     int exefs_switched;                     /* those of exefs_built the game switches at a start (mod_switch.c) */
-    int order_waits;                        /* (longshot) it and a switched mod that writes the same bytes are in another order
-                                               than at the build: the game keeps the build's (switch_order) */
-    char order_with[96], order_winner[96];  /* the other mod, and the one whose bytes the game has there */
+    int order_waits;                        /* (longshot) how many mods it and a switched mod write the same bytes with, in
+                                               another order than at the build: the game keeps the build's (switch_order) */
+#define ORDER_PAIRS 4                       /* (the ones said; one mod can meet several, a switched one and a built-in one) */
+    char order_with[ORDER_PAIRS][96], order_winner[ORDER_PAIRS][96];   /* each other mod, and the one whose bytes are there */
     char exefs_note[160];
     char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     /* its code modules (exefs/subsdk0..9: exefs_module 1), by the build's list as its patch files: built in, not in the game yet,
@@ -1277,6 +1278,26 @@ static void exefs_status(const char *game_dir) {
    has them the other way round now, the game cannot follow it without a build (the versions for that order were never made):
    it keeps the build's order, and the Mods tab and the log say so for both, "waits for a build" (Modding API spec 5.4), never a
    silent mismatch. The table has each place's writers together, in the build's order, after every place's game byte */
+static int order_met(const Mod *m, const Mod *other) {
+    for (int k = 0; k < m->order_waits && k < ORDER_PAIRS; k++)
+        if (!strcmp(m->order_with[k], other->name)) return 1;
+    return 0;
+}
+
+/* (both ways: each says the other, and whose bytes the game keeps; a mod can meet several, each said once) */
+static void order_pair(Mod *a, Mod *b, const Mod *winner) {
+    Mod *pair[2] = {a, b};
+    for (int i = 0; i < 2; i++) {
+        Mod *m = pair[i], *other = pair[1 - i];
+        if (order_met(m, other)) continue;
+        if (m->order_waits < ORDER_PAIRS) {
+            snprintf(m->order_with[m->order_waits], sizeof m->order_with[0], "%s", other->name);
+            snprintf(m->order_winner[m->order_waits], sizeof m->order_winner[0], "%s", winner->name);
+        }
+        m->order_waits++;
+    }
+}
+
 static void switch_order(void) {
     for (uint32_t i = 0; i < switch_writes;) {
         uint32_t j = i + 1;
@@ -1288,12 +1309,8 @@ static void switch_order(void) {
                 const int ma = switch_owner[sa], mb = switch_owner[sb];
                 if (ma < 0 || mb < 0 || ma < mb) continue;
                 Mod *first = &mods[ma], *later = &mods[mb];   /* (later in the build's list: its bytes are the ones there) */
-                if (!strcmp(first->order_with, later->name)) continue;   /* (said for this pair already) */
-                first->order_waits = later->order_waits = 1;
-                snprintf(first->order_with, sizeof first->order_with, "%s", later->name);
-                snprintf(later->order_with, sizeof later->order_with, "%s", first->name);
-                snprintf(first->order_winner, sizeof first->order_winner, "%s", later->name);
-                snprintf(later->order_winner, sizeof later->order_winner, "%s", later->name);
+                if (order_met(first, later)) continue;   /* (said for this pair already) */
+                order_pair(first, later, later);
                 hos_log("mods: %s and %s write the same bytes of the game's code or data (main+%X), and the list has them in "
                         "another order than when the game was built: the game keeps the build's order (%s's bytes) until it is "
                         "built again", later->name, first->name, (unsigned)switch_write_off[a], later->name);
@@ -1312,12 +1329,8 @@ static void switch_order(void) {
             const int s = switch_owner[sw];
             if (b->meets[k].over ? i > s : i < s) continue;   /* (in the build's order still) */
             Mod *other = &mods[s], *winner = b->meets[k].over ? b : other;
-            if (!strcmp(b->order_with, other->name)) continue;   /* (said for this pair already) */
-            b->order_waits = other->order_waits = 1;
-            snprintf(b->order_with, sizeof b->order_with, "%s", other->name);
-            snprintf(other->order_with, sizeof other->order_with, "%s", b->name);
-            snprintf(b->order_winner, sizeof b->order_winner, "%s", winner->name);
-            snprintf(other->order_winner, sizeof other->order_winner, "%s", winner->name);
+            if (order_met(b, other)) continue;   /* (said for this pair already) */
+            order_pair(b, other, winner);
             hos_log("mods: %s (built into the game) and %s (switched) write the same bytes of the game's code or data, and the list "
                     "has them in another order than when the game was built: the game keeps the build's order (%s's bytes) until "
                     "it is built again", b->name, other->name, winner->name);
@@ -1999,9 +2012,12 @@ static void mod_text(Mod *m) {
     if ((patches_in || modules_in) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
         ADD("Off: its files and cheats are not used, but its code (%s) stays in the game until the next build (Longshot Builder). ",
             !modules_in ? "ExeFS patches" : !patches_in ? "code modules" : "ExeFS patches and code modules");
-    if (m->order_waits)
+    for (int o = 0; o < m->order_waits && o < ORDER_PAIRS; o++)
         ADD("It and %s write the same bytes, and their order changed since the game was built: the game keeps the build's order "
-            "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with, m->order_winner);
+            "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with[o], m->order_winner[o]);
+    if (m->order_waits > ORDER_PAIRS)
+        ADD("It and %d more mods write the same bytes in another order than at the build (the log names them). ",
+            m->order_waits - ORDER_PAIRS);
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
     if (m->exefs_bad && !m->hooked) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
     if (m->exefs_said[0]) ADD("ExeFS: %s. ", m->exefs_said);

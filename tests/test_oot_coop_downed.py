@@ -1170,7 +1170,8 @@ def hook_checks(root):
     policy = world[world.index("static uint32_t policy_before("):]
     policy = policy[:policy.index("\n}\n")]
     assert "if (hos_oot_coop_downed_life(ch, &answer)) return answer;" in policy, "the Life policy does not ask the downed guard"
-    assert policy.index("hos_oot_coop_downed_life(ch, &answer)") < policy.index("pol_get(ch->owner, &s)"), "the Life policy asks the downed guard after the world's table"
+    assert policy.index("hos_oot_coop_downed_life(ch, &answer)") < policy.index("!pol_get(ch->owner, &s)"), \
+        "the Life policy asks the downed guard after the world's table (the step test switch's trace may read the table before it: it answers nothing)"
     assert hits.count("policy_asked()") == 2 and "static int policy_asked(void)" in hits and "H.guard_on" in hits, "the hits layer does not ask the policy for either reason"
     view = native[native.index("void hos_oot_free_view("):]
     view = view[:view.index("\n}\n")]

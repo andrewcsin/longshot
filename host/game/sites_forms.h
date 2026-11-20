@@ -44,6 +44,8 @@ HOS_SITE_FORM("heap.gpuAllocOther", HOS_FORM_REPLACE, 0, "x1:ptr:request x2:u64:
 HOS_SITE_FORM("horse.jumpStep", HOS_FORM_BRANCH, 0, "s10:f32:step")
 HOS_SITE_FORM("items.pouchAdd", HOS_FORM_ENTRY, 0, "x1:ptr:name w3:i32:count w4:u32:reason")
 HOS_SITE_FORM("items.pouchAdded", HOS_FORM_RETURN, 0, "w0:u32:added")
+HOS_SITE_FORM("menu.buttonWait", HOS_FORM_ENTRY, 0, "x0:ptr:wait")
+HOS_SITE_FORM("menu.buttonWaitNoDecideAnim", HOS_FORM_ENTRY, 0, "x0:ptr:wait")
 HOS_SITE_FORM("menu.focus", HOS_FORM_ENTRY, 0, "x0:ptr:screen x1:ptr:pane x30:u64:lr")
 HOS_SITE_FORM("menu.update", HOS_FORM_ENTRY, 0, "x0:ptr:screen")
 HOS_SITE_FORM("movie.frameCount", HOS_FORM_REPLACE, 0, "x20:ptr:player w8:u32:count")

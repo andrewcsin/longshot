@@ -41,11 +41,12 @@ How to do one thing, each starting with an example:
 - [Input](input.md): actions the player binds, the controller, a filter on what the game reads, rumble, the mouse.
 - [Camera](camera.md): the view each frame, an override, and the pause and HUD a photo mode asks for.
 - [Actors](actors.md): the game's live actors, their handles and events, and changing them.
+- [Behaviour](behaviour.md): scripted components (a behaviour of your own for a type of actor) and behaviour trees.
 - [Items](items.md): checks, items reaching the inventory, and giving items.
 - [Rules](rules.md): data rules for damage, an actor's life and rewards, applied by the game on its own threads.
 - [Writes](writes.md): changing the game's flags and Link's values, and what a write means for a save.
 - [The game's moments](game-events.md): maps loading, saves, flags changing, the pause.
-- [Content](content.md): adding items, actors, models, placements, texts and flags.
+- [Content](content.md): adding items, actors (and their components), models, placements, texts and flags.
 - [Audio](audio.md): the mod's own sounds, played as they are or placed in the world.
 - [World drawing](world.md): lines, boxes, rings and billboards inside the 3D scene.
 - [Screen effects](gfx.md): a GLSL shader over the picture.

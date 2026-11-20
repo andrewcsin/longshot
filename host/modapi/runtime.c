@@ -514,6 +514,7 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
     if (parent) m->heap.shared = &parent->heap, m->heap.limit = parent->heap.limit;
     m->exports_ns = JS_UNDEFINED;
     m->js_together = JS_UNDEFINED;
+    m->js_behaviour = JS_UNDEFINED;
     m->deliver = JS_UNDEFINED;
     m->display = JS_UNDEFINED;
     m->make_error = JS_UNDEFINED;
@@ -675,7 +676,8 @@ void modrt_free_values(ModRt *m) {
     for (int i = 0; i <= LSAPI_HANDLE_COUNT; i++)
         JS_FreeValue(m->cx, m->handle_proto[i]), m->handle_proto[i] = JS_UNDEFINED;
     JS_FreeValue(m->cx, m->js_modules);
-    m->js_modules = JS_UNDEFINED;
+    JS_FreeValue(m->cx, m->js_behaviour);
+    m->js_modules = m->js_behaviour = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value), m->cache[i].value = JS_UNDEFINED;
     for (int i = 0; i < MODRT_KEYED; i++) JS_FreeValue(m->cx, m->keyed[i].value), m->keyed[i].value = JS_UNDEFINED;
     /* (a Promise never settled stays pending: nothing of the mod's runs after its stop) */

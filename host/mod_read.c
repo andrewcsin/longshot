@@ -379,6 +379,23 @@ int mod_read_table_row(const ModReadTable *t, const char *key, size_t klen, char
     return 1;
 }
 
+int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, const char **why) {
+    *json = NULL, *len = 0;
+    Doc x;
+    uint32_t root = 0;
+    if (!doc_open(&x, data, n, &root, why)) return -1;
+    if (!root || !fits(&x, root, 4) || (data[root] != 0xC0 && data[root] != 0xC1)) return *why = "its root is no container", -1;
+    Out o = {0};
+    container(&x, &o, root, 0);
+    if (o.failed) {
+        free(o.b);
+        *why = o.failed == 1 ? "out of memory" : o.failed == 2 ? "it is over 256 KiB as JSON" : "it is broken or nested too deep";
+        return -1;
+    }
+    *json = o.b, *len = o.n;
+    return 1;
+}
+
 int mod_read_table_rows(const ModReadTable *t) { return t ? t->nrows : 0; }
 size_t mod_read_table_bytes(const ModReadTable *t) { return t ? t->doc.n + (size_t)t->nrows * sizeof *t->rows : 0; }
 

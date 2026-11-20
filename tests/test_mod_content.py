@@ -96,9 +96,10 @@ static int put(const char *rel, const uint8_t *data, size_t n, const char *from,
     else save(p, data, n);
     return 1;
 }
-static char *read_rel(const char *rel, size_t *n, void *ctx) {
+static char *read_rel(const char *rel, size_t *n, void *ctx) {   /* ("pack:<actor>": <dir>/donor-<actor>.sarc) */
     char p[1024];
-    snprintf(p, sizeof p, "%s/%s", (const char *)ctx, rel);
+    if (!strncmp(rel, "pack:", 5)) snprintf(p, sizeof p, "%s/donor-%s.sarc", (const char *)ctx, rel + 5);
+    else snprintf(p, sizeof p, "%s/%s", (const char *)ctx, rel);
     return load(p, n);
 }
 static void failed(int use, int op, const char *why, void *ctx) { (void)ctx; printf("failed %d %d %s\n", use, op, why); }
@@ -193,6 +194,27 @@ int main(int argc, char **argv) {
         printf("made %zu\n", on);
         return 0;
     }
+    if (!strcmp(argv[1], "component") && argc == 5) {   /* component <pack> <actor> <ref>: content.read's component */
+        size_t n = 0, jn = 0;
+        char *pack = load(argv[2], &n), file[300], why[300], *json = NULL;
+        const char *jwhy = NULL;
+        Byml doc;
+        if (!mod_content_component((const uint8_t *)pack, n, argv[3], argv[4], &doc, file, sizeof file, why, sizeof why))
+            return printf("none %s\n", why), 0;
+        size_t bn = 0;
+        uint8_t *bytes = byml_write(&doc, &bn);
+        if (!bytes || mod_read_doc_json(bytes, bn, &json, &jn, &jwhy) < 0) return printf("failed %s\n", jwhy ? jwhy : "write"), 0;
+        printf("file %s\ncomponent %s\n", file, json);
+        free(json), free(bytes), byml_free(&doc), free(pack);
+        return 0;
+    }
+    if (!strcmp(argv[1], "uses") && argc == 4) {   /* uses <pack> <ref>: what a removal is refused by */
+        size_t n = 0;
+        char *pack = load(argv[2], &n), node[120], file[200];
+        const int r = mod_content_tree_uses((const uint8_t *)pack, n, argv[3], node, sizeof node, file, sizeof file);
+        printf(r ? "used %s %s\n" : "unused\n", node, file);
+        return 0;
+    }
     if (!strcmp(argv[1], "row") && argc == 4) {   /* row <table file> <key>: content.read's row (mod_read.h) */
         size_t n = 0;
         const char *why = NULL;
@@ -244,8 +266,8 @@ class Harness:
         self.tmp = tmp
         (tmp / "content_harness.c").write_text(HARNESS, encoding="utf-8")
         self.exe = tmp / ("content_harness.exe" if WINDOWS else "content_harness")
-        srcs = ["mod_content.c", "mod_content_pack.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c", "restbl.c",
-                "mod_read.c"]
+        srcs = ["mod_content.c", "mod_content_pack.c", "mod_ainb.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c",
+                "restbl.c", "mod_read.c"]
         subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(tmp / "content_harness.c")]
                        + [str(ROOT / "host" / f) for f in srcs] + ["-o", str(self.exe), "-lm"], check=True)
         self.n = 0
@@ -588,6 +610,106 @@ def pack_checks(h):
     print("ok: the pack builder: the copy, its new ActorParam and its changed components under the new name")
 
 
+def kit_checks(h):
+    """the actor kit's pack lines (host/mod_content_pack.c): a component's change through a file it names (and one its parent
+    names), relative changes, a component added from the pack and one copied from another actor's pack with the files it
+    needs, a removal (and one refused: the actor's own tree has a node of its name), a tree; and content.read's component
+    of the new pack, the files it names in their place"""
+    import test_mod_ainb as ta
+    tree, at = ta.made_up()
+    name = "Obj_M00000001_New"
+    src_param = mp.byml({"Components": {
+        "LifeRef": "?Component/Life/Src.game__component__Life.bgyml",
+        "TestThingRef": "?Component/TestThing/Src.game__component__TestThing.bgyml",
+        "ModelInfoRef": "?Component/ModelInfo/Src.engine__component__ModelInfo.bgyml"}})
+    base = arch.sarc({
+        "Actor/Obj_Src.engine__actor__ActorParam.bgyml": src_param,
+        "Component/Life/Src.game__component__Life.bgyml": mp.byml({
+            "$parent": "Work/Component/Life/Default.game__component__Life.gyml",
+            "LifeParameters": "Work/Life/LifeParameters/Src.game__life__LifeParameters.gyml"}),
+        "Component/Life/Default.game__component__Life.bgyml": mp.byml({
+            "Extra": mp.I(1), "DamageParameters": "Work/Life/Damage/Base.game__life__Damage.gyml"}),
+        "Life/LifeParameters/Src.game__life__LifeParameters.bgyml": mp.byml({"MaxLife": mp.I(4), "Regen": mp.F(0.5)}),
+        "Life/Damage/Base.game__life__Damage.bgyml": mp.byml({"Scale": mp.F(1.0)}),
+        "Component/TestThing/Src.game__component__TestThing.bgyml": mp.byml({"On": True}),
+        "Component/ModelInfo/Src.engine__component__ModelInfo.bgyml": mp.byml({"FmdbName": "Thing"}),
+        "Component/Shape/Spare.game__component__Shape.bgyml": mp.byml({"Size": mp.F(2.0)}),
+        "AI/Src.action.root.ainb": tree})
+    donor = arch.sarc({
+        "Actor/Obj_Donor.engine__actor__ActorParam.bgyml": mp.byml({"Components": {
+            "LiftableRef": "?Component/Liftable/Donor.game__component__Liftable.bgyml"}}),
+        "Component/Liftable/Donor.game__component__Liftable.bgyml": mp.byml({
+            "$parent": "Work/Component/Liftable/Default.game__component__Liftable.gyml", "Weight": mp.F(2.0)}),
+        "Component/Liftable/Default.game__component__Liftable.bgyml": mp.byml({"Sub": "Work/Liftable/Extra/X.game__x__X.gyml"}),
+        "Liftable/Extra/X.game__x__X.bgyml": mp.byml({"A": mp.I(1)})})
+    d = h.fresh("kit")
+    (d / "base.sarc").write_bytes(base)
+    (d / "donor-Obj_Donor.sarc").write_bytes(donor)
+    (d / ("packs/" + name)).mkdir(parents=True)
+    (d / "trees").mkdir()
+    (d / ("packs/%s/Life.json" % name)).write_text(json.dumps({"target": "component", "ops": [
+        {"op": "set", "path": "LifeParameters/MaxLife", "value": 12},
+        {"op": "set", "path": "LifeParameters/Regen", "value": {"$mul": 2}},
+        {"op": "set", "path": "DamageParameters/Scale", "value": {"$add": 0.5}},
+        {"op": "set", "path": "Extra", "value": {"$add": 2}}]}))
+    (d / "trees/M00000001_Flee.action.root.json").write_text(json.dumps({
+        "tree": 1, "name": "M00000001_Flee.action.root", "from": "AI/Src.action.root.ainb",
+        "patch": [{"op": "param", "node": 1, "name": "Speed", "value": 3}]}))
+    spec = ("longshot content pack 1\nname %s\nfrom Obj_Src\ncomponent Life packs/%s/Life.json\n"
+            "add-file ShapeRef Component/Shape/Spare.game__component__Shape.bgyml\nadd-from LiftableRef Obj_Donor\n"
+            "remove ModelInfoRef\ntree Flee trees/M00000001_Flee.action.root.json AI/M00000001_Flee.action.root.ainb\n") % (name, name)
+    (d / "spec.txt").write_text(spec)
+    said = h.run("pack", d / "base.sarc", d / "spec.txt", d, d / "out.sarc")
+    check(said.startswith("made "), "kit: not made: %s" % said)
+    members = {n: b for n, b, _, _ in arch.read_sarc((d / "out.sarc").read_bytes(), "pack")}
+    for n, b, _, _ in arch.read_sarc(base, "base"):
+        check(members.get(n) == b, "kit: the copied pack's member %s is not kept as it was" % n)
+    param = mp.read_byml(members["Actor/%s.engine__actor__ActorParam.bgyml" % name])
+    check(param == {"$parent": "Work/Actor/Obj_Src.engine__actor__ActorParam.gyml", "Components": {
+        "LifeRef": "?Component/Life/%s.game__component__Life.bgyml" % name,
+        "ShapeRef": "?Component/Shape/Spare.game__component__Shape.bgyml",
+        "LiftableRef": "?Component/Liftable/Donor.game__component__Liftable.bgyml",
+        "ModelInfoRef": ""}}, "kit: the new ActorParam (changed, added, copied, removed): %r" % param)
+    life = mp.read_byml(members["Component/Life/%s.game__component__Life.bgyml" % name])
+    check(life == {"$parent": "Work/Component/Life/Default.game__component__Life.gyml",
+                   "LifeParameters": "Work/Life/LifeParameters/%s.game__life__LifeParameters.gyml" % name,
+                   "DamageParameters": "Work/Life/Damage/%s.game__life__Damage.gyml" % name, "Extra": mp.I(3)},
+          "kit: the component's references name its copies (its parent's added), a relative change of its parent's value: %r" % life)
+    check(mp.read_byml(members["Life/LifeParameters/%s.game__life__LifeParameters.bgyml" % name]) == {"MaxLife": mp.I(12), "Regen": mp.F(1.0)},
+          "kit: the file the component names, copied and changed ($mul kept a float)")
+    check(mp.read_byml(members["Life/Damage/%s.game__life__Damage.bgyml" % name]) == {"Scale": mp.F(1.5)},
+          "kit: the file its parent names, copied and changed ($add)")
+    for m in ("Component/Liftable/Donor.game__component__Liftable.bgyml", "Component/Liftable/Default.game__component__Liftable.bgyml",
+              "Liftable/Extra/X.game__x__X.bgyml"):
+        check(members.get(m) == dict((n, b) for n, b, _, _ in arch.read_sarc(donor, "donor"))[m],
+              "kit: the copied component's file %s (it, its parent, the file it names) is not the donor's" % m)
+    made = members.get("AI/M00000001_Flee.action.root.ainb")
+    check(made is not None and struct.unpack_from("<f", made, at["imm"][(2, 0)] + 8)[0] == 3.0, "kit: the tree made into the pack")
+    # content.read's component of the new pack: its files in their place
+    (d / "out.sarc").replace(d / "made.sarc")
+    out = h.run("component", d / "made.sarc", name, "Life")
+    check(("file Component/Life/%s.game__component__Life.bgyml" % name) in out, "read: the component's file: %s" % out)
+    got = json.loads(out.split("component ", 1)[1])
+    check(got == {"LifeParameters": {"MaxLife": 12, "Regen": 1}, "DamageParameters": {"Scale": 1.5}, "Extra": 3},
+          "read: the component with its parent's keys and the files it names in their place: %r" % got)
+    check("takes its parent's ModelInfoRef away" in h.run("component", d / "made.sarc", name, "ModelInfoRef"), "read: a removed one")
+    check(h.run("component", d / "made.sarc", name, "NoSuch").startswith("none"), "read: a component the actor lacks")
+    # refused
+    for line, want in (("remove TestThingRef", "has the node QueryTestThing"),
+                       ("add-file ShapeRef Component/Shape/None.game__component__Shape.bgyml", "has no Component/Shape/None"),
+                       ("add-from WeaponRef Obj_Donor", "Obj_Donor has no component WeaponRef"),
+                       ("add-from LiftableRef Obj_Nobody", "Obj_Nobody (whose LiftableRef is copied) has no pack"),
+                       ("remove NoSuchRef", "has no component NoSuchRef")):
+        (d / "bad.txt").write_text("longshot content pack 1\nname %s\nfrom Obj_Src\n%s\n" % (name, line))
+        said = h.run("pack", d / "base.sarc", d / "bad.txt", d, d / "bad.sarc")
+        check(said.startswith("failed") and want in said, "kit: %r not refused as %r: %s" % (line, want, said))
+    check(h.run("uses", d / "base.sarc", "TestThingRef").startswith("used QueryTestThing AI/Src.action.root.ainb") and
+          h.run("uses", d / "base.sarc", "OtherRef").startswith("unused") and
+          h.run("uses", d / "base.sarc", "ModelInfoRef").startswith("unused"), "kit: a tree's nodes' words")
+    print("ok: the actor kit's packs: components through the files they name, relative changes, added, copied, removed "
+          "(and refused), trees; content.read's component")
+
+
 def read_checks(h):
     """content.read's reader (host/mod_read.c): a row by key from a table out of order, made JSON from the bytes; texts by
     label with the game's control tags left out; the language codes; the names a path may take"""
@@ -672,6 +794,7 @@ def main():
         placements_checks(ph)
         texts_checks(h)
         pack_checks(h)
+        kit_checks(h)
         read_checks(h)
     print("PASS: the content stage's names, outputs, rows, placements, texts and packs, and content.read's reader")
 

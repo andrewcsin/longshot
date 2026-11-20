@@ -142,6 +142,80 @@ function only(def, known, what) {
       throw new Error(`${what} has the field "${k.slice(0, 40)}", which it does not take`);
 }
 
+// ---- the actor kit: components, add, remove, scripts (host/mod_content.c kit_ok) ----
+const KIT_FIELDS = ["components", "add", "remove", "scripts"];
+const REF = /^[A-Za-z0-9]{1,63}$/;
+const SCRIPT = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z][A-Za-z0-9_-]*)+$/;
+/** A component's name as written without its "Ref" ("LifeRef" Life), for telling one named twice. */
+export const refStem = (k) => (k.length > 3 && k.endsWith("Ref") ? k.slice(0, -3) : k);
+/** A scripted component's name: two parts or more between '.', each a letter then letters, digits, '_' and '-'. */
+export const scriptNameOk = (s) => typeof s === "string" && s.length >= 3 && s.length <= 64 && SCRIPT.test(s);
+
+function kitOk(d, what) {
+  const seen = new Set();
+  const once = (ref) => {
+    if (seen.has(refStem(ref)))
+      throw new Error(`${what} names the component ${refStem(ref)} twice`);
+    seen.add(refStem(ref));
+  };
+  for (const list of ["params", "components"]) {
+    const v = d[list];
+    if (v !== undefined && !isObject(v))
+      throw new Error(`${what}'s "${list}" is an object of components`);
+    if (v !== undefined && Object.keys(v).length > 64)
+      throw new Error(`${what}'s "${list}" changes at most 64 components`);
+    for (const [k, paths] of Object.entries(v ?? {})) {
+      if (!REF.test(k))
+        throw new Error(`${what}'s ${list}: "${k.slice(0, 40)}" is no component's reference (PouchContentRef)`);
+      pathsOk(paths, `${what}'s ${list}.${k.slice(0, 40)}`);
+      once(k);
+    }
+  }
+  if (d.add !== undefined && (!Array.isArray(d.add) || d.add.length > 32))
+    throw new Error(`${what}'s "add" is a list of at most 32 components`);
+  for (const a of d.add ?? []) {
+    if (!isObject(a))
+      throw new Error(`${what}'s "add" holds { ref, file } or { ref, from }`);
+    only(a, ["ref", "file", "from"], "a component added");
+    if (typeof a.ref !== "string" || !REF.test(a.ref))
+      throw new Error(`${what}'s "add": "ref" is the component's reference (LiftableRef)`);
+    if ((a.file !== undefined) === (a.from !== undefined))
+      throw new Error(`${what}'s "add" of ${a.ref} has "file" (a component file of its pack) or "from" (an actor whose `
+        + "component it copies), one of them");
+    if (a.file !== undefined && (typeof a.file !== "string" || !fileOk(a.file) || !a.file.endsWith(".bgyml")))
+      throw new Error(`${what}'s "add" of ${a.ref}: "file" is a .bgyml file of the pack (Component/...)`);
+    if (a.from !== undefined && (typeof a.from !== "string" || !GAME_NAME.test(a.from)))
+      throw new Error(`${what}'s "add" of ${a.ref}: "from" is an actor's name`);
+    once(a.ref);
+  }
+  if (d.remove !== undefined && (!Array.isArray(d.remove) || d.remove.length > 32))
+    throw new Error(`${what}'s "remove" is a list of at most 32 components`);
+  for (const r of d.remove ?? []) {
+    if (typeof r !== "string" || !REF.test(r))
+      throw new Error(`${what}'s "remove" holds components' references (LiftableRef)`);
+    once(r);
+  }
+  if (d.scripts !== undefined && (!Array.isArray(d.scripts) || d.scripts.length > 16))
+    throw new Error(`${what}'s "scripts" is a list of at most 16 names`);
+  (d.scripts ?? []).forEach((s, i) => {
+    if (!scriptNameOk(s))
+      throw new Error(`${what}'s "scripts" holds scripted components' names ("mymod.Flee": parts between '.')`);
+    if (d.scripts.slice(0, i).includes(s))
+      throw new Error(`${what}'s "scripts" names ${s} twice`);
+  });
+}
+
+// ---- trees (host/mod_content.c tree_ok) ----
+/** A tree's source's kind ("AI/Enemy_Octorok.action.root.ainb": "action.root.ainb"), or null when it is not one. */
+function treeRest(from) {
+  if (typeof from !== "string" || !from.startsWith("AI/") || from.slice(3).includes("/") || !from.endsWith(".ainb") || !fileOk(from))
+    return null;
+  const dot = from.indexOf(".", 3);
+  return dot > 3 && dot < from.length - 5 ? from.slice(dot + 1) : null;
+}
+const nodeRefOk = (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 65536)
+  || (typeof v === "string" && v.length > 0 && bytes(v) < 128);
+
 /** The declarations of one mod, checked and named as host/mod_content.c does, and the files made of them. */
 export class ContentPlan {
   constructor(modId, defaultLanguage = "") {
@@ -153,7 +227,7 @@ export class ContentPlan {
 
   /** One declaration: its result (a game name, a placement id, a label), or throws an Error saying why. */
   declare(kind, def) {
-    if (!["item", "actor", "model", "place", "text", "flag"].includes(kind))
+    if (!["item", "actor", "model", "place", "text", "flag", "tree"].includes(kind))
       throw new Error(`"${kind}" is not a kind of content`);
     if (this.decls.length >= DECLS_MAX)
       throw new Error(`a mod declares at most ${DECLS_MAX} things`);
@@ -169,7 +243,7 @@ export class ContentPlan {
           && ((["item", "actor"].includes(d.kind) && ["item", "actor"].includes(kind)) || d.kind === kind))
         throw new Error(`the id "${id}" is this mod's ${d.kind} already`);
     const name = kind === "item" || kind === "actor" ? this._actor(def, kind === "item")
-      : kind === "model" ? this._model(def) : kind === "place" ? this._place(def) : kind === "flag" ? this._flag(def)
+      : kind === "model" ? this._model(def) : kind === "place" ? this._place(def) : kind === "flag" ? this._flag(def) : kind === "tree" ? this._tree(def)
       : this._text(def);
     this.decls.push({ kind, id: kind === "text" ? "" : id, name, def });
     return name;
@@ -181,8 +255,8 @@ export class ContentPlan {
 
   _actor(d, item) {
     const what = item ? "an item" : "an actor";
-    only(d, item ? ["id", "from", "params", "rows", "model", "name", "description", "getMessage", "pouch"]
-      : ["id", "from", "params", "rows", "model"], what);
+    only(d, item ? ["id", "from", "params", "rows", "model", ...KIT_FIELDS, "name", "description", "getMessage", "pouch"]
+      : ["id", "from", "params", "rows", "model", ...KIT_FIELDS], what);
     if (typeof d.from !== "string" || !GAME_NAME.test(d.from))
       throw new Error(`${what}'s "from" names the actor it copies (letters, digits and _)`);
     if (d.model !== undefined && (typeof d.model !== "string" || !this._find("model", d.model)))
@@ -191,13 +265,7 @@ export class ContentPlan {
     const cat = us > 0 ? d.from.slice(0, us) : "Mod";
     if (bytes(cat) + 1 + 9 + 1 + bytes(d.id) >= NAME_MAX)
       throw new Error(`${what}'s name would be over 63 bytes: a shorter id (the actor it copies starts "${cat}_")`);
-    if (d.params !== undefined && !isObject(d.params))
-      throw new Error(`${what}'s "params" is an object of components`);
-    for (const [k, v] of Object.entries(d.params ?? {})) {
-      if (!GAME_NAME.test(k) || k.includes("_"))
-        throw new Error(`${what}'s params: "${k.slice(0, 40)}" is no component's reference (PouchContentRef)`);
-      pathsOk(v, `${what}'s params.${k.slice(0, 40)}`);
-    }
+    kitOk(d, what);
     if (d.rows !== undefined && !isObject(d.rows))
       throw new Error(`${what}'s "rows" is an object of tables`);
     for (const [k, v] of Object.entries(d.rows ?? {})) {
@@ -307,6 +375,39 @@ export class ContentPlan {
     if (d.reset !== undefined && !(Number.isInteger(d.reset) && d.reset >= 0 && d.reset <= 2147483647))
       throw new Error("a flag: \"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
     return `${this.word}.${d.id}`;
+  }
+
+  _tree(d) {
+    only(d, ["id", "from", "patch"], "a tree");
+    const rest = treeRest(d.from);
+    if (!rest)
+      throw new Error("a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\"");
+    if (d.patch !== undefined && (!Array.isArray(d.patch) || d.patch.length > 256))
+      throw new Error("a tree's \"patch\" is a list of at most 256 changes");
+    (d.patch ?? []).forEach((o, i) => {
+      const op = isObject(o) && typeof o.op === "string" ? o.op : null;
+      const known = op === "param" || op === "input" ? ["op", "node", "name", "value"] : op === "blackboard" ? ["op", "name", "value"]
+        : op === "link" ? ["op", "node", "link", "to"] : null;
+      if (!known)
+        throw new Error(`a tree's change ${i + 1} has "op" "param", "input", "blackboard" or "link"`);
+      only(o, known, `a tree's change ${i + 1}`);
+      if (op !== "link" && (typeof o.name !== "string" || !o.name || bytes(o.name) > 127))
+        throw new Error(`a tree's change ${i + 1} has "name", the parameter's name`);
+      if (op !== "blackboard" && !nodeRefOk(o.node))
+        throw new Error(`a tree's change ${i + 1} has "node": the node's index, or its name`);
+      if (op !== "link" && !["number", "string", "boolean"].includes(typeof o.value) && !Array.isArray(o.value))
+        throw new Error(`a tree's change ${i + 1} has "value": a number, a bool, a string or [x, y, z]`);
+      if (op === "link") {
+        if (!(typeof o.link === "number" && Number.isInteger(o.link) && o.link >= 0 && o.link <= 255))
+          throw new Error(`a tree's change ${i + 1} has "link": which of the node's links (0, 1...)`);
+        if (!nodeRefOk(o.to))
+          throw new Error(`a tree's change ${i + 1} has "to": the node it leads to`);
+      }
+    });
+    const name = `${this.word}_${d.id}.${rest.slice(0, -5)}`;
+    if (bytes(name) >= NAME_MAX)
+      throw new Error("a tree's name would be over 63 bytes: a shorter id");
+    return name;
   }
 
   _text(d) {
@@ -426,27 +527,46 @@ export class ContentPlan {
       out["patches/flags.json"] = { description: "the content stage: new flags", target: romfs.flags, flags: flags.map((d) => ({
         op: "add", name: d.name, kind: d.def.kind,
         ...Object.fromEntries(["default", "values", "reset"].filter((k) => d.def[k] !== undefined).map((k) => [k, d.def[k]])) })) };
+    // (a component change's value that names one of the mod's trees: the reference the game reads)
+    const treeOf = (v) => (typeof v === "string" ? this.decls.find((t) => t.kind === "tree" && t.name === v) : undefined);
+    const valueOf = (v) => (treeOf(v) ? `Work/AI/Root/${v}.ain` : v);
     for (const d of actors) {
       let spec = `longshot content pack 1\nname ${d.name}\nfrom ${d.def.from}\n`;
       const model = d.def.model;
-      for (const [k, v] of Object.entries(d.def.params ?? {})) {
-        const ref = k.endsWith("Ref") ? k : k + "Ref";
-        if (model && ref === "ModelInfoRef")
-          continue;
-        spec += `component ${ref} packs/${d.name}/${ref}.json\n`;
-        const ops = Object.entries(v).map(([p, value]) => ({ op: "set", path: p, value }));
-        if (ops.length)
-          out[`packs/${d.name}/${ref}.json`] = { target: "component", ops };
-      }
+      let mi = {};
+      const trees = [];
+      for (const list of ["params", "components"])
+        for (const [k, v] of Object.entries(d.def[list] ?? {})) {
+          const ref = list === "params" && !k.endsWith("Ref") ? k + "Ref" : k;
+          if (model && refStem(k) === "ModelInfo") {
+            mi = v;
+            continue;
+          }
+          spec += `component ${ref} packs/${d.name}/${ref}.json\n`;
+          const ops = Object.entries(v).map(([p, value]) => ({ op: "set", path: p, value: valueOf(value) }));
+          for (const value of Object.values(v))
+            if (treeOf(value) && !trees.includes(treeOf(value)))
+              trees.push(treeOf(value));
+          if (ops.length)
+            out[`packs/${d.name}/${ref}.json`] = { target: "component", ops };
+        }
+      for (const a of d.def.add ?? [])
+        spec += a.file !== undefined ? `add-file ${a.ref} ${a.file}\n` : `add-from ${a.ref} ${a.from}\n`;
+      for (const r of d.def.remove ?? [])
+        spec += `remove ${r}\n`;
+      for (const t of trees)
+        spec += `tree ${t.id} trees/${t.name}.json AI/${t.name}.ainb\n`;
       if (model) {
         spec += `component ModelInfoRef packs/${d.name}/ModelInfoRef.json\nmodel ${model} ${model}\n`;
-        const mi = d.def.params?.ModelInfoRef ?? d.def.params?.ModelInfo ?? {};
         out[`packs/${d.name}/ModelInfoRef.json`] = { target: "component", ops: [
           { op: "set", path: "ModelProjectName", value: model }, { op: "set", path: "FmdbName", value: model },
-          ...Object.entries(mi).map(([p, value]) => ({ op: "set", path: p, value }))] };
+          ...Object.entries(mi).map(([p, value]) => ({ op: "set", path: p, value: valueOf(value) }))] };
       }
       out[`packs/${d.name}.txt`] = spec;
     }
+    for (const d of this.decls)
+      if (d.kind === "tree")
+        out[`trees/${d.name}.json`] = { tree: 1, name: d.name, from: d.def.from, patch: d.def.patch ?? [] };
     for (const d of this.decls)
       if (d.kind === "model") {
         out[`romfs/Model/${d.name}.${d.name}.bfres.zs`] = { from: d.def.file };
@@ -640,10 +760,17 @@ export class FakeContentData {
   constructor() {
     this.tables = {};
     this.texts = {};
+    this.components = {};
     this.language = "en-US";
   }
 
-  set({ tables, texts, language } = {}) {
+  set({ tables, texts, language, components } = {}) {
+    if (components !== undefined) {
+      for (const [actor, comps] of Object.entries(components))
+        if (!GAME_NAME.test(actor) || !isObject(comps))
+          throw new Error(`contentData(): components are { actor: { reference: values } } (${actor})`);
+      this.components = structuredClone(components);
+    }
     if (tables !== undefined) {
       for (const [name, rows] of Object.entries(tables)) {
         if (!TABLE_NAME.test(name) || !Array.isArray(rows))
@@ -737,6 +864,40 @@ export class FakeContentData {
       throw new ApiError("ArgumentError", `${what}: a label is 1 to ${LABEL_MAX} bytes of text`);
     const archive = this._archive(what, options, this._merged(outputs).texts);
     return archive[file]?.[label] ?? null;
+  }
+
+  // An actor's component: the test's values (contentData's components, by the reference with or without "Ref"); a mod's
+  // new actor's are those of the actor it copies with its content stage's changes made (packs/<name>.txt's components)
+  component(what, actor, name, outputs = []) {
+    if (typeof actor !== "string" || !GAME_NAME.test(actor))
+      throw new ApiError("ArgumentError", `${what}: an actor's name is 1 to 63 letters, digits and _, as Enemy_Octorok`);
+    if (typeof name !== "string" || !/^[A-Za-z0-9]{1,71}$/.test(name))
+      throw new ApiError("ArgumentError", `${what}: a component is named by its reference, letters and digits: Life, DropRef`);
+    const find = (a, depth) => {
+      const own = this.components[a];
+      const hit = own && (own[name] ?? (name.endsWith("Ref") ? undefined : own[name + "Ref"]));
+      if (hit !== undefined)
+        return structuredClone(hit);
+      if (depth > 8)
+        return null;
+      for (const out of outputs) {
+        const spec = out?.[`packs/${a}.txt`];
+        if (typeof spec !== "string")
+          continue;
+        const from = /^from (.+)$/m.exec(spec)?.[1];
+        const base = from ? find(from, depth + 1) : null;
+        if (base === null)
+          return null;
+        for (const ref of [name, name + "Ref"]) {
+          const patch = out[`packs/${a}/${ref}.json`];
+          for (const op of patch?.ops ?? [])
+            setPath(base, op.path, op.value);
+        }
+        return base;
+      }
+      return null;
+    };
+    return find(actor, 0);
   }
 
   actorName(what, actor, options, outputs = []) {

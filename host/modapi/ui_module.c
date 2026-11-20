@@ -14,6 +14,7 @@
 #include "ui.h"
 #include "ui_js.h"
 #include "together_js.h"
+#include "behaviour_js.h"
 
 /* longshot/mods, longshot/net and longshot/worker: modapi/together/runtime.js (host/modapi/together_js.h), made the same
    way at the first import of one of them, in a mod's runtime or a worker's. It is called with the native part
@@ -120,8 +121,66 @@ static int define_hud(ModRt *m, JSValueConst native) {
     return !JS_IsException(f) && JS_DefinePropertyValueStr(m->cx, native, "hideGameHud", f, JS_PROP_ENUMERABLE) >= 0;
 }
 
+/* native.attached(): the [type, component] pairs of the mod's content declarations (content.actor's scripts), each new
+   actor's game name and a scripted component it names (host/modapi/content.c modrt_content_scripts) */
+static JSValue behaviour_attached(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    JSValue list = JS_NewArray(cx);
+    if (JS_IsException(list)) return list;
+    const char *type, *script;
+    uint32_t n = 0;
+    for (int i = 0; modrt_content_scripts(m->id, i, &type, &script); i++) {
+        JSValue pair = JS_NewArray(cx);
+        if (JS_IsException(pair) || JS_SetPropertyUint32(cx, pair, 0, JS_NewString(cx, type)) < 0 ||
+            JS_SetPropertyUint32(cx, pair, 1, JS_NewString(cx, script)) < 0 || JS_SetPropertyUint32(cx, list, n++, pair) < 0) {
+            JS_FreeValue(cx, list);
+            return JS_EXCEPTION;
+        }
+    }
+    return list;
+}
+
+/* longshot/behaviour: modapi/behaviour/runtime.js (host/modapi/behaviour_js.h), made at the mod's first import of it, called
+   with native { attached } and { longshot, actors, game, log }: everything it does goes through those modules' own calls,
+   with their own checks and permissions */
+static JSValue behaviour_module(ModRt *m, const char *name) {
+    JSContext *cx = m->cx;
+    if (JS_IsUndefined(m->js_behaviour)) {
+        JSValue fn = JS_Eval(cx, modbehaviour_js_source, sizeof modbehaviour_js_source - 1, "<longshot/behaviour>",
+                             JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+        if (JS_IsException(fn)) return fn;
+        JSValue native = JS_NewObjectProto(cx, JS_NULL), api = JS_NewObject(cx), r = JS_EXCEPTION;
+        static const struct { const char *key; int module; } mods[] = {
+            {"longshot", LSAPI_MODULE_LONGSHOT}, {"actors", LSAPI_MODULE_LONGSHOT_ACTORS},
+            {"game", LSAPI_MODULE_LONGSHOT_GAME}, {"log", LSAPI_MODULE_LONGSHOT_LOG}};
+        int ok = JS_IsFunction(cx, fn) && !JS_IsException(native) && !JS_IsException(api) &&
+                 JS_DefinePropertyValueStr(cx, native, "attached", JS_NewCFunction(cx, behaviour_attached, "attached", 0),
+                                           JS_PROP_ENUMERABLE) >= 0;
+        for (size_t i = 0; ok && i < sizeof mods / sizeof *mods; i++)
+            ok = JS_DefinePropertyValueStr(cx, api, mods[i].key, JS_DupValue(cx, m->ns[lsapi_modules[mods[i].module].ns]),
+                                           JS_PROP_ENUMERABLE) >= 0;
+        if (ok) {
+            JSValue args[2] = {native, api};
+            r = JS_Call(cx, fn, JS_UNDEFINED, 2, args);
+        } else if (!JS_HasException(cx)) {
+            r = JS_ThrowInternalError(cx, "longshot/behaviour could not be made (out of memory)");
+        }
+        JS_FreeValue(cx, native);
+        JS_FreeValue(cx, api);
+        JS_FreeValue(cx, fn);
+        if (JS_IsException(r)) return r;
+        m->js_behaviour = r;
+    }
+    JSValue obj = JS_GetPropertyStr(cx, m->js_behaviour, name);
+    if (JS_IsException(obj) || JS_IsObject(obj)) return obj;
+    JS_FreeValue(cx, obj);
+    return JS_ThrowReferenceError(cx, "import \"%s\": Longshot's JavaScript for it does not make it (a bug in Longshot)", name);
+}
+
 JSValue modrt_js_module(ModRt *m, const char *name) {
     JSContext *cx = m->cx;
+    if (!strcmp(name, "longshot/behaviour")) return behaviour_module(m, name);
     if (strncmp(name, "longshot/ui", 11)) return together_module(m, name);
     if (JS_IsUndefined(m->js_modules)) {
         JSValue fn = JS_Eval(cx, modui_js_source, sizeof modui_js_source - 1, "<longshot/ui>",

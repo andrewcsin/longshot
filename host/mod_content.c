@@ -86,8 +86,8 @@ static void put_str(Buf *b, const char *s) {   /* a JSON string */
 }
 
 /* ---- the declarations */
-enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_FLAG, K_COUNT };
-static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text", "flag"};
+enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_FLAG, K_TREE, K_COUNT };
+static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text", "flag", "tree"};
 
 typedef struct {
     int kind;
@@ -132,6 +132,14 @@ int mod_content_entry(const ModContent *c, int i, const char **kind, const char 
     if (id) *id = c->v[i].id;
     if (name) *name = c->v[i].name;
     return 1;
+}
+
+const char *mod_content_script(const ModContent *c, int i, int k) {
+    if (!c || i < 0 || i >= c->n || c->v[i].kind > K_ACTOR) return NULL;
+    const ModJson *s = mod_json_get(c->v[i].json, "scripts");
+    for (const ModJson *m = s && s->type == MOD_JSON_ARRAY ? s->child : NULL; m; m = m->next)
+        if (!k--) return m->type == MOD_JSON_STRING ? m->str : NULL;
+    return NULL;
 }
 
 static int say(char *why, size_t cap, const char *fmt, ...) {
@@ -199,10 +207,94 @@ static int paths_ok(const ModJson *v, const char *what, char *why, size_t cap) {
 
 static const char *const tables[] = {"ActorInfo", "GameActorInfo", "PouchActorInfo"};
 
+static int file_ok(const char *f);
+static int tail(const char *s, const char *t);
+
+/* a component's name as written ("Life", "LifeRef", "CppExecutorParam") without its "Ref", for telling one named twice */
+static void ref_stem(const char *k, char *out, size_t cap) {
+    const size_t n = strlen(k);
+    snprintf(out, cap, "%.*s", (int)(n > 3 && !strcmp(k + n - 3, "Ref") ? n - 3 : n), k);
+}
+static int ref_ok(const char *k) { return game_name_ok(k) && !strchr(k, '_') && strlen(k) < 72; }
+
+/* a scripted component's name: two parts or more between '.', each a letter then letters, digits, '_' and '-'; 3 to 64
+   bytes ("mymod.Flee") */
+static int script_name_ok(const char *s) {
+    const size_t n = s ? strlen(s) : 0;
+    if (n < 3 || n > 64 || !strchr(s, '.')) return 0;
+    for (const char *p = s; *p;) {
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z'))) return 0;
+        while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-') p++;
+        if (*p && *p != '.') return 0;
+        if (*p == '.' && !*++p) return 0;
+    }
+    return 1;
+}
+
+/* the names of components an actor changes, adds and removes: each once */
+typedef struct { char v[2 * 64 + 32 + 2][72]; int n; } Seen;
+static int seen_once(Seen *s, const char *ref, const char *what, char *why, size_t cap) {
+    char stem[72];
+    ref_stem(ref, stem, sizeof stem);
+    for (int k = 0; k < s->n; k++)
+        if (!strcmp(s->v[k], stem)) return say(why, cap, "%s names the component %s twice", what, stem);
+    if (s->n < (int)(sizeof s->v / sizeof *s->v)) snprintf(s->v[s->n++], sizeof s->v[0], "%s", stem);
+    return 1;
+}
+
+/* an actor's components (and params), add, remove and scripts: docs/modding/content.md#components */
+static int kit_ok(const ModJson *d, const char *what, char *why, size_t cap) {
+    Seen seen = {.n = 0};
+    static const char *const lists[2] = {"params", "components"};
+    for (int l = 0; l < 2; l++) {
+        const ModJson *v = mod_json_get(d, lists[l]);
+        if (v && v->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"%s\" is an object of components", what, lists[l]);
+        if (v && v->count > 64) return say(why, cap, "%s's \"%s\" changes at most 64 components", what, lists[l]);
+        for (const ModJson *m = v ? v->child : NULL; m; m = m->next) {
+            if (!ref_ok(m->key))
+                return say(why, cap, "%s's %s: \"%.40s\" is no component's reference (PouchContentRef)", what, lists[l], m->key);
+            char w[100];
+            snprintf(w, sizeof w, "%s's %s.%.40s", what, lists[l], m->key);
+            if (!paths_ok(m, w, why, cap) || !seen_once(&seen, m->key, what, why, cap)) return 0;
+        }
+    }
+    const ModJson *add = mod_json_get(d, "add"), *rem = mod_json_get(d, "remove"), *scripts = mod_json_get(d, "scripts");
+    if (add && (add->type != MOD_JSON_ARRAY || add->count > 32)) return say(why, cap, "%s's \"add\" is a list of at most 32 components", what);
+    for (const ModJson *a = add ? add->child : NULL; a; a = a->next) {
+        static const char *const known[] = {"ref", "file", "from", NULL};
+        if (a->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"add\" holds { ref, file } or { ref, from }", what);
+        if (!only(a, known, "a component added", why, cap)) return 0;
+        const char *ref = str_field(a, "ref"), *file = str_field(a, "file"), *from = str_field(a, "from");
+        if (!ref || !ref_ok(ref)) return say(why, cap, "%s's \"add\": \"ref\" is the component's reference (LiftableRef)", what);
+        if (!!mod_json_get(a, "file") == !!mod_json_get(a, "from"))
+            return say(why, cap, "%s's \"add\" of %s has \"file\" (a component file of its pack) or \"from\" (an actor whose "
+                       "component it copies), one of them", what, ref);
+        if (mod_json_get(a, "file") && (!file || !file_ok(file) || !tail(file, ".bgyml")))
+            return say(why, cap, "%s's \"add\" of %s: \"file\" is a .bgyml file of the pack (Component/...)", what, ref);
+        if (mod_json_get(a, "from") && (!from || !game_name_ok(from)))
+            return say(why, cap, "%s's \"add\" of %s: \"from\" is an actor's name", what, ref);
+        if (!seen_once(&seen, ref, what, why, cap)) return 0;
+    }
+    if (rem && (rem->type != MOD_JSON_ARRAY || rem->count > 32)) return say(why, cap, "%s's \"remove\" is a list of at most 32 components", what);
+    for (const ModJson *r = rem ? rem->child : NULL; r; r = r->next) {
+        if (r->type != MOD_JSON_STRING || !ref_ok(r->str))
+            return say(why, cap, "%s's \"remove\" holds components' references (LiftableRef)", what);
+        if (!seen_once(&seen, r->str, what, why, cap)) return 0;
+    }
+    if (scripts && (scripts->type != MOD_JSON_ARRAY || scripts->count > 16)) return say(why, cap, "%s's \"scripts\" is a list of at most 16 names", what);
+    for (const ModJson *s = scripts ? scripts->child : NULL; s; s = s->next) {
+        if (s->type != MOD_JSON_STRING || !script_name_ok(s->str))
+            return say(why, cap, "%s's \"scripts\" holds scripted components' names (\"mymod.Flee\": parts between '.')", what);
+        for (const ModJson *t = scripts->child; t != s; t = t->next)
+            if (!strcmp(t->str, s->str)) return say(why, cap, "%s's \"scripts\" names %s twice", what, s->str);
+    }
+    return 1;
+}
+
 static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char *why, size_t cap) {
-    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", NULL};
-    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "name", "description", "getMessage",
-                                             "pouch", NULL};
+    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", "components", "add", "remove", "scripts", NULL};
+    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "components", "add", "remove", "scripts",
+                                             "name", "description", "getMessage", "pouch", NULL};
     const char *what = item ? "an item" : "an actor";
     if (!only(d, item ? known_item : known_actor, what, why, cap)) return 0;
     const char *from = str_field(d, "from"), *id = str_field(d, "id"), *model = str_field(d, "model");
@@ -217,14 +309,8 @@ static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char 
     if (strlen(cat) + 1 + 9 + 1 + strlen(id) >= MOD_CONTENT_NAME)
         return say(why, cap, "%s's name would be over 63 bytes: a shorter id (the actor it copies starts \"%s_\")", what, cat);
     if (snprintf(name, MOD_CONTENT_NAME, "%s_%s_%s", cat, c->word, id) >= MOD_CONTENT_NAME) return say(why, cap, "%s's name is too long", what);
-    const ModJson *params = mod_json_get(d, "params"), *rows = mod_json_get(d, "rows");
-    if (params && params->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"params\" is an object of components", what);
-    for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
-        if (!game_name_ok(m->key) || strchr(m->key, '_')) return say(why, cap, "%s's params: \"%.40s\" is no component's reference (PouchContentRef)", what, m->key);
-        char w[80];
-        snprintf(w, sizeof w, "%s's params.%.40s", what, m->key);
-        if (!paths_ok(m, w, why, cap)) return 0;
-    }
+    const ModJson *rows = mod_json_get(d, "rows");
+    if (!kit_ok(d, what, why, cap)) return 0;
     if (rows && rows->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"rows\" is an object of tables", what);
     for (const ModJson *m = rows ? rows->child : NULL; m; m = m->next) {
         int known = 0;
@@ -322,6 +408,59 @@ static int place_ok(ModContent *c, const ModJson *d, char *name, char *why, size
     return 1;
 }
 
+/* a tree's source: "AI/<name>.<kind>.ainb", a behaviour tree of the pack of the actor that uses it (mod_content_tree_rest:
+   its "<kind>", as "action.root") */
+static const char *tree_rest(const char *from) {
+    if (!from || strncmp(from, "AI/", 3) || strchr(from + 3, '/') || !tail(from, ".ainb") || !file_ok(from)) return NULL;
+    const char *dot = strchr(from + 3, '.');
+    return dot && dot > from + 3 && dot < from + strlen(from) - 5 ? dot + 1 : NULL;
+}
+static int number_or(const ModJson *v) {
+    return v && (v->type == MOD_JSON_NUMBER || v->type == MOD_JSON_STRING || v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE);
+}
+/* a tree's node: its index (a whole number) or its name (a string) */
+static int node_ref_ok(const ModJson *v) {
+    return v && ((v->type == MOD_JSON_NUMBER && v->num >= 0 && v->num < 65536 && v->num == (double)(long)v->num) ||
+                 (v->type == MOD_JSON_STRING && *v->str && strlen(v->str) < 128));
+}
+static int tree_ok(ModContent *c, const ModJson *d, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"id", "from", "patch", NULL};
+    if (!only(d, known, "a tree", why, cap)) return 0;
+    const char *from = str_field(d, "from"), *rest = tree_rest(from);
+    if (!rest) return say(why, cap, "a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\"");
+    const ModJson *patch = mod_json_get(d, "patch");
+    if (patch && (patch->type != MOD_JSON_ARRAY || patch->count > 256)) return say(why, cap, "a tree's \"patch\" is a list of at most 256 changes");
+    int i = 0;
+    for (const ModJson *o = patch ? patch->child : NULL; o; o = o->next, i++) {
+        const char *op = o->type == MOD_JSON_OBJECT ? str_field(o, "op") : NULL;
+        static const char *const k_param[] = {"op", "node", "name", "value", NULL}, *const k_bb[] = {"op", "name", "value", NULL},
+                                 *const k_link[] = {"op", "node", "link", "to", NULL};
+        const char *const *known_op = !op ? NULL : !strcmp(op, "param") || !strcmp(op, "input") ? k_param
+                                      : !strcmp(op, "blackboard") ? k_bb : !strcmp(op, "link") ? k_link : NULL;
+        if (!known_op) return say(why, cap, "a tree's change %d has \"op\" \"param\", \"input\", \"blackboard\" or \"link\"", i + 1);
+        char w[64];
+        snprintf(w, sizeof w, "a tree's change %d", i + 1);
+        if (!only(o, known_op, w, why, cap)) return 0;
+        const char *pname = str_field(o, "name");
+        if (known_op != k_link && (!pname || !*pname || strlen(pname) > 127))
+            return say(why, cap, "a tree's change %d has \"name\", the parameter's name", i + 1);
+        if (known_op != k_bb && !node_ref_ok(mod_json_get(o, "node")))
+            return say(why, cap, "a tree's change %d has \"node\": the node's index, or its name", i + 1);
+        if (known_op != k_link && !number_or(mod_json_get(o, "value")) && !(mod_json_get(o, "value") && mod_json_get(o, "value")->type == MOD_JSON_ARRAY))
+            return say(why, cap, "a tree's change %d has \"value\": a number, a bool, a string or [x, y, z]", i + 1);
+        if (known_op == k_link) {
+            const ModJson *l = mod_json_get(o, "link");
+            if (!l || l->type != MOD_JSON_NUMBER || l->num < 0 || l->num > 255 || l->num != (double)(long)l->num)
+                return say(why, cap, "a tree's change %d has \"link\": which of the node's links (0, 1...)", i + 1);
+            if (!node_ref_ok(mod_json_get(o, "to"))) return say(why, cap, "a tree's change %d has \"to\": the node it leads to", i + 1);
+        }
+    }
+    const size_t rl = strlen(rest) - 5;   /* (".ainb" left out) */
+    if (snprintf(name, MOD_CONTENT_NAME, "%s_%s.%.*s", c->word, str_field(d, "id"), (int)rl, rest) >= MOD_CONTENT_NAME)
+        return say(why, cap, "a tree's name would be over 63 bytes: a shorter id");
+    return 1;
+}
+
 static int text_ok(const ModJson *d, char *name, char *why, size_t cap) {
     static const char *const known[] = {"file", "label", "text", NULL};
     if (!only(d, known, "a text", why, cap)) return 0;
@@ -384,6 +523,7 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
         case K_MODEL: ok = model_ok(c, d, name, why, why_cap); break;
         case K_PLACE: ok = place_ok(c, d, name, why, why_cap); break;
         case K_FLAG: ok = flag_ok(c, d, def, name, why, why_cap); break;
+        case K_TREE: ok = tree_ok(c, d, name, why, why_cap); break;
         default: ok = text_ok(d, name, why, why_cap); break;
         }
     }
@@ -689,33 +829,69 @@ static int place_patches(const ModContent *c, Out *o) {
     return 1;
 }
 
+/* a tree of the mod's whose name the value is (a component's value that names a tree: content.tree's result), NULL none */
+static const Decl *tree_named(const ModContent *c, const ModJson *v) {
+    if (!v || v->type != MOD_JSON_STRING) return NULL;
+    for (int i = 0; i < c->n; i++)
+        if (c->v[i].kind == K_TREE && !strcmp(c->v[i].name, v->str)) return &c->v[i];
+    return NULL;
+}
+/* a component change's value: as written, a tree's name made the reference the game reads ("Work/AI/Root/<name>.ain") */
+static void put_value(Buf *b, const ModContent *c, const Decl *e, const ModJson *v) {
+    const Decl *t = tree_named(c, v);
+    if (t) putf(b, "\"Work/AI/Root/%s.ain\"", t->name);
+    else put_raw(b, e, v);
+}
+
 static int pack_specs(const ModContent *c, Out *o) {
     for (int i = 0; i < c->n; i++) {
         const Decl *e = &c->v[i];
         if (e->kind > K_ACTOR) continue;
         Buf b = {0};
         putf(&b, "longshot content pack 1\nname %s\nfrom %s\n", e->name, str_field(e->json, "from"));
-        const ModJson *params = mod_json_get(e->json, "params");
+        const ModJson *lists[2] = {mod_json_get(e->json, "params"), mod_json_get(e->json, "components")};
+        const ModJson *mi = NULL;   /* (the ModelInfo component's changes, written with the model's names) */
         const char *model = str_field(e->json, "model");
-        for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
-            char ref[80];
-            snprintf(ref, sizeof ref, "%s%s", m->key, tail(m->key, "Ref") ? "" : "Ref");
-            if (model && !strcmp(ref, "ModelInfoRef")) continue;   /* (written below, with the model's names) */
-            putf(&b, "component %s packs/%s/%s.json\n", ref, e->name, ref);
-            Buf p = {0};
-            puts_(&p, "{\"target\": \"component\", \"ops\": [");
-            int n = 0;
-            for (const ModJson *k = m->child; k; k = k->next) {
-                putf(&p, "%s\n  {\"op\": \"set\", \"path\": ", n++ ? "," : "");
-                put_str(&p, k->key), puts_(&p, ", \"value\": "), put_raw(&p, e, k), puts_(&p, "}");
+        const Decl *trees[64];
+        int ntrees = 0;
+        for (int l = 0; l < 2; l++)
+            for (const ModJson *m = lists[l] ? lists[l]->child : NULL; m; m = m->next) {
+                char ref[80], stem[72];
+                /* (params name the reference with "Ref" added when it is left out; components as written, the pack's
+                   builder trying it then with "Ref") */
+                snprintf(ref, sizeof ref, "%s%s", m->key, l == 0 && !tail(m->key, "Ref") ? "Ref" : "");
+                ref_stem(m->key, stem, sizeof stem);
+                if (model && !strcmp(stem, "ModelInfo")) {
+                    mi = m;
+                    continue;
+                }
+                putf(&b, "component %s packs/%s/%s.json\n", ref, e->name, ref);
+                Buf p = {0};
+                puts_(&p, "{\"target\": \"component\", \"ops\": [");
+                int n = 0;
+                for (const ModJson *k = m->child; k; k = k->next) {
+                    putf(&p, "%s\n  {\"op\": \"set\", \"path\": ", n++ ? "," : "");
+                    put_str(&p, k->key), puts_(&p, ", \"value\": "), put_value(&p, c, e, k), puts_(&p, "}");
+                    const Decl *t = tree_named(c, k);
+                    int seen = 0;
+                    for (int q = 0; t && q < ntrees && !seen; q++) seen = trees[q] == t;
+                    if (t && !seen && ntrees < 64) trees[ntrees++] = t;
+                }
+                puts_(&p, "\n]}\n");
+                char rel[200];
+                snprintf(rel, sizeof rel, "packs/%s/%s.json", e->name, ref);
+                const int ok = !n || emit(o, rel, &p);
+                free(p.p);
+                if (!ok) return free(b.p), 0;
             }
-            puts_(&p, "\n]}\n");
-            char rel[200];
-            snprintf(rel, sizeof rel, "packs/%s/%s.json", e->name, ref);
-            const int ok = !n || emit(o, rel, &p);
-            free(p.p);
-            if (!ok) return free(b.p), 0;
+        const ModJson *add = mod_json_get(e->json, "add"), *rem = mod_json_get(e->json, "remove");
+        for (const ModJson *a = add ? add->child : NULL; a; a = a->next) {
+            const char *file = str_field(a, "file");
+            putf(&b, "%s %s %s\n", file ? "add-file" : "add-from", str_field(a, "ref"), file ? file : str_field(a, "from"));
         }
+        for (const ModJson *r = rem ? rem->child : NULL; r; r = r->next) putf(&b, "remove %s\n", r->str);
+        for (int q = 0; q < ntrees; q++)   /* (each tree a component names, made into the pack: its changes, its member) */
+            putf(&b, "tree %s trees/%s.json AI/%s.ainb\n", trees[q]->id, trees[q]->name, trees[q]->name);
         if (model) {   /* the ModelInfo component: its model names, and the params' changes of it */
             putf(&b, "component ModelInfoRef packs/%s/ModelInfoRef.json\nmodel %s %s\n", e->name, model, model);
             Buf p = {0};
@@ -724,10 +900,9 @@ static int pack_specs(const ModContent *c, Out *o) {
             puts_(&p, "},\n  {\"op\": \"set\", \"path\": \"FmdbName\", \"value\": ");
             put_str(&p, model);
             puts_(&p, "}");
-            const ModJson *mi = mod_json_get(params, "ModelInfoRef") ? mod_json_get(params, "ModelInfoRef") : mod_json_get(params, "ModelInfo");
             for (const ModJson *k = mi ? mi->child : NULL; k; k = k->next) {
                 puts_(&p, ",\n  {\"op\": \"set\", \"path\": ");
-                put_str(&p, k->key), puts_(&p, ", \"value\": "), put_raw(&p, e, k), puts_(&p, "}");
+                put_str(&p, k->key), puts_(&p, ", \"value\": "), put_value(&p, c, e, k), puts_(&p, "}");
             }
             puts_(&p, "\n]}\n");
             char rel[200];
@@ -738,6 +913,30 @@ static int pack_specs(const ModContent *c, Out *o) {
         }
         char rel[120];
         snprintf(rel, sizeof rel, "packs/%s.txt", e->name);
+        const int ok = emit(o, rel, &b);
+        free(b.p);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+/* each tree's changes (trees/<name>.json), for the packs of the actors that name it: {"tree": 1, "name", "from", "patch"} */
+static int tree_specs(const ModContent *c, Out *o) {
+    for (int i = 0; i < c->n; i++) {
+        const Decl *e = &c->v[i];
+        if (e->kind != K_TREE) continue;
+        Buf b = {0};
+        puts_(&b, "{\"tree\": 1, \"name\": ");
+        put_str(&b, e->name);
+        puts_(&b, ", \"from\": ");
+        put_str(&b, str_field(e->json, "from"));
+        puts_(&b, ", \"patch\": ");
+        const ModJson *patch = mod_json_get(e->json, "patch");
+        if (patch) put_raw(&b, e, patch);
+        else puts_(&b, "[]");
+        puts_(&b, "}\n");
+        char rel[120];
+        snprintf(rel, sizeof rel, "trees/%s.json", e->name);
         const int ok = emit(o, rel, &b);
         free(b.p);
         if (!ok) return 0;
@@ -786,7 +985,8 @@ int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContent
     const char *paths[3] = {g->actor_info, g->game_actor_info, g->pouch_actor_info};
     for (int t = 0; ok && t < 3; t++)
         if (paths[t]) ok = rows_patch(c, paths[t], tables[t], &o);
-    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && flags_patch(c, g, &o) && pack_specs(c, &o) && assets(c, &o);
+    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && flags_patch(c, g, &o) && pack_specs(c, &o) && tree_specs(c, &o) &&
+              assets(c, &o);
     if (!ok) say(why, why_cap, o.stopped ? "an output could not be written" : "out of memory");
     {   /* plan.json last: its presence says the outputs are whole */
         size_t n = 0;

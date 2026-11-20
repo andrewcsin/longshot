@@ -44,7 +44,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; off
   by default, and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
   The same switch takes the transform history's rotation step (f_80021ca0, label L_800232c0 to L_80023870 / L_80023890)
-  and the sphere merge f_800a8000 (a hook first in it).
+  (Its sphere merge hook for f_800a8000 is written but not spliced: BOUNDS_SPHERE_SPLICE.)
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -850,7 +850,10 @@ def patch_bounds_native(s, head_text=BOUNDS_NATIVE_HEAD, call=BOUNDS_NATIVE_CALL
     return s, 1
 
 
-# HOS_NATIVE_BOUNDS: the sphere merge f_800a8000, a hook first in the lifted function
+# HOS_NATIVE_BOUNDS: the sphere merge f_800a8000, a hook first in the lifted function. NOT spliced (BOUNDS_SPHERE_SPLICE):
+# measured offline against main's locals form it lost on its copy path (45.6 against 40.2 ns a call) and won 1.3x on
+# its merge path, for 0.04 % of game code; a piece that does not beat main's form stays unwired (the rewrite brief).
+BOUNDS_SPHERE_SPLICE = False
 BOUNDS_SPHERE_HEAD = "void f_800a8000(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_SPHERE_CALL = "    if (hos_bounds_800a8000(c, f_800a8000)) return;"
 BOUNDS_SPHERE_DECL = ("extern int hos_bounds_800a8000(Ctx *c, A64Fn lifted);\n"
@@ -1886,11 +1889,12 @@ def patch_file(s, name, protect_hearts=False):
         if rot != out:
             lines.append("oot_patches: the transform history's rotation step host hook (HOS_NATIVE_BOUNDS) in " + name)
         out = rot
-        sphere, found = patch_bounds_native(out, BOUNDS_SPHERE_HEAD, BOUNDS_SPHERE_CALL, BOUNDS_SPHERE_DECL)
-        counts["bounds sphere"] += found
-        if sphere != out:
-            lines.append("oot_patches: the sphere merge's host hook (HOS_NATIVE_BOUNDS) in " + name)
-        out = sphere
+        if BOUNDS_SPHERE_SPLICE:
+            sphere, found = patch_bounds_native(out, BOUNDS_SPHERE_HEAD, BOUNDS_SPHERE_CALL, BOUNDS_SPHERE_DECL)
+            counts["bounds sphere"] += found
+            if sphere != out:
+                lines.append("oot_patches: the sphere merge's host hook (HOS_NATIVE_BOUNDS) in " + name)
+            out = sphere
     drive, found = patch_drive_target(out)
     counts["driven target"] += found
     if drive != out:
@@ -1974,7 +1978,7 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["bounds rot"] != 1:   # (HOS_NATIVE_BOUNDS: without it the rotation step runs as lifted)
         print("oot_patches: WARNING: the transform history's rotation step (f_80021ca0) was hooked %d times, not once: it "
               "runs as lifted with HOS_NATIVE_BOUNDS" % total["bounds rot"])
-    if protect_hearts and total["bounds sphere"] != 1:   # (HOS_NATIVE_BOUNDS: without it the sphere merge runs as lifted)
+    if protect_hearts and BOUNDS_SPHERE_SPLICE and total["bounds sphere"] != 1:   # (HOS_NATIVE_BOUNDS: without it the sphere merge runs as lifted)
         print("oot_patches: WARNING: the sphere merge f_800a8000 was hooked %d times, not once: it runs as lifted with "
               "HOS_NATIVE_BOUNDS" % total["bounds sphere"])
     for what, n in done.items():

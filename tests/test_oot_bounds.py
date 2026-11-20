@@ -81,11 +81,14 @@ def check_patches():
         oot_patches.report(["code_hot.c"], [counts5], True)
     assert "rotation step (f_80021ca0) was hooked 0 times" in log.getvalue(), log.getvalue()
     assert "rotation step" not in io.StringIO().getvalue()
-    at = out.index(oot_patches.BOUNDS_SPHERE_HEAD)
-    assert out[at + len(oot_patches.BOUNDS_SPHERE_HEAD):].startswith(oot_patches.BOUNDS_SPHERE_CALL + oot_patches.BOUNDS_NATIVE_TAG)
-    assert counts["bounds sphere"] == 1 and counts2["bounds sphere"] == 1 and not counts3["bounds sphere"]
-    assert out.count(oot_patches.BOUNDS_SPHERE_DECL) == 1 and again.count(oot_patches.BOUNDS_SPHERE_CALL) == 1
-    assert "sphere merge" in log.getvalue() or counts5["bounds sphere"] == 1
+    # the sphere merge: its splice made by patch_bounds_native when asked, and not made by patch_file while
+    # BOUNDS_SPHERE_SPLICE is off (it did not beat main's form offline)
+    assert ("hos_bounds_800a8000" in out) == oot_patches.BOUNDS_SPHERE_SPLICE and not counts3["bounds sphere"]
+    sph, n_sph = oot_patches.patch_bounds_native(LIFTED, oot_patches.BOUNDS_SPHERE_HEAD, oot_patches.BOUNDS_SPHERE_CALL,
+                                                 oot_patches.BOUNDS_SPHERE_DECL)
+    at = sph.index(oot_patches.BOUNDS_SPHERE_HEAD)
+    assert n_sph == 1 and sph[at + len(oot_patches.BOUNDS_SPHERE_HEAD):].startswith(oot_patches.BOUNDS_SPHERE_CALL + oot_patches.BOUNDS_NATIVE_TAG)
+    assert sph.count(oot_patches.BOUNDS_SPHERE_DECL) == 1 and sph.index(oot_patches.BOUNDS_SPHERE_DECL) < at
     print("PASS: nx2/oot_patches.py: the rotation step's three hooks once each after their labels, the supported build only, "
           "a second run the same; a missing label leaves the function as lifted, with a warning")
 

@@ -84,6 +84,14 @@ export function isSystemFolder(modDir, id) {
   return typeof id === "string" && id === "system/" + path.basename(dir) && path.basename(path.dirname(dir)) === "system"
     && path.basename(path.dirname(path.dirname(dir))) === "modapi";
 }
+/**
+ * The folder of a system mod of the checkout these tools are in (modapi/system/<name>), or null: what a mod's
+ * dependency on "system/<name>" runs in the fake game, as the game runs the one its build ships.
+ */
+export function systemModFolder(name) {
+  const dir = path.resolve(HERE, "..", "..", "..", "system", name);
+  return /^[a-z0-9][a-z0-9._-]*$/.test(name) && fs.existsSync(path.join(dir, "mod.json")) ? dir : null;
+}
 const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
 // The flags that are Link's fields (the write ranges' field and maxField): in the fake game they read and write
 // setPlayer's values while no test set them with setFlag, as the game's player.state() reads those flags
@@ -342,6 +350,9 @@ export class FakeGame {
     /** longshot_options.ini's lines a system mod's settings were before they were its own ("legacyOption"): taken once,
      *  at start(), by each such setting with nothing stored (host/modapi/settings.c modrt_settings_migrate) */
     this.optionsFile = { ...(options.optionsFile ?? {}) };
+    /** mods.json's switches (id -> on) the world's mods start by: a mod without an entry takes its default (a system
+     *  mod: its legacySwitch line of optionsFile first, once). The game the test made holds them for every mod */
+    this.switches = { ...(options.switches ?? {}) };
     /** longshot/time gameStarted(): when this game started, Unix seconds */
     this.gameStarted = options.gameStarted ?? 1700000000;
     /** The unsafe tier (lib/fake-unsafe.js): the game's memory and files (the world's), the mod's own sites. */
@@ -444,6 +455,8 @@ export class FakeGame {
     this.reloads = 0;
     /** Stopped by turnOff() (the Mods tab's switch while the game runs), not by its faults */
     this.turnedOff = false;
+    /** Why the game's resolver keeps this mod off at start() ("dependency-disabled: <id>"), or null */
+    this.notLoaded = null;
     this._storage = new FakeStorage(this.manifest.version, options.storage);
     /** mod.json's saveFlags (storage.save.flags), checked against as the game's storage.c checks them */
     this._storage.declareFlags(readSaveFlags(this.manifest.saveFlags, [...(this.manifest.permissions ?? []),
@@ -510,12 +523,32 @@ export class FakeGame {
       throw new Error("addMod: add mods to the game the test made");
     if (this.started)
       throw new Error("addMod: before the first frame (start), as the game starts its mods");
-    const mod = new FakeGame({ ...options, modDir: path.resolve(this.modDir, dir), _world: this, strict: options.strict
+    const { off, ...rest } = options;
+    const mod = new FakeGame({ ...rest, modDir: path.resolve(this.modDir, dir), _world: this, strict: options.strict
       ?? this.strict, echo: options.echo ?? this.echo });
     if (this._t.byId(mod.manifest.id))
       throw new Error(`addMod: ${mod.manifest.id} runs here already`);
+    if (off)   // (switched off by the player: there, never started; a mod that needs it does not load)
+      this.switches[mod.manifest.id] = false;
     this._t.mods.push(mod);
     return mod;
+  }
+
+  /**
+   * One of Longshot's system mods in this game, from the checkout these tools are in (modapi/system/<name>), as the game
+   * runs the one its build ships: "discord" or "system/discord". A mod that names one in its dependencies gets it at
+   * start() without this; call it to reach its game (its logs, its settings), or with { off: true } for the player
+   * having switched it off. Before the first frame.
+   */
+  systemMod(name, options = {}) {
+    const short = String(name).replace(/^system\//, "");
+    const there = this._t.byId(`system/${short}`);
+    if (there && !options.off)
+      return there;
+    const dir = systemModFolder(short);
+    if (!dir)
+      throw new Error(`systemMod: no system mod "${short}" in this checkout (modapi/system/${short}/mod.json)`);
+    return this.addMod(dir, { optionsFile: this.optionsFile, ...options });
   }
 
   /**
@@ -1222,10 +1255,56 @@ export class FakeGame {
       return this._world.start().then(() => this);
     if (this.started)
       return this;
+    // (a mod's dependency on a system mod: the one this checkout has runs beside it, as the game's build ships it)
+    for (const m of [...this._t.mods])
+      for (const d of dependencies(m.manifest))
+        if (d.id.startsWith("system/") && d.kind !== "incompatible" && !this._t.byId(d.id)
+            && systemModFolder(d.id.slice(7)))
+          this._t.mods.push(new FakeGame({ modDir: systemModFolder(d.id.slice(7)), _world: this, strict: this.strict,
+            echo: this.echo, optionsFile: this.optionsFile }));
     this.started = true;
     this._t.order = loadOrder(this._t.mods);
+    // (the switches, as the game's are at its start: mods.json's, else a system mod's legacySwitch line once, else the
+    //  default; then what does not load for a required mod that is off, host/mod_resolve.c's dependency-disabled)
+    for (const m of this._t.mods)
+      if (m instanceof FakeGame && !(m.manifest.id in this.switches)) {
+        const sys = m.system && m.manifest.system && typeof m.manifest.system === "object" ? m.manifest.system : {};
+        const def = sys.enabled !== "off";
+        const line = sys.legacySwitch ? this.optionsFile[sys.legacySwitch] ?? m.optionsFile[sys.legacySwitch] : undefined;
+        const was = line === "0" || line === "false" ? false : line === "1" || line === "true" ? true : null;
+        if (was !== null && was !== def)
+          this.switches[m.manifest.id] = was;   // (carried over once: mods.json's entry from now on)
+        else if (!def)
+          m._defaultOff = true;
+      }
+    const off = (m) => this.switches[m.manifest.id] === false || m._defaultOff === true;
+    const notLoaded = new Map();
+    for (let again = true; again;) {
+      again = false;
+      for (const m of this._t.order) {
+        if (off(m) || notLoaded.has(m))
+          continue;
+        for (const d of dependencies(m.manifest)) {
+          const t = (d.kind === "required" || d.kind === "unordered") ? this._t.byId(d.id) : null;
+          if (t && (off(t) || notLoaded.has(t))) {
+            notLoaded.set(m, `${off(t) ? "dependency-disabled" : "dependency-failed"}: ${d.id}`);
+            again = true;
+            break;
+          }
+        }
+      }
+    }
+    if (notLoaded.has(this))
+      throw new Error(`${this.manifest.id} does not load: a mod it needs is off (${notLoaded.get(this)}); the game's `
+        + "resolver keeps a mod off without a required dependency (docs/modding/manifest.md)");
     for (const m of this._t.order) {
-      if (m instanceof FakeGame)
+      if (off(m) || notLoaded.has(m)) {   // (there, and never started: off, as the Mods tab shows it)
+        m.started = true;
+        m.stopped = true;
+        if (m instanceof FakeGame)
+          m.turnedOff = off(m);
+        m.notLoaded = notLoaded.get(m) ?? null;
+      } else if (m instanceof FakeGame)
         await m._startOwn();
       else
         m.started = true;
@@ -1334,10 +1413,12 @@ export class FakeGame {
     if (!dep || dep.kind === "incompatible")
       throw new Error(`import "${specifier}": ${id} is not one of this mod's dependencies (a mod imports only the mods its `
         + "mod.json names in \"dependencies\")");
-    if (dep.kind === "optional" || dep.kind === "hidden")
+    const target = this._t.byId(id);
+    // (an optional dependency on a system mod is imported: always there, its exports known while it is off too, and a
+    //  call refused, not-running, then)
+    if ((dep.kind === "optional" || dep.kind === "hidden") && !(target && target.system === true))
       throw new Error(`import "${specifier}": ${id} is an optional dependency, which may not be running: get its exports `
         + `with load("${id}") from "longshot/mods" (null when it is not there)`);
-    const target = this._t.byId(id);
     if (!target)
       throw new Error(`import "${specifier}": ${id} is not in this fake game, and the game's resolver keeps a mod off `
         + `without its dependency: add it with game.addMod(folder) or game.fakeMod("${id}", { exports })`);
@@ -1360,7 +1441,8 @@ export class FakeGame {
     await this.start();
     const order = schema.phases.flatMap((phase) => [...EVENTS.values()]
       .filter((e) => e.phase === phase.name).sort((a, b) => a.order - b.order));
-    for (let i = 0; i < count && !this.stopped; i++) {
+    // (the game goes on while the test's mod is switched off, turnOff or its switch at the start: the other mods run)
+    for (let i = 0; i < count && (!this.stopped || this.turnedOff); i++) {
       this.frame += 1;
       this.lastDt = dt ?? this.dt;
       this.time += this.lastDt;
@@ -1605,6 +1687,8 @@ export class FakeGame {
     this._playerMove = null;
     this._stopMod();
     this.turnedOff = true;
+    if (reason === "disabled")
+      (this._world ?? this).switches[this.manifest.id] = false;   // (the Mods tab's switch: mods.json's entry)
     return this;
   }
 
@@ -1618,6 +1702,8 @@ export class FakeGame {
       throw new Error("turnOn: the mod runs");
     this.stopped = false;
     this.turnedOff = false;
+    this.notLoaded = null;
+    (this._world ?? this).switches[this.manifest.id] = true;   // (the Mods tab's switch: mods.json's entry)
     this._subscribers.clear();
     this._timers = [];
     this._callbackCount = 0;

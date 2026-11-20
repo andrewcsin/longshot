@@ -735,6 +735,20 @@
   }
   // The fake game serves a call into this mod's exports: the export's synchronous part runs with caller() set; its
   // result (or what it threw) is told back through "modsReturn" once it is known
+  // (one of the API's own errors the export threw, PermissionError, LimitError...: the caller gets that error with its
+  //  fields, as host/modapi/together.c answer_thrown passes it on; anything else is ModCallError "threw")
+  function thrown(e) {
+    const name = e !== null && typeof e === "object" ? e.name : undefined;
+    if (typeof name === "string" && Object.prototype.hasOwnProperty.call(fieldsOf, name) && name !== "LongshotError"
+        && name !== "ModCallError" && name !== "HostError" && e instanceof classes[name]) {
+      const fields = {};
+      for (const f of fieldsOf[name])
+        if (typeof e[f] === "string")
+          fields[f] = e[f];
+      return { ok: false, reason: "threw", message: display(e), api: { name, fields } };
+    }
+    return { ok: false, reason: "threw", message: display(e) };
+  }
   function serve(p) {
     const back = (r) => bridge("modsReturn", String(p.callId), JSON.stringify(r));
     const fn = tg.exports !== null && Object.prototype.hasOwnProperty.call(tg.exports, p.name) ? tg.exports[p.name]
@@ -750,7 +764,7 @@
       r = fn(...args);
     } catch (e) {
       tg.caller = null;
-      back({ ok: false, reason: "threw", message: display(e) });
+      back(thrown(e));
       return;
     }
     tg.caller = null;
@@ -758,7 +772,7 @@
       const value = v === undefined ? null : v;
       const err = checkValue(schema, VALUE, value, p.name + "()'s result");
       back(err ? { ok: false, reason: "value", message: err } : { ok: true, value: JSON.stringify(value) });
-    }, (e) => back({ ok: false, reason: "threw", message: display(e) }));
+    }, (e) => back(thrown(e)));
   }
   function togetherDispatch(path, payloadText) {
     tg.caller = null;   // (a serve the host's time limit cut short never reset it)

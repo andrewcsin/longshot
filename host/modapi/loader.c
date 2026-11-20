@@ -947,6 +947,12 @@ const ModManifest *modrt_loaded_manifest(const char *id) {
     return r && r->chosen && modrt_loads(id) ? &r->chosen->man : NULL;
 }
 
+const ModManifest *modrt_system_manifest(const char *id) {
+    for (int i = 0; id && i < nfound; i++)
+        if (found[i].system && found[i].ok && !strcmp(found[i].id, id)) return &found[i].man;
+    return NULL;
+}
+
 int modrt_loads(const char *id) {
     const Row *r = row_of(id);
     if (!r || !r->chosen) return 0;

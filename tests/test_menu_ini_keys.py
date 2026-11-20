@@ -134,8 +134,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
 
 # (keys a row that is gone used: never given to another row, so a player's old line is never read as something else)
 RETIRED = {
-    "discord_status": "the Discord status (2026-11-20, mods/ipc): system/discord's own setting now, its old line carried "
-                      "over once by the setting's legacyOption (docs/modding/system-mods.md#the-discord-status)",
+    "discord_status": "the Discord status (2026-11-20, mods/ipc): system/discord's switch in the Mods tab now, its old line "
+                      "carried over once as the mod's legacySwitch (docs/modding/system-mods.md#a-switch-that-was-an-options-line)",
 }
 
 

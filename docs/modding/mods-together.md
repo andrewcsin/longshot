@@ -52,7 +52,8 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   counts against the 64 MB heap of the mod it belongs to (the caller, or the emitter) until it is delivered.
 - **Only declared dependencies are imported.** `import ... from "mod:x/y"` resolves only when `x/y` is in the importer's
   `dependencies` as a required dependency (`"x/y >= 1.0.0"`) or an unordered one (`"~ x/y"`). An optional one is refused
-  at the import: it may not be there, so use `load()` (below). Only the names in the library's `exports` can be
+  at the import: it may not be there, so use `load()` (below); but an optional dependency on a
+  [system mod](#system-mods-as-libraries) is imported, as it is always there. Only the names in the library's `exports` can be
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
 - **The published types.** `longshot-mod types` writes the library's `mod.d.ts` beside its `mod.json` (with the
   library's `tsc`), declaring the module
@@ -84,6 +85,45 @@ if (minimap) await minimap.addPin({ x: 1, y: 2 });
 `load(id)` takes a mod named in `dependencies` (optional, above all: `"? ana/minimap >= 1.1.0"`) and resolves at the next
 serial phase with an object of its exports, each an async function, or `null` when that mod is not running. A mod that is
 not a dependency is refused with `ArgumentError`. `running(id)` says whether a mod is running now.
+
+### System mods as libraries
+
+Longshot's own [system mods](system-mods.md) are libraries like any other: a system mod lists `exports`, and any mod names
+it in its `dependencies`. The first is the [Discord status](system-mods.md#other-mods-and-the-discord-status):
+
+```json
+{ "id": "mooki/fishing", "dependencies": ["? system/discord >= 0.3.0"] }
+```
+
+```ts
+import { setActivity } from "mod:system/discord";
+
+const r = await setActivity({ details: "Fishing: 12 caught", state: "Lake Hylia", priority: 60 });
+if (!r.shown) log.info(`not in the status: ${r.reason}`);
+```
+
+- **Always installed.** A system mod ships with every Longshot build (`system_mods/` of the game folder, the build's table):
+  there is nothing to download, and a `system/` dependency never makes the launcher fetch anything. One this build does not
+  ship is `dependency-missing`, as any mod that is not there.
+- **Its version is its own.** `"system/discord >= 0.3.0"` is against the system mod's `version` in its `mod.json`, which
+  goes up with its exports; a mod that needs a Longshot release names `"longshot >= ..."` beside it.
+- **Switched off.** The player can switch a system mod off (unless it is required). A **required** dependency on it then
+  follows the rules for any mod: the dependent does not load, and the Mods tab says why (`dependency-disabled`). An
+  **optional** one (`"? system/discord"`) lets the mod run either way, and, unlike another mod's optional dependency, it is
+  imported: the system mod's exports are always known, so `import { setActivity } from "mod:system/discord"` links, and
+  while the system mod is off each call is refused with `ModCallError` (reason `not-running`). `running("system/discord")`
+  and `load()` say the same before a call.
+- **Its permissions are its own.** An export runs with the permissions of the mod that defines it, as for any library: a
+  system mod's export can do what the system mod holds (Discord's local socket, `ipc`), and the calling mod gets none of
+  it. `caller()` is the player's mod; a system mod that guards an export (`guard`) checks the caller's own permissions.
+- **Its types are in `@longshot/api`.** Each library system mod's published declarations (its `dist/mod.d.ts`, which
+  `longshot-mod build` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `modapi/generate.py`), so
+  `"types": ["@longshot/api"]` in `tsconfig.json` is all a dependent needs, with no portal and no path to a checkout or a
+  game folder. `longshot-mod add system/discord` (with `--optional`) writes the `mod.json` entry and nothing else.
+- **Testing it.** The fake game runs this checkout's system mod (`modapi/system/<name>`) beside a mod that depends on it,
+  as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
+  `game.systemMod("discord", { off: true })` the player having switched it off. See the
+  [discord-status example](../../modapi/examples/discord-status).
 
 ### Who is calling, and guarded exports
 
@@ -237,4 +277,8 @@ parsed in the caller's runtime. A mod that stops answers what it owed with `not-
 - A call's values are the API's structured values, not a structured clone (no `Map`, `Date` or typed array), so they are
   the same in every language later.
 - `caller()` is a function, not a property, because module objects are frozen.
+- (2026-11-20, `mods/ipc`) A system mod is a library like any other; an optional dependency on one is imported (its
+  manifest, trusted by the build's table, gives the exports whether it loads or not: `modrt_system_manifest`), its calls
+  refused `not-running` while it is off. No new `ModCallError` reason: `not-running` already says "not installed, off,
+  failed or stopped". A dependency's range on a system mod is against its own version, not Longshot's.
 - Mods' events are named `<owner>/<name>:<event>`, and a mod's registries `<owner>/<name>:<registry>`.

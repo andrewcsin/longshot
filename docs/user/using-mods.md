@@ -312,15 +312,16 @@ age, hearts, Gold Skulltula tokens and pieces of heart, and the time played, whi
 comes with Longshot and runs in every game, with or without your mods (and in Safe start). While Discord is not
 running it only looks for it every 15 seconds.
 
-Its settings are on its page in the Mods tab (**Mods → Built in → Discord status**):
+To turn it off, switch **Discord status** off in the Mods tab (**Mods → Built in**), as any mod: it then does not run at
+all. Its settings are on its page there:
 
 | Setting | What it sets | Default |
 |---|---|---|
-| **Show what I am playing** | on or off | on |
 | **Status text** | the status's two lines, a template | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
 | **Picture** | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
 | **Picture's text** | the picture's text, shown on hover, a template | `Longshot {version} {build}{!version\| {commit}}` |
 | **Discord application id** | the Discord application: the bold name and its art | Longshot's |
+| **Let mods set my Discord status** | whether your other mods may put their own lines in the status | on |
 
 The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{hearts}`, `{max_hearts}`, `{rupees}`,
 `{skulltulas}`, `{heart_pieces}`, `{version}` (v3.0.0), `{build}` (RC7, N486, nothing on a release), `{commit}` and
@@ -328,10 +329,16 @@ The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{heart
 only when there is a location, `{!location|...}` only when there is none (any field works, and they nest); an empty
 field takes its brackets and spaces with it. Write a brace as `{{`. An empty Text shows only the picture and the time.
 
+**Mods can set your Discord status.** A mod you install may show its own lines there (a fishing tally, a speedrun's
+split): when several do, the one that asks with the highest priority shows, and your usual status comes back when none
+does, or when that mod is turned off. A mod can change only the two lines and the small picture (and the time the
+status counts from), never the large picture, its text or the application. The game's log says which mod sets it
+(`Discord: the status is ...'s now`). Turn **Let mods set my Discord status** off to keep it to Longshot's own.
+
 Before, the status was the Insert menu's **Gameplay → Discord status** row and the `discord_status=`, `discord_text=`,
 `discord_image=`, `discord_image_text=` and `discord_app_id=` lines of `longshot_options.ini`. The row is gone; at the
-mod's first start each of those lines you had becomes its setting, once (so a status you had turned off stays off), and
-from then on the settings are what counts.
+mod's first start a `discord_status=0` you had switches it off in the Mods tab (so a status you had turned off stays
+off), and each of the other lines becomes its setting, once; from then on the Mods tab is what counts.
 
 ## Safe start
 

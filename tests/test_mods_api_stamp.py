@@ -80,12 +80,13 @@ class SystemModsStamp(unittest.TestCase):
             self.assertIsNone(make_game.system_mods_trust(d))
             (Path(d) / "host" / "modapi").mkdir(parents=True)
             h = Path(d) / "host" / "modapi" / "system_mods.h"
-            h.write_text(HEADER % (2, '    {"mod-inspector", "%s", 1u},   /* x */\n    {"z.y_x", "%s", 7u},\n' % (a, b)),
-                         encoding="utf-8")
+            # (a row's last field, its "system"."legacySwitch" key or 0, is not the stamp's)
+            h.write_text(HEADER % (2, '    {"mod-inspector", "%s", 1u, 0},   /* x */\n    {"z.y_x", "%s", 7u, "old_key"},\n'
+                                   % (a, b)), encoding="utf-8")
             self.assertEqual(make_game.system_mods_trust(d), [("mod-inspector", a, 1), ("z.y_x", b, 7)])
-            h.write_text(HEADER % (0, "    {0, 0, 0u},\n"), encoding="utf-8")
+            h.write_text(HEADER % (0, "    {0, 0, 0u, 0},\n"), encoding="utf-8")
             self.assertEqual(make_game.system_mods_trust(d), [])
-            h.write_text(HEADER % (2, '    {"mod-inspector", "%s", 1u},\n' % a), encoding="utf-8")
+            h.write_text(HEADER % (2, '    {"mod-inspector", "%s", 1u, 0},\n' % a), encoding="utf-8")
             self.assertIsNone(make_game.system_mods_trust(d), "a row the stamp cannot read")
 
     def test_the_stamp_writes_it_after_mods_switches(self):

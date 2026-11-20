@@ -10,8 +10,10 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 
 **Contents:** [What is different](#what-is-different) · [Trust](#trust-the-builds-hash-not-the-manifest) ·
 [System-only permissions](#system-only-permissions) · [On, off and required](#on-off-and-required) ·
-[The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [The mod inspector](#the-mod-inspector) ·
-[The Discord status](#the-discord-status) · [Settings that were the engine's](#settings-that-were-the-engines) ·
+[The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [System mods as libraries](#system-mods-as-libraries) ·
+[The mod inspector](#the-mod-inspector) · [The Discord status](#the-discord-status) ·
+[Other mods and the Discord status](#other-mods-and-the-discord-status) ·
+[Settings that were the engine's](#settings-that-were-the-engines) · [A switch that was an options line](#a-switch-that-was-an-options-line) ·
 [Making one](#making-a-system-mod) · [For contributors](#for-contributors)
 
 ## What is different
@@ -84,6 +86,9 @@ A system mod's `mod.json` says when it is on, in a `system` object (only a syste
 "system": { "enabled": "with-mods", "required": false }
 ```
 
+It may also name a `"legacySwitch"`, the `longshot_options.ini` key whose line was its switch before it was a mod
+([below](#a-switch-that-was-an-options-line)).
+
 | `enabled` | Means |
 |---|---|
 | `"with-mods"` (the default) | on when the player has at least one mod of their own. In a game with no mods it is not even read, so a game without mods still starts nothing of the mod system ([gate 5](../dev/reference/parity-gates.md#gate-5-nothing-started)) |
@@ -96,9 +101,14 @@ at once, as for any script mod with nothing a start makes ([lifecycle](lifecycle
 (`{ "id": "system/mod-inspector", "enabled": false }`) only once the player changes the switch. Until then the manifest's
 default holds, including a later release's.
 
+A system mod's switch is `mods.json`'s entry in every game, with mods of the player's or none: a game with none reads
+`mods.json` for the system mods' entries alone (2026-11-20; before, it took the defaults, so a player who switched the
+Discord status off in a game with no mods had it on again at the next start).
+
 Safe start (`HOS_NO_MODS=1`) is a game with no mods: it loads the `"always"` system mods, and no other and none of the
 player's (today that is `system/discord`, which kept the Discord status there as it was before it was a mod).
-`mods.json` is neither read nor written.
+`mods.json` is read for their switches only, so a status the player switched off stays off there, and it is never
+written.
 
 `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` (or `*`, every one) keeps those system mods from being looked at in this run
 ([switches](../dev/reference/switches.md)): `HOS_SYSTEM_MODS_OFF=discord` is what `HOS_DISCORD=0` was. The parity gates
@@ -128,6 +138,27 @@ counters (`ModRtCost`, which the budget keeps to say where a slow moment's time 
 the frame was over the warning (`runtime.c` `modrt_slow_keep`). A native mod's time is what its loader measures anyway to warn about slow callbacks (`host/modapi/native_core.c`),
 summed at each frame point. Nothing more is measured. `inspect()` builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
+
+## System mods as libraries
+
+A system mod may list `exports` and be called by any mod, as any library is
+([mods together](mods-together.md#system-mods-as-libraries)): a mod names it in its `dependencies`
+(`"system/discord"`, or `"? system/discord"` to run without it), imports it (`import { setActivity } from
+"mod:system/discord"`, an optional dependency on a system mod included), and each call runs in the system mod with the
+system mod's own permissions. The caller never holds `ipc`, `mods.inspect` or `mods.control` by calling one: it holds
+what its own manifest was granted. What a system mod exports is its API to other mods, so it guards what needs a
+permission of the caller's (`guard`), keys what it keeps by `caller()`, and limits each caller.
+
+- The resolver takes the build's system mods as installed (`host/modapi/system.c` found them in the game folder and
+  trusts them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
+- Switched off by the player, a system mod is a mod that is off: a required dependent does not load
+  (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
+- Its types are its `dist/mod.d.ts`, built by `longshot-mod build` (`dist/` is committed and shipped), and
+  `modapi/generate.py` puts them into `@longshot/api`'s `longshot.d.ts`: a dependent's `"types": ["@longshot/api"]` has
+  `"mod:system/<name>"` with no portal and no path. A change of its exports is a `longshot-mod build`, then
+  `python -I modapi/generate.py`.
+- The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
+  switched off), as the game runs its build's ([tools.md](tools.md)).
 
 ## The mod inspector
 
@@ -181,20 +212,27 @@ or `gpu/` names it but the generated `system_mods.h`). The mod talks to the Disc
 | The rate | `src/main.ts` | a change sent at once, but never sooner than 15 s after the last send (then when those 15 s are up); the last again every 60 s (the keep-alive). A send that fails, or Discord closing, ends the connection |
 | Reconnecting | `src/main.ts` | a sweep of the endpoints every 15 s while none answers; while disconnected it does nothing else |
 
-**Its settings** are its page in the Mods tab (Built in > Discord status), scope global:
+**Its switch** is its switch in the Mods tab (Built in > Discord status), the one every mod has, kept in `mods.json`:
+off, the mod does not run at all, and tries no connection. It was the Insert menu's Gameplay > Discord status and its
+line `discord_status=`, which is the mod's [`legacySwitch`](#a-switch-that-was-an-options-line): a player's
+`discord_status=0` switches it off once, at the first start of this version, written then as its `mods.json` entry.
+(Until 2026-11-20 it also had a setting of its own, Show what I am playing, carrying that line: two switches for one
+thing. The setting is gone.)
+
+**Its settings** are its page in the Mods tab, scope global:
 
 | Setting | Default | Was |
 |---|---|---|
-| `enabled`, Show what I am playing | on | the Insert menu's Gameplay > Discord status, `discord_status=` |
 | `text`, Status text | the place and age over the hearts; the version on the title | `discord_text=` |
 | `image`, Picture | `longshot` (the application's art) | `discord_image=` |
 | `imageText`, Picture's text | `Longshot {version} {build}` | `discord_image_text=` |
 | `appId`, Discord application id | Longshot's application, `1570559772111933578` | `discord_app_id=`, `HOS_DISCORD_APP_ID` |
+| `modsMaySet`, Let mods set my Discord status | on | (new: [other mods](#other-mods-and-the-discord-status)) |
 
-Each names its old line as its [`legacyOption`](#settings-that-were-the-engines), so a player's `discord_status=0` (and
-their texts) are carried over once, at the first start of this version. The Insert menu's row is gone: its key
-`discord_status` is retired, never reused (`tests/test_menu_ini_keys.py`). `HOS_DISCORD_APP_ID` is gone (the `appId`
-setting); `HOS_DISCORD=0` is `HOS_SYSTEM_MODS_OFF=discord`.
+Each that was a line names it as its [`legacyOption`](#settings-that-were-the-engines), so a player's texts are carried
+over once. The Insert menu's row is gone: its key `discord_status` is retired, never reused
+(`tests/test_menu_ini_keys.py`). `HOS_DISCORD_APP_ID` is gone (the `appId` setting); `HOS_DISCORD=0` is
+`HOS_SYSTEM_MODS_OFF=discord`.
 
 ### What it costs
 
@@ -206,16 +244,61 @@ ran there before). It is kept to almost nothing while Discord is not running:
 - measured in the game-free harness (`tests/test_modrt.py` `check_discord_idle`, 2026-11-20): its heap 625 KB after the
   first sweep and 629 KB after the second; a frame with nothing due costs it 0 ns of script CPU, and the runtime's frame
   step about 0.4 µs against 2 ns with no mod at all; the frames of a sweep about 2.6 µs each;
-- its setting off: no attempt at all, only the runtime;
+- switched off in the Mods tab: it does not run at all;
 - Discord running: a look every 2 s and at each map loaded, and a send at most every 15 s.
 
 The texts are English, as the engine's were: the places' usual names, "Child" and "Adult". The player's templates are
 theirs to translate (the `text` setting).
 
+## Other mods and the Discord status
+
+`system/discord` (version 0.3.0) exports `setActivity` and `clearActivity`, so another mod can put its own lines in the
+player's status: a fishing tally, a speedrun's split. Its types are in `@longshot/api`; the
+[discord-status example](../../modapi/examples/discord-status) is one such mod.
+
+```ts
+import { setActivity, clearActivity } from "mod:system/discord";   // "? system/discord >= 0.3.0" in dependencies
+
+await setActivity({ details: "Fishing: 12 caught", state: "Lake Hylia", smallImage: "fish", smallText: "Fishing",
+  priority: 60 });   // { shown: true }, or { shown: false, reason }
+await clearActivity();   // { shown: false }: Longshot's own status (or the next mod's) shows again
+```
+
+- **A slot each.** Each calling mod has one status, keyed by `caller()`; a call replaces that mod's last.
+- **Which shows.** The slot with the highest `priority` (a whole number 0 to 100, 50 when not given), the latest set on a
+  tie. With none, the status is its own: the place and the hearts (the player's Status text).
+- **What a mod sets**: `details` and `state` (the two lines, which replace the player's lines while its slot shows),
+  `smallImage` (an art asset's key of the Discord application, or an `https://` link) and `smallText`, and
+  `startTimestamp` (whole Unix seconds: the time Discord counts from, a split's start; else the game's start). The large
+  picture, its text and the application stay the player's: they say which game and which build this is, so a mod never
+  passes for another game or hides the version a bug report needs, and the application is the player's choice. Any other
+  field, or a field of the wrong type, is `ArgumentError`.
+- **Discord's rules**: a line cut to 128 bytes at a whole letter and left out under 2 bytes, as the status's own; a
+  small picture that is not a key or a link is `ArgumentError`.
+- **The rate.** One send queue for everything, as before: a change at once, never sooner than 15 s after the last send.
+  And each mod calls `setActivity` and `clearActivity` at most 10 times in 10 s together (`LimitError` past that, its own
+  count: another mod's calls are not counted against it).
+- **The answer**, `{ shown, reason? }`: `shown` true when its slot is what Discord shows (or will, at the next send);
+  else `reason`: `"disabled-by-player"` (the player's Let mods set my Discord status is off), `"off"` (the status sends
+  nothing: its application id is not one), `"discord-not-running"` (no Discord client is connected: the slot is kept,
+  and shows when one is), `"lower-priority"` (another mod's slot shows). `clearActivity` answers `{ shown: false }`.
+- **A mod that stops** (turned off, its faults, its dependency gone) loses its slot: the status looks at `running()` of
+  each slot's mod whenever it is made again (every 2 s while connected, and at each call). There is no stop notice to
+  other mods, and a mod's own `lifecycle.stopping` cannot clear it (a call made as it stops is never made: its caller is
+  gone), so nothing is asked of the mod.
+- **The player's control**: the setting Let mods set my Discord status (on by default). Off, no mod's slot shows (the
+  slots are kept). Which mod sets the status now is said in the game's log, at each change (`Discord: the status is
+  mooki/fishing's now (priority 60)`, `Discord: the status is its own again`); a setting cannot be read-only text yet, so
+  the Mods tab's page does not show it.
+- **Permissions.** The call runs in `system/discord`, with its `ipc` and `state.read`: the calling mod needs no
+  permission, and gets none.
+- **Off.** The Discord status switched off by the player: a mod that needs it (`"system/discord"`) does not load; one
+  that names it optional runs, and its calls are refused (`ModCallError`, `not-running`).
+
 ## Settings that were the engine's
 
 A system mod's setting may name `"legacyOption"`: a key of `longshot_options.ini` whose line was this setting before it
-became the mod's (the Discord status's `"legacyOption": "discord_status"`). At the mod's start, while nothing is stored
+became the mod's (the Discord status's `"legacyOption": "discord_text"`). At the mod's start, while nothing is stored
 for the setting, the engine reads that line and, when it is one of the setting's values (a toggle's `0`, `1`, `false` or
 `true`, a text, a number), stores it as its first value, once: from then on the store wins, and the line is never read
 again (a player who switches it in the Mods tab keeps their choice). A line that is not one of its values is left, and
@@ -225,6 +308,21 @@ Why the engine and not the mod: it is a move made once, of data the mod declares
 bit; the value is in the store before the mod's first `get`, so the Mods tab and the launcher show the same; and the
 engine still names no key of the mod's. A player's mod naming `legacyOption` is refused: only Longshot's own settings
 ever had a line there. The fake game takes the lines from `game.optionsFile` ([tools.md](tools.md)).
+
+## A switch that was an options line
+
+A system mod's `"system"` may name `"legacySwitch"`: a key of `longshot_options.ini` (a-z, 0-9 and `_`, at most 64)
+whose line, `0`/`1` (or `false`/`true`), was its switch before it was a mod: the Discord status's
+`"legacySwitch": "discord_status"`. At the start, while `mods.json` has no entry for the mod, `host/mods.c`
+(`put_systems`) reads that line; when it is not the manifest's default, it is the mod's switch, and it is written as its
+`mods.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
+the default changes nothing and writes nothing; one that is not a switch is left. Safe start takes the line for that
+start alone (it writes nothing). It is system-only: the key is in the build's table (`host/modapi/system_mods.h`, its
+`legacy_switch`), made by `modapi/generate.py` from the trusted manifest, never from a player's `mod.json` (whose
+`"system"` is never read). The fake game takes the line from `game.optionsFile` and keeps the switches in
+`game.switches`.
+
+Why the engine and not the mod: a mod that is off does not run, so it cannot read the line that says it is off.
 
 ## Making a system mod
 
@@ -253,17 +351,25 @@ ever had a line there. The fake game takes the lines from `game.optionsFile` ([t
   changed files (`generated_changes`).
 - **Loader.** `host/modapi/system.c` scans and checks the folder. `host/modapi/loader.c` `modrt_found_system` makes the
   row: its grants, its required flag, the system-only refusal for every other row, the check again at each start, no dev
-  watch. `host/mods.c` puts system mods first, keeps them from being moved, and writes their switch only once changed.
+  watch. `host/mods.c` puts system mods first, keeps them from being moved, and writes their switch only once changed (or
+  carried over from its `legacySwitch` line); it reads `mods.json` for their switches with no mod of the player's and in
+  Safe start too (`read_system_switches`, Safe start never writing).
   The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/` id: only the
   loader gives one.
 - **The Discord status.** All of it is `modapi/system/discord` (TypeScript, `src/` built to a committed `dist/`); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
   [`longshot/ipc`](ipc.md) (`host/modapi/net.c`, the engine `host/broker_net.c`), the `"always"` start
-  (`host/modapi/system.c`), `legacyOption` (`host/modapi/settings.c` `modrt_settings_migrate`) and `time.gameStarted()`
-  (`host/modapi/timers.c`, noted by `host/hos_main.c`). `tests/test_modrt.py` `check_ipc` (a fake program on a Unix
+  (`host/modapi/system.c`), `legacyOption` (`host/modapi/settings.c` `modrt_settings_migrate`), `legacySwitch`
+  (`host/mods.c` `put_systems`), a system mod as a library (`host/modapi/together.c` `exports_of`, `host/modapi/loader.c`
+  `modrt_system_manifest`) and `time.gameStarted()` (`host/modapi/timers.c`, noted by `host/hos_main.c`). Its API to
+  other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
+  `test/fake-discord.js` the fake Discord client a dependent's tests use too. `tests/test_modrt.py` `check_ipc` (a fake program on a Unix
   socket) and `check_discord_idle` (the real mod with no Discord: its cost, and `legacyOption`).
 - **Tests.** `tests/test_modrt.py` `check_system`: a trusted system mod with `inspect()` from the C counters, `logs()`,
   `setEnabled()`; a mod the player installs asking for `mods.inspect` (and an optional `mods.control`) refused; a
   `system/` id in `mods/` refused; a folder copied into `system_mods/` never loaded; a file added refused; a file changed
-  after the start's check refused at start. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  after the start's check refused at start. `tests/test_mods_together.py` `check_system_lib`: a system mod as a library
+  (its export called by a required and an optional dependent, `caller()`, its own permission used, the caller's refused;
+  switched off). `tests/test_mods_list.py` `system_switch`: the switch from `mods.json` with and without mods and in Safe
+  start, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `modapi/system/mod-inspector/test/`.

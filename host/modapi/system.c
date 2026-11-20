@@ -284,21 +284,18 @@ static int looked_at(const ModRtSystemMod *e, int player_mods) {
     return player_mods || (e->flags & MODRT_SYSTEM_ALWAYS);
 }
 
-static int scan(const char *game_dir, int player_mods, int always_only,
-                void (*add)(const char *id, const char *path, int on, int required));
+static int scan(const char *game_dir, int player_mods, int always_only, ModRtSystemAdd *add);
 
-int modrt_system_scan(const char *game_dir, int player_mods,
-                      void (*add)(const char *id, const char *path, int on, int required)) {
+int modrt_system_scan(const char *game_dir, int player_mods, ModRtSystemAdd *add) {
     return scan(game_dir, player_mods, 0, add);
 }
 
-int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
+int modrt_system_scan_always(const char *game_dir, ModRtSystemAdd *add) {
     return scan(game_dir, 0, 1, add);
 }
 
 /* always_only: Safe start's, the "always" system mods alone (and nothing said of a folder no build installed) */
-static int scan(const char *game_dir, int player_mods, int always_only,
-                void (*add)(const char *id, const char *path, int on, int required)) {
+static int scan(const char *game_dir, int player_mods, int always_only, ModRtSystemAdd *add) {
 #define LOOKED(e) (looked_at((e), player_mods) && (!always_only || ((e)->flags & MODRT_SYSTEM_ALWAYS)))
     int wanted = 0;
     for (int i = 0; i < COUNT; i++) wanted |= LOOKED(&TABLE[i]);
@@ -324,7 +321,7 @@ static int scan(const char *game_dir, int player_mods, int always_only,
         const int ok = check(folder, e->name, why, sizeof why);
         const char *id = modrt_found_system(folder, e->name, ok ? NULL : why);
         if (!id) continue;
-        if (add) add(id, folder, (e->flags & MODRT_SYSTEM_ON) != 0, (e->flags & MODRT_SYSTEM_REQUIRED) != 0);
+        if (add) add(id, folder, (e->flags & MODRT_SYSTEM_ON) != 0, (e->flags & MODRT_SYSTEM_REQUIRED) != 0, e->legacy_switch);
         told++;
     }
     return told;

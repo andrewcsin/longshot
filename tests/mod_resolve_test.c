@@ -4,7 +4,9 @@
      mod_resolve_test resolve tests/mod_vectors/resolve.json     "case <n> order <id@version> ..." and
                                                                  "case <n> off <id> <reason> <other or ->"
 
-   The vectors are read with host/mod_json.c; a manifest given as an object is parsed from its own text in the file. */
+   The vectors are read with host/mod_json.c; a manifest given as an object is parsed from its own text in the file. A resolve
+   case's "system" manifests are the build's system mods (docs/modding/system-mods.md): installed like the rest, read by the
+   reader that takes a system/ id (MOD_MANIFEST_SYSTEM), as host/modapi/loader.c reads a trusted one. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,17 +57,20 @@ int main(int argc, char **argv) {
             mod_manifest_free(&m);
             continue;
         }
-        const ModJson *inst = mod_json_get(c, "installed"), *list = mod_json_get(c, "list");
-        ModManifest *ms = (ModManifest *)calloc((size_t)inst->count + 1, sizeof *ms);
-        const ModManifest **mp = (const ModManifest **)calloc((size_t)inst->count + 1, sizeof *mp);
+        const ModJson *inst = mod_json_get(c, "installed"), *list = mod_json_get(c, "list"), *sys = mod_json_get(c, "system");
+        const int nsys = sys && sys->type == MOD_JSON_ARRAY ? sys->count : 0, ninst = inst->count + nsys;
+        ModManifest *ms = (ModManifest *)calloc((size_t)ninst + 1, sizeof *ms);
+        const ModManifest **mp = (const ModManifest **)calloc((size_t)ninst + 1, sizeof *mp);
         ModListEntry *le = (ModListEntry *)calloc((size_t)list->count + 1, sizeof *le);
         int k = 0;
-        for (const ModJson *o = inst->child; o; o = o->next, k++) {
-            const char *field;
-            if (!mod_manifest_parse(&ms[k], text + o->start, o->end - o->start, 0, why, sizeof why, &field))
-                printf("case %d bad-installed %d %s\n", n, k, why);
-            mp[k] = &ms[k];
-        }
+        for (int part = 0; part < 2; part++)
+            for (const ModJson *o = part ? (nsys ? sys->child : NULL) : inst->child; o; o = o->next, k++) {
+                const char *field;
+                if (!mod_manifest_parse(&ms[k], text + o->start, o->end - o->start, part ? MOD_MANIFEST_SYSTEM : 0, why,
+                                        sizeof why, &field))
+                    printf("case %d bad-%s %d %s\n", n, part ? "system" : "installed", k, why);
+                mp[k] = &ms[k];
+            }
         k = 0;
         for (const ModJson *o = list->child; o; o = o->next, k++) {
             const ModJson *en = mod_json_get(o, "enabled");
@@ -75,7 +80,7 @@ int main(int argc, char **argv) {
         }
         ModResolveInput in;
         memset(&in, 0, sizeof in);
-        in.installed = mp, in.ninstalled = inst->count, in.list = le, in.nlist = list->count;
+        in.installed = mp, in.ninstalled = ninst, in.list = le, in.nlist = list->count;
         mod_version_parse(str(c, "longshot"), &in.longshot, 0);
         sscanf(str(c, "api"), "%u.%u", &in.api_major, &in.api_minor);
         in.game_build = str(c, "game_build");
@@ -96,7 +101,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < r.noff; i++)
             printf("case %d off %s %s %s\n", n, r.off[i].id, mod_off_code(r.off[i].reason), r.off[i].other ? r.off[i].other : "-");
         mod_resolve_free(&r);
-        for (int i = 0; i < inst->count; i++) mod_manifest_free(&ms[i]);
+        for (int i = 0; i < ninst; i++) mod_manifest_free(&ms[i]);
         free(ms), free(mp), free(le), free(fl);
     }
     mod_json_free(root);

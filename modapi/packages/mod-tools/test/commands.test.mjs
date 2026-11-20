@@ -249,6 +249,21 @@ test("add and publish: no registry, or the portal's address, is the portal that 
   assert.equal(await add({ spec: "Not An Id", modDir: dir, print: lines() }), 2);
 });
 
+test("add: a system mod (system/discord) is Longshot's own: mod.json's entry only, no registry, no types, no lock", async () => {
+  const dir = makeMod({ "tsconfig.json": `{"include": ["src"]}` });
+  const print = lines();
+  assert.equal(await add({ spec: "system/discord", modDir: dir, optional: true, print }), 0, print.text());
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "mod.json"), "utf8")).dependencies, ["? system/discord"]);
+  assert.match(print.text(), /a system mod: it comes with Longshot, nothing to download; its types are @longshot\/api's/);
+  assert.ok(!fs.existsSync(path.join(dir, "types")) && !fs.existsSync(path.join(dir, "longshot-lock.json")));
+  assert.equal(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf8"), `{"include": ["src"]}`);
+  assert.equal(await add({ spec: "system/discord >= 0.3.0", modDir: dir, print: lines() }), 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "mod.json"), "utf8")).dependencies, ["system/discord >= 0.3.0"]);
+  // (its declarations: @longshot/api's, from the system mod's dist/mod.d.ts, modapi/generate.py)
+  assert.match(fs.readFileSync(path.join(ROOT, "modapi", "packages", "api", "longshot.d.ts"), "utf8"),
+    /declare module "mod:system\/discord" \{\n[^]*export function setActivity\(/);
+});
+
 test("add: a mod's own .longshot-mod.json names its registry", async () => {
   const dir = makeMod({ ".longshot-mod.json": JSON.stringify({ registry: makeRegistry() }) });
   assert.equal(await add({ spec: "mooki/item-names", modDir: dir, print: lines() }), 0);

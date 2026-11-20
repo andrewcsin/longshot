@@ -16,13 +16,14 @@ typedef struct ModRtSystemMod {
     const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */
     const char *sha256;   /* its shipped files' tree hash */
     unsigned flags;       /* MODRT_SYSTEM_* */
+    const char *legacy_switch;   /* "system"."legacySwitch": the longshot_options.ini key that was its switch, or 0 */
 } ModRtSystemMod;
 
 #define MODRT_SYSTEM_MODS 2
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
-    {"discord", "8da3664f830d3cb430d57abbf1c6bd98fd5f128b9ba44234d92d464a7f4f6c43", 3u},   /* "enabled": "always" */
-    {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u},   /* "enabled": "with-mods" */
+    {"discord", "87d8996acd5e5ca8c434a7b22e72a9f8f1b21b0726012574429c5830a2533a18", 3u, "discord_status"},   /* "enabled": "always" */
+    {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u, 0},   /* "enabled": "with-mods" */
 };
 
 /* The local endpoints (longshot/ipc, docs/modding/ipc.md) the system mods declare in their "ipc": the only ones

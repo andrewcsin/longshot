@@ -108,16 +108,26 @@ int modrt_restart(const char *id) { (void)id; return 0; }
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id)) {
     (void)save; (void)enable;
 }
-/* (the system mods, docs/modding/system-mods.md: none in a game built without the script runtime) */
-int modrt_system_scan(const char *game_dir, int player_mods,
-                      void (*add)(const char *id, const char *path, int on, int required)) {
-    (void)game_dir; (void)player_mods; (void)add;
-    return 0;
+/* (the system mods, docs/modding/system-mods.md: none in a game built without the script runtime; but a check of host/mods.c's
+   side of them names one in T_SYSTEM_MOD, "<id> <on> <legacySwitch or ->", told as the loader would tell it: an "always" one,
+   with or without the player's mods, tests/test_mods_list.py system_switch) */
+typedef void ModRtSystemAdd(const char *id, const char *path, int on, int required, const char *legacy_switch);
+int sscanf(const char *s, const char *format, ...);
+static int stub_system(const char *game_dir, ModRtSystemAdd *add) {
+    static char id[64], legacy[72];
+    int on = 0;
+    const char *v = getenv("T_SYSTEM_MOD");
+    if (!v || sscanf(v, "%63s %d %71s", id, &on, legacy) != 3) return 0;
+    add(id, game_dir, on, 0, strcmp(legacy, "-") ? legacy : NULL);
+    return 1;
+}
+int modrt_system_scan(const char *game_dir, int player_mods, ModRtSystemAdd *add) {
+    (void)player_mods;
+    return stub_system(game_dir, add);
 }
 void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
-int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
-    (void)game_dir; (void)add;
-    return 0;
+int modrt_system_scan_always(const char *game_dir, ModRtSystemAdd *add) {
+    return stub_system(game_dir, add);
 }
 /* (host/texture_packs.h's, which mods.c calls with the manifest mods that load: none here, so it is never called) */
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {

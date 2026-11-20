@@ -5,17 +5,20 @@
 //     hearts, versions, 500-odd templates and 270 whole states, each the same activity, byte for byte;
 //   - the mod against a fake Discord: game.ipc (lib/fake-ipc.js) puts a program at Discord's endpoint that speaks its
 //     IPC (the handshake answered by Ready, SET_ACTIVITY answered, Ping, Close), as a Discord client on the PC would;
-//   - its settings: the switch, the texts, and a player's old longshot_options.ini lines carried over once.
+//   - its switch (the Mods tab's, mods.json; discord_status= carried over once), its settings, the texts and a player's
+//     old longshot_options.ini lines carried over once;
+//   - other mods setting the status (setActivity, clearActivity): slots, priority, a stopped mod's slot gone, the limits,
+//     the player's modsMaySet, through caller mods in test/callers (a stand-in, test/driver, tells them what to call).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { activity, areaName, heartsText, lines, utf8, versionParts, text } from "../src/status.ts";
 import { Frames, discordActivity, frame, imageOk, line, setActivity } from "../src/discord.ts";
+import { slotOf, winner } from "../src/mods.ts";
+import { APP, FIRST, fakeDiscord } from "./fake-discord.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const golden = JSON.parse(fs.readFileSync(path.join(here, "golden.json"), "utf8"));
-const APP = "1570559772111933578";   // (discord_rpc.c's LONGSHOT_DISCORD_APP_ID_DEFAULT)
-const FIRST = "unix:$XDG_RUNTIME_DIR/discord-ipc-0";
 
 /** an options line as host/discord_activity.c discord_lines_line kept it: a 0x1e a space, cut at a whole letter */
 function hostLine(s, size) {
@@ -28,38 +31,6 @@ function hostLine(s, size) {
 
 const PLAYER = { life: 11, maxLife: 12, rupees: 120, skulltulas: 12, heartPieces: 2 };
 
-/**
- * A fake Discord client at an endpoint: the handshake answered by Ready (unless ready: false), each SET_ACTIVITY
- * answered; what the mod sent kept with the game's time (s) it came at. stop() is Discord quitting.
- */
-function fakeDiscord(game, endpoint = FIRST, { ready = true } = {}) {
-  const d = { handshakes: [], activities: [], pongs: [], conns: [] };
-  const listening = game.ipc.listen(endpoint, (conn) => {
-    d.conns.push(conn);
-    const f = new Frames();
-    conn.on("data", (bytes) => {
-      for (const fr of f.push(bytes)) {
-        const j = JSON.parse(fr.json);
-        if (fr.op === 0) {
-          d.handshakes.push({ time: game.time, json: j });
-          if (ready) conn.send(frame(1, JSON.stringify({ cmd: "DISPATCH", evt: "READY", data: { v: 1 } })));
-        } else if (fr.op === 1) {
-          d.activities.push({ time: game.time, json: j });
-          conn.send(frame(1, JSON.stringify({ cmd: "SET_ACTIVITY", nonce: j.nonce, evt: null, data: {} })));
-        } else if (fr.op === 4) {
-          d.pongs.push(fr.json);
-        }
-      }
-    });
-  });
-  d.last = () => d.activities.length ? d.activities[d.activities.length - 1].json.args.activity : null;
-  d.stop = () => {
-    listening.close();
-    for (const c of d.conns) c.close();
-  };
-  return d;
-}
-
 /** The mod started in the fake game on a release candidate's build */
 async function started(game, frames = 1) {
   game.setVersion({ longshot: "v3.0.0-rc.7-25-g7a029028" });
@@ -67,6 +38,22 @@ async function started(game, frames = 1) {
 }
 /** s seconds of game frames, one a second */
 const seconds = (game, s) => game.frames(s, { dt: 1 });
+
+/**
+ * Mods that set the status: test/callers/<name> (each names system/discord in its dependencies, "opt" as optional),
+ * and ask(id, op, activity), the driver (a stand-in) telling one of them to call setActivity ("set"), clearActivity
+ * ("clear") or longshot/ipc itself ("ipc"), heard at the next serial phase
+ */
+function callers(game, ...names) {
+  for (const n of names)
+    game.addMod(`test/callers/${n}`);
+  const driver = game.fakeMod("test/driver", {});
+  const ask = (to, op, activity) => driver.emit("do", activity === undefined ? { to, op } : { to, op, activity });
+  return ask;
+}
+/** What a caller mod was answered, in order: "answer {...}" or "error <name> [reason]" */
+const answers = (game, id) => game.mod(id).logs.map((l) => l.text).filter((t) => /^(answer|error) /.test(t));
+const A = "test/caller-a", B = "test/caller-b";
 
 export default {
   // ---- the old engine's table ----
@@ -299,30 +286,239 @@ export default {
 
   // ---- its settings ----
 
-  "the switch off: no connection tried at all; on: it connects": async (game, assert) => {
+  "one switch: the Mods tab's (mods.json); off, it does not run and tries no connection; on, it connects": async (game, assert) => {
+    assert.equal(game.manifest.settings.some((s) => s.id === "enabled"), false, "no setting of its own for it");
     const d = fakeDiscord(game);
-    game.setSetting("enabled", false);
+    game.switches["system/discord"] = false;
     await started(game);
     await seconds(game, 40);
+    assert.equal(game.turnedOff, true);
     assert.equal(game.ipc.attempts.length, 0);
-    game.setSetting("enabled", true);
+    await game.turnOn();
     await game.frames(3);
     assert.equal(d.activities.length, 1);
-    game.setSetting("enabled", false);
+    await game.turnOff();
     await game.frames(2);
     assert.ok(d.conns[0].closed, "off again: the connection closed");
+    assert.equal(game.switches["system/discord"], false);
   },
 
-  "a player's old discord_status=0 is carried over, once": async (game, assert) => {
+  "a player's old discord_status=0 is its switch, carried over once into mods.json": async (game, assert) => {
+    assert.equal(game.manifest.system.legacySwitch, "discord_status");
     game.optionsFile.discord_status = "0";
     const d = fakeDiscord(game);
     await started(game);
-    assert.equal(game.setting("enabled"), false);
+    assert.equal(game.turnedOff, true);
+    assert.equal(game.switches["system/discord"], false, "written as its entry");
     await seconds(game, 20);
     assert.equal(d.handshakes.length, 0);
-    game.setSetting("enabled", true);   // (the player turns it on in the Mods tab: the store wins from now on)
-    game._migrateSettings();
-    assert.equal(game.setting("enabled"), true);
+    await game.turnOn();   // (the player turns it on in the Mods tab: mods.json's entry wins from now on)
+    assert.equal(game.switches["system/discord"], true);
+    await game.frames(3);
+    assert.equal(d.handshakes.length, 1);
+  },
+
+  "discord_status=1 (the default) writes no entry": async (game, assert) => {
+    game.optionsFile.discord_status = "1";
+    await started(game);
+    assert.equal(game.turnedOff, false);
+    assert.equal("system/discord" in game.switches, false);
+  },
+
+  "mods.json's entry wins over the old line": async (game, assert) => {
+    game.optionsFile.discord_status = "0";
+    game.switches["system/discord"] = true;
+    const d = fakeDiscord(game);
+    await started(game);
+    assert.equal(game.turnedOff, false);
+    assert.equal(d.handshakes.length, 1);
+  },
+
+  // ---- other mods: setActivity and clearActivity ----
+
+  "a slot: one request checked, Discord's rules applied; the winner the highest priority, the latest on a tie": async (game, assert) => {
+    const s = slotOf("a/b", { details: "é".repeat(100), state: "x", smallImage: "fish", smallText: "Fishing" }, 1);
+    assert.equal(utf8(s.details).length, 128);
+    assert.equal(s.state, "", "under 2 bytes: left out");
+    assert.equal(s.priority, 50);
+    assert.equal(s.startTimestamp, null);
+    assert.equal(slotOf("a/b", { details: "x", smallText: "only with a picture" }, 2).smallText, "");
+    for (const bad of [null, [], "x", { largeImage: "x" }, { details: 3 }, { priority: 101 }, { priority: 1.5 },
+      { smallImage: "not one!" }, { startTimestamp: 5 }, { startTimestamp: 1.5e9 + 0.5 }])
+      assert.equal(typeof slotOf("a/b", bad, 3), "string", JSON.stringify(bad));
+    const at = (mod, priority, seq) => ({ mod, priority, seq });
+    assert.equal(winner([at("a", 20, 1), at("b", 80, 2), at("c", 80, 3), at("d", 10, 4)]).mod, "c");
+    assert.equal(winner([at("a", 80, 5), at("b", 80, 2)]).mod, "a");
+    assert.equal(winner([]), null);
+  },
+
+  "another mod sets the status: its lines and small picture over Longshot's picture; it is told it shows": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a");
+    await started(game);
+    await seconds(game, 16);
+    ask(A, "set", { details: "Fishing: 12 caught", state: "Lake Hylia", smallImage: "fish", smallText: "Fishing" });
+    await game.frames(2);
+    assert.deepEqual(answers(game, A), ['answer {"shown":true}']);
+    await seconds(game, 2);
+    assert.deepEqual(d.last(), { details: "Fishing: 12 caught", state: "Lake Hylia", timestamps: { start: 1700000000 },
+      assets: { large_image: "longshot", large_text: "Longshot v3.0.0 RC7", small_image: "fish", small_text: "Fishing" } });
+    assert.ok(game.logs.some((l) => l.text === `Discord: the status is ${A}'s now (priority 50)`), "the log says who");
+  },
+
+  "priority: the highest shows, the latest on a tie; the others are told lower-priority": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a", "b");
+    await started(game);
+    ask(A, "set", { details: "A high", priority: 80 });
+    await game.frames(1);
+    ask(B, "set", { details: "B low", priority: 20 });
+    await game.frames(1);
+    assert.deepEqual(answers(game, A), ['answer {"shown":true}']);
+    assert.deepEqual(answers(game, B), ['answer {"shown":false,"reason":"lower-priority"}']);
+    await seconds(game, 16);
+    assert.equal(d.last().details, "A high");
+    ask(B, "set", { details: "B as high", priority: 80 });   // (a tie: the latest set)
+    await game.frames(1);
+    assert.equal(answers(game, B)[1], 'answer {"shown":true}');
+    await seconds(game, 16);
+    assert.equal(d.last().details, "B as high");
+  },
+
+  "clearActivity: the next slot shows, then Longshot's own again": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a", "b");
+    await started(game);
+    ask(A, "set", { details: "Mod A", priority: 80 });
+    ask(B, "set", { details: "Mod B", priority: 20 });
+    await seconds(game, 16);
+    assert.equal(d.last().details, "Mod A");
+    ask(A, "clear");
+    await seconds(game, 16);
+    assert.equal(d.last().details, "Mod B");
+    assert.equal(answers(game, A)[1], 'answer {"shown":false}');
+    ask(B, "clear");
+    await seconds(game, 16);
+    assert.equal(d.last().details, "v3.0.0 RC7");
+    assert.equal(d.last().assets.small_image, undefined);
+    assert.ok(game.logs.some((l) => l.text === "Discord: the status is its own again"));
+  },
+
+  "a mod that stops: its slot goes, and Longshot's own status shows again": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a");
+    await started(game);
+    ask(A, "set", { details: "Speedrun: Forest 12:34" });
+    await seconds(game, 16);
+    assert.equal(d.last().details, "Speedrun: Forest 12:34");
+    game.mod(A).stop();
+    await seconds(game, 16);   // (a look every 2 s finds it stopped; the change waits for the 15 s since the last send)
+    assert.equal(d.last().details, "v3.0.0 RC7");
+  },
+
+  "Discord not running: the slot is kept and shown when Discord comes; the answer says discord-not-running": async (game, assert) => {
+    const ask = callers(game, "a");
+    await started(game);
+    ask(A, "set", { details: "Fishing: 3 caught" });
+    await game.frames(2);
+    assert.deepEqual(answers(game, A), ['answer {"shown":false,"reason":"discord-not-running"}']);
+    const d = fakeDiscord(game);
+    await seconds(game, 16);
+    await game.frames(60);
+    assert.equal(d.last().details, "Fishing: 3 caught");
+  },
+
+  "the player's Let mods set my Discord status off: no mod's status shows (disabled-by-player); on again, it does": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a");
+    game.setSetting("modsMaySet", false);
+    await started(game);
+    ask(A, "set", { details: "Fishing" });
+    await seconds(game, 16);
+    assert.deepEqual(answers(game, A), ['answer {"shown":false,"reason":"disabled-by-player"}']);
+    assert.equal(d.last().details, "v3.0.0 RC7");
+    game.setSetting("modsMaySet", true);
+    await seconds(game, 3);
+    assert.equal(d.last().details, "Fishing");
+  },
+
+  "no application id: the status is off, and a mod is told so": async (game, assert) => {
+    const ask = callers(game, "a");
+    game.setSetting("appId", "abc");
+    await started(game);
+    ask(A, "set", { details: "Fishing" });
+    await game.frames(2);
+    assert.deepEqual(answers(game, A), ['answer {"shown":false,"reason":"off"}']);
+  },
+
+  "a mod calls at most 10 times in 10 s (LimitError), then again; a wrong request is ArgumentError": async (game, assert) => {
+    fakeDiscord(game);
+    const ask = callers(game, "a", "b");
+    await started(game);
+    for (let i = 0; i < 11; i++)
+      ask(A, "set", { details: `try ${i}` });
+    ask(B, "set", { details: "B's own count" });
+    await game.frames(2);
+    const got = answers(game, A);
+    assert.equal(got.length, 11);
+    assert.equal(got.filter((t) => t.startsWith("answer ")).length, 10);
+    assert.deepEqual(got.filter((t) => t.startsWith("error ")), ["error LimitError"]);
+    assert.equal(answers(game, B).length, 1, "another mod's calls are its own");
+    await seconds(game, 11);
+    ask(A, "set", { details: "later" });
+    ask(B, "set", { largeImage: "mine" });   // (the large picture stays the player's)
+    await game.frames(2);
+    assert.equal(answers(game, A).length, 12);
+    assert.ok(answers(game, A)[11].startsWith("answer "), answers(game, A)[11]);
+    assert.equal(answers(game, B)[1], "error ArgumentError");
+  },
+
+  "Discord's rate stays one queue: two mods changing it every second send one in 15 s at most": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a", "b");
+    await started(game);
+    for (let s = 0; s < 60; s++) {
+      ask(s % 2 ? A : B, "set", { details: `change ${s}`, priority: 50 });
+      await seconds(game, 1);
+    }
+    const times = d.activities.map((a) => a.time);
+    assert.ok(times.length >= 4 && times.length <= 5, JSON.stringify(times));
+    for (let i = 1; i < times.length; i++)
+      assert.ok(times[i] - times[i - 1] >= 15, JSON.stringify(times));
+  },
+
+  "a mod's own lines may count from its own time: startTimestamp, and its lines cut to Discord's 128 bytes": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "a");
+    await started(game);
+    await seconds(game, 16);
+    ask(A, "set", { details: "é".repeat(100), state: "x", startTimestamp: 1712000000 });
+    await seconds(game, 2);
+    assert.equal(utf8(d.last().details).length, 128);
+    assert.equal(d.last().state, undefined);
+    assert.deepEqual(d.last().timestamps, { start: 1712000000 });
+  },
+
+  "a mod calling never holds ipc: the export runs as system/discord, its caller has its own permissions": async (game, assert) => {
+    fakeDiscord(game);
+    const ask = callers(game, "a");
+    await started(game);
+    ask(A, "set", { details: "x" });
+    ask(A, "ipc");
+    await game.frames(2);
+    assert.deepEqual(answers(game, A).sort(), ['answer {"shown":true}', "error PermissionError ipc"]);
+    assert.equal(game.mod(A).granted.has("ipc"), false);
+  },
+
+  "switched off: a mod that needs it does not load; one that names it optional loads, its calls refused": async (game, assert) => {
+    game.switches["system/discord"] = false;
+    const ask = callers(game, "a", "opt");
+    await started(game);
+    assert.equal(game.mod(A).notLoaded, "dependency-disabled: system/discord");
+    assert.equal(game.mod(A).logs.length, 0);
+    ask("test/caller-opt", "set", { details: "x" });
+    await game.frames(2);
+    assert.deepEqual(answers(game, "test/caller-opt"), ["error ModCallError not-running"]);
   },
 
   "the player's old texts and picture are carried over, and used": async (game, assert) => {

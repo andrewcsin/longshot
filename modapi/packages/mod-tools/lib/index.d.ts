@@ -288,8 +288,12 @@ export interface FakeGameOptions {
   storage?: StorageSnapshot;
   /** The content stage's fake RomFS: its file names (FakeRomfs's mals, tables, flags, actors, maps). */
   romfs?: Partial<Pick<FakeRomfs, "mals" | "tables" | "flags" | "actors" | "maps">>;
-  /** longshot_options.ini's lines a system mod's "legacyOption" settings take once (key -> text). */
+  /** longshot_options.ini's lines a system mod's "legacyOption" settings and "legacySwitch" take once (key -> text). */
   optionsFile?: { [key: string]: string };
+  /** mods.json's switches (id -> on) the game's mods start by; a mod with none takes its default. */
+  switches?: { [id: string]: boolean };
+  /** (addMod) the player has switched it off: it is there, never started, and a mod that needs it does not load. */
+  off?: boolean;
   /** What longshot/time gameStarted() gives, Unix seconds. */
   gameStarted?: number;
   /** Claims another mod holds, as `{ camera: "other/mod" }` (spec 9.8). */
@@ -772,8 +776,13 @@ export declare class FakeGame {
   turnOff(options?: { reason?: "disabled" | "dependency"; mod?: string }): Promise<this>;
   /** The player turns it on again: its entry module runs afresh in a new realm. */
   turnOn(): Promise<this>;
-  /** It was stopped by turnOff() (not by its faults or stop()). */
+  /** It was stopped by turnOff() (not by its faults or stop()), or its switch was off at the start. */
   readonly turnedOff: boolean;
+  /** mods.json's switches (id -> on) of the game the test made: what start() takes (a system mod's legacySwitch line
+   *  of optionsFile carried in once), and what turnOff() and turnOn() write. */
+  switches: { [id: string]: boolean };
+  /** Why the game's resolver keeps this mod off ("dependency-disabled: system/discord"), or null. */
+  readonly notLoaded: string | null;
   /** Items (docs/dev/reference/items.md): each is reported to the mod at the next frame, as the game's own are. A save
    *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */
   checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
@@ -804,6 +813,12 @@ export declare class FakeGame {
    * logs, faults, grants and storage. Only the game the test made steps frames.
    */
   addMod(dir: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
+  /**
+   * One of Longshot's system mods in this game, from this checkout (modapi/system/<name>), as the game runs the one its
+   * build ships: "discord" or "system/discord". A mod naming one in its dependencies gets it at start() anyway; this
+   * reaches its game (its log, its settings). `{ off: true }`: the player switched it off. Before the first frame.
+   */
+  systemMod(name: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
   /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. */
   fakeMod(id: string, spec?: FakeModSpec): FakeModStandIn;
   /** A mod of this game by id (this one, an added one, a stand-in), or null. */

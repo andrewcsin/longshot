@@ -92,6 +92,12 @@ export function discordActivity(a) {
     out.assets = { large_image: imageOk(a.largeImage) ? a.largeImage : "longshot" };
     if (utf8(largeText).length >= 2)
         out.assets.large_text = largeText;
+    if (a.smallImage && imageOk(a.smallImage)) { // (another mod's slot: its small picture, and its text with it)
+        out.assets.small_image = a.smallImage;
+        const smallText = line(a.smallText ?? "");
+        if (utf8(smallText).length >= 2)
+            out.assets.small_text = smallText;
+    }
     return out;
 }
 /** The SET_ACTIVITY frame's JSON for an activity (null: none, the status cleared), with its nonce and the game's pid */

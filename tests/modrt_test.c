@@ -904,9 +904,11 @@ static ModRtSystemMod sys_table[8];
 static char sys_names[8][64], sys_hashes[8][65];
 const ModRtSystemMod *modrt_system_test_table = sys_table;
 int modrt_system_test_count;
-static void system_added(const char *id, const char *path, int on, int required) {
+static char sys_legacy[8][65];
+static void system_added(const char *id, const char *path, int on, int required, const char *legacy_switch) {
     (void)path;
-    printf("sysadd %s %d %d\n", id, on, required);
+    if (legacy_switch) printf("sysadd %s %d %d %s\n", id, on, required, legacy_switch);
+    else printf("sysadd %s %d %d\n", id, on, required);
 }
 static int control_asked(const char *id, int on) {
     printf("control %s %d\n", id, on);
@@ -1018,11 +1020,13 @@ int main(void) {
             }
             if (m) modrt_run_add(m);
             printf(m ? "run ok\n" : "run failed %s\n", why);
-        } else if (!strcmp(c, "systrust") && argc == 4 && modrt_system_test_count < 8) {   /* systrust <name> <sha256> <flags> */
+        } else if (!strcmp(c, "systrust") && (argc == 4 || argc == 5) && modrt_system_test_count < 8) {
+            /* systrust <name> <sha256> <flags> [<legacySwitch>] */
             const int k = modrt_system_test_count++;
             snprintf(sys_names[k], sizeof sys_names[k], "%s", argv[1]);
             snprintf(sys_hashes[k], sizeof sys_hashes[k], "%s", argv[2]);
-            sys_table[k] = (ModRtSystemMod){sys_names[k], sys_hashes[k], (unsigned)atoi(argv[3])};
+            if (argc == 5) snprintf(sys_legacy[k], sizeof sys_legacy[k], "%s", argv[4]);
+            sys_table[k] = (ModRtSystemMod){sys_names[k], sys_hashes[k], (unsigned)atoi(argv[3]), argc == 5 ? sys_legacy[k] : 0};
         } else if (!strcmp(c, "sysscansafe") && argc == 2) {   /* sysscansafe <game folder>: Safe start's */
             printf("sysscan %d\n", modrt_system_scan_always(argv[1], system_added));
         } else if (!strcmp(c, "sysscan") && argc == 3) {   /* sysscan <game folder> <the player's mods> */

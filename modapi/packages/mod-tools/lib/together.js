@@ -1061,6 +1061,9 @@ export class Together {
     if (result.reason !== "not-running" && result.reason !== "timeout" && !flowOk(to, call.from))
       return this._settleCall(call, false, callError(to.manifest.id, "refused", `a call to ${name}: ${to.manifest.id} `
         + "holds raw game data, and no value of it may reach a mod with the network (spec 12.5)"));
+    if (!result.ok && result.api)   // (one of the API's own errors: passed on as it is, host/modapi/together.c answer_thrown)
+      return this._settleCall(call, false, { name: result.api.name, message: `${to.manifest.id}'s ${call.name}: `
+        + result.message, fields: result.api.fields });
     if (!result.ok) {
       const reason = result.reason === "timeout" ? "threw" : result.reason;
       const what = result.reason === "threw" ? `${name} threw: ${result.message}` : result.message;

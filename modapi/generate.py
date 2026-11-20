@@ -2911,6 +2911,14 @@ def emit_dts(s):
     for rel in sorted({m["types"] for m in s["modules"] if m["types"]}):
         w("// ---- %s (hand-written, included by modapi/generate.py) ----\n\n" % rel)
         w((ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n")
+    # ---- the system mods' exports (docs/modding/mods-together.md#system-mods-as-libraries): each library system mod's
+    # published declarations, its dist/mod.d.ts as longshot-mod build wrote it, so a mod that depends on "system/<name>"
+    # has its types from @longshot/api, with no portal and no path to a checkout or a game folder ----
+    for d in sorted((ROOT / "modapi" / "system").glob("*/dist/mod.d.ts")):
+        rel = d.relative_to(ROOT).as_posix()
+        w("// ---- %s (system/%s's exports, written by longshot-mod build; included by modapi/generate.py) ----\n\n"
+          % (rel, d.parent.parent.name))
+        w(d.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n")
     # (no blank line before a closing brace)
     return re.sub(r"\n\n+( *\})", r"\n\1", "".join(o)).rstrip("\n") + "\n"
 
@@ -3473,8 +3481,13 @@ def emit_system_mods(s):
         if man.get("id") != "system/" + name:
             raise SchemaError("%s: its id is \"system/%s\" (a system mod's folder is its id's name)" % (where, name))
         sysd = man.get("system", {})
-        if not isinstance(sysd, dict) or set(sysd) - {"enabled", "required"}:
-            raise SchemaError("%s: \"system\" is an object of \"enabled\" and \"required\"" % where)
+        if not isinstance(sysd, dict) or set(sysd) - {"enabled", "required", "legacySwitch"}:
+            raise SchemaError("%s: \"system\" is an object of \"enabled\", \"required\" and \"legacySwitch\"" % where)
+        # ("legacySwitch": the longshot_options.ini key whose 0/1 line was this mod's switch before it was a mod: the
+        #  engine takes it as the switch while mods.json has no entry for the mod, host/mods.c put_systems)
+        legacy = sysd.get("legacySwitch")
+        if legacy is not None and (not isinstance(legacy, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", legacy)):
+            raise SchemaError("%s: \"system\".\"legacySwitch\" is an options file key (a-z, 0-9 and _, at most 64)" % where)
         enabled = sysd.get("enabled", "with-mods")
         if enabled not in SYSTEM_ENABLED:
             raise SchemaError("%s: \"system\".\"enabled\" is one of %s" % (where, ", ".join(SYSTEM_ENABLED)))
@@ -3489,7 +3502,7 @@ def emit_system_mods(s):
         except (OSError, ValueError) as e:
             raise SchemaError("%s" % e)
         bits = SYSTEM_ENABLED[enabled] | (4 if required else 0)
-        rows.append((name, digest, bits, enabled, required))
+        rows.append((name, digest, bits, enabled, required, legacy))
         ipc = man.get("ipc", [])
         if not isinstance(ipc, list) or not all(isinstance(x, str) for x in ipc):
             raise SchemaError("%s: \"ipc\" is a list of endpoint patterns (docs/modding/ipc.md)" % where)
@@ -3512,14 +3525,16 @@ def emit_system_mods(s):
          "    const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */",
          "    const char *sha256;   /* its shipped files' tree hash */",
          "    unsigned flags;       /* MODRT_SYSTEM_* */",
+         "    const char *legacy_switch;   /* \"system\".\"legacySwitch\": the longshot_options.ini key that was its switch, or 0 */",
          "} ModRtSystemMod;", "",
          "#define MODRT_SYSTEM_MODS %d" % len(rows), "",
          "static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {"]
-    for name, digest, bits, enabled, required in rows:
-        o.append("    {%s, \"%s\", %du},   /* \"enabled\": \"%s\"%s */" % (c_str(name), digest, bits, enabled,
-                                                                  ", required" if required else ""))
+    for name, digest, bits, enabled, required, legacy in rows:
+        o.append("    {%s, \"%s\", %du, %s},   /* \"enabled\": \"%s\"%s */" % (c_str(name), digest, bits,
+                                                                      c_str(legacy) if legacy else "0", enabled,
+                                                                      ", required" if required else ""))
     if not rows:
-        o.append("    {0, 0, 0u},")
+        o.append("    {0, 0, 0u, 0},")
     o += ["};", "",
           "/* The local endpoints (longshot/ipc, docs/modding/ipc.md) the system mods declare in their \"ipc\": the only ones",
           "   the engine of mods' network opens (host/broker_net.c), whoever asks, the sandbox's broker included. NULL-ended. */",

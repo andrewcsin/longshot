@@ -416,6 +416,9 @@ def patch_zstd_frames(source):
 MATH_GATES = ("81a040bc", "80ba6d80", "81746440", "800a8400", "817d9d80")
 MATH_GATE = ("    if (__builtin_expect(hos_math_on_%s, 0) && hos_math_%s(c)) return;   "
              "/* (nx2/oot_patches.py: HOS_MATH, host/hos_math.c) */\n")
+# relxf: the placement of one precise transform relative to another in Havok's narrow phase (0x817036a0; HeyListen's unit,
+# in Hookshot since 732c2bd1)
+MATH_GATES += ("817036a0",)
 
 
 def patch_math_gates(source):

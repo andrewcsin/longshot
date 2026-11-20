@@ -258,17 +258,23 @@ int main(void) {
     step(SPRINT_KEY, 0, 0, 1900);      CHECK(!RUNS && !MASK);
     step(SPRINT_KEY, 0, 0, 1940);      CHECK(RUNS && !MASK);
     step(0, 0, 0, 1990);               CHECK(!RUNS && !MASK);
+    /* a long interval between reads still delivers the tap while Sprint remains held */
+    step(SPRINT_KEY, 1, 0, 1991);
+    step_a(SPRINT_KEY, 1, 0, 1992, 1); CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 2192);      CHECK(RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 2252);      CHECK(RUNS && MASK == 1);
+    step(0, 0, 0, 2260);
     /* the gamepad input: a toggle while steered */
-    step(SPRINT_PAD, 1, 0, 2000);    CHECK(RUNS && MASK == 1);
-    step(0, 1, 0, 2050);             CHECK(RUNS && MASK == 1);   /* let go: still runs */
-    step(SPRINT_PAD, 1, 0, 2300);    CHECK(RUNS);              /* held on: no change */
-    step(0, 1, 0, 2400);             CHECK(RUNS);
-    step(0, 0, 0, 2500);             CHECK(!RUNS && !MASK);    /* stopped: off */
-    step(0, 1, 0, 2600);             CHECK(!RUNS);             /* moving again: wants a new press */
-    step(SPRINT_PAD, 0, 0, 2700);    CHECK(!RUNS);             /* pressed standing: nothing */
-    step(SPRINT_PAD, 1, 0, 2800);    CHECK(!RUNS);             /* (still the same press) */
-    step(0, 1, 0, 2900);
-    step(SPRINT_PAD, 1, 0, 3000);    CHECK(RUNS && MASK == 1);   /* a new press while moving */
+    step(SPRINT_PAD, 1, 0, 2300);    CHECK(RUNS && MASK == 1);
+    step(0, 1, 0, 2350);             CHECK(RUNS && MASK == 1);   /* let go: still runs */
+    step(SPRINT_PAD, 1, 0, 2400);    CHECK(RUNS);              /* held on: no change */
+    step(0, 1, 0, 2500);             CHECK(RUNS);
+    step(0, 0, 0, 2600);             CHECK(!RUNS && !MASK);    /* stopped: off */
+    step(0, 1, 0, 2700);             CHECK(!RUNS);             /* moving again: wants a new press */
+    step(SPRINT_PAD, 0, 0, 2800);    CHECK(!RUNS);             /* pressed standing: nothing */
+    step(SPRINT_PAD, 1, 0, 2900);    CHECK(!RUNS);             /* (still the same press) */
+    step(0, 1, 0, 3000);
+    step(SPRINT_PAD, 1, 0, 3100);    CHECK(RUNS && MASK == 1);   /* a new press while moving */
     if (!fails) printf("PASS\n");
     return fails != 0;
 }

@@ -1,0 +1,375 @@
+"""HOS_NATIVE_CROWD: the collision avoidance routines' hook (host/oot_crowd.c, host/crowd_kernels.c,
+nx2/oot_patches.py patch_crowd_native).
+
+- nx2/oot_patches.py puts the capsule routine's hook (f_820e2520) first in the function once, with its declaration once, on
+  the supported build only; a second run changes nothing; without the function report() names it.
+- host/oot_crowd.c with host/crowd_kernels.c, built as they are over a guest window of their own (and the page of the
+  constants' pointer at 0x84ca4680), the lifted routine stood in for by the kernel's own answer (an exact lift) or a
+  wrong one, on made-up townspeople and capsules of every kind (behind, beside, inside, beyond an end, thin):
+  - off (unset or 0): the hook answers 0, writes nothing, calls nothing;
+  - on: a call is answered with the kernel's bytes (its answer into a buffer says what they are), x0, NZCV, FPSR ORed,
+    the pages written marked; which buffers a call writes follows the geometry (none when the character is behind the
+    capsule or s0 is 0, the score table, the accumulator too when the character is inside); MXCSR is as it was;
+    another float mode, FPSR.IXC clear, a zero-length capsule, memory past the window, a score table over the
+    candidates' bytes, a tiny value under FZ, a NaN that would be stored: left to the lifted code, nothing written;
+  - check: the lifted code runs and stays; an exact lift counts as compared, a byte or x0 that differs is a MISMATCH
+    (logged once, counted), an NZCV difference alone is the lift's (counted apart); the "oot: crowd" line every 10 s.
+- The fixture's answers built twice (for this CPU and for plain x86-64: the AVX and SSE2 forms of the compares) are the
+  same bytes.
+The gate the hook uses is the lift's own RECOMP_FPX_OPEN, cut from the vendored translator (third_party/a64-kit).
+Exactness against the game's own routine is proved offline (Unicorn), not here: nothing made from the game is in this
+repository.
+
+python -I -B tests/test_oot_crowd.py [--cc gcc]
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nx2"))
+import oot_patches  # noqa: E402
+
+HOOK = "    if (hos_crowd_820e2520(c, f_820e2520)) return;"
+DECL = "extern int hos_crowd_820e2520(Ctx *c, A64Fn lifted);\n"
+
+
+def lifted_text(with_fn=True):
+    body = ("void f_820e2520(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n    c->x[0] = 0;\nL_820e2be8:;\n}\n"
+            if with_fn else "")
+    return '#include "a64.h"\n' + "void f_820e2350(Ctx *__restrict A64_NOESC c) {\n    c->x[1] = 1;\n}\n" + body
+
+
+def check_patches():
+    import contextlib
+    import io
+    text = lifted_text()
+    out, counts, _ = oot_patches.patch_file(text, "code_026.c", True)
+    fn = out[out.index("void f_820e2520("):]
+    assert fn.split("\n")[1] == HOOK + oot_patches.CROWD_NATIVE_TAG.rstrip("\n"), "the hook is not first in f_820e2520"
+    assert out.count(HOOK) == 1 and out.count(DECL) == 1, "the hook or its declaration is not there once"
+    assert counts["crowd native 820e2520"] == 1
+    assert "c->x[1] = 1;" in out and out.index(DECL) < out.index("void f_820e2350("), "other code moved"
+    again, counts2, _ = oot_patches.patch_file(out, "code_026.c", True)
+    assert again == out and counts2["crowd native 820e2520"] == 1, "a second run changed the file"
+    plain, counts3, _ = oot_patches.patch_file(text, "code_026.c", False)
+    assert HOOK not in plain and not counts3["crowd native 820e2520"], "hooked in a build that is not the supported one"
+    print("PASS: nx2/oot_patches.py: the capsule routine's hook first in f_820e2520, once, declared once; idempotent; the "
+          "supported build only")
+    _, c_none, _ = oot_patches.patch_file(lifted_text(False), "code_026.c", True)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        oot_patches.report(["code_026.c"], [c_none], True)
+    assert "f_820e2520 was hooked 0 times" in buf.getvalue(), buf.getvalue()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        oot_patches.report(["code_026.c"], [counts], True)
+    assert "f_820e2520" not in buf.getvalue()
+    print("PASS: nx2/oot_patches.py: report() names the routine when it is not hooked once")
+
+
+HOS_H = r'''
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+#define WINDOW 0x400000ull   /* (4 MB of guest memory, and the page of the constants' pointer at 0x84ca4000) */
+#define TABLE_PAGE 0x84ca4000ull
+extern uint8_t *window, table_page[0x1000];
+extern uint8_t marks[WINDOW >> 12];
+static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a >= TABLE_PAGE && a < TABLE_PAGE + 0x1000) return n <= TABLE_PAGE + 0x1000 - a ? table_page + (a - TABLE_PAGE) : (void *)0;
+    return a < WINDOW && n <= WINDOW - a ? (void *)(window + a) : (void *)0;
+}
+void test_written(const void *p, size_t n);
+static inline void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
+    void *const p = hos_guest_range(a, n);
+    memcpy(p, src, (size_t)n);
+    test_written(p, (size_t)n);
+}
+void hos_log(const char *fmt, ...);
+int64_t hos_now_ns(void);
+@GATE@
+'''
+
+FIXTURE = r'''
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <xmmintrin.h>
+#include "hos.h"
+#include "oot_crowd.c"   /* (its statics: the counts are read) */
+uint8_t *window, table_page[0x1000];
+uint8_t marks[WINDOW >> 12];
+static int64_t now_ns = 1;
+static int logged_first, logged_lines;
+static char last_line[2048];
+int64_t hos_now_ns(void) { return now_ns; }
+void test_written(const void *p, size_t n) {
+    const size_t a = (size_t)((const uint8_t *)p - window);
+    if ((const uint8_t *)p < window || a + n > WINDOW) { fprintf(stderr, "FAIL: a mark outside the window\n"); exit(1); }
+    for (size_t q = a >> 12; q <= (a + n - 1) >> 12; q++) marks[q] = 1;
+}
+void hos_log(const char *fmt, ...) {
+    char line[2048];
+    va_list ap;
+    va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
+    if (strstr(line, "MISMATCH (the first)")) logged_first++;
+    if (strstr(line, "oot: crowd (HOS_NATIVE_CROWD=")) logged_lines++, strcpy(last_line, line);
+    printf("  log: %.300s\n", line);
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+static void putf(uint64_t a, float f) { memcpy(window + a, &f, 4); }
+static void put64(uint64_t a, uint64_t v) { memcpy(window + a, &v, 8); }
+
+/* the call's places in the window: the frame block (x5), its byte table, the score table and its cell (x6), the
+   character and the capsule (x0..x3), the pair at x4, the accumulator and its cell at SP */
+enum { S5 = 0x1000, CELL = 0x1100, P0 = 0x1200, ACC = 0x1300, TB = 0x2000, BT = 0x3000, CONST = 0x5000, SP = 0x100000 };
+
+static uint32_t rng = 12345;
+static float rnd(float lo, float hi) { rng = rng * 1664525u + 1013904223u; return lo + (hi - lo) * (float)(rng >> 8) / 16777216.0f; }
+
+enum { K_BEHIND, K_FAR, K_THIN, K_MID, K_END, K_S0, K_KINDS };
+static void setup(int kind) {
+    memset(window, 0, 0x110000), memset(table_page, 0, sizeof table_page), memset(marks, 0, sizeof marks);
+    const uint64_t cst = CONST;
+    memcpy(table_page + 0x680, &cst, 8);   /* [0x84ca4680]: the constants */
+    for (int q = 0; q < 4; q++) putf(CONST + 0x40 + 4 * q, -1.0f), putf(CONST + 0x60 + 4 * q, 1.0f);
+    putf(CONST + 0x1e0, 1.0f / 127.0f), putf(CONST + 0x1e4, 1.0f / 127.0f);
+    put64(S5, BT);
+    putf(S5 + 0x10, 1.0f), putf(S5 + 0x28, 1.0f);   /* the plane's axes: x and z */
+    for (int i = 0; i < 8; i++) putf(S5 + 0x30 + 4 * i, rnd(-1, 1));
+    putf(S5 + 0x50, kind == K_S0 ? 0.0f : 1.0f), putf(S5 + 0x54, 1.0f);
+    for (int i = 0; i < 256; i++) rng = rng * 1664525u + 1013904223u, window[BT + 8 + i] = (uint8_t)(rng >> 24);
+    for (int i = 0; i < 128; i++) putf(TB + 4 * i, i % 3 ? 3.4e38f : rnd(0.5f, 20));
+    put64(CELL, TB), put64(SP, ACC);
+    for (int i = 0; i < 4; i++) putf(ACC + 4 * i, rnd(-1, 1));
+    putf(P0 + 0x40, 1.0f), putf(P0 + 0x44, 1.0f);
+    /* a capsule from (10, 0, 10) to (14, 0, 10), radius 0.6; the character placed by kind */
+    const float ax = 10, az = 10, len = 4, r = kind == K_THIN ? 5e-5f : 0.6f;
+    putf(P0 + 0x10, ax), putf(P0 + 0x18, az), putf(P0 + 0x20, ax + len), putf(P0 + 0x28, az);
+    putf(P0 + 0x30, r), putf(P0 + 0x34, r);
+    float px = ax + rnd(0.5f, 3.5f), pz = az;
+    switch (kind) {
+    case K_BEHIND: pz = az - rnd(1.0f, 3.0f); break;     /* (the cross product's sign: behind the capsule's line) */
+    case K_FAR: case K_S0: pz = az + rnd(1.0f, 3.0f); break;
+    case K_THIN: pz = az + rnd(0.5f, 2.0f); break;
+    case K_MID: pz = az + rnd(-0.5f, 0.5f); break;
+    case K_END: px = ax + len + rnd(0.7f, 0.9f), pz = az + rnd(0.0f, 0.1f); break;
+    }
+    putf(P0, px), putf(P0 + 8, pz);
+}
+static Ctx ctx0(void) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.fpsr = 0x10;
+    for (int r = 0; r < 31; r++) c.x[r] = 0x1111ull * (uint64_t)r;
+    c.x[0] = P0, c.x[1] = P0 + 0x10, c.x[2] = P0 + 0x20, c.x[3] = P0 + 0x30, c.x[4] = P0 + 0x40, c.x[5] = S5, c.x[6] = CELL;
+    c.x[31] = SP;
+    return c;
+}
+
+/* the stand-in for the lifted routine: the kernel's own answer stored (an exact lift), or with a fault */
+static int lifted_calls, lift_fault;
+static void lifted(Ctx *c) {
+    lifted_calls++;
+    CrowdOut o;
+    int why;
+    if (!crowd_capsule_820e2520(c->x, c->x[31], (int)(c->fpcr >> 24 & 1), crowd_range, &o, &why)) return;
+    if (o.acc_w) memcpy(window + o.acc_at, o.acc, 16);
+    if (o.table_w) memcpy(window + o.table_at, o.table, 512), window[o.table_at + 77] ^= (uint8_t)(lift_fault == 1);
+    c->x[0] = o.w0 ^ (uint64_t)(lift_fault == 2);
+    c->fpsr |= o.fpsr_or;
+    c->n = (uint8_t)(o.nzcv >> 3 & 1), c->z = (uint8_t)((o.nzcv >> 2 & 1) ^ (lift_fault == 3)), c->c = (uint8_t)(o.nzcv >> 1 & 1);
+    c->v = (uint8_t)(o.nzcv & 1);
+}
+static uint8_t snap[0x110000];
+static int changed(void) { return memcmp(snap, window, sizeof snap) != 0; }
+
+static void run_off(void) {
+    setup(K_FAR);
+    memcpy(snap, window, sizeof snap);
+    Ctx c = ctx0();
+    lifted_calls = 0;
+    CHECK(hos_crowd_820e2520(&c, lifted) == 0 && !changed() && !lifted_calls);
+    printf("PASS: off: the hook answers 0, writes nothing and calls nothing\n");
+}
+
+static void run_on(void) {
+    FILE *dump = fopen("answers.bin", "wb");
+    const int want_w[K_KINDS][2] = {{0, 0}, {1, 0}, {1, 0}, {1, 1}, {1, 0}, {0, 0}};   /* table, accumulator */
+    for (int kind = 0; kind < K_KINDS; kind++)
+        for (int fz = 0; fz < 2; fz++)
+            for (int k = 0; k < 40; k++) {
+                setup(kind);
+                Ctx c = ctx0();
+                c.fpcr = fz ? 1u << 24 : 0;
+                CrowdOut o;
+                int why = -1;
+                const int ok = crowd_capsule_820e2520(c.x, c.x[31], fz, crowd_range, &o, &why);
+                CHECK(ok && why == CROWD_OK);
+                if (o.table_w != want_w[kind][0] || o.acc_w != want_w[kind][1]) {
+                    fprintf(stderr, "FAIL: kind %d (fz %d, call %d): path %d writes table %d accumulator %d\n", kind, fz, k, o.path,
+                            o.table_w, o.acc_w);
+                    exit(1);
+                }
+                memcpy(snap, window, sizeof snap);
+                memset(marks, 0, sizeof marks);
+                _mm_setcsr(0x9fc0);   /* (another float environment: FTZ, DAZ, flags set) */
+                lifted_calls = 0;
+                CHECK(hos_crowd_820e2520(&c, lifted) == 1 && !lifted_calls);
+                CHECK(_mm_getcsr() == 0x9fc0);
+                _mm_setcsr(0x1f80);
+                CHECK(c.x[0] == o.w0 && c.fpsr == (0x10u | o.fpsr_or) && c.x[1] == P0 + 0x10 && c.x[7] == 0x1111ull * 7 && c.x[31] == SP);
+                CHECK((uint32_t)(c.n << 3 | c.z << 2 | c.c << 1 | c.v) == o.nzcv);
+                if (kind == K_BEHIND) CHECK(c.x[0] == 0 && o.nzcv == 0x8);
+                if (kind == K_S0) CHECK(c.x[0] == 0 && o.nzcv == 0x6);
+                if (kind == K_MID) CHECK(c.x[0] == 1);
+                CHECK(!memcmp(window + TB, o.table_w ? o.table : snap + TB, 512));
+                CHECK(!memcmp(window + ACC, o.acc_w ? o.acc : snap + ACC, 16));
+                CHECK(marks[TB >> 12] == o.table_w && marks[ACC >> 12] == o.acc_w);
+                memcpy(window + TB, snap + TB, 512), memcpy(window + ACC, snap + ACC, 16);
+                CHECK(!changed());   /* (nothing else written) */
+                if (o.table_w) fwrite(o.table, 1, 512, dump);
+                if (o.acc_w) fwrite(o.acc, 1, 16, dump);
+                fwrite(&o.w0, 4, 1, dump), fwrite(&o.fpsr_or, 4, 1, dump);
+            }
+    fclose(dump);
+    printf("PASS: on: behind, s0 == 0, far, thin, beside and beyond the end: the kernel's bytes, x0, NZCV, FPSR, the pages "
+           "marked, nothing else written, MXCSR kept\n");
+    /* declines: nothing written, the lifted routine's to do */
+    struct { const char *what; int why; } d[] = {{"FPSR.IXC clear", CROWD_FPX}, {"FPCR rounding mode", CROWD_FPX},
+        {"a zero-length capsule", CROWD_POINT}, {"the score table past the window", CROWD_RANGE},
+        {"the score table over the candidates' bytes", CROWD_ALIAS}, {"a tiny value read under FZ", CROWD_FLAGS},
+        {"a NaN that reaches the score table", CROWD_OUT}, {"a tiny product", CROWD_FLAGS}};
+    for (unsigned i = 0; i < sizeof d / sizeof d[0]; i++) {
+        setup(K_FAR);
+        Ctx c = ctx0();
+        switch (i) {
+        case 0: c.fpsr = 0; break;
+        case 1: c.fpcr = 1u << 22; break;
+        case 2: memcpy(window + P0 + 0x20, window + P0 + 0x10, 16); break;
+        case 3: put64(CELL, WINDOW - 0x100); break;
+        case 4: put64(CELL, BT + 0x40); break;
+        case 5: c.fpcr = 1u << 24, putf(P0 + 4, 1e-35f); break;
+        case 6:   /* (inside beside the segment: the score table's entries are kept where a candidate is not chosen) */
+            setup(K_MID);
+            for (int q = 0; q < 128; q++) putf(TB + 4 * q, NAN);
+            break;
+        case 7: putf(S5 + 0x10, 1e-17f), putf(S5 + 0x28, 1e-17f); break;   /* (the axes so short that the squares fall below 2^-100) */
+        }
+        memcpy(snap, window, sizeof snap);
+        const long before = crowd_local[S_WHY0 + d[i].why];
+        lifted_calls = 0;
+        if (hos_crowd_820e2520(&c, lifted) != 0 || changed() || lifted_calls) { fprintf(stderr, "FAIL: %s not declined\n", d[i].what); exit(1); }
+        if (crowd_local[S_WHY0 + d[i].why] != before + 1) { fprintf(stderr, "FAIL: %s not counted as %d\n", d[i].what, d[i].why); exit(1); }
+        CHECK(c.x[0] == P0);   /* (registers untouched) */
+    }
+    printf("PASS: on: FPSR.IXC clear, another FPCR mode, a zero-length capsule, a table past the window or over the bytes, a "
+           "tiny value read under FZ, a NaN that would be stored, a tiny product: declined, nothing written, counted by reason\n");
+    now_ns += 11000000000LL;
+    crowd_flush();
+    now_ns += 11000000000LL;
+    crowd_flush();
+    CHECK(logged_lines >= 1 && strstr(last_line, "native") && strstr(last_line, "point 1"));
+    printf("PASS: on: the oot: crowd line with the counts\n");
+}
+
+static void run_check(void) {
+    for (int fault = 0; fault <= 3; fault++) {
+        lift_fault = fault;
+        const long m0 = crowd_local[S_MISMATCH], n0 = crowd_local[S_NZCV], k0 = crowd_local[S_CHECKED];
+        setup(K_MID);
+        Ctx c = ctx0();
+        lifted_calls = 0;
+        CHECK(hos_crowd_820e2520(&c, lifted) == 1 && lifted_calls == 1);
+        CHECK(crowd_local[S_CHECKED] == k0 + 1);
+        CHECK(crowd_local[S_MISMATCH] == m0 + (fault == 1 || fault == 2));
+        CHECK(crowd_local[S_NZCV] == n0 + (fault == 3));
+    }
+    lift_fault = 0;
+    CHECK(logged_first == 1);
+    now_ns += 11000000000LL;
+    crowd_flush();
+    now_ns += 11000000000LL;
+    crowd_flush();
+    CHECK(strstr(last_line, "compared 4") && strstr(last_line, "MISMATCHES 2") && strstr(last_line, "(the lift's) 1"));
+    printf("PASS: check: an exact lift compared, a byte or x0 off a MISMATCH (logged once), NZCV alone the lift's\n");
+}
+
+int main(int argc, char **argv) {
+    window = (uint8_t *)calloc(1, WINDOW);
+    _mm_setcsr(0x1f80);
+    const char *m = argc > 1 ? argv[1] : "off";
+    if (!strcmp(m, "off")) run_off();
+    else if (!strcmp(m, "on")) run_on();
+    else run_check();
+    return 0;
+}
+'''
+
+
+def gate():
+    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
+    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
+    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
+             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
+    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
+    check_patches()
+    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        print("SKIP: no C compiler")
+        return
+    probe = subprocess.run([cc, "-dM", "-E", "-x", "c", "-"], input="", capture_output=True, text=True).stdout
+    if "__x86_64__" not in probe:
+        print("SKIP: the kernels are x86-64 (SSE2) code")
+        return
+    with tempfile.TemporaryDirectory(prefix="oot-crowd-") as tmp:
+        tmp = Path(tmp)
+        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
+        (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
+        for f in ("oot_crowd.c", "crowd_kernels.c", "crowd_kernels.h"):
+            (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+        native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+                                                     capture_output=True, text=True).returncode == 0 else []
+        dumps = []
+        for tag, march in (("native", native), ("x86-64", ["-march=x86-64"])):
+            exe = tmp / ("fixture_%s%s" % (tag, ".exe" if os.name == "nt" else ""))
+            # (built as the host files are: C, -O2, -ffp-contract=off; longshot_env.h for env_on)
+            subprocess.run([cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+                            "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + march +
+                           [str(tmp / "fixture.c"), str(tmp / "crowd_kernels.c"), "-o", str(exe)] +
+                           ([] if os.name == "nt" else ["-lm"]), check=True)
+            env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CROWD"}
+            for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+                run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CROWD=value)
+                r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True, cwd=str(tmp))
+                if tag == "native":
+                    print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
+                if r.returncode:
+                    raise SystemExit("FAIL (%s, HOS_NATIVE_CROWD=%s, %s):\n%s%s" % (tag, value, mode, r.stdout, r.stderr))
+            dumps.append((tmp / "answers.bin").read_bytes())
+        assert dumps[0] == dumps[1] and len(dumps[0]) > 10000, "the answers differ between the two builds"
+        print("PASS: the answers are the same bytes built for this CPU and for plain x86-64")
+    print("ALL PASS")
+
+
+if __name__ == "__main__":
+    main()

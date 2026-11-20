@@ -44,6 +44,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
+- Havok AI collision avoidance routines on host code with HOS_NATIVE_CROWD (host/oot_crowd.c, host/crowd_kernels.c): the
+  capsule obstacles' time to impact over the candidate velocities (f_820e2520, a leaf) gets a hook first. It answers only
+  where the host gives the game's bits; off by default, and anything the host does not take runs as lifted. The supported
+  build only; a function not hooked once is reported.
 """
 import collections
 import glob
@@ -818,6 +822,36 @@ def _function(s, head_text):
         return None
     end = s.find("\nvoid f_", head + len(head_text))
     return head, end if end >= 0 else len(s)
+
+
+# HOS_NATIVE_CROWD (host/oot_crowd.c): Havok AI collision avoidance routines on host code. Per function: the hook put first in
+# it, after the head the lift writes; its declaration once in the file. A function is hooked once or left as it is.
+CROWD_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_CROWD, host/oot_crowd.c) */\n"
+CROWD_NATIVE = {
+    "820e2520": "    if (hos_crowd_820e2520(c, f_820e2520)) return;",   # the capsule obstacles' time to impact, a leaf
+}
+CROWD_NATIVE_DECL = "extern int hos_crowd_%s(Ctx *c, A64Fn lifted);\n"
+CROWD_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
+
+
+def patch_crowd_native(s):
+    """The collision avoidance routines' hooks (CROWD_NATIVE): (s, the functions of CROWD_NATIVE in s with their hook, made now
+    or before)"""
+    done = []
+    for addr, call in CROWD_NATIVE.items():
+        at = _function(s, CROWD_NATIVE_HEAD % addr)
+        if at is None:
+            continue
+        head, end = at
+        first = head + len(CROWD_NATIVE_HEAD % addr)
+        if s[first:end].startswith(call + CROWD_NATIVE_TAG):   # (made before: a lift patched again)
+            done.append(addr)
+            continue
+        s = s[:first] + call + CROWD_NATIVE_TAG + s[first:]
+        if CROWD_NATIVE_DECL % addr not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + CROWD_NATIVE_DECL % addr, 1)
+        done.append(addr)
+    return s, done
 
 
 def patch_sound_job(s):
@@ -1791,6 +1825,14 @@ def patch_file(s, name, protect_hearts=False):
     if solve != out:
         lines.append("oot_patches: the cloth's solves above 60 fps in " + name)
     out = solve
+    if protect_hearts:   # (HOS_NATIVE_CROWD: the supported build's functions)
+        crowd, done = patch_crowd_native(out)
+        for addr in done:
+            counts["crowd native " + addr] += 1
+        if crowd != out:
+            lines.append("oot_patches: the collision avoidance routines' host hooks (HOS_NATIVE_CROWD) in %s: %s" %
+                         (name, " ".join("f_" + a for a in done)))
+        out = crowd
     turn, found = patch_turn_rate(out)
     counts["saved turn rate"] += found
     if turn != out:
@@ -1878,6 +1920,11 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: the driven body's target was found at %d of %d places" % (total["driven target"], len(DRIVE_REGS)))
     if total["cloth time"] != 1:   # (without it, below 60 fps Link's cap and the other cloth run slow: they swing out and settle slowly)
         print("oot_patches: WARNING: the cloth's time was found %d times, not once" % total["cloth time"])
+    if protect_hearts:   # (HOS_NATIVE_CROWD: a routine not hooked once runs as lifted whatever the switch)
+        for addr in CROWD_NATIVE:
+            if total["crowd native " + addr] != 1:
+                print("oot_patches: WARNING: the collision avoidance routine f_%s was hooked %d times, not once: it runs as lifted "
+                      "with HOS_NATIVE_CROWD" % (addr, total["crowd native " + addr]))
     if total["cloth solve"] != 1:   # (without it, above 60 fps with HOS_FPS_CLOTH_60=1 the cloth is still solved every frame)
         print("oot_patches: WARNING: the cloth's solve job was found %d times, not once" % total["cloth solve"])
     if total["song note flag"] != len(SONG_CUE_SITES):   # (without them, above 60 fps a song's notes come in twos and threes)

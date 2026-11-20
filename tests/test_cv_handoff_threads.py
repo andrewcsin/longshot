@@ -88,7 +88,10 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "static void cv_reserve(Obj *cv) {",
          "static int wait_until(Obj *o, int64_t deadline) {",
          "static int mutex_take(Obj *m, HosThread *self) {", "static int mutex_take_owed(Obj *m, HosThread *self) {",
-         "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
+         "static void mutex_give(Obj *m) {",
+         # (from its name on, so its attributes may change: cut as a plain static function)
+         "void mutex_lock_wait(Obj *m, HosThread *self, uint64_t guest, Ctx *c) {",
+         "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
          "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m) {",
          "static int mutex_release_all(Obj *m) {", "static void sema_release(Obj *s, int n) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
@@ -923,7 +926,7 @@ def main():
     path = ROOT / "host" / "nn_os_sync.c"
     src = path.read_text(encoding="utf-8")
     struct = between(src, "typedef struct Obj {", "static int wake_lat_on(void);")
-    funcs = "\n".join(block(src, marker) for marker in FUNCS)
+    funcs = "\n".join(("" if marker.startswith("static ") else "static ") + block(src, marker) for marker in FUNCS)
     lookup = block(src, "static Obj *obj_lookup(uint64_t key, int kind) {")
     tomb = between(lookup, TOMB, "    if (!o) {")
     tomb = "static void remake_tomb(Obj *o, int kind) {\n" + tomb[tomb.index("\n") + 1:]

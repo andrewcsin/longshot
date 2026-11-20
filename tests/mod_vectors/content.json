@@ -716,7 +716,7 @@
       "model": "M7fcf5528_Lantern",
       "params": {
        "ModelInfo": {
-        "Scale/X": 2.0
+        "Scale/X": 2
        }
       },
       "rows": {
@@ -781,7 +781,7 @@
       {
        "op": "set",
        "path": "Scale/X",
-       "value": 2.0
+       "value": 2
       }
      ]
     },
@@ -849,7 +849,7 @@
         "model": "M7fcf5528_Lantern",
         "params": {
          "ModelInfo": {
-          "Scale/X": 2.0
+          "Scale/X": 2
          }
         },
         "rows": {
@@ -1253,6 +1253,413 @@
        "def": {
         "id": "ChestOpened",
         "kind": "bool"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "the actor kit: components through files, relative values, add, remove, scripts and a tree",
+   "mod": "local/actor-kit",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Flee",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "param",
+        "node": 3,
+        "name": "Speed",
+        "value": 2.5
+       },
+       {
+        "op": "input",
+        "node": "QueryTestThing",
+        "name": "In",
+        "value": [
+         1,
+         2,
+         3
+        ]
+       },
+       {
+        "op": "blackboard",
+        "name": "Fear",
+        "value": true
+       },
+       {
+        "op": "link",
+        "node": 0,
+        "link": 1,
+        "to": 4
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Brave",
+      "from": "Enemy_Test",
+      "components": {
+       "Life": {
+        "LifeParameters/MaxLife": {
+         "$mul": 2
+        },
+        "Extra": 3
+       },
+       "BSARef": {
+        "ActionSlotMainAin": "Mc0f49bc7_Flee.action.root"
+       }
+      },
+      "params": {
+       "DropRef": {
+        "Table/0": "Drop_None"
+       }
+      },
+      "add": [
+       {
+        "ref": "ShapeRef",
+        "file": "Component/Shape/X.game__component__Shape.bgyml"
+       },
+       {
+        "ref": "LiftableRef",
+        "from": "Obj_Test"
+       }
+      ],
+      "remove": [
+       "ModelInfoRef"
+      ],
+      "scripts": [
+       "kit.Flee",
+       "kit.Glow"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Twice",
+      "from": "Enemy_Test",
+      "params": {
+       "Life": {
+        "a": 1
+       }
+      },
+      "components": {
+       "LifeRef": {
+        "b": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Enemy_Test",
+      "add": [
+       {
+        "ref": "ShapeRef",
+        "file": "Component/S.bgyml",
+        "from": "Obj_Test"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "AddRemove",
+      "from": "Enemy_Test",
+      "add": [
+       {
+        "ref": "Shape",
+        "from": "Obj_Test"
+       }
+      ],
+      "remove": [
+       "ShapeRef"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadScript",
+      "from": "Enemy_Test",
+      "scripts": [
+       "Flee"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadRef",
+      "from": "Enemy_Test",
+      "remove": [
+       "Model_Info"
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad",
+      "from": "Enemy_Test"
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad2",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "grow",
+        "node": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad3",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "link",
+        "node": 1,
+        "link": 0
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad4",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "param",
+        "node": 1,
+        "name": "X",
+        "value": null
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mc0f49bc7_Flee.action.root"
+    },
+    {
+     "result": "Enemy_Mc0f49bc7_Brave"
+    },
+    {
+     "error": "an actor names the component Life twice"
+    },
+    {
+     "error": "an actor's \"add\" of ShapeRef has \"file\" (a component file of its pack) or \"from\" (an actor whose component it copies), one of them"
+    },
+    {
+     "error": "an actor names the component Shape twice"
+    },
+    {
+     "error": "an actor's \"scripts\" holds scripted components' names (\"mymod.Flee\": parts between '.')"
+    },
+    {
+     "error": "an actor's \"remove\" holds components' references (LiftableRef)"
+    },
+    {
+     "error": "a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\""
+    },
+    {
+     "error": "a tree's change 1 has \"op\" \"param\", \"input\", \"blackboard\" or \"link\""
+    },
+    {
+     "error": "a tree's change 1 has \"to\": the node it leads to"
+    },
+    {
+     "error": "a tree's change 1 has \"value\": a number, a bool, a string or [x, y, z]"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Enemy_Mc0f49bc7_Brave",
+       "from": "Enemy_Test"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/DropRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "Table/0",
+       "value": "Drop_None"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/Life.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "LifeParameters/MaxLife",
+       "value": {
+        "$mul": 2
+       }
+      },
+      {
+       "op": "set",
+       "path": "Extra",
+       "value": 3
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/BSARef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ActionSlotMainAin",
+       "value": "Work/AI/Root/Mc0f49bc7_Flee.action.root.ain"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave.txt": "longshot content pack 1\nname Enemy_Mc0f49bc7_Brave\nfrom Enemy_Test\ncomponent DropRef packs/Enemy_Mc0f49bc7_Brave/DropRef.json\ncomponent Life packs/Enemy_Mc0f49bc7_Brave/Life.json\ncomponent BSARef packs/Enemy_Mc0f49bc7_Brave/BSARef.json\nadd-file ShapeRef Component/Shape/X.game__component__Shape.bgyml\nadd-from LiftableRef Obj_Test\nremove ModelInfoRef\ntree Flee trees/Mc0f49bc7_Flee.action.root.json AI/Mc0f49bc7_Flee.action.root.ainb\n",
+    "trees/Mc0f49bc7_Flee.action.root.json": {
+     "tree": 1,
+     "name": "Mc0f49bc7_Flee.action.root",
+     "from": "AI/Enemy_Test.action.root.ainb",
+     "patch": [
+      {
+       "op": "param",
+       "node": 3,
+       "name": "Speed",
+       "value": 2.5
+      },
+      {
+       "op": "input",
+       "node": "QueryTestThing",
+       "name": "In",
+       "value": [
+        1,
+        2,
+        3
+       ]
+      },
+      {
+       "op": "blackboard",
+       "name": "Fear",
+       "value": true
+      },
+      {
+       "op": "link",
+       "node": 0,
+       "link": 1,
+       "to": 4
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/actor-kit",
+     "decls": [
+      {
+       "kind": "tree",
+       "def": {
+        "id": "Flee",
+        "from": "AI/Enemy_Test.action.root.ainb",
+        "patch": [
+         {
+          "op": "param",
+          "node": 3,
+          "name": "Speed",
+          "value": 2.5
+         },
+         {
+          "op": "input",
+          "node": "QueryTestThing",
+          "name": "In",
+          "value": [
+           1,
+           2,
+           3
+          ]
+         },
+         {
+          "op": "blackboard",
+          "name": "Fear",
+          "value": true
+         },
+         {
+          "op": "link",
+          "node": 0,
+          "link": 1,
+          "to": 4
+         }
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Brave",
+        "from": "Enemy_Test",
+        "components": {
+         "Life": {
+          "LifeParameters/MaxLife": {
+           "$mul": 2
+          },
+          "Extra": 3
+         },
+         "BSARef": {
+          "ActionSlotMainAin": "Mc0f49bc7_Flee.action.root"
+         }
+        },
+        "params": {
+         "DropRef": {
+          "Table/0": "Drop_None"
+         }
+        },
+        "add": [
+         {
+          "ref": "ShapeRef",
+          "file": "Component/Shape/X.game__component__Shape.bgyml"
+         },
+         {
+          "ref": "LiftableRef",
+          "from": "Obj_Test"
+         }
+        ],
+        "remove": [
+         "ModelInfoRef"
+        ],
+        "scripts": [
+         "kit.Flee",
+         "kit.Glow"
+        ]
        }
       }
      ]

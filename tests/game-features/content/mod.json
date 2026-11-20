@@ -1,0 +1,24 @@
+{
+  "id": "features/content",
+  "name": "Feature tests: content",
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "dist/main.js",
+  "game": {
+    "builds": [
+      "*"
+    ]
+  },
+  "permissions": [
+    "content.add",
+    "content.read",
+    "items.read",
+    "items.grant",
+    "state.read"
+  ],
+  "content": "dist/content.js",
+  "multiplayer": "all",
+  "defaultLanguage": "USen"
+}

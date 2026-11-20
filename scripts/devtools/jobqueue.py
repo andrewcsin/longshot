@@ -25,7 +25,8 @@ A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_,
 lift key hashes those: a variable naming the job would give every build its own translation); TMPDIR moved off a RAM file
 system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
 OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. Every job also waits for memory
-(LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB), and a timed run for builds outside the queue.
+(LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB; on Windows the memory available alone: Windows has no PSI, and its
+page file is no measure of swap in use), and a timed run for builds outside the queue.
 
 Settings (DEFAULTS): environment variables, or the same names in job_queue.json in the development folder's config/
 (`dev.py paths`); the environment wins.
@@ -247,11 +248,35 @@ def heavy_procs(s, skip=()):
 # ---- memory and disk ----
 
 def meminfo():
+    """The PC's memory in bytes, under /proc/meminfo's names: MemTotal and MemAvailable everywhere, the swap's on Linux.
+    Windows: GlobalMemoryStatusEx's physical memory; its page file is no swap in use, so the swap ceiling is Linux's"""
+    if common.WINDOWS:
+        return win_meminfo()
     try:
         with open("/proc/meminfo") as f:
             return {l.split(":")[0]: int(l.split()[1]) * 1024 for l in f if len(l.split()) >= 2}
     except (OSError, ValueError):
         return {}
+
+
+def win_meminfo():
+    import ctypes
+    from ctypes import wintypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+    m = MEMORYSTATUSEX()
+    m.dwLength = ctypes.sizeof(m)
+    try:
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return {}
+    except (AttributeError, OSError):   # (no windll: common.WINDOWS set by a check on another system)
+        return {}
+    return {"MemTotal": m.ullTotalPhys, "MemAvailable": m.ullAvailPhys}
 
 
 def pressure(kind="memory", line="full"):
@@ -713,8 +738,9 @@ def status(s):
     if info:
         swap = (info.get("SwapTotal", 0) - info.get("SwapFree", 0)) / common.GB
         p = pressure()
-        print("memory: %.1f GB available, %.1f GB swap in use%s" % (info.get("MemAvailable", 0) / common.GB, swap,
-                                                                   "" if p is None else ", pressure %.0f%%" % p))
+        print("memory: %.1f GB available%s%s" % (info.get("MemAvailable", 0) / common.GB,
+                                                 ", %.1f GB swap in use" % swap if "SwapTotal" in info else "",
+                                                 "" if p is None else ", pressure %.0f%%" % p))
     free = common.disk_free_gb(os.getcwd())
     if free is not None:
         print("disk here: %.0f GB free" % free)

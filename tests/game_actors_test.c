@@ -224,6 +224,32 @@ int main(void) {
     poll();
     CHECK(strstr(said, "removed -") && strstr(said, "spawned Enemy_Peahat") && of(8)->generation != g8);
 
+    /* an actor with no life component: its type is its actor file's name ([actor + 0x260], GAME_ACTOR_FILE_AT); one
+       with a life component keeps its life's name whatever its file is called; a file name that is not a word is none */
+    {
+        const char *file = "Obj_Pot_A_01", *other = "Npc_Mido_Child", *bad = "Obj Pot!";
+        memcpy(hos_guest_range(HEAP + 0xf0000, 16), file, strlen(file) + 1);
+        memcpy(hos_guest_range(HEAP + 0xf0100, 16), other, strlen(other) + 1);
+        memcpy(hos_guest_range(HEAP + 0xf0200, 16), bad, strlen(bad) + 1);
+        actor(20, NULL, -1, -1);
+        put64(ACTOR(20) + 0x260, HEAP + 0xf0000);
+        actor(21, "NpcCommon", 6, 6);
+        put64(ACTOR(21) + 0x260, HEAP + 0xf0100);
+        actor(22, NULL, -1, -1);
+        put64(ACTOR(22) + 0x260, HEAP + 0xf0200);
+        actor(23, NULL, -1, -1);
+        put64(ACTOR(23) + 0x260, ~0ull - 3);   /* (torn: past the end) */
+        updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
+        poll();
+        CHECK(strstr(said, "spawned Obj_Pot_A_01") && of(20) && !strcmp(of(20)->type, "Obj_Pot_A_01"));
+        CHECK(of(21) && !strcmp(of(21)->type, "NpcCommon"));
+        CHECK(of(22) && !of(22)->type[0] && of(23) && !of(23)->type[0]);
+        const uint32_t g20 = of(20)->generation;
+        updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
+        poll();
+        CHECK(!said[0] && of(20)->generation == g20);   /* (the same pot the next frame: no event) */
+    }
+
     /* off: the site unset, the list emptied; on again, every actor there spawns again */
     game_actors_watch(0);
     CHECK(!update_fn && game_actors_count() == 0 && !game_actors_watching());

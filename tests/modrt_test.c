@@ -35,7 +35,10 @@
                                   5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
      readwait                     until longshot/content's reader thread has settled every read (content_read.c), at most
                                   5 s: "readidle 1", or "readidle 0"
-     stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
+     logstorm <n>                 n log lines from this thread and n from another at once ("storm a <i>", "storm b <i>"),
+                                  then "logstorm done": each comes out whole (a reader or a decoding thread logs while the
+                                  main thread does)
+     stopall                    every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
    Audio (host/modapi/audio.c over audio_mix.c, its decoding thread real; tests/test_modrt.py check_audio):
 
@@ -116,11 +119,13 @@
      slot <k>                     "slot <on> <value bits>": the flag and the value the lifted code reads
      hold <id> <why...>           modrt_hold, as host/mods.c holds back a mod whose sites the game was not built with
 
-   Logs come out as "LOG <level> <text>". */
+   Logs come out as "LOG <level> <text>", one write a line: the reader and the decoding threads log too, and a line made of
+   several writes could be cut by theirs (as host/hos_thread.c's own log writes a line at once). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include <math.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -230,13 +235,21 @@ int64_t hos_now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec + offset_ns;
 }
 void hos_log_at(int level, const char *fmt, ...) {
+    char line[8192];
+    const int n = snprintf(line, sizeof line, "LOG %d ", level);
     va_list a;
     va_start(a, fmt);
-    printf("LOG %d ", level);
-    vprintf(fmt, a);
-    printf("\n");
+    vsnprintf(line + n, sizeof line - (size_t)n - 1, fmt, a);
     va_end(a);
+    strcat(line, "\n");
+    fputs(line, stdout);   /* (one write: stdio's lock holds for the whole line) */
     fflush(stdout);
+}
+
+static void *log_storm(void *arg) {
+    const int n = *(const int *)arg;
+    for (int i = 0; i < n; i++) hos_log_at(1, "storm b %d", i);
+    return NULL;
 }
 const char *hos_version(void) { return "v0.9.0-3-gabcdef1 (source 12345678)"; }
 const char hos_main_build_id[] = "00112233445566778899AABBCCDDEEFF";
@@ -904,6 +917,13 @@ int main(void) {
                 nanosleep(&ts, NULL);
             }
             printf("readidle %d\n", idle);
+        } else if (!strcmp(c, "logstorm") && argc == 2) {
+            int n = atoi(argv[1]);
+            pthread_t t;
+            const int made = !pthread_create(&t, NULL, log_storm, &n);
+            for (int i = 0; i < n; i++) hos_log_at(1, "storm a %d", i);
+            if (made) pthread_join(t, NULL);
+            printf("logstorm done %d\n", made);
         } else if (!strcmp(c, "heap") && argc == 2) {
             heap_limit = (size_t)strtoull(argv[1], NULL, 10);
         } else if (!strcmp(c, "run") && argc == 4) {

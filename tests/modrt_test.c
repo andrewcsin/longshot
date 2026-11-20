@@ -34,8 +34,9 @@
      note <what> <slot>           the game's save moment: request, read, written, created or deleted (slot -1 for request)
      flush                        modstore_flush: everything handed to the writer, and waited for (5 s)
 
-   In a directly run mod each frame calls modstore_frame first, modstore_fire_loaded between frame and update, and
-   modrt_writes_apply after update, as the loader's acquire phase does.
+   In a directly run mod each frame calls modstore_frame and modrt_perms_frame first, the Promises settled before frame,
+   modstore_fire_loaded and the timers between frame and update, settings.changed and permissions.changed after update
+   and modrt_writes_apply after them, as the loader's acquire phase does (host/modapi/loader.c on_frame, on_update).
 
    Permissions, settings and dev mode (host/modapi/perms.c, settings.c, dev.c; tests/test_modrt.py check_perms):
 
@@ -265,12 +266,17 @@ static void step(void) {
         return;
     }
     modstore_frame();
+    modrt_perms_frame();
     modrt_frame_begin((int64_t)frame_no);
     modui_frame_begin();
+    modrt_promises_settle();
     const lsapi_frame fe = {(int64_t)frame_no, 1.0 / 60};
     lsapi_fire_game_frame(&fe);
     modstore_fire_loaded();
+    modrt_timers_frame(fe.dt);
     lsapi_fire_game_update(&fe);
+    modrt_settings_fire();
+    modrt_perms_fire();
     modui_update_end();
     modrt_writes_apply();
     modrt_frame_end();

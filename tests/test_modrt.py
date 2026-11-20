@@ -106,6 +106,9 @@ class Checks:
             self.failures.append("%s%s" % (name, (": " + detail) if detail else ""))
 
 
+UI_GRANT = ("state.read", "ui.hud")   # (a Hud's mount needs ui.hud, as every surface needs its permission)
+
+
 def run_direct(exe, tmp, name, main, before=(), after=(), grant=("state.read",), files=None, imports=True):
     root = write_mod(tmp / name, main, files=files, imports=imports)
     return drive(exe, ["grant " + " ".join(grant)] + list(before) + ["run local/%s %s main.js" % (name, root)] + list(after))
@@ -227,7 +230,7 @@ log.info(out.join(" "));
                        'try { Text({}); } catch (e) { log.info("element call", e.name); }\n'
                        'try { useState(0); } catch (e) { log.info("hook outside", e.message.includes("only while a component renders")); }\n'
                        'const win = mount(h(Hud, null, h(Text, null, "hi")));\n'
-                       'log.info("mounted", win.isMounted, Object.isFrozen(win));\n', after=["frames 2", "faults"])
+                       'log.info("mounted", win.isMounted, Object.isFrozen(win));\n', after=["frames 2", "faults"], grant=UI_GRANT)
     c.eq("imports: longshot/ui and its jsx-runtime are made, frozen, and mount", mod_lines(lines, "local/imp_ui"),
          ["function function function true true true true true", "element call TypeError", "hook outside true",
           "mounted true true"])
@@ -235,7 +238,7 @@ log.info(out.join(" "));
     lines = run_direct(exe, tmp, "imp_ui_bad",
                        'import { h, mount, Hud } from "longshot/ui";\n'
                        'function Broken() { throw new RangeError("no hearts"); }\n'
-                       'mount(h(Hud, null, h(Broken, null)));\n', after=["frames 1", "faults"])
+                       'mount(h(Hud, null, h(Broken, null)));\n', after=["frames 1", "faults"], grant=UI_GRANT)
     c.true("ui: a component that throws is the mod's fault, naming it",
            any("<Broken> threw while it rendered: RangeError: no hearts" in l for l in lines), "\n".join(lines))
     # requestFlush (ui.c): the reconciler's batch once, at the end of the frame's update round; a render asked for while
@@ -249,7 +252,7 @@ log.info(out.join(" "));
                        '  useEffect(() => { if (n < 2) setN(n + 1); }, [n]);\n'
                        '  return h(Text, null, "n " + n);\n'
                        '}\n'
-                       'mount(h(Hud, null, h(Count, null)));\n', after=["frames 4", "faults"])
+                       'mount(h(Hud, null, h(Count, null)));\n', after=["frames 4", "faults"], grant=UI_GRANT)
     c.eq("ui: requestFlush renders at the end of each frame's update round, a request made during it the next frame's",
          mod_lines(lines, "local/ui_flush"),
          ["update 1", "render 0", "update 2", "render 1", "update 3", "render 2", "update 4"])
@@ -257,7 +260,7 @@ log.info(out.join(" "));
     # a Text's lone surrogates and NULs are U+FFFD, not a refused batch (a fault)
     lines = run_direct(exe, tmp, "ui_text", 'import { h, mount, Hud, Text } from "longshot/ui";\n'
                        'mount(h(Hud, null, h(Text, null, "a\\uD800b\\u0000c\\uDC00 \\uD83D\\uDE00")));\n',
-                       after=["frames 2", "faults"])
+                       after=["frames 2", "faults"], grant=UI_GRANT)
     c.eq("ui: a Text's lone surrogate or NUL is a replacement character, no fault",
          [l for l in lines if l.startswith("faults")], ["faults local/ui_text 0 0"])
     lines = run_direct(exe, tmp, "imp_noexport", 'import { nothing } from "longshot/game";\n')
@@ -482,7 +485,7 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
 """)
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
-             "true true true true flags,frame,state,update ArgumentError,ContextError,HostError,LimitError,LongshotError,"
+             "true true true true after,flags,frame,state,update ArgumentError,ContextError,HostError,LimitError,LongshotError,"
              "NewerDataError,NotAvailableError,PermissionError,QuotaError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
@@ -542,12 +545,14 @@ def check_loader(exe, tmp, c):
                                                for l in lines), "\n".join(lines))
     # the permissions the player has not granted: not started, and said how
     lines = drive(exe, ["found %s a.pkg_1.0.0.lsmod 1" % pkg, "listed a/pkg 1 - -", "resolve %s" % cache, "start",
-                        "tab a/pkg"])
+                        "tab a/pkg", "frames 3"])
     c.true("permissions: waits for a grant, named", any("not started: it waits for the player to grant: state.read" in l
                                                         for l in lines), "\n".join(lines))
     c.true("permissions: the tab says how to grant", any('"granted": ["state.read"]' in l for l in lines if l.startswith("tab")),
            "\n".join(lines))
-    c.true("permissions: nothing runs", "phases 0" in lines)
+    # (its phases are hooked, for the prompt the game asks with: an answer at a frame starts it; the mod does not run)
+    c.true("permissions: nothing runs until the grant", "phases 2" in lines and not mod_lines(lines, "a/pkg"),
+           "\n".join(lines))
     # a permission this API has not got
     write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["net:wss://x.example"]})
     lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"net:wss://x.example\"]",

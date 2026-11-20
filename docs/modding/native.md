@@ -118,7 +118,9 @@ api->storage_set(self, LSN_STORAGE_GLOBAL, "runs", buf);
 **Versions.** The game loads a mod built for its major version and its minor or an older one, and refuses one built for a
 newer minor ("it needs a newer Longshot") before your code sees the table. A minor only adds members at the table's end:
 `LSN_HAS(api, storage_get)` says whether the game you run in has one. A mod built with the 1.1 header needs a 1.1 game;
-build against an older header to run on older games.
+build against an older header to run on older games. Besides storage, 1.1 is where named sites came to work as above
+(listeners after Longshot's own callback, one answerer, `site_arg` by the table's `args`); no game with the 1.0 table
+shipped, so a 1.0 mod sees them the same way.
 
 Test your script without the game: the fake game's `game.native.register("add", (a, b) => a + b)` stands in for the C.
 Compile your C as the build does: `python -I nx2/native_mods.py <your mod folder or .lsmod> --out <folder>`. The example is

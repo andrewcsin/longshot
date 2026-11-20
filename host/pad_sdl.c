@@ -502,11 +502,16 @@ static void pads_poll(void) {
             }
             {   /* (longshot) the controller speaker follows the DualSense that is open (host/pad_speaker.c) */
                 void *dualsense = NULL;
-                for (int i = 0; i < MAX_PADS && !dualsense; i++) {
+                int wired = 0;
+                /* Prefer the first known wired pad; otherwise try the first with an unknown transport. */
+                for (int i = 0; i < MAX_PADS; i++) {
                     const char *name = pads[i].gc ? hos_sdl_pad_name(pads[i].gc) : NULL;
-                    if (name && pads[i].vendor == 0x054c && (strstr(name, "DualSense") || strstr(name, "PS5"))) dualsense = pads[i].gc;
+                    if (!name || pads[i].vendor != 0x054c || (!strstr(name, "DualSense") && !strstr(name, "PS5"))) continue;
+                    const int wireless = hos_sdl_pad_wireless(pads[i].gc);
+                    if (wireless == 0) { dualsense = pads[i].gc; wired = 1; break; }
+                    if (wireless < 0 && !dualsense) { dualsense = pads[i].gc; wired = 1; }
                 }
-                hos_pad_speaker_pad(dualsense, dualsense ? (hos_sdl_pad_wireless(dualsense) == 1 ? 0 : 1) : 0);
+                hos_pad_speaker_pad(dualsense, wired);
             }
         }
         uint64_t b = 0;

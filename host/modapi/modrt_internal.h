@@ -848,6 +848,8 @@ void modrt_actors_frame(void);
    the call) handed to the actor service, which publishes them for the actors' next updates (host/game/actors.h); with
    none queued and none pending, nothing */
 void modrt_actor_writes_flush(void);
+/* (writes.c) a write of Link's life made to the flag: the same value queued for his life component (actors.c) */
+void modrt_actor_player_life(ModRt *mod, int64_t life);
 /* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
 void modrt_actor_writes_mod_gone(ModRt *m);
 

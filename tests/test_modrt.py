@@ -1373,6 +1373,35 @@ def check_player_move(exe, tmp, c):
            not any(l.startswith("actorwrite") for l in lines), "\n".join(lines))
 
 
+PLAYER_LIFE = r"""
+import { flags, update } from "longshot/game";
+let n = 0;
+update.on(() => {
+  if (n++ === 0) log.info("life " + player.set({ life: 8 }));
+  else if (n === 3) log.info("by name " + flags.set("PlayerStatus.Life", 6));
+});
+"""
+
+
+def check_player_life(exe, tmp, c):
+    """A write of Link's life (player.set's life, or game.flags.set of PlayerStatus.Life) goes to his life component too,
+    by his address under state.write (host/modapi/actors.c modrt_actor_player_life): the game copies that component into
+    the flag each frame, so the flag alone was undone a frame later (the feature suite's first game run, 2026-11-20)"""
+    base = ["state play test-field child 12", "player 1 12 12 0 0 0 0", "flag PlayerStatus.MaxLife 12",
+            "flag PlayerStatus.Life 12", "flag PlayerStatus.CurrentRupee 10"]
+    lines = run_direct(exe, tmp, "life", PLAYER_LIFE, grant=("state.read", "state.write"), before=base,
+                       after=["frames 5"])
+    c.eq("player life: both writes taken", [l for l in mod_lines(lines, "local/life") if l.startswith(("life ", "by name "))],
+         ["life true", "by name true"])
+    c.eq("player life: each handed to Link's life component, by his address",
+         [l for l in lines if l.startswith("actorwrite ")], ["actorwrite @4000 8 -", "actorwrite @4000 6 -"])
+    lines = run_direct(exe, tmp, "life2", PLAYER_LIFE, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "flag PlayerStatus.MaxLife 12", "flag PlayerStatus.Life 12",
+                               "flag PlayerStatus.CurrentRupee 10"], after=["frames 5"])
+    c.true("player life: with no Link actor, the flag only (nothing handed)",
+           not any(l.startswith("actorwrite") for l in lines), "\n".join(lines))
+
+
 ACTOR_HITS = r"""
 import { damaged, spawned, light } from "longshot/actors";
 damaged.on((e) => log.info(["hit", e.type, typeof e.key === "string", e.amount, e.life, e.sourceKind,
@@ -3357,7 +3386,7 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
-                      check_actor_life, check_actor_more, check_behaviour,
+                      check_actor_life, check_actor_more, check_player_life, check_behaviour,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,

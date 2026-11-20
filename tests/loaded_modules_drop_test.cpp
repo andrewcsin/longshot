@@ -245,6 +245,8 @@ void test_drop_loaded(const std::string& dir) {
     // let go again after its new pipeline: fine, and remade again
     CHECK(program_cache_drop_loaded(g) == 2 && active_modules == 4);
     CHECK(program_cache_complete_graphics(g) && program_cache_remade() == 2 && active_modules == 6);
+    // (the release after the precompile counts apart, for its own census line: nothing a loaded program's remakes did shows there)
+    CHECK(module_remake::remade.load() == 0 && module_remake::remake_ns.load() == 0 && module_remake::remake_failed.load() == 0);
     std::fclose(disk_in);
     disk_in = nullptr;
     disk_path.clear();

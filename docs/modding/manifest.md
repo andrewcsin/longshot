@@ -94,7 +94,8 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |
 | `api` | string | with `runtime` or `sites` | none | The Modding API version the mod was written for, `major.minor` (`"0.3"`) |
 | `runtime` | string | no | none: a content-only mod | `"js"` is the only runtime. Leave it out for a mod that runs no code |
-| `entry` | string | with `runtime` | | The script that starts the mod, a path inside the mod (`"main.js"`, `"dist/main.js"`) |
+| `entry` | string | with `runtime`, unless `content` | | The script that starts the mod, a path inside the mod (`"main.js"`, `"dist/main.js"`) |
+| `content` | string | no | none | The mod's content module, a `.js` or `.mjs` file inside the mod, run once while the game starts to declare what the mod adds ([Content](content.md)). Only with `runtime`, and with `content.add` in `permissions`. A mod with `content` and no `entry` adds its content and runs no script |
 | `game` | object | no | `{"builds": ["*"]}` | `builds`: `["*"]` for every game build (the stable API), or a list of game build ids (8 to 64 lower-case hex digits) for an unsafe mod tied to them. `"*"` cannot be mixed with ids |
 | `permissions` | array of strings | no | `[]` | What the mod must be granted to be enabled ([Permissions](#permissions)) |
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
@@ -103,7 +104,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `exports` | array of strings | no | `[]` | The names of the entry module's functions other mods may call (`import { f } from "mod:<id>"`, [mods together](mods-together.md)): JavaScript names (letters, digits, `_`, `$`, not starting with a digit), not `default`, at most 256. Only with `runtime` |
 | `net` | array of strings | no | `[]` | The servers the mod may reach ([the network](net.md)): `"wss://host[:port]"`, `"https://host[:port]"` (lower case, no path), or `"*"` for any. Each is also the permission `net:<origin>` (`net:*`), required unless `optionalPermissions` lists it. At most 64. Only with `runtime` |
 | `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"camera"`, `"input.pad"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off. At run time the call that needs a claim takes it (`camera.override`, an exclusive `input.pad.intercept`, the first `rules.rewards.add`): one the mod did not declare is taken while no other running mod holds or declares it, else `ClaimError` names the holder ([Camera](camera.md), [Input](input.md), [Rules](rules.md#rewards)) |
-| `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
+| `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write`, `items.grant` or `content.add`, in either permission list, cannot be `"local"` |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
@@ -112,7 +113,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
 
 Every list (`permissions`, `optionalPermissions`, `requires`, `claims`, `replaces`, `game.builds`) is refused if it holds
-the same string twice. `entry` is a relative path with `/` between folders: no leading `/`, no `\`, no `:`, no empty,
+the same string twice. `entry` (and `content`) is a relative path with `/` between folders: no leading `/`, no `\`, no `:`, no empty,
 `.` or `..` part, no control characters.
 
 ## Ids

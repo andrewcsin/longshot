@@ -287,6 +287,9 @@ void modrt_heap_uncharge(ModRtHeap *h, size_t n);
 /* The same for a worker of parent (host/modapi/worker.c): context LSAPI_CONTEXT_WORKER, no grants, its allocations
    charged to the parent's heap. Made on the worker's thread; the parent outlives it */
 ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_cap);
+/* The same for a mod's content module (host/modapi/content.c): context LSAPI_CONTEXT_CONTENT, its grants (content.add), run
+   once while the game starts and destroyed */
+ModRt *modrt_create_content(const char *id, const char *root, uint32_t granted, char *why, size_t why_cap);
 /* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
 /* Everything the mod made, its subscriptions with it, and the runtime itself, given back */

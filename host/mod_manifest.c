@@ -144,7 +144,7 @@ int mod_dep_parse(const char *s, ModDep *dep, char *why, size_t cap) {
 
 static const char *const PERMISSIONS[] = {
     "state.read", "actors.read", "items.read", "input.read", "content.read",
-    "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "session",
+    "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "content.add", "session",
     "state.write", "actors.write", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
     "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
@@ -735,12 +735,21 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         if (!(m->runtime = dup(s))) return bad(e, "runtime", "out of memory");
     } else if (!ok) return 0;
 
+    /* (longshot) the content module: run once at the start, before the game's first file (spec 6.2) */
+    if ((s = str_of(e, root, "content", 0, &ok))) {
+        if (!m->runtime) return bad(e, "content", "a content module without a runtime (it is JavaScript: \"runtime\": \"js\")");
+        const size_t n = strlen(s);
+        if (!path_ok(s) || !((n > 3 && !strcmp(s + n - 3, ".js")) || (n > 4 && !strcmp(s + n - 4, ".mjs"))))
+            return bad(e, "content", "\"%.80s\" is not a .js or .mjs file inside the mod", s);
+        if (!(m->content = dup(s))) return bad(e, "content", "out of memory");
+    } else if (!ok) return 0;
+
     if ((s = str_of(e, root, "entry", 0, &ok))) {
         if (!m->runtime) return bad(e, "entry", "an entry without a runtime");
         if (!path_ok(s)) return bad(e, "entry", "\"%.80s\" is not a path inside the mod", s);
         if (!(m->entry = dup(s))) return bad(e, "entry", "out of memory");
     } else if (!ok) return 0;
-    else if (m->runtime) return bad(e, "entry", "missing (a mod with a runtime needs one)");
+    else if (m->runtime && !m->content) return bad(e, "entry", "missing (a mod with a runtime needs one, or a content module)");
 
     const ModJson *v = mod_json_get(root, "sites");
     if (v) {
@@ -840,6 +849,8 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         }
     }
 
+    if (m->content && !has(m->permissions, m->npermissions, "content.add"))   /* (what it adds is asked for when it is enabled) */
+        return bad(e, "content", "a content module needs \"content.add\" in \"permissions\"");
     /* every origin together (net, net: permissions and optional ones) fits the network's grant of one mod */
     int origins = 0;
     for (int i = 0; i < m->npermissions; i++) origins += !strncmp(m->permissions[i], "net:", 4);
@@ -872,8 +883,8 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         else return bad(e, "multiplayer", "\"%.40s\" is not \"local\", \"all\" or \"host\"", s);
     } else if (!ok) return 0;
     if (m->multiplayer == MOD_MP_LOCAL) {
-        static const char *const shared[] = {"state.write", "items.grant"};
-        for (int i = 0; i < 2; i++)
+        static const char *const shared[] = {"state.write", "items.grant", "content.add"};   /* (content.add: its world is not another's) */
+        for (int i = 0; i < 3; i++)
             if (has(m->permissions, m->npermissions, shared[i]) || has(m->optional_permissions, m->noptional_permissions, shared[i]))
                 return bad(e, "multiplayer", "a mod with %s cannot be \"local\" (say \"all\" or \"host\")", shared[i]);
     }
@@ -925,7 +936,7 @@ static void free_list(char **l, int n) {
 }
 
 void mod_manifest_free(ModManifest *m) {
-    free(m->id), free(m->name), free(m->license), free(m->runtime), free(m->entry), free(m->default_language);
+    free(m->id), free(m->name), free(m->license), free(m->runtime), free(m->entry), free(m->default_language), free(m->content);
     free_list(m->builds, m->nbuilds);
     free_list(m->permissions, m->npermissions);
     free_list(m->optional_permissions, m->noptional_permissions);

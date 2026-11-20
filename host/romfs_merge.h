@@ -28,6 +28,10 @@
    the ops alone, so a start that makes nothing says it too. The patched file is written with the host's own BYML writer
    and made in modcache/files/ like the packs.
 
+   New packs (romfs_content_pack): a content stage's new actor is a copy of the pack of the actor it copies, as the layers
+   serve it once every member and patch is in (so another mod's change of a member the copy carries is in it too), with the
+   new actor's parameters added (host/mod_content_pack.c). Made in modcache/files/ by the content of what it is made of.
+
    With no member file and no patch file in any mod nothing is read: the game's packs are only looked into (once, the
    result kept in modcache/members.txt) when a member or a member's patch is to go into every pack that carries it. */
 #pragma once
@@ -40,6 +44,11 @@ void romfs_member(const char *archive_key, const char *archive_rel, const char *
                   uint64_t mtime, int layer);
 /* the index walk: layer `layer`'s patch file `host` (file: its path in the mod's folder, "patches/x.json", for the log) */
 void romfs_patch(const char *file, const char *host, uint64_t size, uint64_t mtime, int layer);
+
+/* (longshot) the index walk: layer `layer`'s content stage made a new actor's pack spec (spec_host: packs/<name>.txt in the
+   stage's output folder dir; host/mod_content.h). The step makes Pack/Actor/<name>.pack.zs of the pack the layers serve
+   for the actor it copies (after that pack's own members and patches), in modcache/files/ by content, and serves it */
+void romfs_content_pack(const char *spec_host, const char *dir, int layer);
 
 /* what each layer's parts came to, for the Mods tab and the log */
 typedef struct {

@@ -271,7 +271,22 @@ A mod's `patches/<path>.json` files are typed patches (`host/mod_patch.c`, `host
 added or removed, applied in the list's order onto the file the layers serve (or a member in every pack that carries
 it), with two mods setting one key to different values named as a conflict.
 [Files in a mod](../../modding/files.md#typed-patches-changing-keys-not-whole-files) has the format;
-`tests/test_mod_patch.py` checks it.
+`tests/test_mod_patch.py` checks it. Three more kinds take rows of a table by key (`"rows"`), placements of a map by hash
+(`"placements"`) and texts of a text archive's message file by label (`"texts"`, `host/mod_text.c`), with conflicts named
+the same way ([Rows, placements and texts](../../modding/files.md#rows-placements-and-texts); `tests/test_mod_content.py`).
+A text archive's patches build on the archive `host/texts.c` reworded for the PC where no mod serves one (`merge_base_file`).
+
+## The content stage
+
+A script mod's content module (mod.json's `"content"`, [modding/content.md](../../modding/content.md)) runs in
+`hos_mods_init`, in the list's order, before the mods' files are indexed: `modrt_content` (`host/modapi/content.c`) runs it
+once in a runtime of its own (context `content`), or takes its plan from `modcache/content/plans/` when its script files
+are the same, and makes its outputs in `modcache/content/<key>/` (`host/mod_content.c`). `index_content` serves them as the
+mod's own: `romfs/` as its RomFS files (its models and textures), `patches/` as its typed patches (the actor tables' rows,
+every language's texts, the maps' placements), and each `packs/<name>.txt` as a new actor's pack, made at the end of the
+merged-file step (`romfs_content_pack`, `host/mod_content_pack.c`) of the pack the layers serve for the actor it copies.
+The size table sizes the new packs and their members as files the game lacks. What the game defines, and what a game run
+has to confirm: [content.md](content.md).
 
 ## Resource size table
 

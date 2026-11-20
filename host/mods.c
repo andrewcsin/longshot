@@ -235,6 +235,15 @@ static int game_file_cased(const char *rel, char *out, size_t cap) {
     return strcmp(cased, rel) && game_file(cased, out, cap);
 }
 
+/* (longshot) the file the merged-file step builds on where no mod has one: the game's, but for a text archive the build
+   reworded for the PC (host/texts.c), which is what the game would be served: a texts patch keeps that wording */
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap);
+static int merge_base_file(const char *rel, char *out, size_t cap) {
+    char key[MAX_PATH];
+    romfs_key(rel, key, sizeof key);
+    return hos_texts_romfs(key, NULL, out, cap) || game_file_cased(rel, out, cap);
+}
+
 static int ends_ci(const char *s, const char *tail);
 
 /* (longshot) a folder of a mod's romfs named as an archive (romfs/<path>.zs/): the members it puts into that archive by their
@@ -350,6 +359,27 @@ static int index_patches(const char *host_dir, const char *rel, int depth, int m
     } while (FindNextFileA(f, &fd));
     FindClose(f);
     return n;
+}
+
+/* (longshot) a mod's content stage's outputs (host/mod_content.h), as its own files: romfs/ is indexed as its romfs folder,
+   patches/ as its patches, and each packs/<name>.txt is a new pack made in the merged-file step (romfs_merge.h) */
+static int index_romfs(const char *host_dir, const char *rel, int depth, int mod);
+static void index_content(const char *dir, int mod) {
+    char sub[MAX_PATH], pat[MAX_PATH];
+    snprintf(sub, sizeof sub, "%s\\romfs", dir);
+    if (GetFileAttributesA(sub) != INVALID_FILE_ATTRIBUTES) mods[mod].files += index_romfs(sub, "", 0, mod);
+    snprintf(sub, sizeof sub, "%s\\patches", dir);
+    if (GetFileAttributesA(sub) != INVALID_FILE_ATTRIBUTES) mods[mod].patch_files += index_patches(sub, "content/patches", 0, mod);
+    snprintf(pat, sizeof pat, "%s\\packs\\*.txt", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        snprintf(sub, sizeof sub, "%s\\packs\\%s", dir, fd.cFileName);
+        romfs_content_pack(sub, dir, mod);
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
 }
 
 static int dir_exists(const char *path) {
@@ -2309,16 +2339,20 @@ void hos_mods_init(const char *image_path) {
             continue;
         }
         if (m->held) continue;   /* (hold_back said why) */
+        /* (longshot) its content module (host/modapi/content.c): run, or its plan kept, and its outputs served as its files */
+        char content[MAX_PATH];
+        const int has_content = m->id && modrt_loads(m->id) && modrt_content(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
+        if (has_content) index_content(content, i);
         if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
         if (m->romfs) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
-            m->files = index_romfs(dir, "", 0, i);
+            m->files += index_romfs(dir, "", 0, i);   /* (+=: its content's files are counted already) */
         }
         {   /* (longshot) its typed patches, beside its romfs (a mod is still a folder with romfs, exefs or cheats) */
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\patches", m->path);
-            if (dir_exists(dir)) m->patch_files = index_patches(dir, "patches", 0, i);
+            if (dir_exists(dir)) m->patch_files += index_patches(dir, "patches", 0, i);
         }
         hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s%s", m->name, m->files, m->replaced, m->added,
                 m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "", m->patch_files ? ", typed patches" : "");
@@ -2327,7 +2361,7 @@ void hos_mods_init(const char *image_path) {
     {   /* (longshot) the members the mods put into archives by their path, into the archives the layers serve (romfs_merge.h) */
         const char **names = (const char **)malloc(sizeof *names * (size_t)nmods);
         for (int i = 0; names && i < nmods; i++) names[i] = mods[i].name;
-        if (names) romfs_merge(hos_romfs_dir, names, nmods, game_file_cased);
+        if (names) romfs_merge(hos_romfs_dir, names, nmods, merge_base_file);
         free(names);
         for (int i = 0; i < nmods; i++) mods[i].parts = *romfs_merge_count(i);   /* (kept with the mod: the tab moves it) */
     }

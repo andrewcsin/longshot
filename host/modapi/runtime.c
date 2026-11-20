@@ -293,6 +293,10 @@ static void refuse_import(JSContext *cx, const char *base, const char *name, JSV
 static int worker_module(const char *name) {
     return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/worker");
 }
+/* What the content module may (spec 6.2): no game, no frames, the version and errors, the log and longshot/content */
+static int content_module(const char *name) {
+    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/content");
+}
 
 static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
     ModRt *m = (ModRt *)opaque;
@@ -304,9 +308,24 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
                                    "\"longshot/log\", \"longshot/worker\" and its mod's own files (spec 7.4)", name);
             return NULL;
         }
+        if (m->api.where == LSAPI_CONTEXT_CONTENT && !content_module(name)) {
+            JS_ThrowReferenceError(cx, "import \"%s\" in the content module: it runs before the game, with no game API; it "
+                                   "imports \"longshot\", \"longshot/log\", \"longshot/content\" and its mod's own files "
+                                   "(spec 6.2)", name);
+            return NULL;
+        }
+        if (m->api.where != LSAPI_CONTEXT_CONTENT && !strcmp(name, "longshot/content")) {
+            JS_ThrowReferenceError(cx, "import \"longshot/content\" in %s: only the mod's content module (mod.json's "
+                                   "\"content\") imports it, once while the game starts (spec 6.2)", base);
+            return NULL;
+        }
         return modrt_api_normalize(cx, name);
     }
     /* another mod's exports (spec 9.8): a dependency of this mod's manifest. "mod:<id>" has no leading '/' either */
+    if (!strncmp(name, "mod:", 4) && m->api.where == LSAPI_CONTEXT_CONTENT) {
+        JS_ThrowReferenceError(cx, "import \"%s\" in the content module: no other mod runs yet (spec 6.2)", name);
+        return NULL;
+    }
     if (!strncmp(name, "mod:", 4)) {
         if (!modtogether_import_ok(cx, m, name + 4)) return NULL;
         const size_t n = strlen(name);
@@ -396,8 +415,8 @@ static int say(char *why, size_t cap, const char *fmt, ...) {
     return 0;
 }
 
-static ModRt *create(const char *id, const char *root, uint32_t granted, size_t heap_limit, ModRt *parent, char *why,
-                     size_t why_cap) {
+static ModRt *create(const char *id, const char *root, uint32_t granted, size_t heap_limit, ModRt *parent, int content,
+                     char *why, size_t why_cap) {
     if (why_cap) why[0] = 0;
     ModRt *m = (ModRt *)calloc(1, sizeof *m);
     if (!m || !(m->id = strdup(id)) || !(m->root = strdup(root))) {
@@ -407,7 +426,7 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
         return NULL;
     }
     m->api.mod = m;
-    m->api.where = parent ? LSAPI_CONTEXT_WORKER : LSAPI_CONTEXT_MOD;
+    m->api.where = parent ? LSAPI_CONTEXT_WORKER : content ? LSAPI_CONTEXT_CONTENT : LSAPI_CONTEXT_MOD;
     m->granted = parent ? 0 : granted;
     m->parent = parent;
     m->heap.limit = heap_limit ? heap_limit : MODRT_HEAP_LIMIT;
@@ -463,11 +482,15 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
 }
 
 ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap) {
-    return create(id, root, granted, heap_limit, NULL, why, why_cap);
+    return create(id, root, granted, heap_limit, NULL, 0, why, why_cap);
 }
 
 ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_cap) {
-    return create(id, parent->root, 0, 0, parent, why, why_cap);
+    return create(id, parent->root, 0, 0, parent, 0, why, why_cap);
+}
+
+ModRt *modrt_create_content(const char *id, const char *root, uint32_t granted, char *why, size_t why_cap) {
+    return create(id, root, granted, 0, NULL, 1, why, why_cap);
 }
 
 /* The jobs queued (promise reactions, module evaluation), until none is left or the call is out of time. 0 with what when

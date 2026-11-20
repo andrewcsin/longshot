@@ -94,6 +94,14 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
 }
 
 /* ---- helpers ---- */
+/* (host/modapi/content.c: a mod's content by its id; here a/one declared one item, Rupee7) */
+static char resolved_by[64];
+int modrt_content_resolve(const char *caller, const char *ref, size_t len, char *out, size_t cap) {
+    snprintf(resolved_by, sizeof resolved_by, "%s", caller);
+    if ((len == 7 && !memcmp(ref, ":Rupee7", 7) && !strcmp(caller, "a/one")) || (len == 12 && !memcmp(ref, "a/one:Rupee7", 12)))
+        return snprintf(out, cap, "Obj_M11111111_Rupee7") < (int)cap;
+    return 0;
+}
 static lsapi_str S(const char *s) { return (lsapi_str){s, strlen(s)}; }
 static lsapi_ctx ctx_a = {&mod_a, LSAPI_CONTEXT_MOD};
 /* grant(item, { count, key }): count -1 and key NULL are left out of the options record; key "" is given empty */
@@ -273,6 +281,16 @@ int main(int argc, char **argv) {
     held_answer = 7;
     CHECK(lsapi_impl_items_held(&ctx_a, S("Item_Bomb"), &present, &n) == LSAPI_OK && present && n == 7);
     CHECK(lsapi_impl_items_held(&ctx_a, S("../x"), &present, &n) == LSAPI_E_UNKNOWN_NAME);
+    /* a mod's content by its id: its game name (":id" the caller's own); one no mod declared is no item's name */
+    CHECK(lsapi_impl_items_held(&ctx_a, S(":Rupee7"), &present, &n) == LSAPI_OK && present && n == 7 && !strcmp(resolved_by, "a/one"));
+    CHECK(lsapi_impl_items_held(&ctx_a, S("a/one:Rupee8"), &present, &n) == LSAPI_E_UNKNOWN_NAME);
+    {
+        lsapi_grant_options o = {0};
+        lsapi_grant_state st;
+        o.has_key = true, o.key = S("content-key");
+        CHECK(lsapi_impl_items_grant(&ctx_a, S("a/one:Rupee7"), &o, &st) == LSAPI_OK && st == LSAPI_GRANT_STATE_QUEUED);
+        CHECK(strstr(modrt_items_format(&(size_t){0}), "a/one Obj_M11111111_Rupee7 content-key") != NULL);
+    }
 
     /* a line of every kind reads back */
     CHECK(modrt_items_parse_line("s 2 c/three Item_Bomb a%2Fb") && !modrt_items_parse_line("x 2 c/three Item_Bomb -"));

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "85adeee65dafb9b52ceab129b788b2cbeec617b21230918389e6d2c577222677",
+ "schemaSha256": "f016e8f95b9331b757815460239aa63e6cac757057cf01bb7fc4624bced34680",
  "version": "0.1",
  "modules": [
   {
@@ -165,6 +165,13 @@
    "source": null
   },
   {
+   "name": "longshot/content",
+   "namespace": "content",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
    "name": "longshot/mods",
    "namespace": null,
    "reserved": false,
@@ -188,7 +195,8 @@
  ],
  "contexts": [
   "mod",
-  "worker"
+  "worker",
+  "content"
  ],
  "threads": [
   "main"
@@ -381,6 +389,14 @@
    "name": "camera.write",
    "risk": "low",
    "told": "Can move the camera, pause the game and hide its HUD",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
+   "name": "content.add",
+   "risk": "medium",
+   "told": "Can add new items, characters and places to your game",
    "since": "0.1",
    "host": null,
    "system": false
@@ -582,6 +598,30 @@
   {
    "name": "camera.state.fov",
    "kind": "field"
+  },
+  {
+   "name": "content",
+   "kind": "namespace"
+  },
+  {
+   "name": "content.actor",
+   "kind": "function"
+  },
+  {
+   "name": "content.item",
+   "kind": "function"
+  },
+  {
+   "name": "content.model",
+   "kind": "function"
+  },
+  {
+   "name": "content.place",
+   "kind": "function"
+  },
+  {
+   "name": "content.text",
+   "kind": "function"
   },
   {
    "name": "dev",
@@ -3312,7 +3352,8 @@
      "permission": "none",
      "contexts": [
       "mod",
-      "worker"
+      "worker",
+      "content"
      ],
      "feature": null,
      "params": [
@@ -3362,7 +3403,8 @@
      "permission": "none",
      "contexts": [
       "mod",
-      "worker"
+      "worker",
+      "content"
      ],
      "feature": "log.debug",
      "params": [
@@ -3399,7 +3441,8 @@
      "permission": "none",
      "contexts": [
       "mod",
-      "worker"
+      "worker",
+      "content"
      ],
      "feature": "log.info",
      "params": [
@@ -3436,7 +3479,8 @@
      "permission": "none",
      "contexts": [
       "mod",
-      "worker"
+      "worker",
+      "content"
      ],
      "feature": "log.warn",
      "params": [
@@ -3473,7 +3517,8 @@
      "permission": "none",
      "contexts": [
       "mod",
-      "worker"
+      "worker",
+      "content"
      ],
      "feature": "log.error",
      "params": [
@@ -7062,6 +7107,213 @@
       "NotAvailableError",
       "ModCallError",
       "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "content",
+   "module": "longshot/content",
+   "parent": null,
+   "member": "content",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "item",
+     "path": "content.item",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.item",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "actor",
+     "path": "content.actor",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.actor",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "model",
+     "path": "content.model",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.model",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "place",
+     "path": "content.place",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.place",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "text",
+     "path": "content.text",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.text",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
      ],
      "interface": null,
      "handle": null,

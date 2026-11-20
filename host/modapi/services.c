@@ -51,6 +51,12 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_WORKER:
     case LSAPI_FEATURE_GFX:       /* (screen effects are the host's own list, which the renderer draws: host/modapi/gfx.c) */
     case LSAPI_FEATURE_GFX_EFFECT:
+    case LSAPI_FEATURE_CONTENT:   /* (longshot/content: the content stage is the host's own, host/modapi/content.c) */
+    case LSAPI_FEATURE_CONTENT_ITEM:
+    case LSAPI_FEATURE_CONTENT_ACTOR:
+    case LSAPI_FEATURE_CONTENT_MODEL:
+    case LSAPI_FEATURE_CONTENT_PLACE:
+    case LSAPI_FEATURE_CONTENT_TEXT:
         return true;
     case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
     case LSAPI_FEATURE_NET_CONNECT:

@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "world", "gfx", "memory", "romfs", "hooks", "native", "lifecycle"]
+              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -137,6 +137,11 @@ name = "longshot/native"
 doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. The code runs as the player: only for mods players trust (docs/modding/native.md)."""
 
 [[module]]
+name = "longshot/content"
+doc = """The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts), declared \
+once by its `content` module while the game starts. Imported only there."""
+
+[[module]]
 name = "longshot/mods"
 js = "modapi/together/runtime.js"
 types = "modapi/together/longshot-together.d.ts"
@@ -177,6 +182,12 @@ name = "worker"
 doc = """A worker the mod started (`longshot/worker`): it computes and answers on a host thread, and has no game API \
 (spec 7.4). It imports only `longshot` (the version, `has()`, the errors), `longshot/log`, `longshot/worker` and its \
 mod's own files."""
+
+[[context]]
+name = "content"
+doc = """The mod's content module (mod.json's `content`), run once while the game starts, before it reads its first \
+file: it declares what the mod adds (`longshot/content`), and has no game, no frames and no events. It imports only \
+`longshot`, `longshot/log`, `longshot/content` and its mod's own files."""
 
 [[thread]]
 name = "main"
@@ -384,6 +395,14 @@ told = "Can move the camera, pause the game and hide its HUD"
 since = "0.1"
 # (spec 12.4's camera.control, named for what it changes as state.write is.) game.pause and longshot/ui's hideGameHud
 # need it too: they are what a photo mode asks for beside the camera (docs/modding/camera.md).
+
+[[permission]]
+name = "content.add"
+risk = "medium"
+told = "Can add new items, characters and places to your game"
+since = "0.1"
+# (spec 6.2, 12.4.) What it allows: longshot/content in the mod's content module. What it adds is made on this PC from
+# the player's own game files and the mod's own; a new item or placement can change what is saved (docs/modding/content.md).
 
 [[permission]]
 name = "items.grant"

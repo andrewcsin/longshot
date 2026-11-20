@@ -111,6 +111,17 @@ void modrt_recipes_start(const char *const *ids, int n);
 int modrt_recipe_read(const char *id, const char *text, size_t len);
 int modrt_gfx_recipe(int target, const char **mod);
 
+/* (longshot) The content stage of one loading mod (host/modapi/content.c; spec 6.2), called by host/mods.c in the list's
+   order before it indexes the mods' files: its content module (mod.json's "content") run once (or its plan kept from a start
+   with the same script files), and the files made of it in cache_dir/content/<key>/ (patches/, packs/, romfs/). 1 with that
+   folder in out, which mods.c serves as the mod's own; 0 when it has no content module, was not granted content.add, or the
+   module failed (logged). romfs_dir: the game's RomFS (its text archives and tables are named by the outputs) */
+int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap);
+
+/* A mod's content by its id, "owner/name:id" (":id" for the caller's own), as its game name: 1 with it in out, 0 when no
+   mod that loads declared it (items.grant, items.held and actors.list take either) */
+int modrt_content_resolve(const char *caller, const char *ref, size_t len, char *out, size_t cap);
+
 /* After host/mods.c's start: the runtimes of the mods that start are made at the next acquire phase. Nothing when none
    starts */
 void modrt_start(void);

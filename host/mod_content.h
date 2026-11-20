@@ -1,0 +1,93 @@
+/* (longshot) The content stage's data (Modding API spec 6.2, milestone M5 piece 6): what a mod's content module declares
+   (longshot/content: items, actors, models, placements, texts), the mod-owned names it gets, and the files the host makes
+   of it (host/mod_content.c; the pack builder host/mod_content_pack.c). Plain C, no game state and no globals: the
+   declarations are checked and turned into typed patches (mod_patch.h's rows, placements and texts) and pack specs, which
+   host/mods.c then serves through the RomFS layers as the mod's own (host/romfs_merge.c). The fake game makes the same
+   files of the same declarations (modapi/packages/mod-tools/lib/fake-content.js), and tests/mod_vectors/content.json
+   holds both to it. Mod authors: docs/modding/content.md; what the game defines: docs/dev/reference/content.md.
+
+   Mod-owned names. A mod's word is "M" and 8 lower-case hex digits, the FNV-1a 32 of its id (owner/name): the same at every
+   start and on every PC. A new actor's (or item's) game name is <category>_<word>_<id>: the category is the first part of
+   the actor it copies, up to its first '_' (Obj, Enemy, Npc, Item...; "Mod" when it has none), as the game names its own,
+   so code that tells actors apart by that part treats it as what it copies; the id is the mod's own (a letter, then
+   letters and digits, at most MOD_CONTENT_ID bytes). At most 63 bytes in all, as the game's longest names (a 64-byte
+   buffer, NUL included). No game name has a part "M" + 8 hex digits after its first (docs/dev/reference/content.md), so
+   none is a game's; two mods whose ids hash to one word are refused at the second (mods.c says which). A model's name is
+   <word>_<id>. A placement's id is the FNV-1a 64 of "longshot content place", the mod's id, the map's file and the id,
+   each with a NUL after it: a 64-bit hash, as the game's are (a game's that equals it makes that placement not apply).
+
+   The stage's output, in a folder of its own (modcache/content/<key>/: host/modapi/content.c):
+     patches/<x>.json typed patches: rows of the actor tables (ActorInfo, GameActorInfo, PouchActorInfo), the texts of
+                      every language's archive, placements of each map file
+     packs/<name>.txt each new actor's pack: "longshot content pack 1", "name <name>", "from <actor>", then
+                      "component <ref> <file>" (packs/<name>/<ref>.json: an ops patch of that component's file, copied
+                      from the actor it copies) and "model <project> <fmdb>"
+     romfs/...        the mod's own model and texture files, at the paths the game reads them (Model/, Tex/)
+     plan.json        the declarations as the content module made them: {"content": 1, "mod": id, "decls": [...]} */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MOD_CONTENT_VERSION 1   /* (the outputs' rules: a change makes every mod's outputs again) */
+enum {
+    MOD_CONTENT_ID = 24,          /* bytes of a declaration's id */
+    MOD_CONTENT_NAME = 64,        /* a game name's buffer, its NUL included */
+    MOD_CONTENT_DECLS = 1024,     /* declarations of one mod */
+    MOD_CONTENT_DEF_MAX = 65536,  /* bytes of one declaration's JSON */
+};
+
+/* the mod's word: "M" + 8 hex digits, into out (10 bytes) */
+void mod_content_word(const char *mod_id, char *out);
+/* a placement's id (see above) */
+uint64_t mod_content_place_hash(const char *mod_id, const char *file, const char *id);
+/* 1 when id is a declaration's id: a letter, then letters and digits, 1 to MOD_CONTENT_ID bytes */
+int mod_content_id_ok(const char *id);
+
+typedef struct ModContent ModContent;
+ModContent *mod_content_new(const char *mod_id, const char *default_language);
+void mod_content_free(ModContent *c);
+/* One declaration: kind "item", "actor", "model", "place" or "text", def its JSON text (an object). 1 with its result (a
+   game name, a placement id, a label) in out, or 0 with why (cut to why_cap: which field and what is wrong) */
+int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t len, char *out, size_t cap, char *why,
+                        size_t why_cap);
+/* The declarations as plan.json's text (malloc'd), in their order: the content module's output, read back with
+   mod_content_from_plan (each declared again, so a plan is checked as a script's calls are). NULL out of memory */
+char *mod_content_plan(const ModContent *c, size_t *len);
+ModContent *mod_content_from_plan(const char *mod_id, const char *default_language, const char *text, size_t len, char *why,
+                                  size_t why_cap);
+/* How many declarations, and the i-th's kind, id and result (its game name): for the runtime's names (items.grant of
+   "owner/name:id") and the log */
+int mod_content_count(const ModContent *c);
+int mod_content_entry(const ModContent *c, int i, const char **kind, const char **id, const char **name);
+
+/* The game's files the outputs name, as this game has them (host/modapi/content.c lists them): the text archives
+   ("Mals/USen.Product.110.sarc.zs"), and the actor tables' paths (NULL: the game has none) */
+typedef struct {
+    const char *const *mals;
+    int nmals;
+    const char *actor_info, *game_actor_info, *pouch_actor_info;
+} ModContentGame;
+/* Each output file, by its path in the output folder ("patches/rows-ActorInfo.json"), its bytes; a mod's own file to copy
+   (from: its path in the mod's folder, data NULL). Return 0 to stop */
+typedef int ModContentPut(const char *rel, const uint8_t *data, size_t n, const char *from, void *ctx);
+/* The outputs of c: 1, or 0 with why (put said stop, out of memory) */
+int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContentPut *put, void *ctx, char *why, size_t why_cap);
+
+/* (host/mod_content_pack.c) A new actor's pack: base (the decompressed pack of the actor it copies, as the layers serve
+   it), spec (packs/<name>.txt's text) and its component patches (read(rel, &n, ctx): a patch file's text by its path in the
+   output folder, malloc'd; NULL none). Its new ActorParam (Actor/<name>.engine__actor__ActorParam.bgyml: $parent the copied
+   actor's, Components its changed references) and changed components (each the copied actor's file of that reference,
+   patched, under the new name) added to the copy. 1 with the pack (malloc'd), 0 with why */
+typedef char *ModContentRead(const char *rel, size_t *n, void *ctx);
+int mod_content_pack(const uint8_t *base, size_t base_n, const char *spec, size_t spec_n, ModContentRead *read, void *ctx,
+                     uint8_t **out, size_t *out_n, char *why, size_t why_cap);
+/* the spec's name and from (into the buffers): 1, or 0 when it is not a pack spec */
+int mod_content_pack_names(const char *spec, size_t spec_n, char *name, size_t name_cap, char *from, size_t from_cap);
+
+#ifdef __cplusplus
+}
+#endif

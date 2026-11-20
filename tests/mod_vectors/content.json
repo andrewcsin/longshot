@@ -1,0 +1,896 @@
+{
+ "description": "The content stage's declarations and the files made of them (host/mod_content.c, and the fake game's lib/fake-content.js): tests/test_mod_content.py holds both to these. Made-up names only.",
+ "cases": [
+  {
+   "name": "an item, an actor, a placement and a text in two languages",
+   "mod": "local/seven-rupee",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/EUfr.Product.1.sarc.zs",
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "GameActorInfo": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "PouchActorInfo": "RSDB/PouchActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "item",
+     "def": {
+      "id": "Rupee7",
+      "from": "Obj_Rupee_Blue",
+      "name": {
+       "en": "Seven Rupee",
+       "fr": "Rubis sept"
+      },
+      "description": "Worth seven.",
+      "params": {
+       "PouchContent": {
+        "BundleActorNum": 7
+       },
+       "ModelInfo": {
+        "ModelVariationAnims/0/Frame": 3.5
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "ModelVariationFmabFrame": 3.5
+       }
+      },
+      "pouch": {
+       "BundleActorNum": 7
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "LuckyPot",
+      "from": "Obj_Pot_A_01"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Pot1",
+      "map": "TestField",
+      "actor": "Obj_M37444242_LuckyPot",
+      "position": [
+       -79,
+       117,
+       -3.25
+      ],
+      "rotation": [
+       0,
+       90,
+       0
+      ],
+      "params": {
+       "Drop__DropActor": "Obj_M37444242_Rupee7"
+      },
+      "age": "child"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Both",
+      "map": "TestField",
+      "actor": "Obj_Thing",
+      "position": [
+       1,
+       2,
+       3
+      ],
+      "scale": [
+       2,
+       2,
+       2
+      ]
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "EventFlowMsg/Test.msbt",
+      "label": "Greeting",
+      "text": {
+       "fr": "Salut",
+       "de": "Hallo"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Obj_M37444242_Rupee7"
+    },
+    {
+     "result": "Obj_M37444242_LuckyPot"
+    },
+    {
+     "result": "0xb8d89c9c5eee78d8"
+    },
+    {
+     "result": "0x8141aa76326421e7"
+    },
+    {
+     "result": "Greeting"
+    }
+   ],
+   "outputs": {
+    "packs/Obj_M37444242_LuckyPot.txt": "longshot content pack 1\nname Obj_M37444242_LuckyPot\nfrom Obj_Pot_A_01\n",
+    "packs/Obj_M37444242_Rupee7/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelVariationAnims/0/Frame",
+       "value": 3.5
+      }
+     ]
+    },
+    "packs/Obj_M37444242_Rupee7/PouchContentRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "BundleActorNum",
+       "value": 7
+      }
+     ]
+    },
+    "packs/Obj_M37444242_Rupee7.txt": "longshot content pack 1\nname Obj_M37444242_Rupee7\nfrom Obj_Rupee_Blue\ncomponent PouchContentRef packs/Obj_M37444242_Rupee7/PouchContentRef.json\ncomponent ModelInfoRef packs/Obj_M37444242_Rupee7/ModelInfoRef.json\n",
+    "patches/place-0.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/TestField/TestField_Child_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0xb8d89c9c5eee78d8",
+       "value": {
+        "Gyaml": "Obj_M37444242_LuckyPot",
+        "SRTHash": 81552886,
+        "Translate": [
+         -79,
+         117,
+         -3.25
+        ],
+        "Rotate": [
+         0,
+         1.57079633,
+         0
+        ],
+        "Dynamic": {
+         "Drop__DropActor": "Obj_M37444242_Rupee7"
+        }
+       }
+      },
+      {
+       "op": "add",
+       "hash": "0x8141aa76326421e7",
+       "value": {
+        "Gyaml": "Obj_Thing",
+        "SRTHash": 654945336,
+        "Translate": [
+         1,
+         2,
+         3
+        ],
+        "Scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      }
+     ]
+    },
+    "patches/place-1.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/TestField/TestField_Adult_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0xa15a72a18e61f339",
+       "value": {
+        "Gyaml": "Obj_Thing",
+        "SRTHash": 654945336,
+        "Translate": [
+         1,
+         2,
+         3
+        ],
+        "Scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "ModelVariationFmabFrame": 3.5
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_M37444242_LuckyPot",
+       "from": "Obj_Pot_A_01"
+      }
+     ]
+    },
+    "patches/rows-GameActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue"
+      },
+      {
+       "op": "add",
+       "key": "Obj_M37444242_LuckyPot",
+       "from": "Obj_Pot_A_01"
+      }
+     ]
+    },
+    "patches/rows-PouchActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/PouchActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "BundleActorNum": 7
+       }
+      }
+     ]
+    },
+    "patches/texts-EUfr-0.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/EUfr.Product.1.sarc.zs",
+     "file": "ActorMsg/PouchContent.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Name",
+       "text": "Rubis sept"
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Caption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetCaption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetMessage",
+       "text": "Rubis sept"
+      }
+     ]
+    },
+    "patches/texts-EUfr-1.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/EUfr.Product.1.sarc.zs",
+     "file": "EventFlowMsg/Test.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Greeting",
+       "text": "Salut"
+      }
+     ]
+    },
+    "patches/texts-USen-0.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/USen.Product.1.sarc.zs",
+     "file": "ActorMsg/PouchContent.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Name",
+       "text": "Seven Rupee"
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Caption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetCaption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetMessage",
+       "text": "Seven Rupee"
+      }
+     ]
+    },
+    "patches/texts-USen-1.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/USen.Product.1.sarc.zs",
+     "file": "EventFlowMsg/Test.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Greeting",
+       "text": "Salut"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/seven-rupee",
+     "decls": [
+      {
+       "kind": "item",
+       "def": {
+        "id": "Rupee7",
+        "from": "Obj_Rupee_Blue",
+        "name": {
+         "en": "Seven Rupee",
+         "fr": "Rubis sept"
+        },
+        "description": "Worth seven.",
+        "params": {
+         "PouchContent": {
+          "BundleActorNum": 7
+         },
+         "ModelInfo": {
+          "ModelVariationAnims/0/Frame": 3.5
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "ModelVariationFmabFrame": 3.5
+         }
+        },
+        "pouch": {
+         "BundleActorNum": 7
+        }
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "LuckyPot",
+        "from": "Obj_Pot_A_01"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Pot1",
+        "map": "TestField",
+        "actor": "Obj_M37444242_LuckyPot",
+        "position": [
+         -79,
+         117,
+         -3.25
+        ],
+        "rotation": [
+         0,
+         90,
+         0
+        ],
+        "params": {
+         "Drop__DropActor": "Obj_M37444242_Rupee7"
+        },
+        "age": "child"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Both",
+        "map": "TestField",
+        "actor": "Obj_Thing",
+        "position": [
+         1,
+         2,
+         3
+        ],
+        "scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      },
+      {
+       "kind": "text",
+       "def": {
+        "file": "EventFlowMsg/Test.msbt",
+        "label": "Greeting",
+        "text": {
+         "fr": "Salut",
+         "de": "Hallo"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "refusals",
+   "mod": "local/bad",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fine",
+      "from": "Enemy_Thing"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fine",
+      "from": "Enemy_Other"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "9bad",
+      "from": "Obj_A"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Ok",
+      "from": "Obj A"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Ok",
+      "from": "Obj_A",
+      "colour": 1
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "VeryLongIdentifierHereXY",
+      "from": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh_X"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Rows",
+      "from": "Obj_A",
+      "rows": {
+       "PouchActorInfo": {
+        "X": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Two",
+      "from": "Obj_A",
+      "pouch": {
+       "X": 1
+      },
+      "rows": {
+       "PouchActorInfo": {
+        "X": 2
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Model",
+      "from": "Obj_A",
+      "model": "M00000000_Nothing"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "A Map",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_M12345678_Theirs",
+      "position": [
+       0,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "age": "old"
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "a/b.txt",
+      "label": "L",
+      "text": "t"
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "a/b.msbt",
+      "label": "L",
+      "text": "bell\u0007"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Mesh",
+      "file": "models/mesh.bfres",
+      "textures": []
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Mesh",
+      "file": "models/mesh.bfres.zs",
+      "textures": [
+       "t/Other_Alb.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "boat",
+     "def": {
+      "id": "B"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Enemy_M7fc56c98_Fine"
+    },
+    {
+     "error": "the id \"Fine\" is this mod's actor already"
+    },
+    {
+     "error": "\"id\" is the mod's own name for it: a letter, then letters and digits, at most 24"
+    },
+    {
+     "error": "an item's \"from\" names the actor it copies (letters, digits and _)"
+    },
+    {
+     "error": "an item has the field \"colour\", which it does not take"
+    },
+    {
+     "error": "an actor's name would be over 63 bytes: a shorter id (the actor it copies starts \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh_\")"
+    },
+    {
+     "error": "an actor's rows: \"PouchActorInfo\" is not ActorInfo or GameActorInfo"
+    },
+    {
+     "error": "an item's pouch row is \"pouch\" or rows.PouchActorInfo, not both"
+    },
+    {
+     "error": "an actor's \"model\" is a model's name that content.model gave, declared before it"
+    },
+    {
+     "error": "a placement's \"map\" is a map's name (KokiriForest)"
+    },
+    {
+     "error": "a placement's \"position\" is [x, y, z]"
+    },
+    {
+     "error": "a placement's actor \"Obj_M12345678_Theirs\" is another mod's: a mod places its own and the game's"
+    },
+    {
+     "error": "a placement's \"age\" is \"child\", \"adult\" or \"both\""
+    },
+    {
+     "error": "a text's \"file\" is a message file in the archives (ActorMsg/PouchContent.msbt)"
+    },
+    {
+     "error": "a text's text holds a control character"
+    },
+    {
+     "error": "a model's \"file\" is its .bfres.zs file in the mod's folder (\"models/x.bfres.zs\")"
+    },
+    {
+     "error": "a model's texture file is named M7fc56c98_<name>.bntx.zs, so it is no game texture and no other mod's (\"Other_Alb.bntx.zs\")"
+    },
+    {
+     "error": "\"boat\" is not a kind of content"
+    }
+   ],
+   "outputs": {
+    "packs/Enemy_M7fc56c98_Fine.txt": "longshot content pack 1\nname Enemy_M7fc56c98_Fine\nfrom Enemy_Thing\n",
+    "plan.json": {
+     "content": 1,
+     "mod": "local/bad",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Fine",
+        "from": "Enemy_Thing"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a model of the mod's own on a copied actor",
+   "mod": "owner/lanterns",
+   "game": {
+    "mals": [],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lantern",
+      "file": "models/lantern.bfres.zs",
+      "textures": [
+       "models/M7fcf5528_Lantern_Alb.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Obj_Lamp",
+      "model": "M7fcf5528_Lantern",
+      "params": {
+       "ModelInfo": {
+        "Scale/X": 2.0
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "FmdbName": "ignored",
+        "CalcRadius": 3
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp2",
+      "from": "Obj_M7fcf5528_Lamp"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "L1",
+      "map": "Village",
+      "actor": "Obj_M7fcf5528_Lamp2",
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "age": "adult",
+      "layer": "static"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M7fcf5528_Lantern"
+    },
+    {
+     "result": "Obj_M7fcf5528_Lamp"
+    },
+    {
+     "result": "Obj_M7fcf5528_Lamp2"
+    },
+    {
+     "result": "0x197824d663ef4598"
+    }
+   ],
+   "outputs": {
+    "packs/Obj_M7fcf5528_Lamp/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "M7fcf5528_Lantern"
+      },
+      {
+       "op": "set",
+       "path": "FmdbName",
+       "value": "M7fcf5528_Lantern"
+      },
+      {
+       "op": "set",
+       "path": "Scale/X",
+       "value": 2.0
+      }
+     ]
+    },
+    "packs/Obj_M7fcf5528_Lamp.txt": "longshot content pack 1\nname Obj_M7fcf5528_Lamp\nfrom Obj_Lamp\ncomponent ModelInfoRef packs/Obj_M7fcf5528_Lamp/ModelInfoRef.json\nmodel M7fcf5528_Lantern M7fcf5528_Lantern\n",
+    "packs/Obj_M7fcf5528_Lamp2.txt": "longshot content pack 1\nname Obj_M7fcf5528_Lamp2\nfrom Obj_M7fcf5528_Lamp\n",
+    "patches/place-0.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0x197824d663ef4598",
+       "value": {
+        "Gyaml": "Obj_M7fcf5528_Lamp2",
+        "SRTHash": 157477576,
+        "Translate": [
+         0,
+         0,
+         0
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M7fcf5528_Lamp",
+       "from": "Obj_Lamp",
+       "set": {
+        "ModelProjectName": "M7fcf5528_Lantern",
+        "FmdbName": "M7fcf5528_Lantern",
+        "CalcRadius": 3
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_M7fcf5528_Lamp2",
+       "from": "Obj_M7fcf5528_Lamp"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "owner/lanterns",
+     "decls": [
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lantern",
+        "file": "models/lantern.bfres.zs",
+        "textures": [
+         "models/M7fcf5528_Lantern_Alb.bntx.zs"
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp",
+        "from": "Obj_Lamp",
+        "model": "M7fcf5528_Lantern",
+        "params": {
+         "ModelInfo": {
+          "Scale/X": 2.0
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "FmdbName": "ignored",
+          "CalcRadius": 3
+         }
+        }
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp2",
+        "from": "Obj_M7fcf5528_Lamp"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "L1",
+        "map": "Village",
+        "actor": "Obj_M7fcf5528_Lamp2",
+        "position": [
+         0,
+         0,
+         0
+        ],
+        "age": "adult",
+        "layer": "static"
+       }
+      }
+     ]
+    },
+    "romfs/Model/M7fcf5528_Lantern.M7fcf5528_Lantern.bfres.zs": {
+     "from": "models/lantern.bfres.zs"
+    },
+    "romfs/Tex/M7fcf5528_Lantern_Alb.bntx.zs": {
+     "from": "models/M7fcf5528_Lantern_Alb.bntx.zs"
+    }
+   }
+  }
+ ]
+}

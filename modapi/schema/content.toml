@@ -1,0 +1,141 @@
+# The module "longshot/content": the content stage (Modding API spec 6.2, "a script registers patch operations during a
+# prepare stage"). A mod's "content" module runs once when the game starts, before the game reads its first file, and
+# declares what the mod adds: items, actors, models, placements, texts. Its output is data: the host makes new packs and
+# typed patches of it on the player's own copy of the game (host/modapi/content.c, host/mod_content.c), cached by content.
+# What the game defines and how sure each part is: docs/dev/reference/content.md; for authors: docs/modding/content.md.
+
+[namespace]
+name = "content"
+since = "0.1"
+doc = """What a mod adds to the game: new items, actors, models, placements in maps and texts, declared once by the \
+mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
+files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
+and no game file has, the same at every start. Callable only from the content module, which has no game and no frames."""
+ts_types = """
+/** Text in every language (one string), or by language: `en`, `fr`, `es`, `de`, `it`, `nl`, `pl`, `ru`, `pt`, `ja`,
+ *  `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`). A language left out has the manifest's
+ *  `defaultLanguage`'s text, else English's, else the first given. */
+export type ContentLocalized = string | { readonly [language: string]: string };
+/** Changes of a copied actor's component parameters: by the component's reference in its actor's parameters
+ *  (`PouchContentRef`, or `PouchContent`), an object of paths inside that component file and their values. */
+export type ContentParams = { readonly [component: string]: { readonly [path: string]: Value } };
+/** Changes of the copied actor's rows in the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`):
+ *  paths inside its row and their values. */
+export type ContentRows = { readonly [table: string]: { readonly [path: string]: Value } };
+export type ContentActor = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** The game's actor (or one of the mod's, by its game name) it is a copy of: `Enemy_Octorok`. */
+  readonly from: string;
+  readonly params?: ContentParams;
+  readonly rows?: ContentRows;
+  /** A model of `content.model` (its game name), used in place of the copied actor's. */
+  readonly model?: string;
+};
+export type ContentItem = ContentActor & {
+  readonly name?: ContentLocalized;
+  readonly description?: ContentLocalized;
+  /** Paths in its row of the pouch's table (`PouchActorInfo`) and their values: `{ BundleActorNum: 7 }`. */
+  readonly pouch?: { readonly [path: string]: Value };
+};
+export type ContentModel = {
+  readonly id: string;
+  /** The model file in the mod's folder: `models/lantern.bfres.zs`. */
+  readonly file: string;
+  /** Texture files in the mod's folder (`models/Lantern_Alb.bntx.zs`), served as Tex/<their file name>. */
+  readonly textures?: readonly string[];
+};
+export type ContentPlace = {
+  readonly id: string;
+  /** The map: `KokiriForest` (Banc/<map>/). */
+  readonly map: string;
+  /** The actor placed: a game name (the game's, or one this mod's `item` or `actor` gave). */
+  readonly actor: string;
+  /** Where, in the map's units: [x, y, z]. */
+  readonly position: readonly [number, number, number];
+  /** Degrees about x, y and z; none when left out. */
+  readonly rotation?: readonly [number, number, number];
+  readonly scale?: readonly [number, number, number];
+  /** The placement's own parameters (its `Dynamic`): `{ Drop__DropActor: "Obj_Rupee_Blue" }`. */
+  readonly params?: { readonly [key: string]: Value };
+  /** Which of the map's two versions: "child", "adult" or "both" (when left out). */
+  readonly age?: "child" | "adult" | "both";
+  /** The map's file of dynamic placements (when left out) or of static ones. */
+  readonly layer?: "dynamic" | "static";
+};
+export type ContentText = {
+  /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt`. */
+  readonly file: string;
+  readonly label: string;
+  readonly text: ContentLocalized;
+};
+"""
+
+[[function]]
+name = "item"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new item: an actor copied from an existing item (`from`) with its own parameters, model, name and \
+description, and the pouch's row for it. Its game name is what `items.grant` and `items.held` take (or its id, \
+`owner/name:local`). An item gets no slot of its own in the pause menu's grid: an item the menu shows is one of the \
+game's (docs/modding/content.md)."""
+params = [
+  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model? }` \
+(docs/modding/content.md#items)""" },
+]
+ts = "item(def: ContentItem): string"
+returns = { type = "string", doc = "The item's game name, such as `Obj_M1a2b3c4d_Rupee7`." }
+
+[[function]]
+name = "actor"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new actor (an enemy, a character, an object): a copy of an existing actor's pack (`from`) under a new name, \
+with the component parameters, table rows and model the mod changes. Its behaviour is the actor it copies."""
+params = [
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model? }` (docs/modding/content.md#actors)" },
+]
+ts = "actor(def: ContentActor): string"
+returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }
+
+[[function]]
+name = "model"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A model of the mod's own: its `.bfres.zs` file (and the `.bntx.zs` textures its materials name), served under a \
+name made of its id, for an item or actor's `model`."""
+params = [
+  { name = "def", type = "value", doc = "The model: `{ id, file, textures? }` (docs/modding/content.md#models)" },
+]
+ts = "model(def: ContentModel): string"
+returns = { type = "string", doc = "The model's game name (its project and file name), such as `M1a2b3c4d_Lantern`." }
+
+[[function]]
+name = "place"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """An actor placed in a map: the game's own or the mod's, at a position, with a rotation and its placement's \
+parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
+params = [
+  { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
+layer? }` (docs/modding/content.md#placements)""" },
+]
+ts = "place(def: ContentPlace): string"
+returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }
+
+[[function]]
+name = "text"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """Texts by label in one of the game's message files, each language's (or one text for all), added or \
+replacing the game's."""
+params = [
+  { name = "def", type = "value", doc = "The texts: `{ file, label, text }` (docs/modding/content.md#texts)" },
+]
+ts = "text(def: ContentText): string"
+returns = { type = "string", doc = "The label." }

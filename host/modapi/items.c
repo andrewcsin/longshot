@@ -17,6 +17,7 @@
    at each change (host/hos_atomic_file.h): a crash loses no grant. One line a grant, `<q|g|s> <count> <mod id> <item>
    <key>`, the key %-escaped and `-` for none. It is per mod and not per save slot: two save slots share it (docs/dev/reference/items.md
    says what that means; save profiles, milestone M6, give each its own). */
+#include "modrt.h"
 #include "modrt_internal.h"
 
 #include <stdio.h>
@@ -230,12 +231,22 @@ static int find_key(const char *mod, const char *key) {
     return -1;
 }
 
+/* (longshot) an item a mod's content declared, by its id ("owner/name:id", ":id" the mod's own: host/modapi/content.c), as
+   its game name; any other text as it is */
+static lsapi_str mod_item(lsapi_ctx *ctx, lsapi_str item) {
+    static char named[GAME_ITEM_NAME];
+    if (memchr(item.ptr, ':', item.len) && modrt_content_resolve(ctx->mod->id, item.ptr, item.len, named, sizeof named))
+        return (lsapi_str){named, strlen(named)};
+    return item;
+}
+
 lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, const lsapi_grant_options *options,
                                     lsapi_grant_state *out) {
     char name[GAME_ITEM_NAME], k[KEY_MAX + 1];
     /* (the options record: each field may be left out, never null: one with no key) */
     const int64_t count = options->has_count ? options->count : 1;
     const lsapi_str key = options->has_key ? options->key : (lsapi_str){"", 0};
+    item = mod_item(ctx, item);
     if (!game_item_name_ok(item.ptr, item.len)) {
         modrt_message(ctx, "\"%.*s\" is not an item's name (the game's actor names: letters, digits and _, as Item_Bomb)",
                       (int)(item.len > 64 ? 64 : item.len), item.ptr);
@@ -288,6 +299,7 @@ lsapi_status lsapi_impl_items_pending(lsapi_ctx *ctx, int64_t *out) {
 lsapi_status lsapi_impl_items_held(lsapi_ctx *ctx, lsapi_str item, bool *present, int64_t *out) {
     char name[GAME_ITEM_NAME];
     *present = false, *out = 0;
+    item = mod_item(ctx, item);
     if (!game_item_name_ok(item.ptr, item.len)) {
         modrt_message(ctx, "\"%.*s\" is not an item's name (the game's actor names: letters, digits and _, as Item_Bomb)",
                       (int)(item.len > 64 ? 64 : item.len), item.ptr);

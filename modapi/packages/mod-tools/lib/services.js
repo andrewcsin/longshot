@@ -202,6 +202,7 @@ export const services = {
   "items.grant": (game, item, options = {}) => game._grantItem(item, options),
   "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
   "items.held": (game, item) => {
+    item = game._contentName(item);
     itemName(item);
     return game._state.mode === "title" ? null : (game._held.get(item) ?? 0);
   },
@@ -252,7 +253,8 @@ export const services = {
   // native source mods (lib/fake-native.js, as host/modapi/native.c): the functions a test registered
   "native.call": (game, name, args) => game.native._call(name, args),
 
-  "actors.list": (game, filter = {}) => game._actorInfos(filter),
+  "actors.list": (game, filter = {}) => game._actorInfos(filter.type === undefined ? filter
+    : { ...filter, type: game._contentName(filter.type) }),
   "actors.info": (game, actor) => game._actorInfo(actor),
   "actors.alive": (game, actor) => game._actorInfo(actor) !== null,
   // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)
@@ -261,6 +263,14 @@ export const services = {
   "actors.setRotation": (game, actor, rotation) => game._actorWrite(actor, "rotation", rotation),
   "actors.setVelocity": (game, actor, velocity) => game._actorWrite(actor, "velocity", velocity),
   "actors.setVisible": (game, actor, visible) => game._actorWrite(actor, "visible", visible),
+
+  // the content stage (lib/fake-content.js): called only from the content module's realm, which declares into its plan;
+  // the mod's own script is refused before it gets here (ContextError: contexts ["content"])
+  "content.item": (game, def) => game._contentDeclare("item", def),
+  "content.actor": (game, def) => game._contentDeclare("actor", def),
+  "content.model": (game, def) => game._contentDeclare("model", def),
+  "content.place": (game, def) => game._contentDeclare("place", def),
+  "content.text": (game, def) => game._contentDeclare("text", def),
 };
 
 /** The rules' limits, and the check of one rule, as host/modapi/rules.c makes them (the same messages). */

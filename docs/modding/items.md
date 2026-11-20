@@ -67,7 +67,8 @@ grant("Item_Melody_SariaSong");                                       // one, wi
 `grant(item, options)` takes an options record, `{ count, key }` ([GrantOptions](reference.md#grantoptions-record)):
 both may be left out (one, no key), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
 is not an item's name is `UnknownNameError`; a count or key out of range `ArgumentError`; a full queue (65,536 grants)
-`LimitError`.
+`LimitError`. An item a mod's [content module](content.md) added is named by its id, `"owner/name:Rupee7"`, or
+`":Rupee7"` for the mod's own (its game name, `Obj_M37444242_Rupee7`, works too); `held` takes the same.
 
 - The grant **waits in the mod's queue** and is given at the next frame where the game can take an item: in play, not
   in a cutscene, not loading. One is given a frame.

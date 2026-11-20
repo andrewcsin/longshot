@@ -19,6 +19,11 @@ guest memory (no game data):
 - nx2/oot_patches.py puts one gate first in each of the five functions (once, again on a patched text), and every gate's
   switch and function is defined in host/hos_math.c;
 - broken copies must fail: the midpoint rule taken out, the marks taken out, the check giving the game the native bytes.
+- relxf (0x817036a0, 80 bytes): the kernel against a reference from the guest's instructions on 200,000 random transform
+  pairs, a at the origin giving b, every used input that is a NaN, an infinity or a subnormal given up and one in an unused
+  lane answered, a subnormal remainder given up; its gate (the result over a or b answered, the zero word the guest stores
+  first over an input left to the lifted function, another float state left), its switch off, HOS_MATH_UNITS=relxf, its
+  check over all 80 bytes; broken copies (the rows' sum in another order, the overlap rule and the marks taken out) fail.
 
 Bit-for-bit equality with the game's own functions (run in Unicorn on the game's image, every byte they write) needs the
 game: checked locally, not here.
@@ -92,7 +97,8 @@ static int lifted_calls, nested_answer = -1;
 static uint8_t lifted_box[32];
 static int lifted_writes = 1;
 static void lifted(Ctx *c);
-A64Fn a64_lookup(uint64_t addr) { (void)addr; return lifted; }
+static void lifted_relxf(Ctx *c);
+A64Fn a64_lookup(uint64_t addr) { return addr == 0x817036a0ull ? lifted_relxf : lifted; }
 
 #include "hos_math.c"
 
@@ -662,6 +668,224 @@ static void other_build(void) {
     chk(!hos_math_80ba6d80(&c) && !changed() && hos_math_on_80ba6d80 == 0, "another build: the affine unit answered");
 }
 
+/* ---- relxf (0x817036a0): the placement of b relative to a ---- */
+static int relxf_lifted_calls, relxf_nested = -1;
+static uint8_t lifted_rel[80];
+static void lifted_relxf(Ctx *c) {   /* (the check's stand-in for the lifted 0x817036a0: writes lifted_rel to x0's) */
+    relxf_lifted_calls++;
+    relxf_nested = hos_math_817036a0(c);
+    memcpy(GP(c->x[0]), lifted_rel, 80);
+}
+
+/* the reference, from the guest's instructions (no guard): the columns by its lane shuffles, each row's lanes
+   c2 b_z + (c0 b_x + c1 b_y); the translation per lane in binary64, ((b hi + b lo) - (a hi + a lo)), rotated by a's row k as
+   z + (x + y), narrowed, and the remainder narrowed */
+static HosMathRelXf ref_relative_transform(const HosMathXf *a, const HosMathXf *b) {
+    HosMathRelXf r;
+    const float *A0 = a->row[0], *A1r = a->row[1], *A2r = a->row[2];
+    const float c0[4] = {A0[0], A1r[0], A2r[0], A2r[1]}, c1[4] = {A0[1], A1r[1], A2r[1], A2r[3]},
+                c2[4] = {A0[2], A1r[2], A2r[2], A2r[3]};
+    for (int row = 0; row < 3; row++)
+        for (int k = 0; k < 4; k++) {
+            const float x = c0[k] * b->row[row][0], y = c1[k] * b->row[row][1], z = c2[k] * b->row[row][2];
+            const float xy = x + y;
+            r.row[row][k] = z + xy;
+        }
+    double d[3];
+    for (int k = 0; k < 3; k++) {
+        const double pb = (double)b->hi[k] + (double)b->lo[k], pa = (double)a->hi[k] + (double)a->lo[k];
+        d[k] = pb - pa;
+    }
+    for (int k = 0; k < 3; k++) {
+        const double x = d[0] * (double)a->row[k][0], y = d[1] * (double)a->row[k][1], z = d[2] * (double)a->row[k][2];
+        const double xy = x + y, t = z + xy;
+        const float h = (float)t;
+        r.hi[k] = h;
+        r.lo[k] = (float)(t - (double)h);
+    }
+    r.hi[3] = r.hi[2];
+    r.zero = 0;
+    return r;
+}
+
+static void relxf_kernel(void) {
+    int taken = 0, lo_nonzero = 0;
+    for (int i = 0; i < 200000; i++) {
+        const HosMathXf a = random_transform(), b = random_transform();
+        HosMathRelXf got;
+        if (!hos_math_relative_transform(&a, &b, &got)) continue;
+        const HosMathRelXf want = ref_relative_transform(&a, &b);
+        chk(same(&got, &want, 80), "relxf %d differs from the reference", i);
+        taken++;
+        lo_nonzero += got.lo[0] != 0.0f;
+    }
+    chk(taken > 190000 && lo_nonzero > 100000, "relxf answered %d of 200000 (a low part %d)", taken, lo_nonzero);
+    /* a at the origin without rotation: b's rows (w lanes 0) and b's position */
+    {
+        HosMathXf a, b = random_transform();
+        memset(&a, 0, sizeof a);
+        a.row[0][0] = a.row[1][1] = a.row[2][2] = 1.0f;
+        for (int k = 0; k < 3; k++) b.hi[k] = (float)(int)uniform(-2000.0f, 2000.0f), b.lo[k] = 0.25f;
+        for (int r = 0; r < 3; r++) for (int k = 0; k < 4; k++) b.row[r][k] = uniform(0.1f, 1.0f);   /* (no zero: +0 lanes) */
+        HosMathRelXf got;
+        int ok = hos_math_relative_transform(&a, &b, &got);
+        for (int r = 0; r < 3; r++) for (int k = 0; k < 4; k++) ok &= bits(got.row[r][k]) == bits(k < 3 ? b.row[r][k] : 0.0f);
+        for (int k = 0; k < 3; k++) ok &= got.hi[k] == b.hi[k] + 0.25f && got.lo[k] == 0.0f;
+        chk(ok && got.hi[3] == got.hi[2] && got.zero == 0, "relxf: a at the origin does not give b's rows and position");
+    }
+    /* any NaN, infinity or subnormal in an input the guest uses is given up, writing nothing; one in a lane it never uses is
+       answered (a's rows 0 and 1 w lanes, b's w lanes, both high parts' w lane) */
+    static const uint32_t bad[] = {0x7fc00000u, 0xff800000u, 0x00000010u, 0xffa00001u};
+    static const int used[] = {0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18};   /* (float index in the 76 bytes) */
+    static const int unused[] = {3, 7, 11, 15};
+    for (int w = 0; w < 2; w++)
+        for (int b = 0; b < 4; b++) {
+            for (int j = 0; j < 16; j++) {
+                if (w == 1 && used[j] == 11) continue;   /* (b's row 2 w lane: unused, below) */
+                HosMathXf x[2] = {random_transform(), random_transform()};
+                ((float *)&x[w])[used[j]] = f32(bad[b]);
+                HosMathRelXf got;
+                memset(&got, 0xab, sizeof got);
+                chk(!hos_math_relative_transform(&x[0], &x[1], &got) && ((uint8_t *)&got)[0] == 0xab &&
+                        ((uint8_t *)&got)[79] == 0xab,
+                    "relxf: %#x at float %d of %c not given up, or written", bad[b], used[j], "ab"[w]);
+            }
+            for (int j = 0; j < 4; j++) {
+                if (w == 0 && unused[j] == 11) continue;   /* (a's row 2 w lane is used: a column's fourth lane) */
+                HosMathXf x[2] = {random_transform(), random_transform()};
+                ((float *)&x[w])[unused[j]] = f32(bad[b]);
+                HosMathRelXf got;
+                const HosMathRelXf want = ref_relative_transform(&x[0], &x[1]);
+                chk(hos_math_relative_transform(&x[0], &x[1], &got) && same(&got, &want, 80),
+                    "relxf: %#x at unused float %d of %c not answered as the reference", bad[b], unused[j], "ab"[w]);
+            }
+        }
+    /* a result that rounds to a subnormal float is given up (FZ would flush it): a remainder below the smallest normal */
+    {
+        HosMathXf a, b;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        a.row[0][0] = a.row[1][1] = a.row[2][2] = 1.0f;
+        b.hi[0] = f32(0x08800000u);   /* (2^-110) */
+        b.lo[0] = f32(0x00800001u);   /* (2^-126 (1 + 2^-23): the sum's float leaves 2^-149, a subnormal) */
+        HosMathRelXf got;
+        uint64_t why[3];
+        hos_math_last_why(why);
+        chk(!hos_math_relative_transform(&a, &b, &got) && hos_math_last_why(why) == HOS_MATH_WHY_NARROW_TINY,
+            "relxf: a subnormal remainder answered, or not given up as a tiny narrowing");
+        b.lo[0] = f32(0x00c00000u);   /* (1.5 x 2^-126: the float holds the sum, the remainder is an exact zero) */
+        chk(hos_math_relative_transform(&a, &b, &got) && got.lo[0] == 0.0f && !signbit(got.lo[0]),
+            "relxf: a remainder of zero not answered as +0");
+    }
+}
+
+static void put_relxf(HosMathXf *a, HosMathXf *b) {
+    *a = random_transform();
+    *b = random_transform();
+    put(A1, a, 76);
+    put(A2, b, 76);
+    memset(GP(OUT), 0x77, 80);
+}
+
+static void relxf_on(void) {
+    HosMathXf a, b;
+    HosMathRelXf want;
+    int answered = 0;
+    for (int it = 0; it < 200; it++) {
+        put_relxf(&a, &b);
+        Ctx c = ctx_for(OUT, A1, A2), c0;
+        c.fpcr = it & 1 ? (1u << 24) : 0;
+        c0 = c;
+        start_call();
+        const int ans = hos_math_817036a0(&c);
+        const int ok = hos_math_relative_transform(&a, &b, &want);
+        answered += ans;
+        chk(ans == ok && (!ok || same(GP(OUT), &want, 80)), "relxf: the gate's result is not the kernel's (%d)", it);
+        const HosMathRelXf ref = ref_relative_transform(&a, &b);
+        chk(!ok || same(GP(OUT), &ref, 80), "relxf: the gate's result is not the reference's (%d)", it);
+        chk(!unmarked(), "relxf: %d bytes changed without a mark", unmarked());
+        chk(c.fpsr == c0.fpsr && !memcmp(c.x, c0.x, sizeof c.x), "relxf: FPSR or the registers changed");
+        chk(changed() <= 80, "relxf: wrote outside the result");
+    }
+    chk(answered > 190 && hos_math_on_817036a0 == 1, "relxf: answered %d of 200, or its switch is not 1", answered);
+    /* the result over a, or over b: the guest reads them all before its stores but the zero word's, which falls past them */
+    for (int over = 1; over <= 2; over++) {
+        put_relxf(&a, &b);
+        const uint64_t at = over == 1 ? A1 : A2;
+        Ctx c = ctx_for(at, A1, A2);
+        start_call();
+        chk(hos_math_817036a0(&c) && hos_math_relative_transform(&a, &b, &want) && same(GP(at), &want, 80) && !unmarked(),
+            "relxf: the result over %c not answered as the kernel's on the inputs as they were", "ab"[over - 1]);
+    }
+    /* the zero word (stored first) on bytes the guest reads later: left to the lifted function */
+    static const int64_t zero_on[] = {(int64_t)A1 - 76, (int64_t)A1 - 4, (int64_t)A2 - 79, (int64_t)A2 - 3};
+    for (int i = 0; i < 4; i++) {
+        put_relxf(&a, &b);
+        Ctx c = ctx_for((uint64_t)zero_on[i], A1, A2);
+        start_call();
+        chk(!hos_math_817036a0(&c) && !changed(), "relxf: the zero word at %#llx (over an input) answered",
+            (unsigned long long)(zero_on[i] + 76));
+    }
+    {   /* (just before a: the zero word ends where a starts: answered) */
+        put_relxf(&a, &b);
+        Ctx c = ctx_for(A1 - 80, A1, A2);
+        start_call();
+        chk(hos_math_817036a0(&c) && hos_math_relative_transform(&a, &b, &want) && same(GP(A1 - 80), &want, 80),
+            "relxf: a result that ends where a starts not answered");
+    }
+    for (int mode = 0; mode < 3; mode++) {   /* (another float state: left to the lifted function) */
+        put_relxf(&a, &b);
+        Ctx c = ctx_for(OUT, A1, A2);
+        c.fpcr = mode == 1 ? (1u << 25) : mode == 2 ? (1ull << 32) : 0;
+        if (mode == 0) c.fpsr = 0;
+        start_call();
+        chk(!hos_math_817036a0(&c) && !changed(), "relxf: float state %d answered", mode);
+    }
+}
+
+static void relxf_off(void) {
+    HosMathXf a, b;
+    put_relxf(&a, &b);
+    chk(hos_math_on_817036a0 == 1, "relxf: its switch does not start at 1");
+    Ctx c = ctx_for(OUT, A1, A2);
+    start_call();
+    chk(!hos_math_817036a0(&c) && !changed() && hos_math_on_817036a0 == 0, "relxf off: answered, wrote, or its switch not 0");
+}
+
+static void relxf_units(void) {   /* (HOS_MATH_UNITS=relxf: affine off, relxf on) */
+    float ce[6], m[4][4];
+    set_affine(ce, m);
+    Ctx c = ctx_for(OUT, A1, A2);
+    start_call();
+    chk(!hos_math_80ba6d80(&c) && !changed() && hos_math_on_80ba6d80 == 0, "HOS_MATH_UNITS=relxf: affine answered");
+    HosMathXf a, b;
+    put_relxf(&a, &b);
+    c = ctx_for(OUT, A1, A2);
+    chk(hos_math_817036a0(&c) && hos_math_on_817036a0 == 1, "HOS_MATH_UNITS=relxf: relxf not answered");
+}
+
+static void relxf_check(void) {
+    HosMathXf a, b;
+    HosMathRelXf want;
+    put_relxf(&a, &b);
+    hos_math_relative_transform(&a, &b, &want);
+    memcpy(lifted_rel, &want, 80);
+    Ctx c = ctx_for(OUT, A1, A2);
+    start_call();
+    chk(hos_math_817036a0(&c) == 1 && relxf_lifted_calls == 1 && relxf_nested == 0, "relxf check: the lifted function not run "
+        "once, or a gate inside it answered (calls %d, nested %d)", relxf_lifted_calls, relxf_nested);
+    chk(same(GP(OUT), &want, 80) && units[U_RELXF].compared == 1 && units[U_RELXF].mismatches == 0,
+        "relxf check: the same result counted as a mismatch");
+    put_relxf(&a, &b);
+    hos_math_relative_transform(&a, &b, &want);
+    memcpy(lifted_rel, &want, 80);
+    lifted_rel[78] ^= 1;   /* (a difference in the last word: the whole 80 bytes are compared) */
+    start_call();
+    hos_math_817036a0(&c);
+    chk(units[U_RELXF].mismatches == 1 && same(GP(OUT), lifted_rel, 80), "relxf check: a different result not counted, or "
+        "not the lifted bytes kept");
+}
+
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(what, "kernels")) kernels();
@@ -670,6 +894,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "units")) units_only_sphere();
     else if (!strcmp(what, "check")) check_mode();
     else if (!strcmp(what, "build")) { strcpy(hos_main_build_id, "0123456789abcdef"); other_build(); }
+    else if (!strcmp(what, "relxf-kernel")) relxf_kernel();
+    else if (!strcmp(what, "relxf-on")) relxf_on();
+    else if (!strcmp(what, "relxf-off")) relxf_off();
+    else if (!strcmp(what, "relxf-units")) relxf_units();
+    else if (!strcmp(what, "relxf-check")) relxf_check();
     else { printf("FAIL unknown %s\n", what); return 2; }
     printf("DONE %s passed %d failed %d\n", what, passed, failed);
     return failed != 0;
@@ -683,6 +912,17 @@ BROKEN_CHECK = ("hos_math.c", "        compare(u, c, out, mine);\n        return
                 "        memcpy(GP(out), mine, 32);\n        return 1;")
 RUNS = (("kernels", {}), ("off", {}), ("on", {"HOS_MATH": "1"}), ("units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "sphere"}),
         ("check", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "affine"}), ("build", {"HOS_MATH": "1"}))
+# relxf (0x817036a0)
+BROKEN_RELXF_SUM = ("hos_math_kernels.c", "r.row[row][k] = hm_add32(&g, p2, hm_add32(&g, p0, p1));",
+                    "r.row[row][k] = hm_add32(&g, hm_add32(&g, p2, p0), p1);")
+BROKEN_RELXF_ZERO = ("hos_math.c", "zero_at < c->x[i] + 76) return 0;", "zero_at < c->x[i] + 76) (void)0;")
+BROKEN_RELXF_MARK = ("hos_math.c", "    HOS_WRITTEN(GP(out), len);\n", "")
+RUNS += (("relxf-kernel", {}), ("relxf-on", {"HOS_MATH": "1"}), ("relxf-off", {}),
+         ("relxf-units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "relxf"}),
+         ("relxf-check", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "relxf"}))
+BROKEN = (("relxf: the rows' sum in another order", BROKEN_RELXF_SUM, "relxf-kernel", {}),
+          ("relxf: the zero word's overlap rule taken out", BROKEN_RELXF_ZERO, "relxf-on", {"HOS_MATH": "1"}),
+          ("relxf: the marks taken out", BROKEN_RELXF_MARK, "relxf-on", {"HOS_MATH": "1"}))
 
 
 def build(cxx, tmp, broken=None):
@@ -729,7 +969,7 @@ def patches_check():
     text = '#include "a64.h"\n' + heads
     out, n = oot_patches.patch_math_gates(text)
     again, n2 = oot_patches.patch_math_gates(out)
-    if n != 5 or n2 != 5 or again != out:
+    if n != len(oot_patches.MATH_GATES) or n2 != n or again != out:
         fails.append("oot_patches: the gates were put in %d / %d times, or again on a patched text" % (n, n2))
     for a in oot_patches.MATH_GATES:
         gate = oot_patches.MATH_GATE % (a, a)
@@ -739,8 +979,8 @@ def patches_check():
             fails.append("oot_patches: f_%s's declarations not there once" % a)
     if oot_patches.patch_file(text, "x.c", False)[0] != text:
         fails.append("oot_patches: the gates put into a build that is not the supported one")
-    if oot_patches.patch_file(text, "x.c", True)[1]["math gates"] != 5:
-        fails.append("oot_patches: patch_file does not count the five gates")
+    if oot_patches.patch_file(text, "x.c", True)[1]["math gates"] != len(oot_patches.MATH_GATES):
+        fails.append("oot_patches: patch_file does not count every gate")
     host = (ROOT / "host" / "hos_math.c").read_text(encoding="utf-8")
     for a in oot_patches.MATH_GATES:
         if ("hos_math_on_%s = 1" % a) not in host or ("int hos_math_%s(Ctx *c) {" % a) not in host:
@@ -755,7 +995,8 @@ def main():
     fails = patches_check()
     if fails:
         raise SystemExit("FAIL:\n  " + "\n  ".join(fails))
-    print("PASS: nx2/oot_patches.py puts one gate first in each of the five functions, defined in host/hos_math.c")
+    print("PASS: nx2/oot_patches.py puts one gate first in each of the %d functions, defined in host/hos_math.c"
+          % len(sys.modules["oot_patches"].MATH_GATES))
     with tempfile.TemporaryDirectory(prefix="native-math-") as tmp:
         exe = build(a.cxx, tmp)
         for what, env in RUNS:
@@ -766,7 +1007,7 @@ def main():
         for name, fault, what, env in (("the midpoint rule taken out", BROKEN_MID, "kernels", {}),
                                        ("the marks taken out", BROKEN_MARK, "on", {"HOS_MATH": "1"}),
                                        ("the check gives the game the native bytes", BROKEN_CHECK, "check",
-                                        {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "affine"})):
+                                        {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "affine"})) + BROKEN:
             fails, _ = run(build(a.cxx, tmp, fault), what, env)
             if not fails:
                 raise SystemExit("FAIL: the broken copy (%s) passed: the checks prove nothing" % name)

@@ -44,6 +44,10 @@ extern "C" {
 #define MODUI_WORLD_FAR 1000.0    /* metres: a World root's maxDistance at most (its default 30) */
 #define MODUI_SLOTS 64            /* slots a mod declares */
 #define MODUI_BATCH_BYTES (1 << 20)   /* a batch's JSON text (host/mod_json.h MOD_JSON_MAX) */
+/* A mod's first flush (its first render: every tree it mounted as it started, the reconciler's code run for the first
+   time) is part of its start, as its entry module is: it may run this long, where a later one has MODRT_CALLBACK_NS, and
+   its time is not counted in the frame's (MODRT_MOD_FRAME_FAULT_NS). docs/modding/ui.md "Budgets" */
+#define MODUI_FIRST_FLUSH_NS 50000000LL
 #define MODUI_EVENTS 256          /* events waiting for the next frame, all mods together; more are dropped (and counted) */
 
 typedef struct ModRt ModRt;

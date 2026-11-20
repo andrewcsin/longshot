@@ -1266,6 +1266,20 @@ def check_world(exe, tmp, c):
     c.eq("world: a World needs ui.hud", mod_lines(lines, "local/worldn"), ["PermissionError"])
 
 
+def check_first_flush(exe, tmp, c):
+    """link-hud, the example of the UI guide, as the game runs it: its first render (a HUD and a window, 26 ops) is the
+    mod's start, under MODUI_FIRST_FLUSH_NS, not a callback's 5 ms (in the game it took 11.5 ms, a fault)"""
+    root = ROOT / "modapi/examples/link-hud"
+    lines = drive(exe, ["grant state.read ui.hud ui.window", "state play test-field child 12", "player 1 12 12 0 0 0 0",
+                        "run local/link-hud %s main.js" % root, "frames 3", "faults"])
+    c.true("link-hud: runs", any(l.startswith("run ok") for l in lines), "\n".join(lines))
+    c.eq("link-hud: its first render costs no fault", [l for l in lines if l.startswith("faults")],
+         ["faults local/link-hud 0 0"])
+    for l in lines:
+        if "first UI render took" in l:
+            print("(link-hud here: %s)" % l.split("script runtime: ", 1)[-1])
+
+
 # ---- timers and dev.keep (host/modapi/timers.c, dev.c): callbacks the host keeps, fired at the acquire phase ----
 
 TIMERS = r"""
@@ -1392,7 +1406,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_input, check_world, check_example, check_timers, check_perms):
+                      check_input, check_world, check_first_flush, check_example, check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

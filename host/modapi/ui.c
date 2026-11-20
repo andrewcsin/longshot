@@ -211,6 +211,10 @@ struct ModUi {
     void *sink_user;
     JSValue js_events;        /* onEvents's function (JS_UNDEFINED none) */
     JSValue js_flush;         /* requestFlush's function, called at the end of this frame's update round (JS_UNDEFINED none) */
+    int flushed;              /* a flush was called: the next is no longer the first (MODUI_FIRST_FLUSH_NS) */
+    int64_t commit_ns;        /* (the time its commits took in this flush: the first flush's line says it) */
+    int commit_ops;
+    size_t commit_bytes;
     int snap_mod;             /* (the snapshot being built: its index in mods; -1 not in it) */
 };
 
@@ -1237,7 +1241,15 @@ static int fault(ModRt *m, const char *why) {
     return 0;
 }
 
+static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap);
 int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap) {
+    const int64_t t0 = hos_now_ns();
+    const int ok = commit_json(m, text, len, why, why_cap);
+    if (m && m->ui) m->ui->commit_ns += hos_now_ns() - t0, m->ui->commit_bytes += len;
+    return ok;
+}
+
+static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap) {
     char own[320];
     if (!why || !why_cap) why = own, why_cap = sizeof own;
     why[0] = 0;
@@ -1268,6 +1280,7 @@ int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t 
         snprintf(why, why_cap, "out of memory");
         return fault(m, why);
     }
+    u->commit_ops += root->count;
     Batch b = {u, why, why_cap, -1, NULL, NULL, 0, 0, 0};
     int ok = 1, index = 0;
     for (const ModJson *op = root->child; ok && op; op = op->next, index++) {
@@ -1896,7 +1909,22 @@ void modui_update_end(void) {
         u->js_flush = JS_UNDEFINED;
         if (!m->stopped && m->cx) {
             JS_UpdateStackTop(m->rt);
-            modrt_call(m, fn, 0, NULL, "longshot/ui flush", MODRT_CALLBACK_NS);
+            /* (the first flush renders every tree the mod mounted as it started, the reconciler's code running for the
+               first time: it is part of the mod's start, as its entry module is. It may take MODUI_FIRST_FLUSH_NS, and
+               its time is not the frame's (MODRT_MOD_FRAME_FAULT_NS); docs/modding/ui.md "Budgets") */
+            const int first = !u->flushed;
+            u->flushed = 1;
+            u->commit_ns = 0, u->commit_ops = 0, u->commit_bytes = 0;
+            const int64_t before = m->frame_ns, t0 = hos_now_ns();
+            modrt_call(m, fn, 0, NULL, "longshot/ui flush", first ? MODUI_FIRST_FLUSH_NS : MODRT_CALLBACK_NS);
+            const int64_t took = hos_now_ns() - t0;
+            if (first) {
+                m->frame_ns = before;
+                if (took > 2000000 && m->ui)
+                    hos_log_at(MODRT_LOG_INFO, "script runtime: %s: its first UI render took %.1f ms: %.1f ms applying %d "
+                               "ops (%zu bytes), the rest its script and the reconciler's", m->id, (double)took / 1e6,
+                               (double)m->ui->commit_ns / 1e6, m->ui->commit_ops, m->ui->commit_bytes);
+            }
         }
         JS_FreeValue(m->cx, fn);
     }

@@ -1428,32 +1428,3 @@ fields = [
 `en-GB`, `zh-Hant`); left out, the game's own language (language.txt, the Insert menu's Game language).""" },
 ]
 
-# ---- the Discord status (longshot/presence, system mods only: docs/modding/system-mods.md#the-discord-status) ----
-
-[[record]]
-name = "PresenceActivity"
-since = "0.1"
-options = true
-doc = """What `presence.set` shows in the Discord status: each field may be left out, and is then not shown. Never \
-null: leave a field out instead. Each text is at most 1,024 bytes (LimitError), and is cut to Discord's 128."""
-fields = [
-  { name = "details", type = "string", doc = "The status's first line, under \"Playing Longshot\"." },
-  { name = "state", type = "string", doc = "Its second, smaller line." },
-  { name = "largeImage", type = "string", doc = """The large picture: an art asset's key of Longshot's Discord \
-application, or an `https://` link to a picture; left out (or neither), Longshot's own art, `longshot`.""" },
-  { name = "largeText", type = "string", doc = "The picture's hover text." },
-  { name = "startTimestamp", type = "int", doc = """When play started, in Unix seconds: Discord counts the time played \
-from it. Left out, none is shown.""" },
-]
-
-[[record]]
-name = "PresenceOptions"
-since = "0.1"
-doc = """The player's own texts for the Discord status, the `longshot_options.ini` lines `discord_text=`, \
-`discord_image=` and `discord_image_text=` (each null when its line is not there), and when this game started."""
-fields = [
-  { name = "text", type = "string?", doc = "`discord_text=`: the status's two lines, a template." },
-  { name = "image", type = "string?", doc = "`discord_image=`: the large picture." },
-  { name = "imageText", type = "string?", doc = "`discord_image_text=`: the picture's hover text, a template." },
-  { name = "gameStarted", type = "int", doc = "When this game started, in Unix seconds: the same for the whole session, a restart of the mod too." },
-]

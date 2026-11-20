@@ -693,11 +693,11 @@ static void inside(void) {
     const int broker = hos_broker_launch(NULL);
     bnet_use_broker(hos_broker_running, hos_broker_net_channel);   /* (no broker: running says 0, and no link) */
     if (!broker && !getenv("LONGSHOT_BROKER_PIPE"))
-        say("sandbox: in an AppContainer that is not Longshot's (no broker): no Discord status, crash reports, links or mods' network");
+        say("sandbox: in an AppContainer that is not Longshot's (no broker): no crash reports, links or mods' network and local IPC");
     else if (!broker)
-        say("sandbox: the broker could not be reached: no Discord status, crash reports, links or mods' network");
+        say("sandbox: the broker could not be reached: no crash reports, links or mods' network and local IPC");
     else
-        say("sandbox: in the AppContainer, its broker reached (Discord's pipe, crash reports, links and folders, mods' network)");
+        say("sandbox: in the AppContainer, its broker reached (crash reports, links and folders, mods' network and local IPC)");
     if (caps != 0) say("sandbox: the AppContainer holds %d capabilities: the network may be open", caps);
 }
 

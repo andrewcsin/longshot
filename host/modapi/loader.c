@@ -293,7 +293,6 @@ typedef struct {
     /* (longshot) a system mod (docs/modding/system-mods.md): trusted by the build's table, granted what its manifest lists
        with no prompt, never watched by dev mode; and what inspect() keeps of a runtime that went (its faults and the last) */
     int system, required;
-    int presence;           /* (longshot) the Discord status's ("with-presence"): switched by host/discord_rpc.c, not the tab */
     int kept_faults;
     char kept_fault[200], kept_cost[400];
     ModRtSlow kept_slow;
@@ -308,9 +307,6 @@ static int npending, phase_frame, phase_update;
 static int want_start;      /* a row became ROW_PENDING since start_pending last found none (main thread) */
 static int switch_dirty;    /* a switch or a Start again asked since the last switch frame (__atomic: the menu's thread) */
 static char phases_lock;    /* the phases hooked once, from the main thread at the start or the menu's thread later */
-static int rows_ready;      /* (longshot, __atomic) the start has listed and resolved the rows: modrt_presence_switch may
-                               switch them */
-static int presence_want;   /* (__atomic) the Discord status's transport wants its mod running (modrt_presence_switch) */
 static char stats_lock;     /* the rows' stats, written at the frame's end and read by the menu's thread */
 
 static char *dupstr(const char *s) {
@@ -543,7 +539,6 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     /* (the game's test mode, host/modapi/testing.c: a mod tested is granted what its manifest lists, as the run asks; the
        list is the run's own, never the player's mods.json) */
     if (!r->system && modrt_tests_on()) system_json = manifest_granted(id, 0), granted_json = system_json;
-    r->presence = r->system && modrt_system_presence(id);
     if (r->system) {
         granted_json = system_json, version_json = NULL;
         for (int i = 0; i < nfound; i++)
@@ -939,25 +934,6 @@ void modrt_resolve(const char *cache_dir) {
     mod_resolve_free(&out);
     free(list);
     decide_live();
-    /* (longshot) the Discord status's mod: its transport may have asked for it before the rows were here */
-    __atomic_store_n(&rows_ready, 1, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&presence_want, __ATOMIC_SEQ_CST)) modrt_presence_switch(1);
-}
-
-/* (longshot) The Discord status's mod (system/discord: "enabled": "with-presence"), started and stopped by its transport
-   (host/discord_rpc.c) as a live switch of the Mods tab starts and stops a mod: started at the next frame while a Discord
-   client answers and Gameplay > Discord status is on, stopped when either goes. Nothing of it runs, and no phase is
-   hooked for it, before that (gate 5 with Discord not running). The want is kept: asked before the start listed the
-   rows, it is applied by modrt_resolve once they are (both sides store, then load, the other's flag). Any thread */
-void modrt_presence_switch(int on) {
-    __atomic_store_n(&presence_want, on != 0, __ATOMIC_SEQ_CST);
-    if (!__atomic_load_n(&rows_ready, __ATOMIC_SEQ_CST)) return;
-    for (int i = 0; i < nrows; i++)
-        if (rows[i].presence && rows[i].live && __atomic_load_n(&rows[i].switch_on, __ATOMIC_ACQUIRE) != (on != 0)) {
-            hos_log_at(MODRT_LOG_INFO, "mods: %s: %s", rows[i].id, on ? "starting: a Discord client answers" :
-                       "stopping: no Discord client answers, or Gameplay > Discord status is off");
-            modrt_switch(rows[i].id, on);
-        }
 }
 
 int modrt_broken(const char *id) {
@@ -1059,6 +1035,7 @@ static int start_pending(void) {
         if (r->start_grants >> LSAPI_PERM_STORAGE & 1u)
             modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
         modrt_settings_attach(r->id, man);   /* (its declared settings' values: host/modapi/settings.c, no permission) */
+        if (r->system) modrt_settings_migrate(r->id, man);   /* (a setting that was a line of the options file, once) */
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
         if (m) {   /* (what working with others needs before the entry runs: its imports and its grants; together.h) */
             m->man = man;
@@ -1377,7 +1354,6 @@ static void stop_running(Row *r, const char *by) {
     r->turning_off = 1;
     if (m->stopped) return;
     if (r->gone) snprintf(m->stop_why, sizeof m->stop_why, "its files were removed from the mods folder");
-    else if (own && r->presence) snprintf(m->stop_why, sizeof m->stop_why, "stopped: Discord is not running, or its status is off");
     else if (own) snprintf(m->stop_why, sizeof m->stop_why, "turned off in the Mods tab");
     else snprintf(m->stop_why, sizeof m->stop_why, "turned off: %.200s, which it needs, was turned off", by);
     __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
@@ -1391,8 +1367,7 @@ static void stop_idle(Row *r, int on, const char *why) {
     if (s == ROW_WAITS) modrt_perms_withdraw(r->id);
     if (on) set_state(r, ROW_NOT_LOADED, "%s", why);
     else set_state(r, ROW_OFF, NULL);
-    hos_log_at(MODRT_LOG_INFO, "mods: %s: %s", r->id, on ? "not loaded now" : r->presence ? "off: no Discord client answers"
-               : "turned off in the Mods tab");
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: %s", r->id, on ? "not loaded now" : "turned off in the Mods tab");
 }
 
 static void apply_switches(void) {
@@ -1775,8 +1750,6 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     case ROW_PENDING: ADD(note, note_cap, "Starts at the first frame."); break;
     case ROW_OFF:   /* (a live mod turned on: the next frame takes it) */
         if (r && r->live && __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) ADD(note, note_cap, "Starts at the next frame.");
-        else if (r && r->presence)   /* (the Discord status's: its switch is the Insert menu's row, and Discord itself) */
-            ADD(note, note_cap, "Runs while Discord runs on this PC and the Insert menu's Gameplay > Discord status is on.");
         break;
     case ROW_RUNNING: {
         char claims[400];

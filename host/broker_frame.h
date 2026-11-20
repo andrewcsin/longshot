@@ -1,5 +1,5 @@
 /* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#the-broker), as plain C: their framing with its
-   limits, the checks on the Discord frames it passes on, and its rule for what it opens in the browser or the file manager.
+   limits, and its rule for what it opens in the browser or the file manager.
    tests/test_broker_frame.py builds this header alone and gives it malformed, oversized and hostile frames.
 
    A message is one datagram of a SOCK_SEQPACKET socket pair: an 8-byte header, then at most BROKER_PAYLOAD_MAX bytes.
@@ -7,11 +7,11 @@
      u16 flags  (0: anything else is refused, so a later version can use them)
      u32 length (the payload's, which must be exactly what follows)
    little-endian. A reply's payload starts with an i32 result (0 done, else a BROKER_E_*), then what the request asked for.
-   A file descriptor travels beside a message (SCM_RIGHTS), never in it: the payload of the crash report, a Discord stream, a
+   A file descriptor travels beside a message (SCM_RIGHTS), never in it: the payload of the crash report, a
    new channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it.
 
    Windows (host/broker_windows.c): a message is one message of a message-mode named pipe, framed the same. Nothing travels
-   beside it, so what Linux hands beside a message goes another way: a stream or a channel the broker made is duplicated into
+   beside it, so what Linux hands beside a message goes another way: a channel the broker made is duplicated into
    the client's process (DuplicateHandle) and its value is the reply's data after the result, a u64 (broker_handle_put);
    the crash report and a performance summary are named by their path, the request's payload, and the broker opens them as
    the client (impersonating it, so it reads only what the confined game could); a download is a file the client wrote in
@@ -31,16 +31,15 @@
 
 #define BROKER_VERSION 1u
 #define BROKER_HEADER 8u
-#define BROKER_PAYLOAD_MAX (16u << 10)    /* (16 KiB: a URL, a Discord answer; a crash report goes as a file) */
+#define BROKER_PAYLOAD_MAX (16u << 10)    /* (16 KiB: a URL, a path; a crash report goes as a file) */
 #define BROKER_REPLY 0x8000u
 #define BROKER_URL_MAX 4096u
-#define BROKER_DISCORD_FRAME_MAX (64u << 10)   /* (one Discord frame either way: discord_rpc.c's are under 2 KB) */
-#define BROKER_DISCORD_OUT_JSON_MAX (16u << 10)
 
 enum {
     BROKER_HELLO = 1,          /* u32 version -> u32 version, u32 what this broker does (1 << type for each type it takes) */
     BROKER_CHANNEL = 2,        /* -> a new channel (fd), for a child process such as the crash window's helper */
-    BROKER_DISCORD_OPEN = 3,   /* u8 index 0..9 -> a stream (fd) the broker relays to Discord's discord-ipc-<index> */
+    /* 3: reserved, never reused (2026-11-20, mods/ipc: a relay of one program's local socket, which mods' local IPC on
+       BROKER_NET_CHANNEL replaced; a broker answers it BROKER_E_FRAME) */
     BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
     BROKER_CRASH_SEND = 5,     /* the report (fd, a plain file) -> i32 HTTP status, the answer's body */
     BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
@@ -60,8 +59,8 @@ enum {
     BROKER_OK = 0,
     BROKER_E_FRAME = 1,     /* the frame broke the rules */
     BROKER_E_POLICY = 2,    /* not allowed */
-    BROKER_E_NONE = 3,      /* nothing there (no Discord client, no address to send to) */
-    BROKER_E_BUSY = 4,      /* a limit reached: too many channels, streams or sends */
+    BROKER_E_NONE = 3,      /* nothing there (no address to send to, no session bus) */
+    BROKER_E_BUSY = 4,      /* a limit reached: too many channels or sends */
     BROKER_E_FAILED = 5,    /* tried, and it failed */
 };
 enum {   /* what broker_frame_parse says of a datagram */
@@ -106,84 +105,6 @@ static inline size_t broker_frame_put(uint8_t *out, size_t cap, uint16_t type, c
     if (n) memcpy(out + BROKER_HEADER, payload, n);
     return BROKER_HEADER + n;
 }
-
-/* ---- Discord: what the broker passes on ----
-   Discord's IPC frame: <opcode u32 LE><length u32 LE><JSON>; Handshake 0, Frame 1, Close 2, Ping 3, Pong 4 (host/discord_rpc.c).
-   To Discord the game may send the handshake ({"v":1,"client_id":"<digits>"}), SET_ACTIVITY and nothing else of the RPC's
-   commands, a Pong and a Close. From Discord anything comes back, a frame at a time and within the size. */
-enum { BROKER_DISCORD_HANDSHAKE = 0, BROKER_DISCORD_FRAME = 1, BROKER_DISCORD_CLOSE = 2, BROKER_DISCORD_PING = 3, BROKER_DISCORD_PONG = 4 };
-enum { BROKER_DISCORD_PASS = 0, BROKER_DISCORD_BAD_OP = 1, BROKER_DISCORD_TOO_BIG = 2, BROKER_DISCORD_BAD_HANDSHAKE = 3,
-       BROKER_DISCORD_NOT_ACTIVITY = 4 };
-
-/* The handshake's application id: {"v":1,"client_id":"<1 to 20 digits>"} and nothing else (each key once, by any
-   spelling of it): 1 with the id in id (21 bytes), 0 not a handshake the game sends */
-static inline int broker_discord_handshake_id(const uint8_t *json, uint32_t len, char *id) {
-    JsonKey keys[4];
-    int v = -1, c = -1;
-    const int n = json_top((const char *)json, len, keys, 4);
-    if (n != 2 || json_key_count((const char *)json, len, "v", keys, 4, &v) != 1 ||
-        json_key_count((const char *)json, len, "client_id", keys, 4, &c) != 1)
-        return 0;
-    if (keys[v].kind != JSON_NUMBER || keys[v].value_len != 1 || keys[v].value[0] != '1') return 0;
-    const size_t k = strlen(keys[c].text);
-    if (keys[c].kind != JSON_STRING || keys[c].text_long || k < 1 || k > 20) return 0;
-    for (size_t i = 0; i < k; i++)
-        if (keys[c].text[i] < '0' || keys[c].text[i] > '9') return 0;
-    memcpy(id, keys[c].text, k + 1);
-    return 1;
-}
-/* A frame from the game: SET_ACTIVITY and no other of Discord's commands. The JSON is checked whole: one object, its
-   "cmd" once whatever its spelling ("cmd" is "cmd" to Discord's parser), and that the string SET_ACTIVITY */
-static inline int broker_discord_activity(const uint8_t *json, uint32_t len) {
-    JsonKey keys[16];
-    int at = -1;
-    if (json_key_count((const char *)json, len, "cmd", keys, 16, &at) != 1) return 0;
-    return keys[at].kind == JSON_STRING && !keys[at].text_long && !strcmp(keys[at].text, "SET_ACTIVITY");
-}
-/* pinned: the application id of this broker's first handshake ("" none yet: it becomes the one), so a game taken over
-   cannot speak as another application */
-static inline int broker_discord_check(int to_discord, uint32_t op, const uint8_t *json, uint32_t len, char *pinned) {
-    if (op > BROKER_DISCORD_PONG) return BROKER_DISCORD_BAD_OP;
-    if (len > (to_discord ? BROKER_DISCORD_OUT_JSON_MAX : BROKER_DISCORD_FRAME_MAX)) return BROKER_DISCORD_TOO_BIG;
-    if (!to_discord) return BROKER_DISCORD_PASS;
-    if (op == BROKER_DISCORD_PING) return BROKER_DISCORD_BAD_OP;   /* (the game answers Pings; it does not send them) */
-    if (op == BROKER_DISCORD_HANDSHAKE) {
-        char id[24];
-        if (!broker_discord_handshake_id(json, len, id)) return BROKER_DISCORD_BAD_HANDSHAKE;
-        if (pinned && pinned[0] && strcmp(pinned, id)) return BROKER_DISCORD_BAD_HANDSHAKE;
-        if (pinned && !pinned[0]) memcpy(pinned, id, strlen(id) + 1);
-        return BROKER_DISCORD_PASS;
-    }
-    if (op == BROKER_DISCORD_FRAME) return broker_discord_activity(json, len) ? BROKER_DISCORD_PASS : BROKER_DISCORD_NOT_ACTIVITY;
-    return BROKER_DISCORD_PASS;   /* (Close, Pong) */
-}
-
-/* A stream's frames one at a time: bytes go in as they come (broker_discord_feed), a whole frame comes out. The broker keeps
-   one for each side of each stream */
-typedef struct {
-    uint8_t head[8];
-    uint32_t got_head, parsed, op, len, got;
-    uint8_t *body;   /* (BROKER_DISCORD_FRAME_MAX bytes, the caller's) */
-} BrokerDiscordReader;
-/* takes from data (n bytes) until a frame is whole: the bytes taken; *done 1 when a frame is whole (reader's op, len, body),
-   -1 when its header names a frame too long (the stream is to be closed) */
-static inline size_t broker_discord_feed(BrokerDiscordReader *r, const uint8_t *data, size_t n, int *done) {
-    size_t used = 0;
-    *done = 0;
-    while (used < n && r->got_head < 8) r->head[r->got_head++] = data[used++];
-    if (r->got_head < 8) return used;
-    if (!r->parsed) {   /* (the header just completed) */
-        r->op = broker_le32(r->head), r->len = broker_le32(r->head + 4), r->parsed = 1;
-        if (r->len > BROKER_DISCORD_FRAME_MAX) return *done = -1, used;
-    }
-    size_t want = r->len - r->got;
-    if (want > n - used) want = n - used;
-    memcpy(r->body + r->got, data + used, want);
-    r->got += (uint32_t)want, used += want;
-    if (r->got == r->len) *done = 1;
-    return used;
-}
-static inline void broker_discord_next(BrokerDiscordReader *r) { r->got_head = r->parsed = r->op = r->len = r->got = 0; }
 
 /* ---- what the broker opens ----
    A URL: https only, and only under one of the prefixes the broker was given (the crash window's issue form, from the game

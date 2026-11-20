@@ -587,8 +587,8 @@ def test_source():
     check(linux_main.index("hos_broker_main(argc, argv)") < linux_main.index("hos_crash_helper_main(argc, argv)"),
           "the broker's main is main()'s first call")
     start = linux_main.index("hos_sandbox_start(argc, argv) < 0")
-    check(start < linux_main.index("hos_display_init();") and start < linux_main.index("hos_discord_start();") and
-          start < linux_main.index("CreateThread("), "the sandbox before SDL, the Discord thread and the game's thread")
+    check(start < linux_main.index("hos_display_init();") and start < linux_main.index("modrt_note_game_start();") and
+          start < linux_main.index("CreateThread("), "the sandbox before SDL, the game run's start and the game's thread")
     check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose(argc, argv);") < start,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    removed_switch_notes();")

@@ -45,11 +45,14 @@ const char *modrt_found(const char *path, const char *rel, int package);
    Returns how many add() was told of. Before modrt_listed */
 int modrt_system_scan(const char *game_dir, int player_mods,
                       void (*add)(const char *id, const char *path, int on, int required));
-/* (longshot) Safe start's (HOS_NO_MODS=1): modrt_system_scan for the Discord status's system mods alone ("with-presence",
-   while HOS_DISCORD lets it run), none other and none of the player's; a folder no build installed is not even named */
-int modrt_system_scan_presence(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required));
+/* (longshot) Safe start's (HOS_NO_MODS=1): modrt_system_scan for the system mods that load in a game with no mods
+   ("always") alone, none other and none of the player's; a folder no build installed is not even named */
+int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required));
 /* (longshot) 1 when the id is a system mod's that the build's table trusts (any thread, after modrt_system_scan) */
 int modrt_is_system(const char *id);
+/* The game has started (host/hos_main.c, once, as the game run starts): longshot/time gameStarted()'s value, Unix seconds
+   now (host/modapi/timers.c). Never called: the first gameStarted() asked notes it */
+void modrt_note_game_start(void);
 
 /* 1 when the mod.json modrt_found read for this id cannot be read (the id is then "local/<rel>"; host/mods.c serves its
    romfs folder as an emulator mod's). 0 for a folder that is not where its id goes: it is refused whole, romfs too */
@@ -287,26 +290,6 @@ int modrt_restart(const char *id);
    the Mods tab's switch would turn it: host/mods.c's, kept in mods.json. set returns 1 when it was switched (or asks for
    its permissions first, as the tab does), 0 when it cannot be (no such mod, a required system mod off). The main thread */
 void modrt_control_hook(int (*set)(const char *id, int on));
-
-/* (longshot) The Discord status (docs/modding/system-mods.md#the-discord-status). longshot/presence's host
-   (host/modapi/presence.c) is the transport's, host/discord_rpc.c: set keeps the activity the mod chose (copied whole)
-   and returns 1 when a Discord client is connected now; clear keeps none; options gives the player's lines of
-   longshot_options.ini and when the game started. Any thread; set once, before any mod runs. */
-struct DiscordActivity_;
-struct DiscordLines_;
-typedef struct ModRtPresence {
-    int (*set)(const struct DiscordActivity_ *a);
-    void (*clear)(void);
-    void (*options)(struct DiscordLines_ *out, long long *started);
-} ModRtPresence;
-void modrt_presence_hook(const ModRtPresence *p);
-/* Every system mod of "enabled": "with-presence" (system/discord) started (at the next frame, as a live switch in the Mods
-   tab starts one) or stopped: the transport's thread, when a Discord client answers with the row on, and when either
-   goes. Kept when it comes before the start has listed the mods, and applied once it has. Any thread */
-void modrt_presence_switch(int on);
-/* 1 when the id is a system mod of "enabled": "with-presence" (host/modapi/system.c's table: MODRT_SYSTEM_PRESENCE). Its
-   switch is the transport's, never the Mods tab's (host/mods.c) */
-int modrt_system_presence(const char *id);
 
 /* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c). k -1: 1
    while the built-in mod inspector runs on F8 (the overlay gives plain F8 up, keeps Shift+F8), 0 not; out unused */

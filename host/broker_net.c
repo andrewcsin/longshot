@@ -30,12 +30,15 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #endif
 
 #include "broker_net.h"
 #include "broker_net_frame.h"
+#include "ipc_endpoint.h"
+#include "modapi/system_mods.h"   /* (modrt_system_ipc: the only local endpoints the engine opens) */
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -318,6 +321,76 @@ void bnet_rate_roll(uint64_t *window, uint64_t used[2], uint64_t now) {
 }
 
 int bnet_send_allowed(uint64_t used, size_t n) { return used + n <= (uint64_t)BNET_RATE * BNET_SEND_SLACK; }
+
+/* ---- longshot/ipc: local endpoints (host/ipc_endpoint.h) ---- */
+
+#ifdef _WIN32
+#define IPC_PATH_MAX 300u
+#else
+#define IPC_PATH_MAX sizeof(((struct sockaddr_un *)0)->sun_path)
+#endif
+
+int bnet_ipc_resolve(const char *e, char *path, size_t cap, char *why, size_t wcap) {
+    if (cap) path[0] = 0;
+    if (!ipc_endpoint_ok(e)) return snprintf(why, wcap, "not a local endpoint"), BNET_E_FAILED;
+    if (!strncmp(e, "unix:", 5)) {
+#ifdef _WIN32
+        (void)cap;
+        return snprintf(why, wcap, "%s: a unix: endpoint is not reached on Windows (its programs answer on pipe:)", e),
+               BNET_E_UNAVAILABLE;
+#else
+        const char *rest = e + 5;
+        size_t vn = 0;
+        if (*rest == '/') {
+            if (strlen(rest) >= cap || strlen(rest) >= IPC_PATH_MAX) return snprintf(why, wcap, "%s: the path is too long", e), BNET_E_FAILED;
+            snprintf(path, cap, "%s", rest);
+            return BNET_OK;
+        }
+        if (!ipc_var_at(rest, &vn)) return snprintf(why, wcap, "not a local endpoint"), BNET_E_FAILED;
+        char name[32];
+        snprintf(name, sizeof name, "%.*s", (int)vn - 1, rest + 1);
+        const char *v = getenv(name);
+        if (!v || v[0] != '/') return snprintf(why, wcap, "$%s is not set (or not an absolute path) here", name), BNET_E_UNAVAILABLE;
+        size_t k = strlen(v);
+        while (k > 1 && v[k - 1] == '/') k--;   /* ("/run/user/1000/" + "/x": one slash) */
+        const int n = snprintf(path, cap, "%.*s%s", (int)k, v, rest + vn);
+        if (n < 0 || (size_t)n >= cap || (size_t)n >= IPC_PATH_MAX) {
+            if (cap) path[0] = 0;
+            return snprintf(why, wcap, "%s: the path is too long for a socket", e), BNET_E_FAILED;
+        }
+        return BNET_OK;
+#endif
+    }
+#ifdef _WIN32
+    const int n = snprintf(path, cap, "\\\\.\\pipe\\%s", e + 5);
+    if (n < 0 || (size_t)n >= cap) return snprintf(why, wcap, "%s: too long", e), BNET_E_FAILED;
+    return BNET_OK;
+#else
+    return snprintf(why, wcap, "%s: a pipe: endpoint is a Windows named pipe", e), BNET_E_UNAVAILABLE;
+#endif
+}
+
+#ifdef BNET_IPC_TEST
+static char *test_allowed[8];
+void bnet_ipc_allow_test(const char *pattern) {
+    for (int i = 0; i < 8; i++)
+        if (!test_allowed[i]) {
+            if ((test_allowed[i] = (char *)malloc(strlen(pattern) + 1))) strcpy(test_allowed[i], pattern);
+            return;
+        }
+}
+#endif
+
+int bnet_ipc_allowed(const char *e) {
+    (void)modrt_system_mods;   /* (the header's other table: the game's, host/modapi/system.c) */
+    for (const char *const *p = modrt_system_ipc; *p; p++)
+        if (ipc_endpoint_matches(*p, e)) return 1;
+#ifdef BNET_IPC_TEST
+    for (int i = 0; i < 8; i++)
+        if (test_allowed[i] && ipc_endpoint_matches(test_allowed[i], e)) return 1;
+#endif
+    return 0;
+}
 
 static int sockets_ready(void) {
 #ifdef _WIN32
@@ -807,6 +880,11 @@ typedef struct Grant {
     char **origins;
     uint64_t window;        /* the rate's second, its start */
     uint64_t used[2];       /* bytes in it, RX and TX */
+    char **ipc;             /* (longshot/ipc) its local endpoints' patterns (host/ipc_endpoint.h) */
+    int nipc;
+    uint64_t ipc_window, ipc_used[2];            /* the local connections' own rate (BNET_IPC_RATE) */
+    uint64_t attempts[BNET_IPC_CONNECTS];        /* the times of its last connect attempts, a ring */
+    int attempt_at;
 } Grant;
 
 typedef struct OutMsg {
@@ -858,8 +936,14 @@ static Grant *grant_of(Engine *e, uint32_t mod) {
 static void grant_free(Grant *g) {
     for (int i = 0; i < g->n; i++) free(g->origins[i]);
     free(g->origins);
+    for (int i = 0; i < g->nipc; i++) free(g->ipc[i]);
+    free(g->ipc);
     free(g);
 }
+
+/* (longshot/ipc) the rate of a mod's local connections: how long before it may receive more (0 now), and bytes counted */
+static unsigned ipc_rate_wait(Engine *e, uint32_t mod, int dir);
+static void ipc_rate_add(Engine *e, uint32_t mod, int dir, size_t n);
 
 /* How long to wait before a mod may receive more: 0 now */
 static unsigned rate_wait(Engine *e, uint32_t mod, int dir) {
@@ -886,6 +970,29 @@ static void rate_add(Engine *e, uint32_t mod, int dir, size_t n) {
 }
 
 static int conn_closing(Conn *c) { return flag_get(&c->closing); }
+
+static unsigned ipc_rate_wait(Engine *e, uint32_t mod, int dir) {
+    unsigned wait = 0;
+    const uint64_t now = now_ms();
+    lock(&e->lk);
+    Grant *g = grant_of(e, mod);
+    if (g) {
+        bnet_rate_roll(&g->ipc_window, g->ipc_used, now);
+        if (g->ipc_used[dir] >= BNET_IPC_RATE) wait = (unsigned)(1000 - (now - g->ipc_window)) + 1;
+    }
+    unlock(&e->lk);
+    return wait;
+}
+static void ipc_rate_add(Engine *e, uint32_t mod, int dir, size_t n) {
+    const uint64_t now = now_ms();
+    lock(&e->lk);
+    Grant *g = grant_of(e, mod);
+    if (g) {
+        bnet_rate_roll(&g->ipc_window, g->ipc_used, now);
+        g->ipc_used[dir] += n;
+    }
+    unlock(&e->lk);
+}
 
 /* Closes a connection for the engine's own reason (the link ends, the grant went, a limit). code 0: the result's own.
    _locked: the engine's lock is held */
@@ -1918,6 +2025,229 @@ static void ws_main(void *arg) {
 }
 #endif   /* _WIN32 */
 
+/* ---- longshot/ipc: a local connection's thread (BNET_IPC) ----
+   One thread a connection: it resolves the endpoint (bnet_ipc_resolve), connects within the open's timeout, then moves
+   bytes both ways until either end closes: what the game queued (SEND, in order) is written, what comes is sent back as
+   DATA of at most BNET_IPC_MESSAGE_MAX, within the mod's BNET_IPC_RATE. CLOSED: BNET_OK when the other end ended it or
+   the game closed it, BNET_E_FAILED when it broke or nothing listens there, the stop's own result otherwise. */
+
+/* the result and reason of a connection that is closing (the game's close: BNET_OK) */
+static int ipc_stop_result(Conn *c, char *why, size_t cap) {
+    lock(&c->e->lk);
+    const int r = c->close_result;
+    snprintf(why, cap, "%s", r ? c->close_reason : "closed");
+    unlock(&c->e->lk);
+    return r;
+}
+
+#ifndef _WIN32
+#include <fcntl.h>
+
+/* every byte of d written, waiting while the socket is full (0: it broke, or the connection is closing) */
+static int ipc_write_all(Conn *c, int fd, const uint8_t *d, size_t n) {
+    while (n) {
+        const ssize_t w = send(fd, d, n, MSG_NOSIGNAL);
+        if (w > 0) {
+            d += w, n -= (size_t)w;
+            continue;
+        }
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            if (conn_closing(c)) return 0;
+            struct pollfd pf = {fd, POLLOUT, 0};
+            poll(&pf, 1, 100);
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static void ipc_main(void *arg) {
+    Conn *c = (Conn *)arg;
+    Engine *e = c->e;
+    char path[IPC_PATH_MAX + 1], why[300] = "";
+    int result = bnet_ipc_resolve(c->url, path, sizeof path, why, sizeof why), fd = -1;
+    uint8_t *buf = NULL;
+    if (result != BNET_OK) goto refused;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, path, strlen(path));
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    buf = (uint8_t *)malloc(BNET_IPC_MESSAGE_MAX);
+    if (fd < 0 || !buf) {
+        result = BNET_E_FAILED, snprintf(why, sizeof why, "no socket (out of descriptors or memory)");
+        goto refused;
+    }
+    lock(&e->lk);
+    c->sock = fd;   /* (a stop shuts it down: a connect that waits ends now) */
+    unlock(&e->lk);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a)) {
+        if (errno != EINPROGRESS && errno != EAGAIN) {
+            result = BNET_E_FAILED;
+            snprintf(why, sizeof why, "%s: %s", c->url, errno == ENOENT || errno == ECONNREFUSED ? "nothing listens there"
+                                                                                          : strerror(errno));
+            goto refused;
+        }
+        /* (a listener whose queue is full answers EAGAIN, and a Unix socket's connect is never left in progress: tried
+           again every 50 ms, within the timeout) */
+        const uint64_t until = now_ms() + (c->timeout_ms ? c->timeout_ms : BNET_IPC_TIMEOUT_MS);
+        int err = errno;
+        while (err == EAGAIN || err == EINPROGRESS) {
+            if (conn_closing(c) || now_ms() >= until) break;
+            sleep_ms(50);
+            err = connect(fd, (struct sockaddr *)&a, sizeof a) ? errno : 0;
+            if (err == EISCONN) err = 0;
+        }
+        if (conn_closing(c)) {
+            result = ipc_stop_result(c, why, sizeof why);
+            if (!result) result = BNET_E_FAILED;
+            goto refused;
+        }
+        if (err) {
+            result = err == EAGAIN || err == EINPROGRESS ? BNET_E_TIMEOUT : BNET_E_FAILED;
+            snprintf(why, sizeof why, "%s: %s", c->url, result == BNET_E_TIMEOUT ? "no answer in time" : strerror(err));
+            goto refused;
+        }
+    }
+    send_opened(e, c->id, BNET_OK, 0, c->url, NULL, NULL);
+    result = BNET_E_FAILED, snprintf(why, sizeof why, "the connection was lost");
+    for (;;) {
+        if (conn_closing(c)) {
+            result = ipc_stop_result(c, why, sizeof why);
+            break;
+        }
+        int broke = 0;
+        for (OutMsg *m; !broke && (m = conn_pop(c));) {
+            if (!ipc_write_all(c, fd, m->d, m->n) && !conn_closing(c)) broke = 1;
+            free(m);
+        }
+        if (broke) {
+            snprintf(why, sizeof why, "%s: what the mod sent could not be written (the other end has gone)", c->url);
+            break;
+        }
+        const unsigned w = ipc_rate_wait(e, c->mod, RX);
+        if (w) {
+            sleep_ms(w > 50 ? 50 : w);
+            continue;
+        }
+        struct pollfd pf = {fd, POLLIN, 0};
+        if (poll(&pf, 1, 100) <= 0) continue;
+        const ssize_t got = recv(fd, buf, BNET_IPC_MESSAGE_MAX, 0);
+        if (got > 0) {
+            ipc_rate_add(e, c->mod, RX, (size_t)got);
+            send_data(e, c->id, 1, buf, (size_t)got);
+            continue;
+        }
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+        if (conn_closing(c)) {
+            result = ipc_stop_result(c, why, sizeof why);
+            break;
+        }
+        if (!got) result = BNET_OK, snprintf(why, sizeof why, "closed by the other end");
+        else snprintf(why, sizeof why, "%s: %s", c->url, strerror(errno));
+        break;
+    }
+    goto done;
+refused:
+    send_opened(e, c->id, result, 0, c->url, NULL, NULL);
+done:
+    lock(&e->lk);
+    c->sock = -1;
+    unlock(&e->lk);
+    if (fd >= 0) close(fd);
+    free(buf);
+    conn_finish(c, result, result == BNET_OK ? 1000 : 1006, why);
+}
+#else
+static void ipc_main(void *arg) {
+    Conn *c = (Conn *)arg;
+    Engine *e = c->e;
+    char path[IPC_PATH_MAX + 1], why[300] = "";
+    int result = bnet_ipc_resolve(c->url, path, sizeof path, why, sizeof why);
+    HANDLE p = INVALID_HANDLE_VALUE;
+    uint8_t *buf = NULL;
+    wchar_t *name = NULL;
+    if (result != BNET_OK) goto refused;
+    name = wide(path, strlen(path));
+    buf = (uint8_t *)malloc(BNET_IPC_MESSAGE_MAX);
+    if (!name || !buf) {
+        result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+        goto refused;
+    }
+    const uint64_t until = now_ms() + (c->timeout_ms ? c->timeout_ms : BNET_IPC_TIMEOUT_MS);
+    for (;;) {
+        /* (identification only: a program that made a pipe of this name cannot act as this process) */
+        p = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                        SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+        if (p != INVALID_HANDLE_VALUE) break;
+        const DWORD err = GetLastError();
+        const uint64_t now = now_ms();
+        if (err == ERROR_PIPE_BUSY && now < until && !conn_closing(c)) {
+            WaitNamedPipeW(name, (DWORD)(until - now > 200 ? 200 : until - now));
+            continue;
+        }
+        result = err == ERROR_PIPE_BUSY ? BNET_E_TIMEOUT : BNET_E_FAILED;
+        snprintf(why, sizeof why, "%s: %s", c->url, err == ERROR_FILE_NOT_FOUND ? "nothing listens there"
+                                                    : err == ERROR_PIPE_BUSY ? "no answer in time" : "it could not be opened");
+        goto refused;
+    }
+    send_opened(e, c->id, BNET_OK, 0, c->url, NULL, NULL);
+    result = BNET_E_FAILED, snprintf(why, sizeof why, "the connection was lost");
+    for (;;) {
+        if (conn_closing(c)) {
+            result = ipc_stop_result(c, why, sizeof why);
+            break;
+        }
+        int broke = 0;
+        for (OutMsg *m; !broke && (m = conn_pop(c));) {
+            DWORD done = 0;
+            if (!WriteFile(p, m->d, (DWORD)m->n, &done, NULL) || done != m->n) broke = 1;
+            free(m);
+        }
+        if (broke) {
+            snprintf(why, sizeof why, "%s: what the mod sent could not be written (the other end has gone)", c->url);
+            break;
+        }
+        const unsigned w = ipc_rate_wait(e, c->mod, RX);
+        if (w) {
+            sleep_ms(w > 50 ? 50 : w);
+            continue;
+        }
+        DWORD avail = 0;
+        if (!PeekNamedPipe(p, NULL, 0, NULL, &avail, NULL)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) result = BNET_OK, snprintf(why, sizeof why, "closed by the other end");
+            else snprintf(why, sizeof why, "%s: the pipe broke", c->url);
+            break;
+        }
+        if (!avail) {   /* (nothing to read: wait for a send, a close, or 50 ms) */
+            lock(&e->lk);
+            if (!c->out && !conn_closing(c)) cond_wait(&e->cv, &e->lk, 50);
+            unlock(&e->lk);
+            continue;
+        }
+        DWORD got = 0;
+        if (!ReadFile(p, buf, avail < BNET_IPC_MESSAGE_MAX ? avail : BNET_IPC_MESSAGE_MAX, &got, NULL)) {
+            snprintf(why, sizeof why, "%s: the pipe broke", c->url);
+            break;
+        }
+        if (got) {
+            ipc_rate_add(e, c->mod, RX, got);
+            send_data(e, c->id, 1, buf, got);
+        }
+    }
+    goto done;
+refused:
+    send_opened(e, c->id, result, 0, c->url, NULL, NULL);
+done:
+    if (p != INVALID_HANDLE_VALUE) CloseHandle(p);
+    free(name);
+    free(buf);
+    conn_finish(c, result, result == BNET_OK ? 1000 : 1006, why);
+}
+#endif
+
 /* (host/broker.c, a run the sandbox set out to confine) links come from the broker's net channel only */
 static int (*broker_running)(void), (*broker_channel)(void);
 void bnet_use_broker(int (*running)(void), int (*channel)(void)) {
@@ -1977,19 +2307,32 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             if (o && bnet_origin_of(o, norm, sizeof norm, &rest) && !*rest) g->origins[g->n++] = o;
             else free(o);
         }
-        const int keep = g->any || g->n;
+        if (m->nipc && !(g->ipc = (char **)calloc((size_t)m->nipc, sizeof *g->ipc))) {
+            grant_free(g);
+            return 0;
+        }
+        for (int i = 0; i < m->nipc; i++) {   /* (likewise a pattern that is not one: host/ipc_endpoint.h) */
+            char *o = dupn(m->ipc[i].p, m->ipc[i].n);
+            if (o && ipc_pattern_ok(o, NULL, 0)) g->ipc[g->nipc++] = o;
+            else free(o);
+        }
+        const int keep = g->any || g->n || g->nipc;
         lock(&e->lk);
         for (Grant **pp = &e->grants; *pp; pp = &(*pp)->next)
             if ((*pp)->mod == m->mod) {
                 Grant *old = *pp;
                 *pp = old->next;
                 g->window = old->window, g->used[RX] = old->used[RX], g->used[TX] = old->used[TX];
+                g->ipc_window = old->ipc_window, g->ipc_used[RX] = old->ipc_used[RX], g->ipc_used[TX] = old->ipc_used[TX];
+                memcpy(g->attempts, old->attempts, sizeof g->attempts), g->attempt_at = old->attempt_at;
                 grant_free(old);
                 break;
             }
         if (keep) g->next = e->grants, e->grants = g;
         for (Conn *c = e->conns; c; c = c->next)   /* (what the new grant does not cover is closed: every grant change) */
-            if (c->mod == m->mod && !bnet_origin_granted(c->url, g->any, (const char *const *)g->origins, g->n))
+            if (c->mod == m->mod &&
+                !(c->kind == BNET_IPC ? ipc_endpoint_in((const char *const *)g->ipc, g->nipc, c->url)
+                                      : bnet_origin_granted(c->url, g->any, (const char *const *)g->origins, g->n)))
                 conn_stop_locked(c, BNET_E_REFUSED, 1008, "the mod's grant was taken back");
         unlock(&e->lk);
         if (!keep) grant_free(g);
@@ -1999,11 +2342,21 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         char why[256] = "";
         char *url = dupn(m->url.p, m->url.n);
         if (!url) return 0;
+        const int ipc = m->kind == BNET_IPC;
         lock(&e->lk);
-        int count = 0;
+        int count = 0, attempts = 0;
         const int exists = conn_of(e, conn) != NULL;
-        for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod;
-        const int granted = grant_of(e, m->mod) != NULL;
+        for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod && (c->kind == BNET_IPC) == ipc;
+        Grant *gr = grant_of(e, m->mod);
+        int granted = gr != NULL;
+        if (ipc && gr) {   /* (the endpoint one of its patterns; every attempt counted, refused or not) */
+            granted = ipc_endpoint_ok(url) && ipc_endpoint_in((const char *const *)gr->ipc, gr->nipc, url);
+            const uint64_t now = now_ms();
+            for (int i = 0; i < BNET_IPC_CONNECTS; i++)
+                attempts += gr->attempts[i] && now - gr->attempts[i] < BNET_IPC_CONNECTS_WINDOW_MS;
+            if (attempts < BNET_IPC_CONNECTS) gr->attempts[gr->attempt_at] = now ? now : 1,
+                                              gr->attempt_at = (gr->attempt_at + 1) % BNET_IPC_CONNECTS;
+        }
         unlock(&e->lk);
         if (exists) {   /* (a number still in use: that connection fails, and no second one is made) */
             free(url);
@@ -2012,7 +2365,18 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         }
         int result = BNET_OK;
         char *headers = dupn(m->headers.p, m->headers.n);
-        if (!engine_ready()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
+        if (ipc) {   /* (a local endpoint: no TLS library needed; the build's own list holds whatever was granted) */
+            if (!headers) result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+            else if (!ipc_endpoint_ok(url)) result = BNET_E_REFUSED, snprintf(why, sizeof why, "not a local endpoint");
+            else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint the mod declares", url);
+            else if (!bnet_ipc_allowed(url))
+                result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint this build's mods declare", url);
+            else if (count >= BNET_IPC_CONNECTIONS)
+                result = BNET_E_LIMIT, snprintf(why, sizeof why, "a mod has at most %d local connections", BNET_IPC_CONNECTIONS);
+            else if (attempts >= BNET_IPC_CONNECTS)
+                result = BNET_E_LIMIT, snprintf(why, sizeof why, "more than %d connect attempts in %u s", BNET_IPC_CONNECTS,
+                                                BNET_IPC_CONNECTS_WINDOW_MS / 1000);
+        } else if (!engine_ready()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
         else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the mod holds no network permission");
         else if (count >= BNET_CONNECTIONS) result = BNET_E_LIMIT, snprintf(why, sizeof why, "a mod has at most %d connections", BNET_CONNECTIONS);
         else if (!headers || !bnet_headers_ok(headers, why, sizeof why)) result = BNET_E_REFUSED;
@@ -2041,7 +2405,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         c->next = e->conns, e->conns = c;
         e->threads++;
         unlock(&e->lk);
-        if (!thread_start(c->kind == BNET_WEBSOCKET ? ws_main : fetch_main, c)) {
+        if (!thread_start(c->kind == BNET_IPC ? ipc_main : c->kind == BNET_WEBSOCKET ? ws_main : fetch_main, c)) {
             send_opened(e, conn, BNET_E_FAILED, 0, url, NULL, NULL);
             __atomic_add_fetch(&live_threads, 1, __ATOMIC_ACQ_REL);   /* (conn_finish counts one out) */
             conn_finish(c, BNET_E_FAILED, 0, "out of threads");
@@ -2056,10 +2420,14 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         lock(&e->lk);
         Conn *c = conn_of(e, conn);
         int queued = 0;
-        if (c && c->kind == BNET_WEBSOCKET && !conn_closing(c)) {
+        if (c && (c->kind == BNET_WEBSOCKET || c->kind == BNET_IPC) && !conn_closing(c)) {
             Grant *g = grant_of(e, c->mod);
             int allowed = 1;
-            if (g) {
+            if (g && c->kind == BNET_IPC) {   /* (a local connection's own limits: one send, and its bytes a second) */
+                bnet_rate_roll(&g->ipc_window, g->ipc_used, now_ms());
+                allowed = o->n <= BNET_IPC_MESSAGE_MAX && g->ipc_used[TX] + o->n <= (uint64_t)BNET_IPC_RATE * BNET_SEND_SLACK;
+                g->ipc_used[TX] += o->n;
+            } else if (g) {
                 bnet_rate_roll(&g->window, g->used, now_ms());
                 allowed = bnet_send_allowed(g->used[TX], o->n);
                 g->used[TX] += o->n;
@@ -2272,7 +2640,8 @@ BNetLink *bnet_link_open(void) {
         return NULL;
 #endif
     }
-    if (!engine_ready()) return NULL;
+    /* (no TLS library: the engine still starts, for longshot/ipc's local connections; a fetch or a WebSocket is then
+       refused "unavailable" at its open) */
     Pipe *p = pipe_new(-1, 2);
     Engine *e = p ? engine_new(p) : NULL;
     BNetLink *l = e ? link_new(p) : NULL;
@@ -2305,8 +2674,9 @@ void bnet_link_close(BNetLink *l) {
     free(l);
 }
 
-int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n) {
-    if (!l || l->dead || n < 0 || n > BNET_ORIGINS_MAX) return 0;
+int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n, const char *const *ipc,
+               int nipc) {
+    if (!l || l->dead || n < 0 || n > BNET_ORIGINS_MAX || nipc < 0 || nipc > BNET_IPC_PATTERNS_MAX) return 0;
     BNetWriter w = {0};
     bnet_wr32(&w, mod);
     bnet_wr8(&w, (uint8_t)!!any);
@@ -2319,6 +2689,16 @@ int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *o
         }
         char o[BNET_ORIGIN_MAX + 1];
         const size_t k = bnet_clean(o, sizeof o, origins[i], strlen(origins[i]), 0);
+        bnet_wrstr(&w, o, k);
+    }
+    bnet_wr16(&w, (uint16_t)nipc);
+    for (int i = 0; i < nipc; i++) {
+        if (!ipc[i] || strlen(ipc[i]) > BNET_ORIGIN_MAX) {
+            free(w.p);
+            return 0;
+        }
+        char o[BNET_ORIGIN_MAX + 1];
+        const size_t k = bnet_clean(o, sizeof o, ipc[i], strlen(ipc[i]), 0);
         bnet_wrstr(&w, o, k);
     }
     return send_message(l->pipe, 1, BNET_M_GRANT, 0, &w);
@@ -2334,8 +2714,10 @@ int bnet_open(BNetLink *l, uint32_t mod, uint32_t conn, int kind, const char *ur
               const char *protocols, const uint8_t *body, size_t body_len, uint32_t timeout_ms) {
     if (!l || l->dead || !conn || !url || strlen(url) > BNET_URL_MAX || (method && strlen(method) > BNET_METHOD_MAX) ||
         (headers && strlen(headers) > BNET_HEADERS_MAX) || (protocols && strlen(protocols) > BNET_PROTOCOLS_MAX) ||
-        body_len > BNET_MESSAGE_MAX || timeout_ms > BNET_TIMEOUT_MAX_MS || (kind != BNET_FETCH && kind != BNET_WEBSOCKET))
+        body_len > BNET_MESSAGE_MAX || timeout_ms > BNET_TIMEOUT_MAX_MS ||
+        (kind != BNET_FETCH && kind != BNET_WEBSOCKET && kind != BNET_IPC))
         return 0;
+    if (kind == BNET_IPC) method = headers = protocols = NULL, body = NULL;   /* (an endpoint alone) */
     /* (what the engine's reader would refuse is not sent: a control character in the URL, the method or the protocols,
        or in the headers but their newlines and tabs) */
     if (has_control(url, 0) || has_control(method, 0) || has_control(protocols, 0) || has_control(headers, 1)) return 0;

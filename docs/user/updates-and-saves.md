@@ -77,7 +77,8 @@ on the network or with other programs:
   each checked by SHA-256. With DLSS on, NVIDIA's DLSS library comes from `github.com/NVIDIA/DLSS`. The game itself
   checks for nothing when it starts.
 - **Your Discord status**, through the Discord app on this PC while it runs: "Playing Longshot", where Link is and the
-  time played. Turn it off with **Gameplay → Discord status**.
+  time played: Longshot's built-in mod **Discord status**. Turn it off on its page in the Mods tab
+  ([the Discord status](using-mods.md#the-discord-status)).
 - **Performance statistics**, only if you tick **Send performance statistics** in the launcher (off by default): the
   game counts how its frames, hitches and movies went on each map, with Link's position rounded to 100 units, and the
   launcher sends them to the team with your GPU, driver, CPU and OS, but no paths, user name or ID. Unticking it deletes

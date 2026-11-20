@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "mod_json.h"
+#include "ipc_endpoint.h"   /* (longshot) "ipc"'s patterns */
 
 static int say(char *why, size_t cap, const char *fmt, ...) {
     if (why && cap) {
@@ -150,7 +151,7 @@ static const char *const PERMISSIONS[] = {
     "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
     /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
        does (docs/modding/system-mods.md) */
-    "mods.inspect", "mods.control", "presence"};
+    "mods.inspect", "mods.control", "ipc"};
 
 /* net:<scheme>://<host>[:<port>] with scheme https or wss (the network is encrypted or not used: spec 9.4), a lower-case
    host name, and nothing after it */
@@ -300,6 +301,9 @@ static int export_ok(const char *s) {
         if (!lower_or_digit(*s) && !(*s >= 'A' && *s <= 'Z') && *s != '_' && *s != '$') return 0;
     return 1;
 }
+/* An entry of "ipc": an endpoint pattern (host/ipc_endpoint.h) */
+static int ipc_decl_ok(const char *s) { return ipc_pattern_ok(s, NULL, 0); }
+
 /* An entry of "net": "*" (any server: the permission net:*), or an origin a mod may reach, wss: or https: only (spec 9.4) */
 static int net_decl_ok(const char *s) {
     if (!strcmp(s, "*")) return 1;
@@ -536,6 +540,7 @@ char *mod_setting_default_json(const ModSetting *s) {
 
 static void setting_free(ModSetting *s) {
     free(s->id), free(s->label), free(s->help), free(s->unit), free(s->def_text), free(s->def_key), free(s->def_pad);
+    free(s->legacy_option);
     free_list(s->options, s->noptions);
     memset(s, 0, sizeof *s);
 }
@@ -552,7 +557,7 @@ static int setting_id_ok(const char *s) {
 static int finite_number(const ModJson *v) { return v && v->type == MOD_JSON_NUMBER && v->num == v->num && v->num - v->num == 0; }
 
 /* One entry of "settings": its fields checked as docs/modding/settings.md says. 0 with the error set (field "settings") */
-static int read_setting(ModSetting *st, const ModJson *x, Err *e) {
+static int read_setting(ModSetting *st, const ModJson *x, unsigned flags, Err *e) {
     char what[MOD_SETTING_ID + 16] = "a setting";
     const ModJson *f;
 #define SBAD(...) bad(e, "settings", __VA_ARGS__)
@@ -589,6 +594,19 @@ static int read_setting(ModSetting *st, const ModJson *x, Err *e) {
         if (f->type != MOD_JSON_TRUE && f->type != MOD_JSON_FALSE) return SBAD("%s: \"secret\" is true or false", what);
         if (st->type != MOD_SETTING_TEXT) return SBAD("%s: \"secret\" is for a text", what);
         st->secret = f->type == MOD_JSON_TRUE;
+    }
+    /* (longshot) legacyOption: a system mod's setting that was a line of longshot_options.ini before it was the mod's
+       (docs/modding/system-mods.md#settings-that-were-the-engines): its key, taken once as its first value. Only Longshot's
+       own settings ever had a line there: a player's mod naming one is refused */
+    if ((f = mod_json_get(x, "legacyOption"))) {
+        if (!(flags & MOD_MANIFEST_SYSTEM)) return SBAD("%s: \"legacyOption\" is for Longshot's own built-in mods", what);
+        int key_ok = f->type == MOD_JSON_STRING && f->str[0] && strlen(f->str) <= 64;
+        for (const char *c = key_ok ? f->str : ""; *c; c++)
+            if (!lower_or_digit(*c) && *c != '_') key_ok = 0;
+        if (!key_ok) return SBAD("%s: \"legacyOption\" is an options file key (a-z, 0-9 and _, at most 64)", what);
+        if (st->type != MOD_SETTING_TOGGLE && st->type != MOD_SETTING_TEXT && st->type != MOD_SETTING_NUMBER)
+            return SBAD("%s: \"legacyOption\" is for a toggle, a text or a number", what);
+        if (!(st->legacy_option = dup(f->str))) return SBAD("out of memory");
     }
     /* (a field of another type's is refused, so a mistyped setting is found here and not by a player) */
     static const struct { const char *field; unsigned types; } own[] = {
@@ -736,12 +754,12 @@ static int read_save_flags(ModManifest *m, const ModJson *v, Err *e) {
 #undef FBAD
 }
 
-static int read_settings(ModManifest *m, const ModJson *v, Err *e) {
+static int read_settings(ModManifest *m, const ModJson *v, unsigned flags, Err *e) {
     if (v->type != MOD_JSON_ARRAY) return bad(e, "settings", "not an array");
     if (v->count > MOD_SETTINGS_MAX) return bad(e, "settings", "more than %d settings", MOD_SETTINGS_MAX);
     if (!(m->settings = (ModSetting *)calloc((size_t)v->count + 1, sizeof *m->settings))) return bad(e, "settings", "out of memory");
     for (const ModJson *x = v->child; x; x = x->next)
-        if (!read_setting(&m->settings[m->nsettings++], x, e)) return 0;
+        if (!read_setting(&m->settings[m->nsettings++], x, flags, e)) return 0;
     const char *twice = duplicate(m->settings, m->nsettings, sizeof *m->settings, offsetof(ModSetting, id));
     if (twice == DUP_NOMEM) return bad(e, "settings", "out of memory");
     if (twice) return bad(e, "settings", "the id \"%.80s\" twice", twice);
@@ -899,6 +917,21 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         }
     }
 
+    /* (longshot) ipc: the local endpoints it may connect to (longshot/ipc, docs/modding/ipc.md), patterns of
+       host/ipc_endpoint.h. System mods only for now, with the permission "ipc" (and "ipc" needs them) */
+    if ((v = mod_json_get(root, "ipc"))) {
+        if (!(flags & MOD_MANIFEST_SYSTEM)) return bad(e, "ipc", "local IPC is for Longshot's own built-in mods, for now");
+        if (!strings(e, "ipc", v, ipc_decl_ok, "an endpoint pattern, \"unix:<path>\" or \"pipe:<name>\"", &m->ipc,
+                     &m->nipc))
+            return 0;
+        if (!m->nipc || m->nipc > MOD_IPC_MAX) return bad(e, "ipc", "1 to %d endpoint patterns", MOD_IPC_MAX);
+        if (!m->runtime) return bad(e, "ipc", "ipc without a runtime (only a script talks to another program)");
+        if (!has(m->permissions, m->npermissions, "ipc")) return bad(e, "ipc", "\"ipc\" needs the permission \"ipc\"");
+    }
+    if ((has(m->permissions, m->npermissions, "ipc") || has(m->optional_permissions, m->noptional_permissions, "ipc")) &&
+        !m->nipc)
+        return bad(e, "permissions", "the permission \"ipc\" needs the endpoints in \"ipc\"");
+
     if (m->content && !has(m->permissions, m->npermissions, "content.add"))   /* (what it adds is asked for when it is enabled) */
         return bad(e, "content", "a content module needs \"content.add\" in \"permissions\"");
     /* every origin together (net, net: permissions and optional ones) fits the network's grant of one mod */
@@ -946,7 +979,7 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         else return bad(e, "saves", "\"%.40s\" is not \"shared\" or \"separate\"", s);
     } else if (!ok) return 0;
 
-    if ((v = mod_json_get(root, "settings")) && !read_settings(m, v, e)) return 0;
+    if ((v = mod_json_get(root, "settings")) && !read_settings(m, v, flags, e)) return 0;
     if ((v = mod_json_get(root, "saveFlags")) && !read_save_flags(m, v, e)) return 0;
 
     if ((s = str_of(e, root, "defaultLanguage", 0, &ok))) {
@@ -1006,5 +1039,6 @@ void mod_manifest_free(ModManifest *m) {
     free(m->save_flags);
     free_list(m->exports, m->nexports);
     free_list(m->net, m->nnet);
+    free_list(m->ipc, m->nipc);
     memset(m, 0, sizeof *m);
 }

@@ -1055,7 +1055,7 @@ void save() {
     static std::mutex save_mu;
     std::lock_guard lk(save_mu);
     // (longshot) the lines that are not the menu's are kept: the controls, pad_ and key_ (host/nn_hid.c), and their toggle_ flags
-    // (and every other line the menu does not write, such as discord_app_id=: they were dropped at the next save)
+    // (and every other line the menu does not write, such as a line an older build wrote: they were dropped at the next save)
     std::string kept, others;
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
         char line[4096];

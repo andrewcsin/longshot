@@ -1420,7 +1420,7 @@ static float audio_apply_gain(int16_t *pcm, int frames, int channels, float from
 }
 
 /* Whether the game's window counts as in front, as host/nn_hid.c's game_in_front decides it: the game's own window does,
-   another normal window does not, and an overlay (a tool or no-activate window: Steam's, Discord's, but also a toast or
+   another normal window does not, and an overlay (a tool or no-activate window: Steam's, a chat program's, but also a toast or
    a tray flyout) counts as the game's only while the last normal window in front was the game's. *last_normal_was_us
    keeps that between calls. tests/test_audio_volume.py */
 static int audio_front_decide(int ours, int overlay, int *last_normal_was_us) {

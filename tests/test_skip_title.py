@@ -251,7 +251,7 @@ def check_menu():
         raise SystemExit("vk_menu.cpp: no Gameplay row for the Skip title screen option")
     if "int skip_title = 0;" not in header:
         raise SystemExit("vk_menu.h: Options has no skip_title, Off by default")
-    if "enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_DISCORD, HOS_OPT_SKIP_TITLE }" not in api:
+    if "enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_RESERVED_43, HOS_OPT_SKIP_TITLE }" not in api:
         raise SystemExit("vk_api.h: HOS_OPT_SKIP_TITLE is not the next option id")
     if "if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;" not in replay:
         raise SystemExit("vk_replay.cpp: the renderer does not answer HOS_OPT_SKIP_TITLE")

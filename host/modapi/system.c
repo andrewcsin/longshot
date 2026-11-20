@@ -16,8 +16,8 @@
    player installs, or copies in, passing for one of Longshot's own.
 
    Paths are UTF-8 (the W functions on Windows). Runs on host/mods.c's thread at the start (modrt_system_scan), and on the main thread at a start (modrt_system_verify).
-   With no mod of the player's and no system mod that loads without one ("always", or the Discord status's "with-presence"
-   while HOS_DISCORD lets it run), nothing here reads a file. */
+   With no mod of the player's and no system mod that loads without one ("always"), nothing here reads a file;
+   HOS_SYSTEM_MODS_OFF names system mods not looked at this run. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -32,9 +32,6 @@
 #include "modrt.h"
 #include "mod_archive.h"
 #include "system_mods.h"
-#ifndef LONGSHOT_ENV_H   /* (env_on_or: the switches' one rule) */
-#include "../../gpu/vk/compat/longshot_env.h"
-#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,26 +262,29 @@ static int name_extra(const char *n, int kind, void *user) {
     return 1;
 }
 
-/* (longshot) the Discord status may run this game: HOS_DISCORD unset or on (host/discord_rpc.c hos_discord_wanted's rule;
-   the parity gates' runs set it 0) */
-static int presence_wanted(void) { return env_on_or("HOS_DISCORD", 1); }
+/* (longshot) HOS_SYSTEM_MODS_OFF=<name>[,<name>...] or "*": those system mods are not looked at this run (the parity gates'
+   runs set "*": no system mod, a game as it was before there were any) */
+static int switched_off(const char *name) {
+    const char *v = getenv("HOS_SYSTEM_MODS_OFF");
+    if (!v || !*v) return 0;
+    const size_t n = strlen(name);
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') p++;
+        const char *e = p + strcspn(p, ", ");
+        if ((e - p == 1 && *p == '*') || ((size_t)(e - p) == n && !strncmp(p, name, n))) return 1;
+        p = e;
+    }
+    return 0;
+}
 
-/* whether the table's entry e is looked at this start: with a mod of the player's, every one; with none, one that loads
-   without ("always"), and the Discord status's while it may run ("with-presence": found here, started only while a
-   Discord client answers, host/discord_rpc.c) */
+/* whether the table's entry e is looked at this start: with a mod of the player's, every one; with none (Safe start's
+   too), one that loads without ("always") */
 static int looked_at(const ModRtSystemMod *e, int player_mods) {
-    if (!e->name) return 0;
-    if (e->flags & MODRT_SYSTEM_PRESENCE) return presence_wanted();
+    if (!e->name || switched_off(e->name)) return 0;
     return player_mods || (e->flags & MODRT_SYSTEM_ALWAYS);
 }
 
-int modrt_system_presence(const char *id) {
-    if (!id || strncmp(id, "system/", 7)) return 0;
-    const ModRtSystemMod *e = entry_of(id + 7);
-    return e && (e->flags & MODRT_SYSTEM_PRESENCE) && modrt_is_system(id);
-}
-
-static int scan(const char *game_dir, int player_mods, int presence_only,
+static int scan(const char *game_dir, int player_mods, int always_only,
                 void (*add)(const char *id, const char *path, int on, int required));
 
 int modrt_system_scan(const char *game_dir, int player_mods,
@@ -292,14 +292,14 @@ int modrt_system_scan(const char *game_dir, int player_mods,
     return scan(game_dir, player_mods, 0, add);
 }
 
-int modrt_system_scan_presence(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
+int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
     return scan(game_dir, 0, 1, add);
 }
 
-/* presence_only: Safe start's, the Discord status's mods alone (and nothing said of a folder no build installed) */
-static int scan(const char *game_dir, int player_mods, int presence_only,
+/* always_only: Safe start's, the "always" system mods alone (and nothing said of a folder no build installed) */
+static int scan(const char *game_dir, int player_mods, int always_only,
                 void (*add)(const char *id, const char *path, int on, int required)) {
-#define LOOKED(e) (looked_at((e), player_mods) && (!presence_only || ((e)->flags & MODRT_SYSTEM_PRESENCE)))
+#define LOOKED(e) (looked_at((e), player_mods) && (!always_only || ((e)->flags & MODRT_SYSTEM_ALWAYS)))
     int wanted = 0;
     for (int i = 0; i < COUNT; i++) wanted |= LOOKED(&TABLE[i]);
     if (!wanted) return 0;   /* (a game with no mods of the player's: nothing is read, nothing logged; gate 5) */
@@ -310,7 +310,7 @@ static int scan(const char *game_dir, int player_mods, int presence_only,
         if (*p == '\\') *p = '/';
     int told = 0;
     /* what the folder holds that no build installed: named, never read */
-    if (is_dir(base) && !presence_only) list_dir(base, name_extra, NULL);
+    if (is_dir(base) && !always_only) list_dir(base, name_extra, NULL);
     for (int i = 0; i < COUNT; i++) {
         const ModRtSystemMod *e = &TABLE[i];
         if (!LOOKED(e)) continue;

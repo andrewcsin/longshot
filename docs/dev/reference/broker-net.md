@@ -4,7 +4,8 @@ How script mods reach the network (the Modding API spec, sections 9.4 and 12.7).
 [the `longshot/net` guide](../../modding/net.md). The code is `host/broker_net.c` (the engine and the game's link to it),
 `host/broker_net.h` (what the game calls) and `host/broker_net_frame.h` (the messages, plain C); the game's side of
 `longshot/net` (the mods' grants, limits and promises) is `host/modapi/net.c`. `tests/test_broker_net.py` checks the
-messages and the rules.
+messages and the rules. The same engine and link carry `longshot/ipc`'s local connections (a Unix socket, a Windows named
+pipe: [Local endpoints](#local-endpoints-longshotipc) below; authors read [the `longshot/ipc` guide](../../modding/ipc.md)).
 
 ## What runs where
 
@@ -20,7 +21,9 @@ grant, and runs each connection on a thread of its own, which does the connectio
 Both carry the same frames and run the same engine, with the same checks. The engine starts only when a link is opened
 (`host/modapi/net.c` opens it when a mod first uses the network), so a game with no network mod starts no thread, and a
 broker with no network mod never loads libcurl. In-process, `bnet_available()` only loads libcurl and looks its functions
-up; libcurl's protocols are checked and libcurl initialised (and with it its TLS library) at the first `bnet_link_open`.
+up; libcurl's protocols are checked and libcurl initialised (and with it its TLS library) at the first fetch or
+WebSocket. The in-process link opens without libcurl too: local connections need none, and a fetch or a WebSocket is then
+refused `unavailable` at its open.
 
 **The broker's channel.** `hos_broker_launch` (`host/broker.c`) calls `bnet_use_broker` first thing, whether the broker
 then starts or not: from then on every link is the broker's. `bnet_link_open` asks it for a net channel
@@ -63,14 +66,14 @@ The net channel is a channel of its own, so its types have a space of their own,
 
 | Type | From | conn | Fields |
 |---|---|---|---|
-| 1 `HELLO` | game | 0 | `u32` version (1) |
-| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each). Replaces what the mod had; nothing granted means its connections close |
-| 3 `OPEN` | game | the new connection | `u32` mod, `u8` kind (0 fetch, 1 WebSocket), `u32` timeout in ms (at most 120 s), `str` url, `str` method (fetch only), `str` protocols (WebSocket), `str` headers (`name: value\n` lines, at most 16 KiB), `str` body (fetch only, at most 1 MiB) |
-| 4 `SEND` | game | a WebSocket | `u8` binary, `str` data (at most 1 MiB; text must be UTF-8) |
+| 1 `HELLO` | game | 0 | `u32` version (2) |
+| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each), `u16` nipc, nipc × `str` local endpoint pattern (at most 32). Replaces what the mod had; nothing granted means its connections close |
+| 3 `OPEN` | game | the new connection | `u32` mod, `u8` kind (0 fetch, 1 WebSocket, 2 local endpoint), `u32` timeout in ms (at most 120 s), `str` url (a local connection's endpoint), `str` method (fetch only), `str` protocols (WebSocket), `str` headers (`name: value\n` lines, at most 16 KiB), `str` body (fetch only, at most 1 MiB); a local connection's are all empty |
+| 4 `SEND` | game | a WebSocket or a local connection | `u8` binary, `str` data (at most 1 MiB; text must be UTF-8; a local connection's always binary, at most 64 KiB) |
 | 5 `CLOSE` | game | a connection | `u16` code, `str` reason (at most 123 bytes) |
 | 17 `HELLO_R` | engine | 0 | `u32` version, `u8` available (the engine has TLS here) |
 | 18 `OPENED` | engine | the connection | `i32` result, `u16` status (a fetch's HTTP status), `str` url (after redirects), `str` protocol (WebSocket), `str` headers (a fetch's response, names in lower case, at most 16 KiB) |
-| 19 `DATA` | engine | the connection | `u8` binary, `str` data: a WebSocket message, or a fetch's whole body once |
+| 19 `DATA` | engine | the connection | `u8` binary, `str` data: a WebSocket message, a fetch's whole body once, or the bytes a local connection read (binary, at most 64 KiB: a stream, no message bounds) |
 | 20 `CLOSED` | engine | the connection | `i32` result, `u16` code (a WebSocket's close code, 1006 when it was not closed cleanly), `str` reason (the close reason, or what failed) |
 
 Every `OPEN` is answered by exactly one `OPENED` and then exactly one `CLOSED`, whether it was refused, failed or
@@ -138,6 +141,36 @@ and is refused the same way.
   only between them; a message that could be sent only in part ends the connection with no close frame.
 - **Text.** A WebSocket text message is UTF-8 both ways; one from the server that is not is closed with 1007.
 
+## Local endpoints (`longshot/ipc`)
+
+The kind 2 (`BNET_IPC`) is a local connection: a Unix socket (`unix:`) or a Windows named pipe (`pipe:`), the endpoint
+in `OPEN`'s url as the mod wrote it (`unix:$XDG_RUNTIME_DIR/app-ipc-0`; the grammar and the match are
+`host/ipc_endpoint.h`, shared with the manifest reader and the game's side). It needs no TLS library, so it works where
+the network does not. The engine checks again, whoever asks:
+
+- **The grammar, and the grant.** The endpoint is one, and one of the patterns the mod's `GRANT` carries (its manifest's
+  `"ipc"`; host/modapi/net.c sends them).
+- **The build's own list.** The endpoint is also one that a system mod this build ships declares
+  (`modrt_system_ipc` in `host/modapi/system_mods.h`, generated by modapi/generate.py from modapi/system/*/mod.json:
+  `bnet_ipc_allowed`). This is the check a game taken over cannot pass: confined, it could otherwise grant itself any
+  socket of the player's and have the broker open it. Offering `ipc` to a player's mod later needs this list widened from
+  a grant the broker can trust (not the game's word).
+- **Limits** (`host/broker_net.h`, per mod): 4 local connections at once (`limit`), 40 connect attempts in 10 s (each
+  `OPEN` counted, refused or not: `limit`), 64 KiB a send and 256 KiB a second each way (receiving paced; past twice the
+  rate in its own second, or past 4 MiB waiting, the connection closes with `limit`).
+- **Where it is** (`bnet_ipc_resolve`, in the engine's environment: the broker's when confined): `$XDG_RUNTIME_DIR`,
+  `$TMPDIR` and `$HOME` put in (unset, empty or not absolute: `unavailable`), a path past a socket's 108 bytes `failed`;
+  `unix:` on Windows and `pipe:` elsewhere `unavailable`; `pipe:<name>` is `\\.\pipe\<name>`, opened with
+  `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (a program that made a pipe of that name cannot act as the game).
+
+Each connection has one thread. On Linux: a non-blocking `AF_UNIX` stream socket, its connect tried again every 50 ms
+while the listener's queue is full, within the open's timeout (2 s when none); then the queued sends are written (sends
+before it connected are kept, in order), and the socket polled every 100 ms. On Windows: `CreateFileW` (waiting on a busy
+pipe within the timeout), then `PeekNamedPipe` and `ReadFile`, waiting on the engine's condition (a send wakes it) up to
+50 ms when there is nothing to read. `OPENED` with `ok` once connected (`failed` when nothing listens there); `CLOSED` with
+`ok` when the other end ended it or the game closed it, `failed` when it broke, `refused` when a new grant no longer
+covers it, `limit` past a limit.
+
 ## Linux: libcurl
 
 The engine loads the system's libcurl at run time (`dlopen("libcurl.so.4")`, then `libcurl-gnutls.so.4`), so the game
@@ -167,4 +200,5 @@ WebSocket calls across its versions (`curl_ws_send` on `CURLE_AGAIN`, `CURLWS_CO
 and whether `CURLOPT_TIMEOUT_MS` bounds only the handshake in `CONNECT_ONLY` mode); whether loading libcurl (its
 constructors) already initialises its TLS library; WinHTTP's WebSocket upgrade and close, closing a request from inside
 its `CONNECTED_TO_SERVER` callback, and an infinite receive timeout on a WebSocket handle; and the receive pacing under a
-fast server.
+fast server. The local connections ran against a fake Unix-socket peer in-process and through a broker child; the
+Windows pipe code is only compiled (llvm-mingw), never run.

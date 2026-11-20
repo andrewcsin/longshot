@@ -1,5 +1,5 @@
 /* (longshot) The network broker (host/broker.c, docs/dev/reference/sandbox.md#the-broker): a small process the game starts before it
-   confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: Discord's local socket, sending a
+   confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: sending a
    crash report, opening a link or a folder on the desktop. The game, and the crash window's helper, ask it over a channel of
    their own (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
    host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch, over a named pipe: it serves the same
@@ -7,7 +7,7 @@
    hos_broker_own_scope (systemd's), hos_broker_child_channel (a child connects to the pipe by its name) and
    hos_broker_main (no `--broker` process), each -1 but the first.
 
-   Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
+   Mods' network and local IPC (spec 9.4, host/broker_net.h) are served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
 #pragma once
 #include <stddef.h>
 
@@ -28,8 +28,6 @@ int hos_broker_child_channel(void);
    (its strings envp's and one of its own), or envp itself when there is no broker */
 char **hos_broker_exec_env(char **envp);
 
-/* Discord's discord-ipc-<index>, through the broker: a stream fd whose frames the broker passes on (SET_ACTIVITY only), -1 none */
-int hos_broker_discord_open(int index);
 /* a https:// link (under the addresses the broker allows) or a folder or text file of the game folder's logs/ and
    bug-reports/, opened on the desktop: 1 opened, 0 refused or failed, -1 no broker */
 int hos_broker_open(const char *what);

@@ -638,8 +638,8 @@ int hos_sandbox_start(int argc, char **argv) {
         say("sandbox: confined by the run before this restart (its broker goes on serving this one)");
         return 0;
     }
-    say(broker ? "sandbox: the broker runs (Discord's socket, crash reports, links and folders opened go through it)"
-               : "sandbox: the broker could not be started: no Discord status, crash reports or links from inside the sandbox");
+    say(broker ? "sandbox: the broker runs (mods' network and local IPC, crash reports, links and folders opened go through it)"
+               : "sandbox: the broker could not be started: no mods' network or local IPC, crash reports or links from inside the sandbox");
 
     SbxInput in;
     memset(&in, 0, sizeof in);

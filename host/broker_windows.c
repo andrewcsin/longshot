@@ -5,15 +5,13 @@
    named pipe; what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
 
    What it does is limited by what it takes, as Linux's (host/broker.c):
-   - Discord: a stream (a byte-mode pipe pair, one end in the client) relayed frame by frame to \\.\pipe\discord-ipc-N, the
-     game's side checked (the handshake and SET_ACTIVITY only), at most 2;
    - a crash report: to the crash_reports= address of the game folder's longshot_version.txt, read here before the game was
      started (never an address a client names), https only, no redirect, with the system's curl.exe; the file is the one the
      request names, opened as the client (impersonated), a plain file of at most 8 MiB, 3 a run, one at a time;
    - opening: https links under the crash window's issue address and Longshot's pages; folders and .txt/.json/.log files
      under the game folder's logs\ and bug-reports\, links followed first; at most one a second (ShellExecuteW);
-   - mods' network: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its own (WinHTTP),
-     one at a time;
+   - mods' network and local IPC: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its
+     own (WinHTTP; a local endpoint's named pipe opened here), one at a time;
    - a performance summary: to the perf_reports= address of the stamp, as the crash report (https only, no redirect, the
      system's curl.exe), the file named by its path and opened as the client, a plain file of at most 1 MiB, one at a time,
      64 a run; asked on a second connection of the client's (its side channel), so its wait never holds the game's;
@@ -49,7 +47,6 @@
 #include "sandbox_win_plan.h"
 
 #define CHANNELS_MAX 8
-#define STREAMS_MAX 2
 #define CURL_OUT_MAX (64u << 10)
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
 #define PIPE_BUF_BYTES (64u << 10)
@@ -285,11 +282,6 @@ static int handle_reply(uint16_t type, const void *payload, size_t n, int timeou
     if (request(type, payload, n, data, sizeof data, &got, timeout_ms) != BROKER_OK || !broker_handle_take(data, got, &h)) return -1;
     return (int)h;
 }
-int hos_broker_discord_open(int index) {
-    if (index < 0 || index > 9 || !hos_broker_running()) return -1;
-    const uint8_t i = (uint8_t)index;
-    return handle_reply(BROKER_DISCORD_OPEN, &i, 1, 3000);
-}
 int hos_broker_net_channel(void) {
     if (!hos_broker_running()) return -1;
     return handle_reply(BROKER_NET_CHANNEL, NULL, 0, 3000);
@@ -325,13 +317,11 @@ typedef struct {
 } Client;
 
 static Client clients[CHANNELS_MAX];
-static volatile LONG live_clients, live_streams, live_net, sending, sends, perf_sending, perf_sends;
+static volatile LONG live_clients, live_net, sending, sends, perf_sending, perf_sends;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
 static HANDLE the_job;
 static PSID the_sid;
-static char pinned_id[24];
-static SRWLOCK pin_lock = SRWLOCK_INIT;
 static ULONGLONG opened_at;
 static SRWLOCK open_lock = SRWLOCK_INIT;
 static char reports[1024], perf_reports[1024], issue_prefix[1024], roots[2][SBXW_PATH_MAX];
@@ -354,7 +344,7 @@ static void reply_handle(HANDLE c, uint16_t type, HANDLE in_client) {
 }
 
 /* A connected pair of pipe ends, the second for the client: a pipe of a name no one else knows, one instance, its DACL the
-   default (this user's), connected here at once. message: message mode (a channel), else bytes (Discord's stream) */
+   default (this user's), connected here at once. message: message mode (a channel), else bytes */
 static int pipe_pair(HANDLE *mine, HANDLE *theirs, int message, DWORD bytes) {
     static volatile LONG seq;
     wchar_t name[96];
@@ -381,86 +371,6 @@ static HANDLE give(Client *cl, HANDLE h) {
     return there;
 }
 
-/* ---- Discord ---- */
-typedef struct {
-    HANDLE game, discord;
-    BrokerDiscordReader from_game, from_discord;
-} Stream;
-static int pipe_write_all(HANDLE h, const uint8_t *p, size_t n) {
-    while (n) {
-        DWORD w = 0;
-        if (!WriteFile(h, p, (DWORD)(n > 65536 ? 65536 : n), &w, NULL) || !w) return 0;
-        p += w, n -= w;
-    }
-    return 1;
-}
-/* what is waiting on one side, passed on frame by frame: 0 when the stream is to close */
-static int stream_pump(Stream *s, int from_game, int *moved) {
-    HANDLE from = from_game ? s->game : s->discord, to = from_game ? s->discord : s->game;
-    BrokerDiscordReader *r = from_game ? &s->from_game : &s->from_discord;
-    DWORD avail = 0;
-    if (!PeekNamedPipe(from, NULL, 0, NULL, &avail, NULL)) return 0;
-    if (!avail) return 1;
-    uint8_t chunk[4096];
-    DWORD got = 0;
-    if (!ReadFile(from, chunk, avail < sizeof chunk ? avail : (DWORD)sizeof chunk, &got, NULL) || !got) return 0;
-    *moved = 1;
-    size_t at = 0;
-    while (at < got) {
-        int done = 0;
-        at += broker_discord_feed(r, chunk + at, got - at, &done);
-        if (done < 0) return 0;
-        if (!done) continue;
-        AcquireSRWLockExclusive(&pin_lock);
-        const int pass = broker_discord_check(from_game, r->op, r->body, r->len, pinned_id) == BROKER_DISCORD_PASS;
-        ReleaseSRWLockExclusive(&pin_lock);
-        if (!pass || !pipe_write_all(to, r->head, 8) || !pipe_write_all(to, r->body, r->len)) return 0;
-        broker_discord_next(r);
-    }
-    return 1;
-}
-static DWORD WINAPI stream_thread(void *arg) {
-    Stream *s = (Stream *)arg;
-    for (;;) {
-        int moved = 0;
-        if (!stream_pump(s, 1, &moved) || !stream_pump(s, 0, &moved)) break;
-        if (!moved) Sleep(10);   /* (as host/discord_rpc.c reads it: a few frames a minute) */
-    }
-    CloseHandle(s->game), CloseHandle(s->discord);
-    free(s->from_game.body), free(s->from_discord.body), free(s);
-    InterlockedDecrement(&live_streams);
-    return 0;
-}
-static int discord_open(Client *cl, int index, HANDLE *in_client) {
-    if (InterlockedIncrement(&live_streams) > STREAMS_MAX) return InterlockedDecrement(&live_streams), BROKER_E_BUSY;
-    wchar_t name[48];
-    _snwprintf(name, 48, L"\\\\.\\pipe\\discord-ipc-%d", index);
-    name[47] = 0;
-    /* (identification only, as host/discord_rpc.c: another program that made a pipe of this name cannot act as the broker) */
-    HANDLE d = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
-    if (d == INVALID_HANDLE_VALUE) return InterlockedDecrement(&live_streams), BROKER_E_NONE;
-    Stream *s = (Stream *)calloc(1, sizeof *s);
-    HANDLE theirs = NULL;
-    if (s) s->from_game.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX), s->from_discord.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX);
-    if (!s || !s->from_game.body || !s->from_discord.body || !pipe_pair(&s->game, &theirs, 0, PIPE_BUF_BYTES)) {
-        if (s) free(s->from_game.body), free(s->from_discord.body), free(s);
-        CloseHandle(d);
-        InterlockedDecrement(&live_streams);
-        return BROKER_E_FAILED;
-    }
-    s->discord = d;
-    *in_client = give(cl, theirs);
-    HANDLE t = *in_client ? CreateThread(NULL, 0, stream_thread, s, 0, NULL) : NULL;
-    if (!t) {
-        CloseHandle(s->game), CloseHandle(d);
-        free(s->from_game.body), free(s->from_discord.body), free(s);
-        InterlockedDecrement(&live_streams);
-        return BROKER_E_FAILED;
-    }
-    CloseHandle(t);
-    return BROKER_OK;
-}
-
 /* ---- mods' network ---- */
 static DWORD WINAPI net_thread(void *arg) {
     broker_net_serve_handle(arg);   /* (until the game closes its end: host/broker_net.c; it closes this one) */
@@ -470,7 +380,9 @@ static DWORD WINAPI net_thread(void *arg) {
 static int net_channel(Client *cl, HANDLE *in_client) {
     if (InterlockedIncrement(&live_net) > 1) return InterlockedDecrement(&live_net), BROKER_E_BUSY;
     HANDLE mine, theirs;
-    if (!bnet_available() || !pipe_pair(&mine, &theirs, 1, NET_PIPE_BYTES)) return InterlockedDecrement(&live_net), BROKER_E_NONE;
+    /* (not gated on WinHTTP's WebSockets: the engine serves longshot/ipc's pipes without them, and refuses a fetch or a
+       WebSocket itself, "unavailable", where they are missing) */
+    if (!pipe_pair(&mine, &theirs, 1, NET_PIPE_BYTES)) return InterlockedDecrement(&live_net), BROKER_E_NONE;
     *in_client = give(cl, theirs);
     HANDLE t = *in_client ? CreateThread(NULL, 0, net_thread, mine, 0, NULL) : NULL;
     if (!t) return CloseHandle(mine), InterlockedDecrement(&live_net), BROKER_E_FAILED;
@@ -785,16 +697,11 @@ static DWORD WINAPI client_thread(void *arg) {
         case BROKER_HELLO: {
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
-            broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_DISCORD_OPEN) | (1u << BROKER_OPEN) | (1u << BROKER_CRASH_SEND) |
+            broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) | (1u << BROKER_CRASH_SEND) |
                                        (1u << BROKER_NET_CHANNEL) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD));
             reply(cl->pipe, f.type, f.length == 4 && broker_le32(f.payload) == BROKER_VERSION ? BROKER_OK : BROKER_E_FRAME, back, 8);
             break;
         }
-        case BROKER_DISCORD_OPEN:
-            r = f.length == 1 && f.payload[0] <= 9 ? discord_open(cl, f.payload[0], &given) : BROKER_E_FRAME;
-            if (r == BROKER_OK) reply_handle(cl->pipe, f.type, given);
-            else reply(cl->pipe, f.type, r, NULL, 0);
-            break;
         case BROKER_NET_CHANNEL:
             r = f.length ? BROKER_E_FRAME : net_channel(cl, &given);
             if (r == BROKER_OK) reply_handle(cl->pipe, f.type, given);

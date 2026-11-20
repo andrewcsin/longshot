@@ -202,6 +202,7 @@ export const services = {
   "dev.keep": (game, key, cb) => game._keep(key, cb),
   "time.after": (game, seconds, cb) => game._timer(seconds, cb, { what: "longshot/time after()" }),
   "time.every": (game, seconds, cb) => game._timer(seconds, cb, { every: true, what: "longshot/time every()" }),
+  "time.gameStarted": (game) => (game._world ?? game).gameStarted,
   "game.after": (game, seconds, cb) => game._timer(seconds, cb, { game: true, what: "longshot/game after()" }),
 
   "items.grant": (game, item, options = {}) => game._grantItem(item, options),
@@ -223,10 +224,6 @@ export const services = {
   "camera.state": (game) => game.camera._state(),
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
   "world.ray": (game, from, to) => game._castRay(from, to),
-  // the Discord status (system mods only: lib/fake-presence.js, as host/modapi/presence.c)
-  "presence.set": (game, activity) => game.presence._set(game, activity),
-  "presence.clear": (game) => game.presence._clear(game),
-  "presence.options": (game) => game.presence._get(),
   "action.held": (game, id) => game.input._actionHeld(id),
   "action.release": (game, id) => game.input._actionRelease(id),
   "pointerCapture.release": (game, id) => game.input._captureRelease(id),

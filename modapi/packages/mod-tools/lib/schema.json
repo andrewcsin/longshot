@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "7130a8cb0b81dfad9124450fe3e6935413b65d3b20593c65212b7832159dc415",
+ "schemaSha256": "5b92ccffb6459cf95a6acc18d7d946c88b607ce576c57105a9c0a4094a5a3601",
  "version": "0.1",
  "modules": [
   {
@@ -179,13 +179,6 @@
    "source": null
   },
   {
-   "name": "longshot/presence",
-   "namespace": "presence",
-   "reserved": false,
-   "js": false,
-   "source": null
-  },
-  {
    "name": "longshot/mods",
    "namespace": null,
    "reserved": false,
@@ -194,6 +187,13 @@
   },
   {
    "name": "longshot/net",
+   "namespace": null,
+   "reserved": false,
+   "js": true,
+   "source": "modapi/together/runtime.js"
+  },
+  {
+   "name": "longshot/ipc",
    "namespace": null,
    "reserved": false,
    "js": true,
@@ -560,9 +560,9 @@
    "system": false
   },
   {
-   "name": "presence",
-   "risk": "low",
-   "told": "Can show what you are playing in your Discord status",
+   "name": "ipc",
+   "risk": "unsafe",
+   "told": "Can talk to other programs on this PC through the local sockets or pipes it names",
    "since": "0.1",
    "host": null,
    "system": true
@@ -882,6 +882,14 @@
    "kind": "function"
   },
   {
+   "name": "ipc",
+   "kind": "module"
+  },
+  {
+   "name": "ipc.connect",
+   "kind": "function"
+  },
+  {
    "name": "items",
    "kind": "namespace"
   },
@@ -1036,22 +1044,6 @@
   {
    "name": "player.state.velocity",
    "kind": "field"
-  },
-  {
-   "name": "presence",
-   "kind": "namespace"
-  },
-  {
-   "name": "presence.clear",
-   "kind": "function"
-  },
-  {
-   "name": "presence.options",
-   "kind": "function"
-  },
-  {
-   "name": "presence.set",
-   "kind": "function"
   },
   {
    "name": "romfs",
@@ -1271,6 +1263,10 @@
   },
   {
    "name": "time.every",
+   "kind": "function"
+  },
+  {
+   "name": "time.gameStarted",
    "kind": "function"
   },
   {
@@ -4714,90 +4710,6 @@
      "feature": null
     }
    ]
-  },
-  {
-   "name": "PresenceActivity",
-   "options": true,
-   "fields": [
-    {
-     "name": "details",
-     "type": {
-      "kind": "string"
-     },
-     "feature": null
-    },
-    {
-     "name": "state",
-     "type": {
-      "kind": "string"
-     },
-     "feature": null
-    },
-    {
-     "name": "largeImage",
-     "type": {
-      "kind": "string"
-     },
-     "feature": null
-    },
-    {
-     "name": "largeText",
-     "type": {
-      "kind": "string"
-     },
-     "feature": null
-    },
-    {
-     "name": "startTimestamp",
-     "type": {
-      "kind": "int"
-     },
-     "feature": null
-    }
-   ]
-  },
-  {
-   "name": "PresenceOptions",
-   "options": false,
-   "fields": [
-    {
-     "name": "text",
-     "type": {
-      "kind": "optional",
-      "of": {
-       "kind": "string"
-      }
-     },
-     "feature": null
-    },
-    {
-     "name": "image",
-     "type": {
-      "kind": "optional",
-      "of": {
-       "kind": "string"
-      }
-     },
-     "feature": null
-    },
-    {
-     "name": "imageText",
-     "type": {
-      "kind": "optional",
-      "of": {
-       "kind": "string"
-      }
-     },
-     "feature": null
-    },
-    {
-     "name": "gameStarted",
-     "type": {
-      "kind": "int"
-     },
-     "feature": null
-    }
-   ]
   }
  ],
  "namespaces": [
@@ -7275,6 +7187,33 @@
       "ContextError",
       "NotAvailableError",
       "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "gameStarted",
+     "path": "time.gameStarted",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "time.gameStarted",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
      ],
      "interface": null,
      "handle": null,
@@ -9944,114 +9883,6 @@
      "filterRequired": false
     }
    ]
-  },
-  {
-   "name": "presence",
-   "module": "longshot/presence",
-   "parent": null,
-   "member": "presence",
-   "implements": null,
-   "constants": [],
-   "functions": [
-    {
-     "name": "set",
-     "path": "presence.set",
-     "permission": "presence",
-     "contexts": [
-      "mod"
-     ],
-     "feature": "presence.set",
-     "params": [
-      {
-       "name": "activity",
-       "type": {
-        "kind": "record",
-        "name": "PresenceActivity"
-       },
-       "variadic": false,
-       "structured": false,
-       "record": "PresenceActivity",
-       "optional": false
-      }
-     ],
-     "returns": {
-      "kind": "bool"
-     },
-     "async": false,
-     "callback": null,
-     "subscribes": false,
-     "cache": null,
-     "unknownName": null,
-     "throws": [
-      "ArgumentError",
-      "ContextError",
-      "PermissionError",
-      "NotAvailableError",
-      "LimitError"
-     ],
-     "interface": null,
-     "handle": null,
-     "method": null,
-     "dispose": false
-    },
-    {
-     "name": "clear",
-     "path": "presence.clear",
-     "permission": "presence",
-     "contexts": [
-      "mod"
-     ],
-     "feature": "presence.clear",
-     "params": [],
-     "returns": null,
-     "async": false,
-     "callback": null,
-     "subscribes": false,
-     "cache": null,
-     "unknownName": null,
-     "throws": [
-      "ArgumentError",
-      "ContextError",
-      "PermissionError",
-      "NotAvailableError"
-     ],
-     "interface": null,
-     "handle": null,
-     "method": null,
-     "dispose": false
-    },
-    {
-     "name": "options",
-     "path": "presence.options",
-     "permission": "presence",
-     "contexts": [
-      "mod"
-     ],
-     "feature": "presence.options",
-     "params": [],
-     "returns": {
-      "kind": "record",
-      "name": "PresenceOptions"
-     },
-     "async": false,
-     "callback": null,
-     "subscribes": false,
-     "cache": null,
-     "unknownName": null,
-     "throws": [
-      "ArgumentError",
-      "ContextError",
-      "PermissionError",
-      "NotAvailableError"
-     ],
-     "interface": null,
-     "handle": null,
-     "method": null,
-     "dispose": false
-    }
-   ],
-   "filters": [],
-   "events": []
   }
  ],
  "writes": {

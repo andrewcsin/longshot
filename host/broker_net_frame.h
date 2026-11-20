@@ -24,13 +24,13 @@
 
 #include "broker_net.h"
 
-#define BNET_VERSION 1u
+#define BNET_VERSION 2u   /* (2: GRANT carries the local endpoints, OPEN the kind BNET_IPC) */
 #define BNET_HEADER 8u
 #define BNET_PAYLOAD_MAX (16u << 10)
 #define BNET_CHUNK_HEAD 5u                                  /* u32 conn, u8 chunk */
 #define BNET_CHUNK_MAX (BNET_PAYLOAD_MAX - BNET_CHUNK_HEAD)  /* bytes of a message one frame carries */
 #define BNET_FRAME_MAX (BNET_HEADER + BNET_PAYLOAD_MAX)
-#define BNET_ORIGIN_MAX 300u      /* one granted origin's bytes */
+#define BNET_ORIGIN_MAX 300u      /* one granted origin's bytes, and one local endpoint pattern's */
 #define BNET_METHOD_MAX 16u
 #define BNET_PROTOCOLS_MAX 1024u  /* a WebSocket's protocols, "a, b" */
 #define BNET_CLOSE_REASON_MAX 123u   /* a WebSocket close frame's reason (125 bytes less the code) */
@@ -41,8 +41,9 @@ enum { BNET_CHUNK_FIRST = 1, BNET_CHUNK_LAST = 2 };
 enum {
     /* from the game */
     BNET_M_HELLO = 1,     /* u32 version */
-    BNET_M_GRANT = 2,     /* u32 mod, u8 any, u8 lan, u16 n, n x str origin */
-    BNET_M_OPEN = 3,      /* u32 mod, u8 kind, u32 timeout_ms, str url, str method, str protocols, str headers, str body */
+    BNET_M_GRANT = 2,     /* u32 mod, u8 any, u8 lan, u16 n, n x str origin, u16 nipc, nipc x str pattern */
+    BNET_M_OPEN = 3,      /* u32 mod, u8 kind, u32 timeout_ms, str url, str method, str protocols, str headers, str body
+                             (BNET_IPC: url the endpoint, the rest empty) */
     BNET_M_SEND = 4,      /* u8 binary, str data */
     BNET_M_CLOSE = 5,     /* u16 code, str reason */
     /* from the engine */
@@ -83,7 +84,8 @@ static inline int bnet_type_of_link(unsigned t) { return t == BNET_M_HELLO || t 
 static inline size_t bnet_message_max(unsigned t) {
     switch (t) {
     case BNET_M_HELLO: return 4;
-    case BNET_M_GRANT: return 4 + 1 + 1 + 2 + (size_t)BNET_ORIGINS_MAX * (4 + BNET_ORIGIN_MAX);
+    case BNET_M_GRANT: return 4 + 1 + 1 + 2 + (size_t)BNET_ORIGINS_MAX * (4 + BNET_ORIGIN_MAX) + 2 +
+                              (size_t)BNET_IPC_PATTERNS_MAX * (4 + BNET_ORIGIN_MAX);
     case BNET_M_OPEN: return 4 + 1 + 4 + (4 + BNET_URL_MAX) + (4 + BNET_METHOD_MAX) + (4 + BNET_PROTOCOLS_MAX) +
                              (4 + BNET_HEADERS_MAX) + (4 + (size_t)BNET_MESSAGE_MAX);
     case BNET_M_SEND: return 1 + 4 + (size_t)BNET_MESSAGE_MAX;
@@ -213,6 +215,8 @@ typedef struct {
     int any, lan;
     int norigins;
     BNetStr origins[BNET_ORIGINS_MAX];
+    int nipc;
+    BNetStr ipc[BNET_IPC_PATTERNS_MAX];             /* (GRANT) the local endpoints' patterns */
     int kind;
     uint32_t timeout_ms;
     BNetStr url, method, protocols, headers, body;   /* (OPEN) */
@@ -299,6 +303,10 @@ static inline int bnet_msg_parse(uint16_t type, const uint8_t *msg, size_t n, BN
         if (r.bad || m->any > 1 || m->lan > 1 || k > BNET_ORIGINS_MAX) return 0;
         for (unsigned i = 0; i < k; i++) m->origins[i] = bnet_rdstr(&r, BNET_ORIGIN_MAX, 1);
         m->norigins = (int)k;
+        const unsigned ki = bnet_rd16(&r);
+        if (r.bad || ki > BNET_IPC_PATTERNS_MAX) return 0;
+        for (unsigned i = 0; i < ki; i++) m->ipc[i] = bnet_rdstr(&r, BNET_ORIGIN_MAX, 1);
+        m->nipc = (int)ki;
         break;
     }
     case BNET_M_OPEN:
@@ -310,8 +318,10 @@ static inline int bnet_msg_parse(uint16_t type, const uint8_t *msg, size_t n, BN
         m->protocols = bnet_rdstr(&r, BNET_PROTOCOLS_MAX, 1);
         m->headers = bnet_rdstr(&r, BNET_HEADERS_MAX, 2);
         m->body = bnet_rdstr(&r, BNET_MESSAGE_MAX, 0);
-        if (r.bad || (m->kind != BNET_FETCH && m->kind != BNET_WEBSOCKET) || m->timeout_ms > BNET_TIMEOUT_MAX_MS) return 0;
+        if (r.bad || (m->kind != BNET_FETCH && m->kind != BNET_WEBSOCKET && m->kind != BNET_IPC) ||
+            m->timeout_ms > BNET_TIMEOUT_MAX_MS) return 0;
         if (m->kind == BNET_WEBSOCKET && (m->body.n || m->method.n)) return 0;
+        if (m->kind == BNET_IPC && (m->body.n || m->method.n || m->protocols.n || m->headers.n)) return 0;
         break;
     case BNET_M_SEND:
     case BNET_M_DATA:

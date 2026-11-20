@@ -5,6 +5,10 @@ opens it must refuse; and on Linux the engine on a socket pair, which ends the c
 the link through bnet_use_broker to an engine in a child process (the broker's broker_net_serve over a real socket pair)
 with the same refusals, and the game's end of that channel, which never blocks on a broker that does not read.
 
+Also longshot/ipc's local endpoints (host/ipc_endpoint.h): the patterns' grammar, matches, where the engine reaches one,
+that the engine opens only what this build's system mods declare, and on Linux the engine's local connections to a fake
+Unix-socket peer, in-process and through a broker child.
+
 Game-free, and nothing reaches the network: the link cases are refused before an address is looked up, or look up
 localhost alone (which is refused without net.lan).
 
@@ -24,15 +28,102 @@ ROOT = Path(__file__).resolve().parents[1]
 def build(cc, out):
     exe = out / ("broker_net_test" + (".exe" if os.name == "nt" else ""))
     libs = ["-lwinhttp", "-lws2_32"] if os.name == "nt" else ["-lpthread", "-ldl"]
-    subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-D_GNU_SOURCE",
+    subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-D_GNU_SOURCE", "-DBNET_IPC_TEST",
                     "-I", str(ROOT / "host"), str(ROOT / "tests/broker_net_test.c"), str(ROOT / "host/broker_net.c"),
                     "-o", str(exe)] + libs, check=True)
     return exe
 
 
-def run(exe, *args, timeout=60):
-    r = subprocess.run([str(exe)] + list(args), capture_output=True, text=True, timeout=timeout)
+def run(exe, *args, timeout=60, env=None):
+    r = subprocess.run([str(exe)] + list(args), capture_output=True, text=True, timeout=timeout, env=env)
     return r.stdout.strip()
+
+
+# ---- longshot/ipc (host/ipc_endpoint.h): patterns, endpoints, matches, and where the engine reaches one ----
+D = "unix:$XDG_RUNTIME_DIR/discord-ipc-"
+IPC_PATTERNS = [
+    (D + "{0-9}", "ok"),
+    ("unix:$XDG_RUNTIME_DIR/app/com.discordapp.Discord/discord-ipc-{0-9}", "ok"),
+    ("unix:$TMPDIR/snap.discord/discord-ipc-{0-9}", "ok"),
+    ("unix:/tmp/discord-ipc-{0-9}", "ok"),
+    ("unix:$HOME/.x/y", "ok"),
+    ("pipe:discord-ipc-{0-9}", "ok"),
+    ("pipe:a{0-65535}", "ok"),
+    ("unix:/a/...", "ok"),
+    ("unix:relative/x", "refused"),         # (absolute, or one of the three variables)
+    ("unix:$USER/x", "refused"),
+    ("unix:$XDG_RUNTIME_DIR", "refused"),   # (the variable, then "/" and more)
+    ("unix:$XDG_RUNTIME_DIRx/a", "refused"),
+    ("unix:/a//b", "refused"),
+    ("unix:/a/", "refused"),
+    ("unix:/", "refused"),
+    ("unix:/a/../b", "refused"),
+    ("unix:/a/./b", "refused"),
+    ("unix:/a b", "refused"),
+    ("unix:/a\\b", "refused"),
+    ("pipe:a/b", "refused"),
+    ("pipe:", "refused"),
+    ("tcp:127.0.0.1:80", "refused"),
+    ("UNIX:/a", "refused"),
+    ("pipe:a{01-9}", "refused"),            # (no leading 0)
+    ("pipe:a{9-0}", "refused"),
+    ("pipe:a{0-65536}", "refused"),
+    ("pipe:a{0-9", "refused"),
+    ("pipe:a{x-9}", "refused"),
+    ("pipe:{0-1}{0-1}{0-1}{0-1}", "ok"),
+    ("pipe:{0-1}{0-1}{0-1}{0-1}{0-1}", "refused"),   # (at most 4 ranges)
+    ("unix:/" + "a" * 194, "ok"),           # (200 bytes)
+    ("unix:/" + "a" * 195, "refused"),
+]
+IPC_ENDPOINTS = [(D + "0", "ok"), (D + "{0-9}", "refused"), ("pipe:discord-ipc-3", "ok"), ("unix:x", "refused")]
+IPC_MATCHES = [
+    (D + "{0-9}", D + "3", "1"),
+    (D + "{0-9}", D + "10", "0"),
+    (D + "{0-9}", D + "03", "0"),           # (written without a leading 0)
+    (D + "{0-9}", D, "0"),
+    (D + "{0-9}", "unix:$TMPDIR/discord-ipc-3", "0"),
+    (D + "{0-9}", "unix:/run/user/1000/discord-ipc-3", "0"),   # (the variable as written, never its value)
+    ("pipe:a{1-12}b", "pipe:a12b", "1"),
+    ("pipe:a{1-12}b", "pipe:a13b", "0"),
+    ("pipe:a{1-12}b", "pipe:a1b", "1"),
+    ("pipe:x{0-9}{0-9}", "pipe:x12", "1"),  # (a range tries each length: backtracking)
+    ("pipe:x{0-9}{0-9}", "pipe:x1", "0"),
+    ("pipe:x{1-20}1", "pipe:x111", "1"),
+    ("pipe:x{1-20}1", "pipe:x201", "1"),
+    ("pipe:x{1-20}1", "pipe:x21", "1"),
+    ("pipe:x{1-20}1", "pipe:x211", "0"),
+    ("pipe:a", "pipe:a", "1"),
+    ("pipe:a", "pipe:ab", "0"),
+    ("bad", "pipe:a", "0"),
+]
+IPC_WHERE = [   # (endpoint, environment changes, what the engine reaches on Linux)
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": "/run/user/1"}, "ok /run/user/1/a"),
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": "/run/user/1/"}, "ok /run/user/1/a"),
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": None}, "unavailable -"),
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": ""}, "unavailable -"),
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": "rel"}, "unavailable -"),
+    ("unix:$TMPDIR/b/c", {"TMPDIR": "/t"}, "ok /t/b/c"),
+    ("unix:$HOME/.s", {"HOME": "/home/p"}, "ok /home/p/.s"),
+    ("unix:/tmp/a", {}, "ok /tmp/a"),
+    ("unix:$XDG_RUNTIME_DIR/a", {"XDG_RUNTIME_DIR": "/" + "r" * 106}, "failed -"),   # (past a socket's 108 bytes)
+    ("pipe:a", {}, "unavailable -"),        # (a Windows pipe)
+    ("unix:/{0-1}", {}, "failed -"),        # (a pattern, not an endpoint)
+]
+
+
+def system_ipc_patterns():
+    """Every system mod's declared "ipc" (modapi/system/*/mod.json): what the build's list must hold"""
+    import json
+    out = []
+    for man in sorted((ROOT / "modapi" / "system").glob("*/mod.json")):
+        out += json.loads(man.read_text(encoding="utf-8")).get("ipc", [])
+    return out
+
+
+def first_of(pattern):
+    """The endpoint of a pattern with each range at its lower bound"""
+    import re
+    return re.sub(r"\{(\d+)-\d+\}", lambda m: m.group(1), pattern)
 
 
 ORIGINS = [
@@ -234,6 +325,42 @@ def main(argv=None):
         for a, want in HOPS:
             check("hop %s" % " ".join(a), run(exe, "hop", *a), want)
 
+        for p, want in IPC_PATTERNS:
+            check("ipc pattern %s" % p, run(exe, "pattern", p).split(" ")[0], want)
+        for e, want in IPC_ENDPOINTS:
+            check("ipc endpoint %s" % e, run(exe, "endpoint", e), want)
+        for p, e, want in IPC_MATCHES:
+            check("ipc match %s %s" % (p, e), run(exe, "match", p, e), want)
+        if sys.platform.startswith("linux"):
+            for e, changes, want in IPC_WHERE:
+                env = dict(os.environ)
+                for k, v in changes.items():
+                    if v is None:
+                        env.pop(k, None)
+                    else:
+                        env[k] = v
+                check("ipc where %s %r" % (e, changes), run(exe, "where", e, env=env), want)
+        declared = system_ipc_patterns()
+        for p in declared:   # (the build's list is the system mods' own, and nothing else)
+            check("ipc allowed %s" % p, run(exe, "allowed", first_of(p)), "1")
+        for e in ("unix:/etc/passwd", "unix:$XDG_RUNTIME_DIR/bus", "unix:$HOME/.ssh/agent", "pipe:openssh-ssh-agent"):
+            if not any(run(exe, "match", p, e) == "1" for p in declared):
+                check("ipc allowed %s" % e, run(exe, "allowed", e), "0")
+
+        if sys.platform.startswith("linux"):
+            # The engine's local connections to a fake peer, in-process and through a "broker" child; the socket in a
+            # short folder under /tmp (a socket's path is at most 108 bytes: the queue's TMPDIR is longer)
+            for case in ("ipc", "ipcbroker"):
+                short = tempfile.mkdtemp(prefix="lsi", dir="/tmp")
+                try:
+                    env = dict(os.environ, XDG_RUNTIME_DIR=short)
+                    out = run(exe, case, short, env=env, timeout=120)
+                    if not out.splitlines() or not out.splitlines()[-1].startswith("ipc ok"):
+                        failures.append("%s:\n  %s" % (case, out.replace("\n", "\n  ")))
+                finally:
+                    import shutil
+                    shutil.rmtree(short, ignore_errors=True)
+
         def link_answers(what, lines, available):
             refused = {10: "refused", 11: "refused", 12: "refused", 13: "refused", 14: "refused", 15: "address"}
             want = refused if available else {conn: "unavailable" for conn in refused}
@@ -278,7 +405,7 @@ def main(argv=None):
 
         if sys.platform.startswith("linux"):
             out = run(exe, "strict").splitlines()
-            if len(out) != 2 or not out[0].startswith("hello 1 ") or out[1] != "closed":
+            if len(out) != 2 or not out[0].startswith("hello 2 ") or out[1] != "closed":
                 failures.append("strict: want a HELLO answered, then the channel closed at a bad frame: %r" % out)
 
             # One connection's unreadable message fails that connection, never the link
@@ -306,9 +433,10 @@ def main(argv=None):
         print("FAIL: " + f)
     if failures:
         return 1
-    print("broker_net: %d origins, %d grants, %d addresses, %d joins, %d headers, %d methods, %d redirects, %d hops, the "
-          "codec, the link" % (len(ORIGINS), len(GRANTED), len(LOCAL), len(JOIN), len(HEADERS), len(METHODS),
-                               len(REDIRECTS), len(HOPS)))
+    print("broker_net: %d origins, %d grants, %d addresses, %d joins, %d headers, %d methods, %d redirects, %d hops, %d ipc "
+          "patterns, %d ipc matches, the codec, the link, the local connections" % (
+              len(ORIGINS), len(GRANTED), len(LOCAL), len(JOIN), len(HEADERS), len(METHODS), len(REDIRECTS), len(HOPS),
+              len(IPC_PATTERNS), len(IPC_MATCHES)))
     return 0
 
 

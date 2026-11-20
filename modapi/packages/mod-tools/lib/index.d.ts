@@ -54,6 +54,8 @@ export interface Manifest {
   readonly exports?: readonly string[];
   /** The servers the mod talks to: "wss://host[:port]", "https://host[:port]" or "*" (docs/modding/net.md). */
   readonly net?: readonly string[];
+  /** (Longshot's own system mods only) The local endpoints the mod may connect to (docs/modding/ipc.md). */
+  readonly ipc?: readonly string[];
   readonly claims?: readonly string[];
   readonly [field: string]: unknown;
 }
@@ -286,6 +288,10 @@ export interface FakeGameOptions {
   storage?: StorageSnapshot;
   /** The content stage's fake RomFS: its file names (FakeRomfs's mals, tables, flags, actors, maps). */
   romfs?: Partial<Pick<FakeRomfs, "mals" | "tables" | "flags" | "actors" | "maps">>;
+  /** longshot_options.ini's lines a system mod's "legacyOption" settings take once (key -> text). */
+  optionsFile?: { [key: string]: string };
+  /** What longshot/time gameStarted() gives, Unix seconds. */
+  gameStarted?: number;
   /** Claims another mod holds, as `{ camera: "other/mod" }` (spec 9.8). */
   claims?: { [claim: string]: string };
   /** The game can be paused by a mod (game.pause): true, as the game build Longshot knows; false for one without it. */
@@ -557,18 +563,37 @@ export interface FakeNative {
 }
 
 /** The mod's sounds (longshot/audio): nothing is heard, every play is recorded and a voice lasts its sound's length. */
-/** longshot/presence in the fake game (system mods only): Discord's own rules applied, as host/discord_activity.c applies
- *  them (each text cut to 128 bytes at a whole character and left out under 2; a picture that is no art asset's key nor an
- *  https:// link is "longshot"). Nothing is sent. */
-export interface FakePresence {
-  /** What the host would send now; null before any set(), and after clear() */
-  readonly activity: null | { details?: string; state?: string; largeImage: string; largeText?: string; startTimestamp?: number };
-  /** Every call, in order */
-  readonly calls: readonly { frame: number; op: "set" | "clear"; activity?: FakePresence["activity"] }[];
-  /** Whether a Discord client is connected: what set() answers (true until set) */
-  connected: boolean;
-  /** What presence.options() gives: the player's lines of longshot_options.ini (null when not there) and the game's start */
-  setOptions(partial: { text?: string | null; image?: string | null; imageText?: string | null; gameStarted?: number }): void;
+/** A fake program's end of a longshot/ipc connection (lib/fake-ipc.js). */
+export interface FakeIpcConnection {
+  readonly endpoint: string;
+  /** Every piece the mod sent, in order. */
+  readonly received: readonly Uint8Array[];
+  /** True once either side closed it. */
+  readonly closed: boolean;
+  /** The bytes the mod sent, joined. */
+  bytes(): Uint8Array;
+  /** fn(bytes) for each piece the mod sends; fn() when the mod closes it. */
+  on(event: "data", fn: (bytes: Uint8Array) => void): this;
+  on(event: "close", fn: () => void): this;
+  /** Bytes to the mod: its data event, at the next together step. false once closed. */
+  send(bytes: Uint8Array | ArrayLike<number>): boolean;
+  /** The program ends it: the mod's closed fires with error null. */
+  close(): void;
+}
+
+/** longshot/ipc's fake programs: nothing reaches a real socket or pipe. An endpoint is the text the mod connects to,
+ *  its variable left as it is ("unix:$XDG_RUNTIME_DIR/app-ipc-0"). */
+export interface FakeIpc {
+  /** A program listening at the endpoint: onConnect for each connection. close() stops listening. */
+  listen(endpoint: string, onConnect?: (conn: FakeIpcConnection) => void): { close(): void };
+  /** A variable not set: its endpoints close "unavailable". */
+  unset(variable: "$XDG_RUNTIME_DIR" | "$TMPDIR" | "$HOME"): this;
+  /** Which of unix: and pipe: the system has ("linux", the default, or "windows"); the other closes "unavailable". */
+  platform: "linux" | "windows";
+  /** Every endpoint a mod asked for, in order. */
+  readonly attempts: readonly { frame: number; mod: string; endpoint: string }[];
+  /** The connections open now at an endpoint. */
+  connections(endpoint: string): FakeIpcConnection[];
 }
 
 export interface FakeAudio {
@@ -623,9 +648,10 @@ export declare class FakeGame {
   readonly native: FakeNative;
   /** The mod's sounds (longshot/audio). */
   readonly audio: FakeAudio;
-  /** (a system mod's longshot/presence, the Discord status: lib/fake-presence.js) What the host would send Discord now,
-   *  every call, what options() gives (setOptions), and whether a Discord client is connected (what set() answers). */
-  readonly presence: FakePresence;
+  /** longshot_options.ini's lines (key -> text) a system mod's "legacyOption" settings take once, at start(). */
+  optionsFile: { [key: string]: string };
+  /** What longshot/time gameStarted() gives: Unix seconds (options.gameStarted; 1700000000 by default). */
+  gameStarted: number;
   /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
   readonly claims: { readonly [claim: string]: string };
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
@@ -784,6 +810,8 @@ export declare class FakeGame {
   mod(id: string): FakeGame | FakeModStandIn | null;
   /** The fake network (longshot/net): its servers. */
   readonly net: FakeNet;
+  /** The fake programs at local endpoints (longshot/ipc). */
+  readonly ipc: FakeIpc;
   start(): Promise<this>;
   /** Steps every mod of the game: the events in load order, then the together step (calls, events, registries, the
    *  network, workers), the UI's flush and the writes. */

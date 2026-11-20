@@ -507,6 +507,9 @@ int modrt_game_mode(void);
 
 /* A mod that starts: its declared settings' store (host/modapi/storage.c, a store of its own beside the mod's data) opened */
 void modrt_settings_attach(const char *id, const ModManifest *man);
+/* A system mod's settings that name a "legacyOption", with nothing stored yet: the options file's line taken once as the
+   first value (host/modapi/settings.c). After modrt_settings_attach, before the mod's entry runs */
+void modrt_settings_migrate(const char *id, const ModManifest *man);
 /* At the acquire phase after update and the items' events: settings.changed for each running mod's settings that changed
    (the player's, the mod's own, a save's), once a setting */
 void modrt_settings_fire(void);

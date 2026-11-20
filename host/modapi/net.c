@@ -4,14 +4,23 @@
    an exception in the script (connections, message size, the send rate), and its promises and events, settled and
    delivered at the together step of the acquire phase (modnet_frame).
 
+   longshot/ipc (spec 9.4.1, docs/modding/ipc.md) is here too, over the same link and engine: a mod's local endpoints (a
+   Unix socket, a Windows named pipe) that its manifest's "ipc" declares, kind BNET_IPC (the section "longshot/ipc" below).
+
    The link to the engine is opened at the first connect or fetch of any mod (spec 12.7: with no mod using the network,
    nothing starts), and a mod's grant is sent before its first connection. The guide is docs/modding/net.md. */
 #include "together.h"
 #include "broker_net.h"
+#include "ipc_endpoint.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>   /* (GetCurrentProcessId: ipc.pid) */
+#else
+#include <unistd.h>
+#endif
 
 #define NET_EVENTS_A_FRAME 512   /* engine events handled in one frame; the rest wait for the next */
 
@@ -19,7 +28,8 @@ typedef struct Conn {
     struct Conn *next;
     uint32_t conn;
     ModRt *m;
-    int kind;            /* BNET_FETCH, BNET_WEBSOCKET */
+    int kind;            /* BNET_FETCH, BNET_WEBSOCKET, BNET_IPC */
+    int dead;            /* (an ipc connection the engine never got: its "ipc-closed" is delivered at the next frame) */
     uint32_t promise;    /* until opened (a WebSocket) or done (a fetch); 0 after */
     int opened;
     char *url;
@@ -37,6 +47,10 @@ typedef struct NetMod {
     int granted;         /* its grant was sent */
     int64_t window;      /* the second its sends are counted in */
     size_t sent;
+    int64_t ipc_window;  /* (longshot/ipc) the second its ipc sends are counted in, and their bytes */
+    size_t ipc_sent;
+    int64_t tries[BNET_IPC_CONNECTS];   /* (longshot/ipc) when its last connect attempts were made (ms), a ring */
+    int ntries;
 } NetMod;
 
 static BNetLink *link_;
@@ -65,7 +79,7 @@ static NetMod *netmod_of(ModRt *m, int make) {
 
 static int conns_of(const ModRt *m) {
     int k = 0;
-    for (Conn *c = conns; c; c = c->next) k += c->m == m;
+    for (Conn *c = conns; c; c = c->next) k += c->m == m && c->kind != BNET_IPC;   /* (ipc's are counted apart) */
     return k;
 }
 
@@ -101,9 +115,11 @@ static int ready(ModRt *m, NetMod *n) {
     if (!link_) return 0;
     if (!n->granted) {
         const ModRt *g = m->parent ? m->parent : m;
+        /* (its local endpoints too, longshot/ipc: its manifest's "ipc", while it holds the permission) */
+        const int ipc = (g->granted >> LSAPI_PERM_IPC & 1u) && g->man && g->man->nipc;
         n->granted = bnet_grant(link_, n->no, (g->granted >> LSAPI_PERM_NET_ANY & 1u) != 0,
                                 (g->granted >> LSAPI_PERM_NET_LAN & 1u) != 0, (const char *const *)g->origins,
-                                g->norigins);
+                                g->norigins, ipc ? (const char *const *)g->man->ipc : NULL, ipc ? g->man->nipc : 0);
     }
     return n->granted;
 }
@@ -428,6 +444,193 @@ static JSValue n_limits(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     return o;
 }
 
+/* ---- longshot/ipc (spec 9.4.1, docs/modding/ipc.md): a local endpoint, kind BNET_IPC ----
+   A Connection is had at once (ipcConnect gives its number, no promise): the engine's OPENED makes it connected
+   ("ipc-open"), its bytes come as "ipc-data", and its one CLOSED as "ipc-closed" (reason, error: null when the other end
+   ended it). The mod's own close() is its release: nothing is delivered after it. modapi/together/runtime.js holds the
+   handle's rules (StaleHandleError after close()); here are the checks that matter (the permission, the declared
+   endpoints, the limits), which the engine makes again. */
+
+static JSValue ipc_in_mod_only(ModRt *m, const char *what) {
+    return modrt_throw(m, LSAPI_E_CONTEXT, NULL, NULL, "longshot/ipc %s: a worker has no IPC; its mod has", what);
+}
+
+static int ipc_conns_of(const ModRt *m) {
+    int k = 0;
+    for (Conn *c = conns; c; c = c->next) k += c->m == m && c->kind == BNET_IPC;
+    return k;
+}
+
+static int64_t ms_now(void) { return hos_now_ns() / 1000000LL; }
+
+/* The attempt rate: one more connect now, or 0 (BNET_IPC_CONNECTS in BNET_IPC_CONNECTS_WINDOW_MS) */
+static int ipc_try_ok(NetMod *n) {
+    const int64_t now = ms_now();
+    if (n->ntries == BNET_IPC_CONNECTS) {   /* (the ring full: its oldest must be out of the window) */
+        int oldest = 0;
+        for (int i = 1; i < n->ntries; i++)
+            if (n->tries[i] < n->tries[oldest]) oldest = i;
+        if (now - n->tries[oldest] < (int64_t)BNET_IPC_CONNECTS_WINDOW_MS) return 0;
+        n->tries[oldest] = now;
+        return 1;
+    }
+    n->tries[n->ntries++] = now;
+    return 1;
+}
+
+static JSValue n_ipc_connect(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return ipc_in_mod_only(m, "connect()");
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/ipc connect(): the endpoint is a string");
+    if (!(m->granted >> LSAPI_PERM_IPC & 1u) || !m->man || !m->man->nipc)
+        return modrt_throw(m, LSAPI_E_PERMISSION, "ipc", NULL, "longshot/ipc connect() needs the permission \"ipc\" and the "
+                           "endpoints in mod.json's \"ipc\" (Longshot's own built-in mods only, for now)");
+    const char *e = JS_ToCString(cx, argv[0]);
+    if (!e) return JS_EXCEPTION;
+    JSValue r = JS_UNDEFINED;
+    NetMod *n = netmod_of(m, 1);
+    Conn *c = NULL;
+    if (!n) {
+        r = JS_ThrowOutOfMemory(cx);
+    } else if (strlen(e) > IPC_ENDPOINT_MAX || !ipc_endpoint_ok(e)) {
+        r = modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/ipc connect(): \"%.200s\" is not an endpoint "
+                        "(\"unix:<path>\" or \"pipe:<name>\", a number in place of each range)", e);
+    } else if (!ipc_endpoint_in((const char *const *)m->man->ipc, m->man->nipc, e)) {
+        r = modrt_throw(m, LSAPI_E_PERMISSION, "ipc", NULL, "longshot/ipc connect(): %s does not declare \"%.200s\" (its "
+                        "mod.json's \"ipc\" names the endpoints it may reach)", m->id, e);
+    } else if (ipc_conns_of(m) >= BNET_IPC_CONNECTIONS) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/ipc connect(): a mod has %d connections at once",
+                        BNET_IPC_CONNECTIONS);
+    } else if (!ipc_try_ok(n)) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/ipc connect(): more than %d attempts in %u s",
+                        BNET_IPC_CONNECTS, BNET_IPC_CONNECTS_WINDOW_MS / 1000);
+    } else if (!(c = (Conn *)calloc(1, sizeof *c)) || !(c->url = (char *)malloc(strlen(e) + 1))) {
+        free(c);
+        c = NULL;
+        r = JS_ThrowOutOfMemory(cx);
+    } else {
+        strcpy(c->url, e);
+        c->m = m, c->kind = BNET_IPC;
+        do c->conn = ++next_conn;
+        while (!c->conn);
+        c->next = conns;
+        conns = c;
+        /* (no engine, or the link refused the open: closed at the next frame, as "unavailable", never thrown) */
+        if (!ready(m, n) || !bnet_open(link_, n->no, c->conn, BNET_IPC, e, NULL, NULL, NULL, NULL, 0, BNET_IPC_TIMEOUT_MS))
+            c->dead = 1;
+        r = JS_NewUint32(cx, c->conn);
+    }
+    JS_FreeCString(cx, e);
+    return r;
+}
+
+static JSValue n_ipc_send(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return ipc_in_mod_only(m, "send()");
+    uint32_t id = 0;
+    if (argc < 2 || JS_ToUint32(cx, &id, argv[0])) return JS_EXCEPTION;
+    if (JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8)
+        return modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "connection send(): sends a Uint8Array");
+    Conn *c = conn_of(m, id);
+    if (!c || c->kind != BNET_IPC || c->dead) return JS_FALSE;   /* (it has closed: its "ipc-closed" says why) */
+    size_t len = 0;
+    uint8_t *p = JS_GetUint8Array(cx, &len, argv[1]);
+    if (!p && JS_HasException(cx)) return JS_EXCEPTION;
+    if (len > BNET_IPC_MESSAGE_MAX)
+        return modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "connection send(): at most %u bytes a send", BNET_IPC_MESSAGE_MAX);
+    NetMod *n = netmod_of(m, 0);
+    if (!n) return JS_FALSE;
+    const int64_t sec = hos_now_ns() / 1000000000LL;
+    if (n->ipc_window != sec) n->ipc_window = sec, n->ipc_sent = 0;
+    if (n->ipc_sent + len > BNET_IPC_RATE)
+        return modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "connection send(): more than %u bytes a second sent (wait for the "
+                           "next frames)", BNET_IPC_RATE);
+    n->ipc_sent += len;
+    if (!link_ || !bnet_send(link_, c->conn, 1, p ? p : (const uint8_t *)"", len)) {
+        c->dead = 1;   /* (the link has gone: closed at the next frame) */
+        return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+static JSValue n_ipc_close(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return ipc_in_mod_only(m, "close()");
+    uint32_t id = 0;
+    if (argc < 1 || JS_ToUint32(cx, &id, argv[0])) return JS_EXCEPTION;
+    Conn *c = conn_of(m, id);
+    if (c && c->kind == BNET_IPC) {
+        if (link_ && !c->dead) bnet_close(link_, c->conn, 1000, "");
+        conn_drop(c);   /* (released: what the engine still says of it is dropped, on_event finds no Conn) */
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue n_ipc_connected(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    uint32_t id = 0;
+    if (argc < 1 || JS_ToUint32(cx, &id, argv[0])) return JS_EXCEPTION;
+    Conn *c = conn_of(m, id);
+    return JS_NewBool(cx, c && c->kind == BNET_IPC && c->opened && !c->dead);
+}
+
+static JSValue n_ipc_limits(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    JSValue o = JS_NewObject(cx);
+    if (JS_IsException(o)) return o;
+    JS_DefinePropertyValueStr(cx, o, "connections", JS_NewInt32(cx, BNET_IPC_CONNECTIONS), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(cx, o, "messageBytes", JS_NewInt64(cx, BNET_IPC_MESSAGE_MAX), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(cx, o, "bytesPerSecond", JS_NewInt64(cx, BNET_IPC_RATE), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(cx, o, "connectsPer10s", JS_NewInt32(cx, BNET_IPC_CONNECTS), JS_PROP_ENUMERABLE);
+    return o;
+}
+
+static JSValue n_ipc_pid(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+#ifdef _WIN32
+    return JS_NewInt64(cx, (int64_t)GetCurrentProcessId());
+#else
+    return JS_NewInt64(cx, (int64_t)getpid());
+#endif
+}
+
+/* (an ipc connection's end, to the mod: its one "ipc-closed". The Conn is dropped first: what the mod's listener does
+   (connect again, at once) sees it gone, and counts it out of the mod's connections) */
+static void ipc_closed(Conn *c, const char *reason, const char *error) {
+    ModRt *m = c->m;
+    JSValue args[3] = {JS_NewUint32(m->cx, c->conn), JS_NewString(m->cx, reason ? reason : ""),
+                       error ? JS_NewString(m->cx, error) : JS_NULL};
+    conn_drop(c);
+    modtogether_deliver(m, "ipc-closed", 3, args);
+}
+
+static void ipc_event(Conn *c, BNetEvent *ev) {
+    ModRt *m = c->m;
+    switch (ev->type) {
+    case BNET_EV_OPENED:
+        if (ev->result == BNET_OK && !c->opened) {
+            c->opened = 1;
+            JSValue a = JS_NewUint32(m->cx, c->conn);
+            modtogether_deliver(m, "ipc-open", 1, &a);
+        }
+        break;   /* (a refused open: its CLOSED follows and says why) */
+    case BNET_EV_DATA: {
+        JSValue args[2] = {JS_NewUint32(m->cx, c->conn),
+                           JS_NewUint8ArrayCopy(m->cx, ev->data ? ev->data : (const uint8_t *)"", ev->len)};
+        modtogether_deliver(m, "ipc-data", 2, args);
+        break;
+    }
+    case BNET_EV_CLOSED:
+        ipc_closed(c, ev->reason, ev->result == BNET_OK ? NULL : bnet_result_name(ev->result));   /* (drops it) */
+        break;
+    }
+}
+
 int modnet_define(ModRt *m, JSValueConst native) {
     JSContext *cx = m->cx;
     static const struct {
@@ -435,7 +638,9 @@ int modnet_define(ModRt *m, JSValueConst native) {
         JSCFunction *fn;
         int length;
     } fns[] = {{"netConnect", n_connect, 2}, {"netFetch", n_fetch, 5}, {"netSend", n_send, 2}, {"netClose", n_close, 3},
-               {"netLimits", n_limits, 0}};
+               {"netLimits", n_limits, 0},
+               {"ipcConnect", n_ipc_connect, 1}, {"ipcSend", n_ipc_send, 2}, {"ipcClose", n_ipc_close, 1},
+               {"ipcConnected", n_ipc_connected, 1}, {"ipcLimits", n_ipc_limits, 0}, {"ipcPid", n_ipc_pid, 0}};
     int ok = 1;
     for (size_t i = 0; ok && i < sizeof fns / sizeof *fns; i++)
         ok = JS_DefinePropertyValueStr(cx, native, fns[i].name, JS_NewCFunction(cx, fns[i].fn, fns[i].name, fns[i].length),
@@ -498,6 +703,10 @@ static void on_event(BNetEvent *ev) {
     if (!c) return;   /* (closed and forgotten already) */
     ModRt *m = c->m;
     JS_UpdateStackTop(m->rt);
+    if (c->kind == BNET_IPC) {
+        ipc_event(c, ev);
+        return;
+    }
     switch (ev->type) {
     case BNET_EV_OPENED:
         if (ev->result != BNET_OK) {
@@ -574,6 +783,13 @@ static void on_event(BNetEvent *ev) {
 }
 
 void modnet_frame(void) {
+    for (Conn *c = conns, *next; c; c = next) {   /* (ipc connections the engine never got: closed now, to their mod) */
+        next = c->next;
+        if (c->kind == BNET_IPC && c->dead) {
+            JS_UpdateStackTop(c->m->rt);
+            ipc_closed(c, "the network engine is not available here", bnet_result_name(BNET_E_UNAVAILABLE));   /* (drops it) */
+        }
+    }
     if (!link_) return;
     for (int i = 0; i < NET_EVENTS_A_FRAME; i++) {
         BNetEvent ev;
@@ -582,8 +798,21 @@ void modnet_frame(void) {
         if (r == 0) break;
         if (r < 0) {   /* (the engine has gone: every connection with it) */
             hos_log_at(MODRT_LOG_WARN, "mods' network: the engine has gone: every socket and request ends");
-            while (conns) {
-                Conn *c = conns;
+            for (NetMod *n = nmods; n; n = n->next) n->granted = 0;   /* (sent again on the next link) */
+            bnet_link_close(link_);   /* (never waits: the engine's threads end on their own, host/broker_net.h) */
+            link_ = NULL;
+            retry_at = hos_now_ns() + NET_RETRY_NS;   /* (the next connect or fetch, 10 s on, opens a new one) */
+            /* (the link gone first: a listener that connects again at once gets a connection closed at the next frame) */
+            Conn *gone = conns;
+            conns = NULL;
+            while (gone) {
+                Conn *c = gone;
+                gone = c->next;
+                c->next = conns, conns = c;   /* (back in the list: conn_drop takes it out) */
+                if (c->kind == BNET_IPC) {
+                    ipc_closed(c, "the network engine has gone", bnet_result_name(BNET_E_UNAVAILABLE));   /* (drops it) */
+                    continue;
+                }
                 if (c->kind == BNET_WEBSOCKET && c->opened) {
                     JSValue args[4] = {JS_NewUint32(c->m->cx, c->conn), JS_NewInt32(c->m->cx, 1006), JS_NewString(c->m->cx, ""),
                                        JS_NewString(c->m->cx, "the network engine has gone")};
@@ -593,10 +822,6 @@ void modnet_frame(void) {
                 }
                 conn_drop(c);
             }
-            for (NetMod *n = nmods; n; n = n->next) n->granted = 0;   /* (sent again on the next link) */
-            bnet_link_close(link_);   /* (never waits: the engine's threads end on their own, host/broker_net.h) */
-            link_ = NULL;
-            retry_at = hos_now_ns() + NET_RETRY_NS;   /* (the next connect or fetch, 10 s on, opens a new one) */
             return;
         }
         on_event(&ev);
@@ -623,7 +848,7 @@ void modnet_gone(ModRt *m) {
     for (NetMod **pp = &nmods; *pp; pp = &(*pp)->next)
         if ((*pp)->m == m) {
             NetMod *n = *pp;
-            if (link_ && n->granted) bnet_grant(link_, n->no, 0, 0, NULL, 0);
+            if (link_ && n->granted) bnet_grant(link_, n->no, 0, 0, NULL, 0, NULL, 0);
             *pp = n->next;
             free(n);
             break;

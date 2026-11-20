@@ -1,4 +1,4 @@
-// longshot/mods, longshot/net and longshot/worker: the modules through which a mod works with other mods, the network
+// longshot/mods, longshot/net, longshot/ipc and longshot/worker: the modules through which a mod works with other mods, the network
 // and its own workers (Modding API spec 7.4, 9.4, 9.8), in JavaScript, run inside each mod's own runtime. It is the source
 // of truth for both places it runs:
 //
@@ -15,7 +15,7 @@
 //           refused here is refused again there
 //   api     { longshot }: the runtime's own (frozen) object of the module "longshot" (the error classes)
 //
-// and returns { "longshot/mods": ..., "longshot/net": ..., "longshot/worker": ... }: the modules' objects by specifier,
+// and returns { "longshot/mods": ..., "longshot/net": ..., "longshot/ipc": ..., "longshot/worker": ... }: the modules' objects by specifier,
 // frozen, whose own members are their exports (and the object itself their default).
 //
 // The host delivers what arrives (another mod's event, a registry's change, a socket's message, a worker's message) by
@@ -110,6 +110,7 @@
   const onRegistry = new MapC();   // registry name -> emitter
   const sockets = new MapC();      // socket id -> its state
   const workers = new MapC();      // worker id -> its state
+  const links = new MapC();        // ipc connection id -> its state
   const parent = inWorker ? emitter("parent.message") : null;
 
   native.onDeliver(function deliver(kind, a, b, c, d) {
@@ -141,6 +142,30 @@
       s.message.clear();
       s.closed.deliver(freezeOne({ code: b, reason: c, error: d }));
       s.closed.clear();
+      return;
+    }
+    case "ipc-open": {   // (connection id)
+      const k = links.get(a);
+      if (k)
+        k.connected = true;
+      return;
+    }
+    case "ipc-data": {   // (connection id, bytes)
+      const k = links.get(a);
+      if (k)
+        k.data.deliver(b);
+      return;
+    }
+    case "ipc-closed": {   // (connection id, reason, error or null)
+      const k = links.get(a);
+      if (!k)
+        return;
+      k.connected = false;
+      k.open = false;
+      links.delete(a);
+      k.data.clear();
+      k.closed.deliver(freezeOne({ reason: b, error: c }));
+      k.closed.clear();
       return;
     }
     case "worker-message": {   // (worker id, value)
@@ -478,6 +503,60 @@
 
   const net = { connect, fetch, limits: freezeOne(native.netLimits()) };
 
+  // ---- longshot/ipc (spec 9.4.1) ----
+
+  // A Connection: a mod's resource (the spec's handle grammar, 9.2.1): close() is its release ([Symbol.dispose] too),
+  // after which its other members throw StaleHandleError and nothing more is heard of it
+  function connectionOf(id, endpoint) {
+    const k = { released: false, open: true, connected: false, data: emitter("connection data"),
+      closed: emitter("connection closed") };
+    links.set(id, k);
+    function live(what) {
+      if (k.released)
+        throw new L.StaleHandleError("connection " + what + ": the connection was closed by its mod (close())", {});
+    }
+    function close() {
+      if (k.released)
+        return;
+      k.released = true;
+      k.open = false;
+      links.delete(id);
+      k.data.clear();
+      k.closed.clear();
+      native.ipcClose(id);
+    }
+    const c = {
+      endpoint,
+      send(bytes) {
+        live("send()");
+        if (!(bytes instanceof Uint8ArrayC))
+          throw argError("connection send()", "sends a Uint8Array");
+        if (!k.open)
+          return false;
+        return native.ipcSend(id, bytes);
+      },
+      connected() {
+        live("connected()");
+        return k.open && native.ipcConnected(id);
+      },
+      close,
+      data: freezeOne({ on(fn, o) { live("data.on()"); return k.data.event.on(fn, o); } }),
+      closed: freezeOne({ on(fn, o) { live("closed.on()"); return k.closed.event.on(fn, o); } }),
+    };
+    if (DISPOSE)
+      define(c, DISPOSE, { value: close });
+    return freezeOne(c);
+  }
+
+  function ipcConnect(endpoint) {
+    if (inWorker)
+      throw contextError("longshot/ipc connect()", "a worker has no IPC; its mod has");
+    text("longshot/ipc connect()", endpoint, "the endpoint");
+    return connectionOf(native.ipcConnect(endpoint), endpoint);
+  }
+
+  const ipc = { connect: ipcConnect, limits: freezeOne(native.ipcLimits()), pid: native.ipcPid() };
+
   // ---- longshot/worker (spec 7.4) ----
 
   function start(path) {
@@ -524,6 +603,7 @@
   return {
     "longshot/mods": freezeOne(mods),
     "longshot/net": freezeOne(net),
+    "longshot/ipc": freezeOne(ipc),
     "longshot/worker": freezeOne(worker),
   };
 })

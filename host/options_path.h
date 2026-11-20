@@ -3,7 +3,7 @@
    the game as before. Paths are UTF-8. */
 #pragma once
 /* Chooses the file from the game's command line and HOS_OPTIONS_FILE: at the very start of main, before anything reads it
-   (the crash window's helper, the Discord status, the renderer). Nothing is moved or made; once a process */
+   (the crash window's helper, the renderer). Nothing is moved or made; once a process */
 void hos_options_choose(int argc, char **argv);
 /* The file's path: "" before hos_options_choose or when none could be chosen (no file: every setting at its default) */
 const char *hos_options_file(void);

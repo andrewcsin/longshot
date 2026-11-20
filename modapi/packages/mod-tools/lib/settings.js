@@ -149,8 +149,14 @@ function readSetting(x) {
       return `${what}: "${field}" is not a field of a ${x.type}`;
   if (x.unit !== undefined && !textOk(x.unit, LIMITS.unit))
     return `${what}: "unit" is text of 1 to ${LIMITS.unit} bytes`;
+  // (a system mod's setting that was a line of longshot_options.ini: host/mod_manifest.c's legacyOption; fake-game.js
+  //  refuses it in a mod that is not one of Longshot's own)
+  if (x.legacyOption !== undefined && (typeof x.legacyOption !== "string" || !/^[a-z0-9_]{1,64}$/.test(x.legacyOption)))
+    return `${what}: "legacyOption" is an options file key (a-z, 0-9 and _, at most 64)`;
+  if (x.legacyOption !== undefined && !["toggle", "text", "number"].includes(x.type))
+    return `${what}: "legacyOption" is for a toggle, a text or a number`;
   const s = { id: x.id, type: x.type, label: x.label, help: x.help ?? null, scope: x.scope ?? "profile",
-    restart: x.restart === true, secret: x.secret === true, unit: x.unit ?? null };
+    restart: x.restart === true, secret: x.secret === true, unit: x.unit ?? null, legacyOption: x.legacyOption ?? null };
   const def = x.default;
   switch (x.type) {
     case "toggle":

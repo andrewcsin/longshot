@@ -38,7 +38,6 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "debug_tools": "&opts.debug_tools",
     "descriptor_reuse": "&opts.descriptor_reuse",
     "disable_camera_centering": "&opts.disable_camera_centering",
-    "discord_status": "&opts.discord",
     "dispatches_line": "&opts.fps_dev_show[3]",
     "dlss": "&opts.dlss",
     "dlss_model": "&opts.dlss_model",
@@ -133,6 +132,12 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "write-backs_line": "&opts.fps_dev_show[10]",
 }
 
+# (keys a row that is gone used: never given to another row, so a player's old line is never read as something else)
+RETIRED = {
+    "discord_status": "the Discord status (2026-11-20, mods/ipc): system/discord's own setting now, its old line carried "
+                      "over once by the setting's legacyOption (docs/modding/system-mods.md#the-discord-status)",
+}
+
 
 def fail(message):
     print("FAIL: " + message)
@@ -179,6 +184,10 @@ def main():
     gone = sorted(set(FROZEN) - set(keys))
     if gone:
         fail("keys players' files hold are gone or changed (their values would be lost): %s" % gone)
+    reused = sorted(set(keys) & set(RETIRED))
+    if reused or set(FROZEN) & set(RETIRED):
+        fail("retired keys are never used again (a player's old line would be read as another row's): %s" %
+             (reused or sorted(set(FROZEN) & set(RETIRED))))
     new = sorted(set(keys) - set(FROZEN))
     if new:
         fail("new keys: add them to FROZEN in this file, on purpose: %s" % new)

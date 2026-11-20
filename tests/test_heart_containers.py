@@ -1,5 +1,5 @@
-"""The pieces of heart Link found in all (host/oot_heart_containers.c: player.state()'s heartPieces, which the Discord
-status shows): 4 * (hearts - 3 - boss containers taken) + pieces held, the containers' ids read from the map files.
+"""The pieces of heart Link found in all (host/oot_heart_containers.c: player.state()'s heartPieces, which the
+built-in Discord status shows): 4 * (hearts - 3 - boss containers taken) + pieces held, the containers' ids read from the map files.
 
 No game file: the SARC (Pack/ZsDic.pack.zs's dictionaries) and the BYML map files (an Actors list of dictionaries with
 Gyaml and Hash) are made here, in both byte orders, with made-up names and ids. The readers find the named file and the

@@ -1,21 +1,19 @@
 /* (longshot) The network broker (broker.h, docs/dev/reference/sandbox.md#the-broker): a process of its own that the game starts before it
    confines itself (host/sandbox_linux.c), the same executable started as `longshot --broker <fd> <game folder>`, which main()
-   hands here first thing so it starts nothing of the game. It holds what the confined game may not: Discord's local socket,
-   the network (a crash report, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
+   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a crash report, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
    over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and one more for each child the game asks
-   one for (the crash window's helper). It ends when every channel and stream it serves has closed: after the game and its
+   one for (the crash window's helper). It ends when every channel it serves has closed: after the game and its
    crash window are gone. It is not confined itself yet (a Landlock of its own is for later); what it does is limited by
    what it takes:
-   - Discord: a stream relayed frame by frame, the game's side checked (the handshake and SET_ACTIVITY only), at most 2;
    - a crash report: to the crash_reports= address of the game folder's longshot_version.txt, read here before the game was
      confined (never an address a client names), https only, no redirect, a plain file of at most 8 MiB, 3 a run, one at a
      time;
    - opening: https links under the crash window's issue address and Longshot's pages; folders and .txt/.json/.log files
      under the game folder's logs/ and bug-reports/; at most one a second;
    - a systemd scope: for the process that asks (the kernel says which, SCM_CREDENTIALS) and the broker itself;
-   - mods' network (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the engine serves
-     on a thread of the broker's with every check it makes in-process (grants, the address rule and its pinning, limits);
-     libcurl is loaded at the first;
+   - mods' network and local IPC (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the
+     engine serves on a thread of the broker's with every check it makes in-process (grants, the address rule and its
+     pinning, the endpoints the build's own mods declare, limits); libcurl is loaded at the first WebSocket or fetch;
    - the session bus: a socket of the broker's (host/broker_dbus.c) that lets the screensaver's inhibit and gamemode's calls
      through to the real bus, and nothing else;
    - a performance summary: to the stamp's perf_reports= address, as the crash report goes, at most 64 a run, one at a time;
@@ -55,7 +53,6 @@
 extern char **environ;
 
 #define CHANNELS_MAX 8
-#define STREAMS_MAX 2
 #define CURL_OUT_MAX (64u << 10)
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
 
@@ -253,18 +250,6 @@ char **hos_broker_exec_env(char **envp) {
     return out;
 }
 
-int hos_broker_discord_open(int index) {
-    if (index < 0 || index > 9 || !hos_broker_running()) return -1;
-    const uint8_t i = (uint8_t)index;
-    int fd = -1;
-    const int r = request(BROKER_DISCORD_OPEN, &i, 1, -1, NULL, 0, NULL, &fd, 3000);
-    if (r != BROKER_OK) {
-        if (fd >= 0) close(fd);
-        return -1;
-    }
-    return fd;
-}
-
 int hos_broker_open(const char *what) {
     if (!hos_broker_running()) return -1;
     const size_t n = what ? strlen(what) : 0;
@@ -360,10 +345,6 @@ int hos_broker_net_channel(void) {
 
 /* ===================================================== the broker ===================================================== */
 typedef struct {
-    int gfd, dfd;   /* the game's side (a stream pair's end), Discord's socket */
-    BrokerDiscordReader from_game, from_discord;
-} Stream;
-typedef struct {
     pid_t pid;
     int reaped;
     int out, channel;   /* curl's output, the channel to answer */
@@ -381,7 +362,6 @@ pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out);
 #endif
 
 static int channels[CHANNELS_MAX];
-static Stream streams[STREAMS_MAX];
 enum { JOB_CRASH = 0, JOB_PERF = 1, JOBS = 2 };
 static Send jobs[JOBS] = {{0, 0, -1, -1, 0, NULL, 0, BROKER_CRASH_SEND}, {0, 0, -1, -1, 0, NULL, 0, BROKER_PERF_SEND}};
 #define job jobs[JOB_CRASH]
@@ -390,7 +370,6 @@ static int64_t saved_at;
 static int sends, scoped_self, game_pid, self_pid;
 static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
 static int net_serving;         /* (atomic) a net channel is being served */
-static char pinned_id[24];   /* (the Discord application id of the first handshake: broker_discord_check) */
 static int64_t opened_at;
 static char reports[1024], perf_reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
 static const char longshot_pages[] = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
@@ -453,30 +432,6 @@ static void drop_channel(int i) {
     channels[i] = -1;
 }
 
-static int discord_connect(int index) {
-    const char *dir = getenv("XDG_RUNTIME_DIR");
-    if (!dir) dir = getenv("TMPDIR");
-    if (!dir) dir = "/tmp";
-    static const char *const subs[] = {"", "app/com.discordapp.Discord/", "snap.discord/"};   /* (as host/discord_rpc.c) */
-    for (size_t s = 0; s < sizeof subs / sizeof *subs; s++) {
-        struct sockaddr_un a;
-        memset(&a, 0, sizeof a);
-        a.sun_family = AF_UNIX;
-        if (snprintf(a.sun_path, sizeof a.sun_path, "%s/%sdiscord-ipc-%d", dir, subs[s], index) >= (int)sizeof a.sun_path) continue;
-        const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (fd < 0) return -1;
-        if (!connect(fd, (struct sockaddr *)&a, sizeof a)) return fd;
-        close(fd);
-    }
-    return -1;
-}
-static void stream_close(Stream *s) {
-    if (s->gfd >= 0) close(s->gfd);
-    if (s->dfd >= 0) close(s->dfd);
-    free(s->from_game.body), free(s->from_discord.body);
-    memset(s, 0, sizeof *s);
-    s->gfd = s->dfd = -1;
-}
 static int write_all_file(int fd, const char *p, size_t n) {
     while (n) {
         const ssize_t w = write(fd, p, n);
@@ -485,59 +440,6 @@ static int write_all_file(int fd, const char *p, size_t n) {
         p += w, n -= (size_t)w;
     }
     return 1;
-}
-static int write_all(int fd, const uint8_t *p, size_t n) {
-    while (n) {
-        const ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
-        if (w < 0 && errno == EINTR) continue;
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            struct pollfd q = {fd, POLLOUT, 0};
-            if (poll(&q, 1, 2000) <= 0) return 0;
-            continue;
-        }
-        if (w <= 0) return 0;
-        p += w, n -= (size_t)w;
-    }
-    return 1;
-}
-/* bytes from one side of a stream, passed on frame by frame: 0 when the stream is to close */
-static int stream_pump(Stream *s, int from_game) {
-    uint8_t chunk[4096];
-    const int from = from_game ? s->gfd : s->dfd, to = from_game ? s->dfd : s->gfd;
-    BrokerDiscordReader *r = from_game ? &s->from_game : &s->from_discord;
-    const ssize_t got = recv(from, chunk, sizeof chunk, MSG_DONTWAIT);
-    if (got < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-    if (got == 0) return 0;
-    size_t at = 0;
-    while (at < (size_t)got) {
-        int done = 0;
-        at += broker_discord_feed(r, chunk + at, (size_t)got - at, &done);
-        if (done < 0) return 0;
-        if (!done) continue;
-        if (broker_discord_check(from_game, r->op, r->body, r->len, pinned_id) != BROKER_DISCORD_PASS) return 0;
-        if (!write_all(to, r->head, 8) || !write_all(to, r->body, r->len)) return 0;
-        broker_discord_next(r);
-    }
-    return 1;
-}
-static int discord_open(int index) {
-    int slot = -1;
-    for (int i = 0; i < STREAMS_MAX && slot < 0; i++)
-        if (streams[i].gfd < 0) slot = i;
-    if (slot < 0) return -BROKER_E_BUSY;
-    const int d = discord_connect(index);
-    if (d < 0) return -BROKER_E_NONE;
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return close(d), -BROKER_E_FAILED;
-    Stream *s = &streams[slot];
-    s->from_game.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX);
-    s->from_discord.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX);
-    s->gfd = pair[0], s->dfd = d;
-    /* (non-blocking both: a side that stops reading costs the broker at most write_all's 2 s, then its stream) */
-    fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
-    fcntl(d, F_SETFL, fcntl(d, F_GETFL) | O_NONBLOCK);
-    if (!s->from_game.body || !s->from_discord.body) return stream_close(s), close(pair[1]), -BROKER_E_FAILED;
-    return pair[1];
 }
 
 BROKER_FN int open_thing(const uint8_t *what, size_t n) {
@@ -800,7 +702,7 @@ static void serve(int i, uint8_t *buf) {
     case BROKER_HELLO: {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
-        broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_DISCORD_OPEN) | (1u << BROKER_OPEN) |
+        broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_OPEN) |
                                    (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE) | (1u << BROKER_NET_CHANNEL) |
                                    (1u << BROKER_DBUS_PROXY) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
@@ -820,12 +722,6 @@ static void serve(int i, uint8_t *buf) {
             reply(c, f.type, BROKER_OK, NULL, 0, pair[1]);
             close(pair[1]);
         }
-        break;
-    }
-    case BROKER_DISCORD_OPEN: {
-        const int r = f.length == 1 && f.payload[0] <= 9 ? discord_open(f.payload[0]) : -BROKER_E_FRAME;
-        reply(c, f.type, r >= 0 ? BROKER_OK : -r, NULL, 0, r >= 0 ? r : -1);
-        if (r >= 0) close(r);
         break;
     }
     case BROKER_OPEN: reply(c, f.type, open_thing(f.payload, f.length), NULL, 0, -1); break;
@@ -926,7 +822,6 @@ int hos_broker_main(int argc, char **argv) {
     self_pid = (int)getpid();
     signal(SIGPIPE, SIG_IGN);
     for (int i = 0; i < CHANNELS_MAX; i++) channels[i] = -1;
-    for (int i = 0; i < STREAMS_MAX; i++) streams[i].gfd = streams[i].dfd = -1;
     for (int j = 0; j < JOBS; j++) jobs[j].out = jobs[j].channel = -1;
     fcntl(first, F_SETFD, FD_CLOEXEC);
     add_channel(first);
@@ -934,16 +829,10 @@ int hos_broker_main(int argc, char **argv) {
     read_policy(argv[3]);
     static uint8_t buf[BUF_CAP];
     for (;;) {
-        struct pollfd p[CHANNELS_MAX + 2 * STREAMS_MAX + JOBS];
-        int who[CHANNELS_MAX + 2 * STREAMS_MAX + JOBS], n = 0, live = 0;
+        struct pollfd p[CHANNELS_MAX + JOBS];
+        int who[CHANNELS_MAX + JOBS], n = 0, live = 0;
         for (int i = 0; i < CHANNELS_MAX; i++)
             if (channels[i] >= 0) p[n] = (struct pollfd){channels[i], POLLIN, 0}, who[n++] = i, live++;
-        for (int i = 0; i < STREAMS_MAX; i++)
-            if (streams[i].gfd >= 0) {
-                p[n] = (struct pollfd){streams[i].gfd, POLLIN, 0}, who[n++] = 100 + 2 * i;
-                p[n] = (struct pollfd){streams[i].dfd, POLLIN, 0}, who[n++] = 101 + 2 * i;
-                live++;
-            }
         for (int j = 0; j < JOBS; j++)
             if (jobs[j].pid > 0) p[n] = (struct pollfd){jobs[j].out, POLLIN, 0}, who[n++] = 1000 + j, live++;
         if (!live) break;   /* (the game and every child it gave a channel have gone) */
@@ -956,9 +845,6 @@ int hos_broker_main(int argc, char **argv) {
             if (!p[k].revents) continue;
             if (who[k] < 100) {
                 if (channels[who[k]] == p[k].fd) serve(who[k], buf);
-            } else if (who[k] < 1000) {
-                Stream *s = &streams[(who[k] - 100) / 2];
-                if (s->gfd >= 0 && !stream_pump(s, who[k] % 2 == 0)) stream_close(s);
             } else if (jobs[who[k] - 1000].out >= 0) {
                 Send *j = &jobs[who[k] - 1000];
                 for (;;) {

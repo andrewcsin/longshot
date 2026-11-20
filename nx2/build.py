@@ -61,7 +61,8 @@ HOST = os.path.join(kit.HERE, "..", "host")
 OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
 ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_heart_containers.c")   # (the host files that use it: a mod's size table; the game's
-# stream decode; the mods' packs; the boss heart containers' ids, read from the map files for the Discord status)
+# stream decode; the mods' packs; the boss heart containers' ids, read from the map files for player.state()'s
+# heartPieces)
 MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
 MINIZ_HOST = ("mod_archive.c", "png_decode.c", "texture_packs.c")   # (the host files that use it: a mod's package or plain .zip,
 # read and unpacked; a texture pack's PNG images, inflated: host/png_decode.c; an upscale recipe's input pictures, written as

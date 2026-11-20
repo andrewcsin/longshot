@@ -144,6 +144,66 @@ void modrt_settings_attach(const char *id, const ModManifest *man) {
         modstore_settings_attach(id, man->version.major, man->version.minor, man->version.patch);
 }
 
+/* ---- a system mod's settings that were the engine's (mod.json's "legacyOption": docs/modding/system-mods.md) ---- */
+
+const char *hos_options_file(void);   /* (host/options_path.c: longshot_options.ini's path, "" none) */
+
+/* The line "<key>=" of the options file: its text (malloc'd, the line's end off), NULL when the file has no such line */
+static char *options_line(const char *key) {
+    const char *path = hos_options_file();
+    FILE *f = path && path[0] ? fopen(path, "rb") : NULL;   /* (a UTF-8 path: the game's code page is UTF-8, as items.c reads) */
+    if (!f) return NULL;
+    const size_t kl = strlen(key);
+    char line[MOD_SETTING_TEXT_MAX + 80], *found = NULL;
+    while (!found && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            line[strcspn(line, "\r\n")] = 0;
+            found = (char *)malloc(strlen(line + kl + 1) + 1);
+            if (found) strcpy(found, line + kl + 1);
+        }
+    fclose(f);
+    return found;
+}
+
+void modrt_settings_migrate(const char *id, const ModManifest *man) {
+    for (int i = 0; man && i < man->nsettings; i++) {
+        const ModSetting *s = &man->settings[i];
+        if (!s->legacy_option) continue;
+        char *json = NULL;
+        const int stored = modstore_setting_get(id, s->scope, s->id, &json);
+        free(json);
+        if (stored != 0) continue;   /* (a value is stored, or the file is a newer one's: the store wins, once and for all) */
+        char *text = options_line(s->legacy_option);
+        if (!text) continue;
+        ModJson v;
+        memset(&v, 0, sizeof v);
+        int ok = 1;
+        char *end = NULL;
+        if (s->type == MOD_SETTING_TOGGLE) {
+            if (!strcmp(text, "0") || !strcmp(text, "false")) v.type = MOD_JSON_FALSE;
+            else if (!strcmp(text, "1") || !strcmp(text, "true")) v.type = MOD_JSON_TRUE;
+            else ok = 0;
+        } else if (s->type == MOD_SETTING_NUMBER) {
+            v.type = MOD_JSON_NUMBER, v.num = strtod(text, &end);
+            ok = end && end != text && !*end;
+        } else {
+            v.type = MOD_JSON_STRING, v.str = text;
+        }
+        char why[160];
+        char *value = ok && mod_setting_value_ok(s, &v, why, sizeof why) ? mod_setting_json_of(s, &v) : NULL;
+        int was_new = 0;
+        lsapi_status st;
+        if (value && put(id, s, value, strlen(value), 1, &was_new, why, sizeof why, &st) == 1)
+            hos_log_at(MODRT_LOG_INFO, "mods: %s: its setting %s takes the options file's %s= once, as its first value", id,
+                       s->id, s->legacy_option);
+        else
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: the options file's %s= is not one of %s's values: left as the default", id,
+                       s->legacy_option, s->id);
+        free(value);
+        free(text);
+    }
+}
+
 int modrt_setting_rows(const char *id) {
     const ModManifest *man = modrt_manifest(id);
     return man ? man->nsettings + asks_audio(man) : 0;

@@ -16,9 +16,9 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
+#include "oot_heart_containers.h"   /* (player.state()'s pieces of heart) */
 #include "game/game.h"    /* (game_call: the Debug tab's calls into the game) */
-#include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
+#include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, player.state()'s numbers) */
 #include "game/player.h"  /* (Link's update seen: game_player_seen) */
 #include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
 #include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
@@ -1176,8 +1176,7 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
         if (game_flag_number(mgr, GAME_FLAG_INT, hashes[i], &v) && v >= 0 && v < 100000) stats[i] = (int)v;
     }
     /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms;
-       for player.state()'s skulltulas and heartPieces, host/game/player.h game_player_progress, which the Discord status
-       (system/discord) shows) */
+       for player.state()'s skulltulas and heartPieces, host/game/player.h game_player_progress) */
     static unsigned refreshes;
     if (refreshes++ % 8 == 0) {
         const int tokens = oot_pouch_count(c, "Item_Token_Gold");
@@ -1978,14 +1977,14 @@ static int game_main(int argc, char **argv) {
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
     mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
-    /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
+    /* (the settings file, in the user folder: chosen before the crash window's helper and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
 #ifdef _WIN32
     // doc: docs/dev/reference/architecture.md#the-process-sandbox
     /* (longshot) the process sandbox (host/sandbox_windows.c): while a script mod is on, this process starts the game again
        inside an AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved, the
-       Discord status, the crash window's helper or anything that starts a thread, and after the settings file is chosen (it
+       crash window's helper or anything that starts a thread, and after the settings file is chosen (it
        is granted, and mods.json is beside it). Inside the container it connects to the broker (0). HOS_SANDBOX=strict that
        cannot confine ends the start here (-1). Not for the builder's preparation, which runs no game */
     {
@@ -2114,10 +2113,10 @@ static int game_main(int argc, char **argv) {
         else if (!image) image = argv[i];
     }
 #ifdef _WIN32
-    {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
-           it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
-        void hos_discord_start(void);
-        hos_discord_start();
+    {   /* (longshot) the game run starts (a --prepare-shaders run returned above): longshot/time's gameStarted()
+           (host/modapi/timers.c). Linux notes it in its own main, below */
+        void modrt_note_game_start(void);
+        modrt_note_game_start();
     }
 #endif
     static char beside_image[MAX_PATH], beside_romfs[MAX_PATH], beside_user[MAX_PATH];
@@ -2418,7 +2417,7 @@ int main(int argc, char **argv) {
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
     mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
-    hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
+    hos_options_choose(argc, argv);   /* (before anything reads it: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();
@@ -2443,9 +2442,9 @@ int main(int argc, char **argv) {
         hos_log_flush();
         return 1;
     }
-    if (!prepare_shaders) {   /* (longshot) the Discord status (discord_rpc.c): only a game run */
-        void hos_discord_start(void);
-        hos_discord_start();
+    if (!prepare_shaders) {   /* (longshot) the game run starts: longshot/time's gameStarted() (host/modapi/timers.c) */
+        void modrt_note_game_start(void);
+        modrt_note_game_start();
     }
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, NULL, 0, NULL);
     if (!t) {

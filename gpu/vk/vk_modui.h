@@ -24,9 +24,15 @@ bool modui_owns_text();
 /// The mod (its manifest id) has a settings page mounted
 bool modui_has_settings(const char* mod_id);
 /// Its settings page drawn in (x0, y0)-(x1, y1), the window's pixels, scrolled by scroll (virtual px; the page's height in
-/// *content_h): for the Mods tab's page area.
-/// TODO(Modding API M4 piece 7): the Mods tab (vk_menu.cpp draw_mods) calls it for the selected mod, and gives it its keys
-/// (the page's focus and events), once the Mods tab's rework on its own branch has the page area for it
-void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h);
+/// *content_h): the Mods tab's page area (vk_menu.cpp draw_mod_page_view). focused: the page has the menu's keys, its
+/// controls recorded for modui_settings_input and its focused one drawn selected
+void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
+                         bool focused = false);
+/// The Mods tab's keys for the settings page drawn focused last (the menu is open, so no mod window has the input): Up, Down,
+/// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput and
+/// a Keybind are typed and bound in windows, not here yet. 1 when a key was used
+bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok);
+/// A key's name as a Keybind and a declared keybind setting name it ("F6", "K", "Space"); nullptr for a key with none
+const char* modui_key_name(int vk);
 
 }  // namespace mkwvk

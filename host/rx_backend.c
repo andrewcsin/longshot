@@ -464,6 +464,16 @@ int hos_mod_build(int i);
 /* (version 38) script mods' UI: host/modapi/ui.h */
 const struct MkwVkUiSnapshot *modui_host_snapshot(void);
 void modui_host_post(const struct MkwVkUiEvent *e);
+/* (version 39) script mods' pages, the permission prompt, the dev overlay: host/mods.c, host/modapi/modrt.h */
+int hos_mod_page(int i, MkwVkModPage *out);
+int hos_mod_setting(int i, int k, MkwVkModSetting *out);
+int hos_mod_setting_set(int i, int k, const char *json);
+int hos_mod_permission(int i, int k, MkwVkModPermission *out);
+void hos_mod_permission_set(int i, int k, int on);
+int modrt_prompt(MkwVkModPrompt *out);
+void modrt_prompt_answer(int allow);
+int modrt_dev(int k, MkwVkModDev *out);
+void modrt_reload(int k);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -520,6 +530,8 @@ static const MkwVkHost vk_host = {
     hos_mod_code,   /* (version 36, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
     hos_mod_build,   /* (version 37, longshot: a switched mod whose code waits for a build, host/mods.c) */
     modui_host_snapshot, modui_host_post,   /* (version 38: script mods' UI, host/modapi/ui.h) */
+    hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 39: host/mods.c) */
+    modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 39: host/modapi/modrt.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

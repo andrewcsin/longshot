@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
+#include "modpage.h"              /* (version 39: a script mod's page, the permission prompt, the dev overlay) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -430,6 +431,23 @@ typedef struct MkwVkHost {
        a window closed by the player), copied before it returns and delivered at the next frame phase */
     const struct MkwVkUiSnapshot *(*ui_snapshot)(void);
     void (*ui_post)(const struct MkwVkUiEvent *event);
+    /* (version 39, longshot) script mods in the Mods tab (gpu/vk/modpage.h; host/modapi/modrt.h through host/mods.c): mod_page,
+       mod i of mod_info's list as a script mod's page (0 for an emulator mod); its declared setting k (mod_setting) and the
+       player's new value of it as JSON text, null its default (mod_setting_set: 1 kept, 0 not one of its values); its
+       permission k (mod_permission: its permissions, then its optional ones) and an optional one switched (mod_permission_set).
+       The game's permission prompt: mod_prompt 1 while one waits (the menu opens on it, above everything), mod_prompt_answer
+       the player's answer to it (1 allow). The dev overlay: mod_dev, running mod k's numbers (1; 0 past the end; -1 when dev
+       mode is off), mod_reload a reload of running mod k asked for. Every string the host's until the next call of the same
+       function, on the menu's thread */
+    int (*mod_page)(int i, struct MkwVkModPage *out);
+    int (*mod_setting)(int i, int k, struct MkwVkModSetting *out);
+    int (*mod_setting_set)(int i, int k, const char *json);
+    int (*mod_permission)(int i, int k, struct MkwVkModPermission *out);
+    void (*mod_permission_set)(int i, int k, int on);
+    int (*mod_prompt)(struct MkwVkModPrompt *out);
+    void (*mod_prompt_answer)(int allow);
+    int (*mod_dev)(int k, struct MkwVkModDev *out);
+    void (*mod_reload)(int k);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

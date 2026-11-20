@@ -5136,6 +5136,7 @@ static std::atomic<uint64_t> output_trial_generation;
 static std::atomic<uint64_t> output_kept_generation;
 static std::atomic<bool> output_preview_path;
 static std::atomic<bool> output_preview_rebuilt;
+static std::atomic<uint64_t> output_preview_rebuilt_size;
 static uint64_t output_trial_sequence;
 static TrialClock::time_point output_preview_queued_until;
 static bool output_preview_activated;
@@ -5186,6 +5187,13 @@ static int output_trial_phase(uint64_t serial, int cancel) {
     if (TrialClock::now() >= trial.request.deadline) return OUTPUT_TRIAL_EXPIRED;
     if (!trial.backing) return OUTPUT_TRIAL_PREPARING;
     return trial.shown ? OUTPUT_TRIAL_SHOWN : trial.active ? OUTPUT_TRIAL_ACTIVE : OUTPUT_TRIAL_READY;
+}
+
+// A replacement native game texture supplies the running size. Generic and generated presents cannot publish it.
+static void observe_output_preview_native(const nvn_tex* t, uint64_t generation) {
+    if (!t || generation || !output_preview_rebuilt.load(std::memory_order_acquire)) return;
+    if (output_preview_rebuilt.exchange(false, std::memory_order_acq_rel))
+        output_preview_rebuilt_size.store((uint64_t)t->d.width << 32 | t->d.height, std::memory_order_release);
 }
 
 static int output_trial_publish(uint64_t serial, void (*apply)(void*, uint64_t), void* state) {
@@ -5747,10 +5755,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         log_frame_stats();
     }
     if (output_trial_skip_present(t, trial.native_generation)) return;
-    // Generic and generated presents have no native texture and cannot acknowledge a rebuild.
-    if (t && src && !native_generation && output_preview_rebuilt.load(std::memory_order_acquire) &&
-        output_preview_rebuilt.exchange(false, std::memory_order_acq_rel))
-        menu_output_rebuilt(t->d.width, t->d.height);
+    if (src) observe_output_preview_native(t, native_generation);
     if (dev.offscreen) frame_log_present();   // (no window: the copy into the offscreen image above is its present)
     const bool pending_preview = trial.generation &&
                                  trial.generation != output_kept_generation.load(std::memory_order_acquire);
@@ -5802,6 +5807,12 @@ bool output_preview_answer(bool keep) {
     trial.request.deadline = TrialClock::time_point::max();
     logf("output trial: generation %llu kept", (unsigned long long)trial.request.generation);
     return true;
+}
+
+// The presentation thread applies the running size during its normal menu tick.
+uint64_t output_preview_take_rebuilt_size() {
+    if (!output_preview_rebuilt_size.load(std::memory_order_acquire)) return 0;
+    return output_preview_rebuilt_size.exchange(0, std::memory_order_acq_rel);
 }
 
 void take_output_trial_image(const nvn_tex* t, const VkImageCreateInfo& shape, VkImage& image, VmaAllocation& allocation) {

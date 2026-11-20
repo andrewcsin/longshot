@@ -4257,8 +4257,7 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
 std::recursive_mutex menu_mu;
 
 // The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
-void menu_output_rebuilt(uint32_t width, uint32_t height) {
-    std::lock_guard lk(menu_mu);
+static void menu_output_rebuilt(uint32_t width, uint32_t height) {
     const Out saved_custom = custom_output;
     output_started = output_choice_of(width, height);
     if (output_started == custom_index() && (saved_custom.w != width || saved_custom.h != height)) {
@@ -4639,6 +4638,8 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
+    if (const uint64_t size = output_preview_take_rebuilt_size())
+        menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
     if (output_preview_target.w) {
         const int remaining = output_preview_seconds();
         if (remaining == -2) answer_native_preview(false);

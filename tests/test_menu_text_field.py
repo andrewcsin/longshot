@@ -717,8 +717,8 @@ def main():
     # The same fixed-row guard covers both the arrows and the bridge entry point.
     assert "row_fixed(r.value)" in block(menu, "void set_row(")
     assert "row_fixed(r.value)" in block(menu, "int menu_setting_set(")
-    rebuild = (block(menu, "void menu_output_rebuilt(").replace("    std::lock_guard lk(menu_mu);\n", "")
-               if "void menu_output_rebuilt(" in menu else "void menu_output_rebuilt(uint32_t, uint32_t) {}")
+    rebuild = block(menu, "void menu_output_rebuilt(")
+    assert "output_preview_take_rebuilt_size()" in block(menu, "void menu_tick() {")
     with tempfile.TemporaryDirectory(prefix="menu-text-") as tmp:
         compile_run(a.cxx, "c++", "c++20", MENU_FIXTURE.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", cut)
                     .replace("@@ROW_FIXED@@", block(menu, "bool row_fixed(const int* value) {"))

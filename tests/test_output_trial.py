@@ -31,7 +31,10 @@ struct VkImageCreateInfo {
 static struct { int device{}; } dev;
 static int views_destroyed;
 static void vkDestroyImageView(int, VkImageView view, const void*) { assert(view); ++views_destroyed; }
-struct nvn_tex { uint64_t serial; void *pool; uint64_t gpu; uint8_t output_preview{}; };
+struct nvn_tex {
+    uint64_t serial; void *pool; uint64_t gpu; uint8_t output_preview{};
+    struct { uint32_t width{}, height{}; } d{};
+};
 static std::atomic<int> releases;
 static std::mutex staging_mu;
 static std::condition_variable staging_cv;
@@ -245,8 +248,15 @@ int main() {
     assert(acknowledge_output_trial_frame(make_output_trial_frame({keeping, 101, 1101, true, keeping}, 0, fifo)));
     assert(output_preview_answer(true));
     assert(output_trial_phase(102, 1) == OUTPUT_TRIAL_EXPIRED && !output_preview_rebuilt.load());
-    assert(output_trial_phase(101, 1) == OUTPUT_TRIAL_EXPIRED && output_preview_rebuilt.exchange(false));
-    assert(!output_preview_rebuilt.load());
+    assert(output_trial_phase(101, 1) == OUTPUT_TRIAL_EXPIRED);
+    assert(output_preview_rebuilt.load());
+    const nvn_tex rebuilt{201, nullptr, 900, 0, {1280, 720}};
+    observe_output_preview_native(nullptr, 0);
+    observe_output_preview_native(&rebuilt, keeping);
+    assert(!output_preview_take_rebuilt_size());
+    observe_output_preview_native(&rebuilt, 0);
+    assert(output_preview_take_rebuilt_size() == (uint64_t{1280} << 32 | 720));
+    assert(!output_preview_rebuilt.load() && !output_preview_take_rebuilt_size());
     assert(output_trial_skip_present(&candidate, asking));
     std::puts("PASS: FIFO identity, trial adoption, expired-source suppression and no-present cleanup");
 }
@@ -332,11 +342,7 @@ def main():
     adopt = replay.index('void take_output_trial_image(')
     adopt_end = replay.index('int shot_ask_next(', adopt)
     seconds = replay[replay.index('int output_preview_seconds() {'):adopt]
-    if 'static std::atomic<bool> output_preview_rebuilt;' not in replay:
-        actual_compat = 'static std::atomic<bool> output_preview_rebuilt;\n'
-    else:
-        actual_compat = ''
-    actual = actual_compat + replay[start:end] + seconds + replay[adopt:adopt_end]
+    actual = replay[start:end] + seconds + replay[adopt:adopt_end]
     assert 'while (output_trial_watchdog(generation));' in actual
     assert 'if (res == VK_SUCCESS) acknowledge_output_trial_frame(trial);' in replay
     assert 'dev.swapchain && !dev.hdr' in replay and 'dev.swapchain_generation && !dev.hdr' not in replay

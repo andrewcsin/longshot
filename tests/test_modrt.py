@@ -1032,7 +1032,7 @@ PAUSE_HOLDER = r"""
 let p = null;
 game.update.on((f) => {
   if (f.frame === START) { p = game.pause(); log.info("holds"); }
-  if (f.frame === END) { p.release(); log.info("gave"); }
+  if (f.frame === END) { log.info("gives"); p.release(); }   // (logged first: the release asks the game at once)
 });
 """
 
@@ -1084,7 +1084,7 @@ def check_pause(exe, tmp, c):
              for n, a, b in (("a", "1", "3"), ("b", "2", "4"))}
     lines = drive(exe, ["grant " + " ".join(grant), "state play"] +
                   ["run local/%s %s main.js" % (n, roots[n]) for n in "ab"] + ["frames 5"])
-    gave_b = next((i for i, l in enumerate(lines) if "local/b: gave" in l), -1)
+    gave_b = next((i for i, l in enumerate(lines) if "local/b: gives" in l), -1)
     c.eq("pause: held while any mod holds it", [l for l in lines if l.startswith("PAUSE ")], ["PAUSE on", "PAUSE off"])
     c.true("pause: let go at the last holder's release", 0 <= gave_b < lines.index("PAUSE off") if "PAUSE off" in lines
            else False, "\n".join(lines))

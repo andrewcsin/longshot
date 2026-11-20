@@ -1204,6 +1204,68 @@ def check_example(exe, tmp, c):
                for l in lines), "\n".join(lines))
 
 
+# ---- World roots and ui.project (host/modapi/ui.c world_resolve, camera.c modrt_camera_project; docs/modding/ui.md) ----
+
+WORLD_MAIN = r"""
+import { h, mount, World, Text, project } from "longshot/ui";
+import { list } from "longshot/actors";
+mount(h(World, { at: { x: 0, y: 1, z: -5 } }, h(Text, null, "point")));
+let done = false;
+game.update.on((f) => {
+  const a = list().find((x) => x.type === "Enemy_Octorok");
+  if (a && !done) {
+    done = true;
+    mount(h(World, { at: a.actor, offset: { x: 0, y: 1, z: 0 } }, h(Text, null, "actor")));
+  }
+  const p = project({ x: 0, y: 1, z: -5 }), q = project([0, 1, 9]);
+  log.info("project " + f.frame + " " + (p ? Math.round(p.x) + " " + p.visible + " " + (p.y > 0 && p.y < 1080)
+    + " " + Object.isFrozen(p) : "null") + " behind " + (q ? q.visible : "null"));
+});
+"""
+
+
+def check_world(exe, tmp, c):
+    mid = "local/world"
+    grant = ("state.read", "actors.read", "ui.hud")
+    worlds = lambda lines: [l for l in lines if l.startswith("world ")]
+    lines = run_direct(exe, tmp, "world", WORLD_MAIN, grant=grant,
+                       before=["camera 0 1.6 3 0 1 0 50", "actor 0x100 Enemy_Octorok 8 8"],
+                       after=["frames 4", "worlds", "camera 0.5 1.6 3 0.5 1 0 50", "frames 1", "worlds", "actorgone 0x100",
+                              "frames 4", "worlds", "nocamera", "frames 2", "worlds", "faults"])
+    said = mod_lines(lines, mid)
+    c.true("world: project() is the point on this frame's view, frozen, and a point behind the camera not visible",
+           "project 4 960 true true true behind false" in said, "\n".join(said))
+    c.true("world: project() is null with no gameplay view", any(l.startswith("project") and "null behind null" in l
+                                                                for l in said), "\n".join(said))
+    w = worlds(lines)
+    c.true("world: a point's root and an actor's, both shown, the point in the middle across, the actor right of it",
+           len(w) >= 2 and w[0].startswith("world %s 1 0.500 " % mid) and w[1].startswith("world %s 1 " % mid)
+           and float(w[1].split()[4]) > 0.5, "\n".join(lines))
+    ends = [l for l in lines if l.startswith("worlds end")]
+    c.true("world: the camera moved, the points moved, the trees' layout the same",
+           len(w) >= 4 and w[2].split()[4] != "0.500" and len(ends) >= 2 and ends[0] == ends[1], "\n".join(lines))
+    c.true("world: its actor gone, the actor's root hidden; the point's kept",
+           len(w) >= 6 and w[4].startswith("world %s 1 " % mid) and w[5].startswith("world %s 0 " % mid), "\n".join(lines))
+    c.true("world: no gameplay view, every root hidden", len(w) >= 8 and all(" 0 " in l for l in w[6:8]), "\n".join(lines))
+    c.eq("world: no fault", [l for l in lines if l.startswith("faults")], ["faults %s 0 0" % mid])
+    # the game's own matrix, when it was recorded, over the eye and target: one rolled a quarter turn puts a point up the
+    # view on the right of the picture
+    lines = run_direct(exe, tmp / "matrix", "worldm",
+                       'import { h, mount, World, Text } from "longshot/ui";\n'
+                       'mount(h(World, { at: { x: 0, y: 2, z: -5 } }, h(Text, null, "up")));\n', grant=grant,
+                       before=["camera 0 0 0 0 0 -1 50", "cameramatrix 0 1 0 0 -1 0 0 0 0 0 1 0"],
+                       after=["frames 3", "worlds"])
+    w = worlds(lines)
+    c.true("world: the recorded matrix is the view (a rolled one)", w and float(w[0].split()[3]) > 0.6
+           and abs(float(w[0].split()[4]) - 0.5) < 0.01, "\n".join(lines))
+    # without ui.hud: mount() throws PermissionError, and nothing is mounted
+    lines = run_direct(exe, tmp / "nohud", "worldn",
+                       'import { h, mount, World, Text } from "longshot/ui";\n'
+                       'try { mount(h(World, { at: { x: 0, y: 0, z: 0 } }, h(Text, null, "x"))); } catch (e) { log.info(e.name); }\n',
+                       grant=("state.read",), after=["frames 2"])
+    c.eq("world: a World needs ui.hud", mod_lines(lines, "local/worldn"), ["PermissionError"])
+
+
 # ---- timers and dev.keep (host/modapi/timers.c, dev.c): callbacks the host keeps, fired at the acquire phase ----
 
 TIMERS = r"""
@@ -1330,7 +1392,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_input, check_example, check_timers, check_perms):
+                      check_input, check_world, check_example, check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

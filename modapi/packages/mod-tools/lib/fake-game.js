@@ -274,7 +274,7 @@ export class FakeGame {
 
     /** The mod's UI as the game's host would hold it: its tree, surfaces and slots, and the player's side (press,
      *  change, close...: delivered at the next frame). See lib/fake-ui.js */
-    this.ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
+    this.ui = this._newUi();
     this._uiFlush = false;
     this._uiModules = null;
     /** The mod's declared settings (mod.json "settings", read as the game reads them: lib/settings.js), their values in a
@@ -1132,7 +1132,7 @@ export class FakeGame {
     this.prompts = [];
     this._uiFlush = false;
     this._uiModules = null;
-    this.ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
+    this.ui = this._newUi();
     this.reloads += 1;
     this._ownStarted = false;   // (this mod's entry again, in a new realm: the other mods of the game keep running)
     await this._startOwn();
@@ -1409,6 +1409,11 @@ export class FakeGame {
           this._fault("longshot/ui commit", { name: "Refused", message: why, stack: "" });
         return JSON.stringify({ value: !why });
       }
+      if (op === "uiProject") {   // (longshot/ui project(): host/modapi/ui.c js_project, null without state.read)
+        const p = JSON.parse(a);
+        const r = this.granted.has("state.read") && !this.stopped ? this.camera.project(p) : null;
+        return JSON.stringify({ value: r ? { x: r.x, y: r.y, visible: r.onScreen, depth: r.depth } : null });
+      }
       if (op === "uiRequestFlush") {
         this._uiFlush = true;
         return "null";
@@ -1595,6 +1600,20 @@ export class FakeGame {
     this._rulesDirty = false;
     this._rulesTable = this.stopped ? [] : this._rules.map((r) => ({ side: r.side, rule: structuredClone(r.rule) }));
     this.rulesPublished++;
+  }
+
+  // The mod's UI host (lib/fake-ui.js), its World roots placed through the camera (lib/fake-input.js FakeCamera.project)
+  // and the actors' list, as host/modapi/ui.c world_resolve places them
+  _newUi() {
+    const ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
+    ui._world = {
+      project: (p) => this.camera.project(p),
+      actorPosition: (id, generation) => {
+        const a = this._actorList.find((x) => x.id === id && x.generation === generation);
+        return a && a.position ? { ...a.position } : null;
+      },
+    };
+    return ui;
   }
 
   // ---- actors (host/modapi/actors.c over host/game/actors.c's poll) ----

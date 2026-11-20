@@ -1,14 +1,14 @@
 # Mods' UI
 
 A script mod draws its own UI with **components written in TSX** (or plain JavaScript), a closed set of elements, and
-four places to show them: the **HUD**, **windows**, the mod's **settings page** in the Mods tab, and **slots** other mods
-(or the mod itself) declare. It is the Modding API spec's section 11. This page is for mod authors; how the UI gets to
+five places to show them: the **HUD**, **labels in the world** (`World`), **windows**, the mod's **settings page** in the
+Mods tab, and **slots** other mods (or the mod itself) declare. It is the Modding API spec's section 11. This page is for mod authors; how the UI gets to
 the screen (the ops, the host's rules and caps, the renderer) is [the channel, for contributors](ui-channel.md).
 
 > **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
 > here. In the game the host keeps each mod's tree and the renderer draws it in the Insert menu's style
-> ([the channel](ui-channel.md)). `Image`, `Icon` and `Canvas` keep their place but draw nothing yet, `World` is not
-> there, and the UI's permissions (`ui.hud`, `ui.window`, `ui.settings`) are not asked for yet.
+> ([the channel](ui-channel.md)). `Image`, `Icon` and `Canvas` keep their place but draw nothing yet. `World` labels are
+> drawn over the picture, not depth-tested yet ([World](#world-labels-over-the-world)).
 
 It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
 no DOM, no CSS, no class components, no context, no portals, no suspense, and no third-party React library works.
@@ -76,7 +76,7 @@ Elements are components too, imported by name; there are no tag names (`<div>` d
 | Layout | `Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Spacer`, `Divider`, `Tabs` / `Tab`, `Section` |
 | Content | `Text`, `Badge`, `Progress`, `ButtonPrompt`, `Image`, `Icon`, `Canvas` (the last three: their place only, for now) |
 | Input | `Button`, `Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, `List` |
-| Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` (not there yet: it throws) |
+| Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` |
 | Extension points | `Slot` |
 
 Each element's props are typed in `@longshot/api` (`longshot.d.ts`, module `"longshot/ui"`); an unknown prop is a type
@@ -113,18 +113,20 @@ and its nodes when it moves (the game moves it, nothing is made again). Keys are
 mount(element, options?): Mounted
 ```
 
-shows a tree. Its surface is its root's: a `Hud`, a `Window` or a `SettingsPage` (a component that returns one counts).
+shows a tree. Its surface is its root's: a `Hud`, a `World`, a `Window` or a `SettingsPage` (a component that returns one
+counts).
 What it shows is sent at the end of the frame's `update`, so it is on the screen from the next frame.
 
 | Surface | Root | Notes |
 |---|---|---|
 | HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); never takes input; 8 roots a mod |
+| World | `<World at offset maxDistance fade>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
 | Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input while it has the focus; 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
-Each surface needs its permission in `mod.json`: `ui.hud` for a HUD, `ui.window` for a window, `ui.settings` for a
-settings page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
+Each surface needs its permission in `mod.json`: `ui.hud` for a HUD or a World, `ui.window` for a window, `ui.settings`
+for a settings page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
 every call does; the game refuses the batch too. A mod that only sometimes shows a surface can list it in
 `optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
 mounts. A settings page is drawn in the mod's page of the Mods tab, under its [declared settings](settings.md); there the
@@ -140,6 +142,48 @@ window (its close box, Esc, the controller's back) it is hidden at once, `isOpen
 called; `open()` shows it again. `focus: false` keeps a window from taking the focus when it opens.
 
 Mount from the top of the module, a handler or an effect; not while a component renders.
+
+## World: labels over the world
+
+```ts
+import { list } from "longshot/actors";
+import { Column, Progress, Text, World, mount } from "longshot/ui";
+
+const [enemy] = list({ type: "Enemy_Octorok" });
+mount(
+  <World at={enemy.actor} offset={{ x: 0, y: 1.5, z: 0 }} maxDistance={40}>
+    <Column align="center">
+      <Text size="small" weight="bold">Octorok</Text>
+      <Progress value={enemy.life} max={enemy.maxLife} width={120} />
+    </Column>
+  </World>,
+);
+```
+
+A `World` root is drawn over the game's picture, centred above where its point is on the screen (its bottom edge's
+middle on the point), the same size at any distance, and under the HUD. **The game places it each frame, with no script
+running**: `at` is a point (`{ x, y, z }` or `[x, y, z]`, metres, the game's axes with y up) or an actor (its handle, a
+snapshot or event of it from `longshot/actors`, or its `key`), whose position the game reads each frame; `offset` is
+added to it (an enemy's position is at its feet). A mod that keeps one label per enemy only says which enemies have one:
+[enemy-names](../../modapi/examples/enemy-names) mounts a label as an enemy comes near and unmounts it as the enemy goes,
+and sends nothing while the enemies only move.
+
+It is hidden while its point is behind the camera or off the picture, while it is farther from the camera than
+`maxDistance` (30 m by default, at most 1,000), while its actor is gone, and while there is no gameplay camera (the title
+screen, a load); it fades out over its last `fade` metres (a fifth of `maxDistance` by default; 0 none).
+
+- **Permission `ui.hud`** (the spec's 11.6 names `gfx.world`: that is for the world layer's depth-tested drawing, which is
+  later; a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
+  handle comes from `longshot/actors`.
+- **Display only**: a World never takes input or the focus, as the HUD. 64 roots a mod.
+- **Not depth-tested yet**: a label shows through walls. Keep `maxDistance` short where that matters.
+- Where it is comes from the game's own view and projection of that frame, read by the game at the frame's start
+  (`docs/dev/reference/camera.md`), so a label is never more than the frame's own camera behind.
+
+`project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible }`
+in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high and wider
+than 1920), `visible` false behind the camera or off the picture, or `null` with no gameplay camera. It needs
+`state.read`, and is the frame's view: call it in `update` or a `useGame` selector.
 
 ## Slots: mods' UI together
 
@@ -222,8 +266,8 @@ can hint (`focusKey`, `autoFocus`) but not break it.
 
 ## Limits
 
-Per mod: 2,000 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, one settings page, 64 slots declared and 16
-filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 8,192 ops and 1 MiB a batch. Text is plain text:
+Per mod: 2,000 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, 64 World roots, one settings page, 64 slots
+declared and 16 filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 8,192 ops and 1 MiB a batch. Text is plain text:
 no markup, no links.
 
 ## Testing in the fake game
@@ -249,6 +293,7 @@ export default {
 | `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces |
+| `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, visible, x, y, fx, fy, depth, distance, alpha }`, through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window |
 | `commits`, `lastBatch`, `refused` | the batches applied, the last one, and why each refused one was refused |

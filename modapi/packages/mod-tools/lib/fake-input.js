@@ -251,18 +251,26 @@ export class FakeCamera {
   constructor(game) {
     this._game = game;
     this._view = { position: { x: 0, y: 1.6, z: 3 }, target: { x: 0, y: 1, z: 0 }, fov: 50 };
+    /** The picture's width over its height (the game's cameras' ratio: 16:9, or a widescreen picture's) */
+    this.aspect = 16 / 9;
     this._live = true;
     this._override = null;   // { id, position, target, fov } while one is on
     this._nextId = 1;
   }
 
-  /** The game's camera from now on ({ position, target, fov }, each optional), or null: none (the title screen, a load). */
+  /** The game's camera from now on ({ position, target, fov, aspect }, each optional), or null: none (the title screen, a
+   *  load). aspect is the picture's (16:9 until set), which World roots and ui.project place points with. */
   set(view) {
     if (view === null) {
       this._live = false;
       return this._game;
     }
     this._live = true;
+    if (view.aspect !== undefined) {
+      if (!(view.aspect > 0.1 && view.aspect < 10))
+        throw new Error("camera.set: aspect is the picture's width over its height, such as 16 / 9 or 21 / 9");
+      this.aspect = view.aspect;
+    }
     this._view = { position: { ...(view.position ?? this._view.position) }, target: { ...(view.target ?? this._view.target) },
       fov: "fov" in view ? view.fov : this._view.fov };   // (null: none known yet, as the game's first frames)
     return this._game;
@@ -341,5 +349,34 @@ export class FakeCamera {
   _gone() {
     if (this._override)
       this._release(this._override.id);
+  }
+
+  /**
+   * Where a point of the world is on the screen of the view the game would draw, as host/modapi/camera.c
+   * modrt_camera_project places it: through a view from position to target with the world's up, the field of view
+   * vertical (degrees; 50 when none is known), the picture's ratio `aspect` (16:9 unless set with set({ aspect }) or the
+   * constructor's). {fx, fy (fractions of the picture), x, y (the 1920x1080 virtual space), depth, distance, inFront,
+   * onScreen}, or null with no camera.
+   */
+  project(p) {
+    const v = this.view;
+    if (!v)
+      return null;
+    const e = v.position, t = v.target;
+    const bx = e.x - t.x, by = e.y - t.y, bz = e.z - t.z;
+    if (!(Math.hypot(bx, bz) > 1e-6))
+      return null;
+    const yaw = Math.atan2(bx, bz), pitch = Math.atan2(by, Math.hypot(bx, bz));
+    const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+    const rows = [[cy, 0, -sy], [-sp * sy, cp, -sp * cy], [cp * sy, sp, cp * cy]];
+    const rel = [p.x - e.x, p.y - e.y, p.z - e.z];
+    const [vx, vy, vz] = rows.map((r) => r[0] * rel[0] + r[1] * rel[1] + r[2] * rel[2]);
+    const depth = -vz, distance = Math.hypot(vx, vy, vz), inFront = depth > 0.05;
+    const tanHalf = Math.tan(((v.fov ?? 50) * Math.PI / 180) / 2), aspect = this.aspect;
+    const d = inFront ? depth : 0.05;
+    const fx = 0.5 + vx / (d * tanHalf) / (2 * aspect), fy = 0.5 - vy / (d * tanHalf) / 2;
+    const vh = aspect >= 16 / 9 ? 1080 : 1920 / aspect, vw = vh * aspect;
+    return { fx, fy, x: fx * vw, y: fy * vh, depth, distance, inFront,
+      onScreen: inFront && fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1 };
   }
 }

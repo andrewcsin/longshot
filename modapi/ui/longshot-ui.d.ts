@@ -4,7 +4,7 @@
 // are the host's (docs/modding/ui-channel.md), and the guide is docs/modding/ui.md.
 
 declare module "longshot/ui" {
-  import type { Event, Frame, Handle, SettingId, SettingValue } from "longshot";
+  import type { Actor, ActorEvent, ActorInfo, Event, Frame, Handle, SettingId, SettingValue } from "longshot";
 
   /** A key: what tells siblings apart across renders (`key={item.id}`). */
   export type Key = string | number;
@@ -267,8 +267,29 @@ declare module "longshot/ui" {
   export function Window(props: WindowProps): UiNode;
   /** The mod's page in the Mods tab (permission ui.settings). */
   export function SettingsPage(props: BoxProps & ChildrenProps & { justify?: Justify }): UiNode;
-  /** Panels in the world (spec 10.2): not there yet, it throws NotAvailableError. */
-  export function World(props: ChildrenProps): never;
+  /** A point of the world: metres, the game's axes (y up). */
+  export type WorldPoint = { x: number; y: number; z: number } | readonly [number, number, number];
+  export interface WorldProps extends BoxProps, ChildrenProps {
+    /** Where it is: a point, or an actor (its handle, a snapshot or event of it, or its key), which the game follows
+     *  each frame with no script running; hidden once the actor is gone. Following an actor needs actors.read. */
+    at: WorldPoint | Actor | ActorInfo | ActorEvent | string;
+    /** Metres from at (an enemy's head: { x: 0, y: 1.6, z: 0 }). */
+    offset?: WorldPoint;
+    /** Shown within this many metres of the camera (default 30, at most 1000). */
+    maxDistance?: number;
+    /** Faded out over its last metres before maxDistance (default a fifth of maxDistance; 0 none). */
+    fade?: number;
+    justify?: Justify;
+    outline?: boolean;
+    onLayout?: (size: Size) => void;
+  }
+  /**
+   * A label over a point of the world (permission ui.hud): its children drawn over the game's picture, centred above
+   * where the point is on the screen, the same size at any distance; hidden behind the camera, off the screen, beyond
+   * maxDistance or with its actor gone. Display only (never takes input); at most 64 a mod. Not depth-tested: it shows
+   * through walls (docs/modding/ui.md, World).
+   */
+  export function World(props: WorldProps): UiNode;
 
   export interface SlotProps extends LayoutProps, BoxProps, ChildrenProps {
     /** Its name, unique in the mod: what other mods fill (1 to 64 of a-z, A-Z, 0-9, '.', '_', ':', '-'). */
@@ -293,8 +314,8 @@ declare module "longshot/ui" {
   export function Fragment(props: { children?: UiNode }): UiNode;
 
   export interface MountOptions {
-    /** The surface; by default the root's own (Hud, Window, SettingsPage). "slot" fills another mod's slot. */
-    surface?: "hud" | "window" | "settings" | "slot";
+    /** The surface; by default the root's own (Hud, Window, SettingsPage, World). "slot" fills another mod's slot. */
+    surface?: "hud" | "window" | "settings" | "world" | "slot";
     /** A slot's owner: its mod id. */
     mod?: string;
     /** A slot's name. */
@@ -320,7 +341,7 @@ declare module "longshot/ui" {
   }
 
   /**
-   * Shows element on a surface: its root's (a Hud, a Window or a SettingsPage), or another mod's slot. What it shows
+   * Shows element on a surface: its root's (a Hud, a Window, a SettingsPage or a World), or another mod's slot. What it shows
    * is sent at the end of the frame's update; the game draws it from the next frame.
    */
   export function mount(element: UiElement, options?: MountOptions): Mounted;
@@ -333,6 +354,22 @@ declare module "longshot/ui" {
    * @throws {PermissionError} without camera.write
    */
   export function hideGameHud(): Handle;
+
+  /** Where a point of the world is on the screen this frame. */
+  export interface Projected {
+    /** In the 1920x1080 virtual space of sizes (a picture wider than 16:9 is 1080 high and wider than 1920). */
+    readonly x: number;
+    readonly y: number;
+    /** In front of the camera and within the picture. */
+    readonly visible: boolean;
+  }
+  /**
+   * Where position is on the screen, by the game's own view and projection this frame: for a marker of your own on the
+   * HUD. Null when there is no gameplay camera (the title screen, a load). Needs `state.read`.
+   *
+   * @throws {PermissionError} without state.read
+   */
+  export function project(position: WorldPoint): Projected | null;
 
   // ---- hooks: only while a component renders, in the same order every time ----
 

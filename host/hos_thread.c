@@ -1818,7 +1818,9 @@ void hos_thread_log_handles(void) {
    core a thread holds. */
 #if !defined(__EMSCRIPTEN__)
 static SRWLOCK vc_lock = SRWLOCK_INIT;
-static HosThread *vc_owner[8];
+/* (each core's slot on its own cache line: a take or a release on one core does not take the line from the other cores'
+   holders, whose own takes and releases read and write their slots without vc_lock: HOS_VCORE_FAST) */
+static struct { HosThread *t; } __attribute__((aligned(64))) vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
@@ -1865,7 +1867,7 @@ static int vc_fast(void) {
     return on;
 }
 /* the holder of core c, NULL when it is free (HOS_VCORE_FAST takes and frees the slots without vc_lock) */
-static HosThread *vc_holder(int c) { return __atomic_load_n(&vc_owner[c], __ATOMIC_SEQ_CST); }
+static HosThread *vc_holder(int c) { return __atomic_load_n(&vc_owner[c].t, __ATOMIC_SEQ_CST); }
 static int vc_cores(void) { return hos_cores() > 8 ? 8 : hos_cores(); }
 /* (a raw mask change outside the virtual cores is not a remask: 0x40 -> 0x80 on a 6-core host; the
    thread stays pinned as before) */
@@ -1974,7 +1976,7 @@ static void vc_note_mask_change(HosThread *t) {
 }
 /* holding vc_lock; the slot is free, or the caller took it already (vc_take_if_free) */
 static void vc_take(HosThread *t, int c) {
-    __atomic_store_n(&vc_owner[c], t, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&vc_owner[c].t, t, __ATOMIC_SEQ_CST);
     __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_SEQ_CST);
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
@@ -1987,7 +1989,7 @@ static void vc_take(HosThread *t, int c) {
    core since it was seen free (a compare-and-swap) */
 static int vc_take_if_free(HosThread *t, int c) {
     HosThread *none = NULL;
-    if (vc_fast() && !__atomic_compare_exchange_n(&vc_owner[c], &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0;
+    if (vc_fast() && !__atomic_compare_exchange_n(&vc_owner[c].t, &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0;
     vc_take(t, c);
     return 1;
 }
@@ -2120,7 +2122,7 @@ static int vc_take_fast(HosThread *t) {
         const int k = vc_free_for(t);
         HosThread *none = NULL;
         if (k < 0) return 0;
-        if (__atomic_compare_exchange_n(&vc_owner[k], &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) c = k;
+        if (__atomic_compare_exchange_n(&vc_owner[k].t, &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) c = k;
     }
     if (c < 0) return 0;
     __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_SEQ_CST);
@@ -2134,7 +2136,7 @@ static int vc_take_fast(HosThread *t) {
         for (int i = 0; i < vc_nq && !wanted; i++) wanted = vc_allowed(vc_queue[i]) >> c & 1;
         if (wanted) {
             __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
-            __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&vc_owner[c].t, (HosThread *)NULL, __ATOMIC_SEQ_CST);
             vc_grant(c, NULL, NULL);
         }
         ReleaseSRWLockExclusive(&vc_lock);
@@ -2280,7 +2282,7 @@ static void vc_release_locked(HosThread *t) {
     const int c = t->vc_held - 1;
     __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&vc_owner[c].t, (HosThread *)NULL, __ATOMIC_SEQ_CST);
     vc_grant(c, NULL, t);
 }
 static void vc_release(HosThread *t) {
@@ -2293,7 +2295,7 @@ static void vc_release(HosThread *t) {
         const int c = t->vc_held - 1;
         __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
         __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
-        __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&vc_owner[c].t, (HosThread *)NULL, __ATOMIC_SEQ_CST);
         if (!__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) return;
         AcquireSRWLockExclusive(&vc_lock);
         if (!vc_holder(c)) vc_grant(c, NULL, t);

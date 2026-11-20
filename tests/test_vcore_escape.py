@@ -16,7 +16,8 @@ holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_
 All of it runs with HOS_VCORE_FAST off (unset) and on (=1). Then: a take and a release with nobody queued take no
 vc_lock when on and one each when off; a release, a better thread's kick and a yield hand a core to the right waiter
 either way (the other thread's turn comes while the waiter sleeps: a hook in the sleep); vc_lock is never taken twice,
-a wait for a core sleeps with it held, and a core's slot names a thread that holds that core.
+a wait for a core sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its
+own.
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
@@ -161,21 +162,21 @@ static void reset(uint64_t sa_mask) {
 }
 /* the holder of core 1 blocks and is back at once: a release, then a new wait behind the others */
 static void take_turns(void) {
-    HosThread *old = vc_owner[1];
+    HosThread *old = vc_holder(1);
     vc_release(old);
-    if (vc_owner[1] != &sw) enqueue(old), replaced++;
+    if (vc_holder(1) != &sw) enqueue(old), replaced++;
 }
 /* the holder runs on, and gives the core up when asked, at its next checkpoint (hos_vcore_checkpoint) */
 static void checkpoint(void) {
     HosThread *saved = cur;
-    cur = vc_owner[1];
+    cur = vc_holder(1);
     hos_vcore_checkpoint();
     cur = saved;
 }
 /* before the starved time the better waiter still gets the core: one release at look 300, one at 301 */
 static void order(void) {
-    if (sleeps == 300) vc_release(vc_owner[1]), picked_better = vc_owner[1] == &sb;
-    else if (sleeps == 301 && vc_owner[1] == &sb) vc_release(&sb);
+    if (sleeps == 300) vc_release(vc_holder(1)), picked_better = vc_holder(1) == &sb;
+    else if (sleeps == 301 && vc_holder(1) == &sb) vc_release(&sb);
 }
 static void starvation(int off) {
     reset(2);   /* better threads take the core in turns */
@@ -212,6 +213,8 @@ static void starvation(int off) {
 int main(int argc, char **argv) {
     (void)argv;
     vc_lock_at = &vc_lock;
+    check(sizeof vc_owner[0] == 64 && (uintptr_t)&vc_owner[0] % 64 == 0,
+          "each core's slot has a cache line of its own (a take on one core does not take the others' line)");
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
         if (!bad) puts("ok");

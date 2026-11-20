@@ -8,7 +8,8 @@ import { after, mapLoaded, update } from "longshot/game";
 import log from "longshot/log";
 import { state } from "longshot/player";
 
-/** Link's head bone, by its name in the game's model (the game's data names it: a guess until a run confirms it). */
+/** Link's head bone, by its name in his model ("Head" is one of his child model's bones; that the bind follows it is
+ *  what a game run confirms: tests/game-features/attach tries it and others). */
 const BONE = "Head";
 /** Seconds of play after the map is entered. */
 const DELAY = 2;
@@ -22,7 +23,7 @@ mapLoaded.on(() => {
     const me = state();
     const at = me?.position ?? null;
     const [link] = list({ type: "Player", limit: 1 });
-    const [pot] = at ? list({ type: "Obj_Pot", near: { position: at, within: 5 }, nearest: true, limit: 1 }) : [];
+    const [pot] = at ? list({ type: "Pot", near: { position: at, within: 5 }, nearest: true, limit: 1 }) : [];
     if (!link || !pot)
       return;
     // (a little above the bone, turned to face where he faces; "trans" would keep the pot's own turn)

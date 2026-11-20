@@ -27,6 +27,7 @@ enum { K_MUTEX = 1, K_COND, K_EVENT, K_SEMA, K_QUEUE, K_RWLOCK, K_MULTIWAIT, K_H
 typedef struct Obj {
     uint64_t key;
     int kind;
+    uint32_t id;   /* (longshot) its number (obj_new_locked, obj_of_id), 0 for none: HOS_OBJ_CACHE=sets keeps numbers */
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
     /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
@@ -238,11 +239,14 @@ static Obj *obj(uint64_t key, int kind) {
    HOS_OBJ_CACHE=0: the fixed cache, as before. A thread that ends leaves its cache (entries x 16 bytes); the log line
    counts the caches made. What obj_nockpt reaches runs under mw_lock in WaitAny's scan (tests/test_multiwait_wake.py:
    only calls that keep the core): the counting is the thread's own there, and the sums and the log line are made by
-   obj() (obj_cache_flush), which no lock holder calls */
+   obj() (obj_cache_flush), which no lock holder calls. HOS_OBJ_CACHE=sets: OBJ_CACHE_SETS, the set-associative cache
+   (obj_lookup_sets), read with the size, once (no string compare on the lookup's path) */
+#define OBJ_CACHE_SETS 1   /* (obj_cache_entries' value for HOS_OBJ_CACHE=sets: a size is 0 or 256 and up) */
 static int obj_cache_entries(const char *v) {
     enum { OBJ_CACHE_DEFAULT = 16384 };   /* (unset: the size the Market's walk fits in, measured) */
     long n = 0;
     if (!v || !*v) return OBJ_CACHE_DEFAULT;
+    if (v[0] == 's' && v[1] == 'e' && v[2] == 't' && v[3] == 's' && !v[4]) return OBJ_CACHE_SETS;
     for (const char *p = v; *p; p++) {
         if (*p < '0' || *p > '9') return OBJ_CACHE_DEFAULT;
         if (n < 1000000) n = n * 10 + (*p - '0');
@@ -251,6 +255,31 @@ static int obj_cache_entries(const char *v) {
     int e = 256;
     while (e < n && e < 65536) e <<= 1;
     return e;
+}
+/* (longshot) Objects numbered as the table makes them, kept in chunks of 1024 that are never freed (objects never are:
+   spares), so a number always names an object's memory: HOS_OBJ_CACHE=sets keeps numbers, not pointers. Past the
+   numbered ones (4M objects) an object is made alone, with no number, and that cache leaves it out */
+#define OBJ_CHUNK_BITS 10
+#define OBJ_CHUNKS 4096
+static Obj *volatile obj_chunks[OBJ_CHUNKS];
+static uint32_t obj_count;   /* (numbers given, under table_lock) */
+static Obj *obj_of_id(uint32_t id) {
+    Obj *k = id && id >> OBJ_CHUNK_BITS < OBJ_CHUNKS ? __atomic_load_n(&obj_chunks[id >> OBJ_CHUNK_BITS], __ATOMIC_ACQUIRE) : NULL;
+    return k ? &k[id & ((1u << OBJ_CHUNK_BITS) - 1)] : NULL;
+}
+static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with its number, or one with none */
+    const uint32_t id = obj_count + 1;
+    if (id >> OBJ_CHUNK_BITS >= OBJ_CHUNKS) return (Obj *)calloc(1, sizeof(Obj));
+    Obj *k = obj_chunks[id >> OBJ_CHUNK_BITS];
+    if (!k) {
+        k = (Obj *)calloc((size_t)1 << OBJ_CHUNK_BITS, sizeof(Obj));
+        if (!k) return (Obj *)calloc(1, sizeof(Obj));
+        __atomic_store_n(&obj_chunks[id >> OBJ_CHUNK_BITS], k, __ATOMIC_RELEASE);
+    }
+    obj_count = id;
+    Obj *o = &k[id & ((1u << OBJ_CHUNK_BITS) - 1)];
+    o->id = id;
+    return o;
 }
 typedef struct { uint64_t key; Obj *o; } ObjCacheEntry;
 static _Thread_local uint64_t obj_cache_tl_looks, obj_cache_tl_misses;
@@ -301,6 +330,63 @@ static void obj_cache_flush(void) {
                 (long long)m, l ? 100.0 * m / l : 0.0);
     }
 }
+/* (longshot) HOS_OBJ_CACHE=sets (experiment): the per-thread cache as 2048 sets of 8 ways, a set one 64-byte line (8 tags,
+   then the 8 objects' numbers), 128 KB a thread made at its first lookup, an address in either of two sets (two
+   hashes), so no set overflows before the cache is nearly full; a miss replaces a stale way of the address's, else an
+   empty one (the first set first), else a way of either at random. 16384 entries, as many as HOS_OBJ_CACHE's default, in
+   another shape, to compare the two. An entry is a hint: its object is taken while it is still that address's of that
+   kind, as with the sized cache. Counted in the same log line */
+#define OBJ_SET_BITS 11
+typedef struct { uint32_t tag[8], id[8]; } ObjSet;
+static unsigned obj_set_ways(const ObjSet *s, uint32_t tag) {   /* (way i: bit i) */
+    unsigned m = 0;
+    for (int i = 0; i < 8; i++) m |= (unsigned)(s->tag[i] == tag) << i;
+    return m;
+}
+static Obj *obj_set_find(const ObjSet *s, uint32_t tag, uint64_t key, int kind, unsigned *stale) {
+    for (unsigned m = obj_set_ways(s, tag); m; m &= m - 1) {
+        const unsigned i = (unsigned)__builtin_ctz(m);
+        Obj *o = obj_of_id(s->id[i]);
+        if (o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key && __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+            return o;
+        *stale = i;
+    }
+    return NULL;
+}
+static Obj *obj_lookup_sets(uint64_t key, int kind) {
+    static _Thread_local ObjSet *sets;
+    static _Thread_local unsigned victim;
+    if (!sets) {
+        void *raw = calloc(((size_t)1 << OBJ_SET_BITS) * sizeof(ObjSet) + 63, 1);   /* (the thread's, for its life) */
+        if (!raw) return obj_lookup(key, kind);
+        sets = (ObjSet *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+        obj_cache_tl_made = 1;
+        __atomic_store_n(&obj_cache_size_logged, 8 << OBJ_SET_BITS, __ATOMIC_RELAXED);
+    }
+    const uint64_t h = key * 0x9E3779B97F4A7C15ULL;
+    const uint32_t tag = (uint32_t)h | 1;   /* (0: an empty way) */
+    ObjSet *s1 = &sets[h >> (64 - OBJ_SET_BITS)], *s2 = &sets[(key * 0xC2B2AE3D27D4EB4FULL) >> (64 - OBJ_SET_BITS)];
+    unsigned st1 = 8, st2 = 8;
+    obj_cache_tl_looks++;
+    Obj *o = obj_set_find(s1, tag, key, kind, &st1);
+    if (!o) o = obj_set_find(s2, tag, key, kind, &st2);
+    if (o) return o;   /* (a hit: no shared write) */
+    obj_cache_tl_misses++;
+    o = obj_lookup(key, kind);
+    if (o->id) {
+        ObjSet *s = st1 < 8 ? s1 : s2;
+        unsigned way = st1 < 8 ? st1 : st2;
+        if (way == 8) {
+            const unsigned e1 = obj_set_ways(s1, 0), e2 = e1 ? 0 : obj_set_ways(s2, 0);
+            if (e1 | e2) s = e1 ? s1 : s2, way = (unsigned)__builtin_ctz(e1 ? e1 : e2);
+            else s = victim & 8 ? s2 : s1, way = victim++ & 7;
+        }
+        s->tag[way] = tag, s->id[way] = o->id;
+    }
+    if (obj_cache_tl_looks >= 65536 && !__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED))
+        __atomic_store_n(&obj_cache_due, 1, __ATOMIC_RELAXED);
+    return o;
+}
 static Obj *obj_nockpt(uint64_t key, int kind) {
     /* (longshot: 128 still missed: obj_lookup was the busiest leaf in dense Kokiri, 3.2% of all samples, 4.3% of the instants when one
        thread alone ran; each actor has its own mutexes) */
@@ -308,6 +394,7 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
     static int off = -1, entries = -1;
     if (off < 0) off = env_on("HOS_NO_OBJ_CACHE");
     if (entries < 0) entries = obj_cache_entries(getenv("HOS_OBJ_CACHE"));
+    if (!off && entries == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
     if (!off && entries) return obj_lookup_cached(key, kind, entries);
     if (!off) {
         const unsigned i = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 54);
@@ -355,7 +442,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {
-            o = (Obj *)calloc(1, sizeof *o);
+            o = obj_new_locked();
         }
         InitializeSRWLock(&o->lk);
         InitializeConditionVariable(&o->cv);

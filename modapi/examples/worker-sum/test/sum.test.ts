@@ -3,7 +3,8 @@
 
 import type { FakeGame, Tests } from "@longshot/mod-tools";
 
-const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
+// (the mod's own lines: its worker's are the mod's too, marked with the worker's number, and the second test reads them)
+const texts = (game: FakeGame): string[] => game.logs.filter((l) => l.worker === undefined).map((l) => l.text);
 
 export default {
   "answers each request, and a request the worker throws on is its error": async (game, assert) => {

@@ -229,13 +229,18 @@ def install_plain():
     nx2/ran_funcs.txt most functions are in no_local (those play did not run), so most texts are made twice: a few
     seconds of a lift, against the compile time the list saves.
     (The FPX shapes an instruction needs are noted at its first writing, from the same translator text; the header that
-    lists them is written before any function, so the second writing notes them into a set of its own.)"""
+    lists them is written before any function, so the second writing notes them into a set of its own.)
+    nx2/flag_fuse.py (A64_FLAG_FUSE) is installed here, between the plain text and these wrappers: its text is the lift's,
+    the plain text the kit's, so a function in no_local is written as without it."""
+    import flag_fuse
+    plain_op_text = a64_lift.op_text
+    flag_fuse.install()
     base_op_text = a64_lift.op_text
     base_emit = a64_lift.Lifter.emit_function
 
     def op_text(t, fpx):
         r = base_op_text(t, fpx)
-        if not a64_lift.local_flags():
+        if not a64_lift.local_flags() and not flag_fuse.enabled():
             return r
         r = _Both(r)
         r.raw = t
@@ -246,7 +251,7 @@ def install_plain():
             keep = a64_lift.local_flags
             a64_lift.local_flags = lambda: False
             try:
-                text.plain = base_op_text(text.raw, set())
+                text.plain = plain_op_text(text.raw, set())
             finally:
                 a64_lift.local_flags = keep
         return text.plain

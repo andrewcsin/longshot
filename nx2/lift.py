@@ -34,6 +34,7 @@ import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as 
 import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/guest_locals.py)
 import guest_locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/guest_locals.py
 import vecfp   # (longshot) SSE fast paths for the lane-by-lane float forms (A64_VECFP): wraps insn's translate
+import flag_fuse   # (longshot) compares fused with their readers (A64_FLAG_FUSE): installed by guest_locals.install_plain
 import fastfp   # (longshot) fast float regions (A64_FASTFP): its emit_function, under lift_fixes' and poll's wrappers
 import dead_flags   # (longshot) the kit's dead_flags, answered at once for a function that writes no flag
 import walk   # (longshot) the kit's walk, with one shared entry per plain op's word
@@ -59,7 +60,7 @@ vecfp.install()   # (around insn's translate: the forms main's passes leave lane
 fastfp.install()   # (before lift_fixes and poll wrap emit_function: theirs go around this one)
 fastfp.set_patched(oot_patches.mentioned_addresses)   # (the functions the patches edit: no stores in their regions)
 local_regs.install(oot_patches.touches)   # (around fastfp's emit_function and the kit's localize_regs; the defaults; the patches asked)
-local_regs.install_plain()   # (around those: the functions the patches name keep the kit's context-flag text)
+local_regs.install_plain()   # (around those: the functions the patches name keep the kit's context-flag text; flag_fuse inside)
 dead_flags.install()
 walk.install()
 lift_fixes.install()
@@ -205,8 +206,10 @@ def main():
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
+    if a64_lift.local_regs() or a64_lift.local_flags() or flag_fuse.enabled():   # (flag fusion leaves them alone too)
         print("locals: %d functions that hold an address the patches name kept in the context" % (
             local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
+    if a64_lift.local_regs() or a64_lift.local_flags():
         cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
         print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
               "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
@@ -260,6 +263,8 @@ def main():
         if a.standalone:   # (nx2/entry_hooks.py: one per hook the lift found a function for)
             print("entry hooks spliced: %d" % L.stats["entry_hooks"])
         print("interrupt polls: %d loop headers in %d functions" % (poll.stats["polls"], poll.stats["functions"]))
+        if flag_fuse.enabled():   # (nx2/flag_fuse.py)
+            print("flag fusion: %d flag reads fused with their compare" % L.stats["fused_flag_reads"])
         print("wrote %d code files to %s (%.0fs)" % (len(files), gen, time.time() - t0))
     print("done (%.0fs)" % (time.time() - t0))
 

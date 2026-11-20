@@ -399,12 +399,33 @@ int main() {
     close_now();
     if(!dev.swapchain || idle || destroyed_swapchain)return 58;
     drain_says=true;
+    // (the review's other catch, pinned): the queue's lock is held across vkQueueSubmit2 by
+    // queue_flush, so a submit the driver stalled leaves the image mutex free and the presenter
+    // idle: the close must not wait on that lock without end either. It waits its bounded
+    // patience, changes nothing, and retires once the queue is free.
+    dev.closing.store(false); idle=false; destroyed_swapchain=0;
+    if(!recreate())return 59;
+    const uint64_t q_chain=dev.swapchain, q_destroyed=destroyed_swapchain;
+    const bool q_idle=idle;                        // (recreate's own state: what "changed nothing" is measured from)
+    std::atomic<bool> q_go{true}, q_has{false};
+    std::thread q_holder([&]{ std::lock_guard g_q(dev.present_mu); q_has=true; while(q_go) std::this_thread::sleep_for(std::chrono::milliseconds(10)); });
+    while(!q_has) std::this_thread::sleep_for(std::chrono::milliseconds(5));   // (the queue really held before the close tries)
+    auto q0=std::chrono::steady_clock::now();
+    close_now();                                    // (patience on the queue's lock, then give up)
+    auto qms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-q0).count();
+    q_go=false; q_holder.join();
+    if(qms<4500 || qms>7000)return 60;              // (the bounded wait, not a hung close)
+    if(dev.swapchain!=q_chain || idle!=q_idle || destroyed_swapchain!=q_destroyed)return 61;   // (nothing changed: the chain is left to the exit)
+    if(!dev.closing.load())return 62;               // (the flag went up all the same)
+    close_now();                                    // (the queue free again: the close retires as usual)
+    if(dev.swapchain || !idle || destroyed_swapchain!=q_chain)return 63;
     std::puts("PASS: per-image semaphores, retirement, query/allocation/create failures, latest-resize retry and acquire guard");
     std::puts("PASS: acquire/present/create surface loss, ordered destruction, and deferred present invalidation with handle reuse");
     std::puts("PASS: a smaller replacement blocks deferred acquire and allows the ordinary path");
     std::puts("PASS: a close retires the chain with the device idled, and no present makes a new one after");
     std::puts("PASS: the close and the startup guard run as the sources wire them (the flag and locks are the source's)");
     std::puts("PASS: the close gives up its wait and skips the destroy when a present is still running");
+    std::puts("PASS: the close gives up its wait on the queue's lock too, and retires once the queue is free");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='present-semaphores-') as directory:

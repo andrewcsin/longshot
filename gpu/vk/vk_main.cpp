@@ -1969,6 +1969,7 @@ void mkwvk_close_asked(void) {
     // which is exactly what happened before this block existed — rather than destroy under a
     // present that is still running (present_commit's swapchain check guards the stale one, not
     // one mid-flight).
+    const auto give_up_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // (one patience budget for both locks)
     std::unique_lock pi(present_image_mu, std::try_to_lock);   // (vk_replay.cpp: every present, direct and frame generated, is under this)
     for (int waited = 0; !pi.owns_lock() && waited < 5000; waited += 50) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1979,7 +1980,19 @@ void mkwvk_close_asked(void) {
         logf("vk: the window is closing with a present still running: the swapchain goes with the process, as it always did");
         return;
     }
-    std::lock_guard qk(dev.present_mu);
+    // (longshot) and the queue's lock on the same patience: queue_flush holds dev.present_mu across
+    // vkQueueSubmit2 (vk_replay.cpp), so a submit the driver stalled leaves the image mutex free and the
+    // presenter idle: both checks above pass and an unbounded wait here would hold the window thread
+    // open instead of letting the window close. No lock: the chain goes with the process, as the two
+    // checks above already do (the DLSS close waits for this same mutex the same way).
+    std::unique_lock qk(dev.present_mu, std::defer_lock);
+    while (!qk.try_lock() && std::chrono::steady_clock::now() < give_up_at) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!qk.owns_lock()) {
+        logf("vk: the window is closing with the queue busy: the swapchain goes with the process, as it always did");
+        return;
+    }
     const bool had = dev.swapchain != VK_NULL_HANDLE;   // (a window that never presented: nothing was ever made)
     retire_swapchain();   // (device_wait_idle_locked, the rendered semaphores, the chain: vk_main.cpp above)
     if (had) logf("vk: the window is closing: the swapchain is let go with its images (what the compositor needs back for its final frames)");

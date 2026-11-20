@@ -1,8 +1,10 @@
 """The libm entry hooks (host/oot_libm.c): the switch, the decline rules, check mode, and the splice.
 
 The maths themselves are compared to the game by longshot-dev/libm-rewrite-tools/prove.py. Here the vendored
-functions are stubs, so the wrapper can be checked without a game. A NaN, a disallowed FPCR, a missing FPSR
-bit, a denormal input under flush-to-zero, or a tiny flush-to-zero result makes the hook return 0.
+functions are stubs, so the wrapper can be checked without a game. A NaN, a disallowed FPCR, an FPSR without
+IXC, a denormal input under flush-to-zero, a tiny flush-to-zero result, a result that would raise a flag the
+caller's FPSR lacks, or powf with |y| == 1 makes the hook return 0. Also: MXCSR written only when its mode bits
+differ, and the HOS_NATIVE_LIBM_LOG counters.
 python -I -B tests/test_libm_hooks.py
 """
 import os
@@ -38,6 +40,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 void written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) written((p), (n))
 void hos_log(const char *fmt, ...);
+int64_t hos_now_ns(void);
 #define ENTRY_HOOK_SYM_FN(sym) int entry_sym_##sym(Ctx *c, A64Fn fn)
 '''
 
@@ -56,7 +59,8 @@ int writes;
 int reentered;
 
 void written(const void *p, size_t n) { (void)p; (void)n; writes++; }
-static char logs[2048];
+int64_t hos_now_ns(void) { return 1; }
+static char logs[4096];
 void hos_log(const char *fmt, ...) {
     size_t n = strlen(logs);
     va_list ap;
@@ -97,7 +101,7 @@ float libm_or_powf(float a, float b) {
 float libm_mu_fmodf(float a, float b) {
     stub_calls++;
     uint32_t ua = u32(a), ub = u32(b);
-    if (ua == 0x3f800000u && ub == 0x40000000u) return f32(0xffc00000u);
+    if (ua == 0x40400000u && ub == 0x40000000u) return f32(0xffc00000u);
     if ((ua & 0x7fffffffu) > 0x7f800000u || (ub & 0x7fffffffu) > 0x7f800000u)
         return f32(0xffc00000u);
     return f32(ua ^ ub);
@@ -171,6 +175,44 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "dn")) { ctx.fpcr = 1ull << 25; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "bit0")) { ctx.fpcr = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "fpsr0")) { ctx.fpsr = 0; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "fpsr-no-ixc")) { ctx.fpsr = 0x8f; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "ixc")) { ctx.fpsr = 0x10; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "ixc-tiny")) { ctx.fpsr = 0x10; ctx.vreg[0][0] = 0x3e800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "all-tiny")) { ctx.vreg[0][0] = 0x3e800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "ixc-inf")) {
+        /* the stub's 1 ^ 2 is an infinity from finite inputs: an overflow the caller's FPSR lacks */
+        ctx.fpsr = 0x11; ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "pow-one")) {
+        ctx.vreg[0][0] = 0x40400000ull; ctx.vreg[1][0] = 0x3f800000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "pow-minus-one")) {
+        ctx.vreg[0][0] = 0x40400000ull; ctx.vreg[1][0] = 0xbf800000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "mxcsr-flags")) {
+        /* the mode bits match: MXCSR is not written, its status flag stays */
+        _mm_setcsr(0x1F80u | 0x20u); ret = entry_sym_sinf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "mxcsr-mode")) {
+        /* rounding down in the caller: written for the call, put back after */
+        _mm_setcsr(0x1F80u | 0x2000u); ret = entry_sym_sinf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "counters-trivial")) {
+        /* declined at the front without the log; with it, the body counts it as trivial */
+        ctx.vreg[0][0] = 0x40400000ull; ctx.vreg[1][0] = 0xbf800000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+        libm_report(1);
+    }
+    else if (!strcmp(which, "counters")) {
+        ret = entry_sym_sinf(&ctx, lifted_zero);          /* answered, all of 0x9F set */
+        ctx.fpsr = 0x10; ret += entry_sym_sinf(&ctx, lifted_zero);   /* answered under IXC only */
+        ctx.fpsr = 0; ret += entry_sym_sinf(&ctx, lifted_zero);      /* declined: fpsr */
+        ctx.fpsr = 0x9f; ctx.vreg[0][0] = 0x7fc00001ull; ret += entry_sym_sinf(&ctx, lifted_zero);   /* nan-in */
+        libm_report(1);
+    }
     else if (!strcmp(which, "denorm-fz")) { ctx.fpcr = 0x01000000ull; ctx.vreg[0][0] = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "denorm-rn")) { ctx.vreg[0][0] = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "tiny-fz")) { ctx.fpcr = 0x01000000ull; ctx.vreg[0][0] = 0x3e800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
@@ -192,14 +234,13 @@ int main(int argc, char **argv) {
         ctx.vreg[0][0] = 0xbf800000ull; ctx.vreg[1][0] = 0x3fc00000ull;
         ret = entry_sym_powf(&ctx, lifted_zero);
     }
-    else if (!strcmp(which, "fmod-quiet")) {
-        ctx.vreg[0][0] = 0x7fecd745ull; ctx.vreg[1][0] = 0x7f9b07fcull;
-        ret = entry_sym_fmodf(&ctx, lifted_zero);
+    else if (!strcmp(which, "atan2-zero")) {
+        ctx.vreg[0][0] = 0x80000000ull; ctx.vreg[1][0] = 0x40000000ull;
+        ret = entry_sym_atan2f(&ctx, lifted_zero);
     }
-    else if (!strcmp(which, "fmod-invalid")) {
-        ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
-        ret = entry_sym_fmodf(&ctx, lifted_zero);
-    }
+    else if (!strcmp(which, "log-one")) { ctx.vreg[0][0] = 0x3f800000ull; ret = entry_sym_log10f(&ctx, lifted_zero); }
+    else if (!strcmp(which, "acosf-minus-one")) { ctx.vreg[0][0] = 0xbf800000ull; ret = entry_sym_acosf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "acos-one")) { ctx.vreg[0][0] = 0xbff0000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
     else if (!strcmp(which, "atan2")) {
         ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
         ret = entry_sym_atan2f(&ctx, lifted_zero);
@@ -213,7 +254,7 @@ int main(int argc, char **argv) {
         ret = entry_sym_atan2f(&ctx, lifted_zero);
     }
     else if (!strcmp(which, "acos")) { ctx.vreg[0][0] = 0x4000000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
-    else if (!strcmp(which, "acos-on")) { ctx.vreg[0][0] = 0x3ff0000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
+    else if (!strcmp(which, "acos-on")) { ctx.vreg[0][0] = 0x3fe0000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
     else if (!strcmp(which, "check-diff")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "check-flag")) ret = entry_sym_sinf(&ctx, lifted_same);
     else if (!strcmp(which, "reenter")) ret = entry_sym_sinf(&ctx, lifted_reenter);
@@ -252,11 +293,14 @@ def fail(msg):
 def splice():
     got = entry_hooks.hooks()
     for sym in ("sinf", "cosf", "sincosf", "powf", "expf", "exp2f", "logf", "log2f", "log10f",
-                "fmodf", "atan2f", "acos", "acosf"):
+                "atan2f", "acos", "acosf"):
         if got.get(sym) != 0:
             fail("%s missing from the entry hooks" % sym)
         if sym not in entry_hooks.fn_form:
             fail("%s is not an ENTRY_HOOK_SYM_FN" % sym)
+    # fmodf: proven, not hooked (it cannot beat main's form by more than the hook costs), so main keeps its locals
+    if "fmodf" in got:
+        fail("fmodf is hooked again")
     if got.get("memset") != 8 or got.get("memcmp") != 16:
         fail("libc size gates changed")
     text = entry_hooks.line("sinf", 0, 0x85751760)
@@ -343,6 +387,44 @@ def wrapper(exe):
         declined(name, got, "0", "40000000")
     fpsr0 = run_case(exe, "fpsr0", {"HOS_NATIVE_LIBM": "1"})
     declined("clear FPSR", fpsr0, "0", "40000000")
+    noixc = run_case(exe, "fpsr-no-ixc", {"HOS_NATIVE_LIBM": "1"})
+    declined("every flag but IXC", noixc, "0", "40000000")
+    ixc = run_case(exe, "ixc", {"HOS_NATIVE_LIBM": "1"})
+    if ixc["ret"] != "1" or ixc["calls"] != "1" or ixc["s0"] != "40000000" or ixc["mxcsr"] != "1f80":
+        fail("IXC only: " + str(ixc))
+    # the stub's 0x00800000: answered with all of 0x9F set (FZ clear), declined with IXC only (an underflow)
+    itiny = run_case(exe, "ixc-tiny", {"HOS_NATIVE_LIBM": "1"})
+    declined("tiny result under IXC only", itiny, "1", "3e800000")
+    atiny = run_case(exe, "all-tiny", {"HOS_NATIVE_LIBM": "1"})
+    if atiny["ret"] != "1" or atiny["s0"] != "800000":
+        fail("tiny result with 0x9F: " + str(atiny))
+    iinf = run_case(exe, "ixc-inf", {"HOS_NATIVE_LIBM": "1"})
+    declined("infinity from finite inputs under IXC only", iinf, "1", "3f800000")
+    for name in ("pow-one", "pow-minus-one"):
+        got = run_case(exe, name, {"HOS_NATIVE_LIBM": "1"})
+        declined(name, got, "0", "40400000")
+    mf = run_case(exe, "mxcsr-flags", {"HOS_NATIVE_LIBM": "1"})
+    if mf["ret"] != "1" or mf["mxcsr"] != "1fa0" or mf["restored"] != "1fa0":
+        fail("MXCSR with only a status flag set is not left alone: " + str(mf))
+    mm = run_case(exe, "mxcsr-mode", {"HOS_NATIVE_LIBM": "1"})
+    if mm["ret"] != "1" or mm["mxcsr"] != "1f80" or mm["restored"] != "3f80":
+        fail("MXCSR rounding mode not set and put back: " + str(mm))
+    cn = run_case(exe, "counters", {"HOS_NATIVE_LIBM": "1", "HOS_NATIVE_LIBM_LOG": "1"})
+    want = ("oot: libm: sinf: calls 4 answered 2 (with IXC only 1) declined off 0 cpu 0 fpcr 0 fpsr 1 guest 0 "
+            "nan-in 1 denormal-in 0 trivial 0 nan-out 0 tiny-out 0 flag-out 0")
+    if cn["ret"] != "2" or want not in cn["log"]:
+        fail("counters: " + str(cn))
+    ct = run_case(exe, "counters-trivial", {"HOS_NATIVE_LIBM": "1", "HOS_NATIVE_LIBM_LOG": "1"})
+    if ct["ret"] != "0" or ct["calls"] != "0" or "oot: libm: powf: calls 1 answered 0" not in ct["log"] or \
+            " trivial 1 " not in ct["log"]:
+        fail("a trivial input with the counters on: " + str(ct))
+    # the switch off and the log on: every call counted as declined "off"
+    offlog = run_case(exe, "counters", {"HOS_NATIVE_LIBM_LOG": "1"})
+    if offlog["ret"] != "0" or "oot: libm: sinf: calls 4 answered 0 (with IXC only 0) declined off 4 " not in offlog["log"]:
+        fail("counters with the switch off: " + str(offlog))
+    quiet = run_case(exe, "counters", {"HOS_NATIVE_LIBM": "1"})
+    if "calls" in quiet["log"]:
+        fail("counters without HOS_NATIVE_LIBM_LOG: " + str(quiet))
     dfz = run_case(exe, "denorm-fz", {"HOS_NATIVE_LIBM": "1"})
     declined("denormal under FZ", dfz, "0", "1")
     drn = run_case(exe, "denorm-rn", {"HOS_NATIVE_LIBM": "1"})
@@ -364,10 +446,11 @@ def wrapper(exe):
     declined("powf NaN base", pk, "0", "ffad344b")
     pi = run_case(exe, "pow-invalid", {"HOS_NATIVE_LIBM": "1"})
     declined("powf NaN result", pi, "1", "bf800000")
-    fq = run_case(exe, "fmod-quiet", {"HOS_NATIVE_LIBM": "1"})
-    declined("fmodf NaN input", fq, "0", "7fecd745")
-    fi = run_case(exe, "fmod-invalid", {"HOS_NATIVE_LIBM": "1"})
-    declined("fmodf NaN result", fi, "1", "3f800000")
+    # the inputs the game's routine returns at once for: declined before the host computes
+    for name, s0 in (("atan2-zero", "80000000"), ("log-one", "3f800000"),
+                     ("acosf-minus-one", "bf800000"), ("acos-one", "0")):
+        got = run_case(exe, name, {"HOS_NATIVE_LIBM": "1"})
+        declined(name, got, "0", s0)
     atan = run_case(exe, "atan2", {"HOS_NATIVE_LIBM": "1"})
     # both lanes were read and y is the first argument
     if atan["ret"] != "1" or atan["s0"] != "3f804000":
@@ -381,7 +464,7 @@ def wrapper(exe):
     if acos["ret"] != "0" or acos["calls"] != "1" or acos["v0"] != "4000000000000000" or acos["restored"] != "1f80":
         fail("acos NaN result: " + str(acos))
     ac = run_case(exe, "acos-on", {"HOS_NATIVE_LIBM": "1"})
-    if ac["ret"] != "1" or ac["calls"] != "1" or ac["v0"] != "3ff0000000000000":
+    if ac["ret"] != "1" or ac["calls"] != "1" or ac["v0"] != "3fe0000000000000":
         fail("acos finite: " + str(ac))
 
     diff = run_case(exe, "check-diff", {"HOS_NATIVE_LIBM": "check"})

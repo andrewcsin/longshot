@@ -100,10 +100,17 @@
 /* Round x to nearest int in all rounding modes, ties have to be rounded
    consistently with converttoint so the results match.  If the result
    would be outside of [-2^31, 2^31-1] then the semantics is unspecified.  */
+/* (longshot) round() inline and exact, ties away from zero as round() is specified (and as the Arm frinta the
+   game's copy uses): trunc, then one step away from zero when the dropped fraction is at least a half. x - trunc(x)
+   is exact for every double. With -fno-builtin a plain round() / lround() was a call into the C runtime (~13 ns
+   each on mingw), which made expf and powf several times slower than they need be. */
 static inline double_t
 roundtoint (double_t x)
 {
-  return round (x);
+  double_t t = __builtin_trunc (x);
+  if (__builtin_fabs (x - t) >= 0.5)
+    t += __builtin_copysign (1.0, x);
+  return t;
 }
 
 /* Convert x to nearest int in all rounding modes, ties have to be rounded
@@ -112,11 +119,8 @@ roundtoint (double_t x)
 static inline int32_t
 converttoint (double_t x)
 {
-# if HAVE_FAST_LROUND
-  return lround (x);
-# else
-  return (long) round (x);
-# endif
+  /* (longshot) the integer roundtoint gives, converted exactly */
+  return (int32_t) roundtoint (x);
 }
 #endif
 

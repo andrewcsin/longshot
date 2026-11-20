@@ -12,6 +12,11 @@ Single-precision `sinf`, `cosf`, `sincosf`, `powf`, `expf`, `exp2f`, `logf`, `lo
 Built with `-O2 -march=x86-64-v3 -ffp-contract=on -fno-builtin -DHAVE_FAST_ROUND=1 -DHAVE_FAST_LROUND=1
 -DUSE_GLIBC_ABI=0`. `prefix_or.h` renames the public symbols.
 
+`math_config.h`: `roundtoint` and `converttoint` (used by `expf` and `powf`) are an inline exact round, ties away
+from zero (trunc, then one step away from zero when the dropped fraction is at least a half), in place of calls to
+the C runtime's `round` and `lround`. `round` is exactly specified, so the values are the same; with `-fno-builtin`
+those were calls into the CRT, about 13 ns each on mingw. Marked `(longshot)` in the file.
+
 ## musl 1.2.5 (`musl/`)
 
 `fmodf`, `log10f`, `acos`, `acosf`, `atan2f`, `atanf`. MIT, with the Sun Microsystems notice kept in the

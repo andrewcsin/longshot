@@ -56,7 +56,7 @@ def build(cc, out):
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
-            "host/modapi/rules.c", "host/modapi/actors.c",
+            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/gfx.c", "host/modapi/recipes.c",
             "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
             "third_party/miniz/miniz.c"]

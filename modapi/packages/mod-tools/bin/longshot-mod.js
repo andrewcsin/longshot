@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// longshot-mod: the mod author's command (spec 13): build, test, check, pack and types exist; dev, lint and publish
+// longshot-mod: the mod author's command (spec 13): build, test, check, pack, shaders and types exist; dev, lint and publish
 // come with the rest of M4 (docs/modding/scripting.md).
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,11 @@ const USAGE = `usage: longshot-mod <command> [options]
       Build (a TypeScript mod), then pack mod.json, dist/ and the mod's other files into <owner>.<name>_<version>.lsmod,
       checked against the game's archive rules. src/, tests and the npm and TypeScript files stay out (--with-source
       puts src/ in).
+
+  shaders [folder] [--check]
+      Compile the mod's screen effects, every .glsl in its folder, into a .glsl.spv beside each with glslang
+      (glslangValidator -V -g -S frag --target-env vulkan1.0; docs/modding/gfx.md). --check: compare each .spv with a
+      fresh compile instead. Exit 77: no glslang.
 
   types [folder]
       Write longshot-env.d.ts beside mod.json from its "requires": with it, TypeScript knows the fields of the
@@ -81,6 +86,11 @@ async function main(argv) {
       const { build } = await import("../lib/build.js");
       return await build({ modDir: o.modDir, check: !!o["--check"] });
     }
+    if (command === "shaders") {
+      const o = parse(command, rest, ["--check"]);
+      const { shaders } = await import("../lib/shaders.js");
+      return shaders({ modDir: o.modDir, check: !!o["--check"] });
+    }
     if (command === "check") {
       const o = parse(command, rest, []);
       const { check } = await import("../lib/check.js");
@@ -115,7 +125,7 @@ async function main(argv) {
     return 0;
   }
   if (["dev", "lint", "publish", "add", "sites"].includes(command)) {
-    console.error(`longshot-mod ${command}: not yet (it comes with the rest of M4); build, test, check, pack and types exist`);
+    console.error(`longshot-mod ${command}: not yet (it comes with the rest of M4); build, test, check, pack, shaders and types exist`);
     return 2;
   }
   console.error(`longshot-mod: unknown command ${command}\n\n${USAGE}`);

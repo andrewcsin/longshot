@@ -69,6 +69,14 @@ int modrt_loads(const char *id);
    "gfx.textures" */
 int modrt_content_root(const char *id, const char *permission, char *out, size_t cap);
 
+/* (longshot) Render-target recipes (host/modapi/recipes.c): host/mods.c, beside the texture packs, with the manifest mods
+   that load in the Mods tab's order: each that lists "gfx.textures" and has a recipe.json is read (a later one wins a
+   target). modrt_recipe_read takes one recipe's text (tests). modrt_gfx_recipe is MkwVkHost version 41's gfx_recipe: a
+   target's size (gpu/vk/mod_gfx.h), or -1 */
+void modrt_recipes_start(const char *const *ids, int n);
+int modrt_recipe_read(const char *id, const char *text, size_t len);
+int modrt_gfx_recipe(int target, const char **mod);
+
 /* After host/mods.c's start: the runtimes of the mods that start are made at the next acquire phase. Nothing when none
    starts */
 void modrt_start(void);

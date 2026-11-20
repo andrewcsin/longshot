@@ -218,7 +218,9 @@ off the PC (`net`'s origins, `net:...`, `net.lan`, `session`); such a manifest i
 origins together (`net` and the `net:` permissions of both lists) are at most 64.
 
 `gfx.textures` with a `textures/` folder makes the mod a texture pack: [textures.md](textures.md) says how its images are
-named and used.
+named and used. With a `recipe.json` beside `mod.json` it sizes some of the game's render targets
+([recipes](textures.md#recipes)), with or without a `textures/` folder. `gfx.shader` is a script mod's screen effects
+([gfx.md](gfx.md)).
 
 **A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
 and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or

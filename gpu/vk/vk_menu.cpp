@@ -4655,8 +4655,14 @@ int menu_memory_tier() {
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
+/// (longshot) A mod's render-target recipe (host/modapi/recipes.c, MkwVkHost version 41) stands in for Auto: the row the
+/// player set wins, and Auto with a recipe takes the recipe's size (docs/dev/reference/architecture.md#render-target-recipes)
 int menu_shadow_res() {
     if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
+    if (host && host->version >= 41 && host->gfx_recipe) {
+        const int recipe = host->gfx_recipe(MKWVK_TARGET_SUN_SHADOW, nullptr);
+        if (recipe >= 0) return std::min(recipe, 2);
+    }
     const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
     return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;   // (an unknown tier: 2200, the middle)
 }

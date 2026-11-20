@@ -2610,6 +2610,13 @@ def emit_dts(s):
         w(ts_doc(["A keybind setting's value: a key's name (`\"F6\"`) and a controller button's (`\"ZL\"`), each null when",
                   "not bound."], ind))
         w(ind + "export type KeybindValue = { readonly key: string | null; readonly pad: string | null };\n\n")
+        w(ts_doc(["A screen effect's params (`gfx.effect`, `Effect.set`): each a member of the shader's params block by name,",
+                  "a number for a `float` and a list of 2 to 4 numbers for a `vec2` to `vec4`."], ind))
+        w(ind + "export type EffectParams = { readonly [name: string]: number | readonly number[] };\n\n")
+        w(ts_doc(["What `gfx.effect` takes: the GLSL file in the mod's folder (compiled beside it by `longshot-mod shaders`),",
+                  "where it runs (`afterUpscale` when left out), and its params' first values (0 when left out)."], ind))
+        w(ind + "export type EffectOptions = { readonly shader: string; readonly at?: EffectPoint; readonly params?: "
+                "EffectParams };\n\n")
     w(ts_doc(["What an event's `on()` returns. `off()` ends it, and so does leaving a `using` block (the same",
               "function as `[Symbol.dispose]`); calling it twice does nothing. Stopping a mod ends them all (spec 7.6)."],
              ind))
@@ -2735,8 +2742,9 @@ def emit_dts(s):
         ns = next(n for n in s["namespaces"] if n["name"] == m["ns"])
         names = set()
 
-        root_types = {"Value", "Subscription", "ModSettings", "SettingId", "SettingValue", "KeybindValue", "Feature"} \
-            | {x["name"] for x in s["records"] + s["enums"] + s["units"]}
+        root_types = {"Value", "Subscription", "ModSettings", "SettingId", "SettingValue", "KeybindValue", "Feature",
+                      "EffectOptions", "EffectParams"} \
+            | {x["name"] for x in s["records"] + s["enums"] + s["units"]} | {h["name"] for h in s["handles"]}
 
         def collect(n):
             if n["implements"]:

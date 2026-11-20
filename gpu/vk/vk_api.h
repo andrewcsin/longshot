@@ -10,6 +10,7 @@
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
 #include "modpage.h"              /* (version 39: a script mod's page, the permission prompt, the dev overlay) */
+#include "mod_gfx.h"              /* (version 41: mods' screen effects and render-target recipes) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -417,6 +418,21 @@ typedef struct MkwVkHost {
     int (*mod_live)(int i);
     int (*mod_dependents)(int i, const char **names);
     int (*mod_restart)(int i);
+    /* (version 41, longshot) script mods' screen effects (host/modapi/gfx.c, gpu/vk/mod_gfx.h; drawn by gpu/vk/vk_effects.cpp,
+       docs/dev/reference/architecture.md#screen-effects). fx_generation: a number that changes whenever an effect is made,
+       changed or released, 0 while no mod ever made one (one relaxed load: the renderer asks once a present). fx_list: the
+       effects now, copied into out (at most cap), in the order they run; their count. fx_code: effect id's SPIR-V (checked by
+       the host against gpu/vk/fx_spirv.h's template; the renderer checks it again) copied into words (at most cap words); its
+       count of words, 0 for an effect that is gone. fx_note: what the renderer did with effect id (MKWVK_FX_RUNNING ...), its
+       GPU time a frame (microseconds, 0 not measured) and, stopped or unsupported, why (copied). Any thread */
+    uint64_t (*fx_generation)(void);
+    int (*fx_list)(struct MkwVkEffect *out, int cap);
+    size_t (*fx_code)(uint32_t id, uint32_t *words, size_t cap);
+    void (*fx_note)(uint32_t id, int state, uint32_t gpu_us, const char *why);
+    /* (version 41, longshot) render-target recipes of the mods that are on (host/modapi/recipes.c): target's size as its index
+       in mod_gfx.h's mkwvk_target_scales (MKWVK_TARGET_SUN_SHADOW: 0 the game's 1600, 1 2200, 2 3072), or -1 when no mod's
+       recipe sizes it; *mod (when not NULL) the mod's id. Fixed from the mods' start on; any thread */
+    int (*gfx_recipe)(int target, const char **mod);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

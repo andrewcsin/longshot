@@ -55,4 +55,8 @@ void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
     (void)game_dir; (void)cache_dir; (void)ids; (void)n;
 }
+/* (host/modapi/recipes.c's, called beside it: never either) */
+void modrt_recipes_start(const char *const *ids, int n) {
+    (void)ids; (void)n;
+}
 '''

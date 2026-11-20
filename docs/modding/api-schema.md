@@ -689,7 +689,7 @@ return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
 | 9.7 | `session` | `session` | M9 | |
-| 10 | `gfx`, `world`, `capture` | `gfx.world`, `gfx.shader` | M10 | |
+| 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer and models later |
 | 8, 9.2 | `hooks`, `memory` | `hooks.unsafe`, `memory.*` | M11 | Generated from the site table, not written by hand (the spec's 7.1) |
 
 Each later phase (for example one after the job threads join, if plan S1's trace finds it) is a new `[[phase]]` in

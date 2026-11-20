@@ -225,6 +225,13 @@ export const services = {
   "cameraOverride.release": (game, id) => game.camera._release(id),
   "gamePause.release": (game, id) => game._unpause(id),
 
+  // screen effects (lib/fake-gfx.js, as host/modapi/gfx.c): a handle crosses as its id
+  "gfx.effect": (game, options) => game.gfx._effect(options),
+  "effect.set": (game, id, params) => game.gfx._set(id, params),
+  "effect.setEnabled": (game, id, enabled) => game.gfx._setEnabled(id, enabled),
+  "effect.info": (game, id) => game.gfx._info(id),
+  "effect.release": (game, id) => game.gfx._release(id),
+
   // rules (host/modapi/rules.c): checked as the host checks them, given to the game's table after update
   "rules.remove": (game, rule) => game._ruleRemove(rule),
   "rules.damageTaken.add": (game, rule) => game._ruleAdd("taken", rule),

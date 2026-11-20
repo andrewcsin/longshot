@@ -49,6 +49,8 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_LIFECYCLE_STOPPING:
     case LSAPI_FEATURE_MODS:      /* (longshot/mods and longshot/worker are the host's own: host/modapi/together.c) */
     case LSAPI_FEATURE_WORKER:
+    case LSAPI_FEATURE_GFX:       /* (screen effects are the host's own list, which the renderer draws: host/modapi/gfx.c) */
+    case LSAPI_FEATURE_GFX_EFFECT:
         return true;
     case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
     case LSAPI_FEATURE_NET_CONNECT:

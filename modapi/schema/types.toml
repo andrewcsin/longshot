@@ -886,6 +886,82 @@ permission = "none"
 contexts = ["mod"]
 doc = "Lets the game run again (when no other mod holds it still). A second release does nothing."
 
+# ---- graphics (docs/modding/gfx.md; the renderer's side: docs/dev/reference/architecture.md#screen-effects) ----
+
+[[enum]]
+name = "EffectPoint"
+since = "0.1"
+doc = "Where in the frame a screen effect runs (`gfx.effect`'s `at`)."
+values = [
+  { name = "beforeUpscale", doc = "On the 3D scene at the render size, before the upscaler (DLSS, FSR, XeSS, the game's own) takes it: what the upscaler then sharpens and keeps from frame to frame. Not reached where the scene is kept in a format the renderer cannot write back (some Render resolution shares, a GPU whose upscale network does not translate): `info()` says so." },
+  { name = "afterUpscale", doc = "On the upscaled picture at the output size, before the game draws its HUD over it. The default." },
+  { name = "beforeHud", doc = "The last moment before the game's HUD: in this game the HUD is drawn right after the upscale, so this is afterUpscale's moment, after the afterUpscale effects." },
+]
+
+[[enum]]
+name = "EffectState"
+since = "0.1"
+doc = "What became of a screen effect, as the renderer last said."
+values = [
+  { name = "waiting", doc = "Not drawn yet: made this frame, switched off, or no 3D scene is drawn now (menus, movies)." },
+  { name = "running", doc = "Drawn in the last frames." },
+  { name = "stopped", doc = "Stopped for this session: `reason` says why (over its GPU time budget, or the renderer refused it). Make a new effect to try again." },
+  { name = "unsupported", doc = "Its point is not reached on this PC's path (see `beforeUpscale`); it runs when the path changes." },
+]
+
+[[record]]
+name = "EffectInfo"
+since = "0.1"
+doc = "A screen effect as the renderer last reported it, read at the frame's serial point."
+fields = [
+  { name = "at", type = "EffectPoint", doc = "Where it runs." },
+  { name = "enabled", type = "bool", doc = "Whether the mod has it switched on (`setEnabled`)." },
+  { name = "state", type = "EffectState", doc = "What the renderer last did with it." },
+  { name = "reason", type = "string?", doc = "Why it stopped or is not reached, in words; null otherwise." },
+  { name = "gpuMs", type = "number?", doc = "Its GPU time, in milliseconds a frame, averaged over the last frames; null before it was measured, or where the GPU has no timestamps." },
+]
+
+[[handle]]
+name = "Effect"
+since = "0.1"
+release = "release"
+doc = """A screen effect of the mod's (`gfx.effect`): its shader drawn over the picture each frame at its point, until it is \
+released or the mod stops. An effect over its GPU time budget (2 ms a frame) is stopped by the renderer: `info()` says \
+so."""
+
+[[handle.function]]
+name = "set"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = """Changes some of the shader's params, by name, from the next frame (the others keep their values). A name the \
+shader's params block does not have, or a value of the wrong size, is an ArgumentError."""
+ts = "set(params: EffectParams): void"
+params = [{ name = "params", type = "value", doc = "`{ name: number | number[] }`." }]
+
+[[handle.function]]
+name = "setEnabled"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = "Switches the effect off (it costs nothing then) or on again, from the next frame."
+params = [{ name = "enabled", type = "bool", doc = "True to draw it." }]
+
+[[handle.function]]
+name = "info"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "What the renderer last did with the effect, and its GPU time."
+returns = { type = "EffectInfo", doc = "Its state." }
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Takes the effect off the picture from the next frame. A second release does nothing."
+
 [[interface]]
 name = "DamageRules"
 since = "0.1"

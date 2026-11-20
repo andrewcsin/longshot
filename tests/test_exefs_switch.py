@@ -297,6 +297,7 @@ A64_H = r'''#include <stdint.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint64_t pc; uint8_t n, z, c, v; int halted; } Ctx;
 #define A64_NOESC
+typedef void (*A64Fn)(Ctx *);
 #define TAILCALL(f) do { f(c); return; } while (0)
 #define A64_IJUMP(c, t) a64_trap(c, t, 1)
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn);
@@ -314,6 +315,7 @@ static int ticks, speeds;
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) { (void)insn; printf("TRAP %%llx\n", (unsigned long long)pc); c->halted = 1; }
 static int tick_site(Ctx *c) { (void)c; ticks++; return 0; }
 static int speed_site(Ctx *c) { (void)c; speeds++; return 0; }
+void hos_gameplay_hud_screen(Ctx *c, A64Fn update) { update(c); }   /* (nx2/oot_patches.py: main's HUD wrapper of the menus' update) */
 volatile uint8_t hos_site_on_port_menuTick = 1, hos_site_on_port_speed2 = 1, hos_site_on_port_speed3 = 1;
 int (*volatile hos_site_fn_port_menuTick)(Ctx *) = tick_site;
 int (*volatile hos_site_fn_port_speed2)(Ctx *) = speed_site;

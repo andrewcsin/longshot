@@ -1,7 +1,8 @@
 # The process sandbox
 
-On Linux the game can confine itself at its start: it can read the game folder, write its own folders and files, and
-nothing else of your home folder; it has no network of its own. A mod that finds a bug in the script interpreter, a
+The game can confine itself at its start: it can read the game folder, write its own folders and files, and nothing
+else of your home folder; it has no network of its own. On Linux it does so in place (Landlock and seccomp); on Windows
+it starts itself again inside an AppContainer ([below](#windows)). A mod that finds a bug in the script interpreter, a
 hostile file, or a bug in the game's own parsers then wins a process that can touch only Longshot's folders and cannot
 send anything anywhere. Why, and what it is for: the Modding API spec, section 12.2. The rules the code keeps:
 [the architecture page](architecture.md#the-process-sandbox).
@@ -10,7 +11,6 @@ send anything anywhere. Why, and what it is for: the Modding API spec, section 1
 only while a **script mod** is on, a mod whose `mod.json` names a `runtime`. A game with no mods, or with mods made of
 files alone (textures, ExeFS patches, cheats), runs as before: unconfined, and with no broker process.
 
-Windows is not confined yet ([below](#windows)).
 
 ## Turning it on or off
 
@@ -123,7 +123,9 @@ malformed frame, an empty one or two descriptors loses its channel (`host/broker
 crash window have both gone. A restart from the Insert menu hands the same broker to the new run, which is confined
 already and is not confined a second time.
 
-Co-op does not exist yet; its sockets will live here too. The updater is the launcher's, which is not confined.
+Mods' network access (`net`, spec 9.4) goes through the broker too, on a channel of its own (`BROKER_NET_CHANNEL`),
+on Linux and on Windows. Co-op does not exist yet; its sockets will live here too. The updater is the launcher's, which
+is not confined.
 
 - **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
   file to the broker (`MkwVkHost.broker_perf_send`), which posts it with the system's curl to the stamp's `perf_reports=`
@@ -137,7 +139,9 @@ Co-op does not exist yet; its sockets will live here too. The updater is the lau
   pipelines" issue (`broker_open`, one of Longshot's pages); the report is copied to the clipboard by the game itself,
   through the window's own server.
 
-Without a broker (an unconfined run, Windows) the renderer does both itself, as before.
+Without a broker (an unconfined run) the renderer does both itself, as before. The Windows broker does neither yet: on
+Windows the renderer does both itself, so a confined run keeps its summaries in `perf_pending/` for the next unconfined
+run, and the pipeline list is not saved under the AppContainer.
 
 ## The session bus
 
@@ -175,22 +179,79 @@ the log says so.
 
 ## Windows
 
-Not confined yet: the log says `sandbox: not on Windows yet`. The plan (`host/sandbox_windows.c`): the game relaunches
-itself into an AppContainer with no capabilities (so no network), the first process staying outside as the broker; the
-launcher grants the container the game folder (read) and the user folder and caches (write) at install. Vulkan, sound,
-controllers and overlays inside an AppContainer have not been tried yet; the Test Farm's sandbox check is where they will
-be.
+**Built, not yet run on Windows.** When the sandbox is on (the same rule and the same `HOS_SANDBOX` as Linux: only while a
+script mod is on, unless it says otherwise), the game starts itself again inside an **AppContainer** named
+`Longshot.Game`, with **no capabilities**: no `internetClient`, no private network, no device class of its own, so it has
+no network at all. The first process stays outside as the **broker** and ends with the game's exit code once the game, a
+restart of it and its crash window have all ended (after a restart from the Insert menu, the first run's exit code). A launcher that ends that first process ends the confined game too
+(a job object), and the crash window with it.
+
+**Files.** Windows decides by the folders' permissions (ACLs), which the first process sets before it starts the game
+again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything). The container is given:
+
+| Read (and run) | Written |
+|---|---|
+| the game folder, and what is in it (`bin\`, `romfs\`, `mods\`, `image.bin`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
+| a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE` | the user folder's (`--user`, the launcher's `%APPDATA%\Longshot`) `save\`, `temp\`, `cache\`, `nfc\`, `logs\`, `modcache\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there) |
+| what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, `mods.json` and the game folder's `language.txt`, written in place (made first when missing) |
+| | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
+
+Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
+ProgramData, a drive's root), and nothing on a network share. A grant there already is left as it is; one added is
+written to the user folder's `sandbox_grants.txt`, which the container cannot change. `longshot.exe --sandbox-revoke
+[--user <folder>]` takes back every grant that file lists and deletes the container's profile: the launcher runs it at
+uninstall, or when the player turns the sandbox off. The first start with a script mod walks the game folder once to
+set its grant (a few seconds on a slow disk); later starts find it there.
+
+`TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
+
+**The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
+the container alone and that only a process in the game's job and container may use: Discord's status (its pipe, which a
+container cannot open), sending a crash report (opened as the game would open it, so the broker reads nothing the game
+could not), opening links and the log folders, and mods' network (the engine of `host/broker_net.c`, on a channel of its
+own). What Linux has and Windows does not need: the systemd scope.
+
+**When it cannot confine**, the game runs as before, unconfined, and the log says why: a Windows without AppContainers
+(before 8), a game or user folder on a drive with no permissions to grant (FAT32, exFAT: a USB stick, an SD card), a
+folder whose permissions your account may not change, a game folder on a network share. `HOS_SANDBOX=strict` refuses
+to start instead.
+
+### What needs checking on Windows
+
+Nothing of this has run on Windows yet. Known to work in an AppContainer, from how Windows treats them (and how UWP apps
+run): windows, the keyboard and the mouse (raw input too), D3D11 and D3D12 devices, WASAPI sound output, the clipboard,
+and reading the drivers in `System32` and the DriverStore. Known **not** to work without a capability, and so not here:
+the microphone (WASAPI capture needs the `microphone` capability: a mod's or the game's voice input gets silence), the
+network (by design), other processes' named objects. To be checked by a run, each with the log's `sandbox:` lines:
+
+| What | Why it may fail | What to look at |
+|---|---|---|
+| **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
+| **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
+| **XInput pads** | `xinput1_4` talks to the XUSB driver through a device interface | an Xbox pad moves Link |
+| **HID pads through SDL** (DualSense, Switch Pro, the Switch 2 Pro over USB) | opening `\\?\HID#...` needs device access a capability-free container may not have; SDL's Windows.Gaming.Input backend is the way round | each pad shows in the Controls tab and rumbles |
+| **WASAPI output** | should work | sound plays, the output device can be changed |
+| **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the broker), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies |
+| **A restart from the Insert menu** | the new run waits for the old one by its process id | the restart comes back, still confined (`sandbox: in the AppContainer`) |
+| **The crash window** | it runs in the container and sends through the broker | a forced crash shows it; Send and Report manually work |
+| **The control bridge** (`HOS_CONTROL`, development only) | a pipe the confined game makes may not be reachable from outside | `dev.py` tools that use it |
+
+The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script
+mod on, a window, sound and pads, and the same run with `HOS_SANDBOX=0` to compare.
 
 ## For contributors
 
 - `host/sandbox_plan.h`: the decisions, plain C (when, the ABI plan, the rules, the seccomp filter); `host/json_keys.h`, the
   strict JSON reading the broker's checks and the `mod.json` check share.
+- `host/sandbox_win_plan.h`: Windows' decisions, plain C (the relaunch, the grants and their record, the pipe's name and
+  permissions, the confined game's environment); `host/sandbox_windows.c` applies them; `host/broker_windows.c` is the
+  broker there and the client's side; `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
 - `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan, keeps the log
   lines. `tests/test_sandbox_linux.py` builds it over a stand-in kernel.
 - `host/broker.c`, `host/broker.h`, `host/broker_frame.h`: the broker, its client calls, its messages;
   `tests/test_broker_frame.py`.
-- A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and to
-  the table above. A file at the top of a folder the game does not write: a `writable_file` in `hos_sandbox_start`, made
+- A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
+  Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A file at the top of a folder the game does not write: a `writable_file` in `hos_sandbox_start`, made
   first if missing. A device: its class in `sbx_dev_dirs`, never a whole `/dev`. A socket: only a server the game needs,
   never a bus.
 - Something new that needs the network or the desktop: a new broker message type, with its own limits, never a hole in

@@ -650,6 +650,24 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
    member and signature exactly, and answers anything else itself (`host/dbus_proxy.h`): a new call is a row there, never
    a wider match.
 
+On Windows (`host/sandbox_windows.c`, `host/broker_windows.c`; `tests/test_sandbox_windows.py`) the same ends, kept another
+way:
+
+7. **Relaunch before anything starts a thread or opens the log** (Windows' `main` in `host/hos_main.c`, after
+   `longshot_env.txt` and the settings file are chosen). The outer process becomes the broker and never runs the game:
+   it must not have moved the log, started the Discord status or the crash window's helper, or loaded SDL or Vulkan.
+8. **The container has no capability.** `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` with none: a capability is a way
+   out (`internetClient` is the network), so adding one is a decision of the spec's, not a fix.
+9. **Grants come from outside and are recorded.** Only the outer process sets an ACL, before the game starts; every ACE it
+   adds goes to the user folder's `sandbox_grants.txt` (which the container cannot write), so `--sandbox-revoke` can
+   take them back. Nothing at or above the player's own folders, and nothing on a share (`sbxw_add`).
+10. **The broker serves its own game only.** The pipe's DACL names the container's SID alone (no
+    `FILE_CREATE_PIPE_INSTANCE`, so the game cannot stand in for the broker), its first instance is made with
+    `FILE_FLAG_FIRST_PIPE_INSTANCE`, and each client is checked to be in the job and the container. The broker
+    impersonates a client only to open the crash report it names, and reverts at once.
+11. **The game is in the job before it runs** (started suspended, assigned, then resumed), so a restart and the crash
+    window are in it too, and the broker ends when the job is empty.
+
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the

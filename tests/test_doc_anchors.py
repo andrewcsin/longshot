@@ -46,6 +46,9 @@ REQUIRED = [
     ("host/hos_main.c", "/* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then", SANDBOX_RULES),
     ("host/sandbox_linux.c", "int hos_sandbox_start(int argc, char **argv) {", SANDBOX_RULES),
     ("host/broker.c", "int hos_broker_launch(const char *game_dir) {", SANDBOX_RULES),
+    ("host/hos_main.c", "/* (longshot) the process sandbox (host/sandbox_windows.c): while a script mod is on, this process", SANDBOX_RULES),
+    ("host/sandbox_windows.c", "int hos_sandbox_start(int argc, char **argv) {", SANDBOX_RULES),
+    ("host/broker_windows.c", "int hos_broker_launch(const char *game_dir) {", SANDBOX_RULES),
 ]
 
 

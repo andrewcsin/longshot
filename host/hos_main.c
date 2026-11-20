@@ -25,6 +25,7 @@
 #include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "sandbox.h"   /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
@@ -546,7 +547,9 @@ static int env_line_allowed(const char *name, const char *value) {
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
     /* (longshot) nor HOS_SANDBOX, nor the broker's channel: a run the sandbox confined (host/sandbox_linux.c) must not be
        able to turn the next run's sandbox off through a file; only the real environment does (docs/dev/reference/sandbox.md) */
-    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD")) return 0;
+    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+        !strcmp(name, "LONGSHOT_SANDBOX_NOTE"))
+        return 0;
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
     if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;
@@ -2057,6 +2060,19 @@ static int game_main(int argc, char **argv) {
     /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
+#ifdef _WIN32
+    // doc: docs/dev/reference/architecture.md#the-process-sandbox
+    /* (longshot) the process sandbox (host/sandbox_windows.c): while a script mod is on, this process starts the game again
+       inside an AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved, the
+       Discord status, the crash window's helper or anything that starts a thread, and after the settings file is chosen (it
+       is granted, and mods.json is beside it). Inside the container it connects to the broker (0). HOS_SANDBOX=strict that
+       cannot confine ends the start here (-1). Not for the builder's preparation, which runs no game */
+    {
+        const int sandbox = hos_sandbox_start(argc, argv);
+        if (sandbox < 0) return 1;
+        if (sandbox > 0) return hos_sandbox_exit_code();
+    }
+#endif
     {
         const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
         hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");

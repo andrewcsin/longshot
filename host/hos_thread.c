@@ -36,8 +36,10 @@ struct HosThread {
        GetThreadPriority at their call sites (nx2/guest_os.py, A64_OS_INLINE): the first member, so the record's address
        is the head's and both reach the same HosThreadHead object. tls_slots and priority are written by other threads
        too (the scheduler's core cell, vc_sync_tls; ChangeThreadPriority and svcSetThreadPriority): every access to them
-       is atomic, relaxed */
+       is atomic, relaxed. Then vc_kick (below: a better waiter's request), which hos.h's hos_vcore_checkpoint_at reads
+       through the context's thread pointer too (HOS_THREAD_VC_KICK, asserted below) */
     HosThreadHead head;
+    volatile int vc_kick;
     Ctx ctx;
     uint64_t entry, arg, stack, stack_size, id;
     uint64_t tls_block, tlr;
@@ -54,7 +56,7 @@ struct HosThread {
        whether it has run without one since an escape (vc_acquire; until its next block, hos_vcore_away, or the next
        hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release) */
     int vc_held, vc_last, vc_queued, vc_escaped, vc_starved;
-    volatile int vc_kick;
+    /* (vc_kick: at the record's start, above) */
     int64_t vc_since;
     /* (longshot) a long wait's cause (HOS_VCORE_LOG_MS, vc_long_wait): when it took the core it holds and when a waiter asked
        for it; and, as a grant ends its wait, the thread that let the core go, its priority, how long it had held it and how
@@ -75,6 +77,7 @@ struct HosThread {
 };
 _Static_assert(sizeof(((HosThreadHead *)0)->tls_slots) == HOS_TLS_SLOTS * sizeof(uint64_t),
                "HosThreadHead (nx2/rtgen.py) holds hos.h's HOS_TLS_SLOTS TLS slots");
+_Static_assert(offsetof(HosThread, vc_kick) == HOS_THREAD_VC_KICK, "hos.h hos_vcore_checkpoint_at reads the kick here");
 
 /* The SDK's own mutexes (InternalCriticalSection) tag a lock word with the owner's handle, read from
    ThreadType+0x1B0 through TLR+0x1F8 (sdk+0x13186c). Every thread gets a unique handle there. */

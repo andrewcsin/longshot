@@ -212,6 +212,16 @@ int hos_vcores_on(void);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 void hos_vcore_checkpoint(void);
+/* (longshot) For an HLE function's own context: Ctx.thread is the thread running it (hos_thread.c setup_guest; a fiber's
+   context takes the thread's at each switch), so these answer as hos_self() and hos_vcore_checkpoint() without the host
+   thread-local and a call. The kick's test reads the record at HOS_THREAD_VC_KICK (asserted there); a set kick goes to
+   hos_vcore_checkpoint, which reads it again as it always has */
+#define HOS_THREAD_VC_KICK 272
+static inline HosThread *hos_ctx_thread(const Ctx *c) { return (HosThread *)c->thread; }
+static inline void hos_vcore_checkpoint_at(const Ctx *c) {
+    const char *t = (const char *)c->thread;
+    if (__builtin_expect(t && *(const volatile int *)(t + HOS_THREAD_VC_KICK), 0)) hos_vcore_checkpoint();
+}
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for
    scripts/perf.py chain's critical path. kind: a wait that blocks begins / ends, a signal that can end one, a sleep begins /
    ends, a present. lr 0: the current guest context's. */

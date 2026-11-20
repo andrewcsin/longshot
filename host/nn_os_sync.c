@@ -223,6 +223,14 @@ static Obj *obj(uint64_t key, int kind) {
     if (__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED)) obj_cache_flush();   /* (HOS_OBJ_CACHE only: below) */
     return o;
 }
+/* (longshot) obj for an HLE function's own context, the hottest calls (LockMutex, UnlockMutex): the checkpoint's test through
+   the context's thread (hos.h hos_vcore_checkpoint_at), with no call and no host thread-local */
+static Obj *obj_at(const Ctx *c, uint64_t key, int kind) {
+    hos_vcore_checkpoint_at(c);
+    Obj *o = obj_nockpt(key, kind);
+    if (__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED)) obj_cache_flush();
+    return o;
+}
 /* obj without the checkpoint, for lookups under a host lock: a checkpoint there can give the core up and wait for one
    while the lock is held, and a thread that holds a core can then block on that lock (wait_any's scan under mw_lock vs
    poke_multiwait: a stall until the 250 ms vcore escape) */
@@ -568,10 +576,10 @@ static void mutex_give(Obj *m) {   /* (the owner's count already 0) */
         else WakeConditionVariable(&m->cv);
     }
 }
-static void mutex_lock(Obj *m, uint64_t guest, Ctx *c);
+static void mutex_lock(Obj *m, HosThread *self, uint64_t guest, Ctx *c);
 /* the lock at the end of a condition variable wait: owed = the signal that woke it reserved the mutex for it */
 static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {
-    if (!owed) { mutex_lock(m, guest, NULL); return; }
+    if (!owed) { mutex_lock(m, hos_self(), guest, NULL); return; }
     HosThread *self = hos_self();
     if (mutex_take_owed(m, self)) { m->count = 1; return; }
 #ifdef TRACY_ENABLE
@@ -693,15 +701,14 @@ static __attribute__((noinline, cold)) void mutex_lock_wait(Obj *m, HosThread *s
                     (unsigned long long)(c ? c->x[30] : 0), hos_thread_name(holder));
     }
 }
-static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
-    HosThread *self = hos_self();
+static void mutex_lock(Obj *m, HosThread *self, uint64_t guest, Ctx *c) {   /* (self: the calling thread) */
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) { m->count++; return; }
     if (mutex_take(m, self)) { m->count = 1; return; }
     mutex_lock_wait(m, self, guest, c);
 }
 
-static int mutex_unlock(Obj *m) {   /* returns the count it had */
-    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) != hos_self()) return m->count;
+static int mutex_unlock(Obj *m, HosThread *self) {   /* returns the count it had */
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) != self) return m->count;
     const int had = m->count;
     if (--m->count == 0) mutex_give(m);
     return had;
@@ -746,15 +753,15 @@ HLE(_ZN2nn2os13FinalizeMutexEPNS0_9MutexTypeE) {
     drop(ARG(0));
 }
 HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {
-    Obj *m = obj(ARG(0), K_MUTEX);
+    Obj *m = obj_at(c, ARG(0), K_MUTEX);
     if (watched(ARG(0))) watch_log("lock", ARG(0), 0, c, m);
-    mutex_lock(m, ARG(0), c);
+    mutex_lock(m, hos_ctx_thread(c), ARG(0), c);
     if (watched(ARG(0))) watch_log("locked", ARG(0), 0, c, m);
 }
 HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {
-    Obj *m = obj(ARG(0), K_MUTEX);
+    Obj *m = obj_at(c, ARG(0), K_MUTEX);
     if (watched(ARG(0))) watch_log("unlock", ARG(0), 0, c, m);
-    mutex_unlock(m);
+    mutex_unlock(m, hos_ctx_thread(c));
 }
 HLE(_ZN2nn2os12TryLockMutexEPNS0_9MutexTypeE) {
     Obj *m = obj(ARG(0), K_MUTEX);

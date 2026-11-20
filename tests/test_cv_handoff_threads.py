@@ -91,8 +91,8 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static void mutex_give(Obj *m) {",
          # (from its name on, so its attributes may change: cut as a plain static function)
          "void mutex_lock_wait(Obj *m, HosThread *self, uint64_t guest, Ctx *c) {",
-         "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
-         "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m) {",
+         "static void mutex_lock(Obj *m, HosThread *self, uint64_t guest, Ctx *c) {",
+         "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m, HosThread *self) {",
          "static int mutex_release_all(Obj *m) {", "static void sema_release(Obj *s, int n) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
 # (obj_lookup's branch for an address made again, run by the fixture as remake_tomb(o, kind))
@@ -213,7 +213,9 @@ static int hos_chain_on;
 static void hos_chain_note(int kind, uint64_t key, uint64_t lr) { (void)kind, (void)key, (void)lr; }
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-typedef struct { uint64_t x[31]; } Ctx;
+typedef struct { uint64_t x[31]; void *thread; } Ctx;
+/* (host/hos.h: the HLE function's thread is its context's, the calling thread; the kick's test, none here) */
+static HosThread *hos_ctx_thread(const Ctx *c) { CHECK(c->thread == hos_self()); return (HosThread *)c->thread; }
 #define ARG(i) (c->x[i])
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define HLE(name) static void name(Ctx *c)
@@ -227,6 +229,7 @@ static Obj *obj(uint64_t key, int kind) {
     CHECK(o->kind == kind);
     return o;
 }
+static Obj *obj_at(const Ctx *c, uint64_t key, int kind) { (void)c; return obj(key, kind); }   /* (LockMutex, UnlockMutex) */
 static void spin_until_free(Obj *o) { (void)o; }
 @TOMB@
 static void poke_multiwait(Obj *o) { (void)o; }
@@ -277,16 +280,16 @@ static int wake_hook(CONDITION_VARIABLE *cv) {   /* 1 for the hooked wake */
 @TLACQUIRE@
 @TRYLACQUIRE@
 
-static void lock_k(uint64_t m) { Ctx c = {{m}}; _ZN2nn2os9LockMutexEPNS0_9MutexTypeE(&c); }
-static void unlock_k(uint64_t m) { Ctx c = {{m}}; _ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE(&c); }
+static void lock_k(uint64_t m) { Ctx c = {{m}, hos_self()}; _ZN2nn2os9LockMutexEPNS0_9MutexTypeE(&c); }
+static void unlock_k(uint64_t m) { Ctx c = {{m}, hos_self()}; _ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE(&c); }
 static void lock_m(void) { lock_k(0x2000); }
 static void unlock_m(void) { unlock_k(0x2000); }
-static void signal_cv(void) { Ctx c = {{0x1000}}; _ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE(&c); }
-static void broadcast_cv(void) { Ctx c = {{0x1000}}; _ZN2nn2os26BroadcastConditionVariableEPNS0_21ConditionVariableTypeE(&c); }
-static void wait_k(uint64_t m) { Ctx c = {{0x1000, m}}; _ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeE(&c); }
+static void signal_cv(void) { Ctx c = {{0x1000}, hos_self()}; _ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE(&c); }
+static void broadcast_cv(void) { Ctx c = {{0x1000}, hos_self()}; _ZN2nn2os26BroadcastConditionVariableEPNS0_21ConditionVariableTypeE(&c); }
+static void wait_k(uint64_t m) { Ctx c = {{0x1000, m}, hos_self()}; _ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeE(&c); }
 static void wait_cv(void) { wait_k(0x2000); }
 static int timed_cv(int64_t ns) {
-    Ctx c = {{0x1000, 0x2000, (uint64_t)ns}};
+    Ctx c = {{0x1000, 0x2000, (uint64_t)ns}, hos_self()};
     _ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE(&c);
     return (int)c.x[0];
 }
@@ -334,7 +337,7 @@ static void *waiter(void *p) {
     lock_k(m);
     __atomic_store_n(&w->locked, 1, __ATOMIC_SEQ_CST);
     if (w->timed) {
-        Ctx c = {{0x1000, m, 60000000000ull}};
+        Ctx c = {{0x1000, m, 60000000000ull}, hos_self()};
         _ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE(&c);
     } else {
         wait_k(m);
@@ -770,18 +773,18 @@ static void many_rounds(void) {
 }
 
 /* ---- semaphores through the timed and try entries ---- */
-static void release_s(int n) { Ctx c = {{0x3000, (uint64_t)n}}; _ZN2nn2os16ReleaseSemaphoreEPNS0_13SemaphoreTypeEi(&c); }
+static void release_s(int n) { Ctx c = {{0x3000, (uint64_t)n}, hos_self()}; _ZN2nn2os16ReleaseSemaphoreEPNS0_13SemaphoreTypeEi(&c); }
 static int tacquire(int64_t ns) {
-    Ctx c = {{0x3000, (uint64_t)ns}};
+    Ctx c = {{0x3000, (uint64_t)ns}, hos_self()};
     _ZN2nn2os21TimedAcquireSemaphoreEPNS0_13SemaphoreTypeENS_8TimeSpanE(&c);
     return (int)c.x[0];
 }
 static int tlacquire(int64_t ns) {
-    Ctx c = {{0x3000, (uint64_t)ns}};
+    Ctx c = {{0x3000, (uint64_t)ns}, hos_self()};
     _ZN2nn2os26TimedAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeENS_8TimeSpanE(&c);
     return (int)c.x[0];
 }
-static int trylacquire(void) { Ctx c = {{0x3000}}; _ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE(&c); return (int)c.x[0]; }
+static int trylacquire(void) { Ctx c = {{0x3000}, hos_self()}; _ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE(&c); return (int)c.x[0]; }
 static int acq_ok, acq_done;
 static void *long_acquire(void *p) {
     (void)p;

@@ -250,7 +250,27 @@ runs only the checks that read a file your branch changed since it left `main` (
 by path, by name or as a module they import; every check when the runner or a shared test file changed). Before a pull
 request the whole run is still the one that counts. A check whose tool is missing (a
 compiler, `spirv-val`, the SPIR-V or Vulkan headers, `zstandard`) is skipped and says so; `--strict` fails it instead.
-Checks that can't run everywhere say so in their own file (`RUN_ALL_SKIP`); `--no-skip` runs them anyway.
+Checks that can't run everywhere say so in their own file (`RUN_ALL_SKIP`, `RUN_ALL_REQUIRES`); `--no-skip` runs them
+anyway. The run's first line says what it found here (`here: windows x86_64 x86-64-v3, clang 23.1 (mingw) at ...`): the
+C++ compiler is `$CXX`, else `LONGSHOT_MINGW`'s, else the Builder's own llvm-mingw, and only then the first on `PATH`
+(which on many Windows PCs is an old gcc that fails checks the game's compiler passes).
+
+[tests/known_failures.txt](tests/known_failures.txt) lists the checks that fail on `main` today, per OS, with why. Such a
+check shows as `known` and does not fail the run, so a red run is a new failure. A listed check that passes shows as
+`FIXED` and fails the run: remove its line in the same pull request. A check that newly fails on `main` gets a line only
+with an issue that says why.
+
+**pytest runs the same checks** (install it once: `python -m pip install -r tests/requirements.txt`, or `mise run
+test-deps`):
+
+```
+python -I -B -m pytest -n auto                  # every check, in parallel
+python -I -B -m pytest tests/test_switch_table.py
+python -I -B -m pytest --strict-tools -k fpx    # as run_all's --strict, and by name
+```
+
+Each existing check is one pytest item (`tests/test_x.py::check`), run in its own process exactly as `run_all.py` runs
+it; [tests/pytest_longshot.py](tests/pytest_longshot.py) has how. `run_all.py` stays what CI runs for now.
 
 CircleCI on Forgejo (see [docs/ci.md](docs/ci.md)) runs path-filtered game-free checks on same-repo pull requests and
 `main`. Run `mise run ci:smoke` and `mise run test` locally before you push, and put results in
@@ -302,17 +322,39 @@ for scripted input, screenshots, frame dumps and profiles are in the development
 
 - Add a game-free test where the behaviour can be tested without the dump: a small Python file under `tests/` or
   `nx2/` that reads source files and runs them, or compiles a tiny C++ fixture.
-- Name it `tests/test_*.py` or `nx2/test_*.py`, and `tests/run_all.py` picks it up. What it needs from the runner it
-  declares in its own file, after its docstring and imports, as plain literals (the runner's docstring has the
-  details):
+- Write a new check as a **pytest module**: a `test_*.py` that imports pytest, with plain `assert`s and the fixtures of
+  [tests/pytest_longshot.py](tests/pytest_longshot.py) (`cxx`, `compile_cxx`, `read_source`, `machine`, `repo`; pytest's
+  own `tmp_path`). Both runners pick it up (`run_all.py` runs it with `python -m pytest`). What it needs from the machine
+  it says with a marker, and a test whose need is unmet is skipped with why, never passed:
+
+  ```python
+  import pytest
+
+  @pytest.mark.requires(arch="x86_64", cpu=["x86-64-v3"], cxx=["clang>=17", "gcc>=13"], cxx_flags=["-mavx2"])
+  def test_vector_path(compile_cxx, repo):
+      exe = compile_cxx(repo / "tests" / "vector_path_test.cpp", "-march=x86-64-v3", "-O2")
+      ...
+  ```
+
+  `os`, `arch`, `cpu` (features such as `avx2`, `bmi2`, or a level, `x86-64-v3`), `cxx` (the compiler's family and
+  minimum version) and `cxx_flags` (flags it must take) are the keys ([tests/check_env.py](tests/check_env.py)). An OS
+  or CPU it cannot run on always skips; a missing or too old compiler skips, or fails with `--strict`.
+- A feature's tests go in its own folder once it has one (`gpu/vk/<feature>/tests/test_*.py`, found by pytest; the
+  module plan moves features into folders one at a time), else in `tests/` or `nx2/` as before.
+- A **script check** (every check from before) is any other `tests/test_*.py` or `nx2/test_*.py`. What it needs from the
+  runner it declares in its own file, after its docstring and imports, as plain literals (the runner's docstring has
+  the details):
 
   ```python
   RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # a compiler, headers, spirv-val ...
   RUN_ALL_MODULES = ["zstandard"]                                       # packages it imports
   RUN_ALL_SKIP = {"windows": "POSIX signals: the Linux guard"}          # can't run there, and why
+  RUN_ALL_REQUIRES = {"arch": "x86_64", "cpu": ["x86-64-v3"]}           # the requires marker's keys, as above
   ```
 
-  `{name}` is a tool the runner finds (`cxx`, `vulkan_headers`, `spirv_headers`, `spirv_val`, `glslang`, `dotnet`).
+  `{name}` is a tool the runner finds (`cxx`, `vulkan_headers`, `spirv_headers`, `spirv_val`, `glslang`, `dotnet`). A
+  script check that finds out only while it runs that it cannot run here ends with `check_env.skip("why")` (exit code
+  77), not a print and exit 0, which the table counts as a pass.
 - A check that cuts a function or a block out of a source file by its text uses `tests/srccut.py`: `block(text,
   marker)` from the marker to the brace that closes it (braces in strings, comments and preprocessor lines not
   counted), `between(text, start, end)`. A marker that is missing or appears twice stops the check with one message

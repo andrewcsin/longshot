@@ -1,0 +1,53 @@
+# The checks that fail on main today, and why: one a line, `<check> <os>[,<os>] <why>`.
+#
+# A check listed here for this OS that fails is "known" (tests/run_all.py) or an xfail (pytest): the run stays green, so a
+# red run is a new failure. A listed check that passes fails the run ("FIXED", XPASS(strict)) until its line is removed:
+# a fix removes the line in the same pull request. A line is added only for a failure on main, with why (an issue when
+# there is one), never to make a pull request's own failure go away.
+#
+# <check> is a script check's file (tests/test_x.py), one of tests/run_all.py's C++ unit tests (gpu/vk/tests/x.cpp), or
+# a pytest module's file (every test of it) or one test's node id (tests/test_x.py::test_y). <os> is linux, windows or
+# both, comma-separated: each OS's entries are what a run on main showed there.
+
+# Windows, main a433db32 (2026-11-19, Windows 11, Ryzen 9 3900X, the Builder's llvm-mingw clang 23.1, Python 3.11).
+# The check no longer matches the source (a name it cuts or compiles against is gone or changed):
+tests/test_capture_read_once.py windows the check cuts memory_page_stamp( from gpu/vk/vk_memory.cpp, which no longer has it
+tests/test_damage_debug_menu.py windows its fixture no longer compiles: hn_pace undeclared
+tests/test_display_startup_failure.py windows its fixture no longer compiles: hos_profiling_env undeclared
+tests/test_dlss_feature_size.py windows its fixture no longer compiles: NVSDK_NGX_DLSS_Hint_Render_Preset_E undeclared
+tests/test_failed_compile_keeps_objects.py windows nx2/make_game.py no longer has forget_failed_build(work, bool(linking), failed)
+tests/test_guest_imported.py windows its fixture no longer compiles: import_reach undeclared
+tests/test_high_fps_fixes.py windows its fixture no longer compiles: HOS_HEAP_BASE undeclared
+tests/test_linux_pressure.py windows vk_texture.cpp's texture_frame() no longer has pool_pressed = true
+tests/test_pending_guest_import.py windows its fixture no longer compiles: import_reach undeclared
+tests/test_pipeline_play_cache.py windows its fixture no longer compiles: precompile_save undeclared
+tests/test_psychov35_fsr3_fg.py windows its fixture no longer compiles: no member present in Input
+tests/test_readback_timeout_source.py windows its fixture no longer compiles: vkDestroyCommandPool undeclared
+tests/test_song_note_cue.py windows its fixture no longer compiles: HOS_HEAP_BASE undeclared
+tests/test_upscaler_rows.py windows vk_menu.cpp: the scaling rows are not in the picture's order
+tests/test_vcore_escape.py windows its fixture no longer compiles: hos_fps_timing redefined with another type
+tests/test_walk_key.py windows its fixture no longer compiles: too many arguments to a function call
+# Fails on Windows only, by what the check does there:
+tests/test_auto_handheld.py windows its fixture calls setenv, which Windows' C library has not
+tests/test_pads_after_menu.py windows its C fixture calls LoadLibraryExA undeclared (C99 has no implicit declarations)
+tests/test_sdiv_overflow.py windows ctypes cannot load the a64emit.dll it builds: Python does not look for the DLL's libc++ on PATH
+tests/test_tested_configurations.py windows the file it writes has CRLF line endings on Windows, the check wants LF
+tests/test_linux_preflight.py windows its made-up .nup has no Pack/ZsDic.pack.zs, so the preflight stops at reading it (9 of 19 cases); was skipped before when no clang was on PATH
+tests/test_missing_nup.py windows its made-up .nup has no Pack/ZsDic.pack.zs: does not hold all of the game's files
+# Fails on main, cause not looked into yet (the failure's own words):
+tests/test_bug_report_defaults.py windows FAIL auto-profile: Auto-controlled shadow_res missing
+tests/test_crash_dialog.py windows TypeError: 'NoneType' object is not subscriptable, after the helper's command line case
+tests/test_crt_options.py windows ValueError: substring not found
+tests/test_dev_packs.py windows a file the renderer keeps beside the game is not classified: longshot_fsr4_pipelines.bin
+tests/test_host_guest_writes.py windows FAIL with no message
+tests/test_hud_layout_row.py windows FAIL: the placing run failed
+tests/test_job_queue.py windows AssertionError: False is not true (1 of its cases)
+tests/test_libc_hooks.py windows ValueError: substring not found
+tests/test_longshot_ctl.py windows longshot_ctl: the game did not answer again in 30 s (10 failures, 2 errors)
+tests/test_mods_list.py windows test_mods_list: the game's note for the build
+tests/test_prepare_cache_save.py windows progress ['0.166', '0.666', '0.750'] for refresh / most / zero is not the expected one
+tests/test_present_thread.py windows FAIL: the presenter's queue is made while the presenter thread is off
+tests/test_profiling_mode.py windows HOS_RECORD_STUTTERS does not name what took its place
+tests/test_release.py windows AssertionError: 0 != 1 (3 failures)
+tests/test_slow_frames.py windows a grant does not know who let the core go
+tests/test_work_lock.py windows @@error Another build is using the work folder ... Wait for it to end (or stop it), then build again.

@@ -45,7 +45,7 @@ class Reader(unittest.TestCase):
 
     def test_nothing_declared(self):
         self.assertEqual(self.read('"""RUN_ALL_ARGS in the docstring is not a declaration"""\nimport os\n'),
-                         {"args": [], "modules": [], "skip": {}, "unparsed": None})
+                         {"args": [], "modules": [], "skip": {}, "requires": {}, "pytest": False, "unparsed": None})
 
     def test_all_three(self):
         d = self.read('''
@@ -125,6 +125,19 @@ class Reader(unittest.TestCase):
     def test_unknown_os(self):
         self.bad('RUN_ALL_SKIP = {"win32": "why"}\n', "unknown OS 'win32'", "linux, windows")
         self.bad('RUN_ALL_SKIP = {"windows": "why", "macos": "why"}\n', "'macos'")
+
+    def test_requires(self):
+        d = self.read('RUN_ALL_REQUIRES = {"arch": "x86_64", "cpu": ["x86-64-v3"], "cxx": ["clang>=17", "gcc>=13"]}\n')
+        self.assertEqual(d["requires"], {"arch": ["x86_64"], "cpu": ["x86-64-v3"], "cxx": ["clang>=17", "gcc>=13"]})
+        # (tests/check_env.py's parse_requires says what is wrong, with the file and line in front)
+        self.bad('\nRUN_ALL_REQUIRES = {"cpu": ["avx3"]}\n', "RUN_ALL_REQUIRES", "'avx3'", ":2:")
+        self.bad('RUN_ALL_REQUIRES = {"gpu": "nvidia"}\n', "unknown requirement 'gpu'")
+        self.bad('RUN_ALL_REQUIRES = ["x86_64"]\n', "must be a dict")
+
+    def test_pytest_module(self):
+        self.assertTrue(self.read('import pytest\n\n\ndef test_x():\n    pass\n')["pytest"])
+        self.assertTrue(self.read('from pytest import mark\n')["pytest"])
+        self.assertFalse(self.read('"""no pytest here: a script that says pytest in a string"""\nimport os\n')["pytest"])
 
 
 class Runner(unittest.TestCase):

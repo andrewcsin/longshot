@@ -131,6 +131,17 @@ description = "Game-free checks (mise run deps on Linux for toolchain)"
 shell = "bash -c"
 run = 'python3 -I -B tests/run_all.py --strict "$@"'
 
+[tasks.test-deps]
+description = "Install pytest for the game-free checks (tests/requirements.txt)"
+shell = "bash -c"
+run = "python3 -m pip install --disable-pip-version-check -r tests/requirements.txt"
+
+[tasks.pytest]
+description = "The game-free checks under pytest, in parallel (same checks as mise run test)"
+shell = "bash -c"
+depends = ["test-deps"]
+run = 'python3 -I -B -m pytest -n auto --strict-tools "$@"'
+
 [tasks.validate]
 description = "CircleCI config (merged events + conftest) via lean orb"
 shell = "bash -c"

@@ -34,6 +34,7 @@ Cases, and the review finding each would have caught (longshot-dev's review of e
   shared a jump with, keeps its table: finding 5);
 - PT1 and PT2 through the lift's steps as the supported build runs them: each host call runs once in every state, in
   the function found by head and instruction too, and in all three other versions of the menus' update (finding 2);
+  and with the menus' update in a hot piece apart from the function above it (the HUD wrapper's update reached there);
 - R alone is a switch and its B is a RET; with Q off beside it neither is a switch, R's B is still a RET and Q is
   left out, as before the switch (finding 4);
 - E: the version of J2 with E off has no targets left from the lift (finding 8);
@@ -637,6 +638,15 @@ def main():
             need(s.funcs[BASE + TICK][0] == [0, 1] and len(s.funcs[BASE + TICK][1]) == 3 and BASE + SPD2 in s.funcs
                  and BASE + SPD3 in s.funcs, "the functions Longshot's hooks are in are not switched: %r" % s.funcs)
             through, said, gen = through_the_lift(a.cc, tmp, "port-chunks", L, s, supported=True)
+            # (the menus' update in the hot file after P, which nx2/split_hot.py puts in the other piece: text between two
+            # functions goes with the one above it, so the HUD wrapper's update is declared inside the wrapper and defined
+            # where any piece can call it. #1937's build lost it: code_hot_5's "undeclared identifier gameplay_hud_update_game")
+            hot, hot_said, hot_gen = through_the_lift(a.cc, tmp, "port-hot", L, s, supported=True, hot=(P, TICK))
+        need(hot == expected(img, s, hooked=True), "the menus' update in a hot piece: the program printed\n%s\nwanted\n%s\n%s"
+             % ("\n".join(hot), "\n".join(expected(img, s, hooked=True)), hot_said))
+        piece = {f: n for n in os.listdir(hot_gen) if n.startswith("code_hot_") and n.endswith(".c")
+                 for f in (P, TICK) if "void f_%08x(" % (BASE + f) in open(os.path.join(hot_gen, n), encoding="utf-8").read()}
+        need(len(piece) == 2 and piece[P] != piece[TICK], "P and the menus' update are not in two hot pieces: %r" % piece)
         need(through == expected(img, s, hooked=True),
              "Longshot's hooks and the switches: the program printed (..., the menus' calls, the speed's calls)\n%s\nwanted\n%s\n%s"
              % ("\n".join(through), "\n".join(expected(img, s, hooked=True)), said))

@@ -82,6 +82,25 @@ QUICKJS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "quickjs-
 QUICKJS_SOURCES = ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")
 QUICKJS_FLAGS = ["-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char"]
 MODAPI = os.path.join(HOST, "modapi")   # (the runtime adapter and the loader of script mods: host/modapi/*.c, with QuickJS's headers)
+
+
+def ts_library():
+    """(longshot) The game's TypeScript compiler, longshot_ts (host/ts: oxc's transformer, a static library), for this
+    build's system: host/ts/lib/<linux|windows>/liblongshot_ts.a, which scripts/longshot_ts.py build makes and the Builder
+    and the AppImage carry, so a player's build needs no Rust. With it, host/modapi/ts.c is compiled with LONGSHOT_TS and
+    the library is linked in (the linker keeps what ts.c calls: about 4 MB); without it the game runs JavaScript mods only,
+    and a TypeScript one fails to start, saying why. None when it is not there"""
+    if not LINUX and not toolchain.mingw():   # (a gnullvm archive: llvm-mingw links it, MSVC's link does not)
+        return None
+    lib = os.path.join(HOST, "ts", "lib", "linux" if LINUX else "windows", "liblongshot_ts.a")
+    return lib if os.path.isfile(lib) else None
+
+
+# (what the library needs of the system at the link: scripts/longshot_ts.py NATIVE_LIBS, which its build checks against
+# rustc's own list. The game links most of them already)
+def ts_libs():
+    return ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"] if LINUX else \
+        ["-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp", "-lunwind"]
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -1913,7 +1932,8 @@ def main():
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ, QUICKJS)
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ, QUICKJS,
+                  os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "oxc-runtime")))   # (ts.c embeds its helper: #embed)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None
@@ -1947,6 +1967,7 @@ def main():
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST else []) +
                      (["-I" + QUICKJS] if in_modapi else []) +
+                     (["-DLONGSHOT_TS"] if in_modapi and os.path.basename(s) == "ts.c" and ts_library() else []) +
                      (["-I" + STB_VORBIS] if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
@@ -2343,7 +2364,7 @@ def main():
                      ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
                      (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
-                     (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
+                     (FFMPEG_LX[1] if FFMPEG_LX else []) + ([ts_library()] + ts_libs() if ts_library() else []) + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
             print("link FAILED (%.0fs), %d undefined symbols" % (time.time() - t, len(undefined)))
@@ -2371,6 +2392,8 @@ def main():
                            ([os.path.join(FFMPEG, "lib", l + ".lib") for l in ("avcodec", "swscale", "swresample", "avutil")] +
                             ["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"] if FFMPEG else []) +
                            ([os.path.join(dav1d_windows(), "lib", "libdav1d.a")] if dav1d_windows() else []) +
+                           # (longshot_ts, the TypeScript compiler: a gnullvm archive, which llvm-mingw's lld links)
+                           ([ts_library()] + ts_libs() if ts_library() else []) +
                            (["-lc++", "-lunwind"] if toolchain.mingw() else []) +   # (llvm-mingw: the C++ parts' runtime, linked in; MSVC's comes by itself)
                            # (LONGSHOT_TRACY: the client's sockets, the user name it shows the viewer (GetUserNameExA, which
                            # TracySystem.cpp asks secur32 for only under MSVC), and its exported C API's import library

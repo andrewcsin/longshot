@@ -209,6 +209,22 @@ char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len
     return buf;
 }
 
+int modrt_file_is(const char *root, const char *rel) {
+    char full[1600];
+    if (!*rel || (size_t)snprintf(full, sizeof full, "%s/%s", root, rel) >= sizeof full) return 0;
+#ifdef _WIN32
+    for (char *p = full; *p; p++)
+        if (*p == '/') *p = '\\';
+    wchar_t w[1600];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, full, -1, w, 1600)) return 0;
+    const DWORD at = GetFileAttributesW(w);
+    return at != INVALID_FILE_ATTRIBUTES && !(at & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+#else
+    struct stat st;
+    return !lstat(full, &st) && S_ISREG(st.st_mode);
+#endif
+}
+
 static int make_dir(const char *path) {
 #ifdef _WIN32
     const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);

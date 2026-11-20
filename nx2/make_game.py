@@ -1606,6 +1606,21 @@ def ship_system_mods(out):
     print("the system mods: %d installed in %s" % (n, os.path.join(out, system_mods.INSTALLED)), flush=True)
 
 
+def prefill_ts(out, work):
+    """(longshot) The installed mods' TypeScript compiled into the game folder's modcache/js/ now (nx2/mod_ts.py, with the
+    game's own compiler), so their first start compiles nothing. Never stops the build: without it the game compiles them
+    at that start"""
+    import mod_ts
+    try:
+        made, there, failed = mod_ts.prefill(out, os.path.join(work, "mod_ts"))
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print("TypeScript modules: not compiled now (%s): the game compiles them at its first start" % e, flush=True)
+        return
+    if made or there or failed:
+        print("TypeScript modules: %d compiled into modcache/js/, %d there already%s" % (
+            made, there, ", %d that do not compile (the game says why)" % failed if failed else ""), flush=True)
+
+
 # (the builders read this line's start: the step was skipped or failed, and the shaders' row says so instead of a check mark)
 NOT_PREPARED = "the shaders were not prepared now"
 # (a run that prints nothing this long is stopped. Not its whole length: that is 25 minutes on some AMD GPUs, and the driver's own
@@ -3604,6 +3619,7 @@ def main(a=None):
     seed_pipelines(out)
     ship_state_list(out)
     ship_system_mods(out)
+    prefill_ts(out, work)
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)

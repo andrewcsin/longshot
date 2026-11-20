@@ -13,6 +13,10 @@
    array, then searched. Kept for the mod's life (modrt_srcmap_free at its destroy). A map that cannot be read as one is
    left out with one log line a mod; a module without one costs a failed read once.
 
+   A TypeScript module the game compiles itself (ts.c, spec 7.2) gives its map here as it is compiled (modrt_srcmap_put),
+   from memory, and its frames ("/src/main.ts:40:3", the compiled module's line and column) are named by the source alone:
+   "src/main.ts:12:5".
+
    Version 3 maps only (no index maps with "sections"). Lines and columns: QuickJS's are 1-based, a map's 0-based. */
 #include "modrt_internal.h"
 
@@ -27,8 +31,9 @@
 typedef struct { int32_t gl, gc, src, sl, sc; } Seg;
 
 typedef struct {
-    char *js;          /* the module's path in the mod's folder ("dist/main.js") */
+    char *js;          /* the module's path in the mod's folder ("dist/main.js", "src/main.ts") */
     int state;         /* 1 a map, -1 none */
+    int game;          /* compiled by the game (ts.c): its frames name the source alone */
     char **sources;    /* each source's path, relative to the mod's folder ("src/main.ts", "../lib/x.ts") */
     int nsources;
     char *mappings;
@@ -438,6 +443,32 @@ static SrcFile *file_of(ModRt *m, const char *js, size_t jl) {
     return f->state > 0 ? f : NULL;
 }
 
+void modrt_srcmap_put(ModRt *m, const char *rel, const char *map, size_t len) {
+    if (!m->srcmaps && !(m->srcmaps = (struct ModRtSrcMaps *)calloc(1, sizeof *m->srcmaps))) return;
+    struct ModRtSrcMaps *s = m->srcmaps;
+    char *name = strdup(rel);
+    if (!name) return;
+    SrcFile *f = NULL;
+    for (int i = 0; i < s->n && !f; i++)
+        if (!strcmp(s->f[i].js, rel)) f = &s->f[i];   /* (compiled again: a module of the same name, a reload's) */
+    if (f) file_free(f);
+    else if (s->n == SRCMAP_FILES) {
+        free(name);
+        return;
+    } else f = &s->f[s->n++];
+    memset(f, 0, sizeof *f);
+    f->js = name, f->state = -1, f->game = 1;
+    char why[160];
+    if (parse_into(map, len, "", f, why, sizeof why)) f->state = 1;
+    else {
+        bad_map(m, rel, why);
+        char *keep = f->js;
+        f->js = NULL;
+        file_free(f);
+        f->js = keep, f->state = -1, f->game = 1;
+    }
+}
+
 /* ---- a line's frames rewritten ---- */
 
 static int digits(const char *p, const char *e, int32_t *v, const char **end) {
@@ -460,7 +491,9 @@ size_t modrt_srcmap_text(ModRt *m, const char *in, size_t len, char *out, size_t
         while (q < e && *q != ':' && *q != ')' && *q != ' ' && *q != '(') q++;
         if (q >= e || *q != ':' || q - p < 4) continue;
         const size_t pl = (size_t)(q - p - 1);
-        if (!((pl > 3 && !memcmp(q - 3, ".js", 3)) || (pl > 4 && !memcmp(q - 4, ".mjs", 4)))) continue;
+        if (!((pl > 3 && (!memcmp(q - 3, ".js", 3) || !memcmp(q - 3, ".ts", 3))) ||
+              (pl > 4 && (!memcmp(q - 4, ".mjs", 4) || !memcmp(q - 4, ".tsx", 4) || !memcmp(q - 4, ".mts", 4)))))
+            continue;
         int32_t line, col;
         const char *after;
         if (!digits(q + 1, e, &line, &after) || after >= e || *after != ':' || !digits(after + 1, e, &col, &after)) continue;
@@ -468,8 +501,9 @@ size_t modrt_srcmap_text(ModRt *m, const char *in, size_t len, char *out, size_t
         const Seg *s = f ? lookup(f, line - 1, col - 1) : NULL;
         if (!s) continue;
         char frame[700];
-        const int n = snprintf(frame, sizeof frame, "%.400s:%d:%d (%.*s:%d:%d)", f->sources[s->src], s->sl + 1, s->sc + 1,
-                               (int)(pl > 200 ? 200 : pl), p + 1, line, col);
+        const int n = f->game ? snprintf(frame, sizeof frame, "%.400s:%d:%d", f->sources[s->src], s->sl + 1, s->sc + 1)
+                              : snprintf(frame, sizeof frame, "%.400s:%d:%d (%.*s:%d:%d)", f->sources[s->src], s->sl + 1,
+                                         s->sc + 1, (int)(pl > 200 ? 200 : pl), p + 1, line, col);
         const size_t before = (size_t)(p - copied);
         if (o + before + (size_t)n >= cap) break;
         memcpy(out + o, copied, before), o += before;

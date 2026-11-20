@@ -144,7 +144,8 @@ static void remove_tree(const char *dir, int depth) {
     RemoveDirectoryA(dir);
 }
 
-/* the mod's script files (.js, .mjs) and mod.json, by their paths in its folder, sorted: the plan's key */
+/* the mod's script files (.js, .mjs, and the TypeScript the game compiles: .ts, .tsx, .mts) and mod.json, by their paths in
+   its folder, sorted: the plan's key */
 typedef struct { char **v; int n; } Names;
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static void walk(const char *root, const char *rel, int depth, Names *out) {
@@ -164,7 +165,8 @@ static void walk(const char *root, const char *rel, int depth, Names *out) {
             continue;
         }
         const size_t n = strlen(sub);
-        if ((n > 3 && !strcmp(sub + n - 3, ".js")) || (n > 4 && !strcmp(sub + n - 4, ".mjs")) || !strcmp(sub, "mod.json")) {
+        if ((n > 3 && !strcmp(sub + n - 3, ".js")) || (n > 4 && !strcmp(sub + n - 4, ".mjs")) || modrt_ts_is(sub) ||
+            !strcmp(sub, "mod.json")) {
             char **g = (char **)realloc(out->v, sizeof *g * (size_t)(out->n + 1));
             if (!g) continue;
             out->v = g;

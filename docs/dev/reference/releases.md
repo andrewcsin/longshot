@@ -266,6 +266,12 @@ RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so
 builders, where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. A newer Rust:
 `RUST_VERSION` and the parts' SHA-256 in `scripts/renhdrum.py`.
 
+Nor is `longshot_ts`, the game's TypeScript compiler. The release builds `liblongshot_ts.a` for both systems from
+`host/ts` and the oxc crates vendored in `third_party/oxc` (`scripts/longshot_ts.py build` in `build-windows.yml` and
+`build-linux.yml`, with the same pinned Rust, offline), and ships it in the builders: the Windows package as
+`tools/host/ts/lib/windows/liblongshot_ts.a`, the AppImage as `host/ts/lib/linux/liblongshot_ts.a`. A player's build
+links it into the game statically, so the player needs no Rust ([mods](mods.md), the script mods' TypeScript).
+
 ## Update channels
 
 The launcher reads the channels from the repository's list of published releases, by the same rules as

@@ -217,6 +217,7 @@ struct ModRt {
     int64_t deadline;     /* the interrupt's, in the thread's CPU time (modrt_cpu_ns), 0 when nothing runs */
     int64_t wall_deadline;   /* the hard cap's, on the wall clock (hos_now_ns), with deadline */
     int64_t budget_ns;    /* the running call's budget, for its message */
+    int64_t ts_ns;        /* CPU time its TypeScript modules took to compile (ts.c), which no budget counts */
     int interrupted, depth;
     /* promises rejected with nothing to handle them, since the callback began */
     JSValue *rejected;    /* pairs: the promise, the reason */
@@ -342,6 +343,23 @@ void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap);
 size_t modrt_srcmap_text(ModRt *m, const char *text, size_t len, char *out, size_t cap);
 /* the maps read for m freed (its destroy) */
 void modrt_srcmap_free(ModRt *m);
+/* (sourcemap.c) the map of a module compiled in the game (ts.c): rel its path in the mod's folder ("src/main.ts"), which
+   its frames name ("/src/main.ts:40:3"); map[0..len) the map's JSON, read now (and not kept). Its frames are then named
+   by the source alone ("src/main.ts:12:5") */
+void modrt_srcmap_put(ModRt *m, const char *rel, const char *map, size_t len);
+
+/* (ts.c) a module the game compiles from TypeScript: .ts, .tsx or .mts (not a .d.ts) */
+int modrt_ts_is(const char *name);
+/* a runtime helper's module source (not NUL-terminated, *len bytes) by its specifier
+   ("@oxc-project/runtime/helpers/usingCtx"), or NULL: the ones a compiled module may import */
+const char *modrt_ts_helper(const char *name, size_t *len);
+/* the compiler's version line, NULL in a game built without it */
+const char *modrt_ts_version(void);
+/* The module rel (its path in the mod's folder) compiled from src[0..len), from modcache/js/ when it was before: the
+   JavaScript (malloc'd, NUL after it, *code_len bytes) and its source map's JSON in *map (malloc'd); *compile_ns the CPU
+   time a compile took (0 from the cache). NULL with why ("src/main.ts:3:7: <message>") */
+char *modrt_ts_compile(const char *rel, const char *src, size_t len, size_t *code_len, char **map, size_t *map_len,
+                       int64_t *compile_ns, char *why, size_t why_cap);
 
 /* The running mods, in load order: lsapi_host_fire calls them in this order */
 extern ModRt **modrt_running;
@@ -823,3 +841,6 @@ const ModManifest *modrt_loaded_manifest(const char *id);
 /* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated
    (malloc'd); NULL with why */
 char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len, char *why, size_t why_cap);
+/* 1 when rel (as modrt_read_file takes it) is a file in root: a cheap look, for an import's resolution; the read says
+   the rest */
+int modrt_file_is(const char *root, const char *rel);

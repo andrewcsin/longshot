@@ -36,7 +36,7 @@ void hos_log(const char *f, ...) { (void)f; }
 void hos_log_at(int l, const char *f, ...) { (void)l, (void)f; }
 uint8_t *hos_zs_read(const char *p, size_t *n, size_t l) { (void)p, (void)n, (void)l; return NULL; }
 uint8_t *hos_zs_read_prefix(const char *p, size_t w, size_t *n, uint64_t *t) { (void)p, (void)w, (void)n, (void)t; return NULL; }
-int hos_mods_romfs(const char *r, char *o, size_t c) { (void)r, (void)o, (void)c; return 0; }
+int hos_romfs_resolve(const char *r, char *o, size_t c) { (void)r, (void)o, (void)c; return 0; }
 int modrt_content_root(const char *i, const char *p, char *o, size_t c) { (void)i, (void)p, (void)o, (void)c; return 0; }
 const char *hos_romfs_dir;
 int main(int argc, char **argv) {

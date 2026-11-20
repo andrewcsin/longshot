@@ -505,3 +505,162 @@ export class FakeContentStage {
     }
   }
 }
+
+// ---- longshot/content's read (content.read, host/modapi/content_read.c over host/mod_read.c) ----
+//
+// The game's data a test gives (game.contentData): { tables: { ActorInfo: [{ __RowId, ... }] }, texts: { USen:
+// { "ActorMsg/Enemy.msbt": { label: text } } }, language }. The calls check their arguments as the host does (at the call),
+// and their Promises settle at the next frame, as the game's reader thread's do. The game reads its rows and texts after
+// every mod's changes: here the content stages' rows and texts patches (each mod's outputs, in load order) are applied
+// over what the test gave, as the RomFS layers serve them; patch files a mod ships itself are not.
+
+/** The text archive's code of a language (host/mod_read.c mod_read_archive_code): a code as it is, or a language tag */
+const ARCHIVE_CODES = ["USen", "EUen", "EUfr", "USfr", "EUde", "EUit", "EUes", "USes", "USpt", "EUnl", "EUpl", "EUru",
+  "JPja", "KRko", "CNzh", "TWzh"];
+const LANGUAGE_TAGS = { "en-us": "USen", "en-gb": "EUen", fr: "EUfr", "fr-ca": "USfr", de: "EUde", it: "EUit", es: "EUes",
+  "es-419": "USes", "pt-br": "USpt", nl: "EUnl", pl: "EUpl", ru: "EUru", ja: "JPja", ko: "KRko", "zh-hans": "CNzh",
+  "zh-hant": "TWzh", en: "USen", pt: "USpt", "fr-fr": "EUfr", "es-es": "EUes", "es-mx": "USes", "de-de": "EUde",
+  "it-it": "EUit", "ja-jp": "JPja", "ko-kr": "KRko", "zh-cn": "CNzh", "zh-tw": "TWzh", zh: "CNzh", "ru-ru": "EUru",
+  "nl-nl": "EUnl", "pl-pl": "EUpl" };
+// (a path inside a row, "a/0/b": set where the row has it, added where not)
+function setPath(obj, path, value) {
+  const parts = String(path).split("/").map((p) => p.replaceAll("~1", "/").replaceAll("~0", "~"));
+  let o = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (o[parts[i]] === null || typeof o[parts[i]] !== "object")
+      o[parts[i]] = {};
+    o = o[parts[i]];
+  }
+  o[parts[parts.length - 1]] = structuredClone(value);
+}
+
+export function archiveCode(language) {
+  if (ARCHIVE_CODES.includes(language))
+    return language;
+  return LANGUAGE_TAGS[String(language).toLowerCase()] ?? null;
+}
+
+const TABLE_NAME = /^[A-Za-z0-9]{1,64}$/;
+function messageFileOk(f) {
+  return typeof f === "string" && f.length >= 1 && f.length <= 200 && /^[A-Za-z0-9_.\-/]+$/.test(f)
+    && f.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+}
+const LABEL_MAX = 255;
+const NAME_FILES = ["ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msbt", "ActorMsg/Npc.msbt"];
+
+/** What longshot/content's read answers from: the game's data as a test gives it (game.contentData) */
+export class FakeContentData {
+  constructor() {
+    this.tables = {};
+    this.texts = {};
+    this.language = "en-US";
+  }
+
+  set({ tables, texts, language } = {}) {
+    if (tables !== undefined) {
+      for (const [name, rows] of Object.entries(tables)) {
+        if (!TABLE_NAME.test(name) || !Array.isArray(rows))
+          throw new Error(`contentData(): a table is { name: [rows with __RowId] } (${name})`);
+      }
+      this.tables = structuredClone(tables);
+    }
+    if (texts !== undefined) {
+      for (const code of Object.keys(texts))
+        if (!ARCHIVE_CODES.includes(code))
+          throw new Error(`contentData(): texts are by an archive's code (USen, EUfr...), not ${code}`);
+      this.texts = structuredClone(texts);
+    }
+    if (language !== undefined) {
+      if (!archiveCode(language))
+        throw new Error(`contentData(): the game's language ${language} is none the game has`);
+      this.language = language;
+    }
+  }
+
+  // (as the host's archive_of: a language with no archive in this game, the game's own included, is ArgumentError)
+  _archive(what, options, texts = this.texts) {
+    const lang = options && options.language !== undefined ? options.language : this.language;
+    const code = typeof lang === "string" ? archiveCode(lang) : null;
+    if (!code || !(code in texts))
+      throw new ApiError("ArgumentError", `${what}: no text archive of the language ${JSON.stringify(lang)} in this game `
+        + "(an archive's code such as USen, or a language such as en-GB)");
+    return texts[code];
+  }
+
+  // The test's data with the content stages' rows and texts patches applied (outputs: each mod's, in load order)
+  _merged(outputs) {
+    const tables = structuredClone(this.tables), texts = structuredClone(this.texts);
+    for (const out of outputs)
+      for (const [rel, patch] of Object.entries(out ?? {})) {
+        if (!rel.startsWith("patches/") || !patch || typeof patch !== "object")
+          continue;
+        const t = /^RSDB\/([A-Za-z0-9]+)\.Product\./.exec(patch.target ?? "");
+        if (t && Array.isArray(patch.rows) && tables[t[1]]) {
+          const rows = tables[t[1]];
+          for (const op of patch.rows) {
+            const at = rows.findIndex((r) => r && r.__RowId === op.key);
+            if (op.op === "add" && at < 0) {
+              const from = op.from !== undefined ? rows.find((r) => r && r.__RowId === op.from) : null;
+              if (op.from !== undefined && !from)
+                continue;
+              const row = from ? structuredClone(from) : structuredClone(op.value ?? {});
+              row.__RowId = op.key;
+              if (from && row.ActorName === op.from)
+                row.ActorName = op.key;
+              for (const [path, v] of Object.entries(op.set ?? {}))
+                setPath(row, path, v);
+              rows.push(row);
+            } else if (op.op === "set" && at >= 0)
+              setPath(rows[at], op.path, op.value);
+            else if (op.op === "remove" && at >= 0)
+              rows.splice(at, 1);
+          }
+        }
+        const m = /^Mals\/([A-Za-z]{4})\.Product\./.exec(patch.target ?? "");
+        if (m && Array.isArray(patch.texts) && typeof patch.file === "string") {
+          const file = ((texts[m[1]] ??= {})[patch.file] ??= {});
+          for (const op of patch.texts)
+            if (op.op === "remove")
+              delete file[op.label];
+            else if (typeof op.text === "string")
+              file[op.label] = op.text;
+        }
+      }
+    return { tables, texts };
+  }
+
+  row(what, table, key, outputs = []) {
+    if (!TABLE_NAME.test(table))
+      throw new ApiError("ArgumentError", `${what}: a table's name is 1 to 64 letters and digits, as ActorInfo`);
+    if (typeof key !== "string" || key.length < 1 || Buffer.byteLength(key) > LABEL_MAX || key.includes("\0"))
+      throw new ApiError("ArgumentError", `${what}: a row's key is 1 to ${LABEL_MAX} bytes of text`);
+    const rows = this._merged(outputs).tables[table];
+    if (!rows)
+      throw new ApiError("UnknownNameError", `${what}: no table ${JSON.stringify(table)} in this game (RSDB/)`,
+        { list: "tables", value: table });
+    const row = rows.find((r) => r && r.__RowId === key);
+    return row === undefined ? null : structuredClone(row);
+  }
+
+  text(what, file, label, options, outputs = []) {
+    if (!messageFileOk(file))
+      throw new ApiError("ArgumentError", `${what}: a message file is its path in the text archive, as `
+        + "ActorMsg/Enemy.msbt (letters, digits, _ - . and /)");
+    if (typeof label !== "string" || label.length < 1 || Buffer.byteLength(label) > LABEL_MAX || label.includes("\0"))
+      throw new ApiError("ArgumentError", `${what}: a label is 1 to ${LABEL_MAX} bytes of text`);
+    const archive = this._archive(what, options, this._merged(outputs).texts);
+    return archive[file]?.[label] ?? null;
+  }
+
+  actorName(what, actor, options, outputs = []) {
+    if (typeof actor !== "string" || actor.length < 1 || Buffer.byteLength(actor) > 63 || actor.includes("\0"))
+      throw new ApiError("ArgumentError", `${what}: an actor's name is 1 to 63 bytes, as Enemy_Octorok`);
+    const archive = this._archive(what, options, this._merged(outputs).texts);
+    for (const f of NAME_FILES) {
+      const t = archive[f]?.[actor + "_Name"];
+      if (t !== undefined)
+        return t;
+    }
+    return null;
+  }
+}

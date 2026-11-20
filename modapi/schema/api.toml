@@ -17,7 +17,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "storage.save", "storage.save.flags", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards",
               "rules.actorLife", "actors",
-              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "audio", "lifecycle"]
+              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "content.read", "audio", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -140,7 +140,8 @@ doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports
 [[module]]
 name = "longshot/content"
 doc = """The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts), declared \
-once by its `content` module while the game starts. Imported only there."""
+once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after \
+the mods' changes (`read`)."""
 
 [[module]]
 name = "longshot/audio"
@@ -409,6 +410,14 @@ told = "Can add new items, characters and places to your game"
 since = "0.1"
 # (spec 6.2, 12.4.) What it allows: longshot/content in the mod's content module. What it adds is made on this PC from
 # the player's own game files and the mod's own; a new item or placement can change what is saved (docs/modding/content.md).
+
+[[permission]]
+name = "content.read"
+risk = "low"
+told = "Can read the names and data of the game's actors and texts"
+since = "0.1"
+# (spec 9.3.) longshot/content's read: rows of the game's tables and texts by label, after the mods' changes. Facts of
+# play, not assets or code, so it may be held together with network permissions (spec 12.5: not romfs.read's kind).
 
 [[permission]]
 name = "items.grant"

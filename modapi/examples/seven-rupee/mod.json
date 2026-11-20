@@ -9,7 +9,7 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "defaultLanguage": "USen",
-  "permissions": ["content.add", "items.grant"],
+  "permissions": ["content.add", "content.read", "items.grant"],
   "multiplayer": "all",
-  "requires": ["content.item", "content.actor", "content.place", "items.grant"]
+  "requires": ["content.item", "content.actor", "content.place", "content.read.actorName", "items.grant"]
 }

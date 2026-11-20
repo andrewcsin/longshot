@@ -292,6 +292,8 @@ ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_
 /* The same for a mod's content module (host/modapi/content.c): context LSAPI_CONTEXT_CONTENT, its grants (content.add), run
    once while the game starts and destroyed */
 ModRt *modrt_create_content(const char *id, const char *root, uint32_t granted, char *why, size_t why_cap);
+/* (host/modapi/content_read.c) 1 when no read of longshot/content's read waits or runs (tests/modrt_test.c readwait) */
+int modrt_content_read_idle(void);
 /* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
 /* Everything the mod made, its subscriptions with it, and the runtime itself, given back */

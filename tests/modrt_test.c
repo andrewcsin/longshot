@@ -33,6 +33,8 @@
                                   this API version can set yet)
      wait                         until no worker has a turn to run (host/modapi/worker.c's pool, real threads), at most
                                   5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
+     readwait                     until longshot/content's reader thread has settled every read (content_read.c), at most
+                                  5 s: "readidle 1", or "readidle 0"
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
    Audio (host/modapi/audio.c over audio_mix.c, its decoding thread real; tests/test_modrt.py check_audio):
@@ -177,6 +179,20 @@ void hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) { memcpy(fake_at(a
 const char *hos_romfs_dir;
 static char romfs_dir[1024];
 int hos_romfs_resolve(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
+/* (longshot/content's read, host/modapi/content_read.c) the game's .zs files: here the test's files as they are, not
+   compressed; the game's language: MODRT_TEST_LANGUAGE, else English (US) */
+uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long k = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = k >= 0 && (size_t)k <= limit ? (uint8_t *)malloc((size_t)k + 1) : NULL;
+    *n = b ? fread(b, 1, (size_t)k, f) : 0;
+    fclose(f);
+    return b;
+}
+const char *hos_game_language(void) { return getenv("MODRT_TEST_LANGUAGE") ? getenv("MODRT_TEST_LANGUAGE") : "en-US"; }
 volatile uint8_t hos_modsite_on[HOS_MODSITES];
 volatile uint32_t hos_modsite_value[HOS_MODSITES];
 static HosModsiteFn site_handler;
@@ -873,6 +889,13 @@ int main(void) {
             for (int i = 1; i < argc; i++)
                 for (int p = 1; p < LSAPI_PERM_COUNT; p++)
                     if (!strcmp(argv[i], lsapi_permissions[p].name)) grants |= 1u << p;
+        } else if (!strcmp(c, "readwait")) {   /* (longshot/content's read: its reader thread done, at most 5 s) */
+            int idle = 0;
+            for (int k = 0; k < 500 && !(idle = modrt_content_read_idle()); k++) {
+                struct timespec ts = {0, 10000000};
+                nanosleep(&ts, NULL);
+            }
+            printf("readidle %d\n", idle);
         } else if (!strcmp(c, "heap") && argc == 2) {
             heap_limit = (size_t)strtoull(argv[1], NULL, 10);
         } else if (!strcmp(c, "run") && argc == 4) {

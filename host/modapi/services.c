@@ -57,6 +57,10 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_CONTENT_MODEL:
     case LSAPI_FEATURE_CONTENT_PLACE:
     case LSAPI_FEATURE_CONTENT_TEXT:
+    case LSAPI_FEATURE_CONTENT_READ:   /* (the game's data after the mods': host/modapi/content_read.c) */
+    case LSAPI_FEATURE_CONTENT_READ_ROW:
+    case LSAPI_FEATURE_CONTENT_READ_TEXT:
+    case LSAPI_FEATURE_CONTENT_READ_ACTOR_NAME:
     case LSAPI_FEATURE_AUDIO:     /* (the host's own too: host/modapi/audio.c over audio_mix.c, mixed by host/nn_audio.c) */
     case LSAPI_FEATURE_AUDIO_LOAD:
     case LSAPI_FEATURE_AUDIO_PLAY:

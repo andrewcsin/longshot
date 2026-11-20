@@ -64,6 +64,8 @@ host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list
 host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/dev/reference/items.md)
 host/modapi/content.c                    the content stage: a mod's content module run once at the start (context content),
                                          its plan and outputs cached, longshot/content's services (docs/dev/reference/content.md)
+host/modapi/content_read.c               longshot/content's read (content.read): the calls, the reader thread, the files kept; the
+                                         formats in host/mod_read.c (docs/dev/reference/content.md#reading-the-merged-data)
 host/modapi/input.c, camera.c            longshot/input and longshot/camera, game.pause: actions, filters, presses, rumble,
                                          the pointer, the camera override (docs/dev/reference/mods-input.md, docs/dev/reference/camera.md)
 host/modapi/audio.c, audio_mix.c         longshot/audio: the services and placed voices; decoding (stb_vorbis), the voices, the

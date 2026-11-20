@@ -29,7 +29,7 @@ import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
-import { DEFAULT_ROMFS, FakeContentStage } from "./fake-content.js";
+import { DEFAULT_ROMFS, FakeContentData, FakeContentStage } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
@@ -832,6 +832,31 @@ export class FakeGame {
       throw new Error("showText(text): the text, a string");
     this._textsQueued.push(text);
     return this;
+  }
+
+  /**
+   * The game's data longshot/content's read answers from (content.read), as the game has it after every mod's changes:
+   * { tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: { "ActorMsg/Enemy.msbt": { label: text } } },
+   * language: the game's own ("en-US" until set) }. Each given part replaces what was given before; one for every mod of
+   * this game.
+   */
+  contentData(data) {
+    this._contentRead().set(data);
+    return this;
+  }
+
+  // (the game's data, every mod of this game's: lib/fake-content.js FakeContentData)
+  _contentRead() {
+    const w = this._world ?? this;
+    if (!w._readData)
+      w._readData = new FakeContentData();
+    return w._readData;
+  }
+
+  // (every content stage's outputs of this game, in load order: what the RomFS layers serve over the game's data)
+  _contentOutputs() {
+    const w = this._world ?? this;
+    return (w._t.order ?? []).filter((m) => m instanceof FakeGame && m.content).map((m) => m.content.outputs);
   }
 
   /** What the game cannot do for a mod yet, done here as a later game would: game.textShown's filters (showText). */

@@ -314,11 +314,8 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
                                    "(spec 6.2)", name);
             return NULL;
         }
-        if (m->api.where != LSAPI_CONTEXT_CONTENT && !strcmp(name, "longshot/content")) {
-            JS_ThrowReferenceError(cx, "import \"longshot/content\" in %s: only the mod's content module (mod.json's "
-                                   "\"content\") imports it, once while the game starts (spec 6.2)", base);
-            return NULL;
-        }
+        /* (longshot/content in a mod's entry too: its read, the game's data, content.read; its declarations are the
+           content module's alone, ContextError elsewhere: the schema's contexts) */
         return modrt_api_normalize(cx, name);
     }
     /* another mod's exports (spec 9.8): a dependency of this mod's manifest. "mod:<id>" has no leading '/' either */

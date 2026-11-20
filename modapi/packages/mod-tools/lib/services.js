@@ -295,6 +295,20 @@ export const services = {
   "content.model": (game, def) => game._contentDeclare("model", def),
   "content.place": (game, def) => game._contentDeclare("place", def),
   "content.text": (game, def) => game._contentDeclare("text", def),
+  // (longshot/content's read: checked at the call, settled at the next frame, as the reader thread's; lib/fake-content.js)
+  "content.read.row": (game, ...a) => {
+    const promise = a.pop();
+    promise.resolve(game._contentRead().row("longshot/content read.row()", a[0], game._contentName(a[1]), game._contentOutputs()));
+  },
+  "content.read.text": (game, ...a) => {
+    const promise = a.pop();
+    promise.resolve(game._contentRead().text("longshot/content read.text()", a[0], a[1], a[2], game._contentOutputs()));
+  },
+  "content.read.actorName": (game, ...a) => {
+    const promise = a.pop();
+    promise.resolve(game._contentRead().actorName("longshot/content read.actorName()", game._contentName(a[0]), a[1],
+      game._contentOutputs()));
+  },
 };
 
 /** The rules' limits, and the check of one rule, as host/modapi/rules.c makes them (the same messages). */

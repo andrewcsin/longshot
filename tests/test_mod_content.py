@@ -18,6 +18,10 @@ fake-content.js). On made-up files only (no game data), checks:
 - the pack builder: a new pack has the copied actor's members, a new ActorParam whose $parent is the copied one and whose
   Components name the new components, each the copied component (found through the $parent chain) with its changes and
   under the new name; a reference the actor has nowhere fails with why;
+- content.read's reader (host/mod_read.c): a row by its key in a table whose rows are out of order, in either byte order,
+  made JSON (64-bit past 2^53 as text, a hash map by its keys' text, binary null; nested past 64 refused); texts by label
+  with the game's control tags left out and bytes that are not UTF-8 as U+FFFD; the languages' archive codes; the names a
+  table or message file may have;
 - the sources: the content module imports only longshot, longshot/log and longshot/content; host/mods.c runs the stage
   before it indexes a mod's files; the content context and content.add are in the schema.
 
@@ -63,6 +67,7 @@ HARNESS = r'''#include <stdio.h>
 #include "mod_content.h"
 #include "mod_patch.h"
 #include "mod_text.h"
+#include "mod_read.h"
 static char *load(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -186,6 +191,47 @@ int main(int argc, char **argv) {
         printf("made %zu\n", on);
         return 0;
     }
+    if (!strcmp(argv[1], "row") && argc == 4) {   /* row <table file> <key>: content.read's row (mod_read.h) */
+        size_t n = 0;
+        const char *why = NULL;
+        uint8_t *d = (uint8_t *)load(argv[2], &n);
+        ModReadTable *t = mod_read_table(d, n, &why);
+        if (!t) return printf("refused %s\n", why), 0;
+        char *json = NULL;
+        size_t len = 0;
+        const int r = mod_read_table_row(t, argv[3], strlen(argv[3]), &json, &len, &why);
+        printf("rows %d\n", mod_read_table_rows(t));
+        if (r > 0) printf("row %s\n", json);
+        else printf(r ? "failed %s\n" : "none%s\n", r ? why : "");
+        free(json), mod_read_table_free(t);
+        return 0;
+    }
+    if (!strcmp(argv[1], "text") && argc >= 5) {   /* text <sarc> <file> <label>...: each label's plain text */
+        size_t n = 0;
+        const char *why = NULL;
+        uint8_t *d = (uint8_t *)load(argv[2], &n);
+        ModReadTexts *t = mod_read_texts(d, n, &why);
+        if (!t) return printf("refused %s\n", why), 0;
+        for (int i = 4; i < argc; i++) {
+            char *out = NULL;
+            size_t len = 0;
+            const int r = mod_read_text(t, argv[3], argv[i], &out, &len, &why);
+            if (r > 0) printf("text %s\n", out);
+            else printf(r ? "failed %s\n" : "none%s\n", r ? why : "");
+            free(out);
+        }
+        mod_read_texts_free(t);
+        return 0;
+    }
+    if (!strcmp(argv[1], "code") && argc == 3) {   /* code <language>: its archive's code */
+        const char *c = mod_read_archive_code(argv[2], strlen(argv[2]));
+        printf("code %s\n", c ? c : "none");
+        return 0;
+    }
+    if (!strcmp(argv[1], "nameok") && argc == 4) {   /* nameok <kind> <name> */
+        printf("ok %d\n", mod_read_name_ok(argv[3], strlen(argv[3]), atoi(argv[2])));
+        return 0;
+    }
     return 2;
 }
 '''
@@ -196,7 +242,8 @@ class Harness:
         self.tmp = tmp
         (tmp / "content_harness.c").write_text(HARNESS, encoding="utf-8")
         self.exe = tmp / ("content_harness.exe" if WINDOWS else "content_harness")
-        srcs = ["mod_content.c", "mod_content_pack.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c", "restbl.c"]
+        srcs = ["mod_content.c", "mod_content_pack.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c", "restbl.c",
+                "mod_read.c"]
         subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(tmp / "content_harness.c")]
                        + [str(ROOT / "host" / f) for f in srcs] + ["-o", str(self.exe), "-lm"], check=True)
         self.n = 0
@@ -390,7 +437,7 @@ def label_slot(label, slots):
 def msbt(entries, slots=7, extra=None):
     """a message file of [(label or None, text)], UTF-8, little-endian, as the game's are laid out (labels in their hash
     slots, sections padded with 0xAB); extra: another section's (magic, bytes)"""
-    texts = [t.encode() + b"\0" for _, t in entries]
+    texts = [(t if isinstance(t, bytes) else t.encode()) + b"\0" for _, t in entries]
     lbl_slots = [[] for _ in range(slots)]
     for i, (label, _) in enumerate(entries):
         if label is not None:
@@ -531,6 +578,58 @@ def pack_checks(h):
     print("ok: the pack builder: the copy, its new ActorParam and its changed components under the new name")
 
 
+def read_checks(h):
+    """content.read's reader (host/mod_read.c): a row by key from a table out of order, made JSON from the bytes; texts by
+    label with the game's control tags left out; the language codes; the names a path may take"""
+    d = h.fresh("read")
+    rows = [
+        {"__RowId": "Obj_B", "Life": mp.I(-3), "Radius": mp.F(1.5), "Big": mp.U64(2 ** 60), "Small": mp.I64(-7),
+         "Tags": ["a", "b"], "Bits": mp.Hash32({5: mp.U(9)}), "Blob": mp.BIN(b"xyz"), "On": True, "None": None,
+         "Quote": 'say "hi"\n', "Half": mp.DBL(0.5)},
+        {"__RowId": "Obj_A", "Life": mp.I(4)},
+        {"NoKey": mp.I(1)},
+    ]
+    for be in (False, True):
+        (d / "t.byml").write_bytes(mp.byml(rows, be=be, unsorted=True))
+        out = h.run("row", d / "t.byml", "Obj_B")
+        check("rows 2" in out, "read: the rows with a __RowId are not indexed (%s)" % out)
+        row = json.loads(out.split("row ", 1)[1])
+        check(row == {"__RowId": "Obj_B", "Life": -3, "Radius": 1.5, "Big": str(2 ** 60), "Small": -7, "Tags": ["a", "b"],
+                      "Bits": {"5": 9}, "Blob": None, "On": True, "None": None, "Quote": 'say "hi"\n', "Half": 0.5},
+              "read: Obj_B's row as JSON (big-endian %s): %s" % (be, row))
+        check(json.loads(h.run("row", d / "t.byml", "Obj_A").split("row ", 1)[1]) == {"__RowId": "Obj_A", "Life": 4},
+              "read: Obj_A's row")
+        check("none" in h.run("row", d / "t.byml", "Obj_C"), "read: a key no row has is not none")
+    (d / "bad.byml").write_bytes(b"not a byml at all")
+    check("refused" in h.run("row", d / "bad.byml", "x"), "read: a file that is no BYML is not refused")
+    deep = {"__RowId": "Deep"}
+    v = deep
+    for _ in range(70):
+        v["d"] = {}
+        v = v["d"]
+    (d / "deep.byml").write_bytes(mp.byml([deep]))
+    check("failed" in h.run("row", d / "deep.byml", "Deep"), "read: a row nested past 64 is not refused")
+
+    tag = b"\x0e\xc9\x00\x0d\x00\x02\x00\xaa\xbb"   # (a tag: group 0xc9, type 0x0d, two bytes of parameters)
+    m = msbt([("Enemy_X_Name", tag + b"Red " + b"\x0f\x01\x00\x02\x00" + b"Octorok"), ("Bad", b"a\xffb"),
+              ("Plain", "Line one\nline two")])
+    (d / "t.sarc").write_bytes(arch.sarc({"ActorMsg/Enemy.msbt": m}))
+    out = h.run("text", d / "t.sarc", "ActorMsg/Enemy.msbt", "Enemy_X_Name", "Bad", "Plain", "Nope").splitlines()
+    check(out == ["text Red Octorok", "text a\ufffdb", "text Line one", "line two", "none"],
+          "read: the texts with their tags left out: %s" % out)
+    check(h.run("text", d / "t.sarc", "ActorMsg/Npc.msbt", "Enemy_X_Name").strip() == "none",
+          "read: a message file the archive lacks is not none")
+    for lang, code in (("en-US", "USen"), ("en", "USen"), ("EN-gb", "EUen"), ("fr-CA", "USfr"), ("es-419", "USes"),
+                       ("pt-BR", "USpt"), ("zh-Hant", "TWzh"), ("JPja", "JPja"), ("xx", "none"), ("usen", "none")):
+        got = h.run("code", lang).split()[1]
+        check(got == code, "read: the language %s is the archive %s, not %s" % (lang, code, got))
+    for kind, name, ok in ((0, "ActorInfo", 1), (0, "Actor_Info", 0), (0, "../x", 0), (1, "ActorMsg/Enemy.msbt", 1),
+                           (1, "../Enemy.msbt", 0), (1, "/ActorMsg/x", 0), (1, "a//b", 0), (1, "a/./b", 0),
+                           (1, "a/b/", 0), (1, "a b", 0)):
+        check(h.run("nameok", kind, name).split()[1] == str(ok), "read: the name %r (kind %d) is not %s" % (name, kind, ok))
+    print("ok: content.read's reader: rows by key as JSON, texts without their tags, languages, names")
+
+
 def source_checks():
     runtime = (ROOT / "host/modapi/runtime.c").read_text(encoding="utf-8")
     cut = runtime[runtime.index("static int content_module("):]
@@ -560,7 +659,8 @@ def main():
         placements_checks(ph)
         texts_checks(h)
         pack_checks(h)
-    print("PASS: the content stage's names, outputs, rows, placements, texts and packs")
+        read_checks(h)
+    print("PASS: the content stage's names, outputs, rows, placements, texts and packs, and content.read's reader")
 
 
 if __name__ == "__main__":

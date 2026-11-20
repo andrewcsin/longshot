@@ -28,7 +28,8 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 file, and never again in that session:
 
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),
-  `longshot/log`, `longshot/content` and the mod's own files. `longshot/content` is not importable from the entry.
+  `longshot/log`, `longshot/content` and the mod's own files. The entry imports `longshot/content` too, for
+  [`read`](#reading-the-games-data), but declares nothing: a declaration there is `ContextError`.
 - It needs the permission **`content.add`** (the player is asked: "Can add new items, characters and places to your
   game"). Without the grant it does not run, and nothing is added.
 - A mod with content cannot be `"multiplayer": "local"`: what it adds is part of the world everyone plays in.
@@ -163,6 +164,42 @@ text: line breaks are kept, the game's control tags (colours, icons, pauses) are
 **Languages.** A text is one string (every language), or an object by language: `en`, `fr`, `es`, `de`, `it`, `nl`, `pl`,
 `ru`, `pt`, `ja`, `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`: the American and European
 English differ). A language you leave out gets your manifest's `defaultLanguage`'s text, else English's, else the first.
+
+## Reading the game's data
+
+From your entry (not the content module), `read` of `longshot/content` gives facts from the game's data as it is played:
+after every mod's changes, your own content included. It needs the permission **`content.read`** (low: "Can read the
+names and data of the game's actors and texts"). These are facts of play, values never bytes, so a mod may hold it with
+network permissions (a multiworld client naming items).
+
+```ts
+import { read } from "longshot/content";
+
+const row = await read.row("ActorInfo", "Enemy_Octorok");               // { CalcRadius: 80, ModelProjectName: ..., __RowId }
+const life = (await read.row("GameActorInfo", "Enemy_Octorok"))?.Life;  // null: no such row
+const name = await read.actorName("Enemy_Octorok");                     // "Octorok", in the game's language
+const mine = await read.actorName(":Rupee7");                           // your own item, by its id
+const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", { language: "fr" });
+```
+
+- **`row(table, key)`**: a row of one of the game's tables (`RSDB/<table>.Product.<n>.rstbl.byml.zs`: `ActorInfo`,
+  `GameActorInfo`, `PouchActorInfo`, `Location`...) by its key (`__RowId`: an actor's name in the actor tables), or
+  `null`. Numbers and strings are as they are; a 64-bit number past 2^53 is its decimal text; a hash map's keys are
+  decimal text; binary data is `null`. A table the game does not have is `UnknownNameError`.
+- **`text(file, label, { language })`**: a label of a message file in a language's text archive, as plain text (the game's
+  control tags, its colours and icons and the player's name, left out), or `null`.
+- **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
+  `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
+- **The language**: the game's own (`language.txt`, the Insert menu's Game language) unless you give one: an archive's
+  code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
+  `zh-Hans`...). One the game has no archive of is `ArgumentError`.
+- **Each answers with a Promise**, at a later frame. The first read of a table, or of a language's texts, in a session
+  reads that file (some 2 MB) on a thread of Longshot's, never in your callback's time; it is then kept for the session,
+  so later reads answer at the next frame. Ask in your start or in `update`, keep what you need.
+
+In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
+"ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US" })` gives the game's data; your content
+module's rows and texts are applied over it, as the game's layers do.
 
 ## Conflicts
 

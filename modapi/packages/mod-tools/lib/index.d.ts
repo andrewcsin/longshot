@@ -431,8 +431,15 @@ export declare class FakeGame {
    *  frame. state().mode is the test's to set (setState). */
   setGamePaused(on?: boolean): this;
   /** The game shows or hides its own HUD (a cutscene's): HUD roots mounted with hideWithGame (the default) are hidden
-   *  while it is hidden (ui.surfaces() leaves them out). */
+   *  while it is hidden (ui.hud() leaves them out). */
   setGameHudShown(on?: boolean): this;
+  /** The game's data longshot/content's read answers from (content.read): tables by name, each its rows (with
+   *  `__RowId`); texts by an archive's code (`USen`), then message file, then label; the game's language (`en-US`). */
+  contentData(data: {
+    tables?: { readonly [table: string]: readonly { readonly __RowId: string; readonly [field: string]: unknown }[] };
+    texts?: { readonly [code: string]: { readonly [file: string]: { readonly [label: string]: string } } };
+    language?: string;
+  }): this;
   /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
   allowTextShown(): this;
   /** The game shows a text in a message box: at the next frame game.textShown's filters get it, in load order. */

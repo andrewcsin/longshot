@@ -21,7 +21,7 @@
    taken back the same way.
 
    The prompt is drawn by the Insert menu (gpu/vk/vk_menu.cpp), above anything a mod can draw, and answered only by the
-   player's own keys, mouse or controller (MkwVkHost.mod_prompt, mod_prompt_answer; version 36). The menu's thread answers
+   player's own keys, mouse or controller (MkwVkHost.mod_prompt, mod_prompt_answer; version 37). The menu's thread answers
    and writes mods.json; the game's main thread applies an answer to the running mods at the next acquire phase
    (modrt_perms_frame: before the frame event, so a request's continuation already holds what it was given), and
    permissions.changed fires after update and settings.changed (modrt_perms_fire). Everything shared between the two threads

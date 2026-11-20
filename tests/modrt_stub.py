@@ -95,7 +95,7 @@ int modrt_setting_set(const char *id, int k, const char *json) { (void)id; (void
 int modrt_permission(const char *id, int k, struct MkwVkModPermission *out) { (void)id; (void)k; (void)out; return 0; }
 void modrt_permission_set(const char *id, int k, int on) { (void)id; (void)k; (void)on; }
 int modrt_prompt_on(const char *id) { (void)id; return 0; }
-/* (version 36: the switch of a script mod while the game runs; none here) */
+/* (version 37: the switch of a script mod while the game runs; none here) */
 void modrt_files(const char *id) { (void)id; }
 int modrt_live(const char *id) { (void)id; return 0; }
 void modrt_switch(const char *id, int on) { (void)id; (void)on; }

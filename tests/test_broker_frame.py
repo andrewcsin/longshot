@@ -24,7 +24,7 @@ running:
   shared code here): a path payload taken (empty, a NUL, too long refused); a download's request put and taken back (show,
   the name, the path), a name not Longshot's refused on both sides, a show past 1, a name's length past the payload, no
   path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
-- MkwVkHost's version 36: the broker's three functions after the render-target recipes, then the world layer's two last,
+- MkwVkHost's version 37: the broker's three functions after the render-target recipes, then the world layer's two last,
   in the struct and in host/rx_backend.c's table;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
@@ -529,13 +529,13 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
-    # (version 36: the broker's three functions in MkwVkHost after the render-target recipes, then the world layer's two
+    # (version 37: the broker's three functions in MkwVkHost after the render-target recipes, then the world layer's two
     #  (gpu/vk/mod_world.h), and in host/rx_backend.c's vk_host, which fills it by position)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or re.findall(r"\(\*(\w+)\)", host)[-6:] != [
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 37 or re.findall(r"\(\*(\w+)\)", host)[-6:] != [
             "gfx_recipe", "broker_perf_send", "broker_save_download", "broker_open", "world_take", "world_give"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 36's, before the world layer's")
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 37's, before the world layer's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]

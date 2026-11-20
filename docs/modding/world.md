@@ -113,7 +113,7 @@ renderer this frame (a box as its 12 lines, a shape that follows an actor at the
 
 ## For contributors
 
-The host's half is `host/modapi/gfx_world.c` (the shapes, their checks and caps, the frame's list, MkwVkHost version 36's
+The host's half is `host/modapi/gfx_world.c` (the shapes, their checks and caps, the frame's list, MkwVkHost version 37's
 `world_take` and `world_give`), the list's layout `gpu/vk/mod_world.h`, the renderer's `gpu/vk/vk_world_layer.cpp` with
 its math in `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`; the rules are
 [architecture: the world layer](../dev/reference/architecture.md#the-world-layer). Checked by `tests/test_gfx_world.py`.

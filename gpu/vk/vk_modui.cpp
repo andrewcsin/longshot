@@ -183,7 +183,7 @@ float occlusion_share(const Occlusion& o) {
 // ---- events ----
 
 void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a = 0, double b = 0, const std::string* text = nullptr) {
-    if (!host || host->version < 36 || !host->ui_post) return;
+    if (!host || host->version < 37 || !host->ui_post) return;
     MkwVkUiEvent e{};
     e.mod = (uint32_t)(key >> 32), e.node = (uint32_t)key;
     e.kind = (uint8_t)kind, e.value_kind = (uint8_t)value_kind;
@@ -1167,7 +1167,7 @@ bool modui_shown() {
 
 // doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rules 1 and 2: the snapshot until the next call; nothing without one)
 void modui_tick() {
-    if (!host || host->version < 36 || !host->ui_snapshot) return;   // (gate 5: with no mod UI, this call returns NULL)
+    if (!host || host->version < 37 || !host->ui_snapshot) return;   // (gate 5: with no mod UI, this call returns NULL)
     const MkwVkUiSnapshot* s = host->ui_snapshot();
     snap = s && s->version == MKWVK_UI_SNAPSHOT_VERSION ? s : nullptr;
     if (!snap) {

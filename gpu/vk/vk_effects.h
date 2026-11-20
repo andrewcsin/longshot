@@ -1,6 +1,6 @@
 // (longshot) Script mods' screen effects in the renderer (longshot/gfx; the Modding API spec's 10.3): each effect a mod made
 // is its own GLSL fragment shader, checked against the template (fx_spirv.h) and drawn as a full-screen pass over the
-// picture at its point of the gameplay upscale. The host keeps the list (host/modapi/gfx.c, MkwVkHost version 36); the
+// picture at its point of the gameplay upscale. The host keeps the list (host/modapi/gfx.c, MkwVkHost version 37); the
 // rules are docs/dev/reference/architecture.md#screen-effects, the template for authors docs/modding/gfx.md.
 #pragma once
 

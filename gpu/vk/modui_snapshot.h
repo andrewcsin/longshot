@@ -1,6 +1,6 @@
 /* (longshot) Script mods' UI as the renderer sees it (Modding API spec 11; docs/modding/ui-channel.md): one immutable snapshot of every
    mod's mounted trees, composed, built by the host at the acquire phase (host/modapi/ui.c) and handed over through
-   MkwVkHost.ui_snapshot (gpu/vk/vk_api.h, version 36); and the events the renderer gives back (MkwVkHost.ui_post).
+   MkwVkHost.ui_snapshot (gpu/vk/vk_api.h, version 37); and the events the renderer gives back (MkwVkHost.ui_post).
 
    A snapshot is one block: its nodes, surfaces, mods and every string they point at live in it, and nothing in it changes once
    it is published. The renderer reads the one ui_snapshot returned until its next call to ui_snapshot, on the thread that

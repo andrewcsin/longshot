@@ -366,7 +366,7 @@ const char* not_drawable(State& s, const Texture* t) {
 bool world_layer_any() { return any_on.load(std::memory_order_relaxed); }
 
 void world_layer_poll() {
-    if (!host || host->version < 36 || !host->world_take || !host->world_give) return;
+    if (!host || host->version < 37 || !host->world_take || !host->world_give) return;
     State& s = st();
     const uint64_t have = polled.load(std::memory_order_relaxed) ? s.have : 0;
     const MkwVkWorldList* l = host->world_take(have);   // (one relaxed load in the host while no mod ever drew in the world)

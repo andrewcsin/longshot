@@ -1,4 +1,4 @@
-/* (longshot) What mods give the renderer for their graphics, beside texture packs (MkwVkHost version 36, gpu/vk/vk_api.h):
+/* (longshot) What mods give the renderer for their graphics, beside texture packs (MkwVkHost version 37, gpu/vk/vk_api.h):
    screen effects (longshot/gfx, host/modapi/gfx.c, drawn by gpu/vk/vk_effects.cpp) and render-target recipes
    (host/modapi/recipes.c, applied where the renderer already sizes that target). Plain C, no Vulkan: the host includes it to
    check what a mod asks for against the renderer's own lists. The rules: docs/dev/reference/architecture.md#screen-effects

@@ -1,5 +1,5 @@
 /* (longshot) Texture packs (host/texture_packs.c): the textures the mods that are on replace, given to the renderer by
-   MkwVkHost's texture_replacement (gpu/vk/vk_api.h, version 36). A pack's author reads docs/modding/textures.md; the renderer's
+   MkwVkHost's texture_replacement (gpu/vk/vk_api.h, version 37). A pack's author reads docs/modding/textures.md; the renderer's
    side is docs/dev/reference/architecture.md#texture-packs-replace-at-upload. tests/test_texture_packs_host.py */
 #pragma once
 #include <stddef.h>
@@ -24,7 +24,7 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
    start): 1 once it ended or when none was started, 0 after ms (for tests/test_texture_packs_host.py; the game does not wait) */
 int hos_texture_packs_upscale_wait(unsigned ms);
 
-/* MkwVkHost's (version 36): replacement i (0 past the end), its image decoded (any thread), and the pixels given back */
+/* MkwVkHost's (version 37): replacement i (0 past the end), its image decoded (any thread), and the pixels given back */
 int hos_texture_replacement(int i, struct MkwVkTextureReplacement *out);
 void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
 void hos_texture_replacement_free(void *pixels);

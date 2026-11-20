@@ -18,7 +18,7 @@ pixels a snapshot holds outliving a newer list and the mod.
 Then, in the source (tests/srccut.py): the runtime gives a mod's UI back before its context (modrt_destroy), the loader
 delivers the events at the frame event, calls the mods' requestFlush functions after the update event's listeners and
 builds the snapshot after the reap, the host table gives the renderer
-modui_host_snapshot and modui_host_post in MkwVkHost's last two places at version 36, the snapshot's one relaxed load with
+modui_host_snapshot and modui_host_post in MkwVkHost's last two places at version 37, the snapshot's one relaxed load with
 nothing new, and the renderer's hooks: its tick before the menu reads keys, nothing drawn and no ImGui frame for it while
 no mod shows anything, a World root's drawing drawing its children (its label), the game's input held back while a mod window has the focus, the menu's text input left to a mod's
 field while it has the keyboard; and the window model: a window takes the focus only when its mod asks (the host's default
@@ -88,22 +88,22 @@ def source_checks():
           "host/modapi/ui.c: the snapshots the renderer let go are not freed at every frame's end")
 
     api = read("gpu/vk/vk_api.h")
-    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36, "gpu/vk/vk_api.h: no version 36")
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 37, "gpu/vk/vk_api.h: no version 37")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     check(re.search(r"void \(\*cheat_set\)\(int i, int on\);\s*/\*.*?\*/\s*const struct MkwVkUiSnapshot \*\(\*ui_snapshot\)\(void\);"
                     r"\s*void \(\*ui_post\)\(const struct MkwVkUiEvent \*event\);\s*/\*.*?\*/\s*int \(\*mod_page\)", host, re.S),
-          "gpu/vk/vk_api.h: MkwVkHost does not have ui_snapshot and ui_post after the Mods tab's functions, then version 36's")
-    # (version 36: a script mod's page, the permission prompt and the dev overlay, after them: gpu/vk/modpage.h)
+          "gpu/vk/vk_api.h: MkwVkHost does not have ui_snapshot and ui_post after the Mods tab's functions, then version 37's")
+    # (version 37: a script mod's page, the permission prompt and the dev overlay, after them: gpu/vk/modpage.h)
     v39 = ["mod_page", "mod_setting", "mod_setting_set", "mod_permission", "mod_permission_set", "mod_prompt",
            "mod_prompt_answer", "mod_dev", "mod_reload"]
-    # (then version 36's, the texture packs': tests/test_texture_pack.py checks them)
+    # (then version 37's, the texture packs': tests/test_texture_pack.py checks them)
     v40 = ["texture_replacement", "texture_replacement_image", "texture_replacement_free"]
-    # (then version 36's, script mods switched while the game runs: tests/test_mods_menu.py checks them; the later
-    #  functions of version 36 come after them)
+    # (then version 37's, script mods switched while the game runs: tests/test_mods_menu.py checks them; the later
+    #  functions of version 37 come after them)
     v41 = ["mod_live", "mod_dependents", "mod_restart"]
-    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36 and
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 37 and
           re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:1 + len(v39 + v40 + v41)] == v39 + v40 + v41,
-          "gpu/vk/vk_api.h: MkwVkHost does not have version 36's functions after ui_post, in their order, then the texture packs' and the live switch's")
+          "gpu/vk/vk_api.h: MkwVkHost does not have version 37's functions after ui_post, in their order, then the texture packs' and the live switch's")
     backend = read("host/rx_backend.c")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
@@ -114,7 +114,7 @@ def source_checks():
                                     "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev",
                                     "modrt_reload"] and
           names[at + 14:at + 17] == ["hos_mod_live", "hos_mod_dependents", "hos_mod_restart"],
-          "host/rx_backend.c: vk_host does not have modui_host_snapshot and modui_host_post, then version 36's, before "
+          "host/rx_backend.c: vk_host does not have modui_host_snapshot and modui_host_post, then version 37's, before "
           "the texture packs' three and the live switch's three (%r)" % names[-18:])
 
     menu = read("gpu/vk/vk_menu.cpp")
@@ -130,7 +130,7 @@ def source_checks():
     modui = read("gpu/vk/vk_modui.cpp")
     tick = block(modui, "void modui_tick() {")
     body = tick[tick.index("{") + 1:].lstrip()
-    check(body.startswith("if (!host || host->version < 36 || !host->ui_snapshot) return;"),
+    check(body.startswith("if (!host || host->version < 37 || !host->ui_snapshot) return;"),
           "gpu/vk/vk_modui.cpp: modui_tick does more than ask the host first")
     gone = tick[tick.index("if (!snap) {"):tick.index("if (snap->layout != snap_serial)")]
     check("by_key.clear()" in gone and "snap_serial = 0;" in gone and "drawn.clear();" in gone and "post_rects(false);" in gone,
@@ -291,7 +291,7 @@ def main():
         sys.stdout.write(out.stdout)
         if out.returncode:
             raise SystemExit("FAIL: modui_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
-    print("PASS: the mods' UI's wiring: the runtime, the loader, the host table at version 36, the renderer's hooks")
+    print("PASS: the mods' UI's wiring: the runtime, the loader, the host table at version 37, the renderer's hooks")
 
 
 if __name__ == "__main__":

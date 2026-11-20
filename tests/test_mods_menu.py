@@ -73,9 +73,9 @@ static int cheat_info(int i, const char** name, const char** mod, const char** n
     return 1;
 }
 static void cheat_set(int i, int on) { fcheats[i].on = on; }
-/* (version 36: a script mod's page; b is one, with two settings and a permission) */
+/* (version 37: a script mod's page; b is one, with two settings and a permission) */
 static int page_keys, setting_sets;
-static int b_can_restart;   /* (version 36: b stopped by its faults) */
+static int b_can_restart;   /* (version 37: b stopped by its faults) */
 static int mod_page(int i, MkwVkModPage* out) {
     if (i < 0 || i >= nmods || strcmp(fmods[i].name, "b")) return 0;
     *out = MkwVkModPage{};
@@ -83,7 +83,7 @@ static int mod_page(int i, MkwVkModPage* out) {
     out->permissions = 1, out->live = 1, out->can_restart = b_can_restart;
     return 1;
 }
-/* (version 36: b is a script mod whose switch applies at once, and a running mod, App, needs it) */
+/* (version 37: b is a script mod whose switch applies at once, and a running mod, App, needs it) */
 static int mod_restarts, restarts_now;
 static bool restart_offered;
 static int mod_live_fake(int i) { return i >= 0 && i < nmods && !strcmp(fmods[i].name, "b"); }
@@ -108,8 +108,8 @@ static int mod_permission(int i, int k, MkwVkModPermission* out) {
 }
 static void mod_permission_set(int i, int k, int on) { (void)i, (void)k, (void)on; }
 namespace {
-/* (outside the cut, before it: a version 36 host's mod_live, as vk_menu.cpp's) */
-bool mod_live(int i) { return host && host->version >= 36 && host->mod_live && host->mod_live(i); }
+/* (outside the cut, before it: a version 37 host's mod_live, as vk_menu.cpp's) */
+bool mod_live(int i) { return host && host->version >= 37 && host->mod_live && host->mod_live(i); }
 ''' + "%BODY%" + r'''
 /* (outside the cut, after it: Restart now's offer and press, the menu's clock) */
 bool mods_restart_offer() { return can_mod_live() && restart_offered; }
@@ -144,7 +144,7 @@ static ModLine selected() {
     if (!mod_line_chosen(lines[i])) i = mods_step(lines, i, 1);   /* (as the tick and the drawing: the first line chosen) */
     return lines[i];
 }
-/* (version 36: the dev overlay's list: b runs, a folder mod dev mode watches) */
+/* (version 37: the dev overlay's list: b runs, a folder mod dev mode watches) */
 static int reloads = -2;
 static int mod_dev(int k, MkwVkModDev* out) {
     if (k != 0) return 0;
@@ -212,8 +212,8 @@ int main() {
     key(ESC);
     CHECK(mods_view == MODS_LIST && selected().kind == 'm' && selected().index == 2);
     CHECK(!mods_back());
-    /* (a version 36 host: a mod whose code waits for acceptance) */
-    h.version = 36, h.mod_code = mod_code;
+    /* (a version 37 host: a mod whose code waits for acceptance) */
+    h.version = 37, h.mod_code = mod_code;
     fmods[1].asks = 1, fmods[1].on = 0;
     key(UP), key(ENTER);
     CHECK(mods_view == MODS_PAGE && mods_view_mod == 1 && selected().kind == 'e');
@@ -231,7 +231,7 @@ int main() {
     key(RIGHT);
     CHECK(fmods[1].on == 1 && mods_warn == -1);   /* (accepted once: no warning again) */
     key(ESC);
-    /* (version 36: b's page: its switch, its Permissions line, its settings, what it has; Permissions opens its own page) */
+    /* (version 37: b's page: its switch, its Permissions line, its settings, what it has; Permissions opens its own page) */
     h.mod_page = mod_page, h.mod_setting = mod_setting, h.mod_setting_set = mod_setting_set, h.mod_permission = mod_permission,
     h.mod_permission_set = mod_permission_set;
     int b = 0;
@@ -262,7 +262,7 @@ int main() {
     fmods[b].name = "b2";
     CHECK(kinds_now() == "mmm" && mods_view == MODS_LIST);
     fmods[b].name = "b";
-    /* (version 36: Off for b, which App needs, asks again first; Restart now under the mods while a switch waits for a
+    /* (version 37: Off for b, which App needs, asks again first; Restart now under the mods while a switch waits for a
        restart; Start again for b, stopped by its faults, and Reload in dev mode, on its page) */
     h.mod_live = mod_live_fake, h.mod_dependents = mod_dependents, h.mod_restart = mod_restart;
     fmods[b].on = 1, restart_offered = true, b_can_restart = 1;
@@ -351,14 +351,14 @@ def main():
     ver = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
     need(ver >= 35 and all(f in api for f in ("(*mod_info)", "(*mod_edit)", "(*mods_changed)", "(*cheat_info)", "(*cheat_set)")),
          "MkwVkHost has no Mods tab functions (API version 35)")
-    need(ver >= 36 and "int (*mod_code)(int i, const char **warning);" in api and
-         re.search(r"hos_cheat_set,\s*hos_mod_code,", backend) and "host->version >= 36 && host->mod_code" in menu,
-         "MkwVkHost has no mod_code (API version 36), or the host or the menu does not use it")
-    # (version 36: whether a switched mod's code waits for a build; the restart line and question say "needs a build" for it,
+    need(ver >= 37 and "int (*mod_code)(int i, const char **warning);" in api and
+         re.search(r"hos_cheat_set,\s*host_ab_value,[^\n]*\s*hos_mod_code,", backend) and "host->version >= 37 && host->mod_code" in menu,
+         "MkwVkHost has no mod_code (API version 37), or the host or the menu does not use it")
+    # (version 37: whether a switched mod's code waits for a build; the restart line and question say "needs a build" for it,
     # and the question what applies when)
-    need(ver >= 36 and "int (*mod_build)(int i);" in api and re.search(r"hos_mod_code,[^\n]*\s*hos_mod_build,", backend) and
-         "host->version >= 36 && host->mod_build && host->mod_build(i)" in menu,
-         "MkwVkHost has no mod_build (API version 36), or the host or the menu does not use it")
+    need(ver >= 37 and "int (*mod_build)(int i);" in api and re.search(r"hos_mod_code,[^\n]*\s*hos_mod_build,", backend) and
+         "host->version >= 37 && host->mod_build && host->mod_build(i)" in menu,
+         "MkwVkHost has no mod_build (API version 37), or the host or the menu does not use it")
     need("mod_needs_build(i), mod_live(i)})" in block(menu, "std::vector<mr::Mod> mods_now() {") and
          'i18n::tr("its code needs a build")' in block(menu, "RestartTexts restart_texts() {"),
          "the restart texts do not say which switched mods' code waits for a build (menu_restart.h mod_changes' build)")
@@ -366,16 +366,16 @@ def main():
          "the Restart needed line's count of mods does not say how many need a build")
     need(re.search(r"hos_prompts_live_parts,\s*host_screen_size,\s*host_take_text,\s*hos_options_file,\s*hos_audio_output_count,\s*hos_audio_output_info,\s*hos_audio_output_select,\s*hos_audio_output_state,\s*hos_mic_test,\s*hos_perf_info,\s*host_main_thread_times,\s*host_out_of_memory,\s*hos_monitor_count,\s*hos_monitor_info,\s*hos_monitor_select,\s*hos_perf_tracking,\s*hos_sdl_rumble_test,\s*hos_nfc_count,\s*hos_nfc_name,\s*hos_nfc_tap,\s*hos_nfc_state,\s*hos_nfc_dir,\s*hos_nfc_scan,\s*hos_nfc_scan_name,\s*hos_ab_frame,[^\n]*\s*hos_mod_info,\s*hos_mod_edit,\s*hos_mods_changed,\s*hos_cheat_info,\s*hos_cheat_set", backend),
          "host/rx_backend.c does not give the back end the mods' functions, in MkwVkHost's order")
-    # (version 36: a script mod's switch while the game runs; after the texture packs' functions, last in MkwVkHost and in
+    # (version 37: a script mod's switch while the game runs; after the texture packs' functions, last in MkwVkHost and in
     # host/rx_backend.c's vk_host)
-    need(ver >= 36 and "int (*mod_live)(int i);" in api and "int (*mod_dependents)(int i, const char **names);" in api and
+    need(ver >= 37 and "int (*mod_live)(int i);" in api and "int (*mod_dependents)(int i, const char **names);" in api and
          "int (*mod_restart)(int i);" in api and
          re.search(r"hos_texture_replacement_free,[^\n]*\s*hos_mod_live,\s*hos_mod_dependents,\s*hos_mod_restart,", backend) and
-         "host->version >= 36 && host->mod_live && host->mod_live(i)" in menu,
-         "MkwVkHost has no mod_live, mod_dependents and mod_restart (API version 36), or the host or the menu does not use them")
+         "host->version >= 37 && host->mod_live && host->mod_live(i)" in menu,
+         "MkwVkHost has no mod_live, mod_dependents and mod_restart (API version 37), or the host or the menu does not use them")
     modpage = (ROOT / "gpu/vk/modpage.h").read_text(encoding="utf-8")
     need(all(f in modpage for f in ("int status;", "int live;", "int can_restart;", "MKWVK_MOD_STATUS_STOPPED")),
-         "gpu/vk/modpage.h: a mod's page has no live state (version 36)")
+         "gpu/vk/modpage.h: a mod's page has no live state (version 37)")
     # (a live mod is never a restart's: neither its line's mark nor the restart texts name it)
     need("return !m.live && m.on != on;" in block(menu, "bool mod_switched(const char* name, bool on) {") and
          "mod_live(i)})" in block(menu, "std::vector<mr::Mod> mods_now() {"),

@@ -622,8 +622,8 @@ typedef struct MkwVkModSetting MkwVkModSetting;
 typedef struct MkwVkModPermission MkwVkModPermission;
 typedef struct MkwVkModPrompt MkwVkModPrompt;
 typedef struct MkwVkModDev MkwVkModDev;
-typedef struct MkwVkTextureReplacement MkwVkTextureReplacement;   /* (and the texture packs' replacements, version 36) */
-typedef struct MkwVkEffect MkwVkEffect;   /* (and the mods' screen effects, version 36) */
+typedef struct MkwVkTextureReplacement MkwVkTextureReplacement;   /* (and the texture packs' replacements, version 37) */
+typedef struct MkwVkEffect MkwVkEffect;   /* (and the mods' screen effects, version 37) */
 @@CUT@@
 static int take(int focus, uint32_t *out) { return host_take_text(focus, out, 512); }
 int main(void) {

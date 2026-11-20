@@ -1,5 +1,5 @@
 /* (longshot) A script mod's page in the Insert menu's Mods tab, the game's permission prompt, and the dev overlay (Modding API
-   spec 11.5, 12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 36: mod_page, mod_setting,
+   spec 11.5, 12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 37: mod_page, mod_setting,
    mod_setting_set, mod_permission, mod_permission_set, mod_prompt, mod_prompt_answer, mod_dev and mod_reload; gpu/vk/vk_api.h).
    host/modapi/modrt.h fills them (host/modapi/loader.c, settings.c, perms.c, dev.c); gpu/vk/vk_menu.cpp draws them.
 
@@ -24,14 +24,14 @@ typedef struct MkwVkModPage {
     int settings;                 /* its declared settings (mod_setting's k: 0 to settings - 1) */
     int permissions;              /* its permissions, then its optional permissions (mod_permission's k) */
     double frame_ms, frame_avg_ms;   /* its script's time in the last frame, and a running average; 0 when not running */
-    /* (version 36) its state now, as the page shows it live, and what the player can do about it */
+    /* (version 37) its state now, as the page shows it live, and what the player can do about it */
     int status;                   /* MKWVK_MOD_STATUS_* */
     int live;                     /* its switch takes effect at once (a script mod with nothing a start makes); 0: at the next
                                      start, as every other mod's */
     int can_restart;              /* stopped by its faults, or its entry failed: mod_restart starts it again */
 } MkwVkModPage;
 
-/* (version 36) A script mod's state (MkwVkModPage.status) */
+/* (version 37) A script mod's state (MkwVkModPage.status) */
 enum { MKWVK_MOD_STATUS_OFF,         /* off */
        MKWVK_MOD_STATUS_STARTING,    /* on, starting at the next frame */
        MKWVK_MOD_STATUS_RUNNING,     /* its script runs */
@@ -104,7 +104,7 @@ typedef struct MkwVkModDev {
     int subs, faults;             /* live subscriptions and callbacks; faults since it started */
     const char *last_error;       /* its last fault, "" none */
     int folder;                   /* it is a folder: it reloads when its files change */
-    /* (version 36, longshot: native source mods) the rows after the running scripts are the native mods that run no script */
+    /* (version 37, longshot: native source mods) the rows after the running scripts are the native mods that run no script */
     int script;                   /* a script runs (the fields above are its): 0 for a native mod alone */
     int native;                   /* it has native code that started: the four below are its time */
     double native_ms, native_avg_ms, native_max_ms;   /* its main-thread callbacks (CPU time): the last frame, a second, the most */

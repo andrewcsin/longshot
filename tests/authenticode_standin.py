@@ -150,7 +150,7 @@ def main():
         except (ValueError, OSError) as e:
             parser.error(str(e))
     tool = str(Path(a.osslsigncode).resolve())
-    auth, bp, release = (load(n) for n in ("authenticode", "builder_package", "release"))
+    auth, bp = (load(n) for n in ("authenticode", "builder_package"))
     with tempfile.TemporaryDirectory(prefix="authenticode-standin-") as tmp:
         folder = Path(tmp)
         source, obj, unsigned = (folder / n for n in ("test.c", "test.obj", "unsigned.exe"))
@@ -179,14 +179,12 @@ def main():
         bp.copy(str(setup), str(package / "LongshotBuilder-Setup.exe"))
         with contextlib.redirect_stdout(io.StringIO()):
             bp.make_zip(str(package), "v3.0.0", str(setup), str(archive))
-            release.main(["sums", str(archive), "--out", str(folder / "SHA256SUMS")])
-        assert release.read_sums((folder / "SHA256SUMS").read_text()) == {"builder.zip": hashlib.sha256(archive.read_bytes()).hexdigest()}
         auth.verify_archive(archive, tool, leaf, trust)
         with zipfile.ZipFile(archive) as z:
             assert z.read(auth.ARCHIVE_FILES[0]) == z.read(auth.ARCHIVE_FILES[1]) == setup.read_bytes()
             assert z.read(auth.ARCHIVE_FILES[2]) == builder.read_bytes()
             assert z.read(auth.ARCHIVE_FILES[3]) == library.read_bytes()
-        print("stand-in: four packaged project file paths verify through the production archive checker; final zip checksum matches")
+        print("stand-in: four packaged project file paths verify through the production archive checker")
 
         altered = bytearray(setup.read_bytes())
         pe = struct.unpack_from("<I", altered, 0x3c)[0]

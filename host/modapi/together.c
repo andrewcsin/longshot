@@ -1220,7 +1220,8 @@ int modtogether_js_define(ModRt *m, JSValueConst native) {
     for (size_t i = 0; ok && i < sizeof fns / sizeof *fns; i++)
         ok = JS_DefinePropertyValueStr(cx, native, fns[i].name, JS_NewCFunction(cx, fns[i].fn, fns[i].name, fns[i].length),
                                        JS_PROP_ENUMERABLE) >= 0;
-    return ok && modworker_define(m, native) && modnet_define(m, native);
+    /* (longshot) inspect(), logs() and the switches of other mods: a system mod's only (host/modapi/inspect.c) */
+    return ok && modworker_define(m, native) && modnet_define(m, native) && modinspect_define(m, native);
 }
 
 /* ---- imports: "mod:<id>" ---- */

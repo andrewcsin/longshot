@@ -63,6 +63,8 @@ typedef struct {
 } ModUiCost;
 /* 1 with *out filled, 0 when m has no UI */
 int modui_cost(const ModRt *m, ModUiCost *out);
+/* (longshot, inspect()) The nodes of m's UI that are live now, 0 when it has none */
+int modui_nodes(const ModRt *m);
 
 /* A batch of ops, as JSON text: [["create", id, type, props], ...] (docs/modding/ui-channel.md). 1 when it was applied; 0 when it was
    refused (nothing changed; why says what, and the mod has a fault for it), or when the mod is stopped */

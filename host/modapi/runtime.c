@@ -423,6 +423,7 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
     for (int i = 0; i <= LSAPI_HANDLE_COUNT; i++) m->handle_proto[i] = JS_UNDEFINED;
     m->js_modules = JS_UNDEFINED;
     m->call_promise = JS_UNDEFINED;
+    m->inspect_value = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
     if (!m->rt) {
         say(why, why_cap, "its runtime could not be made (out of memory)");
@@ -578,6 +579,8 @@ void modrt_free_values(ModRt *m) {
     m->npromises = 0;
     JS_FreeValue(m->cx, m->call_promise);
     m->call_promise = JS_UNDEFINED;
+    JS_FreeValue(m->cx, m->inspect_value);   /* (its last inspect() snapshot: inspect.c) */
+    m->inspect_value = JS_UNDEFINED;
     for (int i = 0; i < m->nkept; i++) JS_FreeValue(m->cx, m->kept[i].value), free(m->kept[i].key);
     m->nkept = 0;
     if (m->atom_dispose != JS_ATOM_NULL) JS_FreeAtom(m->cx, m->atom_dispose);
@@ -751,13 +754,9 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
         ok = 0, over = 1;
     }
     if ((over || timed_out) && outer) {   /* (where the time went: only now, as it is told) */
+        modrt_cost_say(&m->cost, &before, m->last_cost, sizeof m->last_cost);   /* (kept for inspect(): its breakdown) */
         const size_t n = strlen(what);
-        if (n + 8 < sizeof what) {
-            snprintf(what + n, sizeof what - n, " (");
-            modrt_cost_say(&m->cost, &before, what + n + 2, sizeof what - n - 3);
-            const size_t k = strlen(what);
-            if (k + 1 < sizeof what) what[k] = ')', what[k + 1] = 0;
-        }
+        if (n + 8 < sizeof what) snprintf(what + n, sizeof what - n, " (%s)", m->last_cost);
     }
     __atomic_store_n(&m->heap.refused, 0, __ATOMIC_RELAXED);
     m->interrupted = 0;
@@ -788,7 +787,11 @@ void modrt_fault(ModRt *m, const char *where, const char *what) {
     if (m->nfaults < MODRT_FAULTS) m->nfaults++;
     snprintf(m->last_error, sizeof m->last_error, "%s: %s", where, what);
     snprintf(m->last_fault, sizeof m->last_fault, "fault in %s: %s", where, what);
-    hos_log_at(MODRT_LOG_WARN, "script runtime: %s: fault in %s: %s", m->id, where, what);
+    modinspect_log(m->id, MODRT_LOG_WARN, m->last_fault);   /* (its last lines, for inspect's logs(): inspect.c) */
+    if (m->system)   /* (a system mod ships with Longshot: its fault is Longshot's bug, said as one) */
+        hos_log_at(MODRT_LOG_ERROR, "script runtime: the built-in mod %s faulted, a bug in Longshot (please report it with "
+                   "this log): fault in %s: %s", m->id, where, what);
+    else hos_log_at(MODRT_LOG_WARN, "script runtime: %s: fault in %s: %s", m->id, where, what);
     if (m->nfaults == MODRT_FAULTS && now - m->fault_at[MODRT_FAULTS - 1] < MODRT_FAULT_WINDOW_NS) {
         char why[sizeof m->stop_why];
         snprintf(why, sizeof why, "stopped after %d faults in a minute; the last, in %s: %s", MODRT_FAULTS, where, what);
@@ -800,7 +803,11 @@ void modrt_stop(ModRt *m, const char *why) {
     if (m->stopped) return;
     snprintf(m->stop_why, sizeof m->stop_why, "%s", why);
     __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
-    hos_log_at(MODRT_LOG_WARN, "script runtime: %s %s", m->id, why);
+    modinspect_log(m->id, MODRT_LOG_WARN, m->stop_why);
+    if (m->system)
+        hos_log_at(MODRT_LOG_ERROR, "script runtime: the built-in mod %s stopped, a bug in Longshot (please report it with this "
+                   "log): %s", m->id, why);
+    else hos_log_at(MODRT_LOG_WARN, "script runtime: %s %s", m->id, why);
 }
 
 /* ---- the running mods and the frame's budgets ---- */
@@ -839,6 +846,7 @@ static int64_t frame_gc(ModRt *m) {
     JS_RunGC(m->rt);
     const int64_t cpu = modrt_cpu_ns() - c0, wall = hos_now_ns() - w0;
     m->cost.gc_ns += wall, m->cost.gcs++;
+    m->gcs_total++;
     m->cost.cpu_ns += cpu, m->cost.wall_ns += wall;
     const size_t live = __atomic_load_n(&m->heap.used, __ATOMIC_RELAXED);
     m->gc_next = live + (live / 2 > MODRT_GC_STEP ? live / 2 : MODRT_GC_STEP);
@@ -869,6 +877,14 @@ void modrt_frame_end(void) {
         m->stats.subs = m->livesubs;
         m->stats.faults = m->faults_total;
         snprintf(m->stats.last_error, sizeof m->stats.last_error, "%s", m->last_error);
+        /* (inspect()'s counters, kept anyway: a few stores a frame. The ring of its last frames' time, the frames over the
+           warning, the collector's time; inspect.c reads them only when a system mod asks) */
+        m->hist_us[m->hist_at] = (int32_t)(spent / 1000 > INT32_MAX ? INT32_MAX : spent / 1000);
+        m->hist_t[m->hist_at] = now;
+        m->hist_at = (m->hist_at + 1) % MODRT_HISTORY;
+        if (m->hist_n < MODRT_HISTORY) m->hist_n++;
+        if (spent > MODRT_MOD_FRAME_WARN_NS) m->warnings_total++;
+        m->gc_last_ns = m->cost.gc_ns;
         modrt_log_tick(m, now);
         if (m->stopped) continue;
         char cost[400];
@@ -876,6 +892,7 @@ void modrt_frame_end(void) {
         if (m->frame_ns > MODRT_MOD_FRAME_FAULT_NS && !m->frame_faulted) {
             char what[512];
             modrt_cost_say(&m->cost, NULL, cost, sizeof cost);
+            snprintf(m->last_cost, sizeof m->last_cost, "%s", cost);
             snprintf(what, sizeof what, "its script ran %.1f ms in one frame, over %lld ms of CPU (%s)", (double)m->frame_ns / 1e6,
                      MODRT_MOD_FRAME_FAULT_NS / 1000000, cost);
             modrt_fault(m, "the frame", what);

@@ -1,0 +1,13 @@
+{
+  "name": "mod-inspector",
+  "private": true,
+  "description": "Longshot's built-in mod inspector (a system mod: docs/modding/system-mods.md).",
+  "type": "module",
+  "scripts": {
+    "test": "longshot-mod test"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../packages/api",
+    "@longshot/mod-tools": "file:../../packages/mod-tools"
+  }
+}

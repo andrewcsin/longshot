@@ -17,6 +17,10 @@ Generated (each names the schema's SHA-256 in its first lines, so a stale copy i
     host/modapi/together_js.h                     longshot/mods, longshot/net and longshot/worker's source
                                                   (modapi/together/runtime.js) as a C string
     modapi/packages/mod-tools/lib/together-runtime.js   the same source, for the fake game
+    host/modapi/system_mods.h                     the system mods the build ships (modapi/system/<name>/): each one's
+                                                  name, the hash of its shipped files (nx2/system_mods.py tree_hash) and
+                                                  its manifest's "system" defaults, compiled into the game, which trusts
+                                                  an installed system mod only when its files hash to it
 
 The format is described in docs/modding/api-schema.md#the-schema. Standard library only (tomllib: Python 3.11 or later).
 """
@@ -43,6 +47,8 @@ OUT_PERMISSIONS = "docs/modding/permissions.md"
 # A hand-written page with generated blocks: the text between <!-- generated:NAME --> and <!-- /generated:NAME -->
 # is replaced, the rest is left alone.
 GUIDE = "docs/modding/scripting.md"
+# The system mods' table (docs/modding/system-mods.md): made from modapi/system/, not from the schema
+OUT_SYSTEM = "host/modapi/system_mods.h"
 
 # Modules implemented in JavaScript the host ships (a [[module]]'s `js`): no schema namespace, their exports made by the
 # source when a mod first imports one. Each source is one function expression (modapi/ui/runtime.js says how it is
@@ -352,10 +358,15 @@ def load():
 
     # (host: a permission the host checks outside the schema's members, saying where: ui.hud is longshot/ui's mount, in
     #  host/modapi/ui.c. Such a permission needs no member of its own)
-    s["permissions"] = named("permission", PERMNAME, ["risk", "told", "since"], ["host"], doc=False)
+    # (system: a permission only Longshot's own system mods may hold, never one a player installs: the loader refuses a
+    #  mod outside the shipped system folder that lists it, docs/modding/system-mods.md)
+    s["permissions"] = named("permission", PERMNAME, ["risk", "told", "since"], ["host", "system"], doc=False)
     for p in s["permissions"]:
         if p["risk"] not in RISKS:
             fail("permission " + p["name"], "risk must be one of %s" % ", ".join(RISKS))
+        if not isinstance(p.get("system", False), bool):
+            fail("permission " + p["name"], "system is true or false")
+        p["system"] = bool(p.get("system", False))
         check_since("permission " + p["name"], p["since"], version)
     if not s["contexts"] or not s["phases"]:
         fail("api.toml", "needs at least one context and one phase")
@@ -1558,8 +1569,13 @@ def emit_header(s):
     enum_block("lsapi_risk", "LSAPI_RISK_", [r.upper() for r in RISKS], count=False)
     w("typedef struct lsapi_permission_info {\n    const char *name;  /* as a manifest writes it */\n"
       "    lsapi_risk risk;\n    const char *told;  /* what the player is told at the grant */\n"
-      "    uint16_t since_major, since_minor;\n} lsapi_permission_info;\n")
-    w("extern const lsapi_permission_info lsapi_permissions[LSAPI_PERM_COUNT];\n\n")
+      "    uint16_t since_major, since_minor;\n"
+      "    uint8_t system;    /* only Longshot's own system mods may hold it (docs/modding/system-mods.md) */\n"
+      "} lsapi_permission_info;\n")
+    w("extern const lsapi_permission_info lsapi_permissions[LSAPI_PERM_COUNT];\n")
+    mask = " | ".join("(1u << %s)" % c_perm(p["name"]) for p in s["permissions"] if p["system"]) or "0u"
+    w("/* The permissions only a system mod may hold, as bits (1u << lsapi_permission). */\n")
+    w("#define LSAPI_PERM_SYSTEM_MASK (%s)\n\n" % mask)
 
     w("/* ---- features: what has() and a manifest's requires name ---- */\n\n")
     enum_block("lsapi_feature", "LSAPI_FEATURE_", ["NONE"] + [c_upper(f["name"]) for f in s["features"]],
@@ -1930,10 +1946,11 @@ def emit_header(s):
     for p in s["phases"]:
         w("    { %s, LSAPI_THREAD_%s },\n" % (c_str(p["name"]), c_upper(p["thread"])))
     w("};\n\n")
-    w("const lsapi_permission_info lsapi_permissions[LSAPI_PERM_COUNT] = {\n    { \"none\", LSAPI_RISK_LOW, \"\", 0, 0 },\n")
+    w("const lsapi_permission_info lsapi_permissions[LSAPI_PERM_COUNT] = {\n    { \"none\", LSAPI_RISK_LOW, \"\", 0, 0, 0 },\n")
     for p in s["permissions"]:
         ma, mi = p["since"].split(".")
-        w("    { %s, LSAPI_RISK_%s, %s, %s, %s },\n" % (c_str(p["name"]), p["risk"].upper(), c_str(p["told"]), ma, mi))
+        w("    { %s, LSAPI_RISK_%s, %s, %s, %s, %d },\n" % (c_str(p["name"]), p["risk"].upper(), c_str(p["told"]), ma, mi,
+                                                     int(p["system"])))
     w("};\n\n")
     w("const char *const lsapi_feature_names[LSAPI_FEATURE_COUNT] = {\n    \"\",\n")
     for f in s["features"]:
@@ -2849,7 +2866,7 @@ def emit_json(s):
                    for e in s["errors"]],
         "value": {"depth": s["value"]["depth"], "bytes": s["value"]["bytes"]} if s["value"] else None,
         "permissions": [{"name": p["name"], "risk": p["risk"], "told": p["told"], "since": p["since"],
-                         "host": p.get("host")} for p in s["permissions"]],
+                         "host": p.get("host"), "system": p["system"]} for p in s["permissions"]],
         "features": s["features"],
         "units": [{"name": u["name"], "of": u["of"]} for u in s["units"]],
         "enums": [{"name": e["name"], "values": [v["name"] for v in e["values"]]} for e in s["enums"]],
@@ -3251,7 +3268,8 @@ def emit_permissions(s):
                   for h in s["handles"] for f in h["functions"] if f["permission"] == p["name"]]
         users += ["`%s` ([%s](%s))" % (m["name"], m["guide"], m["guide"]) for m in s["modules"]
                   if p["name"] in m["permissions"]]
-        w("| `%s` | %s | %s | %s | %s |\n" % (p["name"], p["told"], p["risk"], p["since"], ", ".join(users)))
+        risk = p["risk"] + (", [system mods only](system-mods.md#system-only-permissions)" if p["system"] else "")
+        w("| `%s` | %s | %s | %s | %s |\n" % (p["name"], p["told"], risk, p["since"], ", ".join(users)))
     none = [where(n, f["name"], "()") for n in s["namespaces"] for f in n["functions"]
             if f["permission"] == "none" and not f["interface"]]
     none += [where(n, e["name"], ".on()") for n in s["namespaces"] for e in n["events"] if e["permission"] == "none"]
@@ -3295,7 +3313,8 @@ def guide_blocks(s):
         ph.append("| `%s` | %s | %s |" % (p["name"], p["thread"], " ".join(p["doc"].split())))
     perm = ["| Permission | The player is told | Risk |", "|---|---|---|"]
     for p in s["permissions"]:
-        perm.append("| `%s` | %s | %s |" % (p["name"], p["told"], p["risk"]))
+        perm.append("| `%s` | %s | %s |" % (p["name"], p["told"], p["risk"] + (
+            ", [system mods only](system-mods.md#system-only-permissions)" if p["system"] else "")))
     feat = ", ".join("`%s`" % f["name"] for f in s["features"])
     errors = ["| Error | When | Fields |", "|---|---|---|"]
     for e in s["errors"]:
@@ -3329,7 +3348,79 @@ def outputs(s):
     out[GUIDE] = fill_blocks(GUIDE, guide.read_text(encoding="utf-8").replace("\r\n", "\n"), guide_blocks(s))
     for rel in sorted({m["js"] for m in s["modules"] if m["js"]}):
         out.update(emit_js(rel))
+    out[OUT_SYSTEM] = emit_system_mods(s)
     return out
+
+
+def system_mods_module():
+    """nx2/system_mods.py, the one definition of a system mod's shipped files and their hash (the build installs by it)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("system_mods", ROOT / "nx2" / "system_mods.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# A system mod's manifest's "system" object (docs/modding/system-mods.md): when it is on, and whether the player may switch
+# it off. Its bits in the table: MODRT_SYSTEM_ON (on unless the player switched it off), MODRT_SYSTEM_ALWAYS (and with no
+# mod of the player's: loads in a game with no mods), MODRT_SYSTEM_REQUIRED (no switch)
+SYSTEM_ENABLED = {"off": 0, "with-mods": 1, "always": 1 | 2}
+
+
+def emit_system_mods(s):
+    sm = system_mods_module()
+    rows = []
+    for name, folder in sm.system_mods(ROOT):
+        where = "modapi/system/%s/mod.json" % name
+        try:
+            man = json.loads((Path(folder) / "mod.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise SchemaError("%s: %s" % (where, e))
+        if man.get("id") != "system/" + name:
+            raise SchemaError("%s: its id is \"system/%s\" (a system mod's folder is its id's name)" % (where, name))
+        sysd = man.get("system", {})
+        if not isinstance(sysd, dict) or set(sysd) - {"enabled", "required"}:
+            raise SchemaError("%s: \"system\" is an object of \"enabled\" and \"required\"" % where)
+        enabled = sysd.get("enabled", "with-mods")
+        if enabled not in SYSTEM_ENABLED:
+            raise SchemaError("%s: \"system\".\"enabled\" is one of %s" % (where, ", ".join(SYSTEM_ENABLED)))
+        required = sysd.get("required", False)
+        if not isinstance(required, bool) or (required and enabled == "off"):
+            raise SchemaError("%s: \"system\".\"required\" is true or false, and a required one is not \"off\"" % where)
+        for perm in man.get("permissions", []) + man.get("optionalPermissions", []):
+            if perm not in {p["name"] for p in s["permissions"]} and not perm.startswith("net:"):
+                raise SchemaError("%s: \"%s\" is not a permission of API %s" % (where, perm, s["version"]))
+        try:
+            digest = sm.tree_hash(folder)
+        except (OSError, ValueError) as e:
+            raise SchemaError("%s" % e)
+        bits = SYSTEM_ENABLED[enabled] | (4 if required else 0)
+        rows.append((name, digest, bits, enabled, required))
+    o = ["/* Generated by modapi/generate.py from modapi/system/ (the system mods the build ships, nx2/system_mods.py).",
+         "   Do not edit: change a system mod and run python -I modapi/generate.py (docs/modding/system-mods.md).",
+         "",
+         "   Each system mod: its folder's name (its id is \"system/<name>\"), the sha256 of its shipped files as",
+         "   nx2/system_mods.py tree_hash makes it, and its manifest's \"system\" defaults. host/modapi/system.c trusts the",
+         "   folder <game>/system_mods/<name>/ only when its files hash to this: a mod copied in by hand, or changed, never",
+         "   is one. */",
+         "#pragma once", "",
+         "#define MODRT_SYSTEM_ON 1u        /* on unless the player switched it off */",
+         "#define MODRT_SYSTEM_ALWAYS 2u    /* loads with no mod of the player's too (else: only beside one) */",
+         "#define MODRT_SYSTEM_REQUIRED 4u  /* the player cannot switch it off */", "",
+         "typedef struct ModRtSystemMod {",
+         "    const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */",
+         "    const char *sha256;   /* its shipped files' tree hash */",
+         "    unsigned flags;       /* MODRT_SYSTEM_* */",
+         "} ModRtSystemMod;", "",
+         "#define MODRT_SYSTEM_MODS %d" % len(rows), "",
+         "static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {"]
+    for name, digest, bits, enabled, required in rows:
+        o.append("    {%s, \"%s\", %du},   /* \"enabled\": \"%s\"%s */" % (c_str(name), digest, bits, enabled,
+                                                                  ", required" if required else ""))
+    if not rows:
+        o.append("    {0, 0, 0u},")
+    o += ["};", ""]
+    return "\n".join(o)
 
 
 def c_string_lines(text_):

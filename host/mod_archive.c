@@ -813,6 +813,13 @@ static void sha_hex(Sha256 *s, char hex[65]) {
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", (unsigned)(s->h[i / 4] >> (24 - 8 * (i % 4))) & 0xFF);
 }
 
+void mod_sha256(const void *data, size_t n, char hex[65]) {
+    Sha256 s;
+    sha_init(&s);
+    sha_add(&s, (const unsigned char *)data, n);
+    sha_hex(&s, hex);
+}
+
 int mod_archive_sha256(ModArchive *a, char hex[65]) {
     Sha256 s;
     sha_init(&s);

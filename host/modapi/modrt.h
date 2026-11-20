@@ -36,6 +36,18 @@ extern "C" {
    NULL for a .zip with no mod.json at its root, which is not the loader's (an emulator mod's plain .zip) */
 const char *modrt_found(const char *path, const char *rel, int package);
 
+/* (longshot) The system mods (docs/modding/system-mods.md, host/modapi/system.c): those of the table this build compiled in
+   (host/modapi/system_mods.h) that are installed in <game_dir>system_mods/<name>/, each checked against the build's hash
+   of its files; add() is told of each one there, trusted or refused (its id "system/<name>", its folder, whether its manifest
+   has it on by default and whether the player may switch it off), in the table's order. player_mods: the mods of the
+   player's found in the mods folder; with none, only a system mod that loads in a game with no mods ("always") is looked
+   at, and with no such mod nothing is read. A folder there that is not in the table is named in the log and never read.
+   Returns how many add() was told of. Before modrt_listed */
+int modrt_system_scan(const char *game_dir, int player_mods,
+                      void (*add)(const char *id, const char *path, int on, int required));
+/* (longshot) 1 when the id is a system mod's that the build's table trusts (any thread, after modrt_system_scan) */
+int modrt_is_system(const char *id);
+
 /* 1 when the mod.json modrt_found read for this id cannot be read (the id is then "local/<rel>"; host/mods.c serves its
    romfs folder as an emulator mod's). 0 for a folder that is not where its id goes: it is refused whole, romfs too */
 int modrt_broken(const char *id);
@@ -110,6 +122,11 @@ int modrt_dependents(const char *id, char *out, size_t cap);
 /* A mod stopped by its faults, or whose entry failed, started again (its page's Start again): 1 when asked, at the next
    frame. The menu's thread */
 int modrt_restart(const char *id);
+
+/* (longshot) longshot/mods' switch of another mod (setEnabled: a system mod with mods.control, host/modapi/inspect.c), as
+   the Mods tab's switch would turn it: host/mods.c's, kept in mods.json. set returns 1 when it was switched (or asks for
+   its permissions first, as the tab does), 0 when it cannot be (no such mod, a required system mod off). The main thread */
+void modrt_control_hook(int (*set)(const char *id, int on));
 
 /* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c) */
 int modrt_dev(int k, MkwVkModDev *out);

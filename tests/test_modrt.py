@@ -56,9 +56,11 @@ def build(cc, out):
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c",
             "host/modapi/rules.c", "host/modapi/actors.c",
-            "host/modapi/together.c", "host/modapi/net.c",
+            "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
-    subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
+    # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
+    subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-DMODRT_SYSTEM_TEST",
+                    "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
                    ["-lm", "-lpthread", "-ldl", "-Wl,--wrap=bnet_link_open", "-o", str(exe)], check=True)
     return exe
@@ -1632,6 +1634,127 @@ def check_switches(exe, tmp, c):
            ["local/r disabled local/r"], all_)
 
 
+# ---- (longshot) system mods: trusted by the build's table, refused otherwise; inspect() from the C counters ----
+
+INSPECTOR_MAIN = r"""import { inspect, logs, setEnabled, restart } from "longshot/mods";
+import { frame } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+frame.on(() => {
+  if (++n !== 4) return;
+  const s = inspect();
+  const p = s.mods.find((m) => m.id === "local/p");
+  log.info("snap " + JSON.stringify({
+    frozen: Object.isFrozen(s) && Object.isFrozen(s.mods) && Object.isFrozen(p) && Object.isFrozen(p.history),
+    same: s === inspect(), ids: s.mods.map((m) => m.id + ":" + m.state + ":" + m.system), frame: s.frame,
+    hist: p.history.length, heap: p.heapBytes > 0 && p.heapLimit === 64 * 1024 * 1024, subs: p.subscriptions,
+    budget: s.budget.frameFaultMs, running: s.running, numbers: typeof p.frameMs === "number" && typeof p.averageMs === "number",
+    ui: p.ui.nodes, claims: p.claims.length }));
+  log.info("logs " + JSON.stringify(logs("local/p").map((l) => l.level + ":" + l.text)));
+  log.info("set " + setEnabled("local/p", false) + " restart " + restart("local/p"));
+  try { logs("nobody/here"); } catch (e) { log.info("unknown " + e.name); }
+});
+"""
+PLAYER_MAIN = r"""import { frame } from "longshot/game";
+import log from "longshot/log";
+log.info("hello from p");
+frame.on(() => {});
+"""
+ASKS_MAIN = r"""import { inspect } from "longshot/mods";
+import log from "longshot/log";
+try { inspect(); log.info("inspected"); } catch (e) { log.info("inspect " + e.name + " " + e.permission); }
+"""
+
+
+def tree_hash(folder):
+    """nx2/system_mods.py's tree hash: what a build's host/modapi/system_mods.h holds for a system mod's folder"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("system_mods", ROOT / "nx2" / "system_mods.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.tree_hash(str(folder))
+
+
+def check_system(exe, tmp, c):
+    game = tmp / "game"
+    cache = game / "modcache"
+    cache.mkdir(parents=True)
+    insp = write_mod(game / "system_mods" / "insp", INSPECTOR_MAIN, {
+        "id": "system/insp", "name": "Insp", "permissions": ["mods.inspect", "mods.control"],
+        "system": {"enabled": "with-mods"}}, imports=False)
+    p = write_mod(tmp / "mods" / "local" / "p", PLAYER_MAIN, {"id": "local/p", "name": "P", "permissions": []}, imports=False)
+    sha = tree_hash(insp)
+    boot = ["systrust insp %s 1" % sha, "sysscan %s/ 1" % game, "found %s local/p 0" % p, "listed system/insp 1 - -",
+            'listed local/p 1 - []', "resolve %s" % cache, "start", "frames 7", "issystem system/insp", "issystem local/p"]
+    lines = drive(exe, boot + ["perm system/insp 0", "page system/insp"])
+    all_ = "\n".join(lines)
+    c.true("system: a trusted system mod is told to mods.c, on by its manifest", "sysadd system/insp 1 0" in lines, all_)
+    c.true("system: it is a system mod, the player's is not", "issystem system/insp 1" in lines and "issystem local/p 0" in lines,
+           all_)
+    c.true("system: granted what its manifest lists with no prompt", "perm mods.inspect 0 1" in lines and
+           not any(l.startswith("saved ") for l in lines), all_)
+    snap = [l.split("snap ", 1)[1] for l in mod_lines(lines, "system/insp") if l.startswith("snap ")]
+    got = json.loads(snap[0]) if snap else {}
+    c.eq("inspect(): the rows, system mods first, with their state", got.get("ids"),
+         ["system/insp:running:true", "local/p:running:false"])
+    c.true("inspect(): frozen, one object a frame", got.get("frozen") is True and got.get("same") is True, snap[0] if snap else all_)
+    c.true("inspect(): from the C counters: frames in the ring, the heap, the subscriptions, the budget",
+           got.get("hist", 0) >= 2 and got.get("heap") is True and got.get("subs", 0) >= 1 and got.get("budget") == 8 and
+           got.get("running") == 2 and got.get("numbers") is True and got.get("ui") == 0, snap[0] if snap else all_)
+    logs = [l for l in mod_lines(lines, "system/insp") if l.startswith("logs ")]
+    c.true("logs(): the mod's own lines", bool(logs) and "info:hello from p" in logs[0], all_)
+    c.true("setEnabled(): through mods.c's switch (mods.json), restart() only for a stopped mod",
+           "control local/p 0" in lines and any(l.endswith("set true restart false") for l in mod_lines(lines, "system/insp")),
+           all_)
+    c.true("logs(): an id that is no mod's is ArgumentError", "unknown ArgumentError" in mod_lines(lines, "system/insp"), all_)
+
+    # a mod the player installs that asks for mods.inspect: refused before it starts, granted or not
+    q = write_mod(tmp / "mods" / "local" / "q", ASKS_MAIN, {"id": "local/q", "permissions": ["mods.inspect"]}, imports=False)
+    lines = drive(exe, ["found %s local/q 0" % q, 'listed local/q 1 - ["mods.inspect"]', "resolve %s" % cache, "start",
+                        "frames 3", "running", "tab local/q"])
+    all_ = "\n".join(lines)
+    c.true("system-only: a player's mod asking for mods.inspect never starts, and says why",
+           "running" in lines and not mod_lines(lines, "local/q") and
+           any(l.startswith("tab ") and "only Longshot's built-in mods may hold" in l for l in lines), all_)
+    # ... nor in its optional permissions, nor with a system/ id of its own in the mods folder
+    r = write_mod(tmp / "mods" / "local" / "r", ASKS_MAIN, {"id": "local/r", "permissions": [],
+                                                            "optionalPermissions": ["mods.control"]}, imports=False)
+    fake = write_mod(tmp / "mods" / "system" / "insp", INSPECTOR_MAIN, {"id": "system/insp",
+                                                                        "permissions": ["mods.inspect"]}, imports=False)
+    lines = drive(exe, ["found %s local/r 0" % r, "found %s system/insp 0" % fake, 'listed local/r 1 - []',
+                        "resolve %s" % cache, "start", "frames 2", "running", "issystem system/insp"])
+    all_ = "\n".join(lines)
+    c.true("system-only: an optional mods.control is refused too", "running" in lines and not mod_lines(lines, "local/r"), all_)
+    c.true("system/ ids: one in the player's mods folder is refused (local/ and its path)",
+           "found local/system/insp" in lines and "issystem system/insp 0" in lines, all_)
+
+    # copied in by hand: a folder of system_mods/ that is not in the build's table is never read; one whose files were
+    # changed is refused, loudly; one changed after the scan does not start
+    write_mod(game / "system_mods" / "copied", INSPECTOR_MAIN, {"id": "system/copied", "permissions": ["mods.inspect"]},
+              imports=False)
+    lines = drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 1" % game])
+    all_ = "\n".join(lines)
+    c.true("copied in: not in the table, never loaded, said as an error",
+           any(l.startswith("LOG 0 ") and "system_mods/copied is not one of this Longshot's built-in mods" in l for l in lines)
+           and not any("sysadd system/copied" in l for l in lines), all_)
+    (insp / "extra.js").write_text("// added by hand\n", encoding="utf-8")
+    lines = drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 1" % game, "listed system/insp 1 - -", "resolve %s" % cache,
+                        "start", "frames 3", "running", "issystem system/insp", "page system/insp"])
+    all_ = "\n".join(lines)
+    c.true("changed: a file added to a system mod's folder fails the build's hash: not loaded, an error, not trusted",
+           any(l.startswith("LOG 0 ") and "the built-in mod system/insp is not loaded" in l and "not the ones this Longshot's "
+               "build installed" in l for l in lines) and "running" in lines and "issystem system/insp 0" in lines, all_)
+    (insp / "extra.js").unlink()
+    lines = drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 1" % game, "listed system/insp 1 - -", "resolve %s" % cache,
+                        "start", "append " + str(insp / "main.js"), "frames 3", "running"])
+    all_ = "\n".join(lines)
+    c.true("changed after the start's check: checked again as it starts, it does not",
+           any(l.startswith("LOG 0 ") and "the built-in mod system/insp did not start" in l for l in lines) and
+           "running" in lines, all_)
+    c.true("with no mod of the player's, a with-mods system mod is not even looked at",
+           "sysscan 0" in drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 0" % game]), "")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -1645,7 +1768,7 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
                       check_actors_list, check_list_rows, check_input, check_world, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches):
+                      check_switches, check_system):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

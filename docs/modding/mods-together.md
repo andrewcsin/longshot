@@ -174,6 +174,12 @@ calls a mod without the network, which then calls one with it), and a mod can si
 mod can see (whether it holds a claim, whether a registry changed, its timing). The guard against both is review: the
 portal flags a mod with raw-data permissions that exports functions or emits events.
 
+## For system mods: inspect() and the switches
+
+`longshot/mods` also has `inspect()`, `logs()`, `restart()`, `setEnabled()` and `reload()`: every mod's state and
+costs, and the switches of other mods. They need `mods.inspect` and `mods.control`, which only Longshot's own
+[system mods](system-mods.md) hold. A mod you write cannot: the game does not start a mod that asks for either.
+
 ## Testing it
 
 The fake game runs several mods together: see the [lib-and-dependent example](../../modapi/examples/lib-and-dependent)

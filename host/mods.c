@@ -147,6 +147,8 @@ typedef struct {
     int nmeets;
     const char *id;                         /* (longshot) a manifest mod's id, the loader's (modrt_found); NULL: an emulator mod */
     int package;                            /* (longshot) a manifest mod that is a .lsmod or .zip file */
+    int system, required;                   /* (longshot) a system mod (system_mods/, host/modapi/system.c): first in the
+                                               list, never moved; required: never off (docs/modding/system-mods.md) */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -1009,6 +1011,9 @@ static int write_state(void) {
         if (!row_id(&mods[i], ids[i], sizeof ids[i])) continue;
         for (int e = 0; e < old && entry[i] < 0; e++)
             if (owner[e] < 0 && !strcmp(list.mods[e].id, ids[i])) entry[i] = e, owner[e] = i;
+        /* (longshot) a system mod gets an entry only once the player switched it: until then its manifest's default holds,
+           and a later Longshot's default with it */
+        if (mods[i].system && entry[i] < 0 && !tab_switched(&mods[i])) ids[i][0] = 0;
     }
     int n = 0, k = 0;
     for (int e = 0; e <= old; e++) {   /* (the entries' places, then what the file did not name) */
@@ -2036,6 +2041,48 @@ static void mod_text(Mod *m);
 
 /* (longshot) the manifest mods, in the list's order, with their entries' pinned version and grants, to the loader, which
    decides what loads and what starts (host/modapi/modrt.h). Nothing when there are none */
+/* (longshot) The system mods (docs/modding/system-mods.md): those the loader found in the game folder's system_mods/ and the
+   build's table trusts or refused (host/modapi/system.c), kept here until the list is read, then put first in it. Their files
+   are never named in mods.json; their switch is, once the player changes it (written_entry), else the manifest's default */
+typedef struct { const char *id; char path[MAX_PATH]; int on, required; } SystemFound;
+static SystemFound *systems;
+static int nsystems;
+static void system_add(const char *id, const char *path, int on, int required) {
+    SystemFound *grown = (SystemFound *)realloc(systems, sizeof *grown * (size_t)(nsystems + 1));
+    if (!grown) return;
+    systems = grown;
+    SystemFound *f = &systems[nsystems++];
+    f->id = id, f->on = on, f->required = required;
+    snprintf(f->path, sizeof f->path, "%s", path);
+}
+/* (after read_state) the system mods first in the tab's list, each on as mods.json says, else as its manifest does */
+static void put_systems(void) {
+    if (!nsystems) return;
+    Mod *grown = (Mod *)realloc(mods, sizeof *mods * (size_t)(nmods + nsystems));
+    if (!grown) return;
+    mods = grown, cap_mods = nmods + nsystems;
+    memmove(&mods[nsystems], &mods[0], sizeof *mods * (size_t)nmods);
+    for (int k = 0; k < nsystems; k++) {
+        Mod *m = &mods[k];
+        memset(m, 0, sizeof *m);
+        snprintf(m->path, MAX_PATH, "%s", systems[k].path);
+        snprintf(m->name, MAX_PATH, "%s", systems[k].id);
+        m->id = systems[k].id, m->system = 1, m->required = systems[k].required;
+        m->enabled = systems[k].on;
+        for (int e = 0; e < list.nmods && !m->required; e++)
+            if (!strcmp(list.mods[e].id, m->id)) {
+                m->enabled = list.mods[e].enabled;
+                break;
+            }
+        if (m->required) m->enabled = 1;
+    }
+    nmods += nsystems;
+    sync_tab();   /* (their switches as read: a change from here on is the player's, and only then written) */
+}
+
+/* (longshot) longshot/mods setEnabled (a system mod's mods.control: host/modapi/inspect.c), as the Mods tab switches it */
+static int control_set(const char *id, int on);
+
 static void resolve_manifests(void) {
     int any = 0;
     for (int i = 0; i < nmods; i++) {
@@ -2084,16 +2131,24 @@ void hos_mods_init(const char *image_path) {
     modcache_open(cache_dir);   /* (nothing is made there until a step asks) */
     carry_state(game_dir);
     note_state_file(game_dir);   /* (with or without mods: the build reads it) */
-    if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
-    find_mods(root_dir, "", 0);
-    merge_ids();
-    modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
-    if (!nmods) {
-        hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
-                ".lsmod package)", root_dir);
+    const int root_there = GetFileAttributesA(root_dir) != INVALID_FILE_ATTRIBUTES;
+    if (root_there) {
+        find_mods(root_dir, "", 0);
+        merge_ids();
+    }
+    /* (longshot) the system mods: with no mod of the player's, only one that loads in a game with no mods, and with none of
+       those nothing is read here (gate 5: a game with no mods starts nothing of the mod system) */
+    modrt_system_scan(game_dir, nmods, system_add);
+    if (!nmods && !nsystems) {
+        if (root_there)
+            hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
+                    ".lsmod package)", root_dir);
         return;
     }
+    modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
+    modrt_control_hook(control_set);
     read_state();
+    put_systems();
     resolve_manifests();
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
@@ -2317,8 +2372,36 @@ static void grants_enable(const char *id) {
    player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks. A script mod
    whose switch takes effect at once (modrt_live: nothing of it is made at the start) is started or stopped at the next
    frame too (modrt_switch) */
+static char edit_lock;   /* (longshot) the Mods tab's thread and longshot/mods setEnabled's (the main thread) */
+static void edit_one(int i, int op);
 void hos_mod_edit(int i, int op) {
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    edit_one(i, op);
+    __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
+}
+
+static int control_set(const char *id, int on) {
+    int done = 0;
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    for (int i = 0; i < nmods && !done; i++) {
+        if (!mods[i].id || strcmp(mods[i].id, id)) continue;
+        if ((!on && mods[i].required) || (on && mods[i].asks)) break;   /* (a code mod's warning is the player's to accept) */
+        edit_one(i, on != 0);
+        done = 1;   /* (switched; or, a mod that lacks a grant, the prompt asks first, as for the tab's switch) */
+    }
+    __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
+    return done;
+}
+
+static void edit_one(int i, int op) {
     if (i < 0 || i >= nmods) return;
+    /* (longshot) a system mod stays first and in its place, and a required one stays on (docs/modding/system-mods.md) */
+    if ((op == 2 || op == 3) && (mods[i].system || (op == 2 ? i > 0 && mods[i - 1].system : i + 1 < nmods && mods[i + 1].system)))
+        return;
+    if (op == 0 && mods[i].required) {
+        hos_log("mods: %s is required: it stays on", mods[i].name);
+        return;
+    }
     if (op == 1 && mods[i].asks) {
         hos_log("mods: %s: not switched on: its code's warning is not accepted", mods[i].name);
         return;

@@ -127,7 +127,9 @@ typedef struct {
 } ModManifest;
 
 enum {
-    MOD_MANIFEST_BUILTIN = 1   /* the engine's own content: a longshot/ id is allowed */
+    MOD_MANIFEST_BUILTIN = 1,  /* the engine's own content: a longshot/ id is allowed */
+    MOD_MANIFEST_SYSTEM = 2    /* (longshot) a system mod, read from the game folder's system_mods/ by host/modapi/system.c:
+                                  a system/ id is allowed (docs/modding/system-mods.md) */
 };
 
 /* The manifest of a mod.json's text: 1, or 0 with why and *field (the top-level key at fault, or "" for the file itself:

@@ -42,6 +42,9 @@ For script mod authors:
   spawned, removed and died events with filters.
 - [Mods working together](mods-together.md): a library's exports (`import ... from "mod:owner/name"`), mods' events,
   registries several mods add to, and claims.
+- [System mods](system-mods.md): the mods that ship with Longshot (`system/<id>`), how the game trusts them (the
+  build's hash of their files), the system-only permissions `mods.inspect` and `mods.control`, and the built-in mod
+  inspector (F8).
 - [The network](net.md): WebSockets and HTTPS to the servers a manifest declares and the player grants.
 - [Workers](workers.md): heavy work on a thread of its own, by messages.
 - [The example mods](examples.md): eighteen examples with their tests, eight in TypeScript, from

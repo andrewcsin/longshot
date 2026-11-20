@@ -294,6 +294,16 @@
    }
   },
   {
+   "name": "an id under system/ (Longshot's own system mods: never one a player installs)",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "system/mod-inspector",
+    "name": "Mod inspector",
+    "version": "1.0.0"
+   }
+  },
+  {
    "name": "an id that is not a string",
    "valid": false,
    "field": "id",

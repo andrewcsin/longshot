@@ -325,6 +325,17 @@ export declare class FakeGame {
   allowHideHud(): this;
   /** Another mod holds a claim (null: no one). */
   claimHeldBy(claim: string, modId: string | null): this;
+  /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over
+   *  what the fake game knows itself (its state, faults, log): it times nothing, so they are 0 until set. */
+  modStats(id: string, stats: {
+    frameMs?: number; averageMs?: number; maxMs?: number; history?: number[]; warnings?: number; faults?: number;
+    heapBytes?: number; gcMs?: number; gcRuns?: number; subscriptions?: number; ui?: { nodes?: number; ops?: number };
+    claims?: string[]; lastFault?: string; lastBreakdown?: string;
+  }): this;
+  /** What a system mod's mods.control calls asked, in order (the fake game switches nothing itself: turnOff() does). */
+  readonly controls: readonly { op: "restart" | "setEnabled" | "reload"; id: string; on?: boolean }[];
+  /** One of Longshot's system mods (its folder is modapi/system/<name>): it may hold mods.inspect and mods.control. */
+  readonly system: boolean;
   grant(...permissions: (Permission | `net:${string}`)[]): this;
   revoke(...permissions: (Permission | `net:${string}`)[]): this;
   removeFeature(...features: Feature[]): this;

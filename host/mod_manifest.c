@@ -147,7 +147,10 @@ static const char *const PERMISSIONS[] = {
     "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "session",
     "state.write", "actors.write", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
-    "memory.read", "memory.write", "hooks.unsafe", "exefs"};
+    "memory.read", "memory.write", "hooks.unsafe", "exefs",
+    /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
+       does (docs/modding/system-mods.md) */
+    "mods.inspect", "mods.control"};
 
 /* net:<scheme>://<host>[:<port>] with scheme https or wss (the network is encrypted or not used: spec 9.4), a lower-case
    host name, and nothing after it */
@@ -706,6 +709,10 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     if (!(s = str_of(e, root, "id", 1, &ok))) return 0;
     if (!mod_id_valid(s)) return bad(e, "id", "\"%.80s\" is not owner/name (a-z, 0-9, . _ -)", s);
     if (!strncmp(s, "longshot/", 9) && !(flags & MOD_MANIFEST_BUILTIN)) return bad(e, "id", "longshot/ is the engine's own");
+    /* (system/: the mods that ship with Longshot, trusted by where they are installed and the build's hash of their files,
+       never by this id: one the player installs that names it is refused here, as a longshot/ one is) */
+    if (!strncmp(s, "system/", 7) && !(flags & MOD_MANIFEST_SYSTEM))
+        return bad(e, "id", "system/ is Longshot's own built-in mods");
     if (!(m->id = dup(s))) return bad(e, "id", "out of memory");
     if (!(s = str_of(e, root, "name", 1, &ok))) return 0;
     if (!text_ok(s, 128)) return bad(e, "name", "empty, longer than 128 bytes, or with a control character");

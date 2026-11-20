@@ -53,6 +53,96 @@ declare module "longshot/mods" {
   /** The claims this mod holds. */
   export function claims(): readonly string[];
 
+  // ---- system mods only (docs/modding/system-mods.md): a mod the player installs never holds these permissions ----
+
+  /** A mod's state, as the Mods tab says it. */
+  export type ModState = "running" | "starting" | "waiting" | "stopped" | "failed" | "off" | "not-loaded" | "cannot" | "files";
+
+  /** One mod in a snapshot of `inspect()`. Times are milliseconds of CPU time of the mod's script. */
+  export interface InspectedMod {
+    readonly id: string;
+    readonly name: string;
+    readonly version: string;
+    /** One of Longshot's own system mods. */
+    readonly system: boolean;
+    /** A system mod the player cannot switch off. */
+    readonly required: boolean;
+    readonly state: ModState;
+    /** What keeps it off, or why it stopped; "" none. */
+    readonly why: string;
+    /** Its switch takes effect at once (else at the next start). */
+    readonly live: boolean;
+    /** `restart(id)` starts it again (stopped by its faults, or its entry failed). */
+    readonly canRestart: boolean;
+    /** `reload(id)` reloads it (dev mode, a folder mod). */
+    readonly canReload: boolean;
+    /** The last frame. */
+    readonly frameMs: number;
+    /** Over the last second of frames. */
+    readonly averageMs: number;
+    /** The most in one frame since it started. */
+    readonly maxMs: number;
+    /** The last frame's time over the frame's fault budget (`budget.frameFaultMs`): 1 is the budget used up. */
+    readonly budgetUsed: number;
+    /** Its time in each of its last frames (up to 120), oldest first. */
+    readonly history: readonly number[];
+    /** Faults since it started (or before it stopped). */
+    readonly faults: number;
+    /** Frames over `budget.frameWarnMs` since it started. */
+    readonly warnings: number;
+    /** Its last fault, "" none. */
+    readonly lastFault: string;
+    /** Where the time of its last fault for time went (the API's calls, the collector, its own JavaScript); "" none. */
+    readonly lastBreakdown: string;
+    readonly heapBytes: number;
+    readonly heapLimit: number;
+    /** The garbage collector's time in the last frame, and its runs since it started. */
+    readonly gcMs: number;
+    readonly gcRuns: number;
+    /** Live subscriptions and callbacks. */
+    readonly subscriptions: number;
+    /** Its UI: live nodes, and ops sent since it started. */
+    readonly ui: { readonly nodes: number; readonly ops: number };
+    /** The claims it holds now (`camera`, `input.pad`). */
+    readonly claims: readonly string[];
+  }
+
+  /** What `inspect()` gives: frozen, one a frame. */
+  export interface ModsSnapshot {
+    /** The game frame whose end it was taken after. */
+    readonly frame: number;
+    readonly budget: { readonly callbackMs: number; readonly frameWarnMs: number; readonly frameFaultMs: number;
+      readonly allWarnMs: number; readonly heapBytes: number };
+    /** Every mod the game has a row of, the system mods first, then the player's in their order. */
+    readonly mods: readonly InspectedMod[];
+    /** The running mods' time together: the last frame, and over the last second. */
+    readonly totalMs: number;
+    readonly averageMs: number;
+    readonly faults: number;
+    readonly running: number;
+  }
+
+  /** A line of a mod's log, its faults and its stop. */
+  export interface ModLogLine {
+    readonly frame: number;
+    readonly level: "error" | "warn" | "info" | "debug";
+    readonly text: string;
+  }
+
+  /** (mods.inspect) Every mod's state and costs, from the counters the game keeps anyway. The same frozen object for
+   *  the rest of a frame. */
+  export function inspect(): ModsSnapshot;
+  /** (mods.inspect) A mod's last 50 lines. */
+  export function logs(id: string): readonly ModLogLine[];
+  /** (mods.control) A mod stopped by its faults, or whose entry failed, started again at the next frame: false when it
+   *  is neither. */
+  export function restart(id: string): boolean;
+  /** (mods.control) A mod switched as the Mods tab switches it (kept in mods.json): false when it cannot be (a required
+   *  system mod off, a mod whose code waits for the player's acceptance). */
+  export function setEnabled(id: string, on: boolean): boolean;
+  /** (mods.control) A dev-mode reload of a folder mod (HOS_MODS_DEV=1): false when there is none to make. */
+  export function reload(id: string): boolean;
+
   /** Another mod's exports, as `load()` gives them: whatever each function returned, as a Promise. */
   export type ModExports = { readonly [name: string]: (...args: any[]) => Promise<Value> };
 

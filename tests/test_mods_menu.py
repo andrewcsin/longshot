@@ -228,10 +228,36 @@ int main() {
     kinds.clear();
     for (const ModLine& l : mod_lines()) kinds += l.kind;
     CHECK(kinds == "mmmhscc");
+    /* (longshot) a system mod (its id system/...: only the host's loader gives one), first in the host's list: under "Built
+       in", the player's mods under their own heading; it is never picked up, and no mod moves above it */
+    const char* was = fmods[0].name;
+    fmods[0].name = "system/insp";
+    kinds.clear();
+    for (const ModLine& l : mod_lines()) kinds += l.kind;
+    CHECK(kinds == "bmummhscc");
+    mods_grab = -1, mods_sel = 1;
+    key(UP);
+    CHECK(mods_sel == 1);   /* (the heading above it is never chosen) */
+    const int edits_sys = edits;
+    key(ENTER);
+    CHECK(mods_grab == -1 && edits == edits_sys);   /* (not picked up) */
+    key(DOWN);
+    CHECK(mods_sel == 3);   /* (over "Your mods" to the first of the player's) */
+    key(ENTER);
+    CHECK(mods_grab == 1);
+    key(UP);
+    CHECK(mods_grab == 1 && edits == edits_sys && !strcmp(fmods[0].name, "system/insp"));   /* (not above the system mod) */
+    key(DOWN);
+    CHECK(mods_grab == 2 && mods_sel == 4 && edits == edits_sys + 1);   /* (down a place: its line follows it) */
+    key(ENTER);
+    fmods[0].name = was;
+    kinds.clear();
+    for (const ModLine& l : mod_lines()) kinds += l.kind;
+    CHECK(kinds == "mmmhscc");   /* (no system mod: no heading) */
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: its lines, the switches, moving a mod, the cheats, a library's dependents asked about, Restart "
-           "now and Start again; hidden without mods or an older host\n");
+           "now and Start again, the Built in group of system mods; hidden without mods or an older host\n");
     return 0;
 }
 '''

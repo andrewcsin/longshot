@@ -117,3 +117,10 @@ void modrt_claims_note(const char *id, char *out, size_t cap) {
         if (!strcmp(refused[i].id, id)) k += (size_t)snprintf(out + k, cap - k, "%s%s", k ? " " : "", refused[i].text);
     unlock();
 }
+
+int modrt_claims_held(const ModRt *m, const char **out, int cap) {
+    int n = 0;
+    for (int i = 0; i < CLAIMS && n < cap; i++)
+        if (claims[i].holder == m) out[n++] = claims[i].claim;
+    return n;
+}

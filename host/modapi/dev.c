@@ -316,7 +316,10 @@ int modrt_dev_request(const char *id) {
 
 /* ---- reloading (main thread, at the acquire phase) ---- */
 
+static void inspector_look(void);
+
 void modrt_dev_frame(void) {
+    if (modrt_dev_mode()) inspector_look();
     if (!modrt_dev_mode() || !__atomic_load_n(&nwatched, __ATOMIC_RELAXED)) return;   /* (the list itself is read under its lock) */
     const int64_t now = hos_now_ns();
     char due[WATCHED][136];
@@ -354,8 +357,23 @@ void modrt_dev_frame(void) {
 
 /* ---- the dev overlay (the menu's thread: what the loader published at the last frame's end) ---- */
 
+/* (longshot) the built-in mod inspector (modapi/system/mod-inspector) runs, its window on F8: it shows what the overlay
+   shows and more, so the overlay gives the key up (with its "open" keybind elsewhere the overlay keeps F8). Looked at on the
+   main thread, twice a second in dev mode (the keybind's value is the settings' and its manifest's), read by the menu's */
+static int inspector_f8;   /* (__atomic) */
+static void inspector_look(void) {
+    static int countdown;
+    if (--countdown > 0) return;
+    countdown = 30;
+    static const char *const id = "system/mod-inspector";
+    char key[64], pad[64];
+    const int has = modrt_runs(id) && modrt_keybind_setting(id, "open", key, sizeof key, pad, sizeof pad) == 1 &&
+                    !strcmp(key, "F8");
+    __atomic_store_n(&inspector_f8, has, __ATOMIC_RELAXED);
+}
+
 int modrt_dev(int k, MkwVkModDev *out) {
-    if (!modrt_dev_mode()) return -1;
+    if (!modrt_dev_mode() || __atomic_load_n(&inspector_f8, __ATOMIC_RELAXED)) return -1;
     static char id[136], err[200];
     ModRtStats st;
     int folder = 0;

@@ -2517,19 +2517,41 @@ struct ModLine {
     char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat;
                  // (version 39) 'g' the heading over a mod's settings, 'v' a setting (sub: its k), 'P' its own settings page,
                  // 'r' the heading over its permissions, 'q' a permission (sub: its k); (version 41) 'R' Restart now, under
-                 // the mods while a switch waits for a restart, 'x' Start again, for a script mod stopped by its faults
+                 // the mods while a switch waits for a restart, 'x' Start again, for a script mod stopped by its faults;
+                 // (longshot) 'b' the heading over the system mods ("Built in"), 'u' the one over the player's own after them
     int index;   // (the cheat's, for 'h', 's' and 'c'; the mod's for the page's lines)
     int sub = 0;
 };
 bool mods_has_page(const char* id);   // (below: vk_modui.h's modui_has_settings)
+/// (longshot) a system mod's name (its id, "system/<name>": only the host's loader gives one, docs/modding/system-mods.md)
+bool mod_is_system(const char* name) { return name && !strncmp(name, "system/", 7); }
+bool mod_is_system_line(const struct ModLine& l) {
+    const char *n = "", *d, *o;
+    int e;
+    return l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &e) && mod_is_system(n);
+}
+/// The line of mod i (its place), or -1
+int mod_line_of(const std::vector<struct ModLine>& lines, int i) {
+    for (int k = 0; k < (int)lines.size(); k++)
+        if (lines[k].kind == 'm' && lines[k].index == i) return k;
+    return -1;
+}
 void mods_page_tick(const ModLine& l, const bool* press, bool& changed);   // (below: a page line's keys)
 std::vector<ModLine> mod_lines() {
     std::vector<ModLine> out;
     if (!can_mods()) return out;
     const char *n, *d, *o, *mod, *last = nullptr;
     int e, kind, on;
-    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({'m', i});
-    const int mods_n = (int)out.size();
+    // (longshot) the system mods, first in the host's list (docs/modding/system-mods.md), under "Built in", the player's own
+    // under a heading of theirs after them; with no system mod, no heading
+    bool system_seen = false;
+    int mods_n = 0;
+    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++, mods_n++) {
+        const bool sys = mod_is_system(n);
+        if (sys && !system_seen) out.push_back({'b', 0}), system_seen = true;
+        else if (!sys && system_seen && (out.back().kind == 'm' && mod_is_system_line(out.back()))) out.push_back({'u', 0});
+        out.push_back({'m', i});
+    }
     if (mods_restart_offer()) out.push_back({'R', 0});
     for (int i = 0; can_mod_pages() && i < mods_n; i++) {
         MkwVkModPage pg{};
@@ -2608,9 +2630,12 @@ void mods_tick(const bool* press, bool& changed) {
         return;
     }
     if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
-        if (press[1] && mods_grab > 0) host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mods_grab, changed = true;
+        // (longshot: never above a system mod, which stays first: docs/modding/system-mods.md)
+        const int above = mod_line_of(lines, mods_grab - 1);
+        if (press[1] && mods_grab > 0 && !(above >= 0 && mod_is_system_line(lines[above])))
+            host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mod_line_of(lines, mods_grab), changed = true;
         if (press[2] && mods_grab + 1 < (int)std::count_if(lines.begin(), lines.end(), [](const ModLine& x) { return x.kind == 'm'; }))
-            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mods_grab, changed = true;
+            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mod_line_of(lines, mods_grab), changed = true;
         if (press[7] || press[5]) mods_grab = -1, changed = true;
         return;
     }
@@ -2643,7 +2668,7 @@ void mods_tick(const bool* press, bool& changed) {
         else if (press[3] && on && !asked && can_mod_live() && mod_live(l.index) && host->mod_dependents(l.index, &names) > 0)
             mods_off_confirm = l.index, mods_off_until = mods_now_ns() + 5000000000LL, mods_off_names = names, changed = true;
         else if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), mods_off_confirm = -1, changed = true;
-        if (press[7]) mods_grab = l.index, mods_off_confirm = -1, changed = true;
+        if (press[7] && !mod_is_system(n)) mods_grab = l.index, mods_off_confirm = -1, changed = true;   // (a system mod: not moved)
     } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
         if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
     }
@@ -3195,10 +3220,13 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
             continue;
         }
-        if (l.kind == 'h' || l.kind == 's' || l.kind == 'g' || l.kind == 'r') {   // (a heading: gold for a mod's cheats, settings and
-                                                                                  // permissions, quieter for a cheat file's own)
+        if (l.kind == 'h' || l.kind == 's' || l.kind == 'g' || l.kind == 'r' || l.kind == 'b' || l.kind == 'u') {
+            // (a heading: gold for a mod's cheats, settings and permissions and for the Built in and Your mods groups, quieter
+            // for a cheat file's own)
             const std::string title = l.kind == 'h' ? std::string("Cheats: ") + m : l.kind == 'g' ? std::string("Settings: ") + n
-                                    : l.kind == 'r' ? std::string("Permissions: ") + n : std::string(n);
+                                    : l.kind == 'r' ? std::string("Permissions: ") + n
+                                    : l.kind == 'b' ? std::string("Built in") : l.kind == 'u' ? std::string("Your mods")
+                                    : std::string(n);
             const bool gold = l.kind != 's';
             const float ty = y + rh * 0.62f, px = (gold ? 19 : 17) * s;
             const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s, title, false);

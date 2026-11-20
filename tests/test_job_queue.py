@@ -232,19 +232,25 @@ class Memory(unittest.TestCase):
                 + list(code), env=env, stdout=subprocess.DEVNULL, stderr=log)
             hold = job("hold", "import os, sys, time\nwhile os.path.exists(sys.argv[1]): time.sleep(0.1)", gate)
             jobs = [hold]
+
+            def why():   # (what the runners said and where their tickets stand, for a failure's message)
+                log.flush()
+                with open(said) as f:
+                    return "%s; tickets %s" % (f.read().strip().replace("\n", " | "), [
+                        (t["name"], t["state"]) for t in q.read_tickets(env["LONGSHOT_QUEUE_DIR"], clean=False)])
             try:
                 end = time.time() + 30
                 while not any(t["name"] == "hold" and t["state"] == "active"
                               for t in q.read_tickets(env["LONGSHOT_QUEUE_DIR"], clean=False)):
-                    self.assertLess(time.time(), end, "a job alone waited for memory")
-                    self.assertIsNone(hold.poll())
+                    self.assertLess(time.time(), end, "a job alone waited for memory: " + why())
+                    self.assertIsNone(hold.poll(), why())
                     time.sleep(0.1)
                 beside = job("beside", "pass")
                 jobs.append(beside)
                 time.sleep(3)
-                self.assertIsNone(beside.poll(), "a job beside another started though memory is short")
+                self.assertIsNone(beside.poll(), "a job beside another started though memory is short: " + why())
                 os.remove(gate)
-                self.assertEqual((hold.wait(30), beside.wait(30)), (0, 0))
+                self.assertEqual((hold.wait(30), beside.wait(30)), (0, 0), why())
                 log.close()
                 with open(said) as f:
                     self.assertIn("beside memory:", f.read())

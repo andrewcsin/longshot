@@ -488,6 +488,10 @@ int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 int modrt_gfx_recipe(int target, const char **mod);
+/* (longshot, version 41) the network broker's for the renderer: host/broker.h */
+int hos_broker_perf_send(const char *path);
+int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+int hos_broker_open(const char *what);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -550,6 +554,7 @@ static const MkwVkHost vk_host = {
     hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 41: script mods switched while the game runs) */
     modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 41: screen effects, host/modapi/gfx.c) */
     modrt_gfx_recipe,   /* (version 41: render-target recipes, host/modapi/recipes.c) */
+    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 41: the broker's, host/broker.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

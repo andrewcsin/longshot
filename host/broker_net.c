@@ -3,7 +3,11 @@
    One engine serves one channel: the game's link. It reads the game's messages (host/broker_net_frame.h) on one thread,
    keeps each mod's grant, and runs every connection on a thread of its own, which does the connection's I/O with the
    system's TLS (libcurl on Linux, loaded at run time; WinHTTP on Windows) and sends its events back. The rules (origins,
-   addresses, redirects, limits) are checked here, on the engine's side, whatever the game asked. */
+   addresses, redirects, limits) are checked here, on the engine's side, whatever the game asked.
+
+   Nothing here waits on the caller's thread for the engine's own: closing a link only tells the engine, whose threads
+   finish and free what they hold by themselves (bnet_shutdown, at the process's exit, is the one call that waits, and only
+   for a bounded time). */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -40,11 +44,13 @@
 
 #define RX 0   /* rate directions: what the engine receives for a mod, what it sends for it */
 #define TX 1
-#define SEND_SLACK 2u           /* the engine closes a connection past BNET_RATE * this in its window (the game refuses first) */
 #define OUT_QUEUE_MAX (4u * BNET_MESSAGE_MAX)   /* a WebSocket's messages waiting to go out */
 #define TO_GAME_MAX ((size_t)64 << 20)          /* (in-process) bytes of frames waiting for the game before the engine waits */
 #define CLOSE_WAIT_MS 2000u     /* how long a close we started waits for the server's */
 #define WS_BUF (64u << 10)
+#define SHUTDOWN_WAIT_MS 2000u
+
+static const char UNREADABLE[] = "the network engine sent a message the game could not read";
 
 /* ---- results ---- */
 
@@ -57,6 +63,7 @@ const char *bnet_result_name(int result) {
 /* ---- the rules ---- */
 
 static int lower_ascii(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
+static int token_char(int c) { return c > 0 && c < 0x80 && (isalnum(c) || strchr("!#$%&'*+-.^_`|~", c)); }
 
 int bnet_origin_of(const char *url, char *origin, size_t cap, const char **rest) {
     if (!url) return 0;
@@ -66,19 +73,14 @@ int bnet_origin_of(const char *url, char *origin, size_t cap, const char **rest)
         const unsigned char c = (unsigned char)url[i];
         if (c <= 0x20 || c >= 0x7f || c == '\\') return 0;   /* (an IDN host is written in punycode) */
     }
-    const char *p;
-    const char *scheme;
-    if (len > 6 && !strncmp(url, "wss://", 6)) p = url + 6, scheme = "wss://";
-    else if (len > 8 && !strncmp(url, "https://", 8)) p = url + 8, scheme = "https://";
-    else {
-        char low[9];
-        size_t k = 0;
-        for (; k < 8 && url[k]; k++) low[k] = (char)lower_ascii((unsigned char)url[k]);
-        low[k] = 0;
-        if (!strncmp(low, "wss://", 6)) p = url + 6, scheme = "wss://";
-        else if (!strncmp(low, "https://", 8)) p = url + 8, scheme = "https://";
-        else return 0;
-    }
+    char low[9];
+    size_t k = 0;
+    for (; k < 8 && url[k]; k++) low[k] = (char)lower_ascii((unsigned char)url[k]);
+    low[k] = 0;
+    const char *p, *scheme;
+    if (!strncmp(low, "wss://", 6)) p = url + 6, scheme = "wss://";
+    else if (!strncmp(low, "https://", 8)) p = url + 8, scheme = "https://";
+    else return 0;
     const char *end = p + strcspn(p, "/?#");
     char host[260];
     size_t hn = 0;
@@ -127,7 +129,7 @@ int bnet_origin_granted(const char *url, int any, const char *const *origins, in
     if (any) return 1;
     for (int i = 0; i < n; i++) {
         const char *r2;
-        if (origins[i] && bnet_origin_of(origins[i], have, sizeof have, &r2) && !*r2 && !strcmp(want, have)) return 1;
+        if (origins && origins[i] && bnet_origin_of(origins[i], have, sizeof have, &r2) && !*r2 && !strcmp(want, have)) return 1;
     }
     return 0;
 }
@@ -138,6 +140,7 @@ static int v4_local(const uint8_t *a) {
     if (a[0] == 169 && a[1] == 254) return 1;                              /* link-local */
     if (a[0] == 172 && (a[1] & 0xF0) == 16) return 1;                      /* 172.16/12 */
     if (a[0] == 192 && a[1] == 168) return 1;                              /* 192.168/16 */
+    if (a[0] == 198 && (a[1] & 0xFE) == 18) return 1;                      /* 198.18/15, benchmarking (and some LANs) */
     if (a[0] >= 224) return 1;                                             /* multicast, reserved, broadcast */
     return 0;
 }
@@ -151,14 +154,32 @@ int bnet_address_local(int family, const uint8_t *a) {
     if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) return 1;                   /* fe80::/10, link-local */
     if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0) return 1;                   /* fec0::/10, the old site-local */
     if (a[0] == 0xFF) return 1;                                            /* multicast */
+    static const uint8_t nat64_local[6] = {0, 0x64, 0xFF, 0x9B, 0, 1};
+    if (!memcmp(a, nat64_local, 6)) return 1;                              /* 64:ff9b:1::/48, a network's own NAT64 */
     static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    static const uint8_t translated[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0};
     static const uint8_t nat64[12] = {0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0};
-    if (!memcmp(a, mapped, 12) || !memcmp(a, nat64, 12) || !memcmp(a, zero, 12)) return v4_local(a + 12);
+    if (!memcmp(a, mapped, 12) || !memcmp(a, translated, 12) || !memcmp(a, nat64, 12) || !memcmp(a, zero, 12))
+        return v4_local(a + 12);   /* (::ffff:a.b.c.d, ::ffff:0:a.b.c.d, 64:ff9b::a.b.c.d, ::a.b.c.d) */
     return 0;
 }
 
-/* The URL a redirect's Location names, from the URL it answered: absolute, scheme-relative, path-absolute or relative.
-   1, or 0 when it does not fit */
+int bnet_peer_refused(const char *text, int lan) {
+    char a[64];
+    size_t n = text ? strlen(text) : 0;
+    if (n && text[0] == '[') text++, n--;
+    if (!n || n >= sizeof a) return 1;
+    memcpy(a, text, n);
+    a[n] = 0;
+    a[strcspn(a, "]%")] = 0;
+    uint8_t b[16];
+    int fam = 0;
+    if (inet_pton(AF_INET, a, b) == 1) fam = 4;
+    else if (inet_pton(AF_INET6, a, b) == 1) fam = 6;
+    if (!fam) return 1;
+    return bnet_address_local(fam, b) && !lan;
+}
+
 int bnet_url_join(const char *base, const char *loc, char *out, size_t cap) {
     const char *p = loc;
     while (isalpha((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.') p++;
@@ -182,9 +203,27 @@ int bnet_url_join(const char *base, const char *loc, char *out, size_t cap) {
     return snprintf(out, cap, "%.*s%s", (int)(slash - base), base, loc) < (int)cap;
 }
 
-/* A request's headers ("name: value\n" lines) a mod may set: token names, values of visible text, none that would change
-   what the engine decides (the host, the body's framing, the connection, the upgrade, a proxy's, the WebSocket's own). 1,
-   or 0 with why */
+int bnet_redirect_step(const char *url, int status, const char *location, int hop, int any, const char *const *origins,
+                       int n, char *method, size_t method_cap, int *keep_body, char *next, size_t cap) {
+    if (!(status == 301 || status == 302 || status == 303 || status == 307 || status == 308) || !location || !*location)
+        return -1;
+    if (hop + 1 > BNET_REDIRECTS) return BNET_E_REDIRECT;
+    if (!bnet_url_join(url, location, next, cap)) return BNET_E_REDIRECT;
+    char origin[300];
+    const char *rest;
+    if (!bnet_origin_of(next, origin, sizeof origin, &rest) || strncmp(origin, "https://", 8) ||
+        !bnet_origin_granted(next, any, origins, n))
+        return BNET_E_REDIRECT;
+    const int head = !strcmp(method, "HEAD");
+    if ((status == 303 && !head) || ((status == 301 || status == 302) && !head && strcmp(method, "GET"))) {
+        snprintf(method, method_cap, "GET");
+        *keep_body = 0;
+    } else if (status == 303 || status == 301 || status == 302) {
+        *keep_body = 0;   /* (a GET or HEAD has none anyway) */
+    }
+    return BNET_OK;
+}
+
 int bnet_headers_ok(const char *h, char *why, size_t cap) {
     static const char *const refused[] = {"host", "content-length", "transfer-encoding", "connection", "upgrade", "te",
                                           "trailer", "expect", "keep-alive", "proxy-authorization", "proxy-connection"};
@@ -201,7 +240,7 @@ int bnet_headers_ok(const char *h, char *why, size_t cap) {
             if (k >= sizeof name) return snprintf(why, cap, "a header's name is too long"), 0;
             for (size_t i = 0; i < k; i++) {
                 const unsigned char c = (unsigned char)line[i];
-                if (!(isalnum(c) || strchr("!#$%&'*+-.^_`|~", c))) return snprintf(why, cap, "a header's name is not a token"), 0;
+                if (!token_char(c)) return snprintf(why, cap, "a header's name is not a token"), 0;
                 name[i] = (char)lower_ascii(c);
             }
             name[k] = 0;
@@ -219,7 +258,6 @@ int bnet_headers_ok(const char *h, char *why, size_t cap) {
     return 1;
 }
 
-/* A fetch's method, and whether it may carry a body (GET and HEAD may not). An empty method is GET */
 int bnet_method_ok(const char *method, size_t n, int has_body) {
     static const char *const methods[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"};
     if (!n) return !has_body;
@@ -228,11 +266,126 @@ int bnet_method_ok(const char *method, size_t n, int has_body) {
     return 0;
 }
 
+size_t bnet_clean(char *dst, size_t cap, const char *src, size_t n, int keep_newlines) {
+    if (!cap) return 0;
+    size_t k = n < cap - 1 ? n : cap - 1;
+    if (k < n)
+        while (k && ((unsigned char)src[k] & 0xC0) == 0x80) k--;   /* (cut at a character's start) */
+    for (size_t i = 0; i < k; i++) {
+        const unsigned char c = (unsigned char)src[i];
+        dst[i] = (c < 0x20 && !(keep_newlines && c == '\n')) || c == 0x7f ? ' ' : (char)c;
+    }
+    dst[k] = 0;
+    return k;
+}
+
+int bnet_header_keep(const char *line, size_t n, char *out, size_t cap) {
+    while (n && (line[n - 1] == '\r' || line[n - 1] == '\n')) n--;
+    const char *colon = memchr(line, ':', n);
+    if (!colon || colon == line) return 0;
+    const size_t k = (size_t)(colon - line);
+    if (k > 127) return 0;
+    for (size_t i = 0; i < k; i++)
+        if (!token_char((unsigned char)line[i])) return 0;
+    const char *v = colon + 1;
+    size_t vn = n - k - 1;
+    while (vn && (*v == ' ' || *v == '\t')) v++, vn--;
+    while (vn && (v[vn - 1] == ' ' || v[vn - 1] == '\t')) vn--;
+    if (k + 2 + vn + 2 > cap) return 0;
+    size_t o = 0;
+    for (size_t i = 0; i < k; i++) out[o++] = (char)lower_ascii((unsigned char)line[i]);
+    out[o++] = ':', out[o++] = ' ';
+    o += bnet_clean(out + o, cap - o - 1, v, vn, 0);
+    out[o++] = '\n';
+    out[o] = 0;
+    return (int)o;
+}
+
+int bnet_resolve_entry(const char *host, int port, const char *addr, char *out, size_t cap) {
+    unsigned char probe[16];
+    if (!host || !*host || !addr || !*addr || inet_pton(AF_INET, host, probe) == 1 || inet_pton(AF_INET6, host, probe) == 1)
+        return 0;   /* (an address already: nothing to pin) */
+    const int n = snprintf(out, cap, strchr(addr, ':') ? "%s:%d:[%s]" : "%s:%d:%s", host, port, addr);
+    return n > 0 && (size_t)n < cap;
+}
+
+void bnet_rate_roll(uint64_t *window, uint64_t used[2], uint64_t now) {
+    if (now - *window >= 1000) *window = now, used[RX] = used[TX] = 0;
+}
+
+int bnet_send_allowed(uint64_t used, size_t n) { return used + n <= (uint64_t)BNET_RATE * BNET_SEND_SLACK; }
+
+static int sockets_ready(void) {
+#ifdef _WIN32
+    static SRWLOCK once = SRWLOCK_INIT;
+    static int done, ok;
+    AcquireSRWLockExclusive(&once);
+    if (!done) {
+        WSADATA wsa;
+        done = 1, ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }
+    ReleaseSRWLockExclusive(&once);
+    return ok;
+#else
+    return 1;
+#endif
+}
+
+int bnet_hop_check(const char *url, int kind, int any, int lan, const char *const *origins, int n, char *host, size_t hcap,
+                   int *port, char *addr, size_t acap, char *why, size_t wcap) {
+    char origin[300];
+    const char *rest;
+    if (acap) addr[0] = 0;
+    if (hcap) host[0] = 0;
+    if (!bnet_origin_of(url, origin, sizeof origin, &rest)) return snprintf(why, wcap, "not a wss: or https: URL"), BNET_E_REFUSED;
+    const char *want = kind == BNET_WEBSOCKET ? "wss://" : "https://";
+    if (strncmp(origin, want, strlen(want)))
+        return snprintf(why, wcap, "a %s goes to a %s URL", kind == BNET_WEBSOCKET ? "WebSocket" : "fetch", want), BNET_E_REFUSED;
+    if (!bnet_origin_granted(url, any, origins, n))
+        return snprintf(why, wcap, "%s is not an origin the mod was granted", origin), BNET_E_REFUSED;
+    const char *h = origin + strlen(want);
+    const char *colon = h[0] == '[' ? strchr(h, ']') : h;
+    colon = colon ? strchr(colon, ':') : NULL;
+    *port = colon ? atoi(colon + 1) : 443;
+    size_t hn = colon ? (size_t)(colon - h) : strlen(h);
+    if (h[0] == '[') h++, hn -= 2;
+    if (hn >= hcap) return snprintf(why, wcap, "the host is too long"), BNET_E_REFUSED;
+    memcpy(host, h, hn);
+    host[hn] = 0;
+    if (!sockets_ready()) return snprintf(why, wcap, "the system's sockets could not start"), BNET_E_FAILED;
+    char ports[8];
+    snprintf(ports, sizeof ports, "%d", *port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, ports, &hints, &res) || !res) return snprintf(why, wcap, "%s could not be resolved", host), BNET_E_FAILED;
+    int local = 0, first = 1;
+    for (struct addrinfo *a = res; a; a = a->ai_next) {
+        uint8_t b[16];
+        int fam = 0;
+        if (a->ai_family == AF_INET) fam = 4, memcpy(b, &((struct sockaddr_in *)a->ai_addr)->sin_addr, 4);
+        else if (a->ai_family == AF_INET6) fam = 6, memcpy(b, &((struct sockaddr_in6 *)a->ai_addr)->sin6_addr, 16);
+        else continue;
+        if (bnet_address_local(fam, b)) local = 1;   /* (any of them: the connection may use any) */
+        if (first) {
+            first = 0;
+            inet_ntop(fam == 4 ? AF_INET : AF_INET6, b, addr, (socklen_t)acap);
+        }
+    }
+    freeaddrinfo(res);
+    if (!addr[0]) return snprintf(why, wcap, "%s has no address", host), BNET_E_FAILED;
+    if (local && !lan)
+        return snprintf(why, wcap, "%s is on this PC or your own network (the mod would need net.lan)", host), BNET_E_ADDRESS;
+    return BNET_OK;
+}
+
 /* ---- threads, locks, time ---- */
 
 #ifdef _WIN32
 typedef SRWLOCK Lock;
 typedef CONDITION_VARIABLE Cond;
+#define LOCK_STATIC SRWLOCK_INIT
 static void lock_init(Lock *l) { InitializeSRWLock(l); }
 static void lock_free(Lock *l) { (void)l; }
 static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
@@ -250,7 +403,7 @@ static DWORD WINAPI tramp(LPVOID p) {
     t.fn(t.arg);
     return 0;
 }
-static int thread_start(void (*fn)(void *), void *arg) {
+static int thread_spawn(void (*fn)(void *), void *arg) {
     Tramp *t = (Tramp *)malloc(sizeof *t);
     if (!t) return 0;
     t->fn = fn, t->arg = arg;
@@ -265,6 +418,7 @@ static int thread_start(void (*fn)(void *), void *arg) {
 #else
 typedef pthread_mutex_t Lock;
 typedef pthread_cond_t Cond;
+#define LOCK_STATIC PTHREAD_MUTEX_INITIALIZER
 static void lock_init(Lock *l) { pthread_mutex_init(l, NULL); }
 static void lock_free(Lock *l) { pthread_mutex_destroy(l); }
 static void lock(Lock *l) { pthread_mutex_lock(l); }
@@ -295,7 +449,7 @@ static void *tramp(void *p) {
     t.fn(t.arg);
     return NULL;
 }
-static int thread_start(void (*fn)(void *), void *arg) {
+static int thread_spawn(void (*fn)(void *), void *arg) {
     Tramp *t = (Tramp *)malloc(sizeof *t);
     if (!t) return 0;
     t->fn = fn, t->arg = arg;
@@ -316,6 +470,16 @@ static int thread_start(void (*fn)(void *), void *arg) {
 
 static int flag_get(const int *f) { return __atomic_load_n(f, __ATOMIC_ACQUIRE); }
 static void flag_set(int *f, int v) { __atomic_store_n(f, v, __ATOMIC_RELEASE); }
+
+/* Every thread the engines run, counted, so bnet_shutdown can wait for them (they are detached) */
+static int live_threads;
+static void thread_done(void) { __atomic_sub_fetch(&live_threads, 1, __ATOMIC_ACQ_REL); }
+static int thread_start(void (*fn)(void *), void *arg) {
+    __atomic_add_fetch(&live_threads, 1, __ATOMIC_ACQ_REL);
+    if (thread_spawn(fn, arg)) return 1;
+    thread_done();
+    return 0;
+}
 
 static char *dupn(const void *s, size_t n) {
     char *d = (char *)malloc(n + 1);
@@ -342,21 +506,21 @@ typedef struct {
     Lock lk;
     Cond cv;
     int fd;          /* -1: in-process */
-    int gone;        /* the link is done: either side closed it or broke the rules */
+    int gone;        /* (atomic) the link is done: either side closed it or broke the rules */
+    int refs;        /* the link and the engine each hold one; the last to let go frees it */
     Queue q[2];      /* (in-process) [0] to the engine, [1] to the game */
 } Pipe;
 
-static Pipe *pipe_new(int fd) {
+static Pipe *pipe_new(int fd, int refs) {
     Pipe *p = (Pipe *)calloc(1, sizeof *p);
     if (!p) return NULL;
     lock_init(&p->lk);
     cond_init(&p->cv);
-    p->fd = fd;
+    p->fd = fd, p->refs = refs;
     return p;
 }
 
 static void pipe_free(Pipe *p) {
-    if (!p) return;
     for (int i = 0; i < 2; i++)
         for (QFrame *f = p->q[i].head; f;) {
             QFrame *next = f->next;
@@ -371,9 +535,17 @@ static void pipe_free(Pipe *p) {
     free(p);
 }
 
+static void pipe_unref(Pipe *p) {
+    if (!p) return;
+    lock(&p->lk);
+    const int last = --p->refs == 0;
+    unlock(&p->lk);
+    if (last) pipe_free(p);
+}
+
 static void pipe_close(Pipe *p) {
     lock(&p->lk);
-    p->gone = 1;
+    flag_set(&p->gone, 1);
     cond_wake(&p->cv);
     unlock(&p->lk);
 #ifndef _WIN32
@@ -385,6 +557,7 @@ static void pipe_close(Pipe *p) {
 static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
 #ifndef _WIN32
     if (p->fd >= 0) {
+        if (flag_get(&p->gone)) return 0;
         lock(&p->lk);
         ssize_t w;
         do w = send(p->fd, frame, n, MSG_NOSIGNAL);
@@ -432,7 +605,7 @@ static int pipe_take(Pipe *p, int for_engine, uint8_t *buf, size_t cap, unsigned
     Queue *q = &p->q[for_engine ? 0 : 1];
     lock(&p->lk);
     if (!q->head && !p->gone && wait_ms) cond_wait(&p->cv, &p->lk, wait_ms);
-    QFrame *f = q->head;
+    QFrame *f = p->gone ? NULL : q->head;   /* (gone: what is left is for no one) */
     if (!f) {
         const int gone = p->gone;
         unlock(&p->lk);
@@ -460,6 +633,7 @@ static int put_frame(void *ctx, const uint8_t *frame, size_t size) {
 static int send_message(Pipe *p, int to_engine, uint16_t type, uint32_t conn, BNetWriter *w) {
     if (w->bad) {
         free(w->p);
+        w->p = NULL;
         return 0;
     }
     PutCtx ctx = {p, to_engine};
@@ -499,7 +673,7 @@ static void asms_free(Asms *s) {
 }
 
 /* A whole message read from the pipe: 1 (*type, *conn, the bytes in *msg: free them), 0 none now, -1 the link is done
-   (gone, or a frame that broke the rules) */
+   (gone, or a frame that broke the framing's rules) */
 static int read_message(Pipe *p, Asms *s, uint8_t *buf, int from_engine, unsigned wait_ms, uint16_t *type, uint32_t *conn,
                         uint8_t **msg, size_t *len) {
     for (;;) {
@@ -551,7 +725,7 @@ typedef struct Conn {
     size_t body_len;
     uint32_t timeout_ms;
     int closing;            /* (atomic) the game closed it, the mod lost its grant, or the engine stops */
-    int close_code;
+    int close_code;         /* (written under the engine's lock before closing is set) */
     int close_result;       /* why it is closing when not the game's close: BNET_E_* (0: the game's) */
     char close_reason[BNET_CLOSE_REASON_MAX + 1];
     OutMsg *out, *out_tail;
@@ -559,15 +733,18 @@ typedef struct Conn {
 } Conn;
 
 struct Engine {
+    Engine *next_live;      /* (the list bnet_shutdown walks) */
     Pipe *pipe;
     Lock lk;
     Cond cv;
     Grant *grants;
     Conn *conns;
     int threads;            /* connection threads running */
-    int served;             /* (in-process) the serve loop has returned */
     Asms asms;
 };
+
+static Lock live_lock = LOCK_STATIC;
+static Engine *live_engines;
 
 static Grant *grant_of(Engine *e, uint32_t mod) {
     for (Grant *g = e->grants; g; g = g->next)
@@ -580,52 +757,67 @@ static void grant_free(Grant *g) {
     free(g);
 }
 
-/* How long to wait before a mod may receive more (RX) or send more: 0 now */
+/* How long to wait before a mod may receive more: 0 now */
 static unsigned rate_wait(Engine *e, uint32_t mod, int dir) {
     unsigned wait = 0;
     const uint64_t now = now_ms();
     lock(&e->lk);
     Grant *g = grant_of(e, mod);
     if (g) {
-        if (now - g->window >= 1000) g->window = now, g->used[RX] = g->used[TX] = 0;
+        bnet_rate_roll(&g->window, g->used, now);
         if (g->used[dir] >= BNET_RATE) wait = (unsigned)(1000 - (now - g->window)) + 1;
     }
     unlock(&e->lk);
     return wait;
 }
-/* n bytes counted against the mod's second: the bytes used in it now */
-static uint64_t rate_add(Engine *e, uint32_t mod, int dir, size_t n) {
-    uint64_t used = 0;
+static void rate_add(Engine *e, uint32_t mod, int dir, size_t n) {
     const uint64_t now = now_ms();
     lock(&e->lk);
     Grant *g = grant_of(e, mod);
     if (g) {
-        if (now - g->window >= 1000) g->window = now, g->used[RX] = g->used[TX] = 0;
-        used = g->used[dir] += n;
+        bnet_rate_roll(&g->window, g->used, now);
+        g->used[dir] += n;
     }
     unlock(&e->lk);
-    return used;
 }
 
 static int conn_closing(Conn *c) { return flag_get(&c->closing); }
 
-/* Closes a connection for the engine's own reason (the link ends, the grant went, a limit) */
-static void conn_stop(Conn *c, int result, const char *why) {
+/* Closes a connection for the engine's own reason (the link ends, the grant went, a limit). code 0: the result's own.
+   _locked: the engine's lock is held */
+static void conn_stop_locked(Conn *c, int result, int code, const char *why) {
     if (conn_closing(c)) return;
     c->close_result = result;
-    c->close_code = result == BNET_E_LIMIT ? 1009 : 1001;
+    c->close_code = code ? code : result == BNET_E_LIMIT ? 1009 : 1001;
     snprintf(c->close_reason, sizeof c->close_reason, "%s", why ? why : "");
     flag_set(&c->closing, 1);
+    cond_wake(&c->e->cv);
+}
+static void conn_stop(Conn *c, int result, int code, const char *why) {
+    lock(&c->e->lk);
+    conn_stop_locked(c, result, code, why);
+    unlock(&c->e->lk);
 }
 
+/* What the engine sends is what the game's side reads: text fields cleaned of what its parser refuses */
 static void send_opened(Engine *e, uint32_t conn, int result, int status, const char *url, const char *protocol,
                         const char *headers) {
+    char *u = (char *)malloc(BNET_URL_MAX + 1), *p = (char *)malloc(BNET_PROTOCOLS_MAX + 1),
+         *h = (char *)malloc(BNET_HEADERS_MAX + 1);
+    if (!u || !p || !h) {
+        free(u), free(p), free(h);
+        return;
+    }
+    const size_t un = url && strlen(url) <= BNET_URL_MAX ? bnet_clean(u, BNET_URL_MAX + 1, url, strlen(url), 0) : 0;
+    const size_t pn = protocol ? bnet_clean(p, BNET_PROTOCOLS_MAX + 1, protocol, strlen(protocol), 0) : 0;
+    const size_t hn = headers ? bnet_clean(h, BNET_HEADERS_MAX + 1, headers, strlen(headers), 1) : 0;
     BNetWriter w = {0};
     bnet_wr32(&w, (uint32_t)result);
     bnet_wr16(&w, (uint16_t)status);
-    bnet_wrcstr(&w, url && strlen(url) <= BNET_URL_MAX ? url : "");
-    bnet_wrcstr(&w, protocol && strlen(protocol) <= BNET_PROTOCOLS_MAX ? protocol : "");
-    bnet_wrcstr(&w, headers && strlen(headers) <= BNET_HEADERS_MAX ? headers : "");
+    bnet_wrstr(&w, u, un);
+    bnet_wrstr(&w, p, pn);
+    bnet_wrstr(&w, h, hn);
+    free(u), free(p), free(h);
     send_message(e->pipe, 0, BNET_M_OPENED, conn, &w);
 }
 static void send_data(Engine *e, uint32_t conn, int binary, const uint8_t *d, size_t n) {
@@ -636,16 +828,11 @@ static void send_data(Engine *e, uint32_t conn, int binary, const uint8_t *d, si
 }
 static void send_closed(Engine *e, uint32_t conn, int result, int code, const char *reason) {
     char r[BNET_REASON_MAX + 1];
-    size_t k = 0;
-    for (const char *s = reason ? reason : ""; *s && k < BNET_REASON_MAX; s++) {   /* (text only: CR, LF and controls out) */
-        const unsigned char c = (unsigned char)*s;
-        r[k++] = c < 0x20 || c == 0x7f ? ' ' : (char)c;
-    }
-    r[k] = 0;
+    const size_t k = bnet_clean(r, sizeof r, reason ? reason : "", reason ? strlen(reason) : 0, 0);
     BNetWriter w = {0};
     bnet_wr32(&w, (uint32_t)result);
     bnet_wr16(&w, (uint16_t)code);
-    bnet_wrcstr(&w, r);
+    bnet_wrstr(&w, r, k);
     send_message(e->pipe, 0, BNET_M_CLOSED, conn, &w);
 }
 
@@ -673,6 +860,7 @@ static void conn_finish(Conn *c, int result, int code, const char *reason) {
     cond_wake(&e->cv);
     unlock(&e->lk);
     conn_free(c);
+    thread_done();
 }
 
 /* The next message the game queued for a WebSocket (NULL none) */
@@ -688,88 +876,40 @@ static OutMsg *conn_pop(Conn *c) {
     return m;
 }
 
-/* A URL checked against the mod's grant and the address rule: BNET_OK with the host (as getaddrinfo takes it), the port
-   and the address it resolved to (text), else the result and why. The address is the one the connection uses (pinned on
-   Linux) */
-static int check_url(Conn *c, const char *url, char *host, size_t hcap, int *port, char *addr, size_t acap, char *why,
-                     size_t wcap) {
+/* A hop's URL checked against the mod's grant as it is now and the address rule (bnet_hop_check): every hop of a fetch,
+   and a WebSocket's one, goes through here. *lan: the mod holds net.lan */
+static int check_url(Conn *c, const char *url, char *host, size_t hcap, int *port, char *addr, size_t acap, int *lan,
+                     char *why, size_t wcap) {
     Engine *e = c->e;
-    char origin[300];
-    const char *rest;
-    if (!bnet_origin_of(url, origin, sizeof origin, &rest)) return snprintf(why, wcap, "not a wss: or https: URL"), BNET_E_REFUSED;
-    const char *want = c->kind == BNET_WEBSOCKET ? "wss://" : "https://";
-    if (strncmp(origin, want, strlen(want)))
-        return snprintf(why, wcap, "a %s goes to a %s URL", c->kind == BNET_WEBSOCKET ? "WebSocket" : "fetch", want), BNET_E_REFUSED;
-    int granted = 0, lan = 0;
+    int granted = 0;
+    *lan = 0;
     lock(&e->lk);
     Grant *g = grant_of(e, c->mod);
-    if (g) granted = bnet_origin_granted(url, g->any, (const char *const *)g->origins, g->n), lan = g->lan;
+    if (g) granted = bnet_origin_granted(url, g->any, (const char *const *)g->origins, g->n), *lan = g->lan;
     unlock(&e->lk);
-    if (!granted) return snprintf(why, wcap, "%s is not an origin the mod was granted", origin), BNET_E_REFUSED;
-    const char *h = origin + strlen(want);
-    const char *colon = h[0] == '[' ? strchr(h, ']') : h;
-    colon = colon ? strchr(colon, ':') : NULL;
-    *port = colon ? atoi(colon + 1) : 443;
-    size_t hn = colon ? (size_t)(colon - h) : strlen(h);
-    if (h[0] == '[') h++, hn -= 2;
-    if (hn >= hcap) return snprintf(why, wcap, "the host is too long"), BNET_E_REFUSED;
-    memcpy(host, h, hn);
-    host[hn] = 0;
-    char ports[8];
-    snprintf(ports, sizeof ports, "%d", *port);
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, ports, &hints, &res) || !res) return snprintf(why, wcap, "%s could not be resolved", host), BNET_E_FAILED;
-    int local = 0, first = 1;
-    addr[0] = 0;
-    for (struct addrinfo *a = res; a; a = a->ai_next) {
-        uint8_t b[16];
-        int fam = 0;
-        if (a->ai_family == AF_INET) fam = 4, memcpy(b, &((struct sockaddr_in *)a->ai_addr)->sin_addr, 4);
-        else if (a->ai_family == AF_INET6) fam = 6, memcpy(b, &((struct sockaddr_in6 *)a->ai_addr)->sin6_addr, 16);
-        else continue;
-        if (bnet_address_local(fam, b)) local = 1;
-        if (first) {
-            first = 0;
-            inet_ntop(fam == 4 ? AF_INET : AF_INET6, b, addr, (socklen_t)acap);
-        }
-    }
-    freeaddrinfo(res);
-    if (!addr[0]) return snprintf(why, wcap, "%s has no address", host), BNET_E_FAILED;
-    if (local && !lan)
-        return snprintf(why, wcap, "%s is on this PC or your own network (the mod would need net.lan)", host), BNET_E_ADDRESS;
-    return BNET_OK;
+    /* (the grant is read under the lock, the lookup made without it: any = granted stands for the grant) */
+    return bnet_hop_check(url, c->kind, granted, *lan, NULL, 0, host, hcap, port, addr, acap, why, wcap);
 }
 
-/* Response headers kept as "name: value\n" lines, names in lower case, at most BNET_HEADERS_MAX */
+/* Response headers kept as "name: value\n" lines (bnet_header_keep), names in lower case, at most BNET_HEADERS_MAX */
 typedef struct {
     char buf[BNET_HEADERS_MAX + 1];
     size_t n;
     char location[BNET_URL_MAX + 1];
     char protocol[BNET_PROTOCOLS_MAX + 1];
+    char one[BNET_HEADERS_MAX + 4];
 } Heads;
 static void heads_reset(Heads *h) { h->n = 0, h->buf[0] = 0, h->location[0] = 0, h->protocol[0] = 0; }
 static void heads_line(Heads *h, const char *line, size_t n) {
-    while (n && (line[n - 1] == '\r' || line[n - 1] == '\n')) n--;
-    const char *colon = memchr(line, ':', n);
-    if (!colon || colon == line) return;
-    char name[128];
-    size_t k = (size_t)(colon - line);
-    if (k >= sizeof name) return;
-    for (size_t i = 0; i < k; i++) name[i] = (char)lower_ascii((unsigned char)line[i]);
-    name[k] = 0;
-    const char *v = colon + 1;
-    size_t vn = n - k - 1;
-    while (vn && (*v == ' ' || *v == '\t')) v++, vn--;
-    while (vn && (v[vn - 1] == ' ' || v[vn - 1] == '\t')) vn--;
-    for (size_t i = 0; i < vn; i++)
-        if ((unsigned char)v[i] < 0x20 && v[i] != '\t') return;
-    if (!strcmp(name, "location") && vn <= BNET_URL_MAX) memcpy(h->location, v, vn), h->location[vn] = 0;
-    if (!strcmp(name, "sec-websocket-protocol") && vn <= BNET_PROTOCOLS_MAX) memcpy(h->protocol, v, vn), h->protocol[vn] = 0;
-    if (h->n + k + 2 + vn + 1 > BNET_HEADERS_MAX) return;   /* (past the limit: left out) */
-    h->n += (size_t)snprintf(h->buf + h->n, sizeof h->buf - h->n, "%s: %.*s\n", name, (int)vn, v);
+    const int k = bnet_header_keep(line, n, h->one, sizeof h->one);
+    if (k <= 0) return;
+    const char *v = strchr(h->one, ':') + 2;
+    const size_t vn = (size_t)k - (size_t)(v - h->one) - 1;
+    if (!strncmp(h->one, "location: ", 10) && vn <= BNET_URL_MAX) memcpy(h->location, v, vn), h->location[vn] = 0;
+    if (!strncmp(h->one, "sec-websocket-protocol: ", 24) && vn <= BNET_PROTOCOLS_MAX) memcpy(h->protocol, v, vn), h->protocol[vn] = 0;
+    if (h->n + (size_t)k > BNET_HEADERS_MAX) return;   /* (past the limit: left out) */
+    memcpy(h->buf + h->n, h->one, (size_t)k + 1);
+    h->n += (size_t)k;
 }
 
 typedef struct {
@@ -801,8 +941,23 @@ static int pace_rx(Conn *c) {
     return !conn_closing(c);
 }
 
-/* What a redirect does to the request: 303 (and 301, 302 for anything but GET and HEAD) become a GET with no body */
-static int redirect_status(int status) { return status == 301 || status == 302 || status == 303 || status == 307 || status == 308; }
+/* The next hop of a fetch, from the response it got (bnet_redirect_step, against the grant as it is now): -1 none (this
+   is the answer), BNET_OK (url, method and send_body changed), or BNET_E_REDIRECT with why. The next hop's lookup and
+   address rule are check_url's, at the top of the hop */
+static int next_hop(Conn *c, int hop, int status, const char *location, char *url, char *method, size_t method_cap,
+                    int *send_body, char *why, size_t wcap) {
+    Engine *e = c->e;
+    char next[BNET_URL_MAX + 1];
+    lock(&e->lk);
+    Grant *g = grant_of(e, c->mod);
+    const int r = bnet_redirect_step(url, status, location, hop, g ? g->any : 0, g ? (const char *const *)g->origins : NULL,
+                                     g ? g->n : 0, method, method_cap, send_body, next, sizeof next);
+    unlock(&e->lk);
+    if (r == BNET_OK) snprintf(url, BNET_URL_MAX + 1, "%s", next);
+    else if (r == BNET_E_REDIRECT) snprintf(why, wcap, "a redirect the mod may not follow (more than %d, to an origin it was "
+                                            "not granted, or not https)", BNET_REDIRECTS);
+    return r;
+}
 
 /* ---- Linux: libcurl, loaded at run time ---- */
 
@@ -842,9 +997,9 @@ enum {
     O_COPYPOSTFIELDS = 10165, O_RESOLVE = 10203, O_XFERINFOFUNCTION = 20219, O_PROTOCOLS_STR = 10318,
     O_REDIR_PROTOCOLS_STR = 10319,
 };
-enum { I_EFFECTIVE_URL = 0x100001, I_RESPONSE_CODE = 0x200002, I_ACTIVESOCKET = 0x500000 + 44 };
-enum { E_OK = 0, E_WRITE_ERROR = 23, E_TIMEDOUT = 28, E_ABORTED = 42, E_AGAIN = 81 };
-enum { WS_TEXT = 1, WS_BINARY = 2, WS_CONT = 4, WS_CLOSE = 8, WS_PING = 16 };
+enum { I_RESPONSE_CODE = 0x200002, I_ACTIVESOCKET = 0x500000 + 44 };
+enum { E_OK = 0, E_TIMEDOUT = 28, E_AGAIN = 81 };
+enum { WS_TEXT = 1, WS_BINARY = 2, WS_CONT = 4, WS_CLOSE = 8 };
 #define CURL_GLOBAL_ALL 3L
 
 static struct {
@@ -862,10 +1017,12 @@ static struct {
     CURLcode (*ws_send)(CURL *, const void *, size_t, size_t *, curl_off_t, unsigned int);
 } C;
 
-static int engine_init(void) {
-    static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t curl_once = PTHREAD_MUTEX_INITIALIZER;
+
+/* libcurl loaded and its functions found: nothing of it called (no TLS library initialised by us) */
+static int engine_probe(void) {
     static int done, ok;
-    pthread_mutex_lock(&once);
+    pthread_mutex_lock(&curl_once);
     if (!done) {
         done = 1;
         void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
@@ -878,19 +1035,29 @@ static int engine_init(void) {
              SYM(slist_free_all, "curl_slist_free_all") && SYM(version_info, "curl_version_info") &&
              SYM(ws_recv, "curl_ws_recv") && SYM(ws_send, "curl_ws_send");
 #undef SYM
-        if (ok) {   /* (WebSockets over TLS, and HTTPS, among what this libcurl speaks) */
-            const CurlVersion *v = C.version_info(0);
-            int wss = 0, https = 0;
-            for (const char *const *p = v ? v->protocols : NULL; p && *p; p++) wss |= !strcmp(*p, "wss"), https |= !strcmp(*p, "https");
-            ok = wss && https && C.global_init(CURL_GLOBAL_ALL) == E_OK;
-        }
     }
-    pthread_mutex_unlock(&once);
+    pthread_mutex_unlock(&curl_once);
+    return ok;
+}
+
+/* libcurl ready for connections: it speaks https and wss, and is initialised (once, at the first link) */
+static int engine_ready(void) {
+    static int done, ok;
+    if (!engine_probe()) return 0;
+    pthread_mutex_lock(&curl_once);
+    if (!done) {
+        done = 1;
+        const CurlVersion *v = C.version_info(0);
+        int wss = 0, https = 0;
+        for (const char *const *p = v ? v->protocols : NULL; p && *p; p++) wss |= !strcmp(*p, "wss"), https |= !strcmp(*p, "https");
+        ok = wss && https && C.global_init(CURL_GLOBAL_ALL) == E_OK;
+    }
+    pthread_mutex_unlock(&curl_once);
     return ok;
 }
 
 /* The options every connection has: no proxy (it would resolve the host itself, past the address rule), the address
-   pinned, no signals, the one protocol */
+   pinned (bnet_resolve_entry: the address bnet_hop_check checked), no signals, the one protocol */
 static void curl_common(CURL *h, const char *url, const char *host, int port, const char *addr, struct curl_slist **resolve,
                         const char *protocol, char *err) {
     C.easy_setopt(h, O_URL, url);
@@ -900,10 +1067,8 @@ static void curl_common(CURL *h, const char *url, const char *host, int port, co
     C.easy_setopt(h, O_PROTOCOLS_STR, protocol);
     C.easy_setopt(h, O_REDIR_PROTOCOLS_STR, protocol);
     C.easy_setopt(h, O_ERRORBUFFER, err);
-    unsigned char probe[16];
-    if (inet_pton(AF_INET, host, probe) != 1 && inet_pton(AF_INET6, host, probe) != 1) {
-        char entry[400];
-        snprintf(entry, sizeof entry, strchr(addr, ':') ? "%s:%d:[%s]" : "%s:%d:%s", host, port, addr);
+    char entry[400];
+    if (bnet_resolve_entry(host, port, addr, entry, sizeof entry)) {
         *resolve = C.slist_append(NULL, entry);
         C.easy_setopt(h, O_RESOLVE, *resolve);
     }
@@ -941,7 +1106,7 @@ static void fetch_main(void *arg) {
     snprintf(url, sizeof url, "%s", c->url);
     char method[BNET_METHOD_MAX + 1];
     snprintf(method, sizeof method, "%s", c->method && *c->method ? c->method : "GET");
-    int send_body = c->body_len > 0, result = BNET_OK, status = 0, port = 443;
+    int send_body = c->body_len > 0, result = BNET_OK, status = 0, port = 443, lan = 0;
     const uint64_t deadline = now_ms() + (c->timeout_ms ? c->timeout_ms : 30000);
     Xfer *x = (Xfer *)calloc(1, sizeof *x);
     if (!x) {
@@ -961,7 +1126,8 @@ static void fetch_main(void *arg) {
         line += n + (line[n] == '\n');
     }
     for (int hop = 0;; hop++) {
-        result = check_url(c, url, host, sizeof host, &port, addr, sizeof addr, why, sizeof why);
+        /* (every hop: the grant as it is now, the lookup, the address rule) */
+        result = check_url(c, url, host, sizeof host, &port, addr, sizeof addr, &lan, why, sizeof why);
         if (result != BNET_OK) {
             if (hop && result == BNET_E_REFUSED) result = BNET_E_REDIRECT;
             break;
@@ -1004,24 +1170,22 @@ static void fetch_main(void *arg) {
         C.easy_cleanup(h);
         C.slist_free_all(resolve);
         if (rc != E_OK) {
-            if (conn_closing(c)) result = c->close_result ? c->close_result : BNET_E_FAILED, snprintf(why, sizeof why, "closed");
-            else if (x->b.over) result = BNET_E_LIMIT, snprintf(why, sizeof why, "the body is larger than %u bytes", BNET_MESSAGE_MAX);
+            if (conn_closing(c)) {
+                lock(&e->lk);
+                result = c->close_result ? c->close_result : BNET_E_FAILED;
+                snprintf(why, sizeof why, "%s", c->close_result ? c->close_reason : "closed");
+                unlock(&e->lk);
+            } else if (x->b.over) result = BNET_E_LIMIT, snprintf(why, sizeof why, "the body is larger than %u bytes", BNET_MESSAGE_MAX);
             else if (rc == E_TIMEDOUT) result = BNET_E_TIMEOUT, snprintf(why, sizeof why, "it took longer than its timeout");
             else result = BNET_E_FAILED, snprintf(why, sizeof why, "%s", err[0] ? err : C.easy_strerror(rc));
             break;
         }
-        if (!redirect_status(status) || !x->h.location[0]) break;
-        if (hop + 1 > BNET_REDIRECTS) {
-            result = BNET_E_REDIRECT, snprintf(why, sizeof why, "more than %d redirects", BNET_REDIRECTS);
+        const int r = next_hop(c, hop, status, x->h.location, url, method, sizeof method, &send_body, why, sizeof why);
+        if (r < 0) break;
+        if (r != BNET_OK) {
+            result = r;
             break;
         }
-        char next[BNET_URL_MAX + 1];
-        if (!bnet_url_join(url, x->h.location, next, sizeof next)) {
-            result = BNET_E_REDIRECT, snprintf(why, sizeof why, "a redirect to a URL too long");
-            break;
-        }
-        snprintf(url, sizeof url, "%s", next);
-        if (status == 303 || ((status == 301 || status == 302) && strcmp(method, "HEAD"))) snprintf(method, sizeof method, "GET"), send_body = 0;
     }
     C.slist_free_all(headers);
     send_opened(e, c->id, result, result == BNET_OK ? status : 0, url, NULL, result == BNET_OK ? x->h.buf : NULL);
@@ -1031,20 +1195,24 @@ static void fetch_main(void *arg) {
     conn_finish(c, result, 0, why);
 }
 
-/* A whole WebSocket message sent: 1, 0 failed. (On CURLE_AGAIN the same arguments are given again, as libcurl asks) */
-static int ws_send_all(CURL *h, int sock, const uint8_t *d, size_t n, unsigned flags, Conn *c) {
+/* A whole WebSocket frame sent: 1; 0 nothing of it went out (abandoned before its first byte: the stream is still between
+   frames); -1 part of it went out and the rest could not (the stream is mid-frame: no other frame, not even a close, may
+   follow). On CURLE_AGAIN the same arguments are given again, as libcurl asks. abandon: the connection whose closing
+   abandons a frame not started yet (NULL: send it whatever) */
+static int ws_send_all(CURL *h, int sock, const uint8_t *d, size_t n, unsigned flags, Conn *abandon) {
     size_t at = 0;
     const uint64_t give_up = now_ms() + 30000;
     do {
         size_t sent = 0;
         const CURLcode rc = C.ws_send(h, d + at, n - at, &sent, 0, flags);
         if (rc == E_AGAIN) {
-            if (now_ms() > give_up || (c && conn_closing(c) && !(flags & WS_CLOSE))) return 0;
+            if (!at && abandon && conn_closing(abandon)) return 0;
+            if (now_ms() > give_up) return at ? -1 : 0;
             struct pollfd pf = {sock, POLLOUT, 0};
             poll(&pf, 1, 50);
             continue;
         }
-        if (rc != E_OK) return 0;
+        if (rc != E_OK) return at || sent ? -1 : 0;
         at += sent;
     } while (at < n);
     return 1;
@@ -1054,25 +1222,29 @@ static void ws_main(void *arg) {
     Conn *c = (Conn *)arg;
     Engine *e = c->e;
     char why[300] = "", err[256] = "", host[260], addr[64];
-    int port = 443, result, code = 1006;
-    result = check_url(c, c->url, host, sizeof host, &port, addr, sizeof addr, why, sizeof why);
+    int port = 443, result, code = 0, lan = 0, sock = -1, msg_binary = 0, in_msg = 0, close_sent = 0;
+    uint8_t close_payload[125];
+    size_t close_len = 0;
+    uint64_t close_by = 0;
+    Body msg = {0};
+    struct curl_slist *resolve = NULL, *headers = NULL;
+    Xfer *x = NULL;
+    uint8_t *buf = NULL;
+    CURL *h = NULL;
+    result = check_url(c, c->url, host, sizeof host, &port, addr, sizeof addr, &lan, why, sizeof why);
     if (result != BNET_OK) {
         send_opened(e, c->id, result, 0, c->url, NULL, NULL);
-        conn_finish(c, result, 0, why);
-        return;
+        goto done;
     }
-    CURL *h = C.easy_init();
-    Xfer *x = (Xfer *)calloc(1, sizeof *x);
-    uint8_t *buf = (uint8_t *)malloc(WS_BUF);
+    h = C.easy_init();
+    x = (Xfer *)calloc(1, sizeof *x);
+    buf = (uint8_t *)malloc(WS_BUF);
     if (!h || !x || !buf) {
-        if (h) C.easy_cleanup(h);
-        free(x), free(buf);
-        send_opened(e, c->id, BNET_E_FAILED, 0, c->url, NULL, NULL);
-        conn_finish(c, BNET_E_FAILED, 0, "out of memory");
-        return;
+        result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+        send_opened(e, c->id, result, 0, c->url, NULL, NULL);
+        goto done;
     }
     x->c = c;
-    struct curl_slist *resolve = NULL, *headers = NULL;
     curl_common(h, c->url, host, port, addr, &resolve, "wss", err);
     const long timeout = (long)(c->timeout_ms ? c->timeout_ms : 30000);
     C.easy_setopt(h, O_CONNECT_ONLY, 2L);
@@ -1087,7 +1259,7 @@ static void ws_main(void *arg) {
         C.easy_setopt(h, O_HTTPHEADER, headers);
     }
     const CURLcode rc = C.easy_perform(h);
-    long status = 0, sockl = -1;
+    long status = 0;
     C.easy_getinfo(h, I_RESPONSE_CODE, &status);
     if (rc != E_OK) {
         result = rc == E_TIMEDOUT ? BNET_E_TIMEOUT : BNET_E_FAILED;
@@ -1095,47 +1267,43 @@ static void ws_main(void *arg) {
         send_opened(e, c->id, result, 0, c->url, NULL, NULL);
         goto done;
     }
-    {
-        /* (CURLINFO_ACTIVESOCKET gives a curl_socket_t: an int here) */
-        int s = -1;
-        C.easy_getinfo(h, I_ACTIVESOCKET, &s);
-        sockl = s;
-    }
+    C.easy_getinfo(h, I_ACTIVESOCKET, &sock);   /* (a curl_socket_t: an int here) */
     send_opened(e, c->id, BNET_OK, (int)status, c->url, x->h.protocol, NULL);
-    Body msg = {0};
-    int msg_binary = 0, in_msg = 0, close_sent = 0;
-    uint8_t close_payload[125];
-    size_t close_len = 0;
-    uint64_t close_by = 0;
     result = BNET_E_FAILED, code = 1006, snprintf(why, sizeof why, "the connection was lost");
     for (;;) {
-        if (conn_closing(c) && !close_sent) {
+        if (conn_closing(c) && !close_sent) {   /* (between frames: sends are whole frames, on this thread) */
             uint8_t p[2 + BNET_CLOSE_REASON_MAX];
+            lock(&e->lk);
+            const int cc = c->close_code;
             const size_t rn = strlen(c->close_reason);
-            p[0] = (uint8_t)(c->close_code >> 8), p[1] = (uint8_t)c->close_code;
             memcpy(p + 2, c->close_reason, rn);
-            ws_send_all(h, (int)sockl, p, 2 + rn, WS_CLOSE, NULL);
+            unlock(&e->lk);
+            p[0] = (uint8_t)(cc >> 8), p[1] = (uint8_t)cc;
+            if (ws_send_all(h, sock, p, 2 + rn, WS_CLOSE, NULL) < 0) goto lost;
             close_sent = 1, close_by = now_ms() + CLOSE_WAIT_MS;
         }
         if (close_sent && now_ms() > close_by) {   /* (no answer to our close in time: it is closed anyway) */
+            lock(&e->lk);
             result = c->close_result ? c->close_result : BNET_OK, code = c->close_code;
             snprintf(why, sizeof why, "%s", c->close_result ? c->close_reason : "");
+            unlock(&e->lk);
             break;
         }
         for (OutMsg *m; !close_sent && (m = conn_pop(c));) {
-            const int ok = ws_send_all(h, (int)sockl, m->d, m->n, m->binary ? WS_BINARY : WS_TEXT, c);
+            const int r = ws_send_all(h, sock, m->d, m->n, m->binary ? WS_BINARY : WS_TEXT, c);
             free(m);
-            if (!ok && !conn_closing(c)) {
-                snprintf(why, sizeof why, "a message could not be sent");
+            if (r < 0) {
+                snprintf(why, sizeof why, "a message could not be sent whole");
                 goto lost;
             }
+            if (!r && !conn_closing(c)) conn_stop(c, BNET_E_FAILED, 0, "a message could not be sent");
         }
         const unsigned w = rate_wait(e, c->mod, RX);
         if (w && !close_sent) {
             sleep_ms(w > 20 ? 20 : w);
             continue;
         }
-        struct pollfd pf = {(int)sockl, POLLIN, 0};
+        struct pollfd pf = {sock, POLLIN, 0};
         poll(&pf, 1, 20);
         for (;;) {
             size_t got = 0;
@@ -1148,38 +1316,40 @@ static void ws_main(void *arg) {
                 if (meta->bytesleft) continue;
                 code = close_len >= 2 ? close_payload[0] << 8 | close_payload[1] : 1005;
                 snprintf(why, sizeof why, "%.*s", close_len > 2 ? (int)(close_len - 2) : 0, (const char *)close_payload + 2);
-                if (!close_sent) ws_send_all(h, (int)sockl, close_payload, close_len >= 2 ? 2 : 0, WS_CLOSE, NULL);
+                if (!close_sent) ws_send_all(h, sock, close_payload, close_len >= 2 ? 2 : 0, WS_CLOSE, NULL);
                 result = BNET_OK;
+                lock(&e->lk);
                 if (close_sent && c->close_result) result = c->close_result, snprintf(why, sizeof why, "%s", c->close_reason);
-                goto out;
+                unlock(&e->lk);
+                goto done;
             }
             if (!(meta->flags & (WS_TEXT | WS_BINARY | WS_CONT))) continue;   /* (a ping or a pong: libcurl answers pings) */
             if (!in_msg) in_msg = 1, msg_binary = (meta->flags & WS_BINARY) != 0, msg.n = 0, msg.over = 0;
             rate_add(e, c->mod, RX, got);
             if (!body_add(&msg, buf, got)) {
-                conn_stop(c, BNET_E_LIMIT, msg.over ? "a message larger than the limit" : "out of memory");
+                conn_stop(c, BNET_E_LIMIT, 1009, msg.over ? "a message larger than the limit" : "out of memory");
                 break;
             }
             if (meta->bytesleft || (meta->flags & WS_CONT)) continue;
             in_msg = 0;
             if (!msg_binary && !bnet_utf8_ok(msg.p, msg.n)) {
-                conn_stop(c, BNET_E_FAILED, "a text message that is not UTF-8");
-                c->close_code = 1007;
+                conn_stop(c, BNET_E_FAILED, 1007, "a text message that is not UTF-8");
                 break;
             }
             send_data(e, c->id, msg_binary, msg.p, msg.n);
             if (rate_wait(e, c->mod, RX)) break;
         }
     }
-    goto out;
+    goto done;
 lost:
+    lock(&e->lk);
     result = conn_closing(c) && c->close_result ? c->close_result : BNET_E_FAILED, code = 1006;
-out:
-    free(msg.p);
+    unlock(&e->lk);
 done:
-    C.slist_free_all(headers);
-    C.slist_free_all(resolve);
-    C.easy_cleanup(h);
+    free(msg.p);
+    if (headers) C.slist_free_all(headers);
+    if (resolve) C.slist_free_all(resolve);
+    if (h) C.easy_cleanup(h);
     free(buf), free(x);
     conn_finish(c, result, code, why);
 }
@@ -1202,7 +1372,7 @@ static struct {
     DWORD (WINAPI *query_close)(HINTERNET, USHORT *, PVOID, DWORD, DWORD *);
 } W;
 
-static int engine_init(void) {
+static int engine_probe(void) {
     static SRWLOCK once = SRWLOCK_INIT;
     static int done, ok;
     AcquireSRWLockExclusive(&once);
@@ -1215,12 +1385,11 @@ static int engine_init(void) {
              SYM(receive, "WinHttpWebSocketReceive") && SYM(shutdown, "WinHttpWebSocketShutdown") &&
              SYM(query_close, "WinHttpWebSocketQueryCloseStatus");
 #undef SYM
-        WSADATA wsa;
-        ok = ok && WSAStartup(MAKEWORD(2, 2), &wsa) == 0;   /* (getaddrinfo, for the address rule) */
     }
     ReleaseSRWLockExclusive(&once);
     return ok;
 }
+static int engine_ready(void) { return engine_probe() && sockets_ready(); }
 
 static wchar_t *wide(const char *s, size_t n) {
     const int k = n ? MultiByteToWideChar(CP_UTF8, 0, s, (int)n, NULL, 0) : 0;
@@ -1279,8 +1448,27 @@ static void win_heads(HINTERNET req, Heads *h) {
     free(w);
 }
 
+/* The address WinHTTP connected to, checked before anything is sent on it: WinHTTP resolves the host itself, so the
+   connection's own address is what the rule is kept against (a refused one closes the request in the callback, before
+   the TLS handshake and the request) */
+typedef struct {
+    int lan;
+    int refused;   /* the address was one only net.lan reaches, or not one at all */
+} WinPeer;
+static void CALLBACK win_status(HINTERNET h, DWORD_PTR ctx, DWORD status, LPVOID info, DWORD len) {
+    (void)len;
+    WinPeer *p = (WinPeer *)ctx;
+    if (!p || status != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER) return;
+    char *a = info ? narrow((const wchar_t *)info) : NULL;
+    if (bnet_peer_refused(a, p->lan)) {
+        p->refused = 1;
+        WinHttpCloseHandle(h);   /* (cancels the request: WinHttpSendRequest fails) */
+    }
+    free(a);
+}
+
 /* A request made and its response's head read: the request handle (status in *status), or NULL with result and why */
-static HINTERNET win_request(HINTERNET session, const char *url, const char *host, int port, const char *method,
+static HINTERNET win_request(HINTERNET session, const char *url, const char *host, int port, int lan, const char *method,
                              const char *headers, const uint8_t *body, size_t body_len, int websocket, int *status,
                              HINTERNET *connect_out, int *result, char *why, size_t wcap) {
     *connect_out = NULL;
@@ -1298,32 +1486,47 @@ static HINTERNET win_request(HINTERNET session, const char *url, const char *hos
             free(crlf);
         }
     }
-    HINTERNET conn = whost ? WinHttpConnect(session, whost, (INTERNET_PORT)port, 0) : NULL;
+    WinPeer *peer = (WinPeer *)calloc(1, sizeof *peer);
+    if (peer) peer->lan = lan;
+    HINTERNET conn = whost && peer ? WinHttpConnect(session, whost, (INTERNET_PORT)port, 0) : NULL;
     HINTERNET req = conn && wpath && wmethod ? WinHttpOpenRequest(conn, wmethod, wpath, NULL, WINHTTP_NO_REFERER,
                                                                   WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : NULL;
     int ok = req != NULL;
     if (ok) {
         DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
         WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);
-        if (websocket) ok = WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
+        DWORD_PTR ctx = (DWORD_PTR)peer;
+        ok = WinHttpSetOption(req, WINHTTP_OPTION_CONTEXT_VALUE, &ctx, sizeof ctx) &&
+             WinHttpSetStatusCallback(req, win_status, WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER, 0) !=
+                 WINHTTP_INVALID_STATUS_CALLBACK;
+        if (ok && websocket) ok = WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
     }
     ok = ok && WinHttpSendRequest(req, wheaders ? wheaders : WINHTTP_NO_ADDITIONAL_HEADERS, wheaders ? (DWORD)-1L : 0,
-                                  (LPVOID)body, (DWORD)body_len, (DWORD)body_len, 0) &&
+                                  (LPVOID)body, (DWORD)body_len, (DWORD)body_len, (DWORD_PTR)peer) &&
          WinHttpReceiveResponse(req, NULL);
+    if (ok && peer->refused) ok = 0;
     if (ok) {
         DWORD st = 0, sz = sizeof st;
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st,
                             &sz, WINHTTP_NO_HEADER_INDEX);
         *status = (int)st;
+        WinHttpSetStatusCallback(req, NULL, 0, 0);
     } else {
         const DWORD err = GetLastError();
-        *result = err == ERROR_WINHTTP_TIMEOUT ? BNET_E_TIMEOUT : BNET_E_FAILED;
-        snprintf(why, wcap, "WinHTTP error %lu", (unsigned long)err);
-        if (req) WinHttpCloseHandle(req);
-        req = NULL;
+        if (peer && peer->refused) {
+            *result = BNET_E_ADDRESS;
+            snprintf(why, wcap, "%s connected to an address on this PC or your own network (the mod would need net.lan)", host);
+            req = NULL;   /* (closed in the callback) */
+        } else {
+            *result = err == ERROR_WINHTTP_TIMEOUT ? BNET_E_TIMEOUT : BNET_E_FAILED;
+            snprintf(why, wcap, "WinHTTP error %lu", (unsigned long)err);
+            if (req) WinHttpCloseHandle(req);
+            req = NULL;
+        }
     }
     free(whost), free(wpath), free(wmethod), free(wheaders);
     if (!req && conn) WinHttpCloseHandle(conn), conn = NULL;
+    free(peer);   /* (no callback is left on a request: removed above, or the request closed) */
     *connect_out = conn;
     return req;
 }
@@ -1344,7 +1547,7 @@ static void fetch_main(void *arg) {
     snprintf(url, sizeof url, "%s", c->url);
     char method[BNET_METHOD_MAX + 1];
     snprintf(method, sizeof method, "%s", c->method && *c->method ? c->method : "GET");
-    int send_body = c->body_len > 0, result = BNET_OK, status = 0, port = 443;
+    int send_body = c->body_len > 0, result = BNET_OK, status = 0, port = 443, lan = 0;
     Heads *h = (Heads *)calloc(1, sizeof *h);
     Body b = {0};
     HINTERNET session = h ? win_session(c->timeout_ms) : NULL;
@@ -1356,35 +1559,32 @@ static void fetch_main(void *arg) {
     }
     const uint64_t deadline = now_ms() + (c->timeout_ms ? c->timeout_ms : 30000);
     for (int hop = 0;; hop++) {
-        result = check_url(c, url, host, sizeof host, &port, addr, sizeof addr, why, sizeof why);
+        result = check_url(c, url, host, sizeof host, &port, addr, sizeof addr, &lan, why, sizeof why);
         if (result != BNET_OK) {
             if (hop && result == BNET_E_REFUSED) result = BNET_E_REDIRECT;
             break;
         }
         HINTERNET conn = NULL;
-        HINTERNET req = win_request(session, url, host, port, method, c->headers, send_body ? c->body : NULL,
+        HINTERNET req = win_request(session, url, host, port, lan, method, c->headers, send_body ? c->body : NULL,
                                     send_body ? c->body_len : 0, 0, &status, &conn, &result, why, sizeof why);
         if (!req) break;
         win_heads(req, h);
-        if (redirect_status(status) && h->location[0]) {
+        const int r = next_hop(c, hop, status, h->location, url, method, sizeof method, &send_body, why, sizeof why);
+        if (r >= 0) {
             WinHttpCloseHandle(req), WinHttpCloseHandle(conn);
-            if (hop + 1 > BNET_REDIRECTS) {
-                result = BNET_E_REDIRECT, snprintf(why, sizeof why, "more than %d redirects", BNET_REDIRECTS);
+            if (r != BNET_OK) {
+                result = r;
                 break;
             }
-            char next[BNET_URL_MAX + 1];
-            if (!bnet_url_join(url, h->location, next, sizeof next)) {
-                result = BNET_E_REDIRECT, snprintf(why, sizeof why, "a redirect to a URL too long");
-                break;
-            }
-            snprintf(url, sizeof url, "%s", next);
-            if (status == 303 || ((status == 301 || status == 302) && strcmp(method, "HEAD"))) snprintf(method, sizeof method, "GET"), send_body = 0;
             continue;
         }
         uint8_t chunk[16384];
         for (;;) {
             if (conn_closing(c)) {
-                result = c->close_result ? c->close_result : BNET_E_FAILED, snprintf(why, sizeof why, "closed");
+                lock(&e->lk);
+                result = c->close_result ? c->close_result : BNET_E_FAILED;
+                snprintf(why, sizeof why, "%s", c->close_result ? c->close_reason : "closed");
+                unlock(&e->lk);
                 break;
             }
             if (now_ms() > deadline) {
@@ -1415,11 +1615,11 @@ static void fetch_main(void *arg) {
     conn_finish(c, result, 0, why);
 }
 
-/* The receiving half of a WebSocket, on a thread of its own (WinHTTP's receive blocks) */
+/* The receiving half of a WebSocket, on a thread of its own (WinHTTP's receive waits) */
 typedef struct {
     Conn *c;
     HINTERNET ws;
-    int done;          /* (atomic) the thread has finished */
+    int done;          /* the thread has finished (under the engine's lock) */
     int result, code;
     char why[BNET_REASON_MAX + 1];
 } WsRx;
@@ -1449,14 +1649,13 @@ static void ws_rx_main(void *arg) {
         }
         rate_add(e, c->mod, RX, got);
         if (!body_add(&msg, buf, got)) {
-            conn_stop(c, BNET_E_LIMIT, "a message larger than the limit");
+            conn_stop(c, BNET_E_LIMIT, 1009, "a message larger than the limit");
             break;
         }
         if (type == WSB_BINARY_FRAGMENT || type == WSB_UTF8_FRAGMENT) continue;
         const int binary = type == WSB_BINARY_MESSAGE;
         if (!binary && !bnet_utf8_ok(msg.p, msg.n)) {
-            conn_stop(c, BNET_E_FAILED, "a text message that is not UTF-8");
-            c->close_code = 1007;
+            conn_stop(c, BNET_E_FAILED, 1007, "a text message that is not UTF-8");
             break;
         }
         send_data(e, c->id, binary, msg.p, msg.n);
@@ -1467,14 +1666,15 @@ static void ws_rx_main(void *arg) {
     x->done = 1;
     cond_wake(&e->cv);
     unlock(&e->lk);
+    thread_done();
 }
 
 static void ws_main(void *arg) {
     Conn *c = (Conn *)arg;
     Engine *e = c->e;
     char why[300] = "", host[260], addr[64];
-    int port = 443, status = 0, result;
-    result = check_url(c, c->url, host, sizeof host, &port, addr, sizeof addr, why, sizeof why);
+    int port = 443, status = 0, result, lan = 0;
+    result = check_url(c, c->url, host, sizeof host, &port, addr, sizeof addr, &lan, why, sizeof why);
     HINTERNET session = result == BNET_OK ? win_session(c->timeout_ms) : NULL, conn = NULL, req = NULL, ws = NULL;
     if (result == BNET_OK && !session) result = BNET_E_FAILED, snprintf(why, sizeof why, "WinHTTP could not start");
     char *headers = NULL;
@@ -1484,12 +1684,18 @@ static void ws_main(void *arg) {
     }
     Heads *h = (Heads *)calloc(1, sizeof *h);
     if (result == BNET_OK && h) {
-        req = win_request(session, c->url, host, port, "GET", headers, NULL, 0, 1, &status, &conn, &result, why, sizeof why);
+        req = win_request(session, c->url, host, port, lan, "GET", headers, NULL, 0, 1, &status, &conn, &result, why,
+                          sizeof why);
         if (req && status != 101) result = BNET_E_FAILED, snprintf(why, sizeof why, "the server answered %d, not 101", status);
         if (req && result == BNET_OK) {
             win_heads(req, h);
+            /* (an idle WebSocket is not a timeout: its receive waits for as long as it is open, and WinHTTP's keepalive
+               pings keep it alive) */
+            DWORD forever = 0;
+            WinHttpSetOption(req, WINHTTP_OPTION_RECEIVE_TIMEOUT, &forever, sizeof forever);
             ws = W.complete_upgrade(req, 0);
             if (!ws) result = BNET_E_FAILED, snprintf(why, sizeof why, "the WebSocket upgrade failed");
+            else WinHttpSetOption(ws, WINHTTP_OPTION_RECEIVE_TIMEOUT, &forever, sizeof forever);
         }
         if (req) WinHttpCloseHandle(req);
     }
@@ -1524,22 +1730,31 @@ static void ws_main(void *arg) {
         if (rx_done) {
             result = x->result, code = x->code;
             snprintf(why, sizeof why, "%s", x->why);
+            lock(&e->lk);
             if (close_sent && c->close_result) result = c->close_result, snprintf(why, sizeof why, "%s", c->close_reason);
+            unlock(&e->lk);
             break;
         }
-        if (conn_closing(c) && !close_sent) {
-            W.shutdown(ws, (USHORT)c->close_code, c->close_reason, (DWORD)strlen(c->close_reason));
+        if (conn_closing(c) && !close_sent) {   /* (between messages: WinHTTP sends each whole, on this thread) */
+            lock(&e->lk);
+            const USHORT cc = (USHORT)c->close_code;
+            char reason[BNET_CLOSE_REASON_MAX + 1];
+            snprintf(reason, sizeof reason, "%s", c->close_reason);
+            unlock(&e->lk);
+            W.shutdown(ws, cc, reason, (DWORD)strlen(reason));
             close_sent = 1, close_by = now_ms() + CLOSE_WAIT_MS;
         }
         if (close_sent && now_ms() > close_by) {
+            lock(&e->lk);
             result = c->close_result ? c->close_result : BNET_OK, code = c->close_code;
             snprintf(why, sizeof why, "%s", c->close_result ? c->close_reason : "");
+            unlock(&e->lk);
             break;
         }
         for (OutMsg *m; !close_sent && (m = conn_pop(c));) {
             const DWORD r = W.send(ws, m->binary ? WSB_BINARY_MESSAGE : WSB_UTF8_MESSAGE, m->d, (DWORD)m->n);
             free(m);
-            if (r != NO_ERROR) conn_stop(c, BNET_E_FAILED, "a message could not be sent");
+            if (r != NO_ERROR) conn_stop(c, BNET_E_FAILED, 0, "a message could not be sent");
         }
     }
     WinHttpCloseHandle(ws);   /* (ends a receive still waiting) */
@@ -1552,7 +1767,7 @@ static void ws_main(void *arg) {
 }
 #endif   /* _WIN32 */
 
-int bnet_available(void) { return engine_init(); }
+int bnet_available(void) { return engine_probe(); }
 
 /* ---- the engine's messages ---- */
 
@@ -1561,14 +1776,30 @@ static void refuse_open(Engine *e, uint32_t conn, const char *url, int result, c
     send_closed(e, conn, result, 0, why);
 }
 
-/* One whole message from the game: 0 when it breaks the rules (the link ends) */
+static Conn *conn_of(Engine *e, uint32_t id) {
+    Conn *c = e->conns;
+    while (c && c->id != id) c = c->next;
+    return c;
+}
+
+/* A connection's message the engine could not read: that connection fails (one not open yet is refused), the link goes on */
+static void bad_message(Engine *e, uint16_t type, uint32_t conn) {
+    lock(&e->lk);
+    Conn *c = conn_of(e, conn);
+    if (c) conn_stop_locked(c, BNET_E_FAILED, 1002, "the game sent a message the engine could not read");
+    unlock(&e->lk);
+    if (!c && type == BNET_M_OPEN) refuse_open(e, conn, NULL, BNET_E_FAILED, "an open the engine could not read");
+}
+
+/* One whole message from the game: 0 when it breaks the link's rules (the link ends) */
 static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
     switch (m->type) {
     case BNET_M_HELLO: {
         BNetWriter w = {0};
         bnet_wr32(&w, BNET_VERSION);
-        bnet_wr8(&w, (uint8_t)engine_init());
-        return send_message(e->pipe, 0, BNET_M_HELLO_R, 0, &w) || 1;
+        bnet_wr8(&w, (uint8_t)engine_ready());
+        send_message(e->pipe, 0, BNET_M_HELLO_R, 0, &w);
+        return 1;
     }
     case BNET_M_GRANT: {
         Grant *g = (Grant *)calloc(1, sizeof *g);
@@ -1584,6 +1815,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             if (o && bnet_origin_of(o, norm, sizeof norm, &rest) && !*rest) g->origins[g->n++] = o;
             else free(o);
         }
+        const int keep = g->any || g->n;
         lock(&e->lk);
         for (Grant **pp = &e->grants; *pp; pp = &(*pp)->next)
             if ((*pp)->mod == m->mod) {
@@ -1593,13 +1825,12 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
                 grant_free(old);
                 break;
             }
-        if (g->any || g->n) g->next = e->grants, e->grants = g;
-        for (Conn *c = e->conns; c; c = c->next)   /* (what it may no longer reach is closed) */
-            if (c->mod == m->mod && (!(g->any || g->n) || !bnet_origin_granted(c->url, g->any, (const char *const *)g->origins, g->n)))
-                conn_stop(c, BNET_E_REFUSED, "the mod's grant was taken back");
-        cond_wake(&e->cv);
+        if (keep) g->next = e->grants, e->grants = g;
+        for (Conn *c = e->conns; c; c = c->next)   /* (what the new grant does not cover is closed: every grant change) */
+            if (c->mod == m->mod && !bnet_origin_granted(c->url, g->any, (const char *const *)g->origins, g->n))
+                conn_stop_locked(c, BNET_E_REFUSED, 1008, "the mod's grant was taken back");
         unlock(&e->lk);
-        if (!(g->any || g->n)) grant_free(g);
+        if (!keep) grant_free(g);
         return 1;
     }
     case BNET_M_OPEN: {
@@ -1607,20 +1838,19 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         char *url = dupn(m->url.p, m->url.n);
         if (!url) return 0;
         lock(&e->lk);
-        int exists = 0, count = 0;
-        for (Conn *c = e->conns; c; c = c->next) {
-            exists |= c->id == conn;
-            count += c->mod == m->mod;
-        }
+        int count = 0;
+        const int exists = conn_of(e, conn) != NULL;
+        for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod;
         const int granted = grant_of(e, m->mod) != NULL;
         unlock(&e->lk);
-        if (exists) {   /* (a number still in use: the game's bookkeeping is broken) */
+        if (exists) {   /* (a number still in use: that connection fails, and no second one is made) */
             free(url);
-            return 0;
+            bad_message(e, BNET_M_SEND, conn);
+            return 1;
         }
         int result = BNET_OK;
         char *headers = dupn(m->headers.p, m->headers.n);
-        if (!engine_init()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
+        if (!engine_ready()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
         else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the mod holds no network permission");
         else if (count >= BNET_CONNECTIONS) result = BNET_E_LIMIT, snprintf(why, sizeof why, "a mod has at most %d connections", BNET_CONNECTIONS);
         else if (!headers || !bnet_headers_ok(headers, why, sizeof why)) result = BNET_E_REFUSED;
@@ -1650,6 +1880,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         unlock(&e->lk);
         if (!thread_start(c->kind == BNET_WEBSOCKET ? ws_main : fetch_main, c)) {
             send_opened(e, conn, BNET_E_FAILED, 0, url, NULL, NULL);
+            __atomic_add_fetch(&live_threads, 1, __ATOMIC_ACQ_REL);   /* (conn_finish counts one out) */
             conn_finish(c, BNET_E_FAILED, 0, "out of threads");
         }
         return 1;
@@ -1660,16 +1891,18 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         o->next = NULL, o->binary = m->binary, o->n = m->data.n;
         if (m->data.n) memcpy(o->d, m->data.p, m->data.n);
         lock(&e->lk);
-        Conn *c = e->conns;
-        while (c && c->id != conn) c = c->next;
+        Conn *c = conn_of(e, conn);
         int queued = 0;
         if (c && c->kind == BNET_WEBSOCKET && !conn_closing(c)) {
             Grant *g = grant_of(e, c->mod);
-            const uint64_t now = now_ms();
-            if (g && now - g->window >= 1000) g->window = now, g->used[RX] = g->used[TX] = 0;
-            const uint64_t used = g ? (g->used[TX] += o->n) : 0;
-            if (used > (uint64_t)BNET_RATE * SEND_SLACK) conn_stop(c, BNET_E_LIMIT, "it sent more than the mod's bytes a second");
-            else if (c->out_bytes + o->n > OUT_QUEUE_MAX) conn_stop(c, BNET_E_LIMIT, "too many messages waiting to be sent");
+            int allowed = 1;
+            if (g) {
+                bnet_rate_roll(&g->window, g->used, now_ms());
+                allowed = bnet_send_allowed(g->used[TX], o->n);
+                g->used[TX] += o->n;
+            }
+            if (!allowed) conn_stop_locked(c, BNET_E_LIMIT, 0, "it sent more than the mod's bytes a second");
+            else if (c->out_bytes + o->n > OUT_QUEUE_MAX) conn_stop_locked(c, BNET_E_LIMIT, 0, "too many messages waiting to be sent");
             else {
                 if (c->out_tail) c->out_tail->next = o;
                 else c->out = o;
@@ -1683,13 +1916,13 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
     }
     case BNET_M_CLOSE: {
         lock(&e->lk);
-        for (Conn *c = e->conns; c; c = c->next)
-            if (c->id == conn && !conn_closing(c)) {
-                c->close_result = 0;
-                c->close_code = m->code == 1000 || (m->code >= 3000 && m->code <= 4999) ? m->code : 1000;
-                snprintf(c->close_reason, sizeof c->close_reason, "%.*s", (int)m->reason.n, (const char *)m->reason.p);
-                flag_set(&c->closing, 1);
-            }
+        Conn *c = conn_of(e, conn);
+        if (c && !conn_closing(c)) {
+            c->close_result = 0;
+            c->close_code = m->code == 1000 || (m->code >= 3000 && m->code <= 4999) ? m->code : 1000;
+            snprintf(c->close_reason, sizeof c->close_reason, "%.*s", (int)m->reason.n, (const char *)m->reason.p);
+            flag_set(&c->closing, 1);
+        }
         cond_wake(&e->cv);
         unlock(&e->lk);
         return 1;
@@ -1698,7 +1931,15 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
     return 0;
 }
 
-/* The engine's loop on one channel, until it ends; then every connection is closed and its thread waited for */
+static void engine_stop_all(Engine *e, const char *why) {
+    lock(&e->lk);
+    for (Conn *c = e->conns; c; c = c->next) conn_stop_locked(c, BNET_E_FAILED, 0, why);
+    cond_wake(&e->cv);
+    unlock(&e->lk);
+}
+
+/* The engine's loop on one channel, until it ends; then every connection is told to close and waited for, on this (the
+   engine's) thread */
 static void engine_serve(Engine *e) {
     uint8_t *buf = (uint8_t *)malloc(BNET_FRAME_MAX + 1);
     while (buf) {
@@ -1710,16 +1951,18 @@ static void engine_serve(Engine *e) {
         if (r < 0) break;
         if (!r) continue;
         BNetMsg *m = (BNetMsg *)malloc(sizeof *m);
-        const int ok = m && bnet_msg_parse(type, msg, len, m) && handle(e, conn, m);
+        int ok = m != NULL;
+        if (ok && bnet_msg_parse(type, msg, len, m)) ok = handle(e, conn, m);
+        else if (ok && conn) bad_message(e, type, conn);   /* (one connection's: it fails, the link goes on) */
+        else ok = 0;                                        /* (the link's own: the link ends) */
         free(m);
         free(msg);
         if (!ok) break;
     }
     free(buf);
     pipe_close(e->pipe);
+    engine_stop_all(e, "the link to the game ended");
     lock(&e->lk);
-    for (Conn *c = e->conns; c; c = c->next) conn_stop(c, BNET_E_FAILED, "the link to the game ended");
-    cond_wake(&e->cv);
     while (e->threads) cond_wait(&e->cv, &e->lk, 100);
     unlock(&e->lk);
     for (Grant *g = e->grants; g;) {
@@ -1737,34 +1980,45 @@ static Engine *engine_new(Pipe *p) {
     e->pipe = p;
     lock_init(&e->lk);
     cond_init(&e->cv);
+    lock(&live_lock);
+    e->next_live = live_engines, live_engines = e;
+    unlock(&live_lock);
     return e;
 }
 static void engine_free(Engine *e) {
+    lock(&live_lock);
+    for (Engine **pp = &live_engines; *pp; pp = &(*pp)->next_live)
+        if (*pp == e) {
+            *pp = e->next_live;
+            break;
+        }
+    unlock(&live_lock);
     cond_free(&e->cv);
     lock_free(&e->lk);
     free(e);
 }
 
+/* (in-process) the engine's thread: it serves, waits for its connections, and frees itself and its share of the pipe */
 static void engine_thread(void *arg) {
     Engine *e = (Engine *)arg;
     engine_serve(e);
-    lock(&e->lk);
-    e->served = 1;
-    cond_wake(&e->cv);
-    unlock(&e->lk);
+    Pipe *p = e->pipe;
+    engine_free(e);
+    pipe_unref(p);
+    thread_done();
 }
 
 #ifdef __linux__
 int broker_net_serve(int fd) {
-    Pipe *p = pipe_new(fd);
+    Pipe *p = pipe_new(fd, 1);
     Engine *e = p ? engine_new(p) : NULL;
     if (!e) {
-        pipe_free(p);
+        if (p) pipe_free(p);
         return 0;
     }
     engine_serve(e);
     engine_free(e);
-    pipe_free(p);   /* (closes fd) */
+    pipe_unref(p);   /* (closes fd) */
     return 1;
 }
 #else
@@ -1774,14 +2028,28 @@ int broker_net_serve(int fd) {
 }
 #endif
 
+int bnet_shutdown(void) {
+    lock(&live_lock);
+    for (Engine *e = live_engines; e; e = e->next_live) {
+        pipe_close(e->pipe);
+        engine_stop_all(e, "the game is closing");
+    }
+    unlock(&live_lock);
+    const uint64_t until = now_ms() + SHUTDOWN_WAIT_MS;
+    while (__atomic_load_n(&live_threads, __ATOMIC_ACQUIRE) > 0 && now_ms() < until) sleep_ms(10);
+    return __atomic_load_n(&live_threads, __ATOMIC_ACQUIRE) == 0;
+}
+
 /* ---- the game's side ---- */
 
 struct BNetLink {
     Pipe *pipe;
-    Engine *engine;   /* the in-process engine, or NULL (a broker's channel) */
     Asms asms;
     uint8_t *buf;
     int dead;
+    uint32_t *swallow;   /* connections failed here for a message the game could not read: their later events are dropped
+                            until the engine's own CLOSED */
+    int nswallow, capswallow;
 };
 
 static BNetLink *link_new(Pipe *p) {
@@ -1800,41 +2068,34 @@ static BNetLink *link_new(Pipe *p) {
 BNetLink *bnet_link_open(void) {
     /* (after the join with mods/sandbox: when hos_broker_running(), the broker's net channel instead,
        bnet_link_from_fd(<the channel>); a confined game with no broker gets NULL, never the in-process engine) */
-    if (!engine_init()) return NULL;
-    Pipe *p = pipe_new(-1);
+    if (!engine_ready()) return NULL;
+    Pipe *p = pipe_new(-1, 2);
     Engine *e = p ? engine_new(p) : NULL;
     BNetLink *l = e ? link_new(p) : NULL;
     if (!l || !thread_start(engine_thread, e)) {
         if (l) free(l->buf), free(l);
         if (e) engine_free(e);
-        pipe_free(p);
+        if (p) pipe_free(p);
         return NULL;
     }
-    l->engine = e;
     return l;
 }
 
 #ifdef __linux__
 BNetLink *bnet_link_from_fd(int fd) {
-    Pipe *p = pipe_new(fd);
+    Pipe *p = pipe_new(fd, 1);
     BNetLink *l = p ? link_new(p) : NULL;
-    if (!l) pipe_free(p);
+    if (!l && p) pipe_free(p);
     return l;
 }
 #endif
 
 void bnet_link_close(BNetLink *l) {
     if (!l) return;
-    pipe_close(l->pipe);
-    if (l->engine) {
-        Engine *e = l->engine;
-        lock(&e->lk);
-        while (!e->served) cond_wait(&e->cv, &e->lk, 100);
-        unlock(&e->lk);
-        engine_free(e);
-    }
-    pipe_free(l->pipe);
+    pipe_close(l->pipe);   /* (the engine sees it at its next look, closes every connection and frees itself) */
+    pipe_unref(l->pipe);
     asms_free(&l->asms);
+    free(l->swallow);
     free(l->buf);
     free(l);
 }
@@ -1851,9 +2112,17 @@ int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *o
             free(w.p);
             return 0;
         }
-        bnet_wrcstr(&w, origins[i]);
+        char o[BNET_ORIGIN_MAX + 1];
+        const size_t k = bnet_clean(o, sizeof o, origins[i], strlen(origins[i]), 0);
+        bnet_wrstr(&w, o, k);
     }
     return send_message(l->pipe, 1, BNET_M_GRANT, 0, &w);
+}
+
+static int has_control(const char *s, int headers) {
+    for (; s && *s; s++)
+        if (((unsigned char)*s < 0x20 && !(headers && (*s == '\n' || *s == '\t'))) || *s == 0x7f) return 1;
+    return 0;
 }
 
 int bnet_open(BNetLink *l, uint32_t mod, uint32_t conn, int kind, const char *url, const char *method, const char *headers,
@@ -1862,6 +2131,9 @@ int bnet_open(BNetLink *l, uint32_t mod, uint32_t conn, int kind, const char *ur
         (headers && strlen(headers) > BNET_HEADERS_MAX) || (protocols && strlen(protocols) > BNET_PROTOCOLS_MAX) ||
         body_len > BNET_MESSAGE_MAX || timeout_ms > BNET_TIMEOUT_MAX_MS || (kind != BNET_FETCH && kind != BNET_WEBSOCKET))
         return 0;
+    /* (what the engine's reader would refuse is not sent: a control character in the URL, the method or the protocols,
+       or in the headers but their newlines and tabs) */
+    if (has_control(url, 0) || has_control(method, 0) || has_control(protocols, 0) || has_control(headers, 1)) return 0;
     BNetWriter w = {0};
     bnet_wr32(&w, mod);
     bnet_wr8(&w, (uint8_t)kind);
@@ -1885,18 +2157,23 @@ int bnet_send(BNetLink *l, uint32_t conn, int binary, const uint8_t *data, size_
 int bnet_close(BNetLink *l, uint32_t conn, int code, const char *reason) {
     if (!l || l->dead || !conn) return 0;
     char r[BNET_CLOSE_REASON_MAX + 1];
-    size_t k = reason ? strlen(reason) : 0;
-    if (k > BNET_CLOSE_REASON_MAX) k = BNET_CLOSE_REASON_MAX;
-    while (k && ((unsigned char)reason[k] & 0xC0) == 0x80) k--;   /* (cut at a character's start) */
-    for (size_t i = 0; i < k; i++) r[i] = (unsigned char)reason[i] < 0x20 ? ' ' : reason[i];
-    r[k] = 0;
+    const size_t k = bnet_clean(r, sizeof r, reason ? reason : "", reason ? strlen(reason) : 0, 0);
     BNetWriter w = {0};
     bnet_wr16(&w, (uint16_t)code);
-    bnet_wrcstr(&w, r);
+    bnet_wrstr(&w, r, k);
     return send_message(l->pipe, 1, BNET_M_CLOSE, conn, &w);
 }
 
 static char *str_of(BNetStr s) { return s.n ? dupn(s.p, s.n) : NULL; }
+
+static int swallowed(BNetLink *l, uint32_t conn, int drop) {
+    for (int i = 0; i < l->nswallow; i++)
+        if (l->swallow[i] == conn) {
+            if (drop) l->swallow[i] = l->swallow[--l->nswallow];
+            return 1;
+        }
+    return 0;
+}
 
 int bnet_poll(BNetLink *l, BNetEvent *ev) {
     memset(ev, 0, sizeof *ev);
@@ -1908,14 +2185,19 @@ int bnet_poll(BNetLink *l, BNetEvent *ev) {
         size_t len = 0;
         const int r = read_message(l->pipe, &l->asms, l->buf, 1, 0, &type, &conn, &msg, &len);
         if (!r) return 0;
-        BNetMsg *m = r > 0 ? (BNetMsg *)malloc(sizeof *m) : NULL;
-        if (r < 0 || !m || !bnet_msg_parse(type, msg, len, m)) {
-            free(m), free(msg);
+        if (r < 0) {
             l->dead = 1;
             return -1;
         }
-        if (type == BNET_M_HELLO_R) {   /* (the engine's version: one this game speaks, or the link is of no use) */
-            const int same = m->version == BNET_VERSION;
+        BNetMsg *m = (BNetMsg *)malloc(sizeof *m);
+        if (!m) {   /* (out of memory: the message is lost, and with it the link's account of the connection) */
+            free(msg);
+            l->dead = 1;
+            return -1;
+        }
+        const int parsed = bnet_msg_parse(type, msg, len, m);
+        if (!conn) {   /* (the link's own: HELLO_R, whose version must be this game's) */
+            const int same = parsed && type == BNET_M_HELLO_R && m->version == BNET_VERSION;
             free(m), free(msg);
             if (!same) {
                 l->dead = 1;
@@ -1923,30 +2205,42 @@ int bnet_poll(BNetLink *l, BNetEvent *ev) {
             }
             continue;
         }
+        if (swallowed(l, conn, parsed && type == BNET_M_CLOSED)) {   /* (already failed here: what follows is dropped) */
+            free(m), free(msg);
+            continue;
+        }
         ev->conn = conn;
-        int ok = 1;
-        switch (type) {
-        case BNET_M_OPENED:
-            ev->type = BNET_EV_OPENED, ev->result = m->result, ev->status = m->status;
-            ev->url = str_of(m->url), ev->protocol = str_of(m->protocol), ev->headers = str_of(m->headers);
-            break;
-        case BNET_M_DATA:
-            ev->type = BNET_EV_DATA, ev->binary = m->binary, ev->len = m->data.n;
-            ev->data = (uint8_t *)malloc(m->data.n ? m->data.n : 1);
-            ok = ev->data != NULL;
-            if (ok && m->data.n) memcpy(ev->data, m->data.p, m->data.n);
-            break;
-        case BNET_M_CLOSED:
-            ev->type = BNET_EV_CLOSED, ev->result = m->result, ev->code = m->code, ev->reason = str_of(m->reason);
-            break;
-        default: ok = 0;
-        }
+        int ok = parsed;
+        if (ok) switch (type) {
+            case BNET_M_OPENED:
+                ev->type = BNET_EV_OPENED, ev->result = m->result, ev->status = m->status;
+                ev->url = str_of(m->url), ev->protocol = str_of(m->protocol), ev->headers = str_of(m->headers);
+                break;
+            case BNET_M_DATA:
+                ev->type = BNET_EV_DATA, ev->binary = m->binary, ev->len = m->data.n;
+                ev->data = (uint8_t *)malloc(m->data.n ? m->data.n : 1);
+                ok = ev->data != NULL;
+                if (ok && m->data.n) memcpy(ev->data, m->data.p, m->data.n);
+                break;
+            case BNET_M_CLOSED:
+                ev->type = BNET_EV_CLOSED, ev->result = m->result, ev->code = m->code, ev->reason = str_of(m->reason);
+                break;
+            default: ok = 0;
+            }
         free(m), free(msg);
-        if (!ok) {
-            bnet_event_free(ev);
-            l->dead = 1;
-            return -1;
+        if (ok) return 1;
+        /* (a message of one connection the game could not read: that connection ends here with a CLOSED of its own, the
+           engine is told to close it, and the link goes on) */
+        bnet_event_free(ev);
+        if (l->nswallow == l->capswallow) {
+            const int cap = l->capswallow ? l->capswallow * 2 : 8;
+            uint32_t *g = (uint32_t *)realloc(l->swallow, sizeof *g * (size_t)cap);
+            if (g) l->swallow = g, l->capswallow = cap;
         }
+        if (l->nswallow < l->capswallow) l->swallow[l->nswallow++] = conn;
+        bnet_close(l, conn, 1000, "");
+        ev->type = BNET_EV_CLOSED, ev->conn = conn, ev->result = BNET_E_FAILED, ev->code = 1006;
+        ev->reason = dupn(UNREADABLE, strlen(UNREADABLE));
         return 1;
     }
 }

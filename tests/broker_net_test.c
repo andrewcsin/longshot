@@ -12,7 +12,22 @@
      broker_net_test link                        the in-process engine's answers to refused opens, one line an event;
                                                  "unavailable" when this system has no engine
      broker_net_test strict                      (Linux) the engine on a socket pair: a HELLO answered, then a malformed
-                                                 frame ends the channel: "hello <version> <available>", "closed" */
+                                                 frame ends the channel: "hello <version> <available>", "closed"
+     broker_net_test peer <address> <lan>        1 when a connection to that address is refused
+     broker_net_test clean <text> <keep_newlines>   the text the engine would send ("\n", "\t", "\xHH" in the text are
+                                                 those bytes; in the output each byte below 0x20 or 0x7f is "<HH>")
+     broker_net_test header <line>               the line the engine keeps (as clean shows it), or "dropped"
+     broker_net_test resolve <host> <port> <addr>   the CURLOPT_RESOLVE entry, or "none"
+     broker_net_test redirect <url> <status> <location> <method> <hop> <any> [<origin>...]
+                                                 "follow <next> <method> <keep_body>", "answer" or "refused"
+     broker_net_test sendcap <used> <n>          1 when the engine lets n more bytes go
+     broker_net_test roll <window> <now> <rx> <tx>  the rate second after: "<window> <rx> <tx>"
+     broker_net_test hop <url> <kind> <any> <lan> [<origin>...]   "<result> <address>" (bnet_hop_check)
+     broker_net_test lenient                     (Linux) a game link on a socket pair, fed messages it cannot read: the
+                                                 one connection fails, the link goes on; bnet_close's reason cleaned
+     broker_net_test blocked                     (Linux) the in-process engine with a fetch stuck in its TLS handshake (a
+                                                 local listener that never answers): a grant change closes it, closing the
+                                                 link returns at once, a link opens again, bnet_shutdown quiesces */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -308,14 +323,30 @@ static void codec(void) {
     if (!fails) printf("codec ok %d\n", checks);
 }
 
-static void unescape(char *s) {
+/* "\\n", "\\r", "\\t" and "\\xHH" made those bytes; the new length */
+static size_t unescape(char *s) {
     char *o = s;
     for (char *p = s; *p; p++) {
         if (p[0] == '\\' && p[1] == 'n') *o++ = '\n', p++;
         else if (p[0] == '\\' && p[1] == 'r') *o++ = '\r', p++;
-        else *o++ = *p;
+        else if (p[0] == '\\' && p[1] == 't') *o++ = '\t', p++;
+        else if (p[0] == '\\' && p[1] == 'x' && p[2] && p[3]) {
+            char hex[3] = {p[2], p[3], 0};
+            *o++ = (char)strtol(hex, NULL, 16), p += 3;
+        } else *o++ = *p;
     }
     *o = 0;
+    return (size_t)(o - s);
+}
+
+/* A text with its control bytes shown as <HH> */
+static void show(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) printf("<%02x>", c);
+        else putchar(c);
+    }
+    putchar('\n');
 }
 
 static void print_event(const BNetEvent *ev) {
@@ -400,6 +431,136 @@ static int strict(void) {
 }
 #endif
 
+#ifdef __linux__
+/* An engine's message, written on the engine's end of a socket pair */
+static int put_fd(void *ctx, const uint8_t *frame, size_t size) { return send(*(int *)ctx, frame, size, 0) == (ssize_t)size; }
+static void engine_says(int fd, uint16_t type, uint32_t conn, BNetWriter *w) {
+    bnet_message_frames(type, conn, w->p, w->n, put_fd, &fd);
+    free(w->p);
+    w->p = NULL;
+}
+static void opened(int fd, uint32_t conn, const char *protocol, const char *headers) {
+    BNetWriter w = {0};
+    bnet_wr32(&w, BNET_OK), bnet_wr16(&w, 101), bnet_wrcstr(&w, "wss://a.example/"), bnet_wrcstr(&w, protocol),
+        bnet_wrcstr(&w, headers);
+    engine_says(fd, BNET_M_OPENED, conn, &w);
+}
+static int poll_one(BNetLink *l, BNetEvent *ev) {
+    for (int i = 0; i < 500; i++) {
+        const int r = bnet_poll(l, ev);
+        if (r) return r;
+        sleep_a_bit();
+    }
+    return 0;
+}
+
+static int lenient(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv)) return printf("FAIL socketpair\n"), 1;
+    BNetLink *l = bnet_link_from_fd(sv[0]);
+    uint8_t in[BNET_FRAME_MAX + 1];
+    recv(sv[1], in, sizeof in, 0);   /* (its HELLO) */
+    BNetWriter hr = {0};
+    bnet_wr32(&hr, BNET_VERSION), bnet_wr8(&hr, 1);
+    engine_says(sv[1], BNET_M_HELLO_R, 0, &hr);
+    /* conn 5: a protocol with a tab (the game's reader refuses it); then its data and its CLOSED, which are dropped */
+    opened(sv[1], 5, "a\tb", "");
+    BNetWriter d = {0};
+    bnet_wr8(&d, 0), bnet_wrcstr(&d, "late");
+    engine_says(sv[1], BNET_M_DATA, 5, &d);
+    BNetWriter c = {0};
+    bnet_wr32(&c, BNET_OK), bnet_wr16(&c, 1000), bnet_wrcstr(&c, "");
+    engine_says(sv[1], BNET_M_CLOSED, 5, &c);
+    /* conn 6: a header value with DEL; conn 7: a header name with a tab; conn 8: fine */
+    opened(sv[1], 6, "", "x-a: b\x7f\n");
+    opened(sv[1], 7, "", "x\ta: b\n");
+    opened(sv[1], 8, "chat", "x-a: b\n");
+    for (int i = 0; i < 4; i++) {
+        BNetEvent ev;
+        const int r = poll_one(l, &ev);
+        if (r <= 0) {
+            printf("poll %d\n", r);
+            break;
+        }
+        print_event(&ev);
+        bnet_event_free(&ev);
+    }
+    BNetEvent ev;
+    printf("then %d\n", bnet_poll(l, &ev));   /* (nothing more: 5's data and CLOSED were dropped) */
+    /* what the game told the engine: a CLOSE for each connection that failed here */
+    struct pollfd pf = {sv[1], POLLIN, 0};
+    BNetMsg *m = (BNetMsg *)malloc(sizeof *m);
+    while (poll(&pf, 1, 200) == 1) {
+        const ssize_t got = recv(sv[1], in, sizeof in, 0);
+        BNetFrame f;
+        if (got > 0 && bnet_frame_parse(in, (size_t)got, 0, &f) == BNET_PARSE_OK && f.type == BNET_M_CLOSE &&
+            bnet_msg_parse(f.type, f.data, f.n, m))
+            printf("close-sent %u\n", f.conn);
+        else break;
+    }
+    /* bnet_close's reason: what the engine's reader takes */
+    bnet_close(l, 9, 1000, "a\x7f\tb");
+    if (poll(&pf, 1, 1000) == 1) {
+        const ssize_t got = recv(sv[1], in, sizeof in, 0);
+        BNetFrame f;
+        if (got > 0 && bnet_frame_parse(in, (size_t)got, 0, &f) == BNET_PARSE_OK && bnet_msg_parse(f.type, f.data, f.n, m))
+            printf("reason ["), show((const char *)m->reason.p, m->reason.n);
+        else printf("reason refused\n");
+    }
+    free(m);
+    bnet_link_close(l);
+    close(sv[1]);
+    return 0;
+}
+
+static int blocked(void) {
+    if (!bnet_available()) return printf("unavailable\n"), 0;
+    const int lsock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(INADDR_LOOPBACK), a.sin_port = 0;
+    socklen_t al = sizeof a;
+    if (lsock < 0 || bind(lsock, (struct sockaddr *)&a, sizeof a) || listen(lsock, 8) ||
+        getsockname(lsock, (struct sockaddr *)&a, &al))
+        return printf("FAIL listener\n"), 1;
+    char origin[64], url[80];
+    snprintf(origin, sizeof origin, "https://127.0.0.1:%d", ntohs(a.sin_port));
+    snprintf(url, sizeof url, "%s/", origin);
+    BNetLink *l = bnet_link_open();
+    if (!l) return printf("unavailable\n"), 0;
+    const char *mine[] = {origin}, *other[] = {"https://other.example"};
+    bnet_grant(l, 1, 0, 1, mine, 1);
+    bnet_open(l, 1, 1, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
+    struct timespec t = {0, 300000000L};
+    nanosleep(&t, NULL);   /* (its thread is in the TLS handshake now: the listener never answers) */
+    bnet_grant(l, 1, 0, 1, other, 1);   /* (the grant no longer covers it) */
+    int result = -1;
+    for (int i = 0; i < 1000 && result < 0; i++) {   /* (up to 10 s) */
+        BNetEvent ev;
+        const int r = bnet_poll(l, &ev);
+        if (r < 0) break;
+        if (r && ev.type == BNET_EV_CLOSED && ev.conn == 1) result = ev.result;
+        if (r) bnet_event_free(&ev);
+        else sleep_a_bit();
+    }
+    printf("regrant %s\n", result < 0 ? "none" : bnet_result_name(result));
+    bnet_grant(l, 1, 0, 1, mine, 1);
+    bnet_open(l, 1, 2, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
+    nanosleep(&t, NULL);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    bnet_link_close(l);   /* (connection 2 is still stuck: this must not wait for it) */
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    printf("close_ms %ld\n", (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000));
+    BNetLink *again = bnet_link_open();
+    printf("reopen %s\n", again ? "ok" : "failed");
+    bnet_link_close(again);
+    printf("shutdown %d\n", bnet_shutdown());
+    close(lsock);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     const char *cmd = argv[1];
@@ -440,8 +601,59 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(cmd, "link")) return link_cases();
+    if (!strcmp(cmd, "peer") && argc == 4) return printf("%d\n", bnet_peer_refused(argv[2], atoi(argv[3]))), 0;
+    if (!strcmp(cmd, "clean") && argc == 4) {
+        const size_t n = unescape(argv[2]);
+        char out[256];
+        const size_t k = bnet_clean(out, sizeof out, argv[2], n, atoi(argv[3]));
+        show(out, k);
+        return 0;
+    }
+    if (!strcmp(cmd, "header") && argc == 3) {
+        const size_t n = unescape(argv[2]);
+        char out[512];
+        const int k = bnet_header_keep(argv[2], n, out, sizeof out);
+        if (k > 0) show(out, (size_t)k);
+        else printf("dropped\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "resolve") && argc == 5) {
+        char out[400];
+        if (bnet_resolve_entry(argv[2], atoi(argv[3]), argv[4], out, sizeof out)) printf("%s\n", out);
+        else printf("none\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "redirect") && argc >= 8) {
+        char method[BNET_METHOD_MAX + 1], next[BNET_URL_MAX + 1];
+        snprintf(method, sizeof method, "%s", argv[5]);
+        int keep = 1;
+        const int r = bnet_redirect_step(argv[2], atoi(argv[3]), argv[4], atoi(argv[6]), atoi(argv[7]),
+                                         (const char *const *)argv + 8, argc - 8, method, sizeof method, &keep, next, sizeof next);
+        if (r < 0) printf("answer\n");
+        else if (r == BNET_OK) printf("follow %s %s %d\n", next, method, keep);
+        else printf("refused\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "sendcap") && argc == 4)
+        return printf("%d\n", bnet_send_allowed(strtoull(argv[2], NULL, 10), (size_t)strtoull(argv[3], NULL, 10))), 0;
+    if (!strcmp(cmd, "roll") && argc == 6) {
+        uint64_t window = strtoull(argv[2], NULL, 10), used[2] = {strtoull(argv[4], NULL, 10), strtoull(argv[5], NULL, 10)};
+        bnet_rate_roll(&window, used, strtoull(argv[3], NULL, 10));
+        printf("%llu %llu %llu\n", (unsigned long long)window, (unsigned long long)used[0], (unsigned long long)used[1]);
+        return 0;
+    }
+    if (!strcmp(cmd, "hop") && argc >= 6) {
+        char host[260], addr[64], why[300];
+        int port = 0;
+        const int r = bnet_hop_check(argv[2], atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), (const char *const *)argv + 6,
+                                     argc - 6, host, sizeof host, &port, addr, sizeof addr, why, sizeof why);
+        printf("%s %s\n", bnet_result_name(r), r == BNET_OK ? addr : "-");
+        return 0;
+    }
 #ifdef __linux__
     if (!strcmp(cmd, "strict")) return strict();
+    if (!strcmp(cmd, "lenient")) return lenient();
+    if (!strcmp(cmd, "blocked")) return blocked();
 #endif
     return 2;
 }

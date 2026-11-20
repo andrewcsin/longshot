@@ -231,7 +231,7 @@ int recording_index = 0;
 
 bool ov_full();   // (HOS_NVN_FRAME_OVERLAP: the hold at its bound, below)
 void ov_deferred_submit();
-[[noreturn]] void replay_fatal(const char* why);
+void ov_held_slot_fatal();
 /// (a recording slot's last submit done: before it is used again)
 void recording_wait(Recording& r) {
 #ifdef TRACY_ENABLE
@@ -239,7 +239,7 @@ void recording_wait(Recording& r) {
 #endif
     // (longshot, HOS_NVN_FRAME_OVERLAP: a slot still held cannot come round, frame_overlap::hold_full; held work is never sent
     // early, so this would be a broken bound, not something to go on from)
-    if (r.held) replay_fatal("HOS_NVN_FRAME_OVERLAP: a held recording's slot came round (the hold's bound is broken)");
+    if (r.held) ov_held_slot_fatal();
     if (!r.submitted) return;
     FpsRtWait rt_wait(fps_stats::kRtGpu);   // (the FPS counter's render lane)
     if (r.batch) {
@@ -6903,6 +6903,7 @@ void ov_resume_left() {
 /// (split_part, submit_job, schedule, drain) The hold is at its bound: nothing that begins a recording now
 bool ov_full() { return ov.full; }
 bool ov_holding_now() { return ov.holding; }
+void ov_held_slot_fatal() { replay_fatal("HOS_NVN_FRAME_OVERLAP: a held recording's slot came round (the hold's bound is broken)"); }
 void ov_deferred_submit() { ov.deferred_submits++; }
 /// (from submit_recording, replay_mu held) A recording at its end: held in the hold. The one that reaches the bound makes the
 /// hold full (frame_overlap::hold_full): it is held, and nothing more is begun until the release; nothing is sent early

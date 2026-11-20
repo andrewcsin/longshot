@@ -88,6 +88,7 @@ static void note(Recording& r, uint64_t seq) {
     /* BOOKKEEPING */
 }
 static bool per_queue_fences_off() { return false; }
+static bool ov_full() { return false; }   // (HOS_NVN_FRAME_OVERLAP's hold at its bound: never, here)
 static uint64_t waited_seq;   // (the recording the last wait was for; 0: none)
 static void wait_rec_seq(uint64_t seq, uint64_t, int* ok) { waited_seq = seq, *ok = 1; }
 /* WAITS */

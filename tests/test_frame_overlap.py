@@ -279,7 +279,8 @@ def source_checks():
                    "ov_release(0, true, ov_sig_capture.load(std::memory_order_relaxed));", "return false;", "r.held = true",
                    "ov.held.push_back(&r);", "if (!ov.full && ovl::hold_full(ov.held.size())) ov.full = true"],
              "ov_hold: released between recordings only by this hold's signal; at the bound held all the same, the hold full")
-    need("replay_fatal(" in block(replay, "void recording_wait(Recording& r) {") and
+    need("if (r.held) ov_held_slot_fatal();" in block(replay, "void recording_wait(Recording& r) {") and
+         "replay_fatal(" in block(replay, "void ov_held_slot_fatal() {") and
          "ov_release" not in block(replay, "void recording_wait(Recording& r) {"),
          "recording_wait: a held slot coming round sends the held work instead of being impossible")
     need("static_assert(ovl::kMaxHeld + ovl::kAfterFull < (size_t)kRecordings" in replay,

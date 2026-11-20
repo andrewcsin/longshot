@@ -42,6 +42,12 @@ std::vector<uint8_t> live_blocks(uint64_t lo, uint64_t hi, uint64_t block, It fi
 
 /// The blocks [off, off + size) reaches: [*first, *end)
 inline void block_span(uint64_t off, uint64_t size, uint64_t block, size_t nblocks, size_t* first, size_t* end) {
+    if (block && !(block & (block - 1))) {   // (a power of two, as a Vulkan alignment always is: shifts, not two divisions)
+        const unsigned sh = (unsigned)__builtin_ctzll(block);
+        *first = (size_t)std::min<uint64_t>(off >> sh, nblocks);
+        *end = size ? (size_t)std::min<uint64_t>((off + size + block - 1) >> sh, nblocks) : *first;
+        return;
+    }
     *first = (size_t)std::min<uint64_t>(off / block, nblocks);
     *end = size ? (size_t)std::min<uint64_t>((off + size + block - 1) / block, nblocks) : *first;
 }

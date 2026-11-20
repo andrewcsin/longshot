@@ -4383,6 +4383,11 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
     }
     p.sparse = true;
     p.sparse_block_bytes = req.alignment, p.sparse_size = req.size, p.sparse_types = req.memoryTypeBits;
+    if (req.alignment & (req.alignment - 1)) {   // (never: Vulkan's alignments are powers of two. block_span divides then, not shifts)
+        static std::atomic<int> told{0};
+        if (told++ < 4) logf("vk: sparse mirror of %#llx: block of %llu bytes, not a power of two", (unsigned long long)p.lo,
+                             (unsigned long long)req.alignment);
+    }
     p.has.assign(nb, 0);
     p.wanted.assign(nb, 0);
     p.block_dead_since.assign(nb, 0);

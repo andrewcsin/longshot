@@ -147,7 +147,8 @@ static GameItemGrant grants[300];
 static int nchecks, ngrants, reloads, saves;
 static void on_checked(void *u, const GameItemCheck *e) { (void)u; if (nchecks < 16) checks[nchecks] = *e; nchecks++; }
 static void on_granted(void *u, const GameItemGrant *e) { (void)u; if (ngrants < 300) grants[ngrants] = *e; ngrants++; }
-static void on_reloaded(void *u) { (void)u; reloads++; }
+static int certain_reloads;
+static void on_reloaded(void *u, int certain) { (void)u; reloads++, certain_reloads += certain; }
 static void on_saved(void *u) { (void)u; saves++; }
 static const GameItemsSink sink = {on_checked, on_granted, on_reloaded, on_saved};
 static void poll(void) {
@@ -228,13 +229,14 @@ int main(void) {
     put8(B64 + 16 + 12, 0);   /* the game resets it: nothing */
     poll();
     CHECK(!nchecks && !reloads);
-    put8(B64 + 2 * 16 + 12, 0);   /* a lasting flag back to 0: a save loaded */
+    put8(B64 + 2 * 16 + 12, 0);   /* a lasting flag back to 0: a save loaded, the flags alone say so */
+    certain_reloads = 0;
     poll();
-    CHECK(!nchecks && reloads == 1);
+    CHECK(!nchecks && reloads == 1 && !certain_reloads);
     site[2].fn(&self_ctx);   /* save.load reached */
     put8(B64 + 2 * 16 + 12, 1);
     poll();
-    CHECK(reloads == 1 && !nchecks);   /* (what changed with the load is not a check) */
+    CHECK(reloads == 1 && certain_reloads == 1 && !nchecks);   /* (what changed with the load is not a check) */
     game_items_note_save();
     poll();
     CHECK(saves == 1 && !reloads);

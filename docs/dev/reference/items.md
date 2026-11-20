@@ -154,7 +154,8 @@ for events from worker-thread sites. They are off (one byte load) until somethin
   asked for (`saved`), the checks or a save loaded (`reloaded`: then no check is reported, since what changed with the
   load is not the player's doing), songs learned, then the adds in the order the game made them.
 - A load is told by `save.load`, by a lasting Bool64bitKey flag back to 0, by the container moved or resized, by more
-  than 64 flags set at once, or by a song's flag back to 0.
+  than 64 flags set at once, or by a song's flag back to 0. The sink is told whether `save.load` was reached
+  (`certain`) or only the flags said so.
 - `game_items_give(name, count, tag)` gives through `OneShotAddOrRemovePouchContent` with the reason `Script` (the
   Debug tab's call, moved here from `host/hos_main.c`), or sets a song's flag. The add it makes is reported to the next
   poll with the tag, which is how the API tells a mod its own grant arrived. A full pouch takes nothing, as for the
@@ -168,7 +169,9 @@ for events from worker-thread sites. They are off (one byte load) until somethin
 `items.checked` and `items.granted` are fired from the poll, after `update`, while a running mod holds `items.read` or
 `items.grant`. `items.grant` keeps a queue per mod in the user folder (`longshot_mod_items.txt`), each grant `queued`,
 `given` (the game took it since its last save) or `saved` (a save was asked for after it was given). A load puts
-`given` back to `queued`, and so does a new start (the game always starts from a save). A grant with a key is kept
+`given` back to `queued`, and so does a new start (the game always starts from a save). A load only the flags tell of
+(no `save.load`) within 600 frames of a grant's give leaves that grant given: a give can replace the flags' container,
+which reads as a load, and the first game run of the feature suite (2026-11-20) saw a bomb bag given 428 times so. A grant with a key is kept
 `saved` for ever, so the key stays known. One grant is given a frame, only to a running mod that holds `items.grant`,
 only while `game_items_ready()` (in play, no event, nothing loading).
 

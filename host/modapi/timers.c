@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define TIMER_MAX_S 31536000.0   /* a year: the longest a timer waits (time.toml, game.toml) */
 
@@ -51,6 +52,20 @@ static lsapi_status add(lsapi_ctx *ctx, double seconds, lsapi_callback fn, int g
 
 lsapi_status lsapi_impl_time_after(lsapi_ctx *ctx, double seconds, lsapi_callback fn) { return add(ctx, seconds, fn, 0, 0); }
 lsapi_status lsapi_impl_time_every(lsapi_ctx *ctx, double seconds, lsapi_callback fn) { return add(ctx, seconds, fn, 0, 1); }
+/* longshot/time gameStarted(): the game's start, as hos_main.c noted it (modrt_note_game_start); a host that never
+   noted one (a test) has the first ask's time, kept */
+static int64_t game_started;   /* (__atomic) Unix seconds, 0 not yet */
+void modrt_note_game_start(void) {
+    int64_t none = 0;
+    __atomic_compare_exchange_n(&game_started, &none, (int64_t)time(NULL), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+lsapi_status lsapi_impl_time_game_started(lsapi_ctx *ctx, int64_t *out) {
+    (void)ctx;
+    modrt_note_game_start();   /* (a no-op once noted) */
+    *out = __atomic_load_n(&game_started, __ATOMIC_SEQ_CST);
+    return LSAPI_OK;
+}
+
 lsapi_status lsapi_impl_game_after(lsapi_ctx *ctx, double seconds, lsapi_callback fn) { return add(ctx, seconds, fn, 1, 0); }
 
 void modrt_timers_frame(double dt) {

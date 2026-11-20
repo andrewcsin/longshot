@@ -1,4 +1,4 @@
-// The types of "longshot/mods", "longshot/net" and "longshot/worker", written by hand: the modules are JavaScript Longshot
+// The types of "longshot/mods", "longshot/net", "longshot/ipc" and "longshot/worker", written by hand: the modules are JavaScript Longshot
 // ships (modapi/together/runtime.js) over the host's own checks, not schema functions. modapi/generate.py includes this
 // file in @longshot/api's longshot.d.ts. The guides are docs/modding/mods-together.md, net.md and workers.md.
 
@@ -312,6 +312,64 @@ declare module "longshot/net" {
   }
 
   const namespace: { readonly connect: typeof connect; readonly fetch: typeof fetch; readonly limits: typeof limits };
+  export default namespace;
+}
+
+declare module "longshot/ipc" {
+  import type { Event } from "longshot";
+
+  /**
+   * A connection to a local endpoint (a Unix socket, a Windows named pipe) the mod's manifest declares in `ipc`
+   * (docs/modding/ipc.md): `"unix:$XDG_RUNTIME_DIR/app-ipc-0"`, `"pipe:app-ipc-0"`, a number in place of each of the
+   * pattern's ranges and its variable left as it is. Had at once: `connected()` says when the other end is reached, and
+   * `closed` when it ends (or was never reached). Throws PermissionError (not declared, or no `ipc`), ArgumentError (not
+   * an endpoint) and LimitError (`limits.connections` open, or `limits.connectsPer10s` attempts). For Longshot's own
+   * system mods only, for now.
+   */
+  export function connect(endpoint: string): Connection;
+
+  /** The limits a mod's local IPC has. */
+  export const limits: IpcLimits;
+  /** The game's process id: what some peers ask for (Discord's SET_ACTIVITY). */
+  export const pid: number;
+
+  export interface IpcLimits {
+    /** Connections open at once. */
+    readonly connections: number;
+    /** Bytes of one send. */
+    readonly messageBytes: number;
+    /** Bytes a second, each way. Past it a send throws LimitError, and receiving waits. */
+    readonly bytesPerSecond: number;
+    /** Connect attempts in 10 seconds. */
+    readonly connectsPer10s: number;
+  }
+
+  export interface IpcClosed {
+    /** What ended it, for the log. */
+    readonly reason: string;
+    /** null when the other end closed it; else "failed" (nothing there, or it broke), "unavailable" (not on this
+     * system: its variable is not set, a pipe on Linux), "refused" or "limit". */
+    readonly error: string | null;
+  }
+
+  /** A mod's resource: `close()` (or leaving a `using` block) releases it; after that every member throws
+   * StaleHandleError and no event comes. */
+  export interface Connection {
+    readonly endpoint: string;
+    /** Queues bytes, in order (before it is connected too): true; false once it has closed. LimitError past
+     * `limits.messageBytes` or `limits.bytesPerSecond`. */
+    send(bytes: Uint8Array): boolean;
+    /** True from the moment the other end is reached until it closes. */
+    connected(): boolean;
+    close(): void;
+    [Symbol.dispose](): void;
+    /** Bytes as they came: a stream, with no message bounds. */
+    readonly data: Event<Uint8Array>;
+    /** Once, when it ends (not after the mod's own close()). */
+    readonly closed: Event<IpcClosed>;
+  }
+
+  const namespace: { readonly connect: typeof connect; readonly limits: typeof limits; readonly pid: typeof pid };
   export default namespace;
 }
 

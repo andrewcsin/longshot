@@ -51,6 +51,8 @@ How to do one thing, each starting with an example:
 - [Screen effects](gfx.md): a GLSL shader over the picture.
 - [Mods working together](mods-together.md): libraries, events between mods, registries and claims.
 - [The network](net.md) and [workers](workers.md).
+- [Local IPC](ipc.md): another program's Unix socket or Windows named pipe, ones the manifest declares (system mods
+  only for now).
 - [When the player turns your mod off](lifecycle.md): what runs, and what is kept.
 
 ## The tools and the details
@@ -63,8 +65,8 @@ How to do one thing, each starting with an example:
 - [The tools](tools.md): `longshot-mod dev`, `lint`, `add`, `publish` and `sites port`.
 - [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
-- [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8) and the Discord status
-  (`longshot/presence`).
+- [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
+  mod, over `longshot/ipc`) and the settings that were the engine's.
 
 ## Reference
 

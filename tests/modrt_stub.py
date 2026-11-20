@@ -115,8 +115,7 @@ int modrt_system_scan(const char *game_dir, int player_mods,
     return 0;
 }
 void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
-int modrt_system_presence(const char *id) { (void)id; return 0; }
-int modrt_system_scan_presence(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
+int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
     (void)game_dir; (void)add;
     return 0;
 }

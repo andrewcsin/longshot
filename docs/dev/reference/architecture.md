@@ -686,8 +686,8 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
 
 1. **Confine before the first thread** (`host/hos_main.c` main, `host/sandbox_linux.c` `hos_sandbox_start`). Landlock and
    seccomp bind the calling thread and what it starts later; a thread already running stays outside. So the sandbox comes
-   after `longshot_env.txt` and the settings file are read and before SDL, the sound, Vulkan, the log's writer or the
-   Discord thread start one. Landlock's TSYNC (ABI 8) and seccomp's TSYNC cover the others anyway, but nothing may rely on
+   after `longshot_env.txt` and the settings file are read and before SDL, the sound, Vulkan, the log's writer or anything
+   else starts one. Landlock's TSYNC (ABI 8) and seccomp's TSYNC cover the others anyway, but nothing may rely on
    them. Anything moved ahead of it that starts a thread (the control bridge, Tracy) is outside on older kernels.
 2. **The broker starts before the sandbox, and only it holds the network** (`hos_broker_launch` before `apply_landlock`).
    A process the confined game starts is confined too; a broker started later would have no network. A restart hands its
@@ -695,7 +695,7 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
    domain and the filter came through `execve`).
 3. **The broker trusts its own reading, never a client's.** The crash report's address and the links it opens come from
    the game folder's `longshot_version.txt`, read by the broker before the game was confined, and from Longshot's own
-   pages; a request names neither. A Discord frame is checked as JSON, never by its bytes. A frame that breaks the framing
+   pages; a request names neither. A frame that breaks the framing
    loses its channel.
 4. **What the game writes must be there before its rule.** Landlock's rules name what exists when they are made: the user
    folder's `save/`, `temp/`, `cache/` and `nfc/`, the game folder's own folders, `language.txt`, the settings and
@@ -707,7 +707,7 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
    file skips that socket alone; any other refused rule drops the whole Landlock part (a partial ruleset would deny what
    the missing rule should have allowed); a refused seccomp filter leaves the network open; all are logged. What stays open
    on the kernel's ABI is logged too.
-7. **What the broker relays it reads whole first.** A Discord frame, a net message and a D-Bus message from the game are
+7. **What the broker relays it reads whole first.** A net message and a D-Bus message from the game are
    parsed with every length checked against what came before anything is sent on; a broken one ends that channel or
    connection. The session bus's filter lets through a list of calls, each matched on its destination, path, interface,
    member and signature exactly, and answers anything else itself (`host/dbus_proxy.h`): a new call is a row there, never
@@ -718,7 +718,7 @@ way:
 
 7. **Relaunch before anything starts a thread or opens the log** (Windows' `main` in `host/hos_main.c`, after
    `longshot_env.txt` and the settings file are chosen). The outer process becomes the broker and never runs the game:
-   it must not have moved the log, started the Discord status or the crash window's helper, or loaded SDL or Vulkan.
+   it must not have moved the log, started the crash window's helper, or loaded SDL or Vulkan.
 8. **The container has no capability.** `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` with none: a capability is a way
    out (`internetClient` is the network), so adding one is a decision of the spec's, not a fix.
 9. **Grants come from outside and are recorded.** Only the outer process sets an ACL, before the game starts; every ACE it

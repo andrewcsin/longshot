@@ -30,7 +30,7 @@ sources read.
   no capability SID anywhere), the game is started suspended, put in a KILL_ON_JOB_CLOSE job and then let go, only its
   standard handles are inherited; the broker serves only a client in its job and its container, impersonates only to open
   the crash report and reverts at once, makes its pipe the first instance and local only; Windows' main() calls the
-  sandbox after the settings file is chosen and before the log, the Discord status and the crash window's helper;
+  sandbox after the settings file is chosen and before the log, the game run's start and the crash window's helper;
   LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
 - with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
   x86_64-w64-mingw32.
@@ -468,7 +468,7 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     check("hos_sandbox_exit_code()" in win_main, "a broker's run ends with the confined game's exit code")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
-    check(rest.index("longshot_log.txt") < rest.index("hos_discord_start();"), "the sandbox before the log and the Discord status")
+    check(rest.index("longshot_log.txt") < rest.index("modrt_note_game_start();"), "the sandbox before the log and the game run's start")
     allowed = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     check('"LONGSHOT_BROKER_PIPE"' in allowed and '"LONGSHOT_SANDBOX_NOTE"' in allowed,
           "the broker's pipe and the note are refused from longshot_env.txt")
@@ -476,7 +476,7 @@ def test_source():
     check("SW(LONGSHOT_BROKER_PIPE," in table and "SW(LONGSHOT_SANDBOX_NOTE," in table, "the new variables have their rows")
     net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
     link = block(net, "BNetLink *bnet_link_open(void) {")
-    check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_ready()"),
+    check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_new("),
           "a confined game asks the broker for mods' network and never starts an engine of its own")
 
 
@@ -486,7 +486,7 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/broker_net.c", "host/discord_rpc.c", "host/hos_crash_dialog.c"]
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/broker_net.c", "host/hos_crash_dialog.c"]
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT / "host"), "-I", str(ROOT / "third_party/a64-kit/rt"), str(ROOT / f)],

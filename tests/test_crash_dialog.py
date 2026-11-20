@@ -880,7 +880,7 @@ def logic_checks(exe, menu, tmp, form):
     shown = {("-", "1"): 1, ("-", "-1"): 1, ("-", "1.5"): 1, ("-", "1920x1080"): 1, ("-", "on"): 1, ("-", "OFF"): 1,
              ("-", ""): 1, ("-", "123456789012"): 1, ("-", "1234567890123"): 0, ("-", "-1x2"): 0, ("-", "Private Mic"): 0,
              ("-", "/home/x"): 0, ("-", "1.5.3"): 0, ("-", "0x10"): 1, ("RX_VK_PACE", "1"): 1, ("HOS_SECRET_TOKEN", "1"): 0,
-             ("HOS_DISCORD_KEY", "on"): 0, ("HOS_CONTROL", "/tmp/sock"): 0, ("LONGSHOT_USER_DIR", "1"): 0}
+             ("HOS_CHAT_KEY", "on"): 0, ("HOS_CONTROL", "/tmp/sock"): 0, ("LONGSHOT_USER_DIR", "1"): 0}
     for (name, value), want in shown.items():
         assert int(run(exe, "shown", name, value)) == want, (name, value)
     print("PASS: a setting's value only when it is a number, a size or on/off; never for a secret's name")

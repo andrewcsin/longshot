@@ -428,7 +428,8 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add_in(&r, in->home, ".asoundrc", SBX_RO, "ALSA's settings");
     sbx_add_in(&r, in->home, ".drirc", SBX_RO, "Mesa's settings");
     /* the sockets the game may reach (only what RESOLVE_UNIX handles, ABI 9): the window's, the sound's, the system log and
-       nvidia-persistenced, the broker's filter of the session bus; not the session bus itself, not Discord's (the broker's) */
+       nvidia-persistenced, the broker's filter of the session bus; not the session bus itself, not
+       another program's (mods' local IPC is the broker's) */
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
     sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
     sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");

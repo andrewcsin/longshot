@@ -35,3 +35,12 @@ params = [
 ]
 returns = { type = "subscription", doc = "Cancels it." }
 throws = ["LimitError"]
+
+[[function]]
+name = "gameStarted"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """When this game started, in Unix seconds: the same for the whole session (a mod restarted, or started later, \
+gets the same). What a status counts the time played from."""
+returns = { type = "int", doc = "Seconds since 1970-01-01 UTC, a whole number." }

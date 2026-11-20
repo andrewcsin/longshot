@@ -78,8 +78,8 @@ Which sources reach it:
   `PlayerCurrentRupeeChange(->%d)` (`f_80596c60`) is not reached from the pouch's add. `player.state().rupees` has them.
 - **Hearts, heart containers, magic**: Link's life and its maximum (`player.state()`); a boss heart container is also
   a check (below).
-- **Pieces of heart and Gold Skulltula tokens** are pouch contents (`Obj_Heart_Piece`, `Item_Token_Gold`: the Discord
-  status counts them in the pouch), so they are items here.
+- **Pieces of heart and Gold Skulltula tokens** are pouch contents (`Obj_Heart_Piece`, `Item_Token_Gold`: `player.state()`
+  counts them in the pouch), so they are items here.
 - **Dungeon maps, compasses, boss keys, small keys**: the game asks for them with queries of their own
   (`QueryDungeonIsGetMap`, `QueryDungeonIsGetCompass`, `QueryDungeonIsGetBossKey`); where they are kept was not traced.
   They are **not covered**.

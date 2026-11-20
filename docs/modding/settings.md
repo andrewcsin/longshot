@@ -35,6 +35,7 @@ At most 64 settings. Every setting has:
 | `scope` | no | Where its value is kept: `global`, `profile` (the default) or `save` ([Scopes](#scopes)) |
 | `restart` | no | `true`: it applies at the next start, and its row says so (the mod still reads the new value at once) |
 | `default` | no | Its value until the player changes it (each type's below) |
+| `legacyOption` | no | (Longshot's own system mods only) a `longshot_options.ini` key whose line was this setting before it was the mod's: taken once as its first value ([system mods](system-mods.md#settings-that-were-the-engines)). A toggle, a text or a number; a player's mod naming it is refused |
 
 and the fields of its type (a field of another type is refused, so a typo does not go unnoticed; fields the reader does
 not know are kept for later versions):

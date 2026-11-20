@@ -1,6 +1,6 @@
 /* The game's state as a whole (host/game/state.c): what the game is doing, the map, Link's age, whether a map loads or
    an event plays. The control bridge's samples (host/oot_state_tap.c) and the script runtime's game.state() read here.
-   (hos_main.c's Debug tools, map line and Discord status still read the same flags through flags.h on Link's update.)
+   (hos_main.c's Debug tools, and map line still read the same flags through flags.h on Link's update.)
 
    Made for the acquire phase (host/game/phases.h GAME_PHASE_ACQUIRE: the main thread, between its frames) and cheap
    enough for every frame there: a few bounded guest reads (the flags service's, host/game/flags.h, and EventMgr's slot)
@@ -37,7 +37,7 @@
 
 /* (times, in ns of hos_now_ns, the host's rules before this service) */
 #define GAME_PLAYER_PRESENT_NS 250000000LL     /* Link updated within it: he is in play (hos_main.c hos_oot_player_seen) */
-#define GAME_IN_MAP_NS 90000000000LL           /* within it, a map is still loaded (host/discord_activity.h DISCORD_IN_MAP_NS) */
+#define GAME_IN_MAP_NS 90000000000LL           /* within it, a map is still loaded (a built-in mod's status keeps the place this long) */
 
 typedef enum { GAME_MODE_TITLE, GAME_MODE_LOADING, GAME_MODE_PLAY, GAME_MODE_PAUSED, GAME_MODE_MOVIE } GameMode;
 

@@ -1,15 +1,15 @@
 // What the Discord status says (system/discord, docs/modding/system-mods.md#the-discord-status): the player's template
 // filled in with the place Link is, his age, his hearts and the version. Plain functions of their inputs, no API: main.ts
-// gathers the inputs from the game and hands the result to longshot/presence. This was the engine's own C
+// gathers the inputs from the game, and discord.ts makes Discord's frame of the result. This was the engine's own C
 // (host/discord_activity.c and oot_area_names.c) until the status became a system mod; it is the same rules, byte for
 // byte, and test/golden.json holds what that C said for a table of states.
 //
-// The texts are the player's to write in longshot_options.ini (presence.options() reads the lines; the Insert menu's
-// saves keep them):
-//   discord_text=        the two lines, a template (DEFAULT_TEXT): in a map "Kakariko Village - Adult" over
-//                        "❤️ 2.75/3 · 🕷️ 12 · 💗 2"; with no location (the title screen) the version, "v3.0.0 RC7"
-//   discord_image=       the large picture: an art asset's key of the Discord application, or an https:// link
-//   discord_image_text=  the picture's hover text, a template (DEFAULT_IMAGE_TEXT)
+// The texts are the player's, the mod's settings (mod.json; once longshot_options.ini's discord_*= lines, which each
+// setting's legacyOption carries over once):
+//   text       the two lines, a template (DEFAULT_TEXT): in a map "Kakariko Village - Adult" over
+//              "❤️ 2.75/3 · 🕷️ 12 · 💗 2"; with no location (the title screen) the version, "v3.0.0 RC7"
+//   image      the large picture: an art asset's key of the Discord application, or an https:// link
+//   imageText  the picture's hover text, a template (DEFAULT_IMAGE_TEXT)
 // A template's parts:
 //   {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
 //   {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
@@ -18,11 +18,19 @@
 //   {break}     the end of the first line: what follows is the second, smaller one
 //   {name|text} text (itself a template) when name is not empty; {!name|text} when it is; {{ and }} a brace
 // An empty part takes with it the brackets around it, its extra space and a dash or a middle dot it leaves at a line's
-// end. Discord takes 2 to 128 bytes a line: a shorter line is left out (by the host), a longer one cut at a whole letter.
+// end. Discord takes 2 to 128 bytes a line: a shorter line is left out (discord.ts), a longer one cut at a whole letter.
 //
 // Everything works on UTF-8 bytes, as the C did: the limits (128 bytes a line, the C's buffers) are bytes.
 
-import type { Age, PresenceOptions } from "longshot";
+import type { Age } from "longshot";
+
+/** The player's texts (the mod's settings; null: the default) and when this game started (time.gameStarted()) */
+export interface Options {
+  readonly text: string | null;
+  readonly image: string | null;
+  readonly imageText: string | null;
+  readonly gameStarted: number;
+}
 
 /** UTF-8 bytes, one number (0 to 255) each */
 type Bytes = number[];
@@ -53,11 +61,11 @@ export interface Now {
   readonly heartPieces: number | null;
   /** longshot.version.longshot */
   readonly version: string;
-  /** presence.options() */
-  readonly options: PresenceOptions;
+  /** the player's texts and the game's start */
+  readonly options: Options;
 }
 
-/** The activity handed to presence.set() (a longshot PresenceActivity with every field there) */
+/** What the status says, before Discord's rules (discord.ts discordActivity) */
 export interface Activity {
   readonly details: string;
   readonly state: string;
@@ -73,7 +81,7 @@ export const DEFAULT_IMAGE_TEXT = "Longshot {version} {build}{!version| {commit}
 /** How long Link may go without an update and still be "in a map" (the pause menu, a cutscene, a load), ms */
 export const IN_MAP_MS = 90000;
 
-const BREAK = 0x1e;   // ({break} in a filled template: no text has it, presence.options() having none)
+const BREAK = 0x1e;   // ({break} in a filled template: no setting has it, a text setting having no control character)
 const FIELDS = ["location", "map", "age", "version", "build", "commit", "release", "break", "hearts", "max_hearts",
   "rupees", "skulltulas", "heart_pieces"];
 

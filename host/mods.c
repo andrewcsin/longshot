@@ -166,8 +166,6 @@ typedef struct {
     int package;                            /* (longshot) a manifest mod that is a .lsmod or .zip file */
     int system, required;                   /* (longshot) a system mod (system_mods/, host/modapi/system.c): first in the
                                                list, never moved; required: never off (docs/modding/system-mods.md) */
-    int presence;                           /* (longshot) the Discord status's system mod ("with-presence"): off at the
-                                               start, switched by host/discord_rpc.c alone, never by the tab */
     /* (longshot, the unsafe tier: nx2/mod_sites.py) a manifest mod folder with its own hook sites (sites.toml): its code, hashed
        and accepted as an ExeFS patch is, and built into the game; held back whole while the game is not built with it */
     int sites;
@@ -2405,7 +2403,6 @@ static void put_systems(void) {
         snprintf(m->path, MAX_PATH, "%s", systems[k].path);
         snprintf(m->name, MAX_PATH, "%s", systems[k].id);
         m->id = systems[k].id, m->system = 1, m->required = systems[k].required;
-        m->presence = modrt_system_presence(m->id);
         m->enabled = systems[k].on;
         for (int e = 0; e < list.nmods && !m->required; e++)
             if (!strcmp(list.mods[e].id, m->id)) {
@@ -2413,7 +2410,6 @@ static void put_systems(void) {
                 break;
             }
         if (m->required) m->enabled = 1;
-        if (m->presence) m->enabled = 0;   /* (its transport starts it while Discord answers: modrt_presence_switch) */
     }
     nmods += nsystems;
     sync_tab();   /* (their switches as read: a change from here on is the player's, and only then written) */
@@ -2468,7 +2464,7 @@ static void index_layers(int again) {
     for (int i = 0; i < nmods; i++) {
         Mod *m = &mods[i];
         if (!m->start_enabled) {
-            if (!again && !m->presence) hos_log("mods: %s: off (the Mods tab)", m->name);
+            if (!again) hos_log("mods: %s: off (the Mods tab)", m->name);
             continue;
         }
         if (m->hot_gone) continue;   /* (removed while the game runs: its files are not there to serve) */
@@ -2507,10 +2503,9 @@ static char hot_game_dir[MAX_PATH];
 static void hot_begin(int root_there);
 static void hot_begin_empty(void);
 
-/* (longshot) no mod of the player's, and only system mods that load without one: the Discord status's (system/discord,
-   "with-presence"), found while HOS_DISCORD lets it run. Their rows and their manifests, and nothing of the file layers,
-   the size table, mods.json or modcache/: a system mod serves no file. Each starts when its own switch says so (the
-   Discord status's: host/discord_rpc.c, while a Discord client answers). Also Safe start's, with that mod alone */
+/* (longshot) no mod of the player's, and only system mods that load without one ("always"). Their rows and their
+   manifests, and nothing of the file layers, the size table, mods.json or modcache/: a system mod serves no file. Each
+   starts when its own switch says so. Also Safe start's, with the same mods */
 static void systems_only(void) {
     if (!mods_frozen) {   /* (as hot_begin: the array never moves once a runtime runs, for the first mods hot reload finds) */
         Mod *g = (Mod *)realloc(mods, sizeof *mods * (size_t)(nmods + MODS_LATER));
@@ -2544,13 +2539,13 @@ void hos_mods_init(const char *image_path) {
     if (no_mods && no_mods[0] && strcmp(no_mods, "0")) {
         hos_log("mods: off for this start (HOS_NO_MODS): no mod files or cheats are loaded and the list is left as it is; "
                 "ExeFS patches already built into the game stay in it");
-        /* (longshot) but the Discord status, a setting of every player's that only became a mod: system/discord alone,
-           under its own rules (HOS_DISCORD, the Insert menu's row, a Discord client), no other system mod and none of the
-           player's; mods.json is neither read nor written */
+        /* (longshot) but the system mods that load in a game with no mods ("always": Longshot's own),
+           as in a game with none: no other system mod and none of the player's; mods.json is neither read nor
+           written */
         char safe_dir[MAX_PATH];
         if (!game_folder(safe_dir, sizeof safe_dir)) return;
         snprintf(cache_dir, sizeof cache_dir, "%smodcache/", safe_dir);   /* (named for the resolver; nothing is made there) */
-        modrt_system_scan_presence(safe_dir, system_add);
+        modrt_system_scan_always(safe_dir, system_add);
         if (nsystems) systems_only();
         return;
     }
@@ -2576,7 +2571,7 @@ void hos_mods_init(const char *image_path) {
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
         snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
-        if (nsystems) systems_only();   /* (the Discord status's mod alone: no mod of the player's) */
+        if (nsystems) systems_only();   /* (the "always" system mods alone: no mod of the player's) */
         else if (modrt_tests_on()) modrt_start();   /* (a test run with nothing to test still ends, saying so) */
         hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
@@ -2845,7 +2840,7 @@ static int control_set(const char *id, int on) {
     while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
     for (int i = 0; i < nmods && !done; i++) {
         if (!mods[i].id || strcmp(mods[i].id, id)) continue;
-        if ((!on && mods[i].required) || (on && mods[i].asks) || mods[i].presence) break;   /* (a code mod's warning is the
+        if ((!on && mods[i].required) || (on && mods[i].asks)) break;   /* (a code mod's warning is the
                                                                                                 player's to accept) */
         edit_one(i, on != 0);
         done = 1;   /* (switched; or, a mod that lacks a grant, the prompt asks first, as for the tab's switch) */
@@ -2861,10 +2856,6 @@ static void edit_one(int i, int op) {
         return;
     if (op == 0 && mods[i].required) {
         hos_log("mods: %s is required: it stays on", mods[i].name);
-        return;
-    }
-    if ((op == 0 || op == 1) && mods[i].presence) {   /* (the Discord status's: its switch is the Insert menu's row) */
-        hos_log("mods: %s is switched by the Insert menu's Gameplay > Discord status, and runs while Discord does", mods[i].name);
         return;
     }
     if (op == 1 && mods[i].asks) {

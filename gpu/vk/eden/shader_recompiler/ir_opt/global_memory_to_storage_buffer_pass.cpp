@@ -74,7 +74,7 @@ bool EnvSwitch(const char* name, bool fallback) {
 }
 bool GmLegacy() {
     // (the tracking as before is the default again since v2.0.4: with the port on, v2.0.3 drew Link and the NPCs nearly black
-    // and its lighting wrong (Discord, 11-08; an A/B in Link's house: his face lit with it off, a dark silhouette with it on),
+    // and its lighting wrong (a player's report, 11-08; an A/B in Link's house: his face lit with it off, a dark silhouette with it on),
     // and more draws cost fps. EDEN_NX2_GM_LEGACY=0: the port, for testing)
     static const bool on{EnvSwitch("EDEN_NX2_GM_LEGACY", true)};
     return on;

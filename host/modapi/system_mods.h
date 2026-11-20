@@ -10,8 +10,7 @@
 #define MODRT_SYSTEM_ON 1u        /* on unless the player switched it off */
 #define MODRT_SYSTEM_ALWAYS 2u    /* loads with no mod of the player's too (else: only beside one) */
 #define MODRT_SYSTEM_REQUIRED 4u  /* the player cannot switch it off */
-#define MODRT_SYSTEM_PRESENCE 8u  /* the Discord status's: found while it may run (HOS_DISCORD), started and stopped
-                                     by host/discord_rpc.c while a Discord client answers and its row is on */
+/* (8: reserved, never reused: it was "with-presence", gone 2026-11-20) */
 
 typedef struct ModRtSystemMod {
     const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */
@@ -22,6 +21,22 @@ typedef struct ModRtSystemMod {
 #define MODRT_SYSTEM_MODS 2
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
-    {"discord", "4a9c1f459592326119693d54e1d5a1ce66727bc880965cfdc44577f7d772488b", 8u},   /* "enabled": "with-presence" */
+    {"discord", "8da3664f830d3cb430d57abbf1c6bd98fd5f128b9ba44234d92d464a7f4f6c43", 3u},   /* "enabled": "always" */
     {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u},   /* "enabled": "with-mods" */
+};
+
+/* The local endpoints (longshot/ipc, docs/modding/ipc.md) the system mods declare in their "ipc": the only ones
+   the engine of mods' network opens (host/broker_net.c), whoever asks, the sandbox's broker included. NULL-ended. */
+static const char *const modrt_system_ipc[] = {
+    "unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}",
+    "unix:$XDG_RUNTIME_DIR/app/com.discordapp.Discord/discord-ipc-{0-9}",
+    "unix:$XDG_RUNTIME_DIR/snap.discord/discord-ipc-{0-9}",
+    "unix:$TMPDIR/discord-ipc-{0-9}",
+    "unix:$TMPDIR/app/com.discordapp.Discord/discord-ipc-{0-9}",
+    "unix:$TMPDIR/snap.discord/discord-ipc-{0-9}",
+    "unix:/tmp/discord-ipc-{0-9}",
+    "unix:/tmp/app/com.discordapp.Discord/discord-ipc-{0-9}",
+    "unix:/tmp/snap.discord/discord-ipc-{0-9}",
+    "pipe:discord-ipc-{0-9}",
+    0,
 };

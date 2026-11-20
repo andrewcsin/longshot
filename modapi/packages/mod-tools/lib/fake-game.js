@@ -31,12 +31,12 @@ import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_
 import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
+import { ipcProblem } from "./fake-ipc.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeNative } from "./fake-native.js";
 import { FakeAudio } from "./fake-audio.js";
-import { FakePresence } from "./fake-presence.js";
 import { SourceMaps } from "./source-maps.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
@@ -222,6 +222,25 @@ export function readManifest(modDir) {
   if (saveFlags.problem)
     problems.push(saveFlags.problem);
   problems.push(...manifestProblems(manifest));
+  // (longshot/ipc's endpoints and a setting's legacyOption: Longshot's own built-in mods only, as host/mod_manifest.c)
+  if (manifest.ipc !== undefined) {
+    if (!system)
+      problems.push(`"ipc": local IPC is for Longshot's own built-in mods, for now`);
+    else if (!Array.isArray(manifest.ipc) || !manifest.ipc.length || manifest.ipc.length > 32)
+      problems.push(`"ipc": 1 to 32 endpoint patterns`);
+    else
+      for (const pat of manifest.ipc) {
+        const why = ipcProblem(pat, true);
+        if (why)
+          problems.push(`"ipc": ${JSON.stringify(pat)}: ${why}`);
+      }
+    if (!(Array.isArray(perms) && perms.includes("ipc")))
+      problems.push(`"ipc" needs the permission "ipc"`);
+  } else if ([...(Array.isArray(perms) ? perms : []), ...(manifest.optionalPermissions ?? [])].includes("ipc")) {
+    problems.push(`"permissions": the permission "ipc" needs the endpoints in "ipc"`);
+  }
+  if (!system && Array.isArray(manifest.settings) && manifest.settings.some((x) => x && x.legacyOption !== undefined))
+    problems.push(`"settings": "legacyOption" is for Longshot's own built-in mods`);
   if (problems.length)
     throw new Error(`${file}:\n  ${problems.join("\n  ")}`);
   return { manifest, warnings };
@@ -320,9 +339,11 @@ export class FakeGame {
     this.camera = new FakeCamera(this);
     /** The mod's screen effects (lib/fake-gfx.js): what the renderer would draw, and report() to play the renderer. */
     this.gfx = new FakeGfx(this);
-    /** longshot/presence (system/discord's): what the host would send Discord now (activity), every call (calls), what
-     *  options() gives (setOptions), and whether a Discord client is connected (connected): lib/fake-presence.js */
-    this.presence = new FakePresence();
+    /** longshot_options.ini's lines a system mod's settings were before they were its own ("legacyOption"): taken once,
+     *  at start(), by each such setting with nothing stored (host/modapi/settings.c modrt_settings_migrate) */
+    this.optionsFile = { ...(options.optionsFile ?? {}) };
+    /** longshot/time gameStarted(): when this game started, Unix seconds */
+    this.gameStarted = options.gameStarted ?? 1700000000;
     /** The unsafe tier (lib/fake-unsafe.js): the game's memory and files (the world's), the mod's own sites. */
     this.memory = new FakeMemory();
     this.romfs = new FakeRomfs();
@@ -519,6 +540,11 @@ export class FakeGame {
   /** The fake network (lib/together.js): game.net.server(origin) is a server a test scripts. */
   get net() {
     return this._t.net;
+  }
+
+  /** The fake programs at local endpoints (lib/fake-ipc.js): game.ipc.listen(endpoint, onConnect), for longshot/ipc. */
+  get ipc() {
+    return this._t.ipc;
   }
 
   /** A mod of this game by its id: this one, one addMod added, or a stand-in; null when none. */
@@ -1063,6 +1089,35 @@ export class FakeGame {
     return this._settingValue(s);
   }
 
+  // (a system mod's settings that were lines of longshot_options.ini: each one with nothing stored takes its line once,
+  //  as host/modapi/settings.c modrt_settings_migrate does at the mod's start)
+  _migrateSettings() {
+    if (!this.system)
+      return;
+    for (const s of this._settingDecl.values()) {
+      if (!s.legacyOption || !Object.prototype.hasOwnProperty.call(this.optionsFile, s.legacyOption))
+        continue;
+      let stored = null;
+      try {
+        stored = this._settingsStore.get(s.scope, s.id);
+      } catch {
+        continue;   // (a newer one's file: the store wins)
+      }
+      if (stored !== null)
+        continue;
+      const text = String(this.optionsFile[s.legacyOption]);
+      let v;
+      if (s.type === "toggle")
+        v = text === "0" || text === "false" ? false : text === "1" || text === "true" ? true : undefined;
+      else if (s.type === "number")
+        v = text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : undefined;
+      else
+        v = text;
+      if (v !== undefined && !valueProblem(s, v))
+        this._settingsStore.set(s.scope, s.id, canonical(s, v));
+    }
+  }
+
   // A setting's value: what is stored while it is one of its values, else its default (a newer one's file: the default)
   _settingValue(s) {
     let v = null;
@@ -1184,6 +1239,7 @@ export class FakeGame {
       return this;
     this._ownStarted = true;
     this.started = true;
+    this._migrateSettings();
     const { context, dispatchName, realm } = makeRealm(`mod ${this.manifest.id}`, (op, a, b) => this._bridge(op, a, b));
     this._context = context;
     this._dispatchName = dispatchName;

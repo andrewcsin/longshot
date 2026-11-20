@@ -1,5 +1,5 @@
-/* (longshot) The boss heart containers Link has taken, for the pieces of heart he found (player.state()'s heartPieces, which
-   the Discord status shows; host/oot_heart_containers.c) */
+/* (longshot) The boss heart containers Link has taken, for the pieces of heart he found (player.state()'s heartPieces;
+   host/oot_heart_containers.c) */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

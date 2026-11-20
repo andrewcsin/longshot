@@ -21,7 +21,7 @@ typedef struct { uint32_t major, minor, patch; } ModVersion;
 
 enum { MOD_ID_PART = 64 };   /* bytes of an owner or a name */
 enum { MOD_VERSION_PART_MAX = 65535 };
-enum { MOD_EXPORTS_MAX = 256, MOD_NET_MAX = 64 };   /* names in "exports", origins in "net" */
+enum { MOD_EXPORTS_MAX = 256, MOD_NET_MAX = 64, MOD_IPC_MAX = 32 };   /* names in "exports", origins in "net", patterns in "ipc" */
 
 enum ModDepKind {
     MOD_DEP_REQUIRED,      /* (no prefix) loads after it; does not load without it */
@@ -80,6 +80,9 @@ typedef struct {
     int def_bool;
     double def_num;
     char *def_text, *def_key, *def_pad;
+    char *legacy_option;          /* (system mods only) "legacyOption": the longshot_options.ini key whose line was this
+                                     setting before it was a mod's, taken once as its first value (host/modapi/settings.c
+                                     modrt_settings_migrate); NULL none */
 } ModSetting;
 
 /* The names a keybind's key and its pad button may have (the menu's and longshot/ui's Keybind's): 1 when known */
@@ -132,6 +135,10 @@ typedef struct {
     char **net;                   /* the origins it may reach ("wss://host[:port]", "https://host[:port]", "*"); each is
                                      also a permission "net:<origin>" ("net:*"), required unless optional (spec 9.4) */
     int nnet;
+    char **ipc;                   /* (system mods only, for now) the local endpoints it may connect to: "unix:<path>" and
+                                     "pipe:<name>" patterns (host/ipc_endpoint.h; docs/modding/ipc.md); needs the
+                                     permission "ipc" */
+    int nipc;
     int multiplayer, saves;       /* ModMultiplayer, ModSaves */
     ModSetting *settings;         /* declared settings (section 11.5), in mod.json's order */
     int nsettings;

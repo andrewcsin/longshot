@@ -60,9 +60,9 @@ SCENES = {
     "fire-temple": ("kokiri-start", "Fire Temple", "adult", None, "Fire Temple, adult (heat haze)"),
 }
 DEFAULT_SCENE = "hyrule-field"
-# (what every run sets alike: the cap off, the frame trace the numbers come from, sound at volume 0, no Discord thread,
+# (what every run sets alike: the cap off, the frame trace the numbers come from, sound at volume 0, no built-in mods,
 # the window behind the one in front)
-COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_DISCORD": "0",
+COMMON_ENV = {"HOS_FPS_MAX": "1000", "RX_VK_FRAME_TRACE": "1", "HOS_AUDIO_MUTE": "1", "HOS_SYSTEM_MODS_OFF": "*",
               "HOS_WINDOW_NOACTIVATE": "1"}
 # (the pinned options file's rows set for every run: the title skipped (host/oot_autoload.c: A as the game waits on the title,
 # its file list and its check, the sites menu.buttonWait; by the clock on a build without them), V-Sync Off, frame

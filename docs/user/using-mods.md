@@ -192,8 +192,8 @@ the game refuses such a mod before it loads.
 
 **Script mods run in a sandbox.** A script mod can do only what its permissions let it. While one is on, the game also
 confines itself, on Linux and on Windows: it can read its own folder and write its own folders (saves, caches, logs),
-nothing else of yours, and it has no network of its own. What needs the network or your desktop (the Discord status,
-sending a crash report, opening a link, a mod's granted servers) goes through a small helper process beside the game.
+nothing else of yours, and it has no network of its own. What needs the network or your desktop (sending a crash
+report, opening a link, a mod's granted servers, the Discord status's connection) goes through a small helper process beside the game.
 On Windows the first start with a script mod takes a few seconds longer.
 
 ### Unsafe mods
@@ -305,13 +305,40 @@ It remembers where you left it, its size, its tab and its filters. Its **Corner 
 (`mods: 1.2 ms, 0 faults`) in the top right corner of the screen, always. With its window closed, the inspector costs
 next to nothing.
 
+### The Discord status
+
+Longshot's built-in mod **Discord status** shows "Playing Longshot" in your Discord status, with where Link is, his
+age, hearts, Gold Skulltula tokens and pieces of heart, and the time played, while the Discord app runs on this PC. It
+comes with Longshot and runs in every game, with or without your mods (and in Safe start). While Discord is not
+running it only looks for it every 15 seconds.
+
+Its settings are on its page in the Mods tab (**Mods → Built in → Discord status**):
+
+| Setting | What it sets | Default |
+|---|---|---|
+| **Show what I am playing** | on or off | on |
+| **Status text** | the status's two lines, a template | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
+| **Picture** | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
+| **Picture's text** | the picture's text, shown on hover, a template | `Longshot {version} {build}{!version\| {commit}}` |
+| **Discord application id** | the Discord application: the bold name and its art | Longshot's |
+
+The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{hearts}`, `{max_hearts}`, `{rupees}`,
+`{skulltulas}`, `{heart_pieces}`, `{version}` (v3.0.0), `{build}` (RC7, N486, nothing on a release), `{commit}` and
+`{release}` (all of it, as the menu shows it). `{break}` starts the second line. `{location|...}` shows what is inside
+only when there is a location, `{!location|...}` only when there is none (any field works, and they nest); an empty
+field takes its brackets and spaces with it. Write a brace as `{{`. An empty Text shows only the picture and the time.
+
+Before, the status was the Insert menu's **Gameplay → Discord status** row and the `discord_status=`, `discord_text=`,
+`discord_image=`, `discord_image_text=` and `discord_app_id=` lines of `longshot_options.ini`. The row is gone; at the
+mod's first start each of those lines you had becomes its setting, once (so a status you had turned off stays off), and
+from then on the settings are what counts.
+
 ## Safe start
 
 When a mod stops the game from starting, or you want to check whether a problem comes from a mod, start without mods:
 **Play without mods**, on the version's Mods page in the launcher. It starts the game once with every mod off, without
-changing your list: no mod files, no cheats, no scripts, and no built-in mods either (the mod inspector is off too).
-The Mods tab's first line then says **Safe start**: "Your mods are off". The Discord status, which is not a mod, keeps
-working.
+changing your list: no mod files, no cheats, no scripts, and no built-in mods but the Discord status (the mod inspector is off
+too). The Mods tab's first line then says **Safe start**: "Your mods are off". The Discord status keeps working.
 
 Code that a build put into the game stays in it until the next build: to take a code mod out for good, turn it off and
 build again.

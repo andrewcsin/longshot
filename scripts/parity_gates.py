@@ -77,7 +77,7 @@ WINDOWS = os.name == "nt"
 # The game's settings for a run, over a fresh options file (the test profile's user folder holds none): no window, sound or
 # controller (the test profile and HOS_NO_SDL); the bridge's input alone; no pacing; the cap Uncapped with every frame a 60th
 # of a second of game time, so a press of N frames is the same game time on every PC (as the pipeline tour runs); the smallest
-# output; text at once; no frame generation or Discord; each save request logged (gate 4 needs a save the run wrote). Nothing
+# output; text at once; no frame generation or built-in mods; each save request logged (gate 4 needs a save the run wrote). Nothing
 # here changes what the game does in a frame, only how fast frames come and how big they are.
 BASE_ENV = {
     "HOS_NO_SDL": "1",
@@ -90,7 +90,7 @@ BASE_ENV = {
     "HOS_OUTPUT_RES": "640x360",
     "HOS_RT_POOL_MB": "320",
     "HOS_TEXT_SPEED": "3",
-    "HOS_DISCORD": "0",
+    "HOS_SYSTEM_MODS_OFF": "*",
     "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }

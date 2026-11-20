@@ -38,7 +38,18 @@ extern "C" {
 #define BNET_SEND_SLACK 2u                  /* the engine closes a WebSocket past BNET_RATE * this in its own second (the game
                                                refuses past BNET_RATE first; the two seconds are not aligned) */
 
-enum { BNET_FETCH = 0, BNET_WEBSOCKET = 1 };
+/* ---- longshot/ipc's limits (docs/modding/ipc.md), per mod: a local endpoint (host/ipc_endpoint.h) ---- */
+#define BNET_IPC_CONNECTIONS 4              /* local connections open at once (beside the network's) */
+#define BNET_IPC_MESSAGE_MAX 65536u         /* bytes of one send, and of one DATA the engine reads */
+#define BNET_IPC_RATE 262144u               /* bytes a second, each way */
+#define BNET_IPC_CONNECTS 40                /* connect attempts ... */
+#define BNET_IPC_CONNECTS_WINDOW_MS 10000u  /* ... in this many ms */
+#define BNET_IPC_PATTERNS_MAX 32            /* patterns one mod may be granted (its manifest's "ipc") */
+#define BNET_IPC_TIMEOUT_MS 2000u           /* a connect waits this long when the open gives no timeout */
+
+/* BNET_IPC: a local endpoint (longshot/ipc): its url is the endpoint ("unix:$XDG_RUNTIME_DIR/app-ipc-0", "pipe:x"),
+   its bytes move both ways as DATA (always binary) and SEND, and CLOSED ends it. It needs no TLS library */
+enum { BNET_FETCH = 0, BNET_WEBSOCKET = 1, BNET_IPC = 2 };
 
 /* Results (a BNetEvent's result; NetError's reason in the script) */
 enum {
@@ -65,8 +76,8 @@ typedef struct BNetLink BNetLink;
 int bnet_available(void);
 
 /* The link: the broker's net channel in a run the sandbox set out to confine (bnet_use_broker), else the in-process engine
-   on a thread of its own (started here; libcurl's protocols are checked and libcurl initialised at the first). NULL when
-   neither can be had.
+   on a thread of its own (started here, with no TLS library too: longshot/ipc's local connections need none, and a fetch
+   or a WebSocket is then refused "unavailable" at its open). NULL when neither can be had.
    A link may be opened again after one was closed or died */
 BNetLink *bnet_link_open(void);
 /* Lets the link go, at once: it never waits for the engine or its connections. The engine sees the link closed at its
@@ -78,15 +89,18 @@ int bnet_shutdown(void);
 
 /* What one mod may reach: its granted origins ("wss://host[:port]", "https://host[:port]", lower case, as the manifest
    writes them), whether it holds net:* (any origin) and net.lan. n == 0 with any == 0: the mod has none (its connections
-   are closed). Replaces what the mod had. 1 sent */
-int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n);
+   are closed), and its local endpoints (longshot/ipc: the patterns of its manifest's "ipc", host/ipc_endpoint.h; nipc 0:
+   none). Replaces what the mod had. 1 sent */
+int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n, const char *const *ipc,
+               int nipc);
 
 /* A connection for a mod: conn is the game's number for it (unique while it lives, never 0). kind BNET_FETCH: method
    ("GET"...), headers ("name: value\n" lines, may be NULL), body (may be NULL), timeout_ms (whole request). BNET_WEBSOCKET:
    protocols ("a, b", may be NULL), timeout_ms (the handshake). 1 sent; the answer is a BNET_EV_OPENED event */
 int bnet_open(BNetLink *l, uint32_t mod, uint32_t conn, int kind, const char *url, const char *method, const char *headers,
               const char *protocols, const uint8_t *body, size_t body_len, uint32_t timeout_ms);
-/* A WebSocket message (binary or text: text is UTF-8 the game checked): 1 sent (queued by the engine, in order) */
+/* A WebSocket message (binary or text: text is UTF-8 the game checked), or a local connection's bytes (binary): 1 sent
+   (queued by the engine, in order; a local connection's before it is connected too) */
 int bnet_send(BNetLink *l, uint32_t conn, int binary, const uint8_t *data, size_t n);
 /* Closes a connection (a WebSocket with code and reason; a fetch is abandoned). A BNET_EV_CLOSED follows */
 int bnet_close(BNetLink *l, uint32_t conn, int code, const char *reason);
@@ -157,6 +171,19 @@ int bnet_header_keep(const char *line, size_t n, char *out, size_t cap);
 void bnet_rate_roll(uint64_t *window, uint64_t used[2], uint64_t now);
 /* Whether the engine lets a WebSocket send n more bytes after used in its second (BNET_RATE * BNET_SEND_SLACK) */
 int bnet_send_allowed(uint64_t used, size_t n);
+
+/* (longshot/ipc) An endpoint as the engine reaches it (host/ipc_endpoint.h): "unix:" a path, its variable put in from the
+   environment, into path; "pipe:" a name as \\.\pipe\<name> (Windows). BNET_OK, BNET_E_UNAVAILABLE (a variable unset,
+   empty or not an absolute path; unix: on Windows, pipe: elsewhere) or BNET_E_FAILED (not an endpoint, or too long for a
+   socket's path), with why */
+int bnet_ipc_resolve(const char *endpoint, char *path, size_t cap, char *why, size_t wcap);
+/* (longshot/ipc) Whether the engine opens this endpoint at all: one of the patterns this build's system mods declare
+   (host/modapi/system_mods.h modrt_system_ipc, generated from modapi/system/), whatever a grant says */
+int bnet_ipc_allowed(const char *endpoint);
+#ifdef BNET_IPC_TEST
+/* (tests/broker_net_test.c only) a pattern the engine opens beside the build's */
+void bnet_ipc_allow_test(const char *pattern);
+#endif
 
 /* The URL a redirect's Location names (absolute, "//host/...", "/path", or relative to base): 1, or 0 when it does not fit */
 int bnet_url_join(const char *base, const char *loc, char *out, size_t cap);

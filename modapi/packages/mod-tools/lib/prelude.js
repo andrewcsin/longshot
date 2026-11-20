@@ -712,6 +712,12 @@
       netSend: (id, data) => ask("netSend", String(id), JSON.stringify(bytesOf(data))),
       netClose: (id, code, reason) => ask("netClose", String(id), JSON.stringify({ code, reason })),
       netLimits: () => ask("netLimits", "", ""),
+      ipcConnect: (endpoint) => ask("ipcConnect", endpoint, ""),
+      ipcSend: (id, bytes) => ask("ipcSend", String(id), JSON.stringify(Array.from(bytes))),
+      ipcClose: (id) => ask("ipcClose", String(id), ""),
+      ipcConnected: (id) => ask("ipcConnected", String(id), ""),
+      ipcLimits: () => ask("ipcLimits", "", ""),
+      ipcPid: () => ask("ipcPid", "", ""),
       workerStart: (path) => ask("workerStart", path, ""),
       workerPost: (id, value) => ask("workerPost", String(id), checked(value, "worker post()'s value", WORKER_LIMITS)),
       workerStop: (id) => ask("workerStop", String(id), ""),
@@ -779,6 +785,8 @@
     // together:deliver: [kind, a, b, c, d]
     if (p[0] === "net-message" && p[3] !== null)
       p[3] = new Uint8Array(p[3]);
+    if (p[0] === "ipc-data")
+      p[2] = new Uint8Array(p[2]);
     try {
       if (tg.deliver)
         tg.deliver(p[0], p[1], p[2], p[3], p[4]);

@@ -1,6 +1,6 @@
 /* Link (host/game/player.c), read-only: whether he is in play, where he stands, which way he faces, his life and rupees.
    The control bridge's samples (host/oot_state_tap.c) and the script runtime's player.state() read here. (hos_main.c's
-   Discord status and performance pose still read the same flags and offset on Link's update.)
+   performance pose still read the same flags and offset on Link's update.)
 
    Made for the acquire phase (host/game/phases.h GAME_PHASE_ACQUIRE) as host/game/state.h is: bounded guest reads, no
    lock, no allocation, no call into the game, any thread. Link's actor is the one his last update handed the host

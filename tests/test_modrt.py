@@ -72,7 +72,7 @@ def build(cc, out):
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
-            "host/modapi/system.c", "host/modapi/presence.c", "host/discord_activity.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
+            "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c", "host/modapi/testing.c", "host/modapi/watch.c", "host/mod_watch.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
@@ -2416,99 +2416,301 @@ def check_system(exe, tmp, c):
 
 
 
-# ---- the Discord status's system mod and longshot/presence (host/modapi/presence.c, loader.c modrt_presence_switch) ----
+# ---- "always" system mods: in a game with no mods, in Safe start, and HOS_SYSTEM_MODS_OFF (host/modapi/system.c) ----
 
-PRESENCE_MAIN = r"""import presence from "longshot/presence";
-import { PermissionError, LimitError } from "longshot";
-import { update } from "longshot/game";
-import log from "longshot/log";
-const o = presence.options();
-log.info("options " + JSON.stringify(o));
-log.info("set " + presence.set({ details: "Kakariko Village - Adult", state: "a", largeImage: "longshot",
-  largeText: "Longshot v3.0.0", startTimestamp: o.gameStarted }));
-try { presence.set({ details: "x".repeat(1025) }); } catch (e) { log.info("long " + e.name + " " + (e instanceof LimitError)); }
-let n = 0;
-update.on(() => { if (++n === 2) { presence.clear(); log.info("cleared"); } });
-"""
-
-PRESENCE_ASKS = r"""import presence from "longshot/presence";
-import log from "longshot/log";
-log.info("started anyway");
-presence.set({ details: "spoofed" });
+ALWAYS_MAIN = r"""import log from "longshot/log";
+log.info("always here");
 """
 
 
-def check_presence(exe, tmp, c):
-    game = tmp / "pgame"
+def check_system_always(exe, tmp, c):
+    game = tmp / "game-always"
     cache = game / "modcache"
     cache.mkdir(parents=True)
-    disc = write_mod(game / "system_mods" / "disc", PRESENCE_MAIN, {
-        "id": "system/disc", "name": "Disc", "permissions": ["state.read", "presence"],
-        "system": {"enabled": "with-presence"}}, imports=False)
-    sha = tree_hash(disc)
-    env = {"HOS_DISCORD": "1"}
-    boot = ["presencehook 1", "presenceopt discord_text={location}", "presenceopt discord_image=", "systrust disc %s 8" % sha,
-            "sysscan %s/ 0" % game, "syspresence system/disc", "listed system/disc 0 - -", "resolve %s" % cache, "start"]
-    lines = drive(exe, boot + ["frames 3", "running", "tab system/disc"], env=env)
-    all_ = "\n".join(lines)
-    c.true("presence: with no mod of the player's, the Discord status's system mod is found (off at the start)",
-           "sysadd system/disc 0 0" in lines and "syspresence system/disc 1" in lines, all_)
-    c.true("presence: before a Discord client answers it does not run, and no phase is hooked for it (gate 5)",
-           "phases 0" in lines and not mod_lines(lines, "system/disc") and not any(l.startswith("presence ") for l in lines),
-           all_)
-    c.true("presence: its row says what starts it", any(l.startswith("tab ") and "Runs while Discord runs on this PC" in l
-                                                         for l in lines), all_)
-    c.true("presence: HOS_DISCORD=0, not even looked at", "sysscan 0" in drive(
-        exe, ["systrust disc %s 8" % sha, "sysscan %s/ 0" % game], env={"HOS_DISCORD": "0"}), "")
-
-    # a Discord client answers: the transport switches it on, it starts at the next frame and keeps its activity
-    lines = drive(exe, boot + ["frames 2", "presenceswitch 1", "frames 4", "running", "presenceswitch 0", "frames 3",
-                               "running"], env=env)
-    all_ = "\n".join(lines)
-    logs = mod_lines(lines, "system/disc")
-    c.true("presence: switched on by the transport, it starts and options() has the player's lines and the start",
-           any(l.startswith("options ") and '"text":"{location}"' in l and '"image":""' in l and '"imageText":null' in l
-               and '"gameStarted":1700000000' in l for l in logs), all_)
-    c.true("presence: set() hands the activity whole to the host, and answers whether Discord is connected",
-           "presence set Kakariko Village - Adult|a|longshot|Longshot v3.0.0|1:1700000000" in lines and "set true" in logs,
-           all_)
-    c.true("presence: a text over 1,024 bytes is a LimitError, not cut", "long LimitError true" in logs and
-           not any(l.startswith("presence set x") for l in lines), all_)
-    c.true("presence: clear()", "presence clear" in lines and "cleared" in logs, all_)
-    c.true("presence: switched off by the transport (Discord gone, or the row off), it stops",
-           any("system/disc stopped: Discord is not running, or its status is off" in l for l in lines), all_)
-
-    # the switch asked before the start listed the rows: kept, and applied once they are
-    lines = drive(exe, ["presencehook 1", "presenceswitch 1", "systrust disc %s 8" % sha, "sysscan %s/ 0" % game,
-                        "listed system/disc 0 - -", "resolve %s" % cache, "start", "frames 3"], env=env)
-    c.true("presence: a Discord client that answered before the mods were listed still starts it",
-           any(l.startswith("presence set Kakariko") for l in lines), "\n".join(lines))
-
-    # Safe start (HOS_NO_MODS=1, host/mods.c): the Discord status's mod alone, under its own rules; no other system mod, and
-    # a folder no build installed not even named
+    alw = write_mod(game / "system_mods" / "alw", ALWAYS_MAIN, {
+        "id": "system/alw", "name": "Alw", "permissions": [], "system": {"enabled": "always"}}, imports=False)
     insp = write_mod(game / "system_mods" / "insp", INSPECTOR_MAIN, {
         "id": "system/insp", "name": "Insp", "permissions": ["mods.inspect", "mods.control"],
-        "system": {"enabled": "always"}}, imports=False)
+        "system": {"enabled": "with-mods"}}, imports=False)
     write_mod(game / "system_mods" / "copied", PLAYER_MAIN, {"id": "system/copied"}, imports=False)
-    safe = ["presencehook 1", "systrust disc %s 8" % sha, "systrust insp %s 3" % tree_hash(insp), "sysscansafe %s/" % game]
-    lines = drive(exe, safe + ["listed system/disc 0 - -", "resolve %s" % cache, "start", "presenceswitch 1", "frames 3"],
-                  env=env)
+    trust = ["systrust alw %s 3" % tree_hash(alw), "systrust insp %s 1" % tree_hash(insp)]
+    lines = drive(exe, trust + ["sysscan %s/ 0" % game, "listed system/alw 1 - -", "resolve %s" % cache, "start", "frames 2"])
     all_ = "\n".join(lines)
-    c.true("Safe start: the Discord status's mod alone is found, and runs when Discord answers",
-           "sysscan 1" in lines and "sysadd system/disc 0 0" in lines and not any("sysadd system/insp" in l for l in lines)
-           and any(l.startswith("presence set Kakariko") for l in lines), all_)
+    c.true("always: with no mod of the player's, an \"always\" system mod is found and runs, a with-mods one is not looked at",
+           "sysscan 1" in lines and "sysadd system/alw 1 0" in lines and not any("sysadd system/insp" in l for l in lines)
+           and "always here" in mod_lines(lines, "system/alw"), all_)
+    # Safe start (HOS_NO_MODS=1, host/mods.c): the "always" system mods alone, as a game with no mods; a folder no build
+    # installed not even named
+    lines = drive(exe, trust + ["sysscansafe %s/" % game, "listed system/alw 1 - -", "resolve %s" % cache, "start", "frames 2"])
+    all_ = "\n".join(lines)
+    c.true("Safe start: the \"always\" system mods alone are found, and run",
+           "sysscan 1" in lines and "sysadd system/alw 1 0" in lines and not any("sysadd system/insp" in l for l in lines)
+           and "always here" in mod_lines(lines, "system/alw"), all_)
     c.true("Safe start: a system_mods/ folder no build installed is not even named",
            not any("system_mods/copied" in l for l in lines), all_)
-    c.true("Safe start with HOS_DISCORD=0: nothing at all", "sysscan 0" in drive(exe, safe, env={"HOS_DISCORD": "0"}), "")
+    # HOS_SYSTEM_MODS_OFF: the system mods it names (or every one, "*") not looked at this run
+    off = lambda v, n: drive(exe, trust + ["sysscan %s/ %d" % (game, n)], env={"HOS_SYSTEM_MODS_OFF": v})
+    c.true("HOS_SYSTEM_MODS_OFF=alw: that one is not looked at, in a game with no mods nothing is", "sysscan 0" in off("alw", 0), "")
+    got = off("x, alw", 1)
+    c.true("HOS_SYSTEM_MODS_OFF=x, alw: with a mod of the player's, the others still are",
+           "sysscan 1" in got and any("sysadd system/insp" in l for l in got) and not any("sysadd system/alw" in l for l in got),
+           "\n".join(got))
+    c.true("HOS_SYSTEM_MODS_OFF=*: no system mod at all (the parity gates' runs)", "sysscan 0" in off("*", 1), "")
+    c.true("HOS_SYSTEM_MODS_OFF=*, Safe start: nothing at all",
+           "sysscan 0" in drive(exe, trust + ["sysscansafe %s/" % game], env={"HOS_SYSTEM_MODS_OFF": "*"}), "")
 
-    # the permission is system-only: a mod the player installs that lists it never starts, granted or not
-    q = write_mod(tmp / "mods" / "local" / "pq", PRESENCE_ASKS, {"id": "local/pq", "permissions": ["presence"]}, imports=False)
-    lines = drive(exe, ["presencehook 1", "found %s local/pq 0" % q, 'listed local/pq 1 - ["presence"]', "resolve %s" % cache,
-                        "start", "frames 3", "running", "tab local/pq"], env=env)
-    all_ = "\n".join(lines)
-    c.true("presence: a player's mod asking for presence never starts, and says why",
-           "running" in lines and not mod_lines(lines, "local/pq") and not any(l.startswith("presence ") for l in lines) and
-           any(l.startswith("tab ") and "only Longshot's built-in mods may hold" in l for l in lines), all_)
+
+# ---- longshot/ipc (host/modapi/net.c's section, over the network engine host/broker_net.c on its in-process link): a fake
+# program on a Unix socket in a short folder (the queue's TMPDIR is too long for a socket's path), $XDG_RUNTIME_DIR pointed
+# at it. The engine opens only endpoints a system mod of this build declares (host/modapi/system_mods.h: system/discord's),
+# so the test's endpoints are discord-ipc-N ones ----
+
+IPC_MAIN = r"""import ipc from "longshot/ipc";
+import { gameStarted } from "longshot/time";
+import log from "longshot/log";
+const t = (name, f) => { try { log.info(name + " = " + f()); } catch (e) {
+  log.info(name + " ! " + e.name + (e.permission ? " " + e.permission : "")); } };
+const dec = (b) => String.fromCharCode(...b);
+const enc = (s) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
+const at = (n) => "unix:$XDG_RUNTIME_DIR/discord-ipc-" + n;
+log.info("started " + typeof gameStarted() + " " + (gameStarted() > 1600000000) + " " + (gameStarted() === gameStarted()));
+log.info("limits " + JSON.stringify(ipc.limits) + " pid " + (ipc.pid > 0));
+t("undeclared", () => ipc.connect(at(5)));
+t("elsewhere", () => ipc.connect("unix:/etc/passwd"));
+t("not an endpoint", () => ipc.connect("unix:../x"));
+t("a range", () => ipc.connect("unix:$XDG_RUNTIME_DIR/discord-ipc-{0-3}"));
+t("not a string", () => ipc.connect(3));
+let round = 0;
+function open() {
+  const c = ipc.connect(at(0));
+  log.info("send early " + c.send(enc("hello" + round)) + " connected " + c.connected());
+  c.data.on((b) => {
+    log.info("data " + dec(b) + " connected " + c.connected());
+    if (dec(b).startsWith("echo:hello")) c.send(enc("bye"));
+  });
+  c.closed.on((e) => {
+    log.info("closed " + e.error + " send " + c.send(enc("x")) + " connected " + c.connected());
+    if (++round < 2) open(); else rest();
+  });
+}
+open();
+function rest() {
+  const none = ipc.connect(at(1));
+  none.closed.on((e) => log.info("nothing there " + e.error));
+  const held = [none, ipc.connect(at(2)), ipc.connect(at(2)), ipc.connect(at(2))];
+  t("fifth", () => ipc.connect(at(3)));
+  t("too big", () => held[1].send(new Uint8Array(65537)));
+  let sent = 0;
+  try { for (let i = 0; i < 6; i++) { held[1].send(new Uint8Array(60000)); sent++; } } catch (e) { log.info("rate " + sent + " " + e.name); }
+  t("not bytes", () => held[1].send("text"));
+  held[1].close();
+  t("stale send", () => held[1].send(enc("x")));
+  t("stale connected", () => held[1].connected());
+  held[1].close();
+  log.info("closed twice: nothing");
+  for (const h of held.slice(1)) h.close();   // (not none: its closed is still to come)
+  let made = 0;
+  try { for (let i = 0; i < 60; i++) { ipc.connect(at(2)).close(); made++; } } catch (e) { log.info("attempts " + made + " " + e.name); }
+}
+"""
+
+
+class IpcPeer:
+    """Fake programs on Unix sockets: discord-ipc-0 echoes what comes ("echo:" before it) and closes at "bye";
+    discord-ipc-2 accepts and holds; nothing listens at discord-ipc-1"""
+
+    def __init__(self, folder):
+        import socket
+        import threading
+        self.folder = folder
+        self.stop = False
+        self.got = []
+        self.socks = []
+        self.threads = []
+        for name, echo in (("discord-ipc-0", True), ("discord-ipc-2", False)):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(os.path.join(folder, name))
+            s.listen(16)
+            s.settimeout(0.2)
+            self.socks.append(s)
+            th = threading.Thread(target=self.serve, args=(s, echo), daemon=True)
+            th.start()
+            self.threads.append(th)
+
+    def serve(self, s, echo):
+        import threading
+        while not self.stop:
+            try:
+                conn, _ = s.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self.one, args=(conn, echo), daemon=True).start()
+
+    def one(self, conn, echo):
+        conn.settimeout(0.2)
+        while not self.stop:
+            try:
+                b = conn.recv(65536)
+            except OSError:
+                continue
+            if not b:
+                break
+            self.got.append(b)
+            if echo and b == b"bye":
+                break
+            if echo:
+                conn.sendall(b"echo:" + b)
+        conn.close()
+
+    def close(self):
+        self.stop = True
+        for s in self.socks:
+            s.close()
+
+
+def short_dir():
+    """A folder for sockets whose paths fit a sockaddr_un (108 bytes), whatever TMPDIR the queue gives"""
+    return tempfile.mkdtemp(prefix="lsi", dir="/tmp")
+
+
+def system_game(tmp, name, main, manifest):
+    game = tmp / ("game-" + name)
+    (game / "modcache").mkdir(parents=True)
+    folder = write_mod(game / "system_mods" / name, main, manifest, imports=False)
+    return game, folder
+
+
+def check_ipc(exe, tmp, c):
+    sock = short_dir()
+    peer = IpcPeer(sock)
+    try:
+        game, folder = system_game(tmp, "ipct", IPC_MAIN, {
+            "id": "system/ipct", "name": "Ipct", "permissions": ["ipc"], "system": {"enabled": "always"},
+            "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-3}"]})
+        cmds = ["user %s" % (tmp / "user"), "systrust ipct %s 3" % tree_hash(folder), "sysscan %s/ 0" % game,
+                "listed system/ipct 1 - -", "resolve %s" % (game / "modcache"), "start"]
+        for _ in range(150):
+            cmds += ["frames 1", "sleepms 20"]
+        lines = drive(exe, cmds, timeout=120, env={"XDG_RUNTIME_DIR": sock})
+    finally:
+        peer.close()
+        shutil.rmtree(sock, ignore_errors=True)
+    logs = mod_lines(lines, "system/ipct")
+    all_ = "\n".join(l for l in lines if "ipct" in l) or "\n".join(lines[-40:])
+    c.true("ipc: time.gameStarted() is a whole second of the game's start, the same each time", "started number true true" in logs, all_)
+    c.true("ipc: the limits and the pid", 'limits {"connections":4,"messageBytes":65536,"bytesPerSecond":262144,'
+           '"connectsPer10s":40} pid true' in logs, all_)
+    c.true("ipc: an endpoint the manifest does not declare is PermissionError (permission ipc)",
+           "undeclared ! PermissionError ipc" in logs and "elsewhere ! PermissionError ipc" in logs, all_)
+    c.true("ipc: not an endpoint, a pattern's range, not a string: ArgumentError",
+           "not an endpoint ! ArgumentError" in logs and "a range ! ArgumentError" in logs and
+           "not a string ! ArgumentError" in logs, all_)
+    c.true("ipc: a send before it is connected is queued and reaches the program, in order",
+           "send early true connected false" in logs and b"hello0" in peer.got and b"hello1" in peer.got, all_)
+    c.true("ipc: the program's bytes arrive as data, connected() true", "data echo:hello0 connected true" in logs, all_)
+    c.true("ipc: the program closing it: closed with error null, then send() false and connected() false",
+           logs.count("closed null send false connected false") == 2, all_)
+    c.true("ipc: connected again after it closed (a reconnect)", "data echo:hello1 connected true" in logs, all_)
+    c.true("ipc: nothing listening: closed with error failed", "nothing there failed" in logs, all_)
+    c.true("ipc: a fifth connection at once is LimitError", "fifth ! LimitError" in logs, all_)
+    c.true("ipc: a send over 65,536 bytes is LimitError", "too big ! LimitError" in logs, all_)
+    c.true("ipc: more than 262,144 bytes in a second is LimitError (4 sends of 60,000 pass)", "rate 4 LimitError" in logs, all_)
+    c.true("ipc: a send of anything but a Uint8Array is ArgumentError", "not bytes ! ArgumentError" in logs, all_)
+    c.true("ipc: after close() (its release) the handle is stale, and a second close() does nothing",
+           "stale send ! StaleHandleError" in logs and "stale connected ! StaleHandleError" in logs and
+           "closed twice: nothing" in logs, all_)
+    c.true("ipc: 40 connect attempts in 10 s, then LimitError", "attempts 34 LimitError" in logs, all_)
+    c.true("ipc: no fault", not any(l.startswith("LOG 1 ") and "system/ipct" in l and "fault" in l for l in lines), all_)
+
+    # a player's mod with "ipc" or the permission: refused by the manifest reader (system mods only, for now)
+    for name, man in (("ipa", {"permissions": ["ipc"], "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}"]}),
+                      ("ipb", {"permissions": ["ipc"]})):
+        q = write_mod(tmp / "mods" / "local" / name, IPC_MAIN, {"id": "local/" + name, **man}, imports=False)
+        lines = drive(exe, ["found %s local/%s 0" % (q, name), "listed local/%s 1 - [\"ipc\"]" % name,
+                            "resolve %s" % (tmp / ("cache-" + name)), "start", "frames 3", "running"])
+        c.true("ipc: a player's mod naming %s never starts" % ("\"ipc\"" if "ipc" in man else "the permission"),
+               not mod_lines(lines, "local/" + name), "\n".join(lines))
+
+
+# ---- system/discord itself in the runtime: what it costs while no Discord runs (it is "always": every game runs it),
+# and its settings that were longshot_options.ini's lines (legacyOption, host/modapi/settings.c) ----
+
+def discord_game(tmp):
+    game = tmp / "game-discord"
+    (game / "modcache").mkdir(parents=True)
+    folder = game / "system_mods" / "discord"
+    folder.mkdir(parents=True)
+    src = ROOT / "modapi" / "system" / "discord"
+    shutil.copy(src / "mod.json", folder / "mod.json")
+    shutil.copytree(src / "dist", folder / "dist")
+    return game, folder
+
+
+def check_discord_idle(exe, tmp, c):
+    game, folder = discord_game(tmp)
+    sock = short_dir()   # (an empty runtime folder: no Discord there)
+    boot = ["user %s" % (tmp / "user"), "systrust discord %s 3" % tree_hash(folder), "sysscan %s/ 0" % game,
+            "listed system/discord 1 - -", "resolve %s" % (game / "modcache"), "start"]
+    sweep = []
+    for _ in range(120):   # (its first sweep: an attempt after another, each answered by the engine's thread)
+        sweep += ["frames 1", "sleepms 5"]
+    idle = ["heapused", "frames 1", "cost"] + ["frames 1"] * 600 + ["cost", "timeframes 20000"]
+    try:
+        lines = drive(exe, boot + sweep + idle + ["advance 16"] + sweep + ["heapused"], timeout=120,
+                      env={"XDG_RUNTIME_DIR": sock})
+    finally:
+        shutil.rmtree(sock, ignore_errors=True)
+    logs = mod_lines(lines, "system/discord")
+    all_ = "\n".join(logs) or "\n".join(lines[-40:])
+    c.true("discord: \"always\": with no mod of the player's it is found, and runs",
+           "sysadd system/discord 1 0" in lines and any("started system/discord" in l for l in lines), "\n".join(lines[:40]))
+    c.true("discord: no Discord: a sweep, said once", logs.count("Discord: no Discord client is running; trying again every 15 s")
+           == 1, all_)
+    heaps = [int(l.split()[2]) for l in lines if l.startswith("heapused system/discord ")]
+    costs = [l.split() for l in lines if l.startswith("cost system/discord ")]
+    c.true("discord: its heap and its frames measured", len(heaps) == 2 and len(costs) == 2, "\n".join(lines[-20:]))
+    if len(heaps) == 2 and len(costs) == 2:
+        print("system/discord idle (no Discord): heap %d KB after the first sweep, %d KB after the second; a frame with "
+              "nothing due: last %d ns, average %d ns of CPU (cost lines: %s | %s)"
+              % (heaps[0] >> 10, heaps[1] >> 10, int(costs[1][2]), int(costs[1][3]), " ".join(costs[0][2:]),
+                 " ".join(costs[1][2:])))
+        # (the whole frame step with it, against the same step in a game with no mod at all)
+        bare = drive(exe, ["user %s" % (tmp / "user-bare"), "start", "timeframes 20000"], timeout=120)
+        with_ = [int(l.split()[2]) for l in lines if l.startswith("timeframes ")]
+        without = [int(l.split()[2]) for l in bare if l.startswith("timeframes ")]
+        if with_ and without:
+            print("system/discord idle: a frame step with it %.0f ns, with no mod %.0f ns (20,000 frames each, the "
+                  "harness's host)" % (with_[0] / 20000, without[0] / 20000))
+        c.true("discord: idle, its heap stays under 1 MB and does not grow across sweeps",
+               heaps[0] < (1 << 20) and heaps[1] < heaps[0] + (64 << 10), str(heaps))
+        c.true("discord: idle, a frame with nothing due costs under 20 us of its CPU on average", int(costs[1][3]) < 20000,
+               " ".join(costs[1]))
+
+    # a player's old discord_status=0 (longshot_options.ini): its setting enabled takes it once, and no connection is
+    # tried; the store wins after
+    ini = tmp / "longshot_options.ini"
+    ini.write_text("game_frame_rate_cap=2\ndiscord_status=0\ndiscord_text={map}\n", encoding="utf-8")
+    sock = short_dir()
+    try:
+        lines = drive(exe, ["optionsfile %s" % ini] + boot + sweep + ["setting system/discord 0", "setting system/discord 1",
+                                                                       "setting system/discord 2", "flush"],
+                      timeout=120, env={"XDG_RUNTIME_DIR": sock})
+        ini.write_text("discord_status=1\ndiscord_text={rupees}\n", encoding="utf-8")   # (changed since: not read again)
+        again = drive(exe, ["optionsfile %s" % ini] + boot + ["frames 2", "setting system/discord 0",
+                                                              "setting system/discord 1"], timeout=60,
+                      env={"XDG_RUNTIME_DIR": sock})
+    finally:
+        shutil.rmtree(sock, ignore_errors=True)
+    logs = mod_lines(lines, "system/discord")
+    sets = [l for l in lines if l.startswith("setting ")]
+    c.true("discord: discord_status=0 carried over: off, and no sweep", sets and sets[0].endswith(" false") and
+           not any("no Discord client" in l for l in logs), "\n".join(sets + logs))
+    c.true("discord: discord_text= carried over as its text", len(sets) > 1 and sets[1].endswith("{map}"), "\n".join(sets))
+    c.true("discord: a line not there (discord_image=) leaves its default", len(sets) > 2 and sets[2].endswith("longshot"),
+           "\n".join(sets))
+    sets = [l for l in again if l.startswith("setting ")]
+    c.true("discord: carried over once: what was stored then wins over the line at the next start",
+           len(sets) == 2 and sets[0].endswith(" false") and sets[1].endswith("{map}"), "\n".join(again[-10:]))
 
 
 # ---- the unsafe tier: longshot/memory, longshot/romfs, longshot/hooks (host/modapi/memory.c, hooks.c) ----
@@ -3042,7 +3244,7 @@ def main():
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
-                      check_timers, check_perms, check_switches, check_system, check_presence, check_unsafe, check_audio,
+                      check_timers, check_perms, check_switches, check_system, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:

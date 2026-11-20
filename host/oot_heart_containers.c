@@ -1,5 +1,5 @@
-/* (longshot) The pieces of heart Link has found: player.state()'s heartPieces (host/modapi/services_game.c), which the
-   Discord status shows ({heart_pieces}: modapi/system/discord/src/status.ts).
+/* (longshot) The pieces of heart Link has found: player.state()'s heartPieces (host/modapi/services_game.c), which a
+   built-in mod's status shows.
 
    The game keeps the pieces Link holds, 0 to 3 (four make a heart: host/hos_main.c counts them in his pouch), and nothing
    that counts the ones he found. The total comes from his hearts instead: he starts with 3, each boss heart container he
@@ -112,7 +112,7 @@ int heart_pieces_total(int max_life, int containers, int held) {
     return total >= 0 && total <= 99 ? total : -1;
 }
 
-#ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
+#ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_heart_containers.py compiles the readers above alone) */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

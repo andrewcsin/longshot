@@ -9,10 +9,8 @@ running:
   sender's pid vouched for by the kernel (SO_PASSCRED), the peer gone, and nothing to read;
 - host/json_keys.h: top-level keys decoded ("\\u0063md" is "cmd"), every malformed document refused (trailing text, a bad
   escape, a lone surrogate, a control character, a leading zero, nesting too deep);
-- Discord's frames: the handshake with a client id of digits only and nothing else, pinned to the first id; SET_ACTIVITY
-  and nothing else of the RPC's commands, by any spelling of "cmd" and not twice; Pong and Close passed; Ping, an unknown
-  opcode and an oversized frame refused; from Discord, anything within the size; a stream cut into one-byte pieces put back
-  together, and a header naming a frame too long refused;
+- the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), reserved: named in no
+  enum, served by neither broker, never reused;
 - what the broker opens: https links under its prefixes only; folders and .txt/.json/.log files under its roots only;
 - whom it serves: a pid in the game's tree only; a crash report only a plain file under 8 MiB, three a run, one at a time;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
@@ -228,70 +226,6 @@ static void json(void) {
     for (int i = 0; i < 20; i++) snprintf(many + strlen(many), sizeof many - strlen(many), "%s\"k%d\":1", i ? "," : "", i);
     strcat(many, ",\"cmd\":2}");
     CHECK("json more keys than looked at", json_key_count(many, strlen(many), "cmd", k, 8, NULL) == -1);
-}
-
-static int dcheck(int to, unsigned op, const char *json, char *pinned) { return broker_discord_check(to, op, (const uint8_t *)json, (uint32_t)strlen(json), pinned); }
-
-static void discord(void) {
-    char pin[24] = "";
-    CHECK("handshake", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1570559772111933578\"}", pin) == BROKER_DISCORD_PASS);
-    CHECK("handshake pins the id", !strcmp(pin, "1570559772111933578"));
-    CHECK("handshake the same id again", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1570559772111933578\"}", pin) == BROKER_DISCORD_PASS);
-    CHECK("handshake another id", dcheck(1, 0, "{\"v\":1,\"client_id\":\"42\"}", pin) == BROKER_DISCORD_BAD_HANDSHAKE);
-    char none[24] = "";
-    CHECK("handshake keys in another order", dcheck(1, 0, "{\"client_id\":\"42\",\"v\":1}", none) == BROKER_DISCORD_PASS);
-    CHECK("handshake not digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"15705x\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake empty id", dcheck(1, 0, "{\"v\":1,\"client_id\":\"\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake more keys", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1\",\"x\":\"2\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake id twice", dcheck(1, 0, "{\"client_id\":\"1\",\"client_\\u0069d\":\"2\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake version 2", dcheck(1, 0, "{\"v\":2,\"client_id\":\"1\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake 21 digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"123456789012345678901\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("set activity", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"1\",\"args\":{\"pid\":1,\"activity\":{}}}", NULL) == BROKER_DISCORD_PASS);
-    CHECK("set activity, cmd later", dcheck(1, 1, "{\"nonce\":\"1\",\"args\":{},\"cmd\":\"SET_ACTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
-    CHECK("another command", dcheck(1, 1, "{\"cmd\":\"AUTHORIZE\",\"args\":{}}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("a second cmd", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"cmd\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("a second cmd spelled with an escape", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"\\u0063md\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("cmd escaped alone", dcheck(1, 1, "{\"\\u0063md\":\"SET_ACTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
-    CHECK("the value escaped", dcheck(1, 1, "{\"cmd\":\"SET_\\u0041CTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
-    CHECK("a cmd that is not a string", dcheck(1, 1, "{\"cmd\":[\"SET_ACTIVITY\"]}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("not JSON after a good head", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("trailing second object", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\"}{\"cmd\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("pong", dcheck(1, 4, "{}", NULL) == BROKER_DISCORD_PASS);
-    CHECK("close", dcheck(1, 2, "", NULL) == BROKER_DISCORD_PASS);
-    CHECK("ping from the game", dcheck(1, 3, "{}", NULL) == BROKER_DISCORD_BAD_OP);
-    CHECK("unknown op", dcheck(1, 9, "{}", NULL) == BROKER_DISCORD_BAD_OP);
-    CHECK("from discord anything", dcheck(0, 1, "{\"evt\":\"READY\"}", NULL) == BROKER_DISCORD_PASS && dcheck(0, 3, "", NULL) == BROKER_DISCORD_PASS);
-    CHECK("from discord unknown op", dcheck(0, 7, "", NULL) == BROKER_DISCORD_BAD_OP);
-    static uint8_t big[BROKER_DISCORD_FRAME_MAX + 1];
-    memcpy(big, "{\"cmd\":\"SET_ACTIVITY\",", 22);
-    CHECK("too big to discord", broker_discord_check(1, 1, big, BROKER_DISCORD_OUT_JSON_MAX + 1, NULL) == BROKER_DISCORD_TOO_BIG);
-    CHECK("too big from discord", broker_discord_check(0, 1, big, BROKER_DISCORD_FRAME_MAX + 1, NULL) == BROKER_DISCORD_TOO_BIG);
-    static uint8_t body[BROKER_DISCORD_FRAME_MAX];
-    BrokerDiscordReader r;
-    memset(&r, 0, sizeof r);
-    r.body = body;
-    uint8_t s[64];
-    size_t n = 0;
-    broker_put32(s + n, 0), broker_put32(s + n + 4, 3), memcpy(s + n + 8, "abc", 3), n += 11;
-    broker_put32(s + n, 1), broker_put32(s + n + 4, 0), n += 8;
-    int frames = 0, ok = 1;
-    for (size_t i = 0; i < n; i++) {
-        int done = 0;
-        const size_t used = broker_discord_feed(&r, s + i, 1, &done);
-        ok &= used == 1;
-        if (done == 1) {
-            ok &= frames == 0 ? (r.op == 0 && r.len == 3 && !memcmp(r.body, "abc", 3)) : (r.op == 1 && r.len == 0);
-            frames++;
-            broker_discord_next(&r);
-        }
-    }
-    CHECK("a stream a byte at a time", ok && frames == 2);
-    memset(&r, 0, sizeof r);
-    r.body = body;
-    broker_put32(s, 1), broker_put32(s + 4, BROKER_DISCORD_FRAME_MAX + 1);
-    int done = 0;
-    broker_discord_feed(&r, s, 8, &done);
-    CHECK("a header naming a frame too long", done == -1);
 }
 
 static void policy(void) {
@@ -558,7 +492,6 @@ int main(int argc, char **argv) {
     framing();
     socketpair_frames();
     json();
-    discord();
     policy();
     tree();
     curl_status();
@@ -611,13 +544,21 @@ def main():
                       "modrt_world_take", "modrt_world_give"]:
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three, then the world layer's "
                          "two (%r)" % names[-7:])
+    # (the type 3 stays reserved: no message has it, and neither broker serves it or says it does)
+    frame_h = (ROOT / "host/broker_frame.h").read_text(encoding="utf-8")
+    types = frame_h[frame_h.index("BROKER_HELLO = 1"):frame_h.index("BROKER_TYPE_LAST")]
+    if re.search(r"=\s*3\s*,", types) or "3: reserved, never reused" not in types:
+        raise SystemExit("FAIL: host/broker_frame.h: the message type 3 is reserved (never reused), and says so")
+    for f in ("host/broker.c", "host/broker_windows.c"):
+        if re.search(r"case\s+3\s*:|1u\s*<<\s*3\b", (ROOT / f).read_text(encoding="utf-8")):
+            raise SystemExit("FAIL: %s serves the reserved message type 3" % f)
     lines = out.stdout.splitlines()
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
     if len(lines) < 120:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
-    print("PASS: %d checks of the broker's framing, its JSON, its Discord relay's checks and its rules for what it opens, "
+    print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
           "sends and scopes" % len(lines))
 
 

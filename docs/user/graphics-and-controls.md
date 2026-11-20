@@ -143,7 +143,6 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | `language.txt`'s, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
-| | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
@@ -324,27 +323,6 @@ helper asks you to.
   text box) and starts no sprint. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
   to Sprint (B goes to <kbd>V</kbd>, when no control has V) and the left stick's press from LS to Sprint; turning it off
   puts them back. Controls you rebound yourself are left alone, and the Controls page's **Sprint** line rebinds it.
-
-### Discord status
-
-**Discord status** shows "Playing Longshot" with where Link is, his age, hearts, Gold Skulltula tokens and pieces of
-heart, and the time played, while the Discord app runs on this PC. You can change what it says in
-`longshot_options.ini`:
-
-| Line | What it sets | Default |
-|---|---|---|
-| `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
-| `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
-| `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build}{!version\| {commit}}` |
-| `discord_app_id=` | the Discord application: the bold name and its art | Longshot's |
-
-The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{hearts}`, `{max_hearts}`, `{rupees}`,
-`{skulltulas}`, `{heart_pieces}`, `{version}` (v3.0.0), `{build}` (RC7, N486, nothing on a release), `{commit}` and
-`{release}` (all of it, as the menu shows it). `{break}` starts the second line. `{location|...}` shows what is inside
-only when there is a location, `{!location|...}` only when there is none (any field works, and they nest); an empty
-field takes its brackets and spaces with it. Write a brace as `{{`. `discord_text=` with nothing after it shows only the
-picture and the time. The status is Longshot's built-in mod **Discord status** (the Mods tab's Built in group lists it); this row
-is its switch, and it runs only while Discord does.
 
 ## Controls
 

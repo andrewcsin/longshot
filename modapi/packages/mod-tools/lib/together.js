@@ -16,6 +16,7 @@
 
 import { ApiError } from "./services.js";
 import { checkValue } from "./values.js";
+import { FakeIpc, IPC_LIMITS, FAKE_PID } from "./fake-ipc.js";
 
 const ROUNDS = 8;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -640,6 +641,8 @@ export class Together {
     this.nextCall = 1;
     this.nextEntry = 1;
     this.net = new FakeNet(this);
+    /** longshot/ipc's host and the programs at its endpoints (lib/fake-ipc.js): game.ipc */
+    this.ipc = new FakeIpc();
     /** (fake-game.js) makes a worker's host: (mod, record) -> FakeWorker */
     this.makeWorker = null;
     /** (a system mod's inspect()) the numbers a test set for each mod (game.modStats), and what mods.control asked */
@@ -706,6 +709,10 @@ export class Together {
       return { ...NET_LIMITS };
     if (op === "workerLimits")
       return { ...WORKER_LIMITS };
+    if (op === "ipcLimits")
+      return { ...IPC_LIMITS };
+    if (op === "ipcPid")
+      return FAKE_PID;
     if (op === "parentPost") {
       if (!inWorker)
         throw new ApiError("ContextError", "longshot/worker parent.post(): only a worker has a parent");
@@ -816,6 +823,15 @@ export class Together {
     case "netClose":
       this.net.close(mod, a, JSON.parse(b));
       return null;
+    case "ipcConnect":
+      return this.ipc.connect(mod, a);
+    case "ipcSend":
+      return this.ipc.send(mod, a, JSON.parse(b));
+    case "ipcClose":
+      this.ipc.close(mod, a);
+      return null;
+    case "ipcConnected":
+      return this.ipc.connected(mod, a);
     case "workerStart":
       return this.workerStart(mod, a);
     case "workerPost": {
@@ -1058,6 +1074,8 @@ export class Together {
     for (let round = 0; round < ROUNDS; round++) {
       let did = await this._workers();
       did = (await this.net.step()) || did;
+      this.ipc.frame = this.primary.frame;
+      did = this.ipc.step() || did;
       for (const l of this.loads.splice(0)) {
         did = true;
         const to = this.byId(l.id);
@@ -1116,6 +1134,7 @@ export class Together {
         r.changed = true;
       }
     this.net.gone(mod);
+    this.ipc.gone(mod);
     if (mod._workers)
       for (const w of [...mod._workers.values()])
         this._workerGone(w);

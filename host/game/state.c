@@ -3,8 +3,8 @@
    The control bridge's samples (host/oot_state_tap.c) read the map,
    the load, the age and the event here; before, it held its own copies of the flags' hashes and EventMgr's slot, and its
    own bounded reader (now game_peek, host/game/flags.c). The mode's rules are the host's own from before: Link's update
-   seen within a quarter second is play (hos_main.c hos_oot_player_seen), within 90 s a map is still loaded (the Discord
-   status's DISCORD_IN_MAP_NS), a movie player updated within a quarter second plays a movie (host/nn_vi.c, the movie
+   seen within a quarter second is play (hos_main.c hos_oot_player_seen), within 90 s a map is still loaded
+   (GAME_IN_MAP_NS), a movie player updated within a quarter second plays a movie (host/nn_vi.c, the movie
    pacing). tests/test_game_state.py checks them over made-up guest memory (tests/game_state_test.c). */
 #include "../hos.h"
 #include "flags.h"

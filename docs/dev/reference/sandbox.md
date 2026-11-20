@@ -53,7 +53,7 @@ never `/dev/uinput` (a keyboard of the game's own). A hidraw controller plugged 
 
 **Sockets** (Landlock ABI 9): the Wayland, X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or
 `PIPEWIRE_REMOTE` names one, as in Steam's runtime), the system log, nvidia-persistenced, and the broker's filter of the
-session bus ([below](#the-session-bus)). Not the session bus itself or the system bus, not Discord's (the broker's), not
+session bus ([below](#the-session-bus)). Not the session bus itself or the system bus, not another program's (a mod's local IPC is the broker's), not
 ssh-agent's or gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`) and udev's events
@@ -98,9 +98,6 @@ A small process the game starts just before it confines itself (`longshot --brok
 game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its memory). It holds what the confined game may
 not, and nothing more:
 
-- **Discord's status.** The game asks it for Discord's local socket; the broker connects and relays the frames, checking
-  the game's side as JSON: the handshake with the application's id (the first id it sees is the only one it takes),
-  `SET_ACTIVITY`, and nothing else of Discord's RPC, whatever the spelling of its keys.
 - **Sending a crash report** (the crash window's Send, or the launcher's "send automatically"). The broker posts the
   report file to the address in the game folder's `longshot_version.txt`, which it read itself before the game was
   confined, over https, with no redirect followed; at most three a run, 8 MiB each, one at a time.
@@ -112,13 +109,14 @@ not, and nothing more:
 - **Keeping the crash window alive.** The crash window's helper asks it to move itself (and the broker) into a systemd
   scope of their own, so an out-of-memory stop of the game's scope does not end them: only for the game and processes it
   started, at most four a run.
-- **Mods' network** (`longshot/net`, spec 9.4). The game asks for a channel of its own, one at a time, and the broker runs
-  mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is checked there,
-  as it is in-process ([broker-net.md](broker-net.md#what-runs-where)). libcurl is loaded only when a mod first uses the
-  network. A confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
+- **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4). The game asks for a channel of its own, one
+  at a time, and the broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule,
+  pin and limit is checked there, as it is in-process ([broker-net.md](broker-net.md#what-runs-where)); a local endpoint
+  (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
+  declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
 
 It talks over a socket pair the game keeps (and one more for the crash window's helper): framed messages of at most
-16 KiB, a file descriptor beside a message where one is needed (the report, Discord's stream), and a peer that sends a
+16 KiB, a file descriptor beside a message where one is needed (the report, a channel), and a peer that sends a
 malformed frame, an empty one or two descriptors loses its channel (`host/broker_frame.h`). It ends when the game and the
 crash window have both gone. A restart from the Insert menu hands the same broker to the new run, which is confined
 already and is not confined a second time.
@@ -205,10 +203,9 @@ set its grant (a few seconds on a slow disk); later starts find it there.
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
-the container alone and that only a process in the game's job and container may use: Discord's status (its pipe, which a
-container cannot open), sending a crash report (opened as the game would open it, so the broker reads nothing the game
-could not), opening links and the log folders, mods' network (the engine of `host/broker_net.c`, on a channel of its
-own), performance summaries and the Downloads folder:
+the container alone and that only a process in the game's job and container may use: sending a crash report (opened as the game would open it, so the broker reads nothing the game
+could not), opening links and the log folders, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder:
 
 - **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as
   Linux's broker does: the system's `curl.exe`, the stamp's `perf_reports=` address, https only, no redirect, a plain file

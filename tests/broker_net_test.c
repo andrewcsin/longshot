@@ -33,7 +33,16 @@
                                                  engine; then link's cases answered from the child, which ends with the link
      broker_net_test nowait                      (Linux) the game's end of a broker's channel never blocks: sends into a
                                                  channel nobody reads are kept up to 16 MiB, then the link dies; kept
-                                                 frames reach a broker that reads late, whole and in order */
+                                                 frames reach a broker that reads late, whole and in order
+     broker_net_test pattern|endpoint <text>     (longshot/ipc, host/ipc_endpoint.h) "ok", or "refused <why>"
+     broker_net_test match <pattern> <endpoint>  1 when the endpoint is one of the pattern's
+     broker_net_test where <endpoint>            "<result> <path>" (bnet_ipc_resolve, from this environment)
+     broker_net_test allowed <endpoint>          1 when this build's system mods declare it (bnet_ipc_allowed)
+     broker_net_test ipc <dir>                   (Linux) the in-process engine's local connections to a fake peer at
+                                                 <dir>/t-ipc-0 (XDG_RUNTIME_DIR=<dir>): queued sends, echo, the peer's and
+                                                 the game's close, failed, unavailable, refused (grant, build, grammar),
+                                                 the connection limit, the attempt rate, the bytes a second, a regrant
+     broker_net_test ipcbroker <dir>             (Linux) the same through bnet_use_broker, the engine in a child process */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -43,6 +52,7 @@
 
 #include "broker_net.h"
 #include "broker_net_frame.h"
+#include "ipc_endpoint.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -132,8 +142,10 @@ static void codec(void) {
         BNetWriter w = {0};
         bnet_wr32(&w, 7), bnet_wr8(&w, 0), bnet_wr8(&w, 1), bnet_wr16(&w, 2);
         bnet_wrcstr(&w, "wss://a.example"), bnet_wrcstr(&w, "https://b.example:8443");
+        bnet_wr16(&w, 1), bnet_wrcstr(&w, "unix:$XDG_RUNTIME_DIR/x-{0-9}");
         CHECK(round_trip(BNET_M_GRANT, 0, &w, 0, m, &keep, NULL) && m->mod == 7 && !m->any && m->lan && m->norigins == 2 &&
-              str_is(m->origins[1], "https://b.example:8443"), "grant");
+              str_is(m->origins[1], "https://b.example:8443") && m->nipc == 1 &&
+              str_is(m->ipc[0], "unix:$XDG_RUNTIME_DIR/x-{0-9}"), "grant");
         free(keep);
     }
     {
@@ -279,10 +291,28 @@ static void codec(void) {
         bnet_wr32(&g2, 1), bnet_wr8(&g2, 0), bnet_wr8(&g2, 0), bnet_wr16(&g2, BNET_ORIGINS_MAX + 1);
         CHECK(!bnet_msg_parse(BNET_M_GRANT, g2.p, g2.n, m), "grant: too many origins");
         free(g2.p);
+        BNetWriter g3 = {0};
+        bnet_wr32(&g3, 1), bnet_wr8(&g3, 0), bnet_wr8(&g3, 0), bnet_wr16(&g3, 0), bnet_wr16(&g3, BNET_IPC_PATTERNS_MAX + 1);
+        CHECK(!bnet_msg_parse(BNET_M_GRANT, g3.p, g3.n, m), "grant: too many local endpoints");
+        free(g3.p);
+        BNetWriter g4 = {0};
+        bnet_wr32(&g4, 1), bnet_wr8(&g4, 0), bnet_wr8(&g4, 0), bnet_wr16(&g4, 0);
+        CHECK(!bnet_msg_parse(BNET_M_GRANT, g4.p, g4.n, m), "grant: version 1's, without its local endpoints");
+        free(g4.p);
+        BNetWriter oi = {0};   /* (an IPC open with a method: refused) */
+        bnet_wr32(&oi, 1), bnet_wr8(&oi, BNET_IPC), bnet_wr32(&oi, 0), bnet_wrcstr(&oi, "unix:/a"), bnet_wrcstr(&oi, "GET");
+        for (int i = 0; i < 3; i++) bnet_wrcstr(&oi, "");
+        CHECK(!bnet_msg_parse(BNET_M_OPEN, oi.p, oi.n, m), "open: ipc with a method");
+        free(oi.p);
+        BNetWriter oj = {0};
+        bnet_wr32(&oj, 1), bnet_wr8(&oj, BNET_IPC), bnet_wr32(&oj, 0), bnet_wrcstr(&oj, "unix:/a");
+        for (int i = 0; i < 4; i++) bnet_wrcstr(&oj, "");
+        CHECK(bnet_msg_parse(BNET_M_OPEN, oj.p, oj.n, m) && m->kind == BNET_IPC && str_is(m->url, "unix:/a"), "open: ipc");
+        free(oj.p);
         BNetWriter o = {0};
-        bnet_wr32(&o, 1), bnet_wr8(&o, 2), bnet_wr32(&o, 0);
+        bnet_wr32(&o, 1), bnet_wr8(&o, 3), bnet_wr32(&o, 0);
         for (int i = 0; i < 5; i++) bnet_wrcstr(&o, "");
-        CHECK(!bnet_msg_parse(BNET_M_OPEN, o.p, o.n, m), "open: kind 2");
+        CHECK(!bnet_msg_parse(BNET_M_OPEN, o.p, o.n, m), "open: kind 3 (no such kind)");
         free(o.p);
         BNetWriter o2 = {0};
         bnet_wr32(&o2, 1), bnet_wr8(&o2, BNET_WEBSOCKET), bnet_wr32(&o2, 0), bnet_wrcstr(&o2, "wss://a"), bnet_wrcstr(&o2, ""),
@@ -376,8 +406,8 @@ static void sleep_a_bit(void) {
 static int link_run(BNetLink *l) {
     const char *one[] = {"https://api.example.org"};
     const char *local[] = {"https://localhost:8443"};
-    bnet_grant(l, 1, 0, 0, one, 1);
-    bnet_grant(l, 2, 0, 0, local, 1);
+    bnet_grant(l, 1, 0, 0, one, 1, NULL, 0);
+    bnet_grant(l, 2, 0, 0, local, 1, NULL, 0);
     bnet_open(l, 1, 10, BNET_FETCH, "https://other.example.org/x", "GET", NULL, NULL, NULL, 0, 5000);   /* not granted */
     bnet_open(l, 1, 11, BNET_WEBSOCKET, "https://api.example.org/ws", NULL, NULL, NULL, NULL, 0, 5000);   /* scheme */
     bnet_open(l, 1, 12, BNET_FETCH, "https://api.example.org/", "GET", "host: evil.example\n", NULL, NULL, 0, 5000);
@@ -541,11 +571,11 @@ static int blocked(void) {
     BNetLink *l = bnet_link_open();
     if (!l) return printf("unavailable\n"), 0;
     const char *mine[] = {origin}, *other[] = {"https://other.example"};
-    bnet_grant(l, 1, 0, 1, mine, 1);
+    bnet_grant(l, 1, 0, 1, mine, 1, NULL, 0);
     bnet_open(l, 1, 1, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
     struct timespec t = {0, 300000000L};
     nanosleep(&t, NULL);   /* (its thread is in the TLS handshake now: the listener never answers) */
-    bnet_grant(l, 1, 0, 1, other, 1);   /* (the grant no longer covers it) */
+    bnet_grant(l, 1, 0, 1, other, 1, NULL, 0);   /* (the grant no longer covers it) */
     int result = -1;
     for (int i = 0; i < 1000 && result < 0; i++) {   /* (up to 10 s) */
         BNetEvent ev;
@@ -556,7 +586,7 @@ static int blocked(void) {
         else sleep_a_bit();
     }
     printf("regrant %s\n", result < 0 ? "none" : bnet_result_name(result));
-    bnet_grant(l, 1, 0, 1, mine, 1);
+    bnet_grant(l, 1, 0, 1, mine, 1, NULL, 0);
     bnet_open(l, 1, 2, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
     nanosleep(&t, NULL);
     struct timespec t0, t1;
@@ -682,9 +712,205 @@ static int nowait(void) {
 }
 #endif
 
+#ifdef __linux__
+/* ---- longshot/ipc: the engine's local connections to a fake peer (a Unix socket in a short folder: XDG_RUNTIME_DIR) ----
+   The peer accepts every connection, each on a thread of its own: it echoes what comes, and on "quit" answers "bye" and
+   closes; on "hold" it keeps the connection and reads nothing more. */
+#include <sys/un.h>
+
+static int peer_fd = -1;
+static void *peer_conn(void *arg) {
+    const int fd = (int)(intptr_t)arg;
+    char b[70000];
+    for (;;) {
+        const ssize_t n = recv(fd, b, sizeof b, 0);
+        if (n <= 0) break;
+        if (n == 4 && !memcmp(b, "quit", 4)) {
+            send(fd, "bye", 3, MSG_NOSIGNAL);
+            break;
+        }
+        if (n == 4 && !memcmp(b, "hold", 4)) {
+            sleep(30);
+            break;
+        }
+        if (n < 1000) send(fd, b, (size_t)n, MSG_NOSIGNAL);   /* (the big sends of the rate case are dropped) */
+    }
+    close(fd);
+    return NULL;
+}
+static void *peer_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        const int c = accept(peer_fd, NULL, NULL);
+        if (c < 0) return NULL;
+        pthread_t t;
+        pthread_create(&t, NULL, peer_conn, (void *)(intptr_t)c);
+        pthread_detach(t);
+    }
+}
+static int peer_start(const char *dir) {
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%s/t-ipc-0", dir);
+    unlink(a.sun_path);
+    peer_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (peer_fd < 0 || bind(peer_fd, (struct sockaddr *)&a, sizeof a) || listen(peer_fd, 16)) return 0;
+    pthread_t t;
+    pthread_create(&t, NULL, peer_main, NULL);
+    pthread_detach(t);
+    return 1;
+}
+
+/* what the link said of each connection */
+typedef struct {
+    int opened, opened_result, closed, closed_result;
+    char data[256];
+    size_t ndata;
+    char reason[256];
+} IpcSeen;
+static IpcSeen seen[128];
+static void pump(BNetLink *l) {
+    BNetEvent ev;
+    for (int r; (r = bnet_poll(l, &ev)) == 1; bnet_event_free(&ev)) {
+        if (ev.conn >= 128) continue;
+        IpcSeen *s = &seen[ev.conn];
+        if (ev.type == BNET_EV_OPENED) s->opened = 1, s->opened_result = ev.result;
+        if (ev.type == BNET_EV_DATA && ev.binary)
+            for (size_t i = 0; i < ev.len && s->ndata + 1 < sizeof s->data; i++) s->data[s->ndata++] = (char)ev.data[i];
+        if (ev.type == BNET_EV_CLOSED)
+            s->closed = 1, s->closed_result = ev.result, snprintf(s->reason, sizeof s->reason, "%s", ev.reason ? ev.reason : "");
+    }
+}
+#define WAIT(l, cond, ms) do { for (int64_t until_ = ms_now() + (ms); !(cond) && ms_now() < until_;) { pump(l); sleep_a_bit(); } } while (0)
+
+static int ipc_cases(const char *dir, int broker) {
+    memset(seen, 0, sizeof seen);
+    if (!peer_start(dir)) return printf("FAIL no peer at %s\n", dir), 1;
+    bnet_ipc_allow_test("unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}");
+    bnet_ipc_allow_test("unix:$TMPDIR/t-ipc-{0-9}");
+    if (broker) bnet_use_broker(child_running, fork_broker_channel);
+    unsetenv("TMPDIR");   /* (the child, forked at the link's open, has none either) */
+    BNetLink *l = bnet_link_open();
+    if (!l) return printf("FAIL no link\n"), 1;
+    const char *mine[] = {"unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}", "unix:$XDG_RUNTIME_DIR/x-ipc-{0-9}", "unix:$TMPDIR/t-ipc-{0-9}"};
+    bnet_grant(l, 1, 0, 0, NULL, 0, mine, 3);
+    bnet_grant(l, 2, 0, 0, NULL, 0, mine, 1);
+    bnet_grant(l, 3, 0, 0, NULL, 0, mine, 1);
+    bnet_grant(l, 4, 0, 0, NULL, 0, mine, 1);
+    const char *ep = "unix:$XDG_RUNTIME_DIR/t-ipc-0";
+
+    /* sent before it is connected: queued, in order; echoed; the peer's close is a clean CLOSED */
+    bnet_open(l, 1, 1, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_send(l, 1, 1, (const uint8_t *)"hello", 5);
+    WAIT(l, seen[1].ndata >= 5, 5000);
+    CHECK(seen[1].opened && seen[1].opened_result == BNET_OK, "ipc: opened");
+    CHECK(seen[1].ndata == 5 && !memcmp(seen[1].data, "hello", 5), "ipc: a send before it connected arrives, echoed back");
+    bnet_send(l, 1, 1, (const uint8_t *)"quit", 4);
+    WAIT(l, seen[1].closed, 5000);
+    CHECK(seen[1].closed && seen[1].closed_result == BNET_OK && seen[1].ndata == 8 && !memcmp(seen[1].data + 5, "bye", 3),
+          "ipc: the peer's last bytes, then its close: CLOSED ok");
+
+    /* the game's own close */
+    bnet_open(l, 1, 2, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    WAIT(l, seen[2].opened, 5000);
+    bnet_close(l, 2, 1000, "");
+    WAIT(l, seen[2].closed, 5000);
+    CHECK(seen[2].opened_result == BNET_OK && seen[2].closed && seen[2].closed_result == BNET_OK, "ipc: closed by the game");
+
+    /* nothing there, an unset variable, not granted, not in the build's list, not an endpoint */
+    bnet_open(l, 1, 3, BNET_IPC, "unix:$XDG_RUNTIME_DIR/t-ipc-5", NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_open(l, 1, 4, BNET_IPC, "unix:$TMPDIR/t-ipc-0", NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_open(l, 2, 5, BNET_IPC, "unix:$TMPDIR/t-ipc-0", NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_open(l, 1, 6, BNET_IPC, "unix:$XDG_RUNTIME_DIR/x-ipc-0", NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_open(l, 1, 7, BNET_IPC, "unix:$XDG_RUNTIME_DIR/../t-ipc-0", NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_open(l, 9, 8, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    WAIT(l, seen[3].closed && seen[4].closed && seen[5].closed && seen[6].closed && seen[7].closed && seen[8].closed, 5000);
+    CHECK(seen[3].opened_result == BNET_E_FAILED && seen[3].closed_result == BNET_E_FAILED, "ipc: nothing listens: failed");
+    CHECK(seen[4].opened_result == BNET_E_UNAVAILABLE && strstr(seen[4].reason, "$TMPDIR"), "ipc: an unset variable: unavailable");
+    CHECK(seen[5].opened_result == BNET_E_REFUSED, "ipc: an endpoint the mod was not granted: refused");
+    CHECK(seen[6].opened_result == BNET_E_REFUSED && strstr(seen[6].reason, "this build"), "ipc: granted but not the build's: refused");
+    CHECK(seen[7].opened_result == BNET_E_REFUSED, "ipc: not an endpoint: refused");
+    CHECK(seen[8].opened_result == BNET_E_REFUSED, "ipc: a mod with no grant: refused");
+
+    /* the connection limit: 4 held open, the 5th refused */
+    for (uint32_t c = 10; c < 14; c++) {
+        bnet_open(l, 2, c, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+        bnet_send(l, c, 1, (const uint8_t *)"hold", 4);
+    }
+    WAIT(l, seen[10].opened && seen[11].opened && seen[12].opened && seen[13].opened, 5000);
+    bnet_open(l, 2, 14, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    WAIT(l, seen[14].closed, 5000);
+    CHECK(seen[13].opened_result == BNET_OK && seen[14].opened_result == BNET_E_LIMIT, "ipc: a fifth connection: limit");
+    for (uint32_t c = 10; c < 14; c++) bnet_close(l, c, 1000, "");
+
+    /* the attempt rate: 40 in 10 s, the 41st refused */
+    for (uint32_t c = 20; c < 61; c++) {   /* (one at a time: each ends before the next, so none is the connection limit's) */
+        bnet_open(l, 3, c, BNET_IPC, "unix:$XDG_RUNTIME_DIR/t-ipc-7", NULL, NULL, NULL, NULL, 0, 2000);
+        WAIT(l, seen[c].closed, 5000);
+    }
+    int failed = 0;
+    for (uint32_t c = 20; c < 60; c++) failed += seen[c].opened_result == BNET_E_FAILED;
+    CHECK(failed == 40 && seen[60].opened_result == BNET_E_LIMIT, "ipc: the 41st attempt in 10 s: limit");
+
+    /* bytes a second: past twice the rate in one second the engine closes it */
+    bnet_open(l, 4, 70, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    WAIT(l, seen[70].opened, 5000);
+    static uint8_t big[BNET_IPC_MESSAGE_MAX];
+    memset(big, 'z', sizeof big);
+    for (int i = 0; i < 10; i++) bnet_send(l, 70, 1, big, sizeof big);
+    WAIT(l, seen[70].closed, 5000);
+    CHECK(seen[70].opened_result == BNET_OK && seen[70].closed_result == BNET_E_LIMIT, "ipc: past the bytes a second: limit");
+    /* a grant taken back closes what it covered */
+    bnet_open(l, 1, 71, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
+    bnet_send(l, 71, 1, (const uint8_t *)"hold", 4);
+    WAIT(l, seen[71].opened, 5000);
+    bnet_grant(l, 1, 0, 0, NULL, 0, mine + 1, 1);
+    WAIT(l, seen[71].closed, 5000);
+    CHECK(seen[71].opened_result == BNET_OK && seen[71].closed_result == BNET_E_REFUSED, "ipc: a grant taken back closes it");
+
+    bnet_link_close(l);
+    if (broker && broker_child > 0) {
+        int status = -1, waited = 0;
+        for (int i = 0; i < 500 && !waited; i++) {
+            waited = waitpid(broker_child, &status, WNOHANG) == broker_child;
+            if (!waited) sleep_a_bit();
+        }
+        if (!waited) kill(broker_child, SIGKILL), waitpid(broker_child, &status, 0);
+        CHECK(broker_child != getpid() && broker_calls == 1, "ipc: the connections went through the child's engine");
+    }
+    printf("%s %d checks, %d failed\n", fails ? "ipc FAIL" : "ipc ok", checks, fails);
+    return fails != 0;
+}
+#endif
+
+/* ---- longshot/ipc: the grammar (host/ipc_endpoint.h) and the engine's resolve ---- */
+static int ipc_grammar(int argc, char **argv) {
+    const char *cmd = argv[1];
+    char why[200] = "";
+    if (!strcmp(cmd, "pattern") && argc == 3) {
+        if (ipc_pattern_ok(argv[2], why, sizeof why)) printf("ok\n");
+        else printf("refused %s\n", why);
+        return 0;
+    }
+    if (!strcmp(cmd, "endpoint") && argc == 3) return printf("%s\n", ipc_endpoint_ok(argv[2]) ? "ok" : "refused"), 0;
+    if (!strcmp(cmd, "match") && argc == 4) return printf("%d\n", ipc_endpoint_matches(argv[2], argv[3])), 0;
+    if (!strcmp(cmd, "where") && argc == 3) {
+        char path[400];
+        const int r = bnet_ipc_resolve(argv[2], path, sizeof path, why, sizeof why);
+        printf("%s %s\n", bnet_result_name(r), r == BNET_OK ? path : "-");
+        return 0;
+    }
+    if (!strcmp(cmd, "allowed") && argc == 3) return printf("%d\n", bnet_ipc_allowed(argv[2])), 0;
+    return 2;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     const char *cmd = argv[1];
+    if (!strcmp(cmd, "pattern") || !strcmp(cmd, "endpoint") || !strcmp(cmd, "match") || !strcmp(cmd, "where") ||
+        !strcmp(cmd, "allowed"))
+        return ipc_grammar(argc, argv);
     if (!strcmp(cmd, "codec")) return codec(), fails != 0;
     if (!strcmp(cmd, "origin") && argc == 3) {
         char o[300];
@@ -777,6 +1003,8 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "blocked")) return blocked();
     if (!strcmp(cmd, "broker")) return broker_case();
     if (!strcmp(cmd, "nowait")) return nowait();
+    if (!strcmp(cmd, "ipc") && argc == 3) return ipc_cases(argv[2], 0);
+    if (!strcmp(cmd, "ipcbroker") && argc == 3) return ipc_cases(argv[2], 1);
 #endif
     return 2;
 }

@@ -8,6 +8,7 @@ that record whether the thread holds its core in host_path and in CreateFileA, t
 - host_path and CreateFileA run without the core, and the core is held again when OpenFile returns: a file opened, an
   unknown mount, a write to a mount that is not writable, a movie left out (HOS_NO_MOVIES), a blanked icon, a file not
   found;
+- HOS_NO_MOVIES is read once, at the first OpenFile that gets that far (it was a getenv at every OpenFile);
 - a thread that holds no core when it calls OpenFile takes none.
 
 python -I -B tests/test_vcore_fs_open.py [--cxx clang++]
@@ -109,7 +110,7 @@ static void set_env(const char *name, const char *value) {
 #endif
 }
 int main(void) {
-    set_env("HOS_NO_MOVIES", NULL);
+    set_env("HOS_NO_MOVIES", "1");   /* (read once a run, at the first OpenFile that gets that far: set before it) */
     set_env("HOS_FS_OVERLAY", NULL);
     path_ok = 1, path_writable = 0, create_ok = 1, blank = 0;
     uint64_t r = open_file("rom:/UI/LayoutArchive/Common.bntx.zs", 1, 1);
@@ -126,10 +127,11 @@ int main(void) {
     r = open_file("rom:/x", 2, 1);
     check(r == R_PATH_NOT_FOUND && held == 1 && held_in_create == -1, "a write to a mount that is not writable: the core back");
 
-    set_env("HOS_NO_MOVIES", "1");
     r = open_file("rom:/Movie/a.webm", 1, 1);
     check(r == R_PATH_NOT_FOUND && held == 1 && held_in_create == -1, "a movie left out (HOS_NO_MOVIES): the core back");
     set_env("HOS_NO_MOVIES", NULL);
+    r = open_file("rom:/Movie/b.webm", 1, 1);
+    check(r == R_PATH_NOT_FOUND && held_in_create == -1, "HOS_NO_MOVIES is read once, not at every OpenFile");
 
     blank = 1;
     r = open_file("rom:/UI/icon.bntx", 1, 1);

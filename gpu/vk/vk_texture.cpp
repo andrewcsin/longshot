@@ -3351,7 +3351,8 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
         return tex;
     }
-    if (partial && env_on("RX_VK_LOG_PARTIAL")) {
+    static const bool log_partial = env_on("RX_VK_LOG_PARTIAL");   // (read once: it was a getenv at every partial upload)
+    if (partial && log_partial) {
         static int logged;
         if (logged++ < 200) {
             char line[512];

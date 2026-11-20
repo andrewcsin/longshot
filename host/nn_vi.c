@@ -472,9 +472,11 @@ static void realtime_step(int64_t now) {
     hos_camera_scale = camera_scale(rx_option(HOS_OPT_CAMERA_SPEED, 100));
     hos_scene_rgba16f = rx_option(HOS_OPT_HDR_TONEMAP, 0) != 0;
     {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE
-           below stays over it) */
+           below stays over it. Whether it is set is read once: it was a getenv at every present while the row is set) */
+        static int res_env = -1;
+        if (res_env < 0) res_env = getenv("HOS_RES_SCALE") != NULL;
         const int scale = rx_option(3, 0);
-        if (scale > 0 && !getenv("HOS_RES_SCALE")) {
+        if (scale > 0 && !res_env) {
             const float v = scale / 10000.0f;
             memcpy((void *)&hos_fixed_scale_bits, &v, 4);
         }

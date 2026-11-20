@@ -1,0 +1,10 @@
+# node_modules from npm install, and packages from longshot-mod pack. dist/ is committed: it is what the game loads
+# from this folder, with no compiler, and what Longshot's own checks run or pack (tests/test_modapi_schema.py runs
+# longshot-mod build --check, which compares it with src/).
+node_modules/
+*.lsmod
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts
+# Written by longshot-mod types --game from your own game files: never commit or ship them.
+longshot-components.d.ts
+longshot-components.json

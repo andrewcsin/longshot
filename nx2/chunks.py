@@ -784,9 +784,11 @@ def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
             stats[k] = stats.get(k, 0) + v
     # (nx2/exefs_switch.py's file: the other versions of the functions the mods' switches change, each under its function's
     # own head. The same edits as the functions themselves got, each version by itself, counted nowhere: the counts above
-    # are of the game's functions, once each; and the step divides' rule, both or neither, as it fell there)
+    # are of the game's functions, once each)
     if os.path.exists(os.path.join(gen, exefs_switch.FILE)):
-        stepped = sum(c["step sites"] for c, _ in done) == len(oot_patches.STEP_SITES)
+        # (the step divides are hook sites now, frame.stepDivide and frame.globalStepDivide: placed together or the lift stops
+        # (nx2/hooks.py), and in the versions too, which the kit's emit writes with the sites' hooks as the function's own)
+        stepped = True
         lines, sizes = exefs_switch.edit(gen, supported, stepped)
         if lines:
             print("\n".join(lines))

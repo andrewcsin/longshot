@@ -42,7 +42,7 @@ modapi/                                  the modding API, apart from the game's 
     lib/fake-input.js                    the fake game's controller and camera (game.input, game.camera)
     lib/fake-audio.js                    the fake game's longshot/audio: plays recorded, files' headers read (game.audio)
     lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
-    lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
+    lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's tsc, else Node's type stripping)
     lib/source-maps.js                   the fake game's twin of host/modapi/sourcemap.c (Node's SourceMap)
     lib/build.js, check.js, pack.js      longshot-mod build, check and pack
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
@@ -657,12 +657,15 @@ it:
 3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
    command adds itself). Only the API's modules and relative imports inside the mod's folder resolve, as in the game;
    a manifest whose `api` is not the fake game's is refused before the mod's code is read. A TypeScript mod
-   (`src/**/*.ts` or `.tsx`, `"entry": "dist/main.js"`) runs from its sources: `dist/main.js` is `src/main.ts` (or
-   `src/main.tsx`), an import of `./format.js` from a source is `./format.ts` until the build, a content module's
-   `dist/content.js` is `src/content.ts`, and each is compiled in memory by `lib/compile.js` with the compiler
-   `longshot-mod build` uses (the mod's own `typescript` package, file by file with `transpileModule`, TSX to
-   `longshot/ui/jsx-runtime`; else Node's `module.stripTypeScriptTypes`, erasable syntax only and no JSX; else exit 77
-   saying what to install). Nothing is downloaded and mod-tools has no dependencies.
+   (`src/**/*.ts` or `.tsx`, `"entry": "dist/main.js"`) runs from its built `dist/`, as in the game: `longshot-mod
+   test` builds it first. The build (`lib/compile.js`) runs `tsc`, a native program with TypeScript 7 (no JavaScript
+   API to call), found as the mod's `node_modules/typescript`, else `LONGSHOT_TSC`, else the PATH, with the mod's
+   `tsconfig.json` extended by a generated one in a temporary folder (`noCheck`, `module` `es2022`, `outDir`, `rootDir
+   src`, TSX to `longshot/ui/jsx-runtime`), and reads back what it wrote. With no `tsc`, the quick path: Node's
+   `module.stripTypeScriptTypes` (erasable syntax only, no JSX), file by file in memory, and the fake game runs the
+   sources (`dist/main.js` is `src/main.ts`, an import of `./format.js` is `./format.ts`, a content module's
+   `dist/content.js` is `src/content.ts`); with neither, exit 77 saying what to install. Nothing is downloaded and
+   mod-tools has no dependencies.
 4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
    `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
    listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises
@@ -677,12 +680,14 @@ it:
 
 `longshot-mod test` finds `test/**/*.test.ts` and `.test.js` (and `.mts`, `.mjs`), gives each test a fresh fake game
 and `node:assert/strict`, and exits 1 when one fails. TypeScript tests load through `lib/ts-hooks.js`, registered with
-`node:module`'s `register`, which compiles them (and the sources they import) on Node's hooks thread with the same
-compiler. `longshot-mod build` writes `dist/` from `src/` and links the result without running it, `check` runs
+`node:module`'s `register`: the runner compiles them (and the sources they import) with the same `tsc` into a
+temporary folder and sends the JavaScript to the hooks thread on a `MessagePort`, so each test keeps its own path and
+its relative imports (type stripping on the fly with no `tsc`). `longshot-mod build` writes `dist/` from `src/` and links the result without running it, `check` runs
 `tsc --noEmit`, and `pack` builds and writes the `.lsmod` after checking its names against `host/mod_archive.c`'s
 rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's
 `requires`. For a library (a manifest with `exports`) `build` also writes `dist/mod.d.ts`, its exports' types with every
-return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). `dev`, `lint`, `add`, `publish` and `sites port` are the rest of the spec's loop ([the tools](tools.md)); `lint` reads
+return wrapped in `Promise`, as dependents see them (`lib/declarations.js`: read from the declarations `tsc` writes of
+the entry, `emitDeclarationOnly`). `dev`, `lint`, `add`, `publish` and `sites port` are the rest of the spec's loop ([the tools](tools.md)); `lint` reads
 which permission each member needs from `lib/schema.json`'s namespaces (`lib/scan.js`).
 
 ## Adding to the API

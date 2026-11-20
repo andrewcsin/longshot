@@ -18,17 +18,20 @@ if (typeof vm.SourceTextModule !== "function") {
 const USAGE = `usage: longshot-mod <command> [options]
 
   build [folder] [--check] [--source-maps]
-      Compile a TypeScript mod's src/**/*.ts (and .tsx) to dist/ (ES modules, one per file), with the mod's own typescript or,
-      without it, Node's type stripping (Node 22.13 or later). --check: compare dist/ with a fresh build instead.
+      Compile a TypeScript mod's src/**/*.ts (and .tsx) to dist/ (ES modules, one per file) with tsc and the mod's
+      tsconfig.json: the mod's own (node_modules), else LONGSHOT_TSC, else one on the PATH; without tsc, Node's type
+      stripping (.ts only, Node 22.13 or later). --check: compare dist/ with a fresh build (in a temporary folder).
       --source-maps (or "sourceMap": true in tsconfig.json): a .js.map beside each built file, which the game and the
       fake game read to name the source's lines in a fault's stack.
 
   test [folder] [--filter TEXT] [--echo]
-      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump. TypeScript is compiled
-      on the fly: no build first. --filter: only tests whose name contains TEXT. --echo: also print the mod's log.
+      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump. A TypeScript mod is built
+      first (as build) and the fake game runs dist/; without tsc, its .ts compiled on the fly with Node's type
+      stripping. --filter: only tests whose name contains TEXT. --echo: also print the mod's log.
 
   check [folder]
-      Check mod.json and its entry, and the types with tsc --noEmit (the mod's typescript and tsconfig.json).
+      Check mod.json and its entry, and the types with tsc --noEmit (the mod's tsc, as build finds it, and its
+      tsconfig.json).
 
   pack [folder] [--out FILE] [--with-source] [--no-build]
       Build (a TypeScript mod), then pack mod.json, dist/ and the mod's other files into <owner>.<name>_<version>.lsmod,

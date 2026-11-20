@@ -15,7 +15,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
-import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
+import { compileFile, isTypeScript, resolveSourceImport, runsFromSources, sourceOfBuilt } from "./compile.js";
 
 export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content"]);
 const ID_MAX = 24;
@@ -497,9 +497,9 @@ export class FakeContentStage {
   async run(inside, limitMs) {
     const { context, realm } = this._makeRealm(`content ${this.manifest.id}`, (op, a, b) => this._bridge(op, a, b));
     const modules = new Map();
-    // (a TypeScript mod's content module is its source, compiled on the fly as the entry is: "dist/content.js" is
-    //  src/content.ts until the build)
-    const typescript = isTypeScriptMod(this.modDir);
+    // (a TypeScript mod's content module is its built dist/content.js, as the entry is; on the quick path with no tsc,
+    //  its source src/content.ts compiled on the fly)
+    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
     const load = (file) => {
       if (!modules.has(file)) {
         const source = isTypeScript(file) ? compileFile(file, this.modDir) : fs.readFileSync(file, "utf8");

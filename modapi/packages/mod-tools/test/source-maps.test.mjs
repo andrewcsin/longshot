@@ -104,7 +104,7 @@ test("longshot-mod build --source-maps writes a map beside each built file, its 
       assert.equal(await build({ modDir: dir, sourceMaps, print: () => {} }), 0);
     } catch (err) {
       if (err && err.name === "NoCompilerError")
-        return t.skip("no TypeScript compiler here (the mod's typescript, or Node 22.13's type stripping)");
+        return t.skip("no TypeScript compiler here (tsc, or Node 22.13's type stripping)");
       throw err;
     }
     const js = fs.readFileSync(path.join(dir, "dist", "main.js"), "utf8");

@@ -4,12 +4,14 @@ the fake game's schema.json, the reference, the permission table and the guide's
 without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md). The generator's check also compares
 the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, every example mod's tests run in
 the fake game (`longshot-mod test` in each folder of modapi/examples with a mod.json, docs/modding/examples.md); without
-it that part is skipped and says so. The examples are all TypeScript (a UI in TSX): `longshot-mod test` compiles them on
-the fly with the example's own typescript (after `npm install` in its folder, or one Node finds on NODE_PATH, which this
-passes on) or Node's type stripping (Node 22.13 or later; it has no JSX), and an example it cannot compile is skipped,
-saying so (exit 77). Each example commits its dist/ (what the game, tests/test_modrt.py and the other checks load with no
-compiler), which must match a fresh build of its src/ (`longshot-mod build --check`), compared byte for byte when the
-compiler that made it is the one here.
+it that part is skipped and says so. The examples are all TypeScript (a UI in TSX), pinned to TypeScript 7
+(devDependencies "typescript": "7.0.2"). Each commits its dist/ (what the game, tests/test_modrt.py and the other checks
+load with no compiler), which must match a fresh build of its src/ (`longshot-mod build --check`, run first), compared
+byte for byte when the compiler that made it is the one here; then `longshot-mod test` builds it and runs its tests
+against the built dist/ (and a dist/ that build wrote otherwise is put back as committed). The compiler is tsc (modapi/packages/mod-tools/lib/compile.js): the example's own (`npm install`
+in its folder), else LONGSHOT_TSC (the path of a tsc: `npm install --save-dev typescript@7.0.2` in any folder, then its
+node_modules/.bin/tsc), else a tsc on the PATH; with none, Node's type stripping (Node 22.13 or later; it has no JSX),
+and an example it cannot compile is skipped, saying so (exit 77).
 
 python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
 """
@@ -77,6 +79,21 @@ def example_mods():
     return sorted(found)
 
 
+def dist_files(mod):
+    """{path relative to dist/: bytes} of a mod's dist/ ({} without one)"""
+    dist = mod / "dist"
+    return {p.relative_to(dist).as_posix(): p.read_bytes() for p in sorted(dist.rglob("*")) if p.is_file()} \
+        if dist.is_dir() else {}
+
+
+def restore_dist(mod, files):
+    dist = mod / "dist"
+    shutil.rmtree(dist, ignore_errors=True)
+    for rel, data in files.items():
+        (dist / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dist / rel).write_bytes(data)
+
+
 def check_examples():
     node = shutil.which("node")
     if not node:
@@ -98,11 +115,16 @@ def check_examples():
     tool = str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js")
     for mod in mods:
         rel = mod.relative_to(ROOT).as_posix()
-        steps = [["test", str(mod)]]
-        if (mod / "dist").is_dir() and (mod / "src").is_dir():
+        steps = []
+        if (mod / "dist").is_dir() and (mod / "src").is_dir():   # (before test, whose build writes dist/)
             steps.append(["build", "--check", str(mod)])
+        steps.append(["test", str(mod)])
+        committed = dist_files(mod)
         for step in steps:
             r = subprocess.run([node, tool] + step, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            if step[0] == "test" and dist_files(mod) != committed:
+                # (test's build wrote dist/ with another compiler than the one that made it: put the committed one back)
+                restore_dist(mod, committed)
             if r.returncode == 77:   # (TypeScript, and no compiler here: it says what to install)
                 skipped.append("%s (%s): %s" % (rel, step[0], (r.stdout + r.stderr).strip().splitlines()[-1]))
             elif r.returncode != 0:

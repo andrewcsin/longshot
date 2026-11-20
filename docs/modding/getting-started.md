@@ -20,8 +20,19 @@ Longshot's checks.
 
 ## 1. Install the tools
 
-- **Node.js 22 or later** ([nodejs.org](https://nodejs.org)). The game never runs Node: it is only for your tools, the
-  type checker, `longshot-mod` and its fake game.
+- **Node.js, through [mise](https://mise.jdx.dev).** Install mise ([its getting started](https://mise.jdx.dev/getting-started.html):
+  `curl https://mise.run | sh` on Linux and macOS, `winget install jdx.mise` on Windows), then, in the mod's folder
+  (step 2):
+
+  ```sh
+  mise use node@24
+  ```
+
+  That writes a `mise.toml` beside `mod.json` pinning the mod's Node, and mise puts that Node on the PATH whenever you
+  are in the folder. `longshot-mod` needs Node 22 or later (22.13 or later for its quick path without TypeScript); 24
+  is a long-term-support line with everything it uses. Plain `node` from anywhere ([nodejs.org](https://nodejs.org), your
+  system's packages) works too, if it is 22 or later. The game never runs Node: it is only for your tools, the type
+  checker, `longshot-mod` and its fake game.
 - **A Longshot checkout.** The two packages a mod uses, `@longshot/api` (the API's types) and `@longshot/mod-tools`
   (the `longshot-mod` command), are not on a package registry yet, so a mod points at them in a checkout:
 
@@ -31,9 +42,12 @@ Longshot's checks.
   ```
 
   Don't install anything named `@longshot/...` from the public registry: nobody there owns that scope.
-- **TypeScript** comes with each mod (`npm install` puts it in the mod's folder). Mods are written in TypeScript: your
-  editor knows the whole API, so a misspelt call, a missing permission or a value that can be `null` is marked before
-  anything runs, and `longshot-mod build` compiles it to the JavaScript the game runs.
+- **TypeScript 7** comes with each mod, through npm (`"typescript": "7.0.2"` in its `package.json`; `npm install` puts
+  it in the mod's folder), not through mise: it is pinned per mod, since what `longshot-mod build` writes to `dist/` is
+  what that exact version makes (each built file names it), and another version may make other bytes. Mods are written
+  in TypeScript: your editor knows the whole API, so a misspelt call, a missing permission or a value that can be
+  `null` is marked before anything runs, and `longshot-mod build` compiles it, with the mod's `tsc`, to the JavaScript
+  the game runs.
 - **The game**, built by the launcher, to try the mod in (step 5). Steps 6 to 9 need no game.
 
 ## 2. Make the mod's folder
@@ -46,6 +60,7 @@ my-mods/
   Longshot/                 the checkout
   first-mod/
     mod.json                the manifest (step 3)
+    mise.toml               the mod's Node (mise use node@24)
     package.json
     tsconfig.json
     src/
@@ -73,7 +88,7 @@ my-mods/
   "devDependencies": {
     "@longshot/api": "file:../Longshot/modapi/packages/api",
     "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools",
-    "typescript": "6.0.3"
+    "typescript": "7.0.2"
   }
 }
 ```
@@ -107,12 +122,14 @@ and TSX for the HUD of step 7. `tsc` only checks the types (`noEmit`); `longshot
 Then, in `first-mod/`:
 
 ```sh
+mise use node@24     # once: the mod's mise.toml (or skip it, with a Node 22 or later of your own)
 npm install
 ```
 
-The build compiles TSX with the mod's own `typescript`, which `npm install` puts there (Node's own type stripping, which
-`longshot-mod` falls back on for `.ts` files, does not take JSX). Leave `node_modules/`, `dist/`, `longshot-env.d.ts`
-and `*.lsmod` out of version control: they are all made from the rest.
+The build runs the mod's own `tsc`, which `npm install` puts in `node_modules` (TypeScript 7 is a native compiler:
+npm installs the one for your OS), with your `tsconfig.json`. Without it `longshot-mod` falls back on Node's own type
+stripping for `.ts` files, which does not take JSX. Keep `mise.toml` with the mod's sources; leave `node_modules/`,
+`dist/`, `longshot-env.d.ts` and `*.lsmod` out of version control: they are all made from the rest.
 
 ## 3. The manifest: `mod.json`
 
@@ -267,14 +284,14 @@ npm test
 
 ```text
 local/first-mod: tests against the fake game, API 0.1
-TypeScript compiled on the fly with typescript 6.0.3
+local/first-mod: built 1 file into dist/ with typescript 7.0.2
 ok - test/first-mod.test.ts: logs the hearts once, then when they change
 ok - test/first-mod.test.ts: does not start without state.read
 2 passed, 0 failed
 ```
 
-- There is no build before a test: the test and the `src/` it runs are compiled on the fly, in memory, so a test never
-  runs a stale `dist/`.
+- A test builds the mod first, as `npm run build` does, and the fake game runs the built `dist/`, as the game does; the
+  test files themselves are compiled by the same `tsc`. So a test never runs a stale `dist/`.
 - Each test gets a fresh fake game for the mod, not started yet, and Node's `assert/strict`.
 - `enterMap` puts Link in a map (make the name up: tests, like everything you publish, carry nothing of the game's
   files), `setPlayer` sets his state, `frames(n)` steps `n` frames, and `game.logs` holds every line the mod wrote.

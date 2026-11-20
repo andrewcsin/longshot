@@ -718,8 +718,9 @@ export class Together {
       const target = this.byId(a);
       if (!target)
         throw new ApiError("ArgumentError", `longshot/mods ${what}: "${a}" is no mod of this game's`);
-      if (op === "modsLogs")
-        return target.isStandIn ? [] : target.logs.slice(-50).map((l) => ({ frame: l.frame, level: l.level, text: l.text }));
+      if (op === "modsLogs")   // (a stand-in's: the lines a test gave it, game.modStats(id, { logs }))
+        return (target.isStandIn ? this.fakeStats.get(a)?.logs ?? [] : target.logs).slice(-50)
+          .map((l) => ({ frame: l.frame, level: l.level, text: l.text }));
       const entry = op === "modsSetEnabled" ? { op: "setEnabled", id: a, on: b === "1" } : { op: what.slice(0, -2), id: a };
       this.controls.push(entry);
       if (op === "modsRestart")

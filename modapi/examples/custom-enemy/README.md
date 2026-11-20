@@ -1,0 +1,27 @@
+# Custom Enemy
+
+An example of the actor kit ([docs/modding/content.md](../../../docs/modding/content.md#components) and
+[docs/modding/behaviour.md](../../../docs/modding/behaviour.md)): a new enemy made of the game's Octorok, with its own
+life, drop, behaviour tree and a behaviour written in TypeScript.
+
+- [src/content.ts](src/content.ts) (mod.json's `content`) declares the **Brave Octorok**, `Enemy_M08263cb7_Brave`:
+  - its life three times the Octorok's (`components.Life`, a path through the file the life component names, and a
+    relative value, `{ $mul: 3 }`);
+  - its drop: three blue rupees in place of a green one (`components.Drop`, three files down);
+  - its behaviour tree, a copy of the Octorok's (`tree()`), in its main slot (`components.BSA`). The copy has no change
+    here: a tree's nodes and parameters are the game's data, which this repository does not hold; put yours in `TWEAKS`;
+  - its name, "Brave Octorok" (`text()`);
+  - the mod's scripted component `custom-enemy.Flee` on every one (`scripts`).
+- [src/flee.ts](src/flee.ts) is that component: below half its life, an enemy runs from Link for three seconds
+  (`actors.write`'s `setVelocity`, every frame), with a state of its own each.
+- [src/main.ts](src/main.ts) imports it, which declares it.
+
+`longshot-mod types --game <your dump>` writes `longshot-components.d.ts` from your own game, and the `components`
+above are then checked by TypeScript and the fake game: it is made of your game files, so it stays out of git and out
+of the package.
+
+`longshot-mod test` runs [test/custom-enemy.test.ts](test/custom-enemy.test.ts) in the fake game: the content stage's
+files, then the component's dispatch. What a game run must confirm is in
+[docs/dev/reference/actor-components.md](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm).
+
+After changing `src/`, run `npm run build` here and commit `dist/` with it.

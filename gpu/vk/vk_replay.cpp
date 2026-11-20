@@ -4445,6 +4445,41 @@ int vk_part_wait(uint64_t part, uint64_t timeout_ns) {
     return ok ? 1 : 0;
 }
 
+/// (longshot) A capture's wait for its late pages by the part that writes them back (vk_memory.cpp take_capture, when the
+/// late pages' GPU fix cannot apply), as a CPU read of GPU results waits by part (invalidate above, its guards): part is the
+/// newest part that wrote any of the pages back from a mirror, whole the newest value among those written in place (0:
+/// none). True when the wait was the part's (250 ms at most, as vk_timeline_wait's); false when it may not be or the part is
+/// not known, and nothing was waited for: the caller then waits for the value, the submission's last part, as before. Not
+/// the part's when a page was written in place by a submission not done yet, nor when a part after it reads or writes guest
+/// memory in place (memory_in_place_part: a pool with no mirror), nor off the submitting thread's ordered replay (the
+/// render thread's, RX_VK_ASYNC, the way the branch it comes from left it)
+bool vk_timeline_wait_part(uint64_t part, uint64_t whole) {
+    const bool unforced = !async_on() && sync_waits_on() && !per_queue_fences_off();
+    if (!unforced || !part || !timeline || whole > completed() || memory_in_place_part() > part) return false;
+    int ok = 0;
+    if (!wait_recorded_part(part, 250000000ull, &ok)) return false;
+    if (!ok) {
+        static std::atomic<int> logged{0};
+        const bool lost = wait_rec_result == VK_ERROR_DEVICE_LOST;   // (a lost device: said by wait_rec_seq)
+        if (!lost && logged++ < 8) {
+            // (said in the part's own count: the recording it maps to on the recordings' timeline, how far the GPU is on that
+            // timeline and the newest recording submitted. Parts are numbered by the recordings begun, values by the
+            // submissions: the submissions' timeline beside a part puts two counts that never match side by side)
+            uint64_t seq = 0, sent = 0, reached = 0;
+            {
+                std::lock_guard mk(rec_map_mu);
+                if (const auto it = part_rec.find(part); it != part_rec.end()) seq = it->second;
+                if (!part_rec.empty()) sent = part_rec.rbegin()->second;
+            }
+            if (vkGetSemaphoreCounterValue(dev.device, rec_timeline, &reached) != VK_SUCCESS) reached = 0;   // (unknown: said as 0)
+            logf("vk: a capture's wait for the part %llu of a write-back timed out: its recording %llu, the recordings' "
+                 "timeline at %llu (%llu submitted); the submissions' timeline at %llu", (unsigned long long)part,
+                 (unsigned long long)seq, (unsigned long long)reached, (unsigned long long)sent, (unsigned long long)completed());
+        }
+    }
+    return true;
+}
+
 // Called while replaying, including workers joined before the next signal is issued.
 // The current logical value may already have completed before a stopped queue resumes.
 // A new signal instead follows every recording using the images being retired, including

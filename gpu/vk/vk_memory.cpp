@@ -1143,6 +1143,9 @@ struct Capture {
     std::vector<uint32_t> late;      // (indices into pages: copied again by the replay once late_value is done)
     std::vector<uint64_t> late_pv;   // (each late page's own write-back, beside late: RX_VK_LATE_DEFER, late_defer_split)
     uint64_t late_value = 0;
+    // (longshot, fallback when the GPU cannot fix the late pages: the newest mirror write-back part and the newest value
+    // written in place with no part. RX_VK_CAPTURE_WAIT_PART=0 keeps the whole-submission wait)
+    uint64_t late_part = 0, late_whole = 0;
     uint64_t late_done = 0;          // (the GPU's progress when it was made: the late pages' fix)
     // (longshot) "shadow staging": the texture pages of this capture, copied from guest memory into ordinary cached RAM too, for
     // take_capture's texture shadow to read instead of the buffer above (often write-combined here: CPU reads ~0.3 GB/s).
@@ -2259,6 +2262,7 @@ std::unique_ptr<Capture> capture_make() {
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
     c->late_done = 0;
     c->late_new.clear();
+    c->late_part = c->late_whole = 0;
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
     // (only the pools mirrored in VRAM, the ones the mirrors are filled from, and only their part of the write marks:
@@ -2312,7 +2316,7 @@ std::unique_ptr<Capture> capture_make() {
 // done: the replay waits instead, while the game goes on. RX_VK_CAPTURE_WAIT=1: the game's thread waits, 0: no wait
     if (n > 0) {
         static const int cap_wait = getenv("RX_VK_CAPTURE_WAIT") ? atoi(getenv("RX_VK_CAPTURE_WAIT")) : 2;
-        uint64_t v = 0;
+        uint64_t v = 0, v_part = 0, v_whole = 0;
         if (cap_wait) {
             const uint64_t done = vk_timeline_completed();
             c->late_done = done;
@@ -2323,10 +2327,18 @@ std::unique_ptr<Capture> capture_make() {
                     if (pv > done) {
                         v = std::max(v, pv);
                         if (cap_wait == 2) c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);
+                        // (longshot) and the part of that submission that writes it back, as memory_writeback_value
+                        // says it for a readback: a page's part is of the same write as its value (wb_pages_note)
+                        const uint64_t pp = wb_parts.get(pages[i]);
+                        // (the GPU fix also rejects a pending older direct write, even if a mirror write-back replaced
+                        // its wb_parts entry: that fallback must still wait for the direct write's whole submission)
+                        v_whole = std::max(v_whole, wb_direct.get(pages[i]));
+                        if (pp) v_part = std::max(v_part, pp);
+                        else v_whole = std::max(v_whole, pv);
                     }
                 }
         }
-        if (v && cap_wait == 2) c->late_value = v;
+        if (v && cap_wait == 2) c->late_value = v, c->late_part = v_part, c->late_whole = v_whole;
         else if (v) vk_timeline_wait(v);
     }
     if (n > 0) shadow_written(pages, n);
@@ -2619,6 +2631,23 @@ void memory_recording_value(uint64_t value, uint64_t completed) {
 /// played session could not be told from a slow copy
 std::atomic<int64_t> st_late_wait_ns{0};
 int64_t memory_late_wait_ns() { return st_late_wait_ns.load(std::memory_order_relaxed); }
+// (longshot, fallback only: the late pages' GPU fix below normally needs no CPU wait. When it cannot apply, wait for the
+// newest part that writes a late page back, under the readback's guards (vk_replay.cpp vk_timeline_wait_part). Direct
+// writes, a later part using guest memory in place, the render thread's or unordered replay, or an unknown part keep the
+// whole-value wait. RX_VK_CAPTURE_WAIT_PART=0 always keeps that wait)
+bool vk_timeline_wait_part(uint64_t part, uint64_t whole);   // (vk_replay.cpp)
+namespace {
+int64_t st_tk_late_part;   // (the takes whose wait for late pages was for their part: the 600-take line)
+bool capture_wait_part_on() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_CAPTURE_WAIT_PART", 1);
+        logf("vk: a capture's late-page fallback waits for %s (RX_VK_CAPTURE_WAIT_PART)",
+             v ? "the part that writes them back" : "their submission's last part: off");
+        return v;
+    }();
+    return on;
+}
+} // namespace
 // ---- the late pages' fix (longshot, 2026-11-13) ----
 // A capture's page that a submission still on the GPU writes back is late (capture_make). Waiting for that submission and
 // copying those pages again from guest memory (RX_VK_CAPTURE_WAIT=2) costs ~5 ms of a frame (~190 late pages a capture,
@@ -3391,7 +3420,11 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         // RX_VK_MIRROR_MB=1024 on an 8 GB card it is most of a capture's 2.4-3 ms, six submits a frame)
         if (wait) {
             const auto tw = std::chrono::steady_clock::now();
-            vk_timeline_wait(wait);
+            // (longshot) for the part that writes them back, not the submission's last one (capture_wait_part_on above): its
+            // part and value are for every late page, so only while none is left to its reads (the wait then all of them)
+            const bool by_part = wait == c->late_value && capture_wait_part_on() && vk_timeline_wait_part(c->late_part, c->late_whole);
+            if (!by_part) vk_timeline_wait(wait);
+            st_tk_late_part += by_part;
             st_tk_late += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
             st_late_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tw).count(),
                                       std::memory_order_relaxed);   // (longshot: the frame trace's late_wait_ms)
@@ -3546,11 +3579,13 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         st_tk_all += std::chrono::duration<double, std::milli>(tk2 - tk0).count();
         if (++n % 600 == 0) {
             logf("vk: a capture taken (ms): all %.3f; GPU wait for late pages %.3f (%lld of 600 takes), pools lock %.3f, retires "
-                 "and stamps %.3f, bytes copied %.3f; %zu kept (%llu MB), %zu spare buffers, %zu texture pages copied (%llu MB)",
+                 "and stamps %.3f, bytes copied %.3f; %zu kept (%llu MB), %zu spare buffers, %zu texture pages copied (%llu MB), "
+                 "%lld late-page waits for their part (RX_VK_CAPTURE_WAIT_PART)",
                  st_tk_all / 600, st_tk_late / 600, (long long)st_tk_late_n, st_tk_lock / 600, st_tk_stamp / 600, st_tk_copy / 600,
                  cap_bufs.size(), (unsigned long long)(cap_bytes >> 20), cap_free.size(), shadow_n.load(std::memory_order_relaxed),
-                 (unsigned long long)(shadow_n.load(std::memory_order_relaxed) >> 8));
+                 (unsigned long long)(shadow_n.load(std::memory_order_relaxed) >> 8), (long long)st_tk_late_part);
             st_tk_all = st_tk_stamp = st_tk_copy = st_tk_late = st_tk_lock = 0, st_tk_late_n = 0;
+            st_tk_late_part = 0;
             if (late_defer_on()) {   // (and the late pages left to their reads; a copy no read came for, gone with its capture)
                 std::erase_if(late_defer, [](const auto& kv) { return !cap_bufs.count(kv.second.gen); });
                 logf("vk: late pages left to their reads (600 takes): %lld pages in %lld takes (%lld kept with their capture), %lld "
@@ -3628,6 +3663,14 @@ void capture_late_at_replay(Capture& c) {
         newest = late_replay::complete(c.pages, c.late_done, c.late, c.late_pv, c.late_new, c.sidx,
                                        [](uint32_t pg) { return wb_pages.get(pg); },
                                        [in_place = late_at_replay_in_place()](uint32_t pg) { return in_place ? 0 : wb_direct.get(pg); });
+        // (longshot, RX_VK_CAPTURE_WAIT_PART) the replay may find a later write even for a page already in the submit's list:
+        // its part (and any pending direct write) joins the fallback wait before the CPU copies the page again
+        for (uint32_t i : c.late) {
+            const uint32_t pg = c.pages[i];
+            c.late_whole = std::max(c.late_whole, wb_direct.get(pg));
+            if (const uint64_t part = wb_parts.get(pg)) c.late_part = std::max(c.late_part, part);
+            else c.late_whole = std::max(c.late_whole, wb_pages.get(pg));
+        }
     }
     if (newest > c.late_value) c.late_value = newest;
     if (mem_check_on() && !c.late_new.empty()) mem_checker().late_at_replay(c.late_new.size());

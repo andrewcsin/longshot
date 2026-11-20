@@ -288,6 +288,7 @@ SW(RX_VK_CAPTURE_NT, attempt, bool, "off: memcpy", "1 copies captures with non-t
 SW(RX_VK_CAPTURE_POOL_MB, tune, int, "64 MB", "Largest game pool, in MB, that joins the captures from when it is made; 0 takes none.")
 SW(RX_VK_CAPTURE_THREADS, hw, int, "4 helper threads with 12 or more CPU threads, else 2; 0 with RX_VK_LOW_SPEC", "Number of helper threads (0-4) that share a capture's page copies with the submitting thread.")
 SW(RX_VK_CAPTURE_WAIT, kill, enum, "2: the replay handles a capture's late pages, the game's thread does not wait", "1 makes the game's thread wait for write-backs of a capture's late pages; 0 does no wait at all.")
+SW(RX_VK_CAPTURE_WAIT_PART, kill, bool, "on (unset): when the GPU cannot fix a capture's late pages, they wait for the part that writes them back (on the submitting thread's replay, under the readbacks' guards)", "0, off, false or no: a capture's late pages wait for their submission's last part, as before. Read once, at first use (the log says which).")
 SW(RX_VK_CAP_BLOCKS, attempt, bool, "off: capture buffers of 16 MB and up each get dedicated memory", "1 allocates large capture buffers from shared memory blocks instead of dedicated memory.")
 SW(RX_VK_CAP_FREE_ASYNC, kill, bool, "on: a capture buffer past the spares is destroyed on a thread of its own", "=0 destroys it on the thread that retired it (the replay's, holding the pools' lock), as before.")
 SW(RX_VK_CAP_MIN_MB, tune, int, "2 MB", "The smallest capture buffer size class in MB; 16 is the old behaviour.")

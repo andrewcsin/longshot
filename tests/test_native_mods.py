@@ -300,8 +300,9 @@ int main(int argc, char **argv) {
         (mod / "native" / "sub" / "util.h").write_text("#define UTIL 2\n", encoding="utf-8")
         self.assertNotEqual(mod_sites.code_hash(str(mod)), want, "a header is the mod's code")
         self.assertEqual(game(1, 1), mod_sites.code_hash(str(mod)))
-        # (packed: the archive's entries hash as the folder's files; its editor's file and a file outside native/ are not code)
-        pkg = pack(mod, self.tmp / "hashed.lsmod", {"README.md": b"not code", "native/sub/.x/inside.c": b"hidden"})
+        # (packed: the archive's entries hash as the folder's files; its editor's file and a file outside native/ are not code.
+        #  The extra file has a name of its own: two entries of one name are a package the game refuses whole)
+        pkg = pack(mod, self.tmp / "hashed.lsmod", {"NOTES.txt": b"not code", "native/sub/.x/inside.c": b"hidden"})
         self.assertEqual(game(1, -1, pkg), mod_sites.code_hash(str(mod)), "a package's code hash is its folder's")
         ext = native_mods.extract(str(pkg), str(self.tmp / "hashed_ext"))
         self.assertEqual(mod_sites.code_hash(ext), mod_sites.code_hash(str(mod)), "and the build's extracted copy's")

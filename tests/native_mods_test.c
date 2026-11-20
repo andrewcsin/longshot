@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
     LsnApi old = table;
     old.size = (uint32_t)offsetof(LsnApi, storage_get);
     check(LSN_HAS(&table, storage_get) && LSN_HAS(&table, storage_set) && !LSN_HAS(&old, storage_get) &&
-          LSN_HAS(&old, setting_json), "LSN_HAS: a 1.0 table has no storage members", NULL);
+          LSN_HAS(&old, log) && LSN_HAS(&old, mem_write), "LSN_HAS: a 1.0 table has no storage members", NULL);
 
     /* the version: a library built for the next major is refused before its entry sees the table */
     LsnMod *newer = lsn_core_open("local/newer", "", argv[3], why, sizeof why);
@@ -303,6 +303,7 @@ int main(int argc, char **argv) {
     /* the end */
     lsn_core_shutdown();
     lsn_core_shutdown();
-    check(count("goodbye after 1200 frames") == 1, "the shutdown callbacks run once", logbuf);
+    check(count("goodbye after 1202 frames") == 1, "the shutdown callbacks run once (its 1200 frames and the stats' 2)",
+          logbuf);
     return failed;
 }

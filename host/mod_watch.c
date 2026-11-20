@@ -47,6 +47,9 @@ struct ModWatch {
     Dir root, list;
     HANDLE wake;
     wchar_t list_name[260];
+    char root_path[1024];
+    wchar_t root_name[260];
+    int root_waits;    /* (the root is not there: root is its parent's folder, watched alone for the root's name) */
     ModWatchStats st;
 };
 
@@ -108,7 +111,22 @@ ModWatch *mod_watch_open(const char *root, const char *list_file, int max_dirs, 
         free(w);
         return NULL;
     }
-    if (!force_poll && root && dir_open(&w->root, root, 1)) w->st.root_notify = 1, w->st.dirs = 1;
+    if (!force_poll && root) snprintf(w->root_path, sizeof w->root_path, "%s", root);
+    if (!force_poll && root && dir_open(&w->root, root, 1)) {
+        w->st.root_notify = 1, w->st.dirs = 1;
+    } else if (!force_poll && root) {   /* (no mods folder yet: its parent watched for it to be made) */
+        char parent[1024];
+        snprintf(parent, sizeof parent, "%s", root);
+        size_t n = strlen(parent);
+        while (n > 1 && (parent[n - 1] == '/' || parent[n - 1] == '\\')) parent[--n] = 0;
+        const char *b = base_of(parent);
+        wchar_t *name = wide(b);
+        if (name && wcslen(name) < 260) wcscpy(w->root_name, name);
+        free(name);
+        snprintf(parent, sizeof parent, "%.*s", (int)(b - parent), w->root_path);
+        if (!parent[0]) snprintf(parent, sizeof parent, ".");
+        if (w->root_name[0] && dir_open(&w->root, parent, 0)) w->root_waits = 1, w->st.root_notify = 1, w->st.dirs = 1;
+    }
     if (!force_poll && list_file) {
         char folder[1024];
         const char *b = base_of(list_file);
@@ -144,7 +162,17 @@ static int dir_take(ModWatch *w, Dir *d, int what, ModWatchFn *fn, void *user) {
                 rel[len] = 0;
                 for (char *c = rel; *c; c++)
                     if (*c == '\\') *c = '/';
-                if (what == MOD_WATCH_LIST) {
+                if (what == MOD_WATCH_ROOT && w->root_waits) {   /* (the parent's: the root made, or moved in?) */
+                    const size_t ln = wcslen(w->root_name);
+                    if (f->FileNameLength / sizeof(WCHAR) == ln &&
+                        CompareStringOrdinal(f->FileName, (int)ln, w->root_name, (int)ln, TRUE) == CSTR_EQUAL) {
+                        dir_close(d);
+                        w->root_waits = 0;
+                        if (dir_open(d, w->root_path, 1)) fn(user, MOD_WATCH_ROOT, "");
+                        else w->st.root_notify = 0, w->st.dirs = 0, fn(user, MOD_WATCH_OVERFLOW, "");
+                        return n + 1;
+                    }
+                } else if (what == MOD_WATCH_LIST) {
                     const size_t ln = wcslen(w->list_name);
                     if (f->FileNameLength / sizeof(WCHAR) == ln &&
                         CompareStringOrdinal(f->FileName, (int)ln, w->list_name, (int)ln, TRUE) == CSTR_EQUAL)
@@ -218,6 +246,8 @@ struct ModWatch {
     char root[1024];
     char list_name[256];
     int list_wd;
+    int parent_wd;        /* (the root is not there: its parent's watch, for the root's name; -1 none) */
+    char root_name[256];
     Wd *wds;
     int nwds, capwds;
     int max_dirs;
@@ -332,10 +362,23 @@ static void drop_tree(ModWatch *w, const char *rel) {
     }
 }
 
+/* (no root yet) its parent watched for it: 1 when it is */
+static int wait_root(ModWatch *w) {
+    char parent[1024];
+    snprintf(parent, sizeof parent, "%s", w->root);
+    const char *b = base_of(parent);
+    snprintf(w->root_name, sizeof w->root_name, "%.255s", b);
+    parent[b - parent] = 0;
+    if (!parent[0]) snprintf(parent, sizeof parent, ".");
+    w->parent_wd = w->root_name[0] ? inotify_add_watch(w->fd, parent, IN_CREATE | IN_MOVED_TO | IN_ONLYDIR) : -1;
+    w->st.root_notify = w->parent_wd >= 0;
+    return w->parent_wd >= 0;
+}
+
 ModWatch *mod_watch_open(const char *root, const char *list_file, int max_dirs, int force_poll) {
     ModWatch *w = (ModWatch *)calloc(1, sizeof *w);
     if (!w) return NULL;
-    w->list_wd = -1;
+    w->list_wd = w->parent_wd = -1;
     w->max_dirs = max_dirs > 0 ? max_dirs : 1;
     w->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     w->fd = force_poll ? -1 : inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -346,7 +389,8 @@ ModWatch *mod_watch_open(const char *root, const char *list_file, int max_dirs, 
         size_t n = strlen(w->root);
         while (n > 1 && w->root[n - 1] == '/') w->root[--n] = 0;
         w->st.root_notify = 1;
-        if (!add_tree(w, "", 0) || !w->nwds) root_off(w);   /* (past max_dirs, or no root: walked instead) */
+        if (!add_tree(w, "", 0)) root_off(w);   /* (past max_dirs: walked instead) */
+        else if (!w->nwds) root_off(w), wait_root(w);   /* (no mods folder yet: its parent watched for it to be made) */
     }
     if (w->fd >= 0 && list_file) {
         char folder[1024];
@@ -384,6 +428,15 @@ int mod_watch_wait(ModWatch *w, int timeout_ms, ModWatchFn *fn, void *user) {
                 fn(user, MOD_WATCH_OVERFLOW, ""), told++;
                 continue;
             }
+            if (e->wd == w->parent_wd && w->parent_wd >= 0) {   /* (the root made, or moved in?) */
+                if (!e->len || strcmp(e->name, w->root_name) || !(e->mask & IN_ISDIR)) continue;
+                inotify_rm_watch(w->fd, w->parent_wd);
+                w->parent_wd = -1;
+                w->st.root_notify = 1;
+                if (add_tree(w, "", 0) && w->nwds) fn(user, MOD_WATCH_ROOT, ""), told++;
+                else root_off(w), fn(user, MOD_WATCH_OVERFLOW, ""), told++;
+                continue;
+            }
             if (e->wd == w->list_wd && w->list_wd >= 0) {
                 if (e->mask & IN_IGNORED) w->list_wd = -1, w->st.list_notify = 0;   /* (its folder went: walked) */
                 if (e->len && !strcmp(e->name, w->list_name)) fn(user, MOD_WATCH_LIST, e->name), told++;
@@ -395,8 +448,9 @@ int mod_watch_wait(ModWatch *w, int timeout_ms, ModWatchFn *fn, void *user) {
             if (e->mask & IN_IGNORED) {   /* (its folder deleted, or moved away and dropped: its watch is gone) */
                 const int root = !w->wds[k].rel[0];
                 wd_drop(w, k);
-                if (root) {
+                if (root) {   /* (the mods folder deleted: watched for again from its parent) */
                     root_off(w);
+                    wait_root(w);
                     fn(user, MOD_WATCH_OVERFLOW, ""), told++;
                 }
                 continue;

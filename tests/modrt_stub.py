@@ -75,6 +75,8 @@ void modrt_reserve(void) {}
 int modrt_added(const char *id) { (void)id; return 0; }
 void modrt_gone(const char *id) { (void)id; }
 int modrt_package_changed(const char *id) { (void)id; return 0; }
+int modrt_needs_restart(const char *id) { (void)id; return 0; }
+void modrt_cache_root(const char *cache_dir) { (void)cache_dir; }
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {
     (void)id;
     if (detail_cap) detail[0] = 0;

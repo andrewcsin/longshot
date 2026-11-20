@@ -497,6 +497,33 @@ def rescan_checks(built, tmp):
     print("ok: mods.json changed by another program switches the mods as it says; this run's own write changes nothing")
 
 
+def empty_checks(built, tmp):
+    """a game started with no mod: the watch is all there is (nothing made); its first mod, found while it runs, is listed
+    and its files are served from the next open"""
+    g = tmp / "game3"
+    romfs, m = g / "romfs", g / "mods"
+    arch.put(romfs / WHOLE, b"g" * 64)
+    arch.put(romfs / arch.TABLE, arch.raw_frame(arch.restbl({WHOLE: 1000})))
+    m.mkdir(parents=True)
+    exe = g / built.name
+    shutil.copy2(built, exe)
+    game = Game(exe, g, watch=True)
+    made = [p for p in (g / "modcache").rglob("*")] if (g / "modcache").exists() else []
+    check(not game.notes() and game.open(WHOLE) == "(the game's)" and not made, "an empty start made something: %s" % made)
+    out = "\n".join(game.cmd("changed 0 1"))
+    check(not game.notes(), "nothing in the mods folder, yet listed:\n" + out)
+    arch.put(m / "01-first/romfs" / WHOLE, b"F" * 64)
+    out = "\n".join(game.cmd("changed 0 1"))
+    notes = game.notes()
+    served = game.open(WHOLE)
+    check("01-first" in notes and "Found while the game runs, and loaded" in notes["01-first"] and
+          Path(served.replace("\\", "/")).read_bytes() == b"F" * 64, "the first mod: %s\n%s\n%s" % (served, notes, out))
+    check(game.cmd("restart") == ["restart 0"], "the first mod, served, asks for a restart")
+    game.close()
+    print("ok: a game started with no mod watches only; its first mod found while it runs is listed and served from the next "
+          "open")
+
+
 def reader_checks():
     """the readers outside nn_fs.c count themselves the same way: the texture packs' upscale thread starts after
     romfs_counted (a thread started before it would leave a count it never entered) and reaches the layers only through
@@ -541,6 +568,7 @@ def main():
         print("built%s" % (" with AddressSanitizer" if extra[:1] == ["-fsanitize=address"] else ""))
         hot_checks(built, tmp)
         rescan_checks(built, tmp)
+        empty_checks(built, tmp)
     print("PASS: hot reload's rebuild of the files a start serves, and the rescan of the mods folder, while the game runs")
 
 

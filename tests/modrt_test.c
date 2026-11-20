@@ -112,6 +112,7 @@
      echo <word>                  the word printed (a mark between steps)
      sleep <ms>                   the test waits, frames not stepped (the watching thread's quiet time passes)
      hothold <0|1>                modrt_hot_hold: the co-op room's hold
+     confined <0|1>               modrt_confined_hook: whether the process is confined (host/hos_main.c's, of the sandbox)
      added <id>                   modrt_added: "added <r>"; gone <id>: modrt_gone; pkgchanged <id>: "pkgchanged <r>"
 
    The unsafe tier (host/modapi/memory.c and hooks.c, over this file's fake guest memory, RomFS and site slots in place of
@@ -875,6 +876,10 @@ static void step(void) {
     modrt_world_frame_end();
 }
 
+/* (hot reload) the sandbox as host/hos_main.c tells the loader of it: "confined <0|1>" */
+static int sandbox_says;
+static int sandbox_hook(void) { return sandbox_says; }
+
 /* (hot reload) what the watch hands over at the acquire phase, printed */
 static void watch_changed(int list, int root, const char *const *roots, int n) {
     printf("changed %d %d", list, root);
@@ -1233,6 +1238,9 @@ int main(void) {
             mkdir(path, 0755);
         } else if (!strcmp(c, "rename") && argc == 3) {
             printf("rename %d\n", rename(argv[1], argv[2]) == 0);
+        } else if (!strcmp(c, "confined") && argc == 2) {   /* confined <0|1>: what host/hos_main.c's hook says of the sandbox */
+            sandbox_says = atoi(argv[1]);
+            modrt_confined_hook(sandbox_hook);
         } else if (!strcmp(c, "hothold") && argc == 2) {
             modrt_hot_hold(atoi(argv[1]));
         } else if (!strcmp(c, "added") && argc == 2) {

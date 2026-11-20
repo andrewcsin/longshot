@@ -187,6 +187,14 @@ int modrt_added(const char *id);
 void modrt_gone(const char *id);
 /* At the end of host/mods.c's start: the loader's tables keep room for the mods found later (64), and never move again */
 void modrt_reserve(void);
+/* (host/hos_main.c, once the sandbox started) confined(): 1 when the process is confined, or the sandbox was turned off by
+   choice. A script mod that was not on at the start starts live only when one was, or confined() says 1; else its row
+   says "restart the game to start it (it runs confined)" and modrt_needs_restart is 1 for it (host/mods.c counts it in
+   the menu's restart question) */
+void modrt_confined_hook(int (*confined)(void));
+int modrt_needs_restart(const char *id);
+/* (host/mods.c, a game that started with no mod and found its first ones) the modcache folder, as modrt_resolve takes it */
+void modrt_cache_root(const char *cache_dir);
 int modrt_package_changed(const char *id);
 
 /* A mod's content by its id, "owner/name:id" (":id" for the caller's own), as its game name: 1 with it in out, 0 when no

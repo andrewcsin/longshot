@@ -2492,6 +2492,7 @@ static void index_layers(int again) {
 
 static char hot_game_dir[MAX_PATH];
 static void hot_begin(int root_there);
+static void hot_begin_empty(void);
 
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
@@ -2528,6 +2529,8 @@ void hos_mods_init(const char *image_path) {
         if (root_there)
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
+        snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
+        hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
     }
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
@@ -3237,7 +3240,8 @@ static int known_path(const char *path) {
 
 static int hot_restarts(void) {
     int n = 0;
-    for (int i = 0; i < nmods; i++) n += mods[i].hot_restart[0] != 0 && !mods[i].hot_gone;
+    for (int i = 0; i < nmods; i++)   /* (and a script mod on that waits for a confined start: modrt_needs_restart) */
+        n += (mods[i].hot_restart[0] != 0 || (mods[i].id && modrt_needs_restart(mods[i].id))) && !mods[i].hot_gone;
     return n;
 }
 
@@ -3392,8 +3396,11 @@ static void hot_list_apply(void) {
 }
 
 /* (watch.c, the main thread at the acquire phase) what changed, once quiet */
+static int hot_empty;   /* (hot_begin_empty) the start found no mod: what a start makes is made at the first one found */
+static void hot_first_mods(void);
 static void hot_watch_changed(int list_changed, int root, const char *const *roots, int n) {
     while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    if (hot_empty && root) hot_first_mods();
     const int list_new = list_changed && hot_list();
     int layers = 0;
     if (root) hot_rescan(&layers);   /* (after the list: a mod the launcher named before it moved it in is switched so) */
@@ -3459,6 +3466,36 @@ static unsigned long long hot_shape(const char *root) {
     uint64_t h = 0;
     shape_walk(root, "", 0, &h);
     return h;
+}
+
+/* (hos_mods_init with no mod: gate 5) only the watch of the mods folder and mods.json: one thread asleep in the system's
+   call (a watch on the mods folder, or on the game folder for the mods folder to be made), and one load a frame at the
+   acquire phase. No runtime, no table, no reader's count, nothing written, until a mod comes (hot_first_mods) */
+static void hot_begin_empty(void) {
+    if (!modrt_watch_on()) return;
+    hot_empty = 1;
+    modrt_watch_start(root_dir, state_path, hot_watch_changed, hot_shape);
+}
+
+/* (under edit_lock, the first rescan after an empty start) what the start would have made for mods, ready for the rescan
+   to list the first ones: the arrays with their places kept, the loader's cache folder and hooks, the size table's name,
+   the readers counting (romfs_counted_late: the start's table is empty), mods.json read. Once */
+static void hot_first_mods(void) {
+    hot_empty = 0;
+    if (!mods) {
+        mods = (Mod *)calloc(MODS_LATER, sizeof *mods);
+        cap_mods = mods ? MODS_LATER : 0;
+    }
+    mods_frozen = 1;
+    start_mods = 0;
+    modrt_reserve();
+    modrt_cache_root(cache_dir);
+    modrt_grants_hook(grants_save, grants_enable);
+    modrt_control_hook(control_set);
+    find_sizes();
+    if (!romfs_counted_late()) hos_log("mods: the file layers cannot be rebuilt while the game runs: a mod's files wait for the next start");
+    hot_list();
+    hos_log("mods: the mods folder changed: the first mods of this run are looked at");
 }
 
 /* (the end of hos_mods_init) the arrays kept from moving, each mod's fingerprint taken, and the watch started */

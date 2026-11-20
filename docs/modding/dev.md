@@ -44,6 +44,10 @@ A mod whose entry failed, or that stopped (its faults, or a reload's new code th
 change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
 `log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
 
+A script mod turned on, or added, while the game runs starts at once only in a game that is confined (the sandbox
+confines it at the start when a script mod is on, or always with `HOS_SANDBOX=1`): in one started with no script mod on
+its row says "restart the game to start it (it runs confined)". For your own loop, start the game with your mod on.
+
 A **packed** mod (`.lsmod`) the launcher replaces while the game runs is unpacked again and reloaded the same way, when
 its switch takes effect at once (a script and nothing else) and its `mod.json` is the same; otherwise its line in the
 Mods tab says to restart. A change of a mod's `mod.json`, `exefs/`, `native/`, `sites.toml` or `cheats/` is never applied

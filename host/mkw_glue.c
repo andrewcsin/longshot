@@ -222,6 +222,35 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+#ifdef _WIN32
+/* A thread's stack is only reserved (the guest's 64 MB, hos_thread.c): Windows commits each page below it as the stack grows,
+   through the guard page. At the commit limit it can't commit the next guard page and raises a stack overflow with the stack
+   nearly unused. That one waits for commit as a guest page does, the guard page is set again below the stack, and the thread
+   goes on. A stack that really ran out (under 64 KB of its reservation left) goes on to the crash report, and so does one
+   whose commit never came back, after the out-of-memory notice */
+static LONG CALLBACK stack_on_touch(EXCEPTION_POINTERS *info) {
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+    char *const limit = (char *)((NT_TIB *)NtCurrentTeb())->StackLimit;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(limit - 1, &mbi, sizeof mbi) || mbi.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH;
+    const size_t left = (size_t)(limit - (char *)mbi.AllocationBase);
+    if (left < 0x10000) return EXCEPTION_CONTINUE_SEARCH;   /* (it really ran out) */
+    char *const guard = limit - 0x1000;
+    if (VirtualAlloc(guard, 0x1000, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)) return EXCEPTION_CONTINUE_EXECUTION;
+    const DWORD err = GetLastError();
+    DWORD old;
+    if (err == ERROR_COMMITMENT_LIMIT && commit_wait(guard, 0x1000) &&
+        VirtualProtect(guard, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old)) {
+        static volatile LONG grown;
+        if (InterlockedIncrement(&grown) <= 8) hos_log("mem: a thread's stack grew at the commit limit after waiting for commit");
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    hos_log("mem: a thread's stack could not grow (error %lu) with %llu KB of it unused", err, (unsigned long long)(left >> 10));
+    if (err == ERROR_COMMITMENT_LIMIT) hos_out_of_memory(1);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 /* A crash nothing handles: what, where (mkw.exe+offset: the link map names the function), and the guest
    state of the thread, as of its last call out of lifted code, with its frame chain from x29. */
 static uint64_t peek_guest(uint64_t a) {
@@ -484,6 +513,9 @@ static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
 
 void hos_commit_init(void) {
     AddVectoredExceptionHandler(1, commit_on_touch);
+#ifdef _WIN32
+    AddVectoredExceptionHandler(1, stack_on_touch);
+#endif
     AddVectoredExceptionHandler(0, report_fatal);
     SetUnhandledExceptionFilter(report_crash);
     const char *after = getenv("HOS_STATS_AFTER");

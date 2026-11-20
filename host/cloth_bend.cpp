@@ -1,0 +1,446 @@
+/* Native kernels for the game's Havok cloth solver: f_81c7f880, the bending pass (see cloth_bend.h).
+
+   What the game's routine does (main+0x1c5f880, read from its instructions):
+   for each of n 32-byte records r (six floats w0..w5 at +0..+0x14, then slots a, d, b, c as u16 at +0x18..+0x1e) it loads
+   the slots' 4-float positions A, B, C, D (x1 + 16*slot), the particle floats ia, id, ib, ic (x2 + 16*slot + 4) and the
+   scalar k (x5, read every record), and with E1 = A-B, E2 = C-B, E3 = D-B (4 lanes) computes
+     N1 = E2*yzxy(E1) - E1*yzxy(E2), N2 = E3*yzxy(E2) - E2*yzxy(E3)   (lanes z, x, y, junk; yzxy(v) = (v.y, v.z, v.x, v.y))
+     L1 = (N1y^2 + N1z^2) + N1x^2, r1 = L1 > tiny ? rsqrt(L1) : 0, the same for N2 (L2 = N2x^2 + (N2y^2 + N2z^2), r2)
+     M = N1'*r1 + N2'*r2 (N' = (x, y, z, 0)), Lm = (M0^2 + M1^2) + M2^2, rm likewise, Nm = M*rm
+     len = (L1*r1)*(L2*r2), Le2 = E2z^2 + (E2x^2 + E2y^2), q = (Le2 exponent bits zero) ? 0 : v1/Le2 (2 lanes)
+     t = len*q, u = t*w5, s = (u^2 > v0) ? v2 : w4*k (2 lanes; bit select)
+     cv = ((A*w0 + D*w1) + B*w2) + C*w3, cv' = (Nm * t) * w5 + cv
+     A += ((w0*s)*ia) * cv', D += cv' * ((s*w1)*id), B += cv' * ((s*w2)*ib), C = cv' * ((s*w3)*ic) + C
+   storing A, then D, B, C, each of the last three after reloading its slot (an earlier store of the record may have hit
+   it). "rsqrt" is FRSQRTE, x*x, FRSQRTS, x*step: the Arm estimate and one Newton step. "tiny" is 0x007fffff: with FZ
+   clear L > tiny means L >= FLT_MIN, with FZ set the constant is flushed (IDC) and it means L > 0. Lanes 0/1 of the
+   2-lane values differ only through v0, v1, v2 (the game's v1 is (1, 1), v2 (0, 0)); lanes 2/3 repeat 0/1.
+
+   Exactness. The hook only calls this under RECOMP_FPX_OPEN (RMode nearest, no DN/AHP/FZ16/AFP/traps, FPSR.IXC set).
+   A record is done only when every operand of every float operation it executes (every lane, the unused lanes too) is
+   zero or of magnitude in R = [2^-63, 2^63) (bits 0x20000000..0x5effffff), checked on the inputs and on every result
+   that is used again. Then: a product or quotient of two R values lies in [2^-126, 2^126), normal; a nonzero sum or
+   difference of two R values is a multiple of 2^-86 and below 2^64, normal; zeros are exact (a zero operand, or a sum of
+   opposites: +0 in both). So no result is tiny, infinite or NaN, IEEE round-to-nearest gives the Arm bits, FZ has nothing
+   to flush, and the only flag is IXC (already set). Besides IXC the routine raises, and `fpsr` reports: IDC once a record
+   ran with FZ set (the compare with the subnormal constant flushes it), and per record whose Le2 is +0 the FDIV's flags
+   (its quotient is not used): DZC for a nonzero v1 lane, IOC for a zero one. v0 is only compared (no NaN, no subnormal
+   accepted), v1 and v2 must be in R or zero.
+   FRSQRTE: the architecture's 8-bit estimate, exactly (table from the Arm pseudocode's RecipSqrtEstimate, as the lift's
+   recomp_fp_estimate; checked against the game's instruction in an Arm emulator on every positive normal float).
+   FRSQRTS(L, e) = round((3 - L*e) / 2), fused: computed as (float)(3.0 - (double)L*(double)e) * 0.5f, exact when
+   L*e is in [1/8, 8] (the product is exact in binary64 with at most 48 significant bits; 3 - L*e then spans at most 53
+   bits, so it is exact too; one rounding to binary32; halving a value >= 2^-50 is exact). L*e is ~1 by the estimate's
+   accuracy; outside [1/8, 8] the record is declined. Built with FMA3 (x86-64-v3) it is fmaf(-L, e, 3) * 0.5f instead
+   (one rounding of the same exact value; ~7 % faster), see rsq_step; no FMA is required.
+   CPUs: the vector kernel needs SSE4.1 (Intel Penryn 2008+, AMD Bulldozer 2011+; the x86-64-v2 level), chosen at
+   compile time as Longshot builds for the PC it runs on; without it the scalar kernel runs (any IEEE host with
+   FLT_EVAL_METHOD 0).
+   The scalar kernel follows the instructions one by one; the SSE4.1 kernel computes the same values (the same operands
+   in each IEEE operation; lanes of the 2-lane values paired) and checks them in packed form. */
+#include "cloth_bend.h"
+#include <float.h>
+#include <string.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#define CLOTH_SIMD 1
+#else
+#define CLOTH_SIMD 0
+#endif
+
+#if defined(__FAST_MATH__)
+#error "cloth_bend.cpp must not be built with -ffast-math: it relies on IEEE arithmetic"
+#endif
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
+
+namespace {
+
+/* ---- FRSQRTE, single precision, positive normal input ------------------------------------------------------------- */
+/* index: the exponent's low bit and the fraction's top 8 bits (the Arm pseudocode looks at 7 of them for an odd biased
+   exponent). Estimate per the Arm ARM RecipSqrtEstimate: a in units of 1/512 (or 1/256), b the largest with a*b*b < 2^28,
+   r = (b + 1) / 2, the result's fraction is r's low 8 bits. */
+struct RsqTab {
+    uint8_t t[512];
+    constexpr RsqTab() : t() {
+        for (uint32_t idx = 0; idx < 512; idx++) {
+            uint32_t a = 0;
+            if (idx >= 256) a = 2 * (128 + ((idx & 0xff) >> 1)) + 1;   /* biased exponent odd: 0.25 <= x < 0.5 */
+            else a = 2 * ((256 + idx) | 1);                             /* even: 0.5 <= x < 1 */
+            uint32_t lo = 512, hi = 1024;
+            while (lo + 1 < hi) {
+                const uint32_t mid = (lo + hi) / 2;
+                if ((uint64_t)a * mid * mid < (UINT64_C(1) << 28)) lo = mid; else hi = mid;
+            }
+            t[idx] = (uint8_t)(((lo + 1) / 2) & 255);
+        }
+    }
+};
+constexpr RsqTab RSQ{};
+
+inline uint32_t frsqrte_bits(uint32_t u) {
+    const uint32_t e = u >> 23, f = u & 0x7fffffu;
+    return (((380u - e) >> 1) << 23) | ((uint32_t)RSQ.t[((e & 1u) << 8) | (f >> 15)] << 15);
+}
+
+inline uint32_t fb(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+inline float bf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+inline float ld1(const uint8_t *p) { float f; memcpy(&f, p, 4); return f; }
+inline uint32_t ld16(const uint8_t *p) { uint16_t u; memcpy(&u, p, 2); return u; }
+/* zero, or magnitude in [2^-63, 2^63) */
+inline bool in_r(float x) { const uint32_t a = fb(x) & 0x7fffffffu; return a == 0 || a - 0x20000000u < 0x3f000000u; }
+inline bool entry_ok(const ClothBend *b) {
+    for (int j = 0; j < 2; j++) {
+        const uint32_t a = b->v0[j] & 0x7fffffffu;   /* compared only: no NaN (IOC), no subnormal (FZ: IDC, flushed) */
+        if (a > 0x7f800000u || (a && a < 0x00800000u)) return false;
+        if (!in_r(bf(b->v1[j])) || !in_r(bf(b->v2[j]))) return false;
+    }
+    return true;
+}
+
+/* the reciprocal square root step of the routine: v = FRSQRTE(L), e = v*v, s = FRSQRTS(L, e), r = v*s; 0 when L is not
+   above the tiny constant (L is zero or in R here; anything else declines through the checks).
+   FRSQRTS rounds (3 - L*e) / 2 once. With a hardware FMA (x86 FMA3: Haswell / Piledriver and later, the x86-64-v3 level)
+   that is fmaf(-L, e, 3) (one rounding of the exact 3 - L*e) halved exactly; without one, binary64 as said at the top.
+   The [1/8, 8] test on L*e stays either way (it is off the critical path; L*e is ~1 by the estimate's accuracy). */
+#if defined(__FMA__) && !defined(CLOTH_NO_FMA)
+#define CLOTH_FRSQRTS_FMA 1
+#else
+#define CLOTH_FRSQRTS_FMA 0
+#endif
+inline float rsq_step(float L, unsigned &bad) {
+    if (!(L > 0.0f)) return 0.0f;
+    const float v = bf(frsqrte_bits(fb(L)));
+    const float e = v * v;
+    const double le = (double)L * (double)e;
+    bad |= !(le >= 0.125 && le <= 8.0);
+#if CLOTH_FRSQRTS_FMA
+    const float s = __builtin_fmaf(-L, e, 3.0f) * 0.5f;
+#else
+    const float s = (float)(3.0 - le) * 0.5f;
+#endif
+    return v * s;
+}
+
+inline void begin(ClothBend *b) {
+    b->done = 0;
+    b->fpsr = 0;
+    b->slot_lo = 0xffffffffu;
+    b->slot_hi = 0;
+}
+inline void note_slots(ClothBend *b, uint32_t ia, uint32_t id, uint32_t ib, uint32_t ic) {
+    uint32_t lo = ia < id ? ia : id, hi = ia < id ? id : ia;
+    lo = lo < ib ? lo : ib, hi = hi > ib ? hi : ib;
+    lo = lo < ic ? lo : ic, hi = hi > ic ? hi : ic;
+    if (lo < b->slot_lo) b->slot_lo = lo;
+    if (hi > b->slot_hi) b->slot_hi = hi;
+}
+/* FPSR bits of the FDIV v1 / +0 (lane by lane: x/0 DZC, 0/0 IOC) */
+inline uint32_t zero_div_flags(const ClothBend *b) {
+    uint32_t z = 0;
+    for (int j = 0; j < 2; j++) z |= (b->v1[j] & 0x7fffffffu) ? 2u : 1u;
+    return z;
+}
+
+}  // namespace
+
+extern "C" uint32_t cloth_frsqrte32(uint32_t bits) { return frsqrte_bits(bits); }
+extern "C" int cloth_bend_has_simd(void) { return CLOTH_SIMD; }
+
+/* ---- the scalar kernel: the instructions in order, lane by lane ----------------------------------------------------- */
+extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
+    begin(b);
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0
+    return;   /* (x87-style excess precision: nothing proven) */
+#endif
+    if (!entry_ok(b)) return;
+    const float v0[2] = {bf(b->v0[0]), bf(b->v0[1])}, v1[2] = {bf(b->v1[0]), bf(b->v1[1])};
+    const uint32_t zflags = zero_div_flags(b), fzflag = b->fz ? 0x80u : 0u;
+    static const int Y[4] = {1, 2, 0, 1};
+    for (uint32_t i = 0; i < b->n; i++) {
+        const uint8_t *r = b->rec + (size_t)32 * i;
+        const uint32_t ia = ld16(r + 0x18), id = ld16(r + 0x1a), ib = ld16(r + 0x1c), ic = ld16(r + 0x1e);
+        uint8_t *pa = b->pos + 16 * ia, *pd = b->pos + 16 * id, *pb = b->pos + 16 * ib, *pc = b->pos + 16 * ic;
+        float A[4], B[4], C[4], D[4], W[6];
+        memcpy(A, pa, 16), memcpy(D, pd, 16), memcpy(B, pb, 16), memcpy(C, pc, 16);
+        for (int q = 0; q < 6; q++) W[q] = ld1(r + 4 * q);
+        const float kk = ld1(b->k);
+        const float ima = ld1(b->pdata + 16 * ia + 4), imd = ld1(b->pdata + 16 * id + 4);
+        const float imb = ld1(b->pdata + 16 * ib + 4), imc = ld1(b->pdata + 16 * ic + 4);
+        unsigned bad = 0;
+#define CK(x) (bad |= !in_r(x))
+        for (int q = 0; q < 4; q++) CK(A[q]), CK(B[q]), CK(C[q]), CK(D[q]);
+        for (int q = 0; q < 6; q++) CK(W[q]);
+        CK(kk), CK(ima), CK(imd), CK(imb), CK(imc);
+        float e1[4], e2[4], e3[4], P[4], Q[4], n1[4], P2[4], Q2[4], n2[4];
+        for (int q = 0; q < 4; q++) {
+            e1[q] = A[q] - B[q], e2[q] = C[q] - B[q], e3[q] = D[q] - B[q];
+            CK(e1[q]), CK(e2[q]), CK(e3[q]);
+        }
+        for (int q = 0; q < 4; q++) {
+            P[q] = e2[q] * e1[Y[q]], Q[q] = e1[q] * e2[Y[q]], n1[q] = P[q] - Q[q];
+            P2[q] = e3[q] * e2[Y[q]], Q2[q] = e2[q] * e3[Y[q]], n2[q] = P2[q] - Q2[q];
+            CK(P[q]), CK(Q[q]), CK(P2[q]), CK(Q2[q]);
+            if (q < 3) CK(n1[q]), CK(n2[q]);   /* (lane 3 of N1/N2 is used by nothing) */
+        }
+        const float n1p[4] = {n1[1], n1[2], n1[0], 0.0f}, n2p[4] = {n2[1], n2[2], n2[0], 0.0f};
+        const float s0 = n1[0] * n1[0], s1 = n1[1] * n1[1], s2 = n1[2] * n1[2];
+        const float S1 = s1 + s2, L1 = S1 + s0;
+        CK(s0), CK(s1), CK(s2), CK(S1), CK(L1);
+        const float r1 = rsq_step(L1, bad);
+        const float q0 = n2p[0] * n2p[0], q1 = n2p[1] * n2p[1], q2 = n2p[2] * n2p[2];
+        const float S2 = q0 + q1, L2 = q2 + S2;
+        CK(q0), CK(q1), CK(q2), CK(S2), CK(L2);
+        const float r2 = rsq_step(L2, bad);
+        CK(r1), CK(r2);
+        const float len1 = L1 * r1, len2 = L2 * r2;
+        CK(len1), CK(len2);
+        float m[4];
+        for (int q = 0; q < 4; q++) {
+            const float a1 = n1p[q] * r1, a2 = n2p[q] * r2;
+            m[q] = a1 + a2;
+            CK(a1), CK(a2), CK(m[q]);
+        }
+        const float ms0 = m[0] * m[0], ms1 = m[1] * m[1], ms2 = m[2] * m[2];   /* (lane 3: m3*m3, used by nothing) */
+        const float Lm1 = ms0 + ms1, Lm = Lm1 + ms2;
+        CK(ms0), CK(ms1), CK(ms2), CK(Lm1), CK(Lm);
+        const float rm = rsq_step(Lm, bad);
+        CK(rm);
+        const float es0 = e2[0] * e2[0], es1 = e2[1] * e2[1], es2 = e2[2] * e2[2];
+        const float ll = len1 * len2;
+        const float Le2a = es0 + es1, Le2 = es2 + Le2a;
+        CK(es0), CK(es1), CK(es2), CK(ll), CK(Le2a), CK(Le2);
+        float Aw[4], AD[4], nm[4];
+        for (int q = 0; q < 4; q++) {
+            const float Dw = D[q] * W[1];
+            Aw[q] = A[q] * W[0], nm[q] = m[q] * rm, AD[q] = Aw[q] + Dw;
+            CK(Dw), CK(Aw[q]), CK(nm[q]), CK(AD[q]);
+        }
+        /* FDIV v1 / Le2 (2 lanes), then FCSEL on Le2's exponent bits: 0 when Le2 is zero (or subnormal: declined above) */
+        const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
+        float sel[2];
+        for (int j = 0; j < 2; j++) {
+            const float inv = v1[j] / Le2;
+            sel[j] = le2_nz ? inv : 0.0f;
+            if (le2_nz) CK(inv);
+        }
+        const uint32_t zf = Le2 == 0.0f ? zflags : 0u;
+        const float kq = W[4] * kk;
+        CK(kq);
+        float t[2], stiff[2];
+        uint32_t mask[2];
+        for (int j = 0; j < 2; j++) {
+            t[j] = ll * sel[j];
+            const float u = t[j] * W[5];
+            const float u2 = u * u;   /* (a product of two values in R: normal or zero, only compared) */
+            CK(t[j]), CK(u);
+            mask[j] = u2 > v0[j] ? 0xffffffffu : 0u;
+            stiff[j] = bf((fb(kq) & ~mask[j]) | (b->v2[j] & mask[j]));
+        }
+        float cvp[4], Aw2[4];
+        for (int q = 0; q < 4; q++) {
+            const float Bw = B[q] * W[2], ABD = AD[q] + Bw, Cw = C[q] * W[3], cv = ABD + Cw;
+            const float tn = nm[q] * t[q & 1], g = tn * W[5];
+            cvp[q] = g + cv;
+            CK(Bw), CK(ABD), CK(Cw), CK(cv), CK(tn), CK(g), CK(cvp[q]);
+            Aw2[q] = Aw[q];
+        }
+        float ka2[2], kd2[2], kb[2], kc[2];
+        for (int j = 0; j < 2; j++) {
+            const float ka = W[0] * stiff[j], kd0 = stiff[j] * W[1], kb0 = stiff[j] * W[2], kc0 = stiff[j] * W[3];
+            ka2[j] = ka * ima, kd2[j] = kd0 * imd, kb[j] = kb0 * imb, kc[j] = kc0 * imc;
+            CK(ka), CK(kd0), CK(kb0), CK(kc0), CK(ka2[j]), CK(kd2[j]), CK(kb[j]), CK(kc[j]);
+        }
+        float dA[4], dD[4], dB[4], dC[4], A2[4], D2[4], B2[4], C2[4], Dr[4], Br[4], Cr[4];
+        for (int q = 0; q < 4; q++) {
+            dA[q] = ka2[q & 1] * cvp[q], dD[q] = cvp[q] * kd2[q & 1], dB[q] = cvp[q] * kb[q & 1], dC[q] = cvp[q] * kc[q & 1];
+            CK(dA[q]), CK(dD[q]), CK(dB[q]), CK(dC[q]);
+            A2[q] = A[q] + dA[q];
+        }
+        /* the reloads: a slot stored earlier in this record reads back what was stored */
+        memcpy(Dr, id == ia ? A2 : D, 16);
+        for (int q = 0; q < 4; q++) D2[q] = Dr[q] + dD[q];
+        memcpy(Br, ib == id ? D2 : ib == ia ? A2 : B, 16);
+        for (int q = 0; q < 4; q++) B2[q] = Br[q] + dB[q];
+        memcpy(Cr, ic == ib ? B2 : ic == id ? D2 : ic == ia ? A2 : C, 16);
+        for (int q = 0; q < 4; q++) C2[q] = dC[q] + Cr[q];
+        for (int q = 0; q < 4; q++) CK(Dr[q]), CK(Br[q]), CK(Cr[q]);
+#undef CK
+        if (bad) return;
+        memcpy(pa, A2, 16), memcpy(pd, D2, 16), memcpy(pb, B2, 16), memcpy(pc, C2, 16);
+        b->fpsr |= zf | fzflag;
+        note_slots(b, ia, id, ib, ic);
+        b->done = i + 1;
+        if (i + 1 == b->n) {
+            ClothBendLast *z = &b->last;
+            z->ia = ia, z->id = id, z->ib = ib, z->ic = ic;
+            for (int q = 0; q < 6; q++) z->rec[q] = fb(W[q]);
+            z->ima = fb(ima), z->imc = fb(imc);
+            for (int q = 0; q < 4; q++) {
+                z->v4[q] = fb(C2[q]), z->v5[q] = fb(dC[q]), z->v6[q] = fb(kc[q & 1]), z->v7[q] = fb(Br[q]);
+                z->v16[q] = fb(Dr[q]), z->v25[q] = fb(Aw2[q]);
+            }
+            for (int j = 0; j < 2; j++) z->v20[j] = fb(stiff[j]), z->v21[j] = mask[j];
+        }
+    }
+}
+
+/* ---- the SSE4.1 kernel ----------------------------------------------------------------------------------------------- */
+#if CLOTH_SIMD
+namespace {
+#define YZXY(v) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(1, 0, 2, 1))
+/* (x, y, z, w) -> (y, z, x, 0): N' from N's lanes (z, x, y, junk) */
+#define PRIME(v) _mm_blend_ps(_mm_shuffle_ps((v), (v), _MM_SHUFFLE(0, 0, 2, 1)), _mm_setzero_ps(), 8)
+#define NO3(v) _mm_blend_ps((v), _mm_setzero_ps(), 8)
+
+struct Checks {
+    __m128i mx, mn;   /* unsigned max of |bits|, unsigned min of |bits| - 1 (a zero: all ones, never the min) */
+    inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1); }
+    inline void add(__m128 v) {
+        const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
+        mx = _mm_max_epu32(mx, a);
+        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
+    }
+    inline bool ok() const {   /* every nonzero |bits| in [0x20000000, 0x5f000000) */
+        const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
+        const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi), _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
+        return _mm_movemask_epi8(e) == 0xffff;
+    }
+};
+inline float lane0(__m128 v) { return _mm_cvtss_f32(v); }
+inline float lane1(__m128 v) { return _mm_cvtss_f32(_mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 1, 1, 1))); }
+inline float lane2(__m128 v) { return _mm_cvtss_f32(_mm_movehl_ps(v, v)); }
+inline __m128 ld4(const uint8_t *p) { return _mm_loadu_ps((const float *)(const void *)p); }
+inline void st4(uint8_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }
+inline void st4u(uint32_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }
+
+template <bool LAST>
+inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m128 V0, __m128 V1, __m128 V2,
+                                                    uint32_t zflags, uint32_t fzflag) {
+    const uint8_t *r = b->rec + (size_t)32 * i;
+    const uint32_t ia = ld16(r + 0x18), id = ld16(r + 0x1a), ib = ld16(r + 0x1c), ic = ld16(r + 0x1e);
+    uint8_t *pa = b->pos + 16 * ia, *pd = b->pos + 16 * id, *pb = b->pos + 16 * ib, *pc = b->pos + 16 * ic;
+    const __m128 A = ld4(pa), D = ld4(pd), B = ld4(pb), C = ld4(pc);
+    const __m128 W03 = ld4(r);
+    const float w4 = ld1(r + 16), w5 = ld1(r + 20), kk = ld1(b->k);
+    const float ima = ld1(b->pdata + 16 * ia + 4), imd = ld1(b->pdata + 16 * id + 4);
+    const float imb = ld1(b->pdata + 16 * ib + 4), imc = ld1(b->pdata + 16 * ic + 4);
+    const __m128 IM = _mm_setr_ps(ima, imd, imb, imc);
+    Checks k;
+    k.reset();
+    unsigned bad = 0;
+    k.add(A), k.add(B), k.add(C), k.add(D), k.add(W03), k.add(IM), k.add(_mm_setr_ps(w4, w5, kk, 0.0f));
+    const __m128 E1 = _mm_sub_ps(A, B), E2 = _mm_sub_ps(C, B), E3 = _mm_sub_ps(D, B);
+    k.add(E1), k.add(E2), k.add(E3);
+    const __m128 P = _mm_mul_ps(E2, YZXY(E1)), Q = _mm_mul_ps(E1, YZXY(E2));
+    const __m128 P2 = _mm_mul_ps(E3, YZXY(E2)), Q2 = _mm_mul_ps(E2, YZXY(E3));
+    k.add(P), k.add(Q), k.add(P2), k.add(Q2);
+    const __m128 N1 = _mm_sub_ps(P, Q), N2 = _mm_sub_ps(P2, Q2);
+    k.add(NO3(N1)), k.add(NO3(N2));
+    const __m128 N1p = PRIME(N1), N2p = PRIME(N2);
+    const __m128 SQ1 = _mm_mul_ps(N1p, N1p), SQ2 = _mm_mul_ps(N2p, N2p);   /* (N1y^2, N1z^2, N1x^2, 0) */
+    k.add(SQ1), k.add(SQ2);
+    const float S1 = lane0(SQ1) + lane1(SQ1), L1 = S1 + lane2(SQ1);
+    const float S2 = lane0(SQ2) + lane1(SQ2), L2 = lane2(SQ2) + S2;
+    const float r1 = rsq_step(L1, bad), r2 = rsq_step(L2, bad);
+    const float len1 = L1 * r1, len2 = L2 * r2;
+    const __m128 NN1 = _mm_mul_ps(N1p, _mm_set1_ps(r1)), NN2 = _mm_mul_ps(N2p, _mm_set1_ps(r2));
+    const __m128 M = _mm_add_ps(NN1, NN2);
+    k.add(NN1), k.add(NN2), k.add(M);
+    const __m128 MS = _mm_mul_ps(M, M);
+    k.add(NO3(MS));
+    const float Lm1 = lane0(MS) + lane1(MS), Lm = Lm1 + lane2(MS);
+    const float rm = rsq_step(Lm, bad);
+    const __m128 ES = _mm_mul_ps(E2, E2);
+    k.add(NO3(ES));
+    const float ll = len1 * len2;
+    const float Le2a = lane0(ES) + lane1(ES), Le2 = lane2(ES) + Le2a;
+    const float kq = w4 * kk;
+    k.add(_mm_setr_ps(S1, L1, S2, L2)), k.add(_mm_setr_ps(r1, r2, rm, kq)), k.add(_mm_setr_ps(len1, len2, Lm1, Lm));
+    k.add(_mm_setr_ps(ll, Le2a, Le2, 0.0f));
+    const __m128 Dw = _mm_mul_ps(D, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(1, 1, 1, 1)));
+    const __m128 Aw = _mm_mul_ps(A, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(0, 0, 0, 0)));
+    const __m128 Nm = _mm_mul_ps(M, _mm_set1_ps(rm));
+    const __m128 AD = _mm_add_ps(Aw, Dw);
+    k.add(Dw), k.add(Aw), k.add(Nm), k.add(AD);
+    const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
+    const __m128 INV = _mm_div_ps(V1, _mm_set1_ps(Le2));
+    const __m128 SEL = le2_nz ? INV : _mm_setzero_ps();
+    if (le2_nz) k.add(INV);
+    const uint32_t zf = Le2 == 0.0f ? zflags : 0u;
+    const __m128 T = _mm_mul_ps(_mm_set1_ps(ll), SEL);               /* (t0, t1, t0, t1) */
+    const __m128 U = _mm_mul_ps(T, _mm_set1_ps(w5));
+    k.add(T), k.add(U);
+    const __m128 MASK = _mm_cmpgt_ps(_mm_mul_ps(U, U), V0);
+    const __m128 STIFF = _mm_blendv_ps(_mm_set1_ps(kq), V2, MASK);    /* (s0, s1, s0, s1) */
+    const __m128 Bw = _mm_mul_ps(B, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(2, 2, 2, 2)));
+    const __m128 ABD = _mm_add_ps(AD, Bw);
+    const __m128 Cw = _mm_mul_ps(C, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(3, 3, 3, 3)));
+    const __m128 CV = _mm_add_ps(ABD, Cw);
+    const __m128 TN = _mm_mul_ps(Nm, T);
+    const __m128 G = _mm_mul_ps(TN, _mm_set1_ps(w5));
+    const __m128 CVP = _mm_add_ps(G, CV);
+    k.add(Bw), k.add(ABD), k.add(Cw), k.add(CV), k.add(TN), k.add(G), k.add(CVP);
+    /* (w0*s, s*w1) and (s*w2, s*w3) as lane pairs, then times the particle floats */
+    const __m128 KAD = _mm_mul_ps(STIFF, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(1, 1, 0, 0)));
+    const __m128 KBC = _mm_mul_ps(STIFF, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(3, 3, 2, 2)));
+    const __m128 KAD2 = _mm_mul_ps(KAD, _mm_shuffle_ps(IM, IM, _MM_SHUFFLE(1, 1, 0, 0)));
+    const __m128 KBC2 = _mm_mul_ps(KBC, _mm_shuffle_ps(IM, IM, _MM_SHUFFLE(3, 3, 2, 2)));
+    k.add(KAD), k.add(KBC), k.add(KAD2), k.add(KBC2);
+    const __m128 KA = _mm_movelh_ps(KAD2, KAD2), KD = _mm_movehl_ps(KAD2, KAD2);
+    const __m128 KB = _mm_movelh_ps(KBC2, KBC2), KC = _mm_movehl_ps(KBC2, KBC2);
+    const __m128 dA = _mm_mul_ps(KA, CVP), dD = _mm_mul_ps(CVP, KD), dB = _mm_mul_ps(CVP, KB), dC = _mm_mul_ps(CVP, KC);
+    k.add(dA), k.add(dD), k.add(dB), k.add(dC);
+    const __m128 A2 = _mm_add_ps(A, dA);
+    __m128 Dr = D, Br = B, Cr = C, D2, B2, C2;
+    if (__builtin_expect((ia == id) | (ib == id) | (ib == ia) | (ic == ib) | (ic == id) | (ic == ia), 0)) {
+        Dr = id == ia ? A2 : D;
+        D2 = _mm_add_ps(Dr, dD);
+        Br = ib == id ? D2 : ib == ia ? A2 : B;
+        B2 = _mm_add_ps(Br, dB);
+        Cr = ic == ib ? B2 : ic == id ? D2 : ic == ia ? A2 : C;
+        C2 = _mm_add_ps(dC, Cr);
+        k.add(Dr), k.add(Br), k.add(Cr);
+    } else {
+        D2 = _mm_add_ps(D, dD), B2 = _mm_add_ps(B, dB), C2 = _mm_add_ps(dC, C);
+    }
+    if (bad || !k.ok()) return false;
+    st4(pa, A2), st4(pd, D2), st4(pb, B2), st4(pc, C2);
+    b->fpsr |= zf | fzflag;
+    note_slots(b, ia, id, ib, ic);
+    if (LAST) {
+        ClothBendLast *z = &b->last;
+        z->ia = ia, z->id = id, z->ib = ib, z->ic = ic;
+        st4u(z->rec, W03), z->rec[4] = fb(w4), z->rec[5] = fb(w5);
+        z->ima = fb(ima), z->imc = fb(imc);
+        st4u(z->v4, C2), st4u(z->v5, dC), st4u(z->v6, KC), st4u(z->v7, Br), st4u(z->v16, Dr), st4u(z->v25, Aw);
+        uint32_t s[4], m[4];
+        st4u(s, STIFF), st4u(m, MASK);
+        z->v20[0] = s[0], z->v20[1] = s[1], z->v21[0] = m[0], z->v21[1] = m[1];
+    }
+    return true;
+}
+}  // namespace
+#endif
+
+extern "C" void cloth_bend_81c7f880(ClothBend *b) {
+#if CLOTH_SIMD
+    begin(b);
+    if (!entry_ok(b)) return;
+    const __m128 V0 = _mm_castsi128_ps(_mm_setr_epi32((int)b->v0[0], (int)b->v0[1], (int)b->v0[0], (int)b->v0[1]));
+    const __m128 V1 = _mm_castsi128_ps(_mm_setr_epi32((int)b->v1[0], (int)b->v1[1], (int)b->v1[0], (int)b->v1[1]));
+    const __m128 V2 = _mm_castsi128_ps(_mm_setr_epi32((int)b->v2[0], (int)b->v2[1], (int)b->v2[0], (int)b->v2[1]));
+    const uint32_t zflags = zero_div_flags(b), fzflag = b->fz ? 0x80u : 0u;
+    const uint32_t n = b->n;
+    uint32_t i = 0;
+    for (; i + 1 < n; i++)
+        if (!record<false>(b, i, V0, V1, V2, zflags, fzflag)) { b->done = i; return; }
+    if (i < n && !record<true>(b, i, V0, V1, V2, zflags, fzflag)) { b->done = i; return; }
+    b->done = n;
+#else
+    cloth_bend_81c7f880_scalar(b);
+#endif
+}

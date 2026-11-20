@@ -60,6 +60,9 @@ static std::atomic<bool> shutting_down{false};
 constexpr int kMaxPending = 48, kDrainPerSummary = 12;
 static int post_status = 429, posts = 0;
 static void logf(const char*, ...) {}
+/* (the host's broker, none here: perf_report.cpp sends a summary itself, as with no broker) */
+struct HostStandIn { unsigned version; int (*broker_perf_send)(const char*); };
+static const HostStandIn* host = nullptr;
 
 namespace mkwvk { namespace perf_curl {
 int post(const fsys::path&, const fsys::path&, const fsys::path&, const std::string&) { posts++; return post_status; }

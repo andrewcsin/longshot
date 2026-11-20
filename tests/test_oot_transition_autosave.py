@@ -34,6 +34,7 @@ static void modstore_note(int what, int slot) {
 #define hos_log(...) ((void)0)
 static int saves_noted;   /* (host/game/items.h: a request let through is told to the item service) */
 static void game_items_note_save(void) { ++saves_noted; }
+static void game_watch_note_save(void) {}   /* (longshot/game's saveWriting: host/game/watch.h) */
 
 int rx_option(int option, int fallback) {
     assert(option == HOS_OPT_TRANSITION_AUTOSAVE && fallback == 1);

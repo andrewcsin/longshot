@@ -90,6 +90,7 @@ struct Scrollable {
 };
 std::vector<Scrollable> scrollables;   // (the focused window's: the wheel's)
 Rect close_box;                        // (the focused window's close box, pixels)
+bool settings_focused = false;         // (the focusables are the settings page's, drawn focused: modui_settings_input)
 float drawn_scale = 1;                 // (pixels per virtual px, as last drawn)
 
 // ---- events ----
@@ -1029,6 +1030,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
     }
     // the windows, back to front: a frame with the game's title bar (the mod's name, never the mod's own), its body scrolling
     focusables.clear(), scrollables.clear();
+    settings_focused = false;   // (a settings page drawn focused after this, by the menu, takes them: modui_draw_settings)
     close_box = Rect{};
     int cascade = 0;
     for (const std::string& wk : window_order) {
@@ -1173,7 +1175,32 @@ bool modui_has_settings(const char* mod_id) {
     return false;
 }
 
-void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h) {
+const char* modui_key_name(int vk) { return key_name(vk); }
+
+bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok) {
+    if (!snap || !settings_focused || focusables.empty()) return false;
+    const int cur = focused_index();
+    if (cur >= 0) {
+        const int t = focusables[(size_t)cur].type;
+        if ((left || right) && adjust(focusables[(size_t)cur], left ? -1 : 1)) return true;
+        if (ok && t != MKWVK_UI_TEXT_INPUT && t != MKWVK_UI_KEYBIND) {   // (typed and bound in a window only, for now)
+            activate(focusables[(size_t)cur]);
+            return true;
+        }
+    }
+    if (up || down || left || right) {
+        std::vector<Rect> rects;
+        for (const Focusable& f : focusables) rects.push_back(f.r);
+        const int to = modui::nav(rects, cur, up ? 0 : down ? 1 : left ? 2 : 3);
+        if (to >= 0) focus_to(focusables[(size_t)to]);
+        return true;
+    }
+    return ok;
+}
+
+void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
+                         bool focused) {
+    settings_focused = false;
     if (content_h) *content_h = 0;
     if (!snap || !mod_id) return;
     const MkwVkUiSurface* sf = nullptr;
@@ -1198,9 +1225,23 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     if (content_h) *content_h = ch;
     const float sc = std::clamp(scroll, 0.0f, std::max(0.0f, ch - h));
     lay.place(sf->root, Rect{0, -sc, w, std::max(ch, h)}, Rect{0, 0, w, h});
-    Draw d{c, scr, &lay, false, false};
+    /* (focused: its controls are the input's, as a focused window's; no window has it while the menu is open) */
+    const bool take = focused && focus_win.empty();
+    if (take) focusables.clear(), scrollables.clear();
+    Draw d{c, scr, &lay, take, take};
     d.k.s = c.s;
     draw_node(d, sf->root, ui::kInk, false);
+    if (!take) return;
+    settings_focused = true;
+    if (!focusables.empty() && focused_index() < 0) {   // (the focus: kept, found again by its focusKey, autoFocus, the first)
+        int pick = -1;
+        for (size_t i = 0; i < focusables.size() && pick < 0 && !focus_fkey.empty(); i++)
+            if (focusables[i].fkey == focus_fkey) pick = (int)i;
+        for (size_t i = 0; i < focusables.size() && pick < 0; i++)
+            if (focusables[i].auto_focus) pick = (int)i;
+        set_focus(focusables[(size_t)(pick < 0 ? 0 : pick)].key, focusables[(size_t)(pick < 0 ? 0 : pick)].item,
+                  focusables[(size_t)(pick < 0 ? 0 : pick)].fkey);
+    }
 }
 
 }  // namespace mkwvk

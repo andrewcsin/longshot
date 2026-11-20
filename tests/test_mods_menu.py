@@ -66,8 +66,38 @@ static int cheat_info(int i, const char** name, const char** mod, const char** n
     return 1;
 }
 static void cheat_set(int i, int on) { fcheats[i].on = on; }
+/* (version 39: a script mod's page; b is one, with two settings and a permission) */
+static int page_keys, setting_sets;
+static int mod_page(int i, MkwVkModPage* out) {
+    if (i < 0 || i >= nmods || strcmp(fmods[i].name, "b")) return 0;
+    *out = MkwVkModPage{};
+    out->id = "local/b", out->name = "b", out->version = "1.0.0", out->author = "", out->state = "", out->settings = 2,
+    out->permissions = 1;
+    return 1;
+}
+static int mod_setting(int i, int k, MkwVkModSetting* out) {
+    if (i < 0 || i >= nmods || k < 0 || k > 1) return 0;
+    *out = MkwVkModSetting{};
+    out->id = k ? "big" : "show", out->label = k ? "Big" : "Show", out->help = "", out->unit = "", out->text = "",
+    out->key = "", out->pad = "", out->type = MKWVK_SETTING_TOGGLE, out->editable = 1, out->on = k;
+    return 1;
+}
+static int mod_setting_set(int i, int k, const char* json) { (void)i, (void)k, (void)json; setting_sets++; return 1; }
+static int mod_permission(int i, int k, MkwVkModPermission* out) {
+    if (i < 0 || i >= nmods || k) return 0;
+    *out = MkwVkModPermission{};
+    out->name = "ui.hud", out->told = "Can draw on your screen over the game", out->optional = 0, out->granted = 1;
+    return 1;
+}
+static void mod_permission_set(int i, int k, int on) { (void)i, (void)k, (void)on; }
 namespace {
 ''' + "%BODY%" + r'''
+/* (outside the cut: the page lines' keys and the own page's test, vk_menu.cpp's own after it) */
+bool mods_has_page(const char* id) { (void)id; return false; }
+void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
+    used = false;
+    if (l.kind == 'v' && (press[3] || press[4])) page_keys++, host->mod_setting_set(l.index, l.sub, press[4] ? "true" : "false"), used = true;
+}
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
 static bool press[17];
@@ -136,6 +166,23 @@ int main() {
     CHECK(fmods[1].on == 0);
     key(RIGHT);
     CHECK(fmods[1].on == 1 && mods_warn == -1);   /* (accepted once: no warning again) */
+    /* (version 39: b's page after the mods, its settings then its permissions, before the cheats; its lines chosen) */
+    h.version = 39, h.mod_page = mod_page, h.mod_setting = mod_setting, h.mod_setting_set = mod_setting_set,
+    h.mod_permission = mod_permission, h.mod_permission_set = mod_permission_set;
+    kinds.clear();
+    for (const ModLine& l : mod_lines()) kinds += l.kind;
+    CHECK(kinds == "mmmgvvrqhscc");
+    mods_sel = 0;
+    key(DOWN), key(DOWN), key(DOWN);   /* (the three mods, then over the heading to b's first setting) */
+    CHECK(mods_sel == 4);
+    key(RIGHT);
+    CHECK(page_keys == 1 && setting_sets == 1 && mods_sel == 4);
+    key(DOWN), key(DOWN);   /* (the second setting, then over the heading to the permission) */
+    CHECK(mods_sel == 7);
+    h.version = 38;   /* (an older host: no page lines) */
+    kinds.clear();
+    for (const ModLine& l : mod_lines()) kinds += l.kind;
+    CHECK(kinds == "mmmhscc");
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: its lines, the switches, moving a mod, the cheats; hidden without mods or an older host\n");

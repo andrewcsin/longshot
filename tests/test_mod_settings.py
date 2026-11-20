@@ -1,0 +1,126 @@
+"""Modding API M4's settings, permissions, timers and dev mode, game-free (docs/modding/settings.md, dev.md and the
+permissions of scripting.md).
+
+The source, read as text: the acquire phase's order in host/modapi/loader.c (the player's answers and the API's Promises
+before the frame event; timers after frame and storage.save.loaded; settings.changed, permissions.changed and
+dev.reloading after update, before the UI's batch and the writes), the menu's interface at version 39 with its functions
+filled in host/rx_backend.c, HOS_MODS_DEV's switch row and its read, the permission prompt drawn above everything and
+answered only by the menu's own input, and the manifest reader's setting rules beside lib/settings.js's limits.
+
+With Node 22 or later, tests/mod_settings_fake.mjs runs the manifest vectors' settings through the fake game's reader and
+small mods through the fake game (skipped, saying so, without Node). No game data.
+
+    python -I tests/test_mod_settings.py
+"""
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import srccut   # noqa: E402
+
+failures = []
+
+
+def check(ok, why):
+    if not ok:
+        failures.append(why)
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def in_order(text, marks, why):
+    at = [text.find(m) for m in marks]
+    check(all(a >= 0 for a in at) and at == sorted(at), "%s (%s)" % (why, dict(zip(marks, at))))
+
+
+def source_checks():
+    loader = read("host/modapi/loader.c")
+    frame = srccut.block(loader, "static void on_frame(void *user, uint64_t frame) {", "host/modapi/loader.c")
+    in_order(frame, ["modstore_frame();", "modrt_perms_frame();", "start_pending()", "if (!modrt_nrunning) return;",
+                     "modui_frame_begin();", "modrt_promises_settle();", "lsapi_fire_game_frame(&frame_payload);",
+                     "modstore_fire_loaded();", "modrt_timers_frame("],
+             "host/modapi/loader.c on_frame: answers, then Promises before frame, timers after frame and save.loaded")
+    update = srccut.block(loader, "static void on_update(void *user, uint64_t frame) {", "host/modapi/loader.c")
+    in_order(update, ["lsapi_fire_game_update(&frame_payload);", "modrt_items_frame();", "modrt_settings_fire();",
+                      "modrt_perms_fire();", "modui_update_end();", "modrt_writes_apply();", "modrt_dev_frame();",
+                      "modrt_frame_end();", "modrt_reap(on_gone);"],
+             "host/modapi/loader.c on_update: the mod's own events after items, before the UI's batch; reloads before the reap")
+    # (the schema's orders say the same: settings 5, permissions 6, dev 7, after items' 3 and 4)
+    for name, order in (("settings", 5), ("permissions", 6), ("dev", 7)):
+        toml = read("modapi/schema/%s.toml" % name)
+        check(re.search(r"order = %d\s*\nscope = \"mod\"" % order, toml),
+              "modapi/schema/%s.toml: its event is not order %d, scope mod" % (name, order))
+
+    api = read("gpu/vk/vk_api.h")
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 39, "gpu/vk/vk_api.h: not version 39")
+    check('#include "modpage.h"' in api, "gpu/vk/vk_api.h does not include modpage.h")
+
+    switches = read("gpu/vk/switches.def")
+    check("SW(HOS_MODS_DEV," in switches, "gpu/vk/switches.def has no HOS_MODS_DEV row")
+    check('"HOS_MODS_DEV"' in read("host/modapi/dev.c"), "host/modapi/dev.c does not read HOS_MODS_DEV")
+
+    menu = read("gpu/vk/vk_menu.cpp")
+    draw = srccut.block(menu, "void draw_menu(ui::Ctx& c) {", "gpu/vk/vk_menu.cpp")
+    check("if (page == 6) draw_prompt(k);" in draw, "gpu/vk/vk_menu.cpp: the permission prompt is not drawn first")
+    record = srccut.block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {",
+                          "gpu/vk/vk_menu.cpp")
+    in_order(record, ["modui_draw(c, open);", "draw_dev_overlay(c);", "if (open) draw_menu(c);"],
+             "gpu/vk/vk_menu.cpp menu_record: the menu (and its prompt) is not drawn over the mods' UI")
+    tick = srccut.between(menu, "    {   // (longshot) the permission prompt", "    // (closing with a setting that takes",
+                          "gpu/vk/vk_menu.cpp")
+    check("host->mod_prompt_answer(press[7] && prompt_sel == 1);" in tick and "press[i] = false" in tick,
+          "gpu/vk/vk_menu.cpp: the prompt is not answered by the menu's keys alone (Allow only by its button)")
+
+    # (the reader's limits, C and the fake game's, are the same)
+    header = read("host/mod_manifest.h")
+    js = read("modapi/packages/mod-tools/lib/settings.js")
+    for c_name, js_name in (("MOD_SETTINGS_MAX", "settings"), ("MOD_SETTING_ID", "id"), ("MOD_SETTING_LABEL", "label"),
+                            ("MOD_SETTING_HELP", "help"), ("MOD_SETTING_OPTIONS", "options"),
+                            ("MOD_SETTING_UNIT", "unit"), ("MOD_SETTING_TEXT_MAX", "textMax"),
+                            ("MOD_SETTING_TEXT_DEFAULT", "textDefault"), ("MOD_SETTING_STEPS", "steps")):
+        c = re.search(r"%s = (\d+)" % c_name, header)
+        j = re.search(r"\b%s: (\d+)" % js_name, js)
+        check(c and j and c.group(1) == j.group(1), "%s and lib/settings.js's LIMITS.%s differ" % (c_name, js_name))
+    # (a secret's value is never logged: the player's set logs the id only)
+    settings = read("host/modapi/settings.c")
+    check("secret" in settings, "host/modapi/settings.c: no secret handling")
+
+
+def fake_checks():
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH: the fake game's cases are not run")
+        return
+    v = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+    if int(v.split(".")[0]) < 22:
+        print("SKIP: node %s: the fake game needs Node 22 or later" % v)
+        return
+    with tempfile.TemporaryDirectory(prefix="mod-settings-") as tmp:
+        r = subprocess.run([node, str(ROOT / "tests/mod_settings_fake.mjs"), str(ROOT), tmp], capture_output=True,
+                           text=True, encoding="utf-8", timeout=300)
+    for line in r.stdout.splitlines():
+        if line.startswith("FAIL "):
+            failures.append(line[5:])
+    if r.returncode and not any(l.startswith("FAIL ") for l in r.stdout.splitlines()):
+        failures.append("tests/mod_settings_fake.mjs exited %d: %s" % (r.returncode, r.stderr[-2000:]))
+
+
+def main():
+    source_checks()
+    fake_checks()
+    if failures:
+        for f in failures:
+            print("FAIL: " + f)
+        sys.exit(1)
+    print("PASS: settings, permissions, timers and dev mode (source and fake game)")
+
+
+if __name__ == "__main__":
+    main()

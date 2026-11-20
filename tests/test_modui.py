@@ -80,13 +80,22 @@ def source_checks():
     check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 38, "gpu/vk/vk_api.h: no version 38")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     check(re.search(r"void \(\*cheat_set\)\(int i, int on\);\s*/\*.*?\*/\s*const struct MkwVkUiSnapshot \*\(\*ui_snapshot\)\(void\);"
-                    r"\s*void \(\*ui_post\)\(const struct MkwVkUiEvent \*event\);\s*$", host, re.S),
-          "gpu/vk/vk_api.h: MkwVkHost does not end with ui_snapshot and ui_post after the Mods tab's functions")
+                    r"\s*void \(\*ui_post\)\(const struct MkwVkUiEvent \*event\);\s*/\*.*?\*/\s*int \(\*mod_page\)", host, re.S),
+          "gpu/vk/vk_api.h: MkwVkHost does not have ui_snapshot and ui_post after the Mods tab's functions, then version 39's")
+    # (version 39: a script mod's page, the permission prompt and the dev overlay, after them: gpu/vk/modpage.h)
+    v39 = ["mod_page", "mod_setting", "mod_setting_set", "mod_permission", "mod_permission_set", "mod_prompt",
+           "mod_prompt_answer", "mod_dev", "mod_reload"]
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 39 and
+          re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:] == v39,
+          "gpu/vk/vk_api.h: MkwVkHost does not end with version 39's functions, in their order")
     backend = read("host/rx_backend.c")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    check(names[-2:] == ["modui_host_snapshot", "modui_host_post"],
-          "host/rx_backend.c: vk_host does not end with modui_host_snapshot and modui_host_post (%r)" % names[-3:])
+    check(names[-11:-9] == ["modui_host_snapshot", "modui_host_post"] and
+          names[-9:] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
+                         "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev", "modrt_reload"],
+          "host/rx_backend.c: vk_host does not end with modui_host_snapshot and modui_host_post, then version 39's (%r)"
+          % names[-12:])
 
     menu = read("gpu/vk/vk_menu.cpp")
     tick = block(menu, "void menu_tick() {")

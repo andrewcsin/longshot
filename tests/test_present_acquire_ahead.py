@@ -91,7 +91,8 @@ struct VkSubmitInfo2 { int sType; const void* pNext = nullptr; int flags = 0; ui
     const VkCommandBufferSubmitInfo* pCommandBufferInfos = nullptr; uint32_t signalSemaphoreInfoCount = 0;
     const VkSemaphoreSubmitInfo* pSignalSemaphoreInfos = nullptr; };
 struct OutputTrialFrame { uint64_t generation{}; };
-struct OutputTrialSource { uint64_t generation{}; };
+struct OutputTrialSource { uint64_t generation{}, native_generation{}; };
+bool output_trial_skip_present(std::nullptr_t, uint64_t generation) { return generation != 0; }
 struct Extent { uint32_t width = 1920, height = 1080; };
 struct QueueLock {   // (dev.present_mu, the queue's: the replay's submits take it; dev.presenter_queue_mu, the swapchain's)
     bool held = false;
@@ -657,7 +658,8 @@ def fixture(replay, windows, mode):
     tail = cut(present, start, "\n}", "present_image's hand-over (from %r)" % start)   # (main's: no acquire ahead)
     helpers = cut(replay, "static VkFence acquire_fence = VK_NULL_HANDLE;", "void present_image(VkImage src,", "the image's helpers")
     marker = "static bool acquire_ahead_wanted() {"   # (main has none: its presents then fail the checks)
-    ahead = between(replay, marker, "bool present_commit(const PendingPresent& p) {") if marker in replay else ""
+    ahead = "\n".join((block(replay, marker),
+                       block(replay, "static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation) {")))
     state = cut(replay, "struct Presenter {", "/// The copy's fence, in 100 ms steps", "the presenter's state")
     idle = block(replay, "bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {")
     idle = (idle.replace("presenter.cv.wait_for(lk, std::chrono::milliseconds(limit_ms), idle)", "model_wait(lk, idle)")

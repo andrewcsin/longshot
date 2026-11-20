@@ -73,7 +73,7 @@ enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, H
        HOS_PAD_RIGHT };
 enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
 @@TEXT_ENUMS@@
-struct { int output_res, preset, ultrawide, handheld, audio_output; } opts;
+struct { int output_res, preset, ultrawide, handheld, audio_output, vsync, framegen, hdr, reflex, dlss, upscale, framegen_by, hud_layout; } opts;
 struct Row { int* value; int hi; bool restart; const menu::Setting* setting = nullptr; };
 int speaker_restart_value(int v);   // (the Speaker layout row's, gpu/vk/menu/audio.cpp: cut below, #1633)
 const menu::Setting speaker = [] { menu::Setting s; s.key = "audio_output"; s.restart_value = speaker_restart_value; return s; }();
@@ -110,10 +110,15 @@ int output_preview_countdown = 0, page = 0;
 int ask_sel = 0, preview_seconds = -1, listening = 0;
 std::atomic<bool> open_now{true};
 bool restart_ask() { int now[mr::kMax] = {}; restart_values(now); return restart_state.ask(now); }
+bool module_locked(const int*) { return false; }
+bool filter_needed() { return true; }
+bool framegen_by_fixed() { return false; }
+@@ROW_FIXED@@
 static bool output_preview_answer(bool keep) { return keep; }
 static bool save_preview_size(Out) { saves++; return true; }
 @@ANSWER_PREVIEW@@
 @@UNAVAILABLE_PREVIEW@@
+@@OUTPUT_REBUILT@@
 int output_preview_seconds() { return preview_seconds; }
 void preview_tick() {
     @@PREVIEW_TICK@@
@@ -396,6 +401,28 @@ void test_native_preview_restart_state() {
     restart_values(now);
     CHECK(!restart_state.ask(now));
 }
+void test_pending_preview_locks_output_edits() {
+    startup("1280x720");
+    output_preview_target = {1024, 576};
+    CHECK(row_fixed(&opts.output_res) && row_fixed(&opts.ultrawide));
+    CHECK(row_fixed(&opts.preset) && row_fixed(&opts.handheld));
+    CHECK(!row_fixed(&opts.hud_layout));
+    CHECK(!apply("1920x1080") && is(output_field, "1280x720", 8));
+    CHECK(output_at(opts.output_res).w == 1280 && !saves);
+    answer_native_preview(false);
+    CHECK(!row_fixed(&opts.output_res) && !row_fixed(&opts.ultrawide));
+    CHECK(!apply("1920x1080") && output_at(opts.output_res).w == 1920 && saves == 1);
+}
+void test_rebuild_after_keep() {
+    startup("1280x720");
+    output_preview_target = {1024, 576};
+    answer_native_preview(true);
+    CHECK(saves == 1 && !restart_changed(rows[1]));
+    menu_output_rebuilt(1280, 720);
+    CHECK(saves == 1 && output_at(opts.output_res).w == 1024);
+    CHECK(output_at(output_started).w == 1280 && is(output_field, "1024x576", 8));
+    CHECK(restart_changed(rows[1]) && restart_ask());
+}
 void test_unavailable_preview_restart() {
     opts.audio_output = 1;
     startup("1280x720");
@@ -418,6 +445,8 @@ void test_unavailable_preview_restart() {
 }
 int main() {
     test_native_preview_restart_state();
+    test_pending_preview_locks_output_edits();
+    test_rebuild_after_keep();
     test_unavailable_preview_restart();
     test_toggle_text_isolation();
     test_pad_only_entry();
@@ -674,6 +703,7 @@ def main():
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
                      block(menu, "void restart_values("),
                      block((ROOT / "gpu/vk/menu/audio.cpp").read_text(encoding="utf-8"), "int speaker_restart_value("),
+                     "extern Out output_preview_target;",
                      between(menu, "bool output_size_char(", "struct FieldRow {"),
                      between(menu, "TextField* editing =", "// ---- (longshot) the Controls page:")])
     host_cut = between(backend, "enum { TEXT_QUEUE", "static const MkwVkHost vk_host")
@@ -683,8 +713,15 @@ def main():
     pad_poll = between(menu, "    static uint32_t pad_held = 0;", "#ifndef VK_RSHIFT")
     pad_edge = between(menu, "    auto pad = ", "\n")
     pad_repeat = block(menu, "    {   // holding an arrow or the D-pad repeats it:")
+    # The same fixed-row guard covers both the arrows and the bridge entry point.
+    assert "row_fixed(r.value)" in block(menu, "void set_row(")
+    assert "row_fixed(r.value)" in block(menu, "int menu_setting_set(")
+    rebuild = (block(menu, "void menu_output_rebuilt(").replace("    std::lock_guard lk(menu_mu);\n", "")
+               if "void menu_output_rebuilt(" in menu else "void menu_output_rebuilt(uint32_t, uint32_t) {}")
     with tempfile.TemporaryDirectory(prefix="menu-text-") as tmp:
         compile_run(a.cxx, "c++", "c++20", MENU_FIXTURE.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", cut)
+                    .replace("@@ROW_FIXED@@", block(menu, "bool row_fixed(const int* value) {"))
+                    .replace("@@OUTPUT_REBUILT@@", rebuild)
                     .replace("@@ANSWER_PREVIEW@@", block(menu, "static void answer_native_preview("))
                     .replace("@@UNAVAILABLE_PREVIEW@@", block(menu, "static void unavailable_native_preview("))
                     .replace("@@PREVIEW_TICK@@", block(menu, "if (output_preview_target.w) {"))

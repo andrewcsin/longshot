@@ -234,7 +234,19 @@ int main() {
     assert(acknowledge_output_trial_frame(new_native));
     assert(output_trial_phase(101, 0) == OUTPUT_TRIAL_SHOWN);
     assert(output_trial.request.deadline > TrialClock::now() + 9s);
+    assert(!output_preview_rebuilt.load());
     assert(output_trial_phase(101, 1) == OUTPUT_TRIAL_EXPIRED);
+    assert(!output_preview_rebuilt.load());  // Rebuild before Yes leaves no Keep to restart for.
+    output_preview_queued_until = TrialClock::now() + 2s;
+    const auto keeping = start('k');
+    assert(make_output_trial_frame({keeping, 21, 1021, true, 0}, 0, fifo).generation == keeping);
+    assert(output_trial_publish(101, apply, &published));
+    take_output_trial_image(&candidate, {}, image, allocation);
+    assert(acknowledge_output_trial_frame(make_output_trial_frame({keeping, 101, 1101, true, keeping}, 0, fifo)));
+    assert(output_preview_answer(true));
+    assert(output_trial_phase(102, 1) == OUTPUT_TRIAL_EXPIRED && !output_preview_rebuilt.load());
+    assert(output_trial_phase(101, 1) == OUTPUT_TRIAL_EXPIRED && output_preview_rebuilt.exchange(false));
+    assert(!output_preview_rebuilt.load());
     assert(output_trial_skip_present(&candidate, asking));
     std::puts("PASS: FIFO identity, trial adoption, expired-source suppression and no-present cleanup");
 }
@@ -319,8 +331,12 @@ def main():
     end = replay.index('void present_image_with_trial(', start)
     adopt = replay.index('void take_output_trial_image(')
     adopt_end = replay.index('int shot_ask_next(', adopt)
-    seconds = replay[replay.index('int output_preview_seconds() {'):replay.index('bool output_preview_answer(', replay.index('int output_preview_seconds() {'))]
-    actual = replay[start:end] + seconds + replay[adopt:adopt_end]
+    seconds = replay[replay.index('int output_preview_seconds() {'):adopt]
+    if 'static std::atomic<bool> output_preview_rebuilt;' not in replay:
+        actual_compat = 'static std::atomic<bool> output_preview_rebuilt;\n'
+    else:
+        actual_compat = ''
+    actual = actual_compat + replay[start:end] + seconds + replay[adopt:adopt_end]
     assert 'while (output_trial_watchdog(generation));' in actual
     assert 'if (res == VK_SUCCESS) acknowledge_output_trial_frame(trial);' in replay
     assert 'dev.swapchain && !dev.hdr' in replay and 'dev.swapchain_generation && !dev.hdr' not in replay

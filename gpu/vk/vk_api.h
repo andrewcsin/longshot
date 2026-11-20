@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 40
+#define MKWVK_API_VERSION 41
 struct MkwVkUiSnapshot;   /* (version 38: script mods' UI, gpu/vk/modui_snapshot.h) */
 struct MkwVkUiEvent;
 /* (version 40, longshot) one texture a pack replaces (host/texture_packs.c, MkwVkHost's texture_replacement): the full hash,
@@ -407,6 +407,16 @@ typedef struct MkwVkHost {
     int (*texture_replacement)(int i, struct MkwVkTextureReplacement *out);
     void *(*texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
     void (*texture_replacement_free)(void *pixels);
+    /* (version 41, longshot) script mods switched while the game runs (host/mods.c, host/modapi/modrt.h; Modding API spec
+       7.6). mod_live: 1 when mod i's switch (mod_edit's op 0 and 1) takes effect at once, a script mod with nothing a start
+       makes; 0 at the next start (files, texture packs, code: the Mods tab says "Takes effect when you restart"). mod_dependents:
+       the running mods that turning mod i off stops too (they need it), how many, their names in *names (", " between, the
+       host's until the next call): the menu asks before it turns such a mod off. mod_restart: mod i, stopped by its faults or
+       whose entry failed (MkwVkModPage.can_restart), started again at the next frame: 1 when asked. MkwVkModPage gained
+       status, live and can_restart. The menu's thread */
+    int (*mod_live)(int i);
+    int (*mod_dependents)(int i, const char **names);
+    int (*mod_restart)(int i);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

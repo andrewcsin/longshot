@@ -1,5 +1,5 @@
 /* (longshot) A script mod's page in the Insert menu's Mods tab, the game's permission prompt, and the dev overlay (Modding API
-   spec 11.5, 12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 39: mod_page, mod_setting,
+   spec 11.5, 12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 39 and 41: mod_page, mod_setting,
    mod_setting_set, mod_permission, mod_permission_set, mod_prompt, mod_prompt_answer, mod_dev and mod_reload; gpu/vk/vk_api.h).
    host/modapi/modrt.h fills them (host/modapi/loader.c, settings.c, perms.c, dev.c); gpu/vk/vk_menu.cpp draws them.
 
@@ -24,7 +24,23 @@ typedef struct MkwVkModPage {
     int settings;                 /* its declared settings (mod_setting's k: 0 to settings - 1) */
     int permissions;              /* its permissions, then its optional permissions (mod_permission's k) */
     double frame_ms, frame_avg_ms;   /* its script's time in the last frame, and a running average; 0 when not running */
+    /* (version 41) its state now, as the page shows it live, and what the player can do about it */
+    int status;                   /* MKWVK_MOD_STATUS_* */
+    int live;                     /* its switch takes effect at once (a script mod with nothing a start makes); 0: at the next
+                                     start, as every other mod's */
+    int can_restart;              /* stopped by its faults, or its entry failed: mod_restart starts it again */
 } MkwVkModPage;
+
+/* (version 41) A script mod's state (MkwVkModPage.status) */
+enum { MKWVK_MOD_STATUS_OFF,         /* off */
+       MKWVK_MOD_STATUS_STARTING,    /* on, starting at the next frame */
+       MKWVK_MOD_STATUS_RUNNING,     /* its script runs */
+       MKWVK_MOD_STATUS_WAITING,     /* on, waiting for the player to grant its permissions (the prompt asks) */
+       MKWVK_MOD_STATUS_STOPPED,     /* stopped by its faults for this session (state: why) */
+       MKWVK_MOD_STATUS_FAILED,      /* its entry module did not start (state: why) */
+       MKWVK_MOD_STATUS_NOT_LOADED,  /* on, and the resolver does not load it (state: why: a mod it needs is off...) */
+       MKWVK_MOD_STATUS_CANNOT,      /* on, and it cannot start here (state: why) */
+       MKWVK_MOD_STATUS_FILES };     /* on, without a script: its files only */
 
 /* A declared setting's type (host/mod_manifest.h ModSettingType's order), and its scope */
 enum { MKWVK_SETTING_TOGGLE, MKWVK_SETTING_CHOICE, MKWVK_SETTING_SLIDER, MKWVK_SETTING_NUMBER, MKWVK_SETTING_TEXT,

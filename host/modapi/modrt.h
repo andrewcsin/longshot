@@ -91,6 +91,26 @@ void modrt_prompt_answer(uint32_t serial, int allow);
    at once; enable turns a mod on (a yes to its ENABLE prompt). Called on the menu's thread */
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id));
 
+/* ---- (longshot, MkwVkHost version 41) the Mods tab's switch of a script mod while the game runs (spec 7.6; loader.c,
+   "switched while the game runs") ---- */
+
+/* host/mods.c, after modrt_listed: this manifest mod has files the start serves (a romfs or patches folder), so its switch
+   takes effect at the next start */
+void modrt_files(const char *id);
+/* 1 when the mod's switch takes effect at once: a script mod with nothing a start makes (no files host/mods.c serves, no
+   texture pack, not needed by a mod that has them); decided once, at modrt_resolve. 0: at the next start. Any thread */
+int modrt_live(const char *id);
+/* The Mods tab switched a live mod (host/mods.c, after mods.json has it): applied at the next frame. Off: lifecycle.stopping,
+   then stopped, the mods that need it first; on: started as at the start, when the resolver loads it beside the mods that
+   run. Nothing for a mod that is not live. The menu's thread */
+void modrt_switch(const char *id, int on);
+/* The running mods that need this one (a required dependency, through others too), which turning it off stops too: how
+   many, their names in out (", " between). The menu's thread (its confirmation line) */
+int modrt_dependents(const char *id, char *out, size_t cap);
+/* A mod stopped by its faults, or whose entry failed, started again (its page's Start again): 1 when asked, at the next
+   frame. The menu's thread */
+int modrt_restart(const char *id);
+
 /* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c) */
 int modrt_dev(int k, MkwVkModDev *out);
 /* A reload of running mod k asked for (the overlay's key): done at the next frame */

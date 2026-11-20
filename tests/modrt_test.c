@@ -663,6 +663,34 @@ int main(void) {
             else printf("setting -\n");
         } else if (!strcmp(c, "settingset") && argc == 4) {
             printf("settingset %d\n", modrt_setting_set(argv[1], atoi(argv[2]), argv[3]));
+        } else if (!strcmp(c, "files") && argc == 2) {   /* (host/mods.c: this mod has files the start serves) */
+            modrt_files(argv[1]);
+        } else if (!strcmp(c, "live") && argc == 2) {
+            printf("live %s %d\n", argv[1], modrt_live(argv[1]));
+        } else if (!strcmp(c, "switch") && argc == 3) {   /* (the Mods tab's switch, after mods.json has it) */
+            modrt_switch(argv[1], atoi(argv[2]));
+        } else if (!strcmp(c, "dependents") && argc == 2) {
+            char names[256];
+            const int n = modrt_dependents(argv[1], names, sizeof names);
+            printf("dependents %s %d %s\n", argv[1], n, names);
+        } else if (!strcmp(c, "restart") && argc == 2) {
+            printf("restart %s %d\n", argv[1], modrt_restart(argv[1]));
+        } else if (!strcmp(c, "prompton") && argc == 2) {
+            printf("prompton %s %d\n", argv[1], modrt_prompt_on(argv[1]));
+        } else if (!strcmp(c, "phases")) {
+            printf("phases %d\n", nphases);
+        } else if (!strcmp(c, "page") && argc == 2) {
+            MkwVkModPage pg;
+            if (modrt_page(argv[1], &pg))
+                printf("page %s %d %d %d %d %s\n", argv[1], pg.status, pg.live, pg.can_restart, pg.running, pg.state);
+            else printf("page %s -\n", argv[1]);
+        } else if (!strcmp(c, "faultstop") && argc == 2) {   /* (as three faults in a minute stop it) */
+            for (int i = 0; i < modrt_nrunning; i++)
+                if (!strcmp(modrt_running[i]->id, argv[1])) modrt_stop(modrt_running[i], "stopped after 3 faults in a minute; the test's");
+        } else if (!strcmp(c, "running")) {
+            printf("running");
+            for (int i = 0; i < modrt_nrunning; i++) printf(" %s", modrt_running[i]->id);
+            printf("\n");
         } else if (!strcmp(c, "reload") && argc == 2) {
             printf("reload %d\n", modrt_dev_request(argv[1]));
         } else if (!strcmp(c, "user") && argc == 2) {

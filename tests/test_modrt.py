@@ -1528,6 +1528,110 @@ def check_perms(exe, tmp, c):
     c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
 
 
+# ---- the Mods tab's switch while the game runs (host/modapi/loader.c "switched while the game runs"; spec 7.6) ----
+# A script mod with nothing a start makes is live: off stops it at once (lifecycle.stopping first, the mods that need it
+# before it), on starts it as at the start; a mod with files, and one it needs, waits for the next start.
+
+SWITCH_MAIN = ('import log from "longshot/log";\nimport { stopping } from "longshot/lifecycle";\n'
+               'log.info("start");\nstopping.on((e) => log.info("stopping " + e.reason + " " + e.mod));\n')
+
+
+def stops(lines):
+    """the lifecycle.stopping lines in the log's order, as "<id> <reason> <mod>" """
+    out = []
+    for l in lines:
+        m = re.search(r"mod runtime: (\S+): stopping (\S+) (\S+)", l) if l.startswith("LOG ") else None
+        if m:
+            out.append(" ".join(m.groups()))
+    return out
+
+
+def check_switches(exe, tmp, c):
+    cache = tmp / "game" / "modcache"
+    cache.parent.mkdir(parents=True)
+    mods = tmp / "mods"
+    lib = write_mod(mods / "local" / "lib", SWITCH_MAIN, {"id": "local/lib", "name": "Lib"}, imports=False)
+    app = write_mod(mods / "local" / "app", SWITCH_MAIN, {"id": "local/app", "name": "App", "dependencies": ["local/lib"]},
+                    imports=False)
+    boot = ["found %s local/lib 0" % lib, "found %s local/app 0" % app, 'listed local/lib 1 - ["state.read"]',
+            'listed local/app 1 - ["state.read"]', "resolve %s" % cache, "start", "frames 3"]
+    lines = drive(exe, boot + ["live local/lib", "live local/app", "dependents local/lib", "dependents local/app",
+                               "switch local/lib 0", "frames 1", "running", "tab local/app", "page local/lib",
+                               "page local/app", "switch local/lib 1", "frames 4", "running",
+                               "switch local/app 0", "frames 1", "running", "switch local/app 1", "frames 2", "running"])
+    all_ = "\n".join(lines)
+    c.true("switch: a script mod with nothing a start makes is live", "live local/lib 1" in lines and "live local/app 1" in lines,
+           all_)
+    c.true("switch: turning the library off stops the mod that needs it, named",
+           "dependents local/lib 1 App" in lines and any(l.startswith("dependents local/app 0") for l in lines), all_)
+    c.eq("switch: lifecycle.stopping, the mod that needs it first, then the library",
+         stops(lines), ["local/app dependency local/lib", "local/lib disabled local/lib", "local/app disabled local/app"])
+    c.eq("switch: off at once, on at once, the mod that needs it back by itself, then the mod alone off and on",
+         [l for l in lines if l.startswith("running")],
+         ["running", "running local/lib local/app", "running local/lib", "running local/lib local/app"])
+    c.true("switch: the mod that needs it says why it does not load",
+           any(l.startswith("tab ") and "Not loaded: a mod it needs is off (dependency-disabled: local/lib)." in l for l in lines),
+           all_)
+    c.true("switch: the pages show off and not loaded, live",
+           "page local/lib 0 1 0 0 Off." in lines and any(l.startswith("page local/app 6 1 0 0 Not loaded:") for l in lines), all_)
+    c.eq("switch: each start runs the entry module afresh", mod_lines(lines, "local/app").count("start"), 3)
+    c.true("switch: the log says turned off, and on", any("local/app turned off: local/lib, which it needs, was turned off" in l
+                                                          for l in lines) and
+           any("local/lib: turned on in the Mods tab" in l for l in lines), all_)
+    # turned on from off at the start: the prompt first (mods.c asks it before the switch), the phases hooked by the switch
+    p = write_mod(mods / "local" / "p", SWITCH_MAIN, {"id": "local/p", "name": "P"}, imports=False)
+    lines = drive(exe, ["found %s local/p 0" % p, "listed local/p 0 - -", "resolve %s" % cache, "start", "page local/p",
+                        "prompton local/p", "prompt", "answer cur 1", "switch local/p 1", "phases", "frames 3", "running",
+                        "page local/p"])
+    all_ = "\n".join(lines)
+    c.true("switch on: nothing hooked while nothing is on (gate 5)", lines.count("phases 0") == 1 and "page local/p 0 1 0 0 Off."
+           in lines, all_)
+    c.true("switch on: the ENABLE prompt, answered, turns it on", "prompton local/p 1" in lines and "enable local/p" in lines and
+           any(l.startswith("prompt ") and l.split()[2:4] == ["0", "local/p"] for l in lines), all_)
+    c.true("switch on: hooked, started with its grant, running", "phases 2" in lines and "running local/p" in lines and
+           "page local/p 2 1 0 1 Running." in lines and mod_lines(lines, "local/p") == ["start"], all_)
+    # a mod with files the start serves, and a mod it needs: not live, their switches wait for the next start
+    f = write_mod(mods / "local" / "f", SWITCH_MAIN, {"id": "local/f", "dependencies": ["local/needed"]}, imports=False)
+    nd = write_mod(mods / "local" / "needed", SWITCH_MAIN, {"id": "local/needed"}, imports=False)
+    lines = drive(exe, ["found %s local/f 0" % f, "found %s local/needed 0" % nd, 'listed local/f 1 - ["state.read"]',
+                        'listed local/needed 1 - ["state.read"]', "files local/f", "resolve %s" % cache, "start", "frames 3",
+                        "live local/f", "live local/needed", "switch local/f 0", "switch local/needed 0", "frames 2",
+                        "running", "page local/f"])
+    c.true("not live: files, and the mod files need", "live local/f 0" in lines and "live local/needed 0" in lines and
+           "running local/needed local/f" in lines and not stops(lines) and
+           any(l.startswith("page local/f 2 0 0 1 ") for l in lines), "\n".join(lines))
+    # stopped by its faults: its page starts it again (no lifecycle.stopping for a fault stop)
+    x = write_mod(mods / "local" / "x", SWITCH_MAIN, {"id": "local/x"}, imports=False)
+    lines = drive(exe, ["found %s local/x 0" % x, 'listed local/x 1 - ["state.read"]', "resolve %s" % cache, "start",
+                        "frames 2", "restart local/x", "faultstop local/x", "frames 1", "page local/x", "restart local/x",
+                        "frames 2", "running", "page local/x"])
+    all_ = "\n".join(lines)
+    c.true("restart: not while it runs; stopped by faults, its page says so and can start it",
+           "restart local/x 0" in lines and any(l.startswith("page local/x 4 1 1 0 Stopped for this session: stopped after 3 "
+                                                              "faults") for l in lines), all_)
+    c.true("restart: started again, afresh", "restart local/x 1" in lines and "running local/x" in lines and
+           mod_lines(lines, "local/x") == ["start", "start"] and "page local/x 2 1 0 1 Running." in lines and not stops(lines),
+           all_)
+    # on, waiting for its grants, then off: the prompt is withdrawn
+    w = write_mod(mods / "local" / "w", SWITCH_MAIN, {"id": "local/w"}, imports=False)
+    lines = drive(exe, ["found %s local/w 0" % w, "listed local/w 1 - -", "resolve %s" % cache, "start", "page local/w",
+                        "prompt", "switch local/w 0", "frames 1", "prompt", "page local/w"])
+    c.true("waits, then off: its prompt goes", any(l.startswith("page local/w 3 1 0 0 Not started:") for l in lines) and
+           lines[-2] == "prompt none" and lines[-1] == "page local/w 0 1 0 0 Off.", "\n".join(lines))
+    # one turned on that cannot load beside a mod that runs: it stays on and says why, and starts once that one is off
+    r = write_mod(mods / "local" / "r", SWITCH_MAIN, {"id": "local/r"}, imports=False)
+    q = write_mod(mods / "local" / "q", SWITCH_MAIN, {"id": "local/q", "dependencies": ["!local/r"]}, imports=False)
+    lines = drive(exe, ["found %s local/r 0" % r, "found %s local/q 0" % q, 'listed local/r 1 - ["state.read"]',
+                        'listed local/q 0 - ["state.read"]', "resolve %s" % cache, "start", "frames 2", "switch local/q 1",
+                        "frames 2", "running", "page local/q", "switch local/r 0", "frames 3", "running"])
+    all_ = "\n".join(lines)
+    c.true("switch on: an incompatible one stays out, the one running keeps running",
+           "running local/r" in lines and any(l.startswith("page local/q 6 1 0 0 Not loaded:") and "incompatible" in l
+                                              for l in lines), all_)
+    c.true("switch on: it starts once the other is off", lines[-1] == "running local/q" and stops(lines) ==
+           ["local/r disabled local/r"], all_)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -1540,7 +1644,8 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_actors_list, check_list_rows, check_input, check_world, check_first_flush, check_example, check_timers, check_perms):
+                      check_actors_list, check_list_rows, check_input, check_world, check_first_flush, check_example, check_timers, check_perms,
+                      check_switches):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -1552,7 +1657,7 @@ def main():
     if c.failures:
         return 1
     print("the script runtime: the prelude, budgets, values, the loader, writes, rules and actors, input and camera, "
-          "and the example mod pass")
+          "the Mods tab's switches while the game runs, and the example mod pass")
     return 0
 
 

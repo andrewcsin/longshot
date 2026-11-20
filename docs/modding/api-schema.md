@@ -600,11 +600,14 @@ list.
    workers.
 8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`) and the data rules'
    table for the game (`modrt_rules_frame`).
-9. `dev.reloading` (13) and the reloads (`modrt_dev_frame`), the frame's end and the Mods tab's numbers, the reap of the
-   mods that stopped, input settled again without them (`modrt_input_settle`), and the UI's snapshot (`modui_frame_end`).
+9. `dev.reloading` (13) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (14) and the Mods tab's switches
+   (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)), the
+   frame's end and the Mods tab's numbers, the reap of the mods that stopped, input settled again without them
+   (`modrt_input_settle`), and the UI's snapshot (`modui_frame_end`).
 
-With no mod running, `on_update` only gives back what the last mod left: the UI's snapshots, the game's own controller
-read and mouse, the actors' site and the rules' table.
+With no mod running, `on_update` looks at the Mods tab's switches (a mod turned on starts at the next frame) and
+otherwise only gives back what the last mod left: the UI's snapshots, the game's own controller read and mouse, the
+actors' site and the rules' table.
 
 ## The fake game
 

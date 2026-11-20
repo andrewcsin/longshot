@@ -251,7 +251,7 @@ void load_work(LoadJob& job) {
                 for (const NoteAt& n : notes->second) {
                     if (n.variant != p->variant) continue;
                     if (!job.draw_waiting.load(std::memory_order_relaxed)) {
-                        if (!pipe_note_at(notes_in, n.at, note.get())) { left++; continue; }
+                        if (!pipe_note_at(notes_in, n.at, note.get()) || !note_key_holds(*p, *note)) { left++; continue; }
                         bytes += (int64_t)sizeof(PipeNote);
                         // The draw may have arrived during the disk read.
                         if (!job.draw_waiting.load(std::memory_order_relaxed)) {

@@ -123,6 +123,15 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
+Each surface needs its permission in `mod.json`: `ui.hud` for a HUD, `ui.window` for a window, `ui.settings` for a
+settings page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
+every call does; the game refuses the batch too. A mod that only sometimes shows a surface can list it in
+`optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
+mounts. A settings page is drawn in the mod's page of the Mods tab, under its [declared settings](settings.md); there the
+Up and Down keys (and the controller) move its focus, Left and Right change a `Choice`, `Slider` or `Toggle`, Enter
+presses, and Esc goes back to the generated rows. A `TextInput` or a `Keybind` on a settings page is shown but typed
+into only in a window, for now.
+
 The handle: `update(element)` shows another element in the same place (components keep their state where they match),
 `unmount()` takes it away (effects cleaned up, subscriptions ended), and `[Symbol.dispose]` is `unmount`, so
 `using hud = mount(...)` ends with its block. A **window starts closed**: `open()` shows it, `close()` hides it (its tree
@@ -163,7 +172,7 @@ loop, a callback or after an early `return`. A different order is a fault that s
 | `useMemo(fn, deps)` | `fn()` again only when a dep changed |
 | `useEffect(fn, deps?)` | `fn` after the frame's batch is committed; the function it returns is its cleanup, run before it runs again and when the component goes. No deps: after every render; `[]`: once |
 | `useGame(selector, isEqual?)` | `selector()` now, and again at each `update`; the component renders again only when the value changed: by default `Object.is`, or for two plain objects or two arrays their own keys' values one level deep, so a new `{ life, rupees }` each update is fine. `isEqual(previous, next)` decides instead when given (`true`: the same, no render), for a deeper value or a coarser test. The selector's calls need their permissions (`state.read`) |
-| `useSetting(id)` | `[value, set]` of one of the mod's declared settings (`mod.json` `"settings"`, spec 11.5); renders again when the player changes it |
+| `useSetting(id)` | `[value, set]` of one of the mod's [declared settings](settings.md) (`longshot/settings`' `get`, `set` and `changed`, typed from `mod.json` by `longshot-mod types`; `set(null)` puts back its default); renders again when it changes, by the player, the mod or a loaded save |
 | `useEvent(event, fn)` | `event.on(fn)` for the component's life, for any event of the API (`update` of `"longshot/game"`); `fn` may change between renders without subscribing again |
 | `useFrame(fn)` | `fn(frame)` every game frame (`{ frame, dt }`), for animation: the one hook that costs every frame |
 

@@ -41,6 +41,8 @@ typedef struct {
     char key[24];             /* "" none, or a name the host does not know (never held by key) */
     uint32_t chord;           /* lsapi_pad_button bits; 0 none */
     int consume, held, by_pad;
+    int pressed_once;         /* (its first press is logged: the log says whether the player's key reached it) */
+    char setting[64];         /* (its keybind setting's id, for the log) */
 } Action;
 
 typedef struct {
@@ -228,8 +230,14 @@ lsapi_status lsapi_impl_input_action(lsapi_ctx *ctx, lsapi_str setting, const ls
     memset(a, 0, sizeof *a);
     a->m = m, a->gen = gen_of(), a->chord = chord, a->consume = consume;
     snprintf(a->key, sizeof a->key, "%s", key);
+    snprintf(a->setting, sizeof a->setting, "%s", name);
     nlive++;
     *out = (lsapi_handle){(uint32_t)slot + 1, a->gen};
+    /* (what holds it, as the game will read it: the setting's value, the player's choice or mod.json's default) */
+    if (key[0] && pad[0]) hos_log_at(MODRT_LOG_INFO, "mods: %s: action %s on key %s and pad %s", m->id, name, key, pad);
+    else if (key[0] || pad[0]) hos_log_at(MODRT_LOG_INFO, "mods: %s: action %s on %s %s", m->id, name, key[0] ? "key" : "pad",
+                                          key[0] ? key : pad);
+    else hos_log_at(MODRT_LOG_INFO, "mods: %s: action %s on no key and no pad: nothing holds it", m->id, name);
     if (key[0] && modrt_game_key_down(key) < 0)
         hos_log_at(MODRT_LOG_WARN, "mod runtime: %s: the action \"%s\"'s key \"%s\" is not a key Longshot knows: only its "
                    "controller buttons hold it", m->id, name, key);
@@ -382,6 +390,9 @@ void modrt_input_frame(void) {
         const int held = by_key || a->by_pad;
         if (held == a->held) continue;
         a->held = held;
+        if (held && !a->pressed_once++)
+            hos_log_at(MODRT_LOG_INFO, "mods: %s: action %s pressed, its first time (by %s%s)", a->m->id, a->setting,
+                       by_key ? "key " : "its pad chord", by_key ? a->key : "");
         const lsapi_action_event ev = {modrt_frame_no};
         const lsapi_handle h = {(uint32_t)i + 1, a->gen};
         if (held) lsapi_fire_action_pressed(h, &ev);

@@ -42,6 +42,9 @@ if (turbo.held()) { /* ... */ }
 - `action("turbo", { consume: true })` (needs `input.write`) keeps the chord's buttons from the game while the chord
   holds the action, so ZL+ZR for turbo does not also make Link do something. The key never reaches the game either way: Longshot's
   own bindings come first, so pick a key the game's controls do not use.
+- The game's log names each action's key and chord as the action is made (`mods: you/turbo: action turbo on key T and
+  pad zl+zr`) and its first press (`action turbo pressed, its first time (by key T)`): when a key seems to do nothing,
+  the log says whether it reached your mod.
 - An action is a handle: `turbo.release()`, or the end of a `using` block, ends it.
 
 ## Reading the controller

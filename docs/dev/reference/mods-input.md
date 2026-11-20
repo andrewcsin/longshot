@@ -80,6 +80,12 @@ setting's `default` (`host/modapi/loader.c` `modrt_keybind_setting` reads the ma
 `hos_hid_key` in `host/nn_hid.c`, which is the game's own `key()`: never while the Insert menu or a mod's window has the
 keyboard, never while the game is in the background. A mod never sees any other key.
 
+The log says what holds each action as it is made (`mods: local/link-hud: action rupee_log on key F7 and pad L+R`,
+`on key F7`, `on pad L+R`, or `on no key and no pad`) and its first press (`action rupee_log pressed, its first time (by
+key F7)`), once an action: a run where a key "did nothing" shows whether the key reached the mod. When neither line
+comes and the mod's listener should have run, look for `stopped after 3 faults in a minute` first: a stopped mod's
+listeners, its actions' too, never run again.
+
 An action needs `input.read` (it reads a key: spec 9.9 has actions need nothing, the reason in the reference), and a mod
 has at most 16. Chord names are matched in any case (`"L+R"`).
 

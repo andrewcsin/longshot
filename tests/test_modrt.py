@@ -1551,6 +1551,11 @@ def check_first_flush(exe, tmp, c):
             cur = []
     c.eq("link-hud: its rupee log starts closed, F7 opens it, F7 again closes it (its keybind setting's default)",
          shown, ["closed", "open", "open", "closed"])
+    # (the log says what holds each action as it is made, and its first press: whether the player's key reached the mod)
+    said = [l.split(" ", 2)[2] for l in lines if l.startswith("LOG ") and ": action " in l]
+    c.eq("link-hud: its action's key logged as it is made, and its first press, once",
+         said, ["mods: local/link-hud: action rupee_log on key F7",
+                "mods: local/link-hud: action rupee_log pressed, its first time (by key F7)"])
     c.eq("link-hud: its first render costs no fault", [l for l in lines if l.startswith("faults")],
          ["faults local/link-hud 0 0"])
     for l in lines:

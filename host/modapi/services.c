@@ -175,7 +175,7 @@ static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const 
         m->log_dropped++;
         return LSAPI_OK;
     }
-    if (level == MODRT_LOG_DEBUG) return LSAPI_OK;   /* (shown with dev mode on: there is no dev mode yet) */
+    if (level == MODRT_LOG_DEBUG && !modrt_dev_mode()) return LSAPI_OK;   /* (shown with dev mode on: HOS_MODS_DEV=1, dev.c) */
     char line[LINE_MAX_BYTES];
     size_t o = 0;
     for (size_t i = 0; i < n && o < sizeof line - 1; i++) {
@@ -208,6 +208,8 @@ static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const 
     while (o && o == sizeof line - 1 && ((unsigned char)line[o - 1] & 0xC0) == 0x80) o--;
     if (o && o == sizeof line - 1 && (unsigned char)line[o - 1] >= 0xC0) o--;
     line[o] = 0;
+    if (level == MODRT_LOG_DEBUG)   /* (dev mode's: at info, marked, so the game's log level does not hide it) */
+        level = MODRT_LOG_INFO, what = "debug";
     hos_log_at(level, "mod runtime: %s: %s%s%s", m->id, what, *what ? ": " : "", line);
     return LSAPI_OK;
 }

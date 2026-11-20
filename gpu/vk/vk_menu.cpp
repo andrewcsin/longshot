@@ -2554,10 +2554,29 @@ int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
     return sel;
 }
 /// The Mods tab's keys (menu_tick): the selection, the switches and the order
+// (the selected line by what it is, not by its place: a mod's page lines come and go as it starts and stops, and the
+// selection stays on its line. mods_sel is its place in the lines of the last tick or drawing)
+ModLine mods_sel_line{'m', 0, 0};
+bool mods_sel_known = false;
+int mods_sel_place = -1;   // (mods_sel when its line was remembered: another value is a new choice, the mouse's, kept)
+int mods_sel_of(const std::vector<ModLine>& lines) {
+    for (int i = 0; mods_sel_known && mods_sel == mods_sel_place && i < (int)lines.size(); i++)
+        if (lines[i].kind == mods_sel_line.kind && lines[i].index == mods_sel_line.index && lines[i].sub == mods_sel_line.sub)
+            return i;
+    return mods_sel;
+}
+struct ModsSelKeep {   // (as the tick ends, whichever way: the line now selected remembered)
+    const std::vector<ModLine>& lines;
+    ~ModsSelKeep() {
+        if (mods_sel >= 0 && mods_sel < (int)lines.size())
+            mods_sel_line = lines[mods_sel], mods_sel_known = true, mods_sel_place = mods_sel;
+    }
+};
 void mods_tick(const bool* press, bool& changed) {
     const std::vector<ModLine> lines = mod_lines();
     if (lines.empty()) return;
-    mods_sel = std::clamp(mods_sel, 0, (int)lines.size() - 1);
+    ModsSelKeep keep{lines};
+    mods_sel = std::clamp(mods_sel_of(lines), 0, (int)lines.size() - 1);
     if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
     const ModLine l = lines[mods_sel];
     if (mods_warn >= 0) {   // (a mod's code warning open: Enter accepts it and turns the mod on; anything else closes it)
@@ -2596,6 +2615,50 @@ void mods_tick(const bool* press, bool& changed) {
     }
 }
 /// The Mods tab's rows and help, under the tab strip (draw_options)
+// ---- (longshot) the permission prompt's keys: a rule of their own, std only (tests/test_mod_prompt_keys.py cuts it from
+// here to its end marker). A new prompt (its serial) starts at Not now and takes nothing for kPromptQuietNs, then not until
+// every key, button and mouse button is up: what the player was pressing in the game as it appeared cannot answer it. A move
+// (any arrow) only moves, in its own tick: a move and a confirm together take the move alone. Back, or a right click, is Not
+// now at once; Allow is the confirm on Allow, or a click on it ----
+struct PromptKeys {
+    uint32_t serial;        // the prompt that waits (0: none)
+    int64_t now;            // ns
+    bool up, down, left, right, confirm, back;   // this tick's fresh presses: no repeats, nothing scripted
+    bool click_allow, click_deny;                // a left click on a button
+    int hover;              // the button the mouse moved onto (-1 none)
+    bool any_held;          // a key, a button or a mouse button is down now
+};
+struct PromptState {
+    uint32_t serial = 0;
+    int64_t shown = 0;
+    bool armed = false;
+    int sel = 0;            // 0 Not now, 1 Allow
+};
+enum PromptAnswer { PROMPT_NONE, PROMPT_DENY, PROMPT_ALLOW };
+constexpr int64_t kPromptQuietNs = 750000000LL;
+PromptAnswer prompt_keys(PromptState& st, const PromptKeys& k) {
+    if (k.serial != st.serial) {
+        st = PromptState{};
+        st.serial = k.serial, st.shown = k.now;
+    }
+    if (!k.serial) return PROMPT_NONE;
+    if (!st.armed) {
+        if (k.now - st.shown < kPromptQuietNs || k.any_held) return PROMPT_NONE;
+        st.armed = true;
+        return PROMPT_NONE;   // (the tick that arms it takes nothing)
+    }
+    if (k.back || k.click_deny) return PROMPT_DENY;
+    if (k.up || k.down || k.left || k.right) {
+        st.sel ^= 1;
+        return PROMPT_NONE;   // (never moved and confirmed in one tick)
+    }
+    if (k.hover >= 0) st.sel = k.hover;
+    if (k.click_allow) return PROMPT_ALLOW;
+    if (k.confirm) return st.sel == 1 ? PROMPT_ALLOW : PROMPT_DENY;
+    return PROMPT_NONE;
+}
+// ---- (end of the permission prompt's keys) ----
+
 // ---- (longshot, version 39) a script mod's page: its settings' and its permissions' lines (mod_lines), their keys, its own
 // settings page, the permission prompt and the dev overlay (gpu/vk/modpage.h) ----
 
@@ -2608,6 +2671,11 @@ int mods_listen_mod = -1, mods_listen_k = -1;
 int64_t mods_listen_end = 0;
 TextField mod_field;            // (a text, number or color setting being typed: the menu's own field, editing)
 int mod_field_mod = -1, mod_field_k = -1, mod_field_type = 0;
+bool mod_field_secret = false;  // (a secret's: drawn as stars while typed)
+const char* mods_page_note = nullptr;   // (why the selected line did not do what was asked: the help's hint, until it moves)
+int mods_note_mod = -1, mods_note_k = -1;
+int perm_confirm_mod = -1, perm_confirm_k = -1;   // (an optional permission's grant asked once: Enter again grants it)
+int64_t perm_confirm_until = 0;
 
 /// A JSON string of t: its quotes and backslashes escaped (the field holds printable ASCII)
 std::string json_string(const char* t) {
@@ -2618,9 +2686,17 @@ std::string json_string(const char* t) {
     }
     return o + "\"";
 }
+/// A number as JSON, the shortest text that reads back as the same double (a whole number below 2^53 exactly)
 std::string json_number(double v) {
     char b[40];
-    snprintf(b, sizeof b, "%.10g", v);
+    if (v == (double)(long long)v && v > -9007199254740992.0 && v < 9007199254740992.0) {
+        snprintf(b, sizeof b, "%lld", (long long)v);
+        return b;
+    }
+    for (int digits = 15; digits <= 17; digits++) {
+        snprintf(b, sizeof b, "%.*g", digits, v);
+        if (strtod(b, nullptr) == v) break;
+    }
     return b;
 }
 std::string keybind_json(const char* key, const char* pad) {
@@ -2677,7 +2753,15 @@ void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
     if (l.kind == 'q') {   // (a permission: an optional one switches, a required one is the mod's switch's)
         MkwVkModPermission pm{};
         if (!host->mod_permission(l.index, l.sub, &pm) || !pm.optional) return;
-        if (press[3] || press[4] || press[7]) host->mod_permission_set(l.index, l.sub, press[7] ? !pm.granted : press[4] ? 1 : 0), used = true;
+        const bool grant = press[4] || (press[7] && !pm.granted), take_back = press[3] || (press[7] && pm.granted);
+        if (take_back && pm.granted) {   // (taking one back: at once)
+            host->mod_permission_set(l.index, l.sub, 0), perm_confirm_mod = -1, used = true;
+        } else if (grant && !pm.granted) {   // (granting one: asked first, then Enter (or Right) again within 5 s)
+            const bool confirmed = perm_confirm_mod == l.index && perm_confirm_k == l.sub && prof_now() < perm_confirm_until;
+            if (confirmed) host->mod_permission_set(l.index, l.sub, 1), perm_confirm_mod = -1;
+            else perm_confirm_mod = l.index, perm_confirm_k = l.sub, perm_confirm_until = prof_now() + 5000000000LL;
+            used = true;
+        }
         return;
     }
     MkwVkModSetting st{};
@@ -2738,9 +2822,13 @@ void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
         break;
     case MKWVK_SETTING_TEXT:
     case MKWVK_SETTING_COLOR:
-        if (press[7]) {   // (the menu's field: printable ASCII, up to 63; the launcher edits longer text)
+        if (press[7] && strlen(st.text) > sizeof mod_field.text - 1) {   // (longer than the field: not cut short by an edit)
+            mods_page_note = "Longer than the menu's field holds: the mod or the launcher changes it.";
+            mods_note_mod = l.index, mods_note_k = l.sub, used = true;
+        } else if (press[7]) {   // (the menu's field: printable ASCII, up to 63; the launcher edits longer text)
             mod_field.max = st.type == MKWVK_SETTING_COLOR ? 7 : std::clamp(st.max_length, 1, (int)sizeof mod_field.text - 1);
             mod_field.allow = st.type == MKWVK_SETTING_COLOR ? allow_color : nullptr, mod_field.pad_chars = nullptr;
+            mod_field_secret = st.secret != 0;
             text_set(mod_field, st.text);
             mod_field_mod = l.index, mod_field_k = l.sub, mod_field_type = st.type;
             edit_start(mod_field, mod_field_apply);
@@ -2768,8 +2856,10 @@ void mod_page_help(const ModLine& l, std::string& title, std::string& help, std:
         if (!host->mod_permission(l.index, l.sub, &pm)) return;
         title = pm.name;
         help = *pm.told ? pm.told : "A permission this Longshot does not have: never granted here.";
-        hint = pm.optional ? (pm.granted ? "Optional: the mod asked for it while it ran. Left takes it back."
-                                         : "Optional: the mod may ask for it while it runs. Right grants it.")
+        const bool asked = perm_confirm_mod == l.index && perm_confirm_k == l.sub && prof_now() < perm_confirm_until;
+        hint = asked ? "Press Enter again to grant it."
+             : pm.optional ? (pm.granted ? "Optional: the mod asked for it while it ran. Left takes it back."
+                                         : "Optional: the mod may ask for it while it runs. Enter, then Enter again, grants it.")
                            : "Required: granted when the mod was turned on. Turn the mod off to take it back.";
         return;
     }
@@ -2782,6 +2872,7 @@ void mod_page_help(const ModLine& l, std::string& title, std::string& help, std:
     if (st.restart) hint += " Applies at the next start.";
     if (!st.editable) hint += " Load a save of the game to change it.";
     else if (mods_listening && mods_listen_mod == l.index && mods_listen_k == l.sub) hint = "Press a key for it (Esc: no change).";
+    else if (mods_page_note && mods_note_mod == l.index && mods_note_k == l.sub) hint = mods_page_note;
     else if (st.type == MKWVK_SETTING_KEYBIND) hint += " Enter: a new key; Backspace: none; Delete: its default.";
     else hint += st.is_default ? "" : " Delete: its default.";
 }
@@ -2807,6 +2898,7 @@ void draw_mod_page_view(ui::Ctx& c, float cx0, float cx1, float top, float botto
 /// (the default) or Allow; only the player's keys, mouse and controller answer it (menu_tick, page 6)
 int prompt_sel = 0;
 bool prompt_opened_menu = false;
+PromptState prompt_state;
 void draw_prompt(ui::Ctx& c) {
     MkwVkModPrompt pr{};
     if (!host || host->version < 39 || !host->mod_prompt || !host->mod_prompt(&pr)) return;
@@ -2860,9 +2952,8 @@ void dev_overlay_tick() {
         return;
     }
     if (!host->take_key_press(VK_F8)) return;
-    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
-        for (int k = 0; host->mod_dev(k, &d) > 0; k++)
-            if (d.folder && host->mod_reload) host->mod_reload(k);
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {   // (every folder mod dev mode watches: running, failed or stopped)
+        if (host->mod_reload) host->mod_reload(-1);
         dev_overlay = true;
         return;
     }
@@ -2900,7 +2991,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     const float s = c.s;
     const std::vector<ModLine> lines = mod_lines();
     const int count = (int)lines.size();
-    mods_sel = count ? std::clamp(mods_sel, 0, count - 1) : 0;
+    mods_sel = count ? std::clamp(mods_sel_of(lines), 0, count - 1) : 0;
+    ModsSelKeep keep_sel{lines};
     if (count && !mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
     // (the help: the selected mod's two lines, or the cheat's mod and state)
     const char *name = "", *detail = "", *note = "", *mod = "";
@@ -3006,7 +3098,9 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
                 const bool typing = editing == &mod_field && mod_field_mod == l.index && mod_field_k == l.sub;
                 name_cell(c, ImVec2(rx0, y), ImVec2(split, y + rh), st.label ? st.label : "?", selected, !st.is_default);
                 if (typing) {
-                    text_cell(c, va, vb, mod_field, selected, true, "");
+                    TextField shown = mod_field;   // (a secret's typed as stars)
+                    if (mod_field_secret) memset(shown.text, '*', (size_t)std::clamp(shown.len, 0, (int)sizeof shown.text - 1));
+                    text_cell(c, va, vb, shown, selected, true, "");
                 } else if (!st.editable) {
                     choice_cell(c, va, vb, mod_setting_value(st), selected, false, false, true);
                 } else if (st.type == MKWVK_SETTING_TOGGLE) {
@@ -5588,6 +5682,7 @@ void menu_tick() {
                            : opts.pad_menu == 3 ? (int)HOS_PAD_RPADDLE1 : -1;
         if ((menu_pad >= 0 && pad(menu_pad)) || chord_now) press[0] = true;
     }
+    bool repeated[5] = {};   // (longshot: the presses this tick that are a held key's repeats: not the permission prompt's)
     {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held
         static int64_t held_since[5], next_repeat[5];
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
@@ -5597,6 +5692,7 @@ void menu_tick() {
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {
+                if (!press[i]) repeated[i] = true;
                 press[i] = true;
                 next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
             }
@@ -5608,6 +5704,8 @@ void menu_tick() {
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
         press[8] |= can_clear_control && pad(pad_paste);
     }
+    bool unscripted[K_N];   // (longshot: the presses before RX_VK_MENU_SCRIPT's: the permission prompt takes only these)
+    for (int i = 0; i < K_N; i++) unscripted[i] = press[i];
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
         // and the gamepad's face buttons by position, PADS PADE PADW PADN (bottom, right, left, top), as a controller's press.
@@ -5685,11 +5783,12 @@ void menu_tick() {
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
     }
-    dev_overlay_tick();   // (longshot: the dev overlay's key, F8, with HOS_MODS_DEV=1)
+    if (mods_present()) dev_overlay_tick();   // (longshot: the dev overlay's key, F8, with HOS_MODS_DEV=1)
     {   // (longshot) the permission prompt (host/modapi/perms.c, MkwVkHost version 39): a script mod asks, and the menu opens on
         // it, over everything; Not now (the default) or Allow, by the player's own keys, mouse and controller, nothing else
         MkwVkModPrompt pr{};
-        const bool asking = host && host->version >= 39 && host->mod_prompt && host->mod_prompt_answer && host->mod_prompt(&pr);
+        const bool asking = mods_present() && host->version >= 39 && host->mod_prompt && host->mod_prompt_answer &&
+                            host->mod_prompt(&pr);
         if (asking && page != 6) {
             if (editing) edit_end(false);
             prompt_opened_menu = !open_now.load();
@@ -5701,16 +5800,33 @@ void menu_tick() {
             if (prompt_opened_menu) open_now = false;
         }
         if (page == 6) {
-            if (mouse) {   // (a button under the cursor chosen, a click on it pressed, a right click is Not now)
-                const menu_hit::Hit hit = hits.at((float)mx, (float)my);
-                if (hit.part == menu_hit::kButton && (moved || ptr.pressed) && hit.index != prompt_sel) prompt_sel = hit.index, changed = true;
-                if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton) press[7] = true;
-                if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
+            // (only the player's own fresh presses: not a held key's repeats, not RX_VK_MENU_SCRIPT's, not the tab keys; and
+            // nothing until the prompt has shown for a moment with every key, button and mouse button up: prompt_keys)
+            PromptKeys k{};
+            k.serial = asking ? pr.serial : 0, k.now = prof_now();
+            k.up = unscripted[1] && !repeated[1], k.down = unscripted[2] && !repeated[2];
+            k.left = unscripted[3] && !repeated[3], k.right = unscripted[4] && !repeated[4];
+            k.back = unscripted[5], k.confirm = unscripted[7];
+            if (open_now.load() && listening != 1) {   // (the controller's, fresh only)
+                k.up |= pad(HOS_PAD_UP), k.down |= pad(HOS_PAD_DOWN), k.left |= pad(HOS_PAD_LEFT), k.right |= pad(HOS_PAD_RIGHT);
+                k.back |= pad(pad_back), k.confirm |= pad(pad_confirm);
             }
-            if (press[1] || press[2] || press[3] || press[4] || tab_left || tab_right) prompt_sel ^= 1, changed = true;
-            if (press[5] || press[7]) {
-                host->mod_prompt_answer(press[7] && prompt_sel == 1);
-                prompt_sel = 0, changed = true;   // (the next prompt, if any, from Not now again)
+            k.hover = -1;
+            if (mouse) {   // (a button under the cursor chosen, a click on it answers, a right click is Not now)
+                const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+                if (hit.part == menu_hit::kButton && moved) k.hover = hit.index;
+                if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton) (hit.index ? k.click_allow : k.click_deny) = true;
+                if (ptr.pressed & HOS_MOUSE_RIGHT) k.back = true;
+            }
+            for (int i = 0; i < K_N && !k.any_held; i++) k.any_held = held[i];
+            k.any_held = k.any_held || raw != 0 || (mouse && ptr.held != 0);
+            const int before = prompt_state.sel;
+            const PromptAnswer a = prompt_keys(prompt_state, k);
+            prompt_sel = prompt_state.sel;
+            if (prompt_sel != before) changed = true;
+            if (a != PROMPT_NONE && asking) {
+                host->mod_prompt_answer(pr.serial, a == PROMPT_ALLOW);
+                changed = true;   // (the next prompt, if any, starts again from Not now: a new serial)
             }
             for (int i = 0; i < K_N; i++) press[i] = false;   // (the prompt's alone: no other page or the game sees them)
             tab_left = tab_right = false;

@@ -37,6 +37,17 @@
    In a directly run mod each frame calls modstore_frame first, modstore_fire_loaded between frame and update, and
    modrt_writes_apply after update, as the loader's acquire phase does.
 
+   Permissions, settings and dev mode (host/modapi/perms.c, settings.c, dev.c; tests/test_modrt.py check_perms):
+
+     prompt                       modrt_prompt: "prompt <serial> <kind> <id> <names,>" or "prompt none"
+     answer <serial|cur> <0|1>    modrt_prompt_answer (cur: the serial modrt_prompt gives now); the hooks print
+                                  "saved <id> <granted json>" and "enable <id>"
+     perm <id> <k>                modrt_permission: "perm <name> <optional> <granted>"
+     permset <id> <k> <0|1>       modrt_permission_set (an optional one)
+     setting <id> <k>             modrt_setting: "setting <id> <setting> <editable> <default> <value>"
+     settingset <id> <k> <json>   modrt_setting_set, as the player: "settingset 0|1"
+     reload <id>                  modrt_dev_request (HOS_MODS_DEV=1 in the environment): "reload 0|1"
+
    Logs come out as "LOG <level> <text>". */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -269,9 +280,26 @@ static void step(void) {
 
 static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }
 
+static void grants_saved(const char *id, const char *json) { printf("saved %s %s\n", id, json); }
+static void grants_enable(const char *id) { printf("enable %s\n", id); }
+
+static void print_setting(const char *id, const MkwVkModSetting *s) {
+    char value[600];
+    switch (s->type) {
+    case MKWVK_SETTING_TOGGLE: snprintf(value, sizeof value, "%s", s->on ? "true" : "false"); break;
+    case MKWVK_SETTING_CHOICE:
+    case MKWVK_SETTING_SLIDER:
+    case MKWVK_SETTING_NUMBER: snprintf(value, sizeof value, "%.17g", s->number); break;
+    case MKWVK_SETTING_KEYBIND: snprintf(value, sizeof value, "%s/%s", s->key, s->pad); break;
+    default: snprintf(value, sizeof value, "%s", s->text); break;
+    }
+    printf("setting %s %s %d %d %s\n", id, s->id, s->editable, s->is_default, value);
+}
+
 int main(void) {
     char line[4096];
     setvbuf(stdout, NULL, _IOLBF, 0);
+    modrt_grants_hook(grants_saved, grants_enable);
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;
         char *argv[16];
@@ -352,6 +380,34 @@ int main(void) {
         } else if (!strcmp(c, "faults")) {
             for (int i = 0; i < modrt_nrunning; i++)
                 printf("faults %s %d %d\n", modrt_running[i]->id, modrt_running[i]->faults_total, modrt_running[i]->stopped);
+        } else if (!strcmp(c, "prompt")) {
+            MkwVkModPrompt pr;
+            if (!modrt_prompt(&pr)) {
+                printf("prompt none\n");
+            } else {
+                printf("prompt %u %d %s ", pr.serial, pr.kind, pr.mod_id);
+                for (int i = 0; i < pr.count; i++) printf("%s%s", i ? "," : "", pr.names[i]);
+                printf("\n");
+            }
+        } else if (!strcmp(c, "answer") && argc == 3) {
+            MkwVkModPrompt pr;
+            const uint32_t serial = !strcmp(argv[1], "cur") ? (modrt_prompt(&pr) ? pr.serial : 0)
+                                                           : (uint32_t)strtoul(argv[1], NULL, 10);
+            modrt_prompt_answer(serial, atoi(argv[2]));
+        } else if (!strcmp(c, "perm") && argc == 3) {
+            MkwVkModPermission pm;
+            if (modrt_permission(argv[1], atoi(argv[2]), &pm)) printf("perm %s %d %d\n", pm.name, pm.optional, pm.granted);
+            else printf("perm -\n");
+        } else if (!strcmp(c, "permset") && argc == 4) {
+            modrt_permission_set(argv[1], atoi(argv[2]), atoi(argv[3]));
+        } else if (!strcmp(c, "setting") && argc == 3) {
+            MkwVkModSetting s;
+            if (modrt_setting(argv[1], atoi(argv[2]), &s)) print_setting(argv[1], &s);
+            else printf("setting -\n");
+        } else if (!strcmp(c, "settingset") && argc == 4) {
+            printf("settingset %d\n", modrt_setting_set(argv[1], atoi(argv[2]), argv[3]));
+        } else if (!strcmp(c, "reload") && argc == 2) {
+            printf("reload %d\n", modrt_dev_request(argv[1]));
         } else if (!strcmp(c, "user") && argc == 2) {
             snprintf(user_dir, sizeof user_dir, "%s", argv[1]);
             hos_user_dir = user_dir;
@@ -374,8 +430,7 @@ int main(void) {
                 ModRtHeap *h = &m->heap;
                 /* (the counter outlives the runtime here only to be read: modrt_destroy frees m, so read it first by
                    freeing the runtime's parts by hand: its values as modrt_destroy frees them, then the context) */
-                modui_mod_gone(m);
-                modrt_perms_gone(m);
+                modui_mod_gone(m);   /* (its prompts go in modrt_destroy, below: modrt_perms_gone) */
                 modrt_free_values(m);
                 JS_FreeContext(m->cx);
                 m->cx = NULL;

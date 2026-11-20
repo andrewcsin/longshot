@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "780e7b68ddbb23f768b6ef759797acca3337ae83a1a7978a37362fcd17495fea",
+ "schemaSha256": "e82dafb2ecab85ab683dac2f5e3d09f0708711b079eb53d5b0c1527020d47b8f",
  "version": "0.1",
  "modules": [
   {
@@ -2789,7 +2789,8 @@
      "throws": [
       "ArgumentError",
       "ContextError",
-      "NotAvailableError"
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null
     }

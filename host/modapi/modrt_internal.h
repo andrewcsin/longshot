@@ -364,10 +364,17 @@ JSValue modrt_dev_kept(ModRt *m, JSValue out);
 /* At the acquire phase after the frame's events: each mod due for a reload (its folder changed, or asked) gets
    dev.reloading, its kept values are taken, and it is stopped for a reload (m->reloading); the loader starts it again */
 void modrt_dev_frame(void);
-/* A mod's folder to watch (dev mode, a folder mod), from its start; NULL root stops watching it */
-void modrt_dev_watch(const char *id, const char *root);
-/* A reload asked for (the dev overlay): 1 when the mod runs */
+/* A mod's folder to watch (dev mode, a folder mod), from its first start, and its entry (a top-level src/ or test/ that
+   holds the entry is watched too); NULL root stops watching it. In dev mode a mod stays watched after it stops or faults,
+   so its next change starts it again (modrt_rows_restart) */
+void modrt_dev_watch(const char *id, const char *root, const char *entry);
+/* A reload asked for (the dev overlay): 1 when the mod is watched */
 int modrt_dev_request(const char *id);
+/* ---- the loader's side of a reload: a watched mod that does not run (it failed or stopped) set to start again at the next
+   frame, its row back to pending: 1 when it was one (loader.c) */
+int modrt_rows_restart(const char *id);
+/* The writes a mod queued that are not made yet, dropped as at its stop (a dev.reloading listener's: writes.c) */
+void modrt_writes_drop(const char *id);
 
 /* ---- the loader (loader.c) ---- */
 

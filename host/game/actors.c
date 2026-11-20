@@ -167,6 +167,24 @@ static void read_more(GameActor *a, uint64_t components) {
     if (lift >= 0) a->lift = lift, a->have |= GAME_ACTOR_LIFT;
 }
 
+/* The actor's file name ([actor + GAME_ACTOR_FILE_AT], "Obj_Pot_A_01"), the type of an actor with no life component (most
+   of a map's: no resource name of their own) when it is a word of letters, digits and _ (a torn record's bytes are not) */
+static void file_type(uint64_t actor, char *out, int cap) {
+    uint64_t p = 0;
+    char buf[GAME_ACTOR_TYPE];
+    out[0] = 0;
+    if (!game_peek_at(actor, GAME_ACTOR_FILE_AT, &p, 8) || !p) return;
+    int n = 0;
+    for (; n < (int)sizeof buf; n++) {
+        if (!game_peek_at(p, (uint64_t)n, &buf[n], 1)) return;
+        const char ch = buf[n];
+        if (!ch) break;
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) return;
+    }
+    if (!n || n == (int)sizeof buf || n >= cap) return;
+    memcpy(out, buf, (size_t)n + 1);
+}
+
 /* its type, position and life, read now (bounded reads; a value that cannot be one is left out), and its components' and
    life component's addresses. Every pointer read from the actor is offset with game_peek_at: an actor caught half built or
    half torn down has garbage there (0xFFFFFFFFFFFFFFFF), which must not wrap round to a low address */
@@ -180,6 +198,7 @@ static void read_actor(GameActor *a, unsigned features, uint64_t *components_out
     *components_out = components, *life_out = life;
     a->type[0] = 0;
     if (life) game_life_type(life, a->type, sizeof a->type);
+    if (!a->type[0]) file_type(actor, a->type, sizeof a->type);   /* (no life component, or its name unreadable) */
     int ok = 1;
     for (int k = 0; k < 3; k++) a->pos[k] = read_f32(actor, GAME_ACTOR_POS_AT + 4u * (unsigned)k, &ok);
     for (int k = 0; k < 3 && ok; k++) ok = isfinite(a->pos[k]) && fabsf(a->pos[k]) <= 1e6f;

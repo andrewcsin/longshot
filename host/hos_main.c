@@ -2339,6 +2339,7 @@ static int game_main(int argc, char **argv) {
     /* (longshot) the game is over: RenHDrum's backends stop and let go of the pads (host/rumble_renhdrum.c) */
     void hos_sdl_vibration_shutdown(void);
     hos_sdl_vibration_shutdown();
+    hos_frame_state_end();
     hos_log("nnMain returned");
     void hos_crash_clean_end(void);
     hos_crash_clean_end();

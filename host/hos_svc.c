@@ -3,6 +3,7 @@
    (debug output, ticks, info queries) or a sign that an SDK function above it wants an HLE. Unknown ones stop the
    run with the svc number and the caller, so the log says what to do next. Numbers: switchbrew.org "SVC". */
 #include "hos.h"
+#include "frame_state.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -388,6 +389,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         ExitThread(0);
         return;
     case 0x07:   /* ExitProcess */
+        hos_frame_state_end();
         hos_log("svcExitProcess");
         hos_log_flush();
         void hos_crash_clean_end(void);

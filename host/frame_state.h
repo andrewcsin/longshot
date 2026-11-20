@@ -57,6 +57,7 @@ static inline HosFrameInterval hos_frame_state_interval(HosFrameBoundary before,
     return (HosFrameInterval){state, end - before.at_ns, now.at_ns - end};
 }
 
+void hos_frame_state_end(void);
 int hos_frame_state_enabled(void);
 void hos_frame_state_note(unsigned hints);
 void hos_frame_state_decoder(int *active, int decoded);

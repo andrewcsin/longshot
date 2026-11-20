@@ -12,6 +12,7 @@
      and the standard handles it was started with when it was given a stderr (a run's log.txt), inherited alone;
      then this one exits. */
 #include "hos.h"
+#include "frame_state.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -184,6 +185,7 @@ static void relaunch(void) {
 /* Shared tail after rx_close_asked returned. No process exit or restart here: the Windows stop worker must
    keep its watchdog alive until all explicit close work and the log flush have returned. */
 void hos_close_finish(void) {
+    hos_frame_state_end();
     void hos_fs_wait_writes(void);   /* (nn_fs.c: a file the game is writing, up to 3 s) */
     hos_fs_wait_writes();
     hos_log("stop: close work done (a file the game was writing waited for, at most 3 s)");

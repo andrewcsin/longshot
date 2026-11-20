@@ -479,6 +479,20 @@ void rx_wait_writebacks_reading(const void *p, uint64_t n) {
 }
 void rx_nvn_finish(void) { vk ? vk->nvn_finish() : wgr_nvn_finish(); }
 static uint64_t frame_state_evidence;
+static SRWLOCK frame_state_lock = SRWLOCK_INIT;
+static FILE *frame_state_file;
+static int frame_state_opened;
+
+void hos_frame_state_end(void) {
+    /* The collector is the only file writer. Finish any row holding the lock, then
+       make the one-shot open ineligible before closing. A second exit waits too. */
+    AcquireSRWLockExclusive(&frame_state_lock);
+    frame_state_opened = 1;
+    const int failed = frame_state_file && fclose(frame_state_file) != 0;
+    frame_state_file = NULL;
+    ReleaseSRWLockExclusive(&frame_state_lock);
+    if (failed) hos_log("frame state: could not finish HOS_FRAME_STATE_TRACE");
+}
 
 int hos_frame_state_enabled(void) {
     static int enabled = -1;
@@ -522,24 +536,22 @@ static const char *frame_state_name(HosFrameState state) {
 }
 
 static void frame_state_present(void) {
-    static SRWLOCK lock = SRWLOCK_INIT;
-    static FILE *file;
     static uint64_t sequence;
-    static int opened;
     static HosFrameBoundary previous;
-    AcquireSRWLockExclusive(&lock);
-    if (!opened) {
-        opened = 1;
+    AcquireSRWLockExclusive(&frame_state_lock);
+    if (!frame_state_opened) {
+        frame_state_opened = 1;
 #ifdef _WIN32
         const wchar_t *path = _wgetenv(L"HOS_FRAME_STATE_TRACE");
-        if (path && *path) file = _wfopen(path, L"wx");
+        if (path && *path) frame_state_file = _wfopen(path, L"wx");
 #else
         const char *path = getenv("HOS_FRAME_STATE_TRACE");
-        if (path && *path) file = fopen(path, "wx");
+        if (path && *path) frame_state_file = fopen(path, "wx");
 #endif
-        if (file) fputs("frame,entry_ns,frame_state,interval_ns,interval_state,insert_open,hints,active_decoders,cut_begin_ns,uncertain_ns\n", file);
+        if (frame_state_file) fputs("frame,entry_ns,frame_state,interval_ns,interval_state,insert_open,hints,active_decoders,cut_begin_ns,uncertain_ns\n", frame_state_file);
         else hos_log("frame state: could not create a new HOS_FRAME_STATE_TRACE file");
     }
+    FILE *file = frame_state_file;
     if (file) {
         const int64_t begin = hos_now_ns();
         const int insert_before = vk->option ? vk->option(1) : -1;
@@ -558,7 +570,7 @@ static void frame_state_present(void) {
         else previous.state = HOS_STATE_UNKNOWN;
         if (sequence % 64 == 0) fflush(file);
     }
-    ReleaseSRWLockExclusive(&lock);
+    ReleaseSRWLockExclusive(&frame_state_lock);
 }
 
 static volatile LONG presents;   /* (the frames shown, for the camera jitter below) */

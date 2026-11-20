@@ -220,9 +220,8 @@ inline unsigned workers(int asked, unsigned usable_cpus) {
     return usable_cpus >= 8 ? 2u : 1u;
 }
 
-/// Whether the workers prepare textures (RX_VK_TEX_PREP: 0 off, 1 on, 2 on and checked; sw -1: unset). Unset, it follows the
-/// usable CPUs: on with 8 or fewer, where the first uploads on the replay thread made the arrivals' longest frames (4 cores
-/// measured: smoother arrivals), off with more (16 cores measured: no change in the frames, and the prepared buffers' memory)
-constexpr int mode(int sw, unsigned usable_cpus) { return sw >= 0 ? sw : usable_cpus <= 8 ? 1 : 0; }
+/// Whether the workers prepare textures (RX_VK_TEX_PREP: 0 off, 1 on, 2 on and checked; sw -1: unset). Unset, it is off on
+/// every PC: measured on main on 4 cores it gave no smoother arrivals and held about 1.3 GB more memory, so it is opt-in
+constexpr int mode(int sw) { return sw > 0 ? sw : 0; }
 
 }  // namespace tex_prep

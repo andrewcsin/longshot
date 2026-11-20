@@ -173,11 +173,9 @@ int main() {
     expect(tex_prep::workers(0, 4) == 1 && tex_prep::workers(0, 16) == 2 && tex_prep::workers(3, 4) == 3 &&
                tex_prep::workers(40, 4) == 8,
            "workers: one, two from 8 CPUs, or as asked (at most 8)");
-    // ---- on or off: unset, on with 8 usable CPUs or fewer; the switch either way ----
-    expect(tex_prep::mode(-1, 4) == 1 && tex_prep::mode(-1, 8) == 1 && tex_prep::mode(-1, 9) == 0 && tex_prep::mode(-1, 16) == 0,
-           "unset: on with 8 usable CPUs or fewer, off above");
-    expect(tex_prep::mode(0, 4) == 0 && tex_prep::mode(1, 16) == 1 && tex_prep::mode(2, 16) == 2 && tex_prep::mode(2, 4) == 2,
-           "RX_VK_TEX_PREP=0, 1 or 2 whatever the CPUs");
+    // ---- on or off: unset (or 0, or a negative value) off; 1 or 2 on ----
+    expect(tex_prep::mode(-1) == 0 && tex_prep::mode(0) == 0 && tex_prep::mode(-5) == 0, "unset, 0 or negative: off");
+    expect(tex_prep::mode(1) == 1 && tex_prep::mode(2) == 2, "RX_VK_TEX_PREP=1 on, =2 on and checked");
 
     if (failures) {
         std::printf("%d failure(s)\n", failures);

@@ -1154,10 +1154,9 @@ int prep_mode() {
     static const int m = [] {
         const char* e = getenv("RX_VK_TEX_PREP");
         const bool set = e && *e;
-        const int v = tex_prep::mode(set ? atoi(e) : -1, usable_cpus());
-        if (!set)
-            logf("vk: textures prepared on workers: %s (%u usable CPUs: on with 8 or fewer; RX_VK_TEX_PREP=1 or 0 says either way)",
-                 v ? "on" : "off", usable_cpus());
+        const int v = tex_prep::mode(set ? atoi(e) : -1);
+        if (v)
+            logf("vk: textures prepared on workers: on (RX_VK_TEX_PREP=%d%s)", v, v == 2 ? ", each upload checked" : "");
         return v;
     }();
     return m;

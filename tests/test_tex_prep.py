@@ -26,7 +26,7 @@ def check_source():
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     need(tex, "vk_texture.cpp", ['#include "tex_prep.h"',
                                  'getenv("RX_VK_TEX_PREP")',
-                                 "const int v = tex_prep::mode(set ? atoi(e) : -1, usable_cpus());",
+                                 "const int v = tex_prep::mode(set ? atoi(e) : -1);",
                                  "prep_frame(completed);",
                                  "x.serial = t->serial;"])
     # (the upload's hash for ASTC reuse and the workers' are the same function of the storage: the same pieces)

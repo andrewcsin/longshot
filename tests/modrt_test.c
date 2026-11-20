@@ -691,8 +691,26 @@ int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
 static int link_no_controller;
 uint64_t game_player_actor(void) { return player_present ? 0x4000 : 0; }
 uint64_t game_actor_controller(uint64_t actor) { return actor == 0x4000 && !link_no_controller ? 0x4100 : 0; }
+/* (Link's life component: his life from the script's "player" line. "lifecopy" makes the game's frame between two
+   acquire phases what the game was seen to do (the feature suite's game run, 2026-11-20): first his life component
+   copied into PlayerStatus.Life, then his update, where a life write handed over for him is made (step)) */
+static int life_copy;
+static int32_t link_life;
+static int64_t link_life_handed = -1;
+int game_actor_life_now(uint64_t actor, int32_t *life) {
+    if (actor != 0x4000 || !player_present) return 0;
+    *life = link_life;
+    return 1;
+}
+static void game_frame_between(void) {
+    if (!life_copy) return;
+    for (int i = 0; i < nflags; i++)
+        if (!strcmp(flags[i].name, "PlayerStatus.Life")) flags[i].value = link_life;
+    if (link_life_handed >= 0) link_life = (int32_t)link_life_handed, link_life_handed = -1;
+}
 int game_actors_writes(const GameActorWrite *w, int n) {
     for (int i = 0; i < n; i++) {
+        if (!w[i].id && w[i].address == 0x4000 && (w[i].what & GAME_ACTOR_WRITE_LIFE)) link_life_handed = w[i].life;
         char life[16] = "-", pos[64] = "-";
         if (w[i].what & GAME_ACTOR_WRITE_LIFE) snprintf(life, sizeof life, "%d", (int)w[i].life);
         if (w[i].what & GAME_ACTOR_WRITE_POS) snprintf(pos, sizeof pos, "%g,%g,%g", w[i].pos[0], w[i].pos[1], w[i].pos[2]);
@@ -973,6 +991,7 @@ static int direct;
 static void gone(const ModRt *m) { printf("gone %s: %s\n", m->id, m->stop_why); }
 
 static void step(void) {
+    game_frame_between();
     frame_no++;
     if (!direct) {
         game_phase_run(GAME_PHASE_ACQUIRE, frame_no);
@@ -1211,12 +1230,15 @@ int main(void) {
                 d->life = (uint32_t)atoi(argv[3]), d->hit = (uint32_t)atoi(argv[4]);
                 d->from = !strcmp(argv[5], "player") ? GAME_RULE_FROM_PLAYER : !strcmp(argv[5], "other") ? GAME_RULE_FROM_OTHER : -1;
             }
+        } else if (!strcmp(c, "lifecopy") && argc == 1) {
+            life_copy = 1;
         } else if (!strcmp(c, "nocontroller") && argc == 1) {
             link_no_controller = 1;
         } else if (!strcmp(c, "player") && argc == 8) {
             memset(&player, 0, sizeof player);
             player_present = atoi(argv[1]) != 0;
             player.life = atoll(argv[2]), player.max_life = atoll(argv[3]), player.rupees = atoll(argv[4]);
+            link_life = (int32_t)player.life;
             player.position = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
         } else if (!strcmp(c, "flag") && (argc == 3 || argc == 4)) {
             int i = 0;   /* (a flag set again: its new value, as the game changes it) */

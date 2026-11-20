@@ -1383,6 +1383,17 @@ update.on(() => {
 """
 
 
+PLAYER_LIFE_KEPT = r"""
+import { flags, update } from "longshot/game";
+let n = 0;
+update.on(() => {
+  n++;
+  if (n === 2) log.info("set " + flags.set("PlayerStatus.Life", 8));
+  else if (n > 2) log.info("reads " + flags.get("PlayerStatus.Life"));
+});
+"""
+
+
 def check_player_life(exe, tmp, c):
     """A write of Link's life (player.set's life, or game.flags.set of PlayerStatus.Life) goes to his life component too,
     by his address under state.write (host/modapi/actors.c modrt_actor_player_life): the game copies that component into
@@ -1395,6 +1406,16 @@ def check_player_life(exe, tmp, c):
          ["life true", "by name true"])
     c.eq("player life: each handed to Link's life component, by his address",
          [l for l in lines if l.startswith("actorwrite ")], ["actorwrite @4000 8 -", "actorwrite @4000 6 -"])
+    # (the game's frame as a run saw it: his component copied into the flag first, then his update, where the component's
+    #  write is made: the flag read 12 for a frame after the write of 8, with the old life back over it)
+    lines = run_direct(exe, tmp, "life3", PLAYER_LIFE_KEPT, grant=("state.read", "state.write"), before=base + ["lifecopy"],
+                       after=["frames 6"])
+    c.eq("player life: a write of 8 read back 8 every frame after, the game's copy of his old life not seen",
+         [l for l in mod_lines(lines, "local/life3") if l.startswith(("set ", "reads "))],
+         ["set true", "reads 8", "reads 8", "reads 8", "reads 8"])
+    c.true("player life: the frames after the write logged (flag and life component), for a game run",
+           any("Link's life written 8, frame +1: PlayerStatus.Life 12, his life component 8 (the game's copy came first"
+               in l for l in lines), "\n".join(lines))
     lines = run_direct(exe, tmp, "life2", PLAYER_LIFE, grant=("state.read", "state.write"),
                        before=["state play test-field child 12", "flag PlayerStatus.MaxLife 12", "flag PlayerStatus.Life 12",
                                "flag PlayerStatus.CurrentRupee 10"], after=["frames 5"])

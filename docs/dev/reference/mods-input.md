@@ -75,8 +75,9 @@ A cancelled draft (`draft.cancel()`) gives the game nothing: every button up, th
 
 An action is a keybind setting of the mod's manifest (`settings`, `"type": "keybind"`): its key is the setting's value
 (the key names the `Keybind` element gives: `F6`, `A`, `Num1`, `Space`; `host/game/pad.c` `game_pad_key_vk` maps them to
-virtual keys), and its `pad` is a chord of `PadButton` names. Until the settings service exists, the value is the
-setting's `default` (`host/modapi/loader.c` `modrt_keybind_setting` reads the manifest). The key is read through
+virtual keys), and its `pad` is a chord of `PadButton` names. `host/modapi/loader.c` `modrt_keybind_setting` reads it:
+the value the player chose on the mod's page in the Mods tab (`host/modapi/settings.c`), else the setting's `default`,
+with the manifest's `pad` beside it when the chosen value has no button. The key is read through
 `hos_hid_key` in `host/nn_hid.c`, which is the game's own `key()`: never while the Insert menu or a mod's window has the
 keyboard, never while the game is in the background. A mod never sees any other key.
 
@@ -87,7 +88,7 @@ comes and the mod's listener should have run, look for `stopped after 3 faults i
 listeners, its actions' too, never run again.
 
 An action needs `input.read` (it reads a key: spec 9.9 has actions need nothing, the reason in the reference), and a mod
-has at most 16. Chord names are matched in any case (`"L+R"`).
+has at most 16 (every mod together 64). Chord names are matched in any case (`"L+R"`).
 
 `consume` clears the chord's buttons from what the game reads while the chord holds the action (not while only its key
 does), from the next read after the frame that saw it held: the chord reaches the game for at most one frame first.

@@ -25,6 +25,10 @@ up; libcurl's protocols are checked and libcurl initialised (and with it its TLS
 WebSocket. The in-process link opens without libcurl too: local connections need none, and a fetch or a WebSocket is then
 refused `unavailable` at its open.
 
+The Discord status (`system/discord`, a system mod on in every game until the player switches it off) looks for Discord
+through `longshot/ipc`, so with it on the engine starts in every game: in-process when the game is not confined. Its
+local connections never initialise libcurl.
+
 **The broker's channel.** `hos_broker_launch` (`host/broker.c`) calls `bnet_use_broker` first thing, whether the broker
 then starts or not: from then on every link is the broker's. `bnet_link_open` asks it for a net channel
 (`hos_broker_net_channel`, the request `BROKER_NET_CHANNEL` of `host/broker_frame.h`, with no payload, answered with the
@@ -200,5 +204,6 @@ WebSocket calls across its versions (`curl_ws_send` on `CURLE_AGAIN`, `CURLWS_CO
 and whether `CURLOPT_TIMEOUT_MS` bounds only the handshake in `CONNECT_ONLY` mode); whether loading libcurl (its
 constructors) already initialises its TLS library; WinHTTP's WebSocket upgrade and close, closing a request from inside
 its `CONNECTED_TO_SERVER` callback, and an infinite receive timeout on a WebSocket handle; and the receive pacing under a
-fast server. The local connections ran against a fake Unix-socket peer in-process and through a broker child; the
-Windows pipe code is only compiled (llvm-mingw), never run.
+fast server. The local connections ran against a fake Unix-socket peer in-process and through a broker child, and on
+Linux in the game, where `system/discord` set the Discord status; the Windows pipe code is only compiled (llvm-mingw),
+never run.

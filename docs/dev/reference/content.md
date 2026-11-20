@@ -6,7 +6,7 @@ Longshot can write on the player's PC, and what the content stage built on that 
 "mod-owned ids", and the content stage the spec calls a prepare stage), done as [items.md](items.md) and
 [actors.md](actors.md) were: read on a PC that has the dump, from the player's RomFS (a base's `game/romfs`) with the
 repo's own readers (`host/byml.c`, `restbl.c`'s SARC walk, `nx2/text_assets.py`'s MSBT reader, the zs dictionaries of
-`Pack/ZsDic.pack.zs`), and small read-only scripts. **Nothing here has been run in the game**: what is read is said, and
+`Pack/ZsDic.pack.zs`), and small read-only scripts. **In the game, only the feature tests' first runs have run it** ([game tests](../game-tests.md)): what is read is said, and
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm). Nothing of the game is in this page or
 in the repository beyond names, paths and field names.
 
@@ -48,6 +48,7 @@ copies. Nothing of the game ships: a new actor is the player's copy of an existi
 | `content.model({ id, file, textures })` | The mod's own `.bfres.zs` served at `Model/<word>_<id>.<word>_<id>.bfres.zs`, and its textures at `Tex/<file name>` (each named `<word>_...`, so it is no game texture). An actor's `model` sets its ModelInfo component's and ActorInfo row's project and file names |
 | `content.place({ id, map, actor, position, rotation, scale, params, age, layer })` | A placement added to `Banc/<map>/<map>_<Child, Adult or both>_<Dynamic or Static>.bcett.byml.zs`: `Hash` and `Phive/Placement/ID` the mod-owned id, `Translate`, `Rotate` (degrees made radians), `Scale`, `Dynamic` the params, an `SRTHash` (see below) |
 | `content.text({ file, label, text })` | The label set in that message file of every language's archive |
+| `content.actor`'s `components`, `add`, `remove`, `scripts`, and `content.tree({ id, from, patch })` | The actor kit: component files copied and changed, components added or taken away, scripted components, a behaviour tree's copy in the new pack: [actor-components.md](actor-components.md) and [behaviour-trees.md](behaviour-trees.md) |
 | `content.flag({ id, kind, default, values, reset })` | An entry appended to its kind's list of `GameData/GameDataList.Product.<n>.byml.zs` (`patches/flags.json`, the "flags" patch): `Hash` the MurmurHash3 of `<word>.<id>`, `SaveFileIndex` -1, `MetaData`'s all-data sizes grown ([below](#new-flags-in-the-games-list)) |
 
 **Typed patches** (`host/mod_patch.h`, `docs/modding/files.md`) were the missing types: rows of a table by key
@@ -172,9 +173,9 @@ it back set (the writer's fix-up works), and load slot A in the plain game (it l
 One run of the example `modapi/examples/seven-rupee` (content.add and items.grant granted), a child save in Kokiri
 Forest, with the log open:
 
-1. The log's `mods: local/seven-rupee: content: 1 items, 1 actors, 0 models, 1 placements, 0 texts (its module run, made
-   now)` and `mods: content: 2 new actors' packs of 2 served`; a second start says `the plan kept` and `made before`, and
-   reads no pack whole (`mods: merged files: ... as made before`).
+1. The log's `mods: local/seven-rupee: content: 1 items, 1 actors, 0 models, 1 placements, 0 texts, 0 flags (its module
+   run, made now), <time> ms` and `mods: content: 2 new actors' packs of 2 served`; a second start says `the plan kept`
+   and `made before`, and reads no pack whole (`mods: merged files: ... as made before`).
 2. The game starts at all with the new rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo` (a sorted table the game
    binary-searches is the reason they are put in at their sorted places) and the new labels in the text archives.
 3. The grant: `items.granted` fires for `Obj_M37444242_Rupee7` and the wallet goes up by **7** (a rupee given through the

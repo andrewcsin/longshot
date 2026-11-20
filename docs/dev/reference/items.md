@@ -5,7 +5,8 @@ does, and where a placement's reward is set up (`rules.rewards`). For contributo
 guide](../../modding/items.md) and [Rules](../../modding/rules.md#rewards). This page is spike S2 of the
 [Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan) (the spec's open question 4,
 "how much of the item-give path can be found"), and the code is `host/game/items.c` (the service),
-`host/modapi/items.c` (the `items` namespace) and three sites in `game/<build>/sites.toml`.
+`host/modapi/items.c` (the `items` namespace) and three sites in `game/<build>/sites.toml`; `rules.rewards` is
+`host/game/rewards.c` and two sites more.
 
 ## The answer, short
 
@@ -18,7 +19,7 @@ guide](../../modding/items.md) and [Rules](../../modding/rules.md#rewards). This
 | Where is what a chest gives decided? | **Where the game sets up the chest's drop, as its actor is created**: `f_80bf1c00` reads the placement's dynamic parameter `Drop__OverwriteDropActor`, else `Drop__DropActor`, into the drop's record; its two callers are the sites of `rules.rewards` ([below](#what-a-placement-gives)) | Medium-high for what the reader does (it compares those names); medium that a chest's item is its `Drop__DropActor`; not run |
 | Is the placement's id on its actor? | **Yes**: `[actor + 0x3d8]` is its placement record, `+0x14` bit 3 "kept by id", `+0x88` the id, the key of its Bool64bitKey flag (`QueryActorGetIsRespawn` reads these and looks the id up in the container the checks scan) | Medium-high (read from the query's code); not run |
 
-Nothing here has been run in the game: everything is read from the game's code on a PC that has the dump, and from
+Only the feature tests' first runs have played this in the game ([game tests](../game-tests.md)); the rest is read from the game's code on a PC that has the dump, and from
 Longshot's own code that already touches items. What needs a game run to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
 ## How it was found
@@ -182,8 +183,9 @@ What this does not get right:
 - **A save request is not a finished save.** The game is asked to save at the save manager's request (`save.request`);
   if it crashes before the file is written, the grants since the last real save are lost. Rare, and the same window
   the game's own items have.
-- **A Promise.** The spec's `items.grant` resolves when the item arrived. The bindings have no asynchronous call yet, so
-  `grant` answers `queued` or `known` and the mod hears its grant arrive through `items.granted` (`mod`, `key`).
+- **A Promise.** The spec's `items.grant` resolves when the item arrived. `grant` answers at once instead, `queued` or
+  `known` (it was written before the bindings had asynchronous calls), and the mod hears its grant arrive through
+  `items.granted` (`mod`, `key`).
 
 ## What a game run has to confirm
 

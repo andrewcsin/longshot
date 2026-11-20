@@ -60,14 +60,14 @@ repository's `.gitignore`, the examples' and the scaffold's list them, `longshot
 
 ## What a game run has to confirm
 
-With `modapi/examples/custom-enemy` (content.add, actors.read, actors.write, state.read granted), a child save in a map
-with Octoroks, the log open:
+With `modapi/examples/custom-enemy` (content.add, actors.read, actors.write, actors.spawn, state.read granted), a child
+save in a map with Octoroks, the log open:
 
 1. The log's `content: ... 1 actors ...` and `content: 1 new actors' packs of 1 served`: the pack built with its
    component copies (`Life/LifeParameters/Enemy_M08263cb7_Brave...`, the drop's three files) and the tree's copy.
-2. A Brave Octorok placed (a `place()` of it, or by swapping a placement's `Gyaml` with a typed patch) appears, takes
-   three times an Octorok's hits, and drops three blue rupees (the drop table's item: whether `DropCreateCount` is the
-   count).
+2. The Brave Octorok the example spawns 3 s after a map is entered (`a Brave Octorok appears (<key>)` in the log; a
+   `place()` of it, or a placement's `Gyaml` swapped with a typed patch, would do too) appears, takes three times an
+   Octorok's hits, and drops three blue rupees (the drop table's item: whether `DropCreateCount` is the count).
 3. Its tree: the copy under a new file name in `Work/AI/Root/` is found (it behaves; a tree not found would leave it
    still or crash): this decides the "file name alone" row above.
 4. `remove` of a component the actor's code uses: a copy with `remove: ["ShooterRef"]` (no tree node names it, if so)

@@ -47,6 +47,11 @@ writes at run time goes in two subfolders, which the host creates (`host/game_la
   deleting the state list loses the pipelines this PC's play recorded.
 - `logs/`: logs and traces.
 
+With mods, `host/mods.c` adds `modcache/`: what it makes from the mods (merged archives, the size table, content
+modules' outputs, compiled TypeScript in `modcache/js/`). It can be deleted: the next start makes it again
+([mods](mods.md)). The build puts the system mods, which the game only reads, in `system_mods/`
+([system mods](../../modding/system-mods.md)).
+
 The programs' SPIR-V is not in `longshot_programs.bin` but in the player's **shader store** (`gpu/vk/spirv_pack.h`):
 `%LOCALAPPDATA%\Longshot\shaders` on Windows, `$XDG_CACHE_HOME/longshot/shaders` (else `~/.cache/longshot/shaders`) on
 Linux. Each program's SPIR-V is kept there once, by its content, for every game folder, and a record names its place
@@ -653,7 +658,7 @@ shaders `shaders/world.vert`, `world.frag`; `tests/test_gfx_world.py` checks the
 
 ## The process sandbox
 
-The game confines itself on Linux while a script mod is on, or always with `HOS_SANDBOX=1` (spec 12.2; what and why:
+The game confines itself while a script mod of the player's is on, or always with `HOS_SANDBOX=1` (spec 12.2; what and why:
 [the sandbox](sandbox.md)). These rules keep it confined without stopping a start. `tests/test_sandbox_linux.py` and
 `tests/test_broker_frame.py` hold them.
 
@@ -671,8 +676,8 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
    pages; a request names neither. A frame that breaks the framing
    loses its channel.
 4. **What the game writes must be there before its rule.** Landlock's rules name what exists when they are made: the user
-   folder's `save/`, `temp/`, `cache/` and `nfc/`, the game folder's own folders, `language.txt`, the settings and
-   `mods.json` are made first, as the game would make them later anyway.
+   folder's `save/`, `temp/`, `cache/`, `nfc/` and `modstore/`, the game folder's own folders, `language.txt`, the
+   settings, `mods.json` and the mods' items journal are made first, as the game would make them later anyway.
 5. **Nothing a confined run writes may loosen the next run.** The game folder is read only but for its listed folders and
    files; `HOS_SANDBOX` comes from the real environment only, never `longshot_env.txt`; the launcher's own folder in the
    user folder is neither read nor written.
@@ -689,19 +694,19 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
 On Windows (`host/sandbox_windows.c`, `host/broker_windows.c`; `tests/test_sandbox_windows.py`) the same ends, kept another
 way:
 
-7. **Relaunch before anything starts a thread or opens the log** (Windows' `main` in `host/hos_main.c`, after
+8. **Relaunch before anything starts a thread or opens the log** (Windows' `main` in `host/hos_main.c`, after
    `longshot_env.txt` and the settings file are chosen). The outer process becomes the broker and never runs the game:
    it must not have moved the log, started the crash window's helper, or loaded SDL or Vulkan.
-8. **The container has no capability.** `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` with none: a capability is a way
+9. **The container has no capability.** `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` with none: a capability is a way
    out (`internetClient` is the network), so adding one is a decision of the spec's, not a fix.
-9. **Grants come from outside and are recorded.** Only the outer process sets an ACL, before the game starts; every ACE it
-   adds goes to the user folder's `sandbox_grants.txt` (which the container cannot write), so `--sandbox-revoke` can
-   take them back. Nothing at or above the player's own folders, and nothing on a share (`sbxw_add`).
-10. **The broker serves its own game only.** The pipe's DACL names the container's SID alone (no
+10. **Grants come from outside and are recorded.** Only the outer process sets an ACL, before the game starts; every ACE it
+    adds goes to the user folder's `sandbox_grants.txt` (which the container cannot write), so `--sandbox-revoke` can
+    take them back. Nothing at or above the player's own folders, and nothing on a share (`sbxw_add`).
+11. **The broker serves its own game only.** The pipe's DACL names the container's SID alone (no
     `FILE_CREATE_PIPE_INSTANCE`, so the game cannot stand in for the broker), its first instance is made with
     `FILE_FLAG_FIRST_PIPE_INSTANCE`, and each client is checked to be in the job and the container. The broker
     impersonates a client only to open the crash report it names, and reverts at once.
-11. **The game is in the job before it runs** (started suspended, assigned, then resumed), so a restart and the crash
+12. **The game is in the job before it runs** (started suspended, assigned, then resumed), so a restart and the crash
     window are in it too, and the broker ends when the job is empty.
 
 ## The Insert menu

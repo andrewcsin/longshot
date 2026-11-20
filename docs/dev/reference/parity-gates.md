@@ -15,7 +15,7 @@ milestone M1 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/
 | 5, nothing started | with no mods: no script runtime, no merged-file cache, no broker | `scripts/parity_gates.py` |
 
 This page is gates 3 to 5. They need your own game, and they run the game: they are local checks like the in-game
-runs in [CONTRIBUTING.md](../../../CONTRIBUTING.md#checks-that-need-your-dump-or-a-run), not game-free ones. The game-free
+runs in [Run the game for a test](../developing.md#run-the-game-for-a-test), not game-free ones. The game-free
 checks of the script itself are `tests/test_parity_gates.py`.
 
 ## When they are required
@@ -207,7 +207,8 @@ script does not do it.
 
 ## Gate 5: nothing started
 
-With no mods, the game starts nothing of the mod system. Gate 5 reads one run's log, its folders and, at its end, the
+With no mods, and the built-in ones kept off as the gates' runs keep them (`HOS_SYSTEM_MODS_OFF=*`: the Discord status
+is `"always"` and starts the script runtime in every other game), the game starts nothing of the mod system. Gate 5 reads one run's log, its folders and, at its end, the
 game's threads and child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
 it starts, in these words, and the gate holds them to it.
 

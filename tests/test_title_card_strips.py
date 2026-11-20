@@ -33,15 +33,18 @@ FIXTURE = r'''
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; unsigned char v[512]; } Ctx;
+static unsigned guest_reads;
 static unsigned char memory[65536];
-static uint64_t recomp_load8(Ctx*c,uint64_t p){(void)c;assert(p<sizeof memory);return memory[p];}
-static uint64_t recomp_load32(Ctx*c,uint64_t p){uint32_t v;(void)c;assert(p+4<=sizeof memory);memcpy(&v,memory+p,4);return v;}
-static uint64_t recomp_load64(Ctx*c,uint64_t p){uint64_t v;(void)c;assert(p+8<=sizeof memory);memcpy(&v,memory+p,8);return v;}
-static void recomp_store8(Ctx*c,uint64_t p,uint64_t v){(void)c;assert(p<sizeof memory);memory[p]=(unsigned char)v;}
-static void recomp_store32(Ctx*c,uint64_t p,uint32_t v){(void)c;assert(p+4<=sizeof memory);memcpy(memory+p,&v,4);}
+static uint64_t recomp_load8(Ctx*c,uint64_t p){(void)c;guest_reads++;assert(p<sizeof memory);return memory[p];}
+static uint64_t recomp_load32(Ctx*c,uint64_t p){uint32_t v;(void)c;guest_reads++;assert(p+4<=sizeof memory);memcpy(&v,memory+p,4);return v;}
+static uint64_t recomp_load64(Ctx*c,uint64_t p){uint64_t v;(void)c;guest_reads++;assert(p+8<=sizeof memory);memcpy(&v,memory+p,8);return v;}
+static void recomp_store8(Ctx*c,uint64_t p,uint64_t v){(void)c;guest_reads++;assert(p<sizeof memory);memory[p]=(unsigned char)v;}
+static void recomp_store32(Ctx*c,uint64_t p,uint32_t v){(void)c;guest_reads++;assert(p+4<=sizeof memory);memcpy(memory+p,&v,4);}
 static int log_each;
-static unsigned warnings_seen;
-void hos_log(const char*f,...){if(strstr(f,"unknown frame pane"))warnings_seen++;}
+static unsigned warnings_seen, guard_logs, trace_logs;
+void hos_log(const char*f,...){char b[512];va_list a;va_start(a,f);vsnprintf(b,sizeof b,f,a);va_end(a);if(strstr(b,"unknown frame pane"))warnings_seen++;if(strstr(b,"guard failed"))guard_logs++;}
+#define HOS_LOG_TRACE 0
+void hos_log_at(int level,const char*f,...){assert(level==HOS_LOG_TRACE);(void)f;trace_logs++;}
 @HOST@
 static unsigned allocations,draws,draw_ids[64];
 static unsigned char allocated[64][0x640],descs[64][24];
@@ -53,7 +56,7 @@ static void near(float a,float b){assert(fabsf(a-b)<.002f);}
 static Ctx ctx;
 enum {PANE=0x1000,LAYOUT=0x2000,RES=0x3000,NAMES=0x4000,PICTURE=0x5000,PARAMS=0x6000,OUT=0x7000,PAIR=0x8000};
 static void setup(const char*name,int right,int bottom){
- memset(memory,0,sizeof memory);memset(&ctx,0,sizeof ctx);memset(title_saved,0,sizeof title_saved);allocations=draws=0;
+ memset(memory,0,sizeof memory);memset(&ctx,0,sizeof ctx);memset(title_saved,0,sizeof title_saved);title_work=0;allocations=draws=0;
  u64(PANE+0x18,LAYOUT);u32(PANE+0xa8,1u<<22);u64(LAYOUT+0xf8,RES);u64(LAYOUT+0x100,PANE);u32(LAYOUT+0x13c,1);
  u64(RES+0x18,0x4100);strcpy((char*)memory+0x4100,"Location_00");u64(RES+0x20,NAMES);u64(NAMES,0x4200);strcpy((char*)memory+0x4200,name);u64(PICTURE+0x30,0x9000);u64(PAIR+8,PANE);
  unsigned char*p=memory+PARAMS;memset(p,0xa5,0x640);title_put(p+0x20,1);title_put(p+0xb0,1920);title_put(p+0xb4,1080);u32(PARAMS+0x630,3);
@@ -61,7 +64,7 @@ static void setup(const char*name,int right,int bottom){
  for(int k=0;k<3;k++){unsigned o=(unsigned[]){0xc0,0x110,0x150}[k];float uv[8]={0,0,1,0,0,1,1,1};if(!k)for(int j=0;j<4;j++){if(right)uv[2*j]=1-uv[2*j];if(bottom)uv[2*j+1]=1-uv[2*j+1];}memcpy(p+o,uv,32);}
 }
 static void prep(void){ctx.x[0]=PARAMS;ctx.x[1]=0xaaaa;ctx.x[2]=16;ctx.x[8]=OUT;hos_wide_title_prepare(&ctx,PICTURE,PANE,PARAMS,ctx.x[1],ctx.x[2],OUT,f_8154f1c0);memcpy(memory+PICTURE+0x48,memory+OUT,24);}
-static int draw(void){ctx.x[0]=PICTURE;ctx.x[1]=PAIR;return hos_wide_title_draw(&ctx,title_original_draw);}
+static int draw(void){ctx.x[0]=PICTURE;ctx.x[1]=PAIR;int handled=hos_wide_title_draw(&ctx,title_original_draw);if(!handled)title_original_draw(&ctx);return handled;}
 int main(void){
  const char*names[]={"P_DecoFrameLT_00","P_DecoFrameLTSh_00","P_DecoFrameRT_00","P_DecoFrameRTSh_00","P_DecoFrameLB_00","P_DecoFrameLBSh_00","P_DecoFrameRB_00","P_DecoFrameRBSh_00"};
  const float extensions[]={600,640,672};
@@ -80,15 +83,50 @@ int main(void){
  }
  /* A new option after preparation cannot split a pane. One prepared frame may retain its choice. */
  setup(names[0],0,0);title_plan_tick(640);prep();title_plan_tick(0);assert(draw()&&draws==3);
- prep();assert(allocations==5);title_plan_tick(640);assert(draw()&&draws==4&&draw_ids[3]==5);
+ prep();assert(allocations==5);title_plan_tick(640);assert(!draw()&&draws==4&&draw_ids[3]==5);
  prep();assert(allocations==9);assert(draw()&&draws==7);
  /* No-op is byte exact, including narrow/Middle/extreme-wide planner results. */
- setup(names[0],0,0);title_plan_tick(0);unsigned char copy[0x640];memcpy(copy,memory+PARAMS,sizeof copy);prep();assert(allocations==1);assert(!memcmp(copy,allocated[0],sizeof copy));assert(draw()&&draws==1&&draw_ids[0]==1);
- setup(names[0],0,0);title_plan_tick(640);title_put(memory+PARAMS+0x20,0);prep();assert(allocations==1);assert(draw()&&draws==1);
- setup("P_DecoFrameLT_CHANGED",0,0);prep();assert(allocations==1&&warnings_seen==1);assert(!draw());
- setup("P_DecoLine_00",0,0);prep();assert(allocations==1&&warnings_seen==1);assert(!draw());
- setup(names[0],0,0);title_plan_tick(640);prep();title_plan_tick(640);title_plan_tick(640);assert(!draw());
- puts("PASS: actual strip helpers, all eight names, mirrored geometry/UVs, three reaches, independent data, restoration, prepared choice across option changes, no-op bytes, stale state, hidden pane, warning and banner guards");return 0;
+ setup(names[0],0,0);title_plan_tick(0);unsigned char copy[0x640];memcpy(copy,memory+PARAMS,sizeof copy);prep();assert(allocations==1);assert(!memcmp(copy,allocated[0],sizeof copy));assert(!draw()&&draws==1&&draw_ids[0]==1);
+ setup(names[0],0,0);title_plan_tick(640);title_put(memory+PARAMS+0x20,0);prep();assert(allocations==1);assert(!draw()&&draws==1);
+ setup("P_DecoFrameLT_CHANGED",0,0);title_plan_tick(640);prep();assert(allocations==1&&warnings_seen==1);assert(!draw());
+ setup("P_DecoLine_00",0,0);title_plan_tick(640);prep();assert(allocations==1&&warnings_seen==1);assert(!draw());
+ /* Retained constants survive a pause, duplicate draws and option changes, until reset. */
+ setup(names[0],0,0);title_plan_tick(640);prep();assert(draw());
+ for(int i=0;i<100;i++)title_plan_tick(0);
+ assert(draw()&&draws==6);assert(title_reuses[0]>0);
+ hos_wide_title_reset(0xbbbb);assert(draw()&&draws==9);
+ hos_wide_title_reset(0xaaaa);assert(!(title_work>>1));assert(!draw()&&draws==10);
+ /* An identical descriptor after a reset must never revive recycled strips (ABA). */
+ memcpy(memory+PICTURE+0x48,descs[0],24);assert(!draw()&&draws==11);
+ /* An idle draw never follows any guest pointer. A narrow preparation only allocates. */
+ ctx.x[0]=UINT64_MAX;ctx.x[1]=UINT64_MAX;guest_reads=0;
+ assert(!hos_wide_title_draw(&ctx,title_original_draw));assert(guest_reads==0);
+ setup(names[0],0,0);title_plan_tick(0);guest_reads=0;prep();assert(guest_reads==0);
+ /* A wide screen between cards has no pending draw; a different picture also skips the name walk. */
+ title_plan_tick(640);prep();ctx.x[0]=UINT64_MAX;ctx.x[1]=UINT64_MAX;guest_reads=0;
+ assert(!hos_wide_title_draw(&ctx,title_original_draw));assert(guest_reads==0);
+ /* Replacement before a draw is counted, once in the log per kind. */
+ uint64_t unused=title_events[TITLE_UNUSED][0];prep();assert(title_events[TITLE_UNUSED][0]==unused+1);
+ assert(draw());u32(PICTURE+0x48,999);assert(!draw());assert(title_events[TITLE_FALLBACK][0]==1);
+ /* Repeated bad constants are retained by the game; only the first warning is printed. */
+ setup(names[0],0,0);title_plan_tick(640);title_put(memory+PARAMS+0xb0,123);
+ for(int i=0;i<100;i++){allocations=0;prep();}
+ assert(guard_logs==1&&title_events[TITLE_GUARD][0]==100);
+ /* Full storage is safe and bounded, too. */
+ for(int i=0;i<128;i++){title_saved[i]=(TitlePrepared){.valid=1,.pane=(uint64_t)i+1,.picture=(uint64_t)i+1};}
+ title_work=257;title_put(memory+PARAMS+0xb0,1920);allocations=0;prep();
+ assert(title_events[TITLE_NO_SLOT][0]==1);
+ log_each=1;memset(title_saved,0,sizeof title_saved);title_work=1;allocations=0;prep();draw();
+ assert(trace_logs==2);
+ /* Reuse of a picture address for another pane replaces its old record. */
+ setup(names[0],0,0);title_plan_tick(640);prep();
+ unsigned next=PANE+0xb0;u64(next+0x18,LAYOUT);u32(next+0xa8,1u<<22);
+ u32(LAYOUT+0x13c,2);u64(NAMES+8,0x4200);u64(PAIR+8,next);
+ ctx.x[0]=PARAMS;ctx.x[1]=0xaaaa;ctx.x[2]=16;ctx.x[8]=OUT;
+ hos_wide_title_prepare(&ctx,PICTURE,next,PARAMS,ctx.x[1],ctx.x[2],OUT,f_8154f1c0);
+ memcpy(memory+PICTURE+0x48,memory+OUT,24);
+ assert((title_work>>1)==1);assert(draw()&&draws==3);
+ puts("PASS: actual strip helpers, all eight names, mirrored geometry/UVs, three reaches, independent data, restoration, prepared choice across option changes, no-op bytes, retained and reset state, bounded logs, idle fast paths, hidden pane, warning and banner guards");return 0;
 }
 
 '''
@@ -102,15 +140,18 @@ HEAD = r'''
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; unsigned char v[512]; } Ctx;
+static unsigned guest_reads;
 static unsigned char memory[65536];
-static uint64_t recomp_load8(Ctx*c,uint64_t p){(void)c;assert(p<sizeof memory);return memory[p];}
-static uint64_t recomp_load32(Ctx*c,uint64_t p){uint32_t v;(void)c;assert(p+4<=sizeof memory);memcpy(&v,memory+p,4);return v;}
-static uint64_t recomp_load64(Ctx*c,uint64_t p){uint64_t v;(void)c;assert(p+8<=sizeof memory);memcpy(&v,memory+p,8);return v;}
-static void recomp_store8(Ctx*c,uint64_t p,uint64_t v){(void)c;assert(p<sizeof memory);memory[p]=(unsigned char)v;}
-static void recomp_store32(Ctx*c,uint64_t p,uint32_t v){(void)c;assert(p+4<=sizeof memory);memcpy(memory+p,&v,4);}
+static uint64_t recomp_load8(Ctx*c,uint64_t p){(void)c;guest_reads++;assert(p<sizeof memory);return memory[p];}
+static uint64_t recomp_load32(Ctx*c,uint64_t p){uint32_t v;(void)c;guest_reads++;assert(p+4<=sizeof memory);memcpy(&v,memory+p,4);return v;}
+static uint64_t recomp_load64(Ctx*c,uint64_t p){uint64_t v;(void)c;guest_reads++;assert(p+8<=sizeof memory);memcpy(&v,memory+p,8);return v;}
+static void recomp_store8(Ctx*c,uint64_t p,uint64_t v){(void)c;guest_reads++;assert(p<sizeof memory);memory[p]=(unsigned char)v;}
+static void recomp_store32(Ctx*c,uint64_t p,uint32_t v){(void)c;guest_reads++;assert(p+4<=sizeof memory);memcpy(memory+p,&v,4);}
 static int log_each;
-static unsigned warnings_seen;
-void hos_log(const char*f,...){if(strstr(f,"unknown frame pane"))warnings_seen++;}
+static unsigned warnings_seen, guard_logs, trace_logs;
+void hos_log(const char*f,...){char b[512];va_list a;va_start(a,f);vsnprintf(b,sizeof b,f,a);va_end(a);if(strstr(b,"unknown frame pane"))warnings_seen++;if(strstr(b,"guard failed"))guard_logs++;}
+#define HOS_LOG_TRACE 0
+void hos_log_at(int level,const char*f,...){assert(level==HOS_LOG_TRACE);(void)f;trace_logs++;}
 
 '''
 
@@ -143,6 +184,9 @@ void f_815505b0(Ctx *__restrict A64_NOESC c) {
 void f_81550720(Ctx *__restrict A64_NOESC c) {
     title_original_draw(c);
 }
+void f_8156abc0(Ctx *__restrict A64_NOESC c) {
+    c->x[8] = 0; /* synthetic arena reset */
+}
 
 '''
 
@@ -161,7 +205,21 @@ int main(void) {
         fprintf(stderr,"FAIL: wide title frame allocated %u sets and drew %u quarter(s); expected original plus three independent strips, drawn three times\n",allocations,draws);
         return 1;
     }
-    puts("PASS: actual patch pipeline prepares independent strips and draws all three");
+    assert(guard_logs==0 && trace_logs==0 && guest_reads>0);
+    ctx.x[0]=0xaaaa;ctx.x[8]=123;
+    f_8156abc0(&ctx);
+    assert(ctx.x[8]==0); /* the game's reset body still executes */
+    ctx.x[0]=PICTURE;ctx.x[1]=PAIR;f_81550720(&ctx);
+    assert(draws==4 && draw_ids[3]==1); /* the reset hook retired the strips */
+    /* Exercise the reviewed head too: this fails there for 100 unbounded lines. */
+    putf(memory+PARAMS+0xb0,123);
+    for(int i=0;i<100;i++) {
+        allocations=0;
+        ctx.x[0]=PARAMS;ctx.x[1]=0xaaaa;ctx.x[2]=16;ctx.x[8]=OUT;
+        f_815505b0(&ctx);
+    }
+    assert(guard_logs==1);
+    puts("PASS: actual patch pipeline prepares independent strips and bounds repeated warnings");
     return 0;
 }
 
@@ -195,10 +253,15 @@ def main():
     run(args.cc, FIXTURE.replace("@HOST@", block))
 
     # Either half may be in the shipped hot list, in a different lifted file.
-    for changed in (None, "call", "include"):
+    for changed in (None, "call", "include", "reset"):
         with tempfile.TemporaryDirectory(prefix="title-card-anchors-") as tmp:
             parts = LIFT.split("void f_81550720", 1)
             inputs = [parts[0], '#include "a64.h"\nvoid f_81550720' + parts[1]]
+            reset_parts = inputs[1].split("void f_8156abc0", 1)
+            inputs[1] = reset_parts[0]
+            inputs.append('#include "a64.h"\nvoid f_8156abc0' + reset_parts[1])
+            if changed == "reset":
+                inputs[2] = inputs[2].replace("f_8156abc0", "f_8156abc4")
             if changed == "call":
                 inputs[0] = inputs[0].replace("0x815506f4ULL", "0x815506f8ULL")
             elif changed == "include":
@@ -213,12 +276,13 @@ def main():
             with contextlib.redirect_stdout(messages):
                 oot_patches.report(paths, counts, True)
             if changed:
-                assert "title card preparation/draw anchors" in messages.getvalue()
+                assert "title card preparation/draw/reset anchors" in messages.getvalue()
                 assert [Path(f).read_text() for f in paths] == inputs
             else:
-                assert "title card preparation and draw paired" in messages.getvalue()
+                assert "title card preparation, draw and arena reset paired" in messages.getvalue()
                 assert "hos_wide_title_prepare" in Path(paths[0]).read_text()
                 assert "hos_wide_title_draw" in Path(paths[1]).read_text()
+                assert "hos_wide_title_reset" in Path(paths[2]).read_text()
                 once = [Path(f).read_text() for f in paths]
                 counts = []
                 for i, f in enumerate(paths):

@@ -1539,6 +1539,37 @@ def check_world(exe, tmp, c):
          ["function true true", "null"])
 
 
+def check_enemy_names(exe, tmp, c):
+    """enemy-names, the World example, as the game runs it (through the loader, with the permissions a player grants): a
+    label mounted over an enemy near Link and shown on the view, the host's line once a second saying how many World roots
+    are shown and why the others are not, and the mod's own line of what it listed (the first game run showed no label and
+    said nothing of why)"""
+    root = ROOT / "modapi/examples/enemy-names"
+    game = tmp / "enemy-names-game"
+    game.mkdir(exist_ok=True)
+    mid = "local/enemy-names"
+    # (the scripted actors stand at 1.5 2 -3; Link at the origin; the camera level at 3 m, behind him, looking along -z)
+    lines = drive(exe, ["found %s %s 0" % (root, mid), 'listed %s 1 - ["actors.read","state.read","ui.hud"]' % mid,
+                        "state play test-field child 12", "player 1 12 12 0 0 0 0", "camera 0 3 6 0 3 0 50",
+                        "actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido 4 4", "resolve %s" % (game / "modcache"),
+                        "start", "frames 4", "worlds", "advance 1", "frames 1", "nocamera", "advance 1", "frames 1",
+                        "faults"])
+    w = [l for l in lines if l.startswith("world ")]
+    c.true("enemy-names: one label, over the Octorok, shown right of the middle", len(w) == 1 and
+           w[0].startswith("world %s 1 " % mid) and 0.55 < float(w[0].split()[3]) < 0.65, "\n".join(lines))
+    said = mod_lines(lines, mid)
+    c.true("enemy-names: its line once a second, what it listed, what is near Link, its labels",
+           "enemies: listed 1, near 1, labels 1" in said, "\n".join(said))
+    host = [l.split("mods: world: ", 1)[1] for l in lines if l.startswith("LOG ") and "mods: world: " in l]
+    c.true("enemy-names: the host's line says the label is shown, from the view's eye and target",
+           "1 roots, 1 visible; hidden: 0 behind, 0 off screen, 0 far, 0 gone, 0 no view (the view: the eye and target (no "
+           "matrix recorded))" in host, "\n".join(lines))
+    c.true("enemy-names: with no gameplay view the host's line says so, and why",
+           any(l.startswith("1 roots, 0 visible;") and l.endswith("1 no view (the view: no gameplay view recorded in the "
+                                                                  "last 250 ms)") for l in host), "\n".join(lines))
+    c.eq("enemy-names: no fault", [l for l in lines if l.startswith("faults")], ["faults %s 0 0" % mid])
+
+
 def check_first_flush(exe, tmp, c):
     """link-hud, the example of the UI guide, as the game runs it (through the loader: its keybind setting declared from
     mod.json, for its action): its first render (a HUD and its window's tree, closed until its key) is the mod's start,
@@ -1927,7 +1958,8 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_world,
-                      check_first_flush, check_example, check_timers, check_perms, check_switches, check_system):
+                      check_enemy_names, check_first_flush, check_example, check_timers, check_perms, check_switches,
+                      check_system):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

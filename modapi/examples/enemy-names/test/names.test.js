@@ -101,4 +101,15 @@ export default {
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
     await assert.rejects(game.frames(3), /PermissionError/);
   },
+
+  "once a second the log says the enemies listed, near Link and labelled": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    game.setActor("b", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -60 } });
+    game.setActor("npc", { type: "Npc_Mido", life: 4, maxLife: 4, position: { x: 0, y: 0, z: -3 } });
+    await game.frames(70);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("enemies: "));
+    assert.equal(said.length, 2, `the first frame's, then one a second later (${said.join(" | ")})`);
+    assert.equal(said[1], "enemies: listed 2, near 1, labels 1");
+  },
 };

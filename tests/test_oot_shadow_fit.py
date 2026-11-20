@@ -100,6 +100,11 @@ static uint64_t recomp_load32(Ctx *c, uint64_t a) { uint32_t v; (void)c; memcpy(
 static void recomp_store32(Ctx *c, uint64_t a, uint64_t v) { uint32_t t = (uint32_t)v; (void)c; writes++; memcpy(at(a, 4), &t, 4); }
 static void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+/* windows.h's lock (host/posix's on Linux), one thread here: each hook takes it and gives it back, never twice */
+typedef struct { int locked; } SRWLOCK;
+#define SRWLOCK_INIT {0}
+static void AcquireSRWLockExclusive(SRWLOCK *l) { CHECK(!l->locked); l->locked = 1; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { CHECK(l->locked); l->locked = 0; }
 '''
 
 MAIN = r'''

@@ -39,12 +39,19 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>   /* SRWLOCK (on Linux host/posix's) */
 
 #define FIT_MAIN 0x80020000ULL
 #define FIT_RESET 0.99985   /* the cosine of a degree: a bigger turn of the sun between two fits starts the rows afresh */
 #define FIT_MIN_SIZE 3072   /* Shadow resolution Highest's map: the smallest the steady fit runs at by default */
 
-/* Kept between cascade 0's fits. The trace shows one box fit of cascade 0 after another, never two at once. */
+/* Kept between cascade 0's fits, under fit_lock. The game fits cascade 0's basis and box on whichever worker thread; a
+   trace in Hyrule Field showed one fit after another, never two at once, but nothing in the game promises it (a second
+   sun view, another threading of the fit would tear the carried rows and the held size). So each hook holds fit_lock
+   while it reads or writes these and the mode below. The walk that finds the sun's cascade 0 reads guest memory alone
+   and comes before it: the other cascades and lights never take the lock, and cascade 0's hooks take it once each,
+   with nothing to wait for while the fits come one after another. */
+static SRWLOCK fit_lock = SRWLOCK_INIT;
 static double held;             /* the box's half size kept, in the light's units (metres); 0 before the first fit */
 static int under;               /* fits in a row that could have used a box a fifth smaller */
 static double anchor[3];        /* the point rows 0 and 1 measure from (metres, world) */
@@ -56,7 +63,7 @@ static int stored_any;
 static uint32_t size_was;       /* the map's size at cascade 0's last fit, steady or not; 0 before the first */
 
 /* HOS_SHADOW_STABLE: 0 the game's fit at every size, 2 (set to 1) the steady fit at every size, 1 (unset) the steady fit
-   on Shadow resolution Highest only */
+   on Shadow resolution Highest only. Under fit_lock. */
 static int fit_mode(void) {
     static int mode = -1;
     if (mode < 0) {
@@ -89,9 +96,10 @@ static void store_f(Ctx *c, uint64_t a, float f) {
     recomp_store32(c, a, u);
 }
 
-/* The map's size (texels a side) when cascade is the sun's cascade 0 on the plain orthographic path, else 0. */
+/* The map's size (texels a side) when cascade is the sun's cascade 0 on the plain orthographic path, else 0. Guest
+   memory alone, none of the state above: before fit_lock. */
 static uint32_t sun_cascade0(Ctx *c, uint64_t cascade) {
-    if (!cascade || !fit_mode()) return 0;
+    if (!cascade) return 0;
     const uint64_t scene = linked(c, FIT_MAIN + 0x4e3e258, FIT_MAIN + 0x4b895b0);
     const uint64_t renderer = scene ? linked(c, scene + 0x1e8, FIT_MAIN + 0x4b8bc00) : 0;
     const uint64_t sun = renderer ? linked(c, renderer + 0xb30, FIT_MAIN + 0x4b8a0a8) : 0;   /* the sun's shadow object */
@@ -104,6 +112,13 @@ static uint32_t sun_cascade0(Ctx *c, uint64_t cascade) {
         if (load_f(c, cascade + 0x188 + 4 * i) != plain[i]) return 0;
     const uint32_t size = (uint32_t)recomp_load32(c, sun + 0xe0);
     if (!(size >= 64 && size <= 16384 && size % 2 == 0)) return 0;
+    return size;
+}
+
+/* Under fit_lock, the size of the sun's cascade 0's map: that size when the steady fit runs at it, else 0 (the game's
+   fit). */
+static uint32_t fit_size(uint32_t size) {
+    if (!fit_mode()) return 0;
     if (size != size_was) {   /* a new size (Shadow resolution changed): the fit starts afresh, the game's below Highest */
         held = 0.0, under = 0, carried = 0, stored_any = 0;
         if (fit_mode() == 1)
@@ -128,11 +143,9 @@ static int slice_sphere(Ctx *c, uint64_t cascade, double *r, double *along) {
     return 1;
 }
 
-/* After the game's light basis for a cascade (main+0x713620 returned, x19 the cascade): when it is the sun's cascade 0,
-   rows 0 and 1 of its basis (cascade+0x158, three rows of four) become the carried rows, measured from the anchor. */
-void hos_shadow_fit_basis(Ctx *c, uint64_t cascade) {
-    const uint32_t size = sun_cascade0(c, cascade);
-    if (!size) return;
+/* Under fit_lock: rows 0 and 1 of cascade 0's basis (cascade+0x158, three rows of four) become the carried rows, measured
+   from the anchor. */
+static void fit_basis(Ctx *c, uint64_t cascade, uint32_t size) {
     double z[3];
     for (int j = 0; j < 3; j++) z[j] = load_f(c, cascade + 0x178 + 4 * j);
     const double zl = z[0] * z[0] + z[1] * z[1] + z[2] * z[2];
@@ -207,12 +220,19 @@ void hos_shadow_fit_basis(Ctx *c, uint64_t cascade) {
     stored_any = 1;
 }
 
-/* In the box fit, after the slice's bounds in the light's basis are found, where the box fit's two modes meet
-   (main+0x713efc, x20 the cascade): b = {min x, max x, min y, max y}, made the steady square when the cascade is the
-   sun's cascade 0 with the basis hook's rows. 1 when b changed. */
-int hos_shadow_fit_box(Ctx *c, uint64_t cascade, float b[4]) {
-    const uint32_t size = sun_cascade0(c, cascade);
-    if (!size || !stored_any) return 0;
+/* After the game's light basis for a cascade (main+0x713620 returned, x19 the cascade): fit_basis when it is the sun's
+   cascade 0 and the steady fit runs at its size. */
+void hos_shadow_fit_basis(Ctx *c, uint64_t cascade) {
+    uint32_t size = sun_cascade0(c, cascade);
+    if (!size) return;
+    AcquireSRWLockExclusive(&fit_lock);
+    if ((size = fit_size(size))) fit_basis(c, cascade, size);
+    ReleaseSRWLockExclusive(&fit_lock);
+}
+
+/* Under fit_lock: b made the steady square when cascade 0 has the basis hook's rows. 1 when b changed. */
+static int fit_box(Ctx *c, uint64_t cascade, uint32_t size, float b[4]) {
+    if (!stored_any) return 0;
     for (int k = 0; k < 2; k++)
         for (int j = 0; j < 4; j++)
             if (load_f(c, cascade + 0x158 + 16 * k + 4 * j) != stored[k][j]) return 0;   /* the game's basis: its box */
@@ -241,4 +261,17 @@ int hos_shadow_fit_box(Ctx *c, uint64_t cascade, float b[4]) {
     b[0] = (float)(cx - held), b[1] = (float)(cx + held);
     b[2] = (float)(cy - held), b[3] = (float)(cy + held);
     return 1;
+}
+
+/* In the box fit, after the slice's bounds in the light's basis are found, where the box fit's two modes meet
+   (main+0x713efc, x20 the cascade): b = {min x, max x, min y, max y}, made the steady square when the cascade is the
+   sun's cascade 0 with the basis hook's rows. 1 when b changed. */
+int hos_shadow_fit_box(Ctx *c, uint64_t cascade, float b[4]) {
+    uint32_t size = sun_cascade0(c, cascade);
+    if (!size) return 0;
+    AcquireSRWLockExclusive(&fit_lock);
+    size = fit_size(size);
+    const int changed = size && fit_box(c, cascade, size, b);
+    ReleaseSRWLockExclusive(&fit_lock);
+    return changed;
 }

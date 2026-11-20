@@ -1259,7 +1259,8 @@ def patches_check():
         gate = oot_patches.MATH_GATE % (a, a)
         if out.count(gate) != 1 or "void f_%s(Ctx *__restrict A64_NOESC c) {\n%s" % (a, gate) not in out:
             fails.append("oot_patches: f_%s's gate is not first in it, once" % a)
-        if out.count("extern volatile int hos_math_on_%s;" % a) != 1 or out.count("extern int hos_math_%s(Ctx *c);" % a) != 1:
+        if (out.count("extern volatile int hos_math_on_%s;" % a) != 1
+                or out.count("extern int hos_math_%s(Ctx *A64_NOESC c);" % a) != 1):
             fails.append("oot_patches: f_%s's declarations not there once" % a)
     if oot_patches.patch_file(text, "x.c", False)[0] != text:
         fails.append("oot_patches: the gates put into a build that is not the supported one")

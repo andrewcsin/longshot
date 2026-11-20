@@ -439,8 +439,8 @@ def patch_math_gates(source):
             continue
         at = start + len(head)
         out = (out[:at] + gate + out[at:]).replace(
-            '#include "a64.h"\n', '#include "a64.h"\nextern volatile int hos_math_on_%s;\nextern int hos_math_%s(Ctx *c);\n'
-            % (addr, addr), 1)
+            '#include "a64.h"\n', '#include "a64.h"\nextern volatile int hos_math_on_%s;\n'
+            'extern int hos_math_%s(Ctx *A64_NOESC c);\n' % (addr, addr), 1)
     return (out, found) if found else None
 
 

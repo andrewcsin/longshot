@@ -38,19 +38,26 @@ def build(cc, out):
         subprocess.run([cc, "-c", "-O1", "-w", "-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char", str(QJS / name),
                         "-o", str(obj)], check=True)
         objs.append(str(obj))
+    # (stb_vorbis, the mods' sounds' Ogg Vorbis decoder, as nx2/build.py compiles it: STB_VORBIS_FLAGS)
+    obj = out / "stb_vorbis.o"
+    subprocess.run([cc, "-c", "-O1", "-w", "-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API",
+                    str(ROOT / "third_party/stb_vorbis/stb_vorbis.c"), "-o", str(obj)], check=True)
+    objs.append(str(obj))
     miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
              "-DMINIZ_NO_TIME"]
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
     # (dev.c's watcher thread too: dev mode's file watch; worker.c's pool and the network engine, host/broker_net.c, take
-    #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it)
+    #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it, and
+    #  audio_mix.c's decoding thread, the mods' sounds, takes its thread from it too)
     for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
                       ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
                       ("ui_images.o", "host/modapi/ui_images.c"),
-                      ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c")):
+                      ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c"),
+                      ("audio_mix.o", "host/modapi/audio_mix.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
-                        "-I", str(QJS), str(ROOT / src), "-o", str(obj)], check=True)
+                        "-I", str(QJS), "-I", str(ROOT / "third_party" / "stb_vorbis"), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
@@ -58,9 +65,9 @@ def build(cc, out):
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
-            "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/mod_content.c",
-            "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
-            "third_party/miniz/miniz.c"]
+            "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
+            "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
+            "host/png_decode.c", "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-DMODRT_SYSTEM_TEST",
                     "-I", str(ROOT / "host"),
@@ -2274,6 +2281,83 @@ def check_unsafe(exe, tmp, c):
            tab.endswith("Not loaded: waits for a build: the game is not built with its sites yet."), tab)
 
 
+# ---- longshot/audio: a mod's own sounds (host/modapi/audio.c over audio_mix.c; its decoding thread real) ----
+
+AUDIO = r"""
+import audio from "longshot/audio";
+import { StaleHandleError } from "longshot";
+const s = audio.load("sounds/ping.wav");
+const missing = audio.load("sounds/none.ogg");
+const r = ["load " + s.state() + " " + s.duration() + " " + Object.isFrozen(s)];
+for (const p of ["../x.wav", "/x.wav", "x.mp3", "a//b.wav", "a\\b.wav", "sounds/./x.ogg", ""]) {
+  try { audio.load(p); r.push("took " + p); } catch (e) { r.push(e.name); }
+}
+log.info(r.join(" "));
+let v = null, placed = null, n = 0;
+const what = (f) => { try { return String(f()); } catch (e) { return e.name; } };
+game.update.on(() => {
+  n++;
+  if (n === 1) {
+    log.info("ready " + s.state() + " " + (s.duration() > 0.11 && s.duration() < 0.13) + " " + missing.state() + " "
+      + missing.failure().includes("none.ogg"));
+    v = s.play();
+    log.info("voice " + v.playing() + " " + what(() => s.play({ volume: 3 })) + " " + what(() => s.play({ nope: 1 }))
+      + " " + what(() => missing.play().playing()));
+  } else if (n === 2) {
+    log.info("pan " + v.setPan(-1));
+  } else if (n === 3) {
+    v.stop();
+    log.info("stopped " + v.playing() + " " + v.setVolume(1) + " " + what(() => v.stop()));
+    placed = s.playAt({ x: 5, y: 0, z: 0 }, { near: 1, far: 50, loop: true });
+  } else if (n === 4) {
+    s.release();
+    log.info("released " + what(() => s.state()) + " " + what(() => s.play()) + " " + placed.playing() + " "
+      + what(() => s.release()) + " " + (StaleHandleError.name));
+  }
+});
+"""
+
+
+def check_audio(exe, tmp, c):
+    mid = "local/audio"
+    root = write_mod(tmp / "audio", AUDIO)
+    (root / "sounds").mkdir()
+    shutil.copy(ROOT / "modapi/examples/sound-cues/sounds/ping.wav", root / "sounds" / "ping.wav")
+    lines = drive(exe, ["grant state.read audio", "camera 0 0 0 0 0 -10 50", "run %s %s main.js" % (mid, root), "audiowait",
+                        "frames 1", "audiomix 240", "frames 1", "audiomix 240", "audiomix 240", "frames 1", "audiomix 240",
+                        "audiomix 240", "audiousage " + mid, "frames 1", "audiomix 240", "audiousage " + mid, "stopall",
+                        "audiousage " + mid])
+    said = mod_lines(lines, mid)
+    c.eq("audio: a Sound at once, loading (no duration yet), frozen; a path outside the folder or not .wav/.ogg refused",
+         said[0] if said else None, "load loading null true " + " ".join(["ArgumentError"] * 7))
+    c.eq("audio: decoded on its thread by the next frame, a missing file failed with why; a voice; options checked",
+         said[1:3], ["ready ready true failed true", "voice true ArgumentError ArgumentError false"])
+    mixes = [l for l in lines if l.startswith("audiomix ")]
+    peaks = [tuple(int(x) for x in l.split()[1:]) for l in mixes]
+    c.true("audio: the voice is heard on both sides, in the middle", len(peaks) == 6 and peaks[0][0] > 8000
+           and abs(peaks[0][0] - peaks[0][1]) < 200, "\n".join(mixes))
+    c.true("audio: setPan(-1) moves it to the left (after a frame's ramp)", len(peaks) == 6 and peaks[2][0] > 8000
+           and peaks[2][1] == 0, "\n".join(mixes))
+    c.eq("audio: setPan answered true; stop ends it and its setters answer false", said[3:5],
+         ["pan true", "stopped false false null"])
+    c.true("audio: a placed sound 5 m to the right of the view is heard on the right only, quieter (near / distance)",
+           len(peaks) == 6 and peaks[4][0] == 0 and 1000 < peaks[4][1] < peaks[0][1] * 0.3, "\n".join(mixes))
+    usage = [l for l in lines if l.startswith("audiousage")]
+    c.eq("audio: what the mod holds: two sounds (one failed), the placed voice, the ping's bytes; then the ping released",
+         usage, ["audiousage 2 1 %d" % (2 * 2646), "audiousage 1 0 0", "audiousage none"])
+    c.eq("audio: a released Sound is stale (its release again is not), and its voices end with it",
+         said[5:6], ["released StaleHandleError StaleHandleError false null StaleHandleError"])
+    c.true("audio: nothing heard once it is released", len(peaks) == 6 and peaks[5] == (0, 0), "\n".join(mixes))
+
+    # without the audio permission: load refused, nothing decoded or mixed
+    lines = run_direct(exe, tmp / "noperm", "audio2",
+                       'import audio from "longshot/audio";\n'
+                       'try { audio.load("a.wav"); log.info("took"); } catch (e) { log.info(e.name); }\n',
+                       grant=("state.read",), after=["frames 1", "audiousage local/audio2"])
+    c.eq("audio: load() without the permission", mod_lines(lines, "local/audio2"), ["PermissionError"])
+    c.true("audio: no permission, no audio of the mod's", "audiousage none" in lines, "\n".join(lines))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -2288,7 +2372,7 @@ def main():
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches, check_system, check_unsafe):
+                      check_switches, check_system, check_unsafe, check_audio):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -2300,7 +2384,7 @@ def main():
     if c.failures:
         return 1
     print("the script runtime: the prelude, budgets, values, the loader, writes, rules and actors, input, camera and pause, "
-          "the Mods tab's switches while the game runs, and the example mod pass")
+          "the Mods tab's switches while the game runs, audio and the example mod pass")
     return 0
 
 

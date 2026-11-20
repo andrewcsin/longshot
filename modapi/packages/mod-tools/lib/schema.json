@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "142938556be73ce6c2122b6a382e33d4d722d090c47c31a9f0e09ff2f3cf658c",
+ "schemaSha256": "be9fe6afb148407e783607dd36419471505337c3249b5023072e92ed0b7050d8",
  "version": "0.1",
  "modules": [
   {
@@ -167,6 +167,13 @@
   {
    "name": "longshot/content",
    "namespace": "content",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/audio",
+   "namespace": "audio",
    "reserved": false,
    "js": false,
    "source": null
@@ -410,6 +417,14 @@
    "system": false
   },
   {
+   "name": "audio",
+   "risk": "low",
+   "told": "Can play its own sounds",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "ui.hud",
    "risk": "low",
    "told": "Can draw on your screen over the game",
@@ -582,6 +597,26 @@
   {
    "name": "actors.thrown",
    "kind": "event"
+  },
+  {
+   "name": "audio",
+   "kind": "namespace"
+  },
+  {
+   "name": "audio.load",
+   "kind": "function"
+  },
+  {
+   "name": "audio.play",
+   "kind": "function"
+  },
+  {
+   "name": "audio.playAt",
+   "kind": "function"
+  },
+  {
+   "name": "audio.playOn",
+   "kind": "function"
   },
   {
    "name": "camera",
@@ -1128,6 +1163,10 @@
   {
    "name": "Degrees",
    "of": "number"
+  },
+  {
+   "name": "Metres",
+   "of": "number"
   }
  ],
  "enums": [
@@ -1285,6 +1324,14 @@
     "event",
     "filter",
     "data"
+   ]
+  },
+  {
+   "name": "SoundState",
+   "values": [
+    "loading",
+    "ready",
+    "failed"
    ]
   }
  ],
@@ -1798,6 +1845,358 @@
      ],
      "interface": null,
      "handle": "Effect",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [],
+   "dispose": null
+  },
+  {
+   "name": "Sound",
+   "release": "release",
+   "functions": [
+    {
+     "name": "state",
+     "path": "sound.state",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "enum",
+      "name": "SoundState"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Sound",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "failure",
+     "path": "sound.failure",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Sound",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "duration",
+     "path": "sound.duration",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "unit",
+       "name": "Seconds",
+       "of": {
+        "kind": "number"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Sound",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "release",
+     "path": "sound.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "Sound",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [
+    {
+     "name": "play",
+     "path": "audio.play"
+    },
+    {
+     "name": "playAt",
+     "path": "audio.playAt"
+    },
+    {
+     "name": "playOn",
+     "path": "audio.playOn"
+    }
+   ],
+   "dispose": null
+  },
+  {
+   "name": "Voice",
+   "release": null,
+   "functions": [
+    {
+     "name": "playing",
+     "path": "voice.playing",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "stop",
+     "path": "voice.stop",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setVolume",
+     "path": "voice.setVolume",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "volume",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setPan",
+     "path": "voice.setPan",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "pan",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setPitch",
+     "path": "voice.setPitch",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "pitch",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "moveTo",
+     "path": "voice.moveTo",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "position",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError"
+     ],
+     "interface": null,
+     "handle": "Voice",
      "method": null,
      "dispose": false
     }
@@ -3474,6 +3873,62 @@
      "name": "why",
      "type": {
       "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PlayOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "volume",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "pan",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "pitch",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "loop",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "near",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "far",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
      },
      "feature": null
     }
@@ -7547,6 +8002,243 @@
      "interface": null,
      "handle": null,
      "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "audio",
+   "module": "longshot/audio",
+   "parent": null,
+   "member": "audio",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "load",
+     "path": "audio.load",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "audio.load",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Sound"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "play",
+     "path": "audio.play",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "audio.play",
+     "params": [
+      {
+       "name": "sound",
+       "type": {
+        "kind": "handle",
+        "name": "Sound"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "PlayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PlayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Voice"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "StaleHandleError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Sound",
+     "dispose": false
+    },
+    {
+     "name": "playAt",
+     "path": "audio.playAt",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "audio.playAt",
+     "params": [
+      {
+       "name": "sound",
+       "type": {
+        "kind": "handle",
+        "name": "Sound"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "position",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "PlayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PlayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Voice"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "StaleHandleError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Sound",
+     "dispose": false
+    },
+    {
+     "name": "playOn",
+     "path": "audio.playOn",
+     "permission": "audio",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "audio.playOn",
+     "params": [
+      {
+       "name": "sound",
+       "type": {
+        "kind": "handle",
+        "name": "Sound"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "PlayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PlayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Voice"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "StaleHandleError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Sound",
      "dispose": false
     }
    ],

@@ -623,6 +623,7 @@ void modrt_destroy(ModRt *m) {
         modrt_actor_writes_mod_gone(m);   /* (its writes to actors not handed over yet: actors.c) */
         modrt_memory_gone(m);      /* (its memory writes not made yet: memory.c) */
         modrt_hooks_gone(m);       /* (its sites' listeners and values: hooks.c) */
+        modrt_audio_gone(m);   /* (its voices stop at once, its sounds' memory is given back: audio.c) */
     }
     modtogether_gone(m);   /* (its listens, entries, calls, workers and sockets: they hold the context's values) */
     if (m->cx) {

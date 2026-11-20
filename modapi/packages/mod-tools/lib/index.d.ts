@@ -366,6 +366,24 @@ export interface FakeNative {
   readonly calls: ReadonlyArray<{ mod: string; name: string; args: NativeValue[]; result: NativeValue | undefined }>;
 }
 
+/** The mod's sounds (longshot/audio): nothing is heard, every play is recorded and a voice lasts its sound's length. */
+export interface FakeAudio {
+  /** Every voice the mod started, in order. `at` is a playAt's or moveTo's point, `actor` a playOn's actor (its setActor key). */
+  readonly plays: ReadonlyArray<{ readonly frame: number; readonly sound: string; readonly volume: number;
+    readonly pan: number; readonly pitch: number; readonly loop: boolean; readonly at: Vec3 | null;
+    readonly actor: string | null }>;
+  /** The voices playing now (or waiting for their sound to load). A placed voice's gain and side come from the camera. */
+  readonly voices: ReadonlyArray<{ readonly sound: string | null; readonly volume: number; readonly pan: number;
+    readonly pitch: number; readonly loop: boolean; readonly gain: number; readonly side: number; readonly waiting: boolean }>;
+  /** The mod's sounds that are not released. A file is decoded at the end of the frame it was loaded in. */
+  readonly sounds: ReadonlyArray<{ readonly path: string; readonly state: "loading" | "ready" | "failed";
+    readonly duration: number | null; readonly failure: string }>;
+  /** The mod's Sound volume, its row in the Mods tab: 0 to 100 in steps of 5 (100 until set). */
+  setSoundVolume(percent: number): FakeGame;
+  /** That volume as the gain its voices get (squared: 50% is 0.25). */
+  readonly soundGain: number;
+}
+
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
 export interface StorageSnapshot {
   readonly global: object;
@@ -399,6 +417,8 @@ export declare class FakeGame {
   readonly romfs: FakeRomfs;
   readonly sites: FakeSites;
   readonly native: FakeNative;
+  /** The mod's sounds (longshot/audio). */
+  readonly audio: FakeAudio;
   /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
   readonly claims: { readonly [claim: string]: string };
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */

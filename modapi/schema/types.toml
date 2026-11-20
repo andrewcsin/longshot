@@ -1108,3 +1108,135 @@ fields = [
   { name = "why", type = "string", doc = "When not built, why, in the build's words; empty when built." },
 ]
 
+
+# ---- audio (docs/modding/audio.md; host/modapi/audio.c and audio_mix.c are the host's side) ----
+
+[[unit]]
+name = "Metres"
+of = "number"
+since = "0.1"
+doc = "A distance in the game's world, in metres."
+
+[[enum]]
+name = "SoundState"
+since = "0.1"
+doc = "Where a sound's file is on its way to being played: it is decoded off the game's thread, so it is ready a little later."
+values = [
+  { name = "loading", doc = "Read and decoded on Longshot's audio thread now. A voice played now starts when it is ready." },
+  { name = "ready", doc = "Decoded: it plays at once." },
+  { name = "failed", doc = "It could not be read or decoded, or it is over the mod's limits: `failure()` says why. It plays nothing." },
+]
+
+[[record]]
+name = "PlayOptions"
+since = "0.1"
+options = true
+doc = """The options of a sound's `play`, `playAt` and `playOn`: each may be left out. A field this version does not have \
+is an ArgumentError."""
+fields = [
+  { name = "volume", type = "number", doc = "0 (silent) to 2 (twice the file's level); left out, 1. The mod's Sound volume (its row in the Mods tab) and the player's Volume apply after it." },
+  { name = "pan", type = "number", doc = "-1 (left) to 1 (right); left out, 0. For a placed sound (`playAt`, `playOn`) it is added to the side it is heard from." },
+  { name = "pitch", type = "number", doc = "0.25 to 4: the speed it plays at, and its pitch with it (2 is an octave up and half as long); left out, 1." },
+  { name = "loop", type = "bool", doc = "Plays again from the start each time it ends, until it is stopped; left out, false." },
+  { name = "near", type = "Metres", doc = "A placed sound is heard at its full volume up to this far from the camera: 0.1 to 1,000; left out, 2." },
+  { name = "far", type = "Metres", doc = "A placed sound is silent from this far from the camera on: more than `near`, up to 10,000; left out, 50." },
+]
+
+[[handle]]
+name = "Sound"
+since = "0.1"
+release = "release"
+doc = """A sound file of the mod's own (WAV or Ogg Vorbis), decoded into memory off the game's thread. Play it as many \
+times as needed, one after the other or overlapping. Released (its `release()`, a `using` block's end, the mod's stop), \
+its memory is given back and its voices stop."""
+
+[[handle.function]]
+name = "state"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Whether the file is decoded yet, or failed."
+returns = { type = "SoundState", doc = "`loading`, `ready` or `failed`." }
+
+[[handle.function]]
+name = "failure"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = """Why the sound failed: the file is not in the mod's folder, is not a WAV or Ogg Vorbis file it can read, or is \
+over a limit."""
+returns = { type = "string", doc = "The reason, in words; \"\" while it is loading or ready." }
+
+[[handle.function]]
+name = "duration"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "How long the sound is, played at pitch 1."
+returns = { type = "Seconds?", doc = "Its length; null until it is ready, and when it failed." }
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Gives the sound's memory back and stops its voices. A second release does nothing."
+
+[[handle]]
+name = "Voice"
+since = "0.1"
+doc = """One playing of a sound. It ends by itself when the sound does (unless it loops), with `stop()`, when its sound \
+is released, or when the mod stops. Once it has ended its methods say so (`playing()` is false, the setters return \
+false) and never throw. A voice of a sound that is still loading waits for it, and counts as playing meanwhile."""
+
+[[handle.function]]
+name = "playing"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Whether the voice still plays (or waits for its sound to be ready)."
+returns = { type = "bool", doc = "False once it has ended." }
+
+[[handle.function]]
+name = "stop"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Ends the voice, with a fade of a few milliseconds so that it does not click. Stopping one that has ended does nothing."
+
+[[handle.function]]
+name = "setVolume"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Changes its volume, over the next few milliseconds."
+params = [{ name = "volume", type = "number", doc = "0 to 2, as `PlayOptions.volume`." }]
+returns = { type = "bool", doc = "True when it plays; false once it has ended (nothing changed)." }
+
+[[handle.function]]
+name = "setPan"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Changes the side it is heard from (for a placed sound, what is added to the side its place gives)."
+params = [{ name = "pan", type = "number", doc = "-1 to 1, as `PlayOptions.pan`." }]
+returns = { type = "bool", doc = "True when it plays; false once it has ended." }
+
+[[handle.function]]
+name = "setPitch"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = "Changes the speed it plays at, and its pitch with it."
+params = [{ name = "pitch", type = "number", doc = "0.25 to 4, as `PlayOptions.pitch`." }]
+returns = { type = "bool", doc = "True when it plays; false once it has ended." }
+
+[[handle.function]]
+name = "moveTo"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = """Places it at a point of the world from the next frame on: a voice of `play` becomes a placed one (its distances \
+are `PlayOptions`' defaults unless it gave its own), one of `playOn` stops following its actor."""
+params = [{ name = "position", type = "Vec3", doc = "The point, in metres." }]
+returns = { type = "bool", doc = "True when it plays; false once it has ended." }

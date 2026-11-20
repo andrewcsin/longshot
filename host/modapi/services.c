@@ -57,6 +57,11 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_CONTENT_MODEL:
     case LSAPI_FEATURE_CONTENT_PLACE:
     case LSAPI_FEATURE_CONTENT_TEXT:
+    case LSAPI_FEATURE_AUDIO:     /* (the host's own too: host/modapi/audio.c over audio_mix.c, mixed by host/nn_audio.c) */
+    case LSAPI_FEATURE_AUDIO_LOAD:
+    case LSAPI_FEATURE_AUDIO_PLAY:
+    case LSAPI_FEATURE_AUDIO_PLAY_AT:
+    case LSAPI_FEATURE_AUDIO_PLAY_ON:
         return true;
     case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
     case LSAPI_FEATURE_NET_CONNECT:

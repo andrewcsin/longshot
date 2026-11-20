@@ -35,6 +35,13 @@
                                   5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
+   Audio (host/modapi/audio.c over audio_mix.c, its decoding thread real; tests/test_modrt.py check_audio):
+
+     audiowait                    until no sound file waits to be decoded, at most 5 s: "audioidle 1", or "audioidle 0"
+     audiomix <frames>            the mixer's step over that many silent stereo frames (as host/nn_audio.c's): "audiomix
+                                  <peak left> <peak right>", in 16-bit counts
+     audiousage <id>              what the mod holds: "audiousage <sounds> <voices> <decoded bytes>", or "audiousage none"
+
    Rules and actors (host/modapi/rules.c and actors.c, over this file's scripted game in place of host/game/rules.c and
    actors.c, whose own checks are tests/test_game_rules.py and test_game_actors.py):
 
@@ -122,6 +129,7 @@
 #include "game/actors.h"
 #include "game/flags.h"
 #include "modapi/together.h"
+#include "modapi/audio_mix.h"
 #include "game/phases.h"
 #include "game/rewards.h"
 #include "game/rules.h"
@@ -757,6 +765,7 @@ static void step(void) {
     modrt_writes_apply();
     modrt_actor_writes_flush();
     modrt_memory_apply();
+    modrt_audio_frame();
     modrt_rules_frame();
     modrt_dev_frame();
     modrt_game_events_frame();
@@ -1116,6 +1125,30 @@ int main(void) {
                 nanosleep(&ms, NULL);
             }
             printf("idle %d\n", idle);
+        } else if (!strcmp(c, "audiowait")) {
+            int idle = 0;
+            for (int i = 0; i < 5000 && !(idle = modaudio_idle()); i++) {
+                const struct timespec ms = {0, 1000000};
+                nanosleep(&ms, NULL);
+            }
+            printf("audioidle %d\n", idle);
+        } else if (!strcmp(c, "audiomix") && argc == 2) {
+            static int16_t pcm[2 * MODAUDIO_FRAMES_MAX];
+            int n = atoi(argv[1]), peak[2] = {0, 0};
+            if (n < 1 || n > MODAUDIO_FRAMES_MAX) n = 240;
+            memset(pcm, 0, sizeof pcm);
+            modaudio_mix(pcm, n, 2);
+            for (int i = 0; i < n; i++)
+                for (int k = 0; k < 2; k++) peak[k] = abs(pcm[2 * i + k]) > peak[k] ? abs(pcm[2 * i + k]) : peak[k];
+            printf("audiomix %d %d\n", peak[0], peak[1]);
+        } else if (!strcmp(c, "audiousage") && argc == 2) {
+            ModAudioRef o;
+            int sounds = 0, voices = 0;
+            size_t bytes = 0;
+            if (modaudio_owner_find(argv[1], &o) && modaudio_usage(o, &sounds, &voices, &bytes))
+                printf("audiousage %d %d %zu\n", sounds, voices, bytes);
+            else
+                printf("audiousage none\n");
         } else if (!strcmp(c, "reap")) {
             modrt_reap(gone);
         } else if (!strcmp(c, "stopall")) {

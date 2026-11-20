@@ -407,7 +407,8 @@ void test_pending_preview_locks_output_edits() {
     CHECK(row_fixed(&opts.output_res) && row_fixed(&opts.ultrawide));
     CHECK(row_fixed(&opts.preset) && row_fixed(&opts.handheld));
     CHECK(!row_fixed(&opts.hud_layout));
-    CHECK(!apply("1920x1080") && is(output_field, "1280x720", 8));
+    const std::string original_field = output_field.text;
+    CHECK(!apply("1920x1080") && original_field == output_field.text);
     CHECK(output_at(opts.output_res).w == 1280 && !saves);
     answer_native_preview(false);
     CHECK(!row_fixed(&opts.output_res) && !row_fixed(&opts.ultrawide));

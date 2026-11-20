@@ -4144,28 +4144,6 @@ int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
-// The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
-void menu_output_rebuilt(uint32_t width, uint32_t height) {
-    std::lock_guard lk(menu_mu);
-    const Out saved_custom = custom_output;
-    output_started = output_choice_of(width, height);
-    if (output_started == custom_index() && (saved_custom.w != width || saved_custom.h != height)) {
-        output_extras.push_back({width, height});
-        custom_output = saved_custom;
-        output_started = last_choice();
-    }
-    for (Row& r : rows) {
-        if (r.value != &opts.output_res) continue;
-        r.hi = last_choice();
-        const int slot = restart_slot_of(r);
-        const int running = (int)(width << 16 | height);
-        restart_state.restart_value(slot, running);
-        if (restart_changed(r)) restart_state.later = false;
-        break;
-    }
-    menu_refresh = true;
-}
-
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
     present_sizes.store(c(picture_w) << 48 | c(picture_h) << 32 | c(window_w) << 16 | c(window_h), std::memory_order_relaxed);
@@ -4277,6 +4255,29 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
 // (the game's) and the control bridge's menu_setting and menu_setting_set (its own thread). Recursive: a setter reached from
 // inside menu_tick's frame on the same thread does not lock itself out
 std::recursive_mutex menu_mu;
+
+// The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
+void menu_output_rebuilt(uint32_t width, uint32_t height) {
+    std::lock_guard lk(menu_mu);
+    const Out saved_custom = custom_output;
+    output_started = output_choice_of(width, height);
+    if (output_started == custom_index() && (saved_custom.w != width || saved_custom.h != height)) {
+        output_extras.push_back({width, height});
+        custom_output = saved_custom;
+        output_started = last_choice();
+    }
+    for (Row& r : rows) {
+        if (r.value != &opts.output_res) continue;
+        r.hi = last_choice();
+        const int slot = restart_slot_of(r);
+        const int running = (int)(width << 16 | height);
+        restart_state.restart_value(slot, running);
+        if (restart_changed(r)) restart_state.later = false;
+        break;
+    }
+    menu_refresh = true;
+}
+
 void menu_option_set(int id, int value) {
     if (id == OOT_CHEAT_AGE_ID) {   // (Link's age: the Switch age row shows it)
         if (link_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;

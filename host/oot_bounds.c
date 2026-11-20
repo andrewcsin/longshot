@@ -194,7 +194,7 @@ int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted) {
         return 0;
     }
     memcpy(GP(b.out), b.box, 24);
-    HOS_WRITTEN(GP(b.out), 24);
+    A64_MARK(b.out, 24);
     if (b.meshes) c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* cmp x22, x8 equal: the loop's end */
     c->x[0] = b.x0;   /* (what the routine leaves in x0: no caller reads it, but a caller that did sees the game's) */
     bounds_call_done();
@@ -368,7 +368,7 @@ int hos_bounds_800a8000(Ctx *c, A64Fn lifted) {
     }
     b.mem = A64_MEM, b.x0 = c->x[0], b.x1 = c->x[1], b.x2 = c->x[2];
     if (!bounds_sphere_800a8000(&b)) return bounds_local[P_WHY(b.why)]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
-    HOS_WRITTEN(GP(c->x[0]), 32);
+    A64_MARK(c->x[0], 32);
     sphere_registers(c, &b);
     bounds_local[P_NATIVE]++;
     bounds_call_done();

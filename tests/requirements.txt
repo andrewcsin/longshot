@@ -1,0 +1,6 @@
+# pytest for the game-free checks (tests/pytest_longshot.py). tests/run_all.py needs none of these; it runs a pytest
+# module only when pytest is installed (and skips it, or fails it with --strict, when it is not).
+#   python -m pip install -r tests/requirements.txt      (mise run test-deps)
+pytest==9.2.0
+pytest-xdist==3.8.0
+pytest-timeout==2.4.0

@@ -21,6 +21,7 @@ no arguments and its own defaults.
     RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # its command-line arguments
     RUN_ALL_MODULES = ["zstandard"]                                       # Python packages it imports
     RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}       # OS ("linux", "windows") -> why it is skipped
+    RUN_ALL_REQUIRES = {"arch": "x86_64", "cpu": ["x86-64-v3"]}          # what the machine and {cxx} must be or have
 
 {name} in an argument is a tool or folder find_tools looks for (cc, cxx, vulkan_headers, spirv_headers, spirv_val, glslang,
 dotnet, dav1d); a check whose tool, compiler (the word after --cc or --cxx) or module is missing here is skipped, or fails
@@ -29,6 +30,20 @@ that shape, names an unknown placeholder or OS, or any other RUN_ALL_ name, stop
 does one set or changed anywhere but its own top-level line (inside an if or a try, .append(...), +=, a subscript).
 Only the tests a run picks (by name) are read: a bad declaration elsewhere does not stop it. A test that does not parse
 fails, on every OS, without running.
+
+RUN_ALL_REQUIRES (tests/check_env.py has its keys: os, arch, cpu, cxx, cxx_flags): an OS, CPU or CPU feature this PC lacks
+skips the check, even with --strict; a compiler that is missing, too old or refuses a flag skips it, or fails it with
+--strict. A check that finds out only while it runs that it cannot run here ends with check_env.skip(why): exit code 77,
+shown as skipped with the reason, not as passed.
+
+A test file that imports pytest is a pytest module: it is run as `python -m pytest <file>` (pytest must be installed:
+tests/requirements.txt), its tests use fixtures and the requires marker instead of RUN_ALL_ARGS and RUN_ALL_REQUIRES, and
+pytest itself can run every check (tests/pytest_longshot.py). Every other test file is a script check, as before.
+
+tests/known_failures.txt lists the checks that fail on main, per OS, with why: such a check that fails is "known" and does
+not fail the run; one that passes fails it ("FIXED") until its line is removed. A pytest module's entries (its file, or
+one test's node id, tests/test_x.py::test_y) are applied by pytest itself, as strict xfails: it exits 78 when only those
+failed, shown here as "known".
 
 The slowest checks start first, so a long one does not begin last and run on alone: tests/run_all_times.json has each
 OS's checks of 2 s or more, as CI last measured them (a check not in it counts as 1 s). --shard K/N runs the K-th of N
@@ -42,6 +57,7 @@ command line (--exact).
 import argparse
 import ast
 import concurrent.futures
+import functools
 import importlib.util
 import itertools
 import json
@@ -55,14 +71,15 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "tests"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))   # (python -I leaves the script's folder off the path)
 from compiler_command import parse_compiler  # noqa: E402
+import check_env  # noqa: E402  (the machine, {cxx}, requirements, known failures: shared with the pytest plugin)
 WINDOWS = os.name == "nt"
 OS = "windows" if WINDOWS else "linux"
 
 # What a check needs is declared in the test file itself, as top-level literals the runner reads with ast (the test is
 # never imported): see the docstring above and read_declarations below.
-DECLARATIONS = ("RUN_ALL_ARGS", "RUN_ALL_MODULES", "RUN_ALL_SKIP")
+DECLARATIONS = ("RUN_ALL_ARGS", "RUN_ALL_MODULES", "RUN_ALL_SKIP", "RUN_ALL_REQUIRES")
 # (a list's or a dict's methods that change it in place: a declaration changed that way is not what the runner reads)
 MUTATORS = {"append", "extend", "insert", "remove", "pop", "clear", "update", "setdefault", "popitem", "sort",
             "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"}
@@ -82,10 +99,17 @@ SKIP = {}
 
 def which(*names):
     for n in names:
-        p = shutil.which(n)
+        p = which_one(n)
         if p:
             return p
     return None
+
+
+@functools.lru_cache(maxsize=None)
+def which_one(name):
+    """shutil.which, once per name: a run asks for the same compilers hundreds of times, and a long PATH on Windows makes
+    each look a few hundredths of a second"""
+    return shutil.which(name)
 
 
 def header_dir(env, cpm_name, probe):
@@ -129,6 +153,9 @@ def bundled_mingw():
 
 
 def find_tools():
+    bundled_mingw()   # (the clone's llvm-mingw as LONGSHOT_MINGW, before check_env looks: run_all and the pytest plugin)
+    # (the compiler first: an llvm-mingw it picks goes first on PATH, where the lookups below and every check then see it)
+    cxx = check_env.use_toolchain()
     return {
         "dav1d": None if WINDOWS else dav1d_prefix(),
         "spirv_headers": header_dir("LONGSHOT_SPIRV_HEADERS", "spirv-headers", os.path.join("spirv", "unified1", "spirv.h")),
@@ -137,7 +164,7 @@ def find_tools():
         "glslang": which("glslangValidator", "glslang"),
         "dotnet": which("dotnet"),
         "cc": os.environ.get("CC") or which("gcc", "clang"),
-        "cxx": which(os.environ.get("CXX", ""), "clang++", "g++", "c++"),
+        "cxx": cxx,   # ($CXX, LONGSHOT_MINGW, the Builder's llvm-mingw, then PATH: check_env's docstring)
     }
 
 
@@ -145,6 +172,7 @@ class Check:
     def __init__(self, name, run, why_skip=None):
         self.name, self.run, self.why_skip = name, run, why_skip
         self.status, self.secs, self.output = "skip", 0.0, ""
+        self.pytest = False   # (a pytest module: run by pytest, which applies the known failures to its tests)
 
 
 class DeclarationError(Exception):
@@ -157,7 +185,7 @@ def read_declarations(path, rel, tools):
     why}}, empty where the test declares nothing. A file that does not parse declares nothing and says why in
     "unparsed" (its check fails with that, on every OS, without running); a bad declaration raises DeclarationError naming
     the file and line."""
-    found = {"args": [], "modules": [], "skip": {}, "unparsed": None}
+    found = {"args": [], "modules": [], "skip": {}, "requires": {}, "pytest": False, "unparsed": None}
     with open(path, "rb") as f:
         source = f.read()
     try:
@@ -165,6 +193,7 @@ def read_declarations(path, rel, tools):
     except (SyntaxError, ValueError) as e:
         found["unparsed"] = "%s: does not parse (%s), so its RUN_ALL_ declarations cannot be read" % (rel, e)
         return found
+    found["pytest"] = imports_pytest(tree, source)
     seen = set()
 
     def bad(node, what):
@@ -228,6 +257,12 @@ def read_declarations(path, rel, tools):
                                                                                     ", ".join(OSES)))
             found["skip"] = dict(v)
             continue
+        if name == "RUN_ALL_REQUIRES":
+            try:
+                found["requires"] = check_env.parse_requires(v)
+            except ValueError as e:
+                raise bad(node, "RUN_ALL_REQUIRES: %s" % e) from None
+            continue
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise bad(node, "%s must be a list of strings" % name)
         if name == "RUN_ALL_ARGS":
@@ -241,6 +276,19 @@ def read_declarations(path, rel, tools):
     return found
 
 
+def imports_pytest(tree, source=None):
+    """Whether a test's module imports pytest anywhere (import pytest, from pytest import ...): then it is a pytest module.
+    With its source given, one that never says pytest is not walked"""
+    if source is not None and b"pytest" not in source:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "pytest" for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pytest" and not node.level:
+            return True
+    return False
+
+
 def stale_tables():
     """Entries a branch from before the move still adds to the retired ARGS, MODULES or SKIP: what to declare instead"""
     out = []
@@ -252,7 +300,7 @@ def stale_tables():
     return out
 
 
-def python_check(rel, decl, tools, timeout):
+def python_check(rel, decl, tools, timeout, strict=False):
     args, missing = [], []
     for a in decl["args"]:
         if a.startswith("{"):
@@ -272,10 +320,19 @@ def python_check(rel, decl, tools, timeout):
                 continue
             if not command or not which(command[0]):
                 missing.append(args[i + 1])
-    missing += [m for m in decl["modules"] if importlib.util.find_spec(m) is None]
+    modules = decl["modules"] + (["pytest"] if decl.get("pytest") else [])
+    missing += [m for m in modules if importlib.util.find_spec(m) is None]
+    if decl.get("pytest"):
+        # (a pytest module: its own tests, fixtures and markers; --skip-exit makes "every test skipped" exit 77, as a
+        # script check's skip does, and strict carries --strict over)
+        # (pytest applies tests/known_failures.txt to a pytest module's tests itself, and --known-exit says it did)
+        cmd = [sys.executable, "-I", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--skip-exit", "--known-exit",
+               os.path.join(ROOT, rel)] + (["--strict-tools"] if strict else [])
+    else:
+        cmd = [sys.executable, "-I", "-B", os.path.join(ROOT, rel)] + args
 
     def run():
-        return run_check([sys.executable, "-I", "-B", os.path.join(ROOT, rel)] + args, timeout)
+        return run_check(cmd, timeout)
     return run, missing
 
 
@@ -536,7 +593,7 @@ def write_junit(path, checks, wall):
     """The run's checks as JUnit XML (one testcase each, named and filed by its path; a failure carries its output, a
     skip its reason), for a CI that shows test results from it"""
     import xml.etree.ElementTree as ET
-    ran = [c for c in checks if not c.why_skip]
+    ran = [c for c in checks if not c.why_skip and c.status != "known"]
     failed = sum(c.status != "pass" for c in ran)
     suite = ET.Element("testsuite", name="run_all (%s)" % OS, tests=str(len(checks)), failures=str(failed),
                        skipped=str(len(checks) - len(ran)), time="%.3f" % wall)
@@ -546,6 +603,9 @@ def write_junit(path, checks, wall):
             case.set("file", c.name)
         if c.why_skip:
             ET.SubElement(case, "skipped", message=c.why_skip)
+        elif c.status == "known":   # (tests/known_failures.txt: not a failure of the run; its output kept)
+            ET.SubElement(case, "skipped", message="known failure").text = \
+                "".join(ch for ch in c.output if ch in "\t\n\r" or ord(ch) >= 0x20)
         elif c.status != "pass":
             fail = ET.SubElement(case, "failure", message=c.status)
             fail.text = "".join(ch for ch in c.output if ch in "\t\n\r" or ord(ch) >= 0x20)
@@ -596,7 +656,6 @@ def main():
     if a.changed is not None and (a.names or a.write_times):
         p.error("--changed picks the checks itself: no names, no --write-times")
     times = load_times()
-    bundled_mingw()
     tools = find_tools()
 
     checks = []
@@ -634,12 +693,26 @@ def main():
         for e in errors:
             print("  " + e, file=sys.stderr)
         return 2
+    try:
+        known = check_env.load_known()
+    except ValueError as e:
+        print("tests/run_all.py: %s" % e, file=sys.stderr)
+        return 2
+    machine = check_env.Machine(tools["cxx"])
     for rel in tests:
         reason = decls[rel]["skip"].get(OS)
-        run, missing = python_check(rel, decls[rel], tools, a.timeout)
+        run, missing = python_check(rel, decls[rel], tools, a.timeout, a.strict)
         c = Check(rel, run)
+        c.pytest = decls[rel]["pytest"]
+        need = check_env.unmet(decls[rel]["requires"], machine) if decls[rel]["requires"] else None
+        if need and need[0] == "tool":
+            missing = missing + [need[1]]
         if decls[rel]["unparsed"]:   # (no skip to read: the same failure on every OS, not run)
             c.run = lambda why=decls[rel]["unparsed"]: Result(1, (why + "\n").encode())
+        elif need and need[0] == "machine" and not a.no_skip:
+            # (a CPU or OS it cannot run on: skipped even when named, which runs an OS skip anyway; an AVX2 build on a
+            # CPU without AVX2 only dies of an illegal instruction)
+            c.why_skip = need[1]
         elif reason and not a.no_skip and not picked(rel):
             c.why_skip = reason
         elif missing and not a.strict:
@@ -683,6 +756,10 @@ def main():
             r = c.run()
             c.status = "pass" if r.returncode == 0 else "FAIL"
             c.output = r.stdout.decode("utf-8", "replace")
+            if r.returncode == check_env.SKIP_EXIT:   # (check_env.skip(why): it found it cannot run here)
+                c.status, c.why_skip = "skip", check_env.skip_reason(c.output)
+            elif r.returncode == check_env.KNOWN_EXIT and c.pytest:   # (pytest: only its known failures failed)
+                c.status = "known"
         except subprocess.TimeoutExpired as e:
             c.status = "TIMEOUT"
             c.output = (e.stdout or b"").decode("utf-8", "replace") + "\n(stopped after %d s)\n" % e.timeout
@@ -690,6 +767,11 @@ def main():
             c.status = "FAIL"
             c.output = "%s: %s\n" % (type(e).__name__, e)
         c.secs = time.time() - t
+        mine = c.name in known and not c.pytest   # (a pytest module's known failures are pytest's: --known-exit)
+        if mine and c.status in ("FAIL", "TIMEOUT"):
+            c.status = "known"
+        elif mine and c.status == "pass":
+            c.status, c.output = "FIXED", check_env.FIXED % known[c.name] + "\n" + c.output
         return c
 
     # (slowest first: see the docstring)
@@ -697,13 +779,16 @@ def main():
     t0 = time.time()
     print("%d checks, %d skipped, %d at once (%s%s)" % (len(to_run), len(checks) - len(to_run), a.jobs, OS, part),
           flush=True)
+    print("here: %s" % machine.describe(), flush=True)
     with concurrent.futures.ThreadPoolExecutor(max(1, a.jobs)) as ex:
         for c in concurrent.futures.as_completed([ex.submit(one, c) for c in to_run]):
             c = c.result()
             print("%-7s %6.1fs  %s" % (c.status, c.secs, c.name), flush=True)
     wall = time.time() - t0
 
-    failed = [c for c in to_run if c.status != "pass"]
+    failed = [c for c in to_run if c.status in ("FAIL", "TIMEOUT", "FIXED")]
+    ran = [c for c in to_run if not c.why_skip]   # (not the checks that skipped themselves while running)
+    known_failed = [c for c in ran if c.status == "known"]
     gh = os.environ.get("GITHUB_ACTIONS") == "true"
     for c in failed:
         print(("::group::" if gh else "\n==== ") + "%s %s" % (c.status, c.name), flush=True)
@@ -712,10 +797,11 @@ def main():
             print("::endgroup::")
             print("::error title=%s %s::see the step's log for its output" % (c.status, c.name))
 
-    order = sorted(to_run, key=lambda c: -c.secs) + sorted((c for c in checks if c.why_skip), key=lambda c: c.name)
-    passed = sum(c.status == "pass" for c in to_run)
-    head = "%d passed, %d failed, %d skipped in %.0f s (%s%s, %d at once)" % (
-        passed, len(failed), len(checks) - len(to_run), wall, OS, part, a.jobs)
+    order = sorted(ran, key=lambda c: -c.secs) + sorted((c for c in checks if c.why_skip), key=lambda c: c.name)
+    passed = sum(c.status == "pass" for c in ran)
+    head = "%d passed, %d failed, %s%d skipped in %.0f s (%s%s, %d at once)" % (
+        passed, len(failed), "%d known, " % len(known_failed) if known_failed else "", len(checks) - len(ran), wall, OS,
+        part, a.jobs)
     print("\n%-8s %8s  %s" % ("result", "time", "check"))
     for c in order:
         print("%-8s %8s  %s%s" % (c.status, "" if c.why_skip else "%.1fs" % c.secs, c.name,
@@ -724,11 +810,14 @@ def main():
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        mark = {"pass": "pass", "FAIL": "**FAIL**", "TIMEOUT": "**TIMEOUT**", "skip": "skip"}
+        mark = {"pass": "pass", "FAIL": "**FAIL**", "TIMEOUT": "**TIMEOUT**", "FIXED": "**FIXED**", "skip": "skip",
+                "known": "known"}
         lines = ["### Tests (%s): %s" % (OS, head), "", "| Result | Time | Check | Note |", "|---|---:|---|---|"]
         for c in order:
             note = c.why_skip or ""
-            if c.status in ("FAIL", "TIMEOUT"):
+            if c.status == "known":
+                note = known[c.name].replace("|", "\\|")
+            elif c.status in ("FAIL", "TIMEOUT", "FIXED"):
                 last = [l for l in c.output.strip().splitlines() if l.strip()][-1:] or [""]
                 note = "`%s`" % last[0].replace("|", "\\|").replace("`", "'")[:160]
             lines.append("| %s | %s | `%s` | %s |" % (mark[c.status], "" if c.why_skip else "%.1f s" % c.secs, c.name, note))

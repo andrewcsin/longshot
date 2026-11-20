@@ -190,7 +190,23 @@ python -I -B tests/run_all.py ub_               # only the checks whose path con
 mise run test-changed                           # only the checks that read a file your branch changed (before you push)
 mise run lint                                   # pre-commit and ruff on what the branch changed, and actionlint
 mise run ci                                     # what CI checks: the pinned test tools, every check and the website
+mise run pytest                                 # the same checks under pytest, in parallel (pytest-xdist)
+python -I -B -m pytest tests/test_switch_table.py -k cxx   # one check, or tests by name, under pytest
 ```
+
+pytest runs exactly the checks run_all runs (`tests/pytest_longshot.py`; pinned in `tests/requirements.txt`, which
+`mise run setup` installs): a file that imports pytest is a pytest module, every other `test_*.py` one item run in its
+own process as run_all runs it. `--strict-tools` is run_all's `--strict`; JUnit is pytest's own `--junitxml`.
+
+A run's first line says what it found here (`here: windows x86_64 x86-64-v3, clang 23.1 (mingw) at ...`). The C++
+compiler is `$CXX`, else `LONGSHOT_MINGW`'s clang++, else the Builder's own llvm-mingw once `dev.py` has unpacked it, and
+only then the first on `PATH`, which on many Windows PCs is an old gcc that fails checks the game's compiler passes. An
+llvm-mingw it picks goes first on `PATH` (the programs it builds load its DLLs from there) and becomes `LONGSHOT_MINGW`.
+
+[`tests/known_failures.txt`](../../tests/known_failures.txt) lists what fails on `main`, per OS, with why. Such a check
+shows as `known` (an xfail under pytest) and doesn't fail the run, so a red run is a new failure. A listed check that
+passes shows as `FIXED` and fails the run: remove its line in the same pull request. Add a line only for a failure on
+`main`, with why, never for your own branch's.
 
 `tests/run_all.py` runs every `tests/test_*.py` and `nx2/test_*.py` in its own process, the C++ unit tests under
 `gpu/vk/tests` and a byte-compile of every tracked Python file. It keeps going after a failure and ends with a table and
@@ -224,18 +240,36 @@ Slow checks that need your dump (`work/dump.txt` from `nx2/dump.py --set`):
 A fix comes with a game-free test that fails on `main` for the bug's reason ([standards](standards.md#fixes-and-checks);
 the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with-test/SKILL.md)).
 
-- Name it `tests/test_<topic>.py` (or `nx2/test_*.py`), standard library only where it can be (declare any package in
-  `RUN_ALL_MODULES`), with a docstring that says what it
-  checks and how to run it. `tests/run_all.py` picks it up.
-- Declare what it needs as plain literals at the top level, after the docstring and imports; the runner reads them
-  without importing the test:
+- Name it `tests/test_<topic>.py` (or `nx2/test_*.py`; a feature's own `tests/` folder once it has one), with a
+  docstring that says what it checks and how to run it. Both runners pick it up.
+- **Write it as a pytest module** where you can: plain `assert`s, pytest's `tmp_path` and the fixtures of
+  `tests/pytest_longshot.py` (`cxx`, `compile_cxx`, `read_source`, `machine`, `repo`). What it needs from the machine
+  it says with a marker; a test whose need is unmet is skipped with why, never passed:
+
+  ```python
+  import pytest
+
+  @pytest.mark.requires(arch="x86_64", cpu=["x86-64-v3"], cxx=["clang>=17", "gcc>=13"], cxx_flags=["-mavx2"])
+  def test_vector_path(compile_cxx, repo):
+      exe = compile_cxx(repo / "tests" / "vector_path_test.cpp", "-march=x86-64-v3", "-O2")
+  ```
+
+  The keys are `os`, `arch`, `cpu` (features such as `avx2`, `bmi2`, or a level, `x86-64-v3`), `cxx` (the compiler's
+  family and minimum version) and `cxx_flags` (flags it must take): `tests/check_env.py`. A CPU or OS it can't run on
+  always skips; a missing or too old compiler skips, or fails with `--strict`.
+- **A script check** (any other `test_*.py`) declares what it needs as plain literals at the top level, after the
+  docstring and imports; the runner reads them without importing the test:
 
   ```python
   RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # {cxx}, {vulkan_headers}, {spirv_headers},
                                                                         # {spirv_val}, {glslang}, {dotnet}, {dav1d}
   RUN_ALL_MODULES = ["zstandard"]                                       # packages it imports
   RUN_ALL_SKIP = {"windows": "POSIX signals: the Linux guard"}          # OS -> why it can't run there
+  RUN_ALL_REQUIRES = {"arch": "x86_64", "cpu": ["x86-64-v3"]}           # the requires marker's keys
   ```
+
+  One that finds out only while it runs that it can't run here ends with `check_env.skip("why")` (exit code 77), not a
+  print and exit 0, which the table counts as a pass.
 
 - **Cut from the real source** with `tests/srccut.py`, and compile or run the cut with stand-ins. Never paste a copy of
   the source into the test: it has to fail when the source goes back. Start from a check that already reads the same

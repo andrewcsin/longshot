@@ -33,7 +33,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KIT = os.path.join(ROOT, "third_party", "a64-kit")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_env  # noqa: E402
 import test_fpx_sticky as S  # noqa: E402
+
+# (the driver is built at -march=x86-64-v3 and runs FMA3: on another CPU it would only die of an illegal instruction)
+RUN_ALL_REQUIRES = {"arch": "x86_64", "cpu": ["x86-64-v3"]}
 
 N, SEED = 2000000, 20261111
 
@@ -44,13 +48,11 @@ def main():
     p.add_argument("--cxx")
     a = p.parse_args()
     if platform.machine().lower() not in ("x86_64", "amd64"):
-        print("fastfp fma: skipped (not an x86-64 host)")
-        return
+        check_env.skip("not an x86-64 host")
     cc = S.compiler(a.cc, "CC", ("clang", "gcc", "cc"), "clang")
     cxx = S.compiler(a.cxx, "CXX", ("clang++", "g++", "c++"), "clang++")
     if not cc or not cxx:
-        print("fastfp fma: skipped (no C/C++ compiler)")
-        return
+        check_env.skip("no C/C++ compiler")
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix="longshot-fastfp-fma-") as tmp:
         S.generate(cxx, tmp, S.target_flags(cxx, tmp))
@@ -68,8 +70,7 @@ def main():
             r = S.run([exe, op, str(N if op in ("fma", "mul") else N // 4), str(SEED)])
             print(r.stdout.rstrip())
             if r.returncode == 3:
-                print("fastfp fma: skipped (this CPU is not x86-64-v3)")
-                return
+                check_env.skip("this CPU is not x86-64-v3")
             if r.returncode:
                 failed.append(op)
     if failed:

@@ -72,8 +72,8 @@ class Reaped(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="run-all-reap-"))
         (self.tmp / "tests").mkdir()
         (self.tmp / "nx2").mkdir()
-        shutil.copy(ROOT / "tests" / "run_all.py", self.tmp / "tests" / "run_all.py")
-        shutil.copy(ROOT / "tests" / "compiler_command.py", self.tmp / "tests" / "compiler_command.py")   # (run_all.py's)
+        for f in ("run_all.py", "check_env.py", "compiler_command.py"):   # (what run_all.py imports)
+            shutil.copy(ROOT / "tests" / f, self.tmp / "tests" / f)
         self.spinner = self.tmp / "tests" / "spinner.txt"
         self.check_pid = self.tmp / "tests" / "check.pid"
 

@@ -6,7 +6,7 @@ min_version = "2026.11.3"
 [tasks.setup]
 description = "Once per clone, safe to repeat: ../Tooling, git hooks, Python requirements, (Linux) the checks' tools; says what is missing"
 shell = "bash -c"
-depends = ["build-deps", "test-deps"]
+depends = ["build-deps", "test-deps", "pytest-deps"]
 run = "python3 -I scripts/setup.py"
 
 [tools]
@@ -141,6 +141,18 @@ run = 'python3 -I -B tests/run_all.py --strict --changed "$@"'
 description = "Every game-free check, --strict (arguments: run_all.py's, such as a path filter)"
 shell = "bash -c"
 run = 'python3 -I -B tests/run_all.py --strict "$@"'
+
+[tasks.pytest-deps]
+description = "pytest for the game-free checks (tests/requirements.txt; part of setup)"
+hide = true
+shell = "bash -c"
+run = "python3 -m pip install --disable-pip-version-check -r tests/requirements.txt"
+
+[tasks.pytest]
+description = "The game-free checks under pytest, in parallel: the same checks as mise run test"
+shell = "bash -c"
+depends = ["pytest-deps"]
+run = 'python3 -I -B -m pytest -n auto --strict-tools "$@"'
 
 [tasks.ci]
 description = "What CI checks on every change, game-free: the pinned test tools, every check (run_all.py --strict) and the website's build and checks"

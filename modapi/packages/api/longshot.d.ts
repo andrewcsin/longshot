@@ -5333,6 +5333,27 @@ declare module "longshot/mods" {
     readonly ui: { readonly nodes: number; readonly ops: number };
     /** The claims it holds now (`camera`, `input.pad`). */
     readonly claims: readonly string[];
+    /** Its native code's time (a native source mod whose library started), else null. Native code is never stopped for its
+     * time: this is what it took. */
+    readonly native: NativeTime | null;
+  }
+
+  /** A native mod's time: its frame, update and exported-function callbacks on the game's main thread (CPU time, as the
+   * scripts' budgets count), and its hook-site callbacks on every thread (the clock on the wall of the thread that ran them). */
+  export interface NativeTime {
+    /** Its main-thread callbacks in the last frame. */
+    readonly frameMs: number;
+    /** That over the last second of frames. */
+    readonly averageMs: number;
+    /** The most in one frame since it started. */
+    readonly maxMs: number;
+    /** Its site callbacks in the last frame, every thread together, and how many there were. */
+    readonly sitesMs: number;
+    readonly siteCalls: number;
+    /** All of it since it started. */
+    readonly totalMs: number;
+    /** Its switch: off, it is not called. */
+    readonly on: boolean;
   }
 
   /** What `inspect()` gives: frozen, one a frame. */
@@ -5346,6 +5367,8 @@ declare module "longshot/mods" {
     /** The running mods' time together: the last frame, and over the last second. */
     readonly totalMs: number;
     readonly averageMs: number;
+    /** The native mods' time together in the last frame (main thread and sites). */
+    readonly nativeMs: number;
     readonly faults: number;
     readonly running: number;
   }

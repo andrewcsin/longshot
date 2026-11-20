@@ -48,10 +48,19 @@ struct LsnMod {
     int64_t frame_ns, warned_at;   /* (__atomic warned_at: site callbacks warn from the game's threads) */
     int64_t log_window;
     int log_lines, log_dropped;
+    int storage;                   /* its manifest asks for storage (lsn_core_allow_storage) */
+    /* its time: the frame's main-thread CPU time is frame_ns; the sites' (__atomic, any thread) since the last frame point */
+    int64_t sites_acc;
+    uint32_t site_calls_acc;
+    int64_t hist_ns[LSN_CORE_HISTORY], hist_t[LSN_CORE_HISTORY];
+    int hist_at, hist_n;
+    LsnCoreStats stats;            /* (under stats_lock: published at each frame point, read by any thread) */
 };
 
 static LsnMod *mods[LSN_CORE_MODS];
 static int nmods, shut_down;
+static char stats_lock;
+static LsnCoreStorage store;
 
 /* ---- the library ---- */
 
@@ -145,10 +154,12 @@ LsnMod *lsn_core_open(const char *id, const char *dir, const char *lib, char *wh
 int lsn_core_start(LsnMod *m, const LsnApi *api, char *why, size_t cap) {
     if (!m || !api || m->started) return say(why, cap, "started already");
     m->registering = 1;
-    const int64_t t0 = hos_now_ns();
+    const int64_t t0 = modrt_cpu_ns();
     const int r = m->main(api, m);
     m->registering = 0;
-    lsn_core_timed(m, hos_now_ns() - t0, "its entry");
+    const int64_t ns = modrt_cpu_ns() - t0;
+    m->frame_ns += ns;   /* (counted into its first frame) */
+    lsn_core_timed(m, ns, "its entry");
     if (r != LSN_OK) {   /* (what it registered is dropped: a mod whose entry failed is never called) */
         m->npoints[0] = m->npoints[1] = m->nshutdowns = m->nfns = 0;
         return say(why, cap, r == LSN_E_VERSION ? "its entry refused this Longshot's table (built against a newer header)"
@@ -182,6 +193,45 @@ void lsn_core_timed(LsnMod *m, int64_t ns, const char *what) {
     if (!__atomic_compare_exchange_n(&m->warned_at, (int64_t *)&was, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
     hos_log_at(LSN_LOG_WARN, "mod runtime: %s: native code ran %.1f ms in %s, past the %.0f ms a script callback may (native "
                "code cannot be stopped: the game waited)", m->id, (double)ns / 1e6, what, LSN_CORE_CALLBACK_WARN_NS / 1e6);
+}
+
+void lsn_core_site_timed(LsnMod *m, int64_t ns, const char *what) {
+    if (!m) return;
+    __atomic_add_fetch(&m->sites_acc, ns > 0 ? ns : 0, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&m->site_calls_acc, 1u, __ATOMIC_RELAXED);
+    lsn_core_timed(m, ns, what);
+}
+
+/* The frame that ended (the frame point that starts the next): its main-thread time and its sites' published. Main thread */
+static void publish(LsnMod *m) {
+    const int64_t now = hos_now_ns(), sites = __atomic_exchange_n(&m->sites_acc, 0, __ATOMIC_RELAXED);
+    const uint32_t calls = __atomic_exchange_n(&m->site_calls_acc, 0u, __ATOMIC_RELAXED);
+    m->hist_ns[m->hist_at] = m->frame_ns, m->hist_t[m->hist_at] = now;
+    m->hist_at = (m->hist_at + 1) % LSN_CORE_HISTORY;
+    if (m->hist_n < LSN_CORE_HISTORY) m->hist_n++;
+    int64_t sum = 0;
+    int k = 0;
+    for (; k < m->hist_n; k++) {
+        const int at = (m->hist_at - 1 - k + 2 * LSN_CORE_HISTORY) % LSN_CORE_HISTORY;
+        if (now - m->hist_t[at] >= 1000000000LL) break;
+        sum += m->hist_ns[at];
+    }
+    while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+    LsnCoreStats *st = &m->stats;
+    st->frame_ns = m->frame_ns, st->average_ns = k ? sum / k : 0;
+    if (m->frame_ns > st->max_ns) st->max_ns = m->frame_ns;
+    st->sites_ns = sites, st->site_calls = calls;
+    st->total_ns += m->frame_ns + sites;
+    st->frames++;
+    __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+}
+
+int lsn_core_stats(const LsnMod *m, LsnCoreStats *out) {
+    if (!m || !out) return 0;
+    while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+    *out = m->stats;
+    __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+    return 1;
 }
 
 /* ---- the table's own members ---- */
@@ -282,6 +332,66 @@ static LsnStatus api_mem_write(LsnMod *self, uint64_t addr, const void *src, uin
     return st;
 }
 
+/* ---- storage (1.1) ---- */
+
+void lsn_core_storage(const LsnCoreStorage *s) {
+    if (s) store = *s;
+    else memset(&store, 0, sizeof store);
+}
+void lsn_core_allow_storage(LsnMod *m, int on) {
+    if (m) m->storage = on != 0;
+}
+
+static int utf8_ok(const unsigned char *s, size_t n);
+
+/* The checks of both calls: LSN_OK, or why not */
+static LsnStatus storage_args(LsnMod *self, int scope, const char *key) {
+    if (!self || !key) return LSN_E_ARGUMENT;
+    const size_t n = strlen(key);
+    if (scope < LSN_STORAGE_GLOBAL || scope > LSN_STORAGE_SAVE || !n || n > LSN_STORAGE_KEY_MAX ||
+        !utf8_ok((const unsigned char *)key, n))
+        return LSN_E_ARGUMENT;
+    if (!self->storage) return LSN_E_DENIED;
+    if (!store.get || !store.set) return LSN_E_STATE;
+    return LSN_OK;
+}
+
+static LsnStatus api_storage_get(LsnMod *self, int scope, const char *key, char *out, size_t cap, size_t *need) {
+    LsnStatus st = storage_args(self, scope, key);
+    if (st != LSN_OK) return st;
+    char *json = NULL;
+    st = store.get(self->id, scope, key, &json);
+    if (st != LSN_OK) {
+        free(json);
+        return st;
+    }
+    const size_t n = json ? strlen(json) : 0;
+    if (need) *need = n + 1;
+    if (!json || !out || cap < n + 1) {
+        free(json);
+        return json ? LSN_E_LIMIT : LSN_E_UNKNOWN;
+    }
+    memcpy(out, json, n + 1);
+    free(json);
+    return LSN_OK;
+}
+
+static LsnStatus api_storage_set(LsnMod *self, int scope, const char *key, const char *json) {
+    LsnStatus st = storage_args(self, scope, key);
+    if (st != LSN_OK) return st;
+    if (json) {   /* (JSON text, one value: what the script's store would hold. "null" takes the key out, as there) */
+        const size_t n = strlen(json);
+        char why[120];
+        if (n > LSN_STORAGE_VALUE_MAX) return LSN_E_LIMIT;
+        ModJson *v = mod_json_parse_members(json, n, LSN_ITEMS_MAX, why, sizeof why);
+        if (!v) return LSN_E_ARGUMENT;
+        const int is_null = v->type == MOD_JSON_NULL;
+        mod_json_free(v);
+        if (is_null) json = NULL;
+    }
+    return store.set(self->id, scope, key, json);
+}
+
 void lsn_core_api_base(LsnApi *t) {
     t->version = LSN_API_VERSION;
     t->size = (uint32_t)sizeof *t;
@@ -294,6 +404,8 @@ void lsn_core_api_base(LsnApi *t) {
     t->export_fn = api_export_fn;
     t->mem_read = api_mem_read;
     t->mem_write = api_mem_write;
+    t->storage_get = api_storage_get;
+    t->storage_set = api_storage_set;
 }
 
 /* ---- calling ---- */
@@ -303,12 +415,15 @@ void lsn_core_tick(int point, int64_t frame, double dt) {
     const LsnFrame f = {frame, dt};
     for (int i = 0; i < nmods; i++) {
         LsnMod *m = mods[i];
-        if (point == LSN_POINT_FRAME) m->frame_ns = 0;
+        if (point == LSN_POINT_FRAME) {
+            if (m->started) publish(m);   /* (the frame before: its frame, update and calls, its sites) */
+            m->frame_ns = 0;
+        }
         if (!lsn_core_enabled(m)) continue;
         for (int k = 0; k < m->npoints[point]; k++) {
-            const int64_t t0 = hos_now_ns();
+            const int64_t t0 = modrt_cpu_ns();
             m->points[point][k].fn(m->points[point][k].user, &f);
-            const int64_t ns = hos_now_ns() - t0;
+            const int64_t ns = modrt_cpu_ns() - t0;
             m->frame_ns += ns;
             lsn_core_timed(m, ns, point == LSN_POINT_FRAME ? "its frame callback" : "its update callback");
         }
@@ -499,9 +614,9 @@ LsnStatus lsn_core_call(const char *mod_id, const char *name, const char *args_j
     }
     LsnValue result;
     memset(&result, 0, sizeof result);
-    const int64_t t0 = hos_now_ns();
+    const int64_t t0 = modrt_cpu_ns();
     const LsnStatus st = f->fn(f->user, args.u.items, args.len, &result);
-    const int64_t ns = hos_now_ns() - t0;
+    const int64_t ns = modrt_cpu_ns() - t0;
     m->frame_ns += ns;
     char what[LSN_CORE_NAME + 32];
     snprintf(what, sizeof what, "its function %s", f->name);

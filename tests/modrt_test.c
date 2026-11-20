@@ -81,6 +81,8 @@
      attach <id> <version>        modstore_attach, as the loader does before a mod's entry runs ("1.2.3")
      note <what> <slot>           the game's save moment: request, read, written, created or deleted (slot -1 for request)
      flush                        modstore_flush: everything handed to the writer, and waited for (5 s)
+     nset <id> <scope> <key> <json|->  modstore_mod_put, a native mod's storage_set (LSN 1.1; - takes the key out): "nset <r>"
+     nget <id> <scope> <key>      modstore_mod_get, its storage_get: "nget <r> <json>" ("nget <r> -" with none)
 
    In a directly run mod each frame calls modstore_frame and modrt_perms_frame first, the Promises settled before frame,
    modstore_fire_loaded and the timers between frame and update, settings.changed and permissions.changed after update
@@ -1141,6 +1143,13 @@ int main(void) {
         } else if (!strcmp(c, "flush")) {
             modstore_flush(5000000000LL);
             printf("flushed\n");
+        } else if (!strcmp(c, "nset") && argc == 5) {
+            printf("nset %d\n", modstore_mod_put(argv[1], atoi(argv[2]), argv[3], strcmp(argv[4], "-") ? argv[4] : NULL));
+        } else if (!strcmp(c, "nget") && argc == 4) {
+            char *json = NULL;
+            const int r = modstore_mod_get(argv[1], atoi(argv[2]), argv[3], &json);
+            printf("nget %d %s\n", r, json ? json : "-");
+            free(json);
         } else if (!strcmp(c, "part") && argc == 4 && nfake_parts < 8) {
             static const char *const kinds[] = {"none", "code", "readOnly", "data", "heap", "region", "system"};
             FakePart *fp = &fake_parts[nfake_parts];

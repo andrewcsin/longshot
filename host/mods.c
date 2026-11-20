@@ -60,6 +60,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "modapi/modrt.h"
+#include "mod_archive.h"
 #include "mods_list.h"
 #include "options_path.h"
 #include "modcache.h"
@@ -155,7 +156,8 @@ typedef struct {
     int sites_waiting;                      /* on and accepted, and the game is not built with its sites as they are now */
     /* (longshot, the unsafe tier: nx2/native_mods.py, host/modapi/native.c) a manifest mod folder with a native/ folder: C or
        C++ the build compiles into a library of its own, hashed and accepted with its sites.toml as one code, held back whole
-       while the game folder has no library built from it as it is now */
+       while the game folder has no library built from it as it is now. A package (.lsmod, .zip) with native/ entries too: its
+       code hashed from the archive's entries (package_code_hash), the same hash as the folder's */
     int native;
     int native_waiting;                     /* on and accepted, and its library is not built from its code as it is now */
 } Mod;
@@ -426,6 +428,17 @@ static int package_name(const char *name) {
     return (n > 6 && !_stricmp(name + n - 6, ".lsmod")) || (n > 4 && !_stricmp(name + n - 4, ".zip"));
 }
 
+/* (longshot) whether a package holds a native/ folder's files (a native source mod packed): its central directory read, once */
+static int package_has_native(const char *path) {
+    char why[MOD_ARCHIVE_WHY];
+    ModArchive *a = mod_archive_open(path, NULL, why, sizeof why);
+    int has = 0;
+    for (int i = 0; a && i < mod_archive_count(a) && !has; i++)
+        has = !mod_archive_is_folder(a, i) && !strncmp(mod_archive_name(a, i), "native/", 7);
+    mod_archive_close(a);
+    return has;
+}
+
 static void find_mods(const char *dir, const char *name, int depth) {
     char probe[MAX_PATH];
     /* (longshot) a folder with mod.json: a manifest mod, under its manifest's id, off until mods.json names it */
@@ -496,6 +509,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
         snprintf(m->path, MAX_PATH, "%s", sub);
         snprintf(m->name, MAX_PATH, "%s", id);
         m->id = id, m->package = 1;
+        m->native = package_has_native(sub);   /* (longshot, spec 8.6: a native mod may come packed; its native/ hashed from it) */
     } while (FindNextFileA(f, &fd));
     FindClose(f);
 }
@@ -826,6 +840,63 @@ static void manifest_code_hash(Mod *m) {
     else snprintf(m->code, sizeof m->code, "unreadable");
 }
 
+/* (longshot) A packed native mod's code hash, from its archive's entries: what manifest_code_hash makes of the same files
+   unpacked (nx2/native_mods.py extracts them so, and hashes the folder), so a mod accepted as a folder stays accepted packed
+   and the other way. Its entries under native/ that are files, no part of whose name starts with '.', and a sites.toml at its
+   root; at most NATIVE_FILES, NATIVE_DEPTH folders deep, each file at most CODE_FILE_MAX (sites.toml SITES_TABLE_MAX - 1):
+   else "unreadable", as for a folder */
+static void package_code_hash(Mod *m) {
+    char why[MOD_ARCHIVE_WHY];
+    ModArchive *a = mod_archive_open(m->path, NULL, why, sizeof why);
+    int *at = NULL, n = 0, ok = a != NULL;
+    for (int i = 0; ok && i < mod_archive_count(a); i++) {
+        const char *name = mod_archive_name(a, i);
+        const int folder = mod_archive_is_folder(a, i);
+        if (strcmp(name, "sites.toml") && strncmp(name, "native/", 7)) continue;
+        if (!strcmp(name, "sites.toml") && folder) continue;
+        int dot = 0, parts = 0;
+        for (const char *p = name; *p; p++)
+            if (*p == '/') parts++, dot |= p[1] == '.';
+        if (dot) continue;   /* (an editor's file, at any depth: not the mod's code, as manifest_code_hash leaves it out) */
+        const int depth = folder ? parts : parts - 1;   /* (the folders under native/ it is in, or is) */
+        if (depth >= NATIVE_DEPTH || (!folder && n >= NATIVE_FILES)) ok = 0;
+        if (folder || !ok) continue;
+        int *grown = (int *)realloc(at, sizeof *at * (size_t)(n + 1));
+        if (!grown) ok = 0;
+        else at = grown, at[n++] = i;
+    }
+    /* (the names' bytes' order: "native/..." before "sites.toml"; an insertion sort, as a package holds few code files) */
+    for (int i = 1; ok && i < n; i++)
+        for (int k = i; k > 0 && strcmp(mod_archive_name(a, at[k - 1]), mod_archive_name(a, at[k])) > 0; k--) {
+            const int t = at[k];
+            at[k] = at[k - 1], at[k - 1] = t;
+        }
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < n && ok; i++) {
+        const char *name = mod_archive_name(a, at[i]);
+        const uint64_t cap = strcmp(name, "sites.toml") ? (uint64_t)CODE_FILE_MAX : (uint64_t)SITES_TABLE_MAX - 1;
+        const uint64_t size = mod_archive_size(a, at[i]);
+        void *data = NULL;
+        size_t got = 0;
+        if (size > cap || !mod_archive_read(a, at[i], (size_t)cap, &data, &got, why, sizeof why) || got != size) {
+            free(data);
+            ok = 0;
+            break;
+        }
+        for (const char *c = name;; c++) {   /* (its name and the 0 after it) */
+            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+            if (!*c) break;
+        }
+        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)(size >> (8 * b))) * 0x100000001b3ull;
+        for (size_t k = 0; k < got; k++) h = (h ^ ((const uint8_t *)data)[k]) * 0x100000001b3ull;
+        free(data);
+    }
+    free(at);
+    mod_archive_close(a);
+    if (ok && n) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    else snprintf(m->code, sizeof m->code, "unreadable");
+}
+
 /* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
    over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
    their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
@@ -834,6 +905,10 @@ static void manifest_code_hash(Mod *m) {
    can change the mod's files can change mods.json too. It says only that the code is the one the player accepted */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
+    if (m->package && m->native) {   /* (longshot) a packed native mod: the same hash, from the archive's entries */
+        package_code_hash(m);
+        return;
+    }
     if (m->sites || m->native) {   /* (longshot) a manifest mod's own code: sites.toml and native/ (nx2/mod_sites.py code_hash) */
         manifest_code_hash(m);
         return;
@@ -2209,12 +2284,20 @@ static void native_status(const char *game_dir) {
     }
 }
 
-/* (longshot) each native mod the resolver loads, on and accepted, opened and its entry called, before any script starts */
+/* (longshot) each native mod the resolver loads, on and accepted, opened and its entry called, before any script starts. A
+   package's folder (its mod_dir) is the loader's unpacked copy: one the loader cannot unpack, or whose script waits for its
+   grants, does not start its native code either */
 static void native_start(void) {
     int any = 0;
     for (int i = 0; i < nmods; i++) {
         const Mod *m = &mods[i];
-        if (m->native && m->id && m->enabled && !m->asks && modrt_loads(m->id)) any |= modrt_native_load(m->id, m->path);
+        if (!m->native || !m->id || !m->enabled || m->asks || !modrt_loads(m->id)) continue;
+        char root[1100];
+        if (m->package && !modrt_content_root(m->id, "native", root, sizeof root)) {
+            hos_log("mods: %s: its native code is not started: its package is not unpacked (see the lines above)", m->id);
+            continue;
+        }
+        any |= modrt_native_load(m->id, m->package ? root : m->path);
     }
     if (any) modrt_native_begin();
 }

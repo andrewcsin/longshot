@@ -44,7 +44,12 @@
      - Strings are UTF-8 and NUL-terminated. A pointer the game hands a callback is valid until that callback returns.
 
    Versioning: LSN_API_VERSION is major << 16 | minor. A minor release only appends members to LsnApi (size grows), never
-   moves or changes one; a new major is a new table. */
+   moves or changes one; a new major is a new table. The game loads a mod built for its major and for its minor or an older
+   one (a 1.0 mod runs on a 1.1 game: the members it knows are where they were), and refuses one built for a newer minor
+   before its entry sees the table. LSN_HAS(api, member) says whether the game's table has a member.
+
+     1.0  the first table: who and where, the log, frame points, functions for JavaScript, hook sites, guest memory, settings
+     1.1  storage_get, storage_set: the mod's storage (longshot/storage's three scopes, the same data as its script's) */
 #ifndef LONGSHOT_NATIVE_H
 #define LONGSHOT_NATIVE_H
 
@@ -56,7 +61,7 @@ extern "C" {
 #endif
 
 #define LSN_API_VERSION_MAJOR 1
-#define LSN_API_VERSION_MINOR 0
+#define LSN_API_VERSION_MINOR 1
 #define LSN_API_VERSION ((LSN_API_VERSION_MAJOR << 16) | LSN_API_VERSION_MINOR)
 
 #if defined(_WIN32)
@@ -81,8 +86,15 @@ typedef enum {
     LSN_E_STATE = -5,       /* not now: a registration after the entry returned, a write at a read-only site */
     LSN_E_TAKEN = -6,       /* a name or a site that has its one owner already */
     LSN_E_VERSION = -7,     /* (the entry's answer) the game's table is older than the header the mod was built with */
-    LSN_E_FAILED = -8       /* (an exported function's answer) it failed; its result's string is the message */
+    LSN_E_FAILED = -8,      /* (an exported function's answer) it failed; its result's string is the message */
+    LSN_E_DENIED = -9,      /* (1.1) the mod's manifest does not ask for the permission the call needs (storage) */
+    LSN_E_NEWER = -10       /* (1.1) storage: the scope's data was written by a newer version of the mod; it is kept as it is */
 } LsnStatus;
+
+/* (1.1) The storage scopes (longshot/storage, spec 9.5 and 9.6): this PC's, the player's profile's, the playthrough's */
+enum { LSN_STORAGE_GLOBAL = 0, LSN_STORAGE_PROFILE = 1, LSN_STORAGE_SAVE = 2 };
+#define LSN_STORAGE_KEY_MAX 256   /* bytes of a key */
+#define LSN_STORAGE_VALUE_MAX (1u << 20)   /* bytes of a value's JSON text, set through the table */
 
 enum { LSN_LOG_ERROR = 0, LSN_LOG_WARN = 1, LSN_LOG_INFO = 2, LSN_LOG_DEBUG = 3 };
 
@@ -178,7 +190,24 @@ typedef struct LsnApi {
     /* ---- the mod's declared settings (mod.json "settings", spec 11.5): the value now as JSON text into out (NUL-terminated).
        LSN_E_UNKNOWN for no such setting, LSN_E_LIMIT when it does not fit (*need says how many bytes would). Main thread */
     LsnStatus (*setting_json)(LsnMod *self, const char *id, char *out, size_t cap, size_t *need);
+
+    /* ---- (1.1) the mod's storage: longshot/storage's scopes (LSN_STORAGE_*), the same data its script reads and writes, kept
+       and written by the game as a script's is (the quotas, the save scope following the game's save slots). Needs the
+       permission storage in mod.json (LSN_E_DENIED without). A key is 1 to LSN_STORAGE_KEY_MAX bytes of UTF-8; a value is
+       JSON text, any JSON value (objects too), of at most LSN_STORAGE_VALUE_MAX bytes and LSN_ITEMS_MAX members in one array
+       or object. Any thread: each call is whole on its own.
+       storage_get: the key's value as JSON text into out (NUL-terminated); LSN_E_UNKNOWN when the key has none, LSN_E_LIMIT
+         when it does not fit (*need says how many bytes would), LSN_E_NEWER when a newer version of the mod wrote the scope.
+       storage_set: json is the key's new value (NULL or "null": the key is taken out); LSN_E_ARGUMENT for text that is not
+         JSON, LSN_E_LIMIT past LSN_STORAGE_VALUE_MAX, the scope's quota or its key count (nothing is changed), LSN_E_NEWER
+         as above ---- */
+    LsnStatus (*storage_get)(LsnMod *self, int scope, const char *key, char *out, size_t cap, size_t *need);
+    LsnStatus (*storage_set)(LsnMod *self, int scope, const char *key, const char *json);
 } LsnApi;
+
+/* Whether the game's table has member (one a later minor added): LSN_HAS(api, storage_get) */
+#define LSN_HAS(api, member) \
+    ((api)->size >= offsetof(LsnApi, member) + sizeof(((const LsnApi *)0)->member) && (api)->member != NULL)
 
 /* The entry: LSN_MOD_MAIN(api, self) { ... return LSN_OK; } defines the exported lsn_mod_main and checks the game's table
    before the mod's body runs */

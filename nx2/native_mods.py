@@ -8,7 +8,12 @@ nx2/mod_sites.py code_hash: its native/ files and its sites.toml) is the one mod
 the permission native.
 
 At the build (nx2/make_game.py, once the game folder holds the new game): collect() finds the folders with mod.json and
-native/ under the mods folder, in the list's order, and says which are taken; build() compiles each taken one, each source
+native/ under the mods folder, and the packages (.lsmod, .zip with mod.json at their root) with native/ entries, in the
+list's order, and says which are taken; a package's native/ files, its sites.toml and its mod.json are extracted first, with
+the checks of extract(), into the build's work folder (<work>/native/packages/<owner>__<name>), whose code hash is then the
+one a folder of the same files has: what host/mods.c's package_code_hash makes of the archive itself, so a mod accepted as
+a folder is accepted packed. A folder wins over a package of its id (host/mods.c merge_ids); two packages of one id are
+both left out (which one the game takes is not the build's to guess). build() compiles each taken one, each source
 file of native/ (.c, .cc, .cpp, .cxx) into an object in the work folder and those into <game>/mods_native/<owner>__<name>.so
 (.dll on Windows), with
 
@@ -26,15 +31,18 @@ error lines, which the Mods tab and the log show. A library already built from t
 native_mods.txt in the game folder (write_list), which the game reads (host/modapi/native.c): a line a mod, its id, its code
 hash, built, failed or left (not taken), the library's path relative to the list, and a note.
 
-  python -I nx2/native_mods.py <mod folder> [--out <folder>]   (a mod compiled as the build compiles it, on this PC)
+  python -I nx2/native_mods.py <mod folder or package> [--out <folder>]   (a mod compiled as the build compiles it, here)
 """
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import unicodedata
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -61,6 +69,178 @@ NOTE_MAX = 900
 
 class NativeError(ValueError):
     """A native mod's manifest field or folder that the build cannot take: the message says what"""
+
+
+# ---- packed native mods (.lsmod, .zip) ----
+
+PACKAGE_EXT = (".lsmod", ".zip")
+PACKAGES = "packages"   # (<work>/native/packages/<owner>__<name>: a package's extracted code)
+EMULATOR_PARTS = ("romfs", "exefs", "cheats")
+_BAD_CHARS = set('<>"|?*:\\')
+_DEVICES = {"con", "prn", "aux", "nul", "conin$", "conout$"} | {"com%d" % i for i in range(10)} | {"lpt%d" % i for i in range(10)}
+
+
+def _package_name_ok(name):
+    """An archive entry's name as host/mod_archive.c takes one (the parts that matter for extracting it here): relative, '/'
+    between parts, no part empty, '.', '..', ending in a dot or a space, a Windows device name, or holding a control
+    character or one Windows refuses; no combining mark (a name in another normal form)"""
+    if not name or name.startswith("/") or len(name.encode("utf-8")) > 1024:
+        return False
+    for part in name.rstrip("/").split("/"):
+        if part in ("", ".", "..") or part[-1] in ". " or len(part.encode("utf-8")) > 255:
+            return False
+        if any(ord(c) < 0x20 or ord(c) == 0x7F or c in _BAD_CHARS for c in part):
+            return False
+        if part.split(".")[0].lower() in _DEVICES or any(unicodedata.combining(c) for c in part):
+            return False
+    return True
+
+
+def package_entries(path):
+    """(mod.json's bytes, [(name, ZipInfo)] of its native/ entries and its root sites.toml) of a package, every entry's name
+    checked (NativeError naming the first that is not one the game takes), no link, no encryption, stored or deflated only,
+    no two names one when case is folded. None when it is not a package (not a zip, no mod.json at its root)"""
+    try:
+        z = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return None
+    with z:
+        infos = z.infolist()
+        names = {}
+        for i in infos:
+            if not (i.flag_bits & 0x800) and not i.filename.isascii():
+                raise NativeError("its package has a name that is not UTF-8 (%r)" % i.filename)
+            if not _package_name_ok(i.filename):
+                raise NativeError("its package has a name the game refuses (%r)" % i.filename)
+            folded = i.filename.rstrip("/").casefold()
+            if folded in names:
+                raise NativeError("its package has two names that are one when case is folded (%r, %r)" % (names[folded], i.filename))
+            names[folded] = i.filename
+            mode = i.external_attr >> 16
+            if i.flag_bits & 1 or i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise NativeError("its package has an entry that is encrypted or compressed another way (%r)" % i.filename)
+            if i.create_system == 3 and mode and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise NativeError("its package has a link or a special file (%r)" % i.filename)
+        try:
+            man = z.getinfo("mod.json")
+        except KeyError:
+            return None
+        if man.is_dir() or man.file_size >= mod_sites.MANIFEST_MAX:
+            return None
+        manifest = z.read(man)
+        code = [(i.filename, i) for i in infos
+                if i.filename.startswith(FOLDER + "/") or (i.filename == mod_sites.TABLE and not i.is_dir())]
+        return manifest, code
+
+
+def _skipped(name):
+    """A name with a part starting with '.' (an editor's file): not the mod's code, never extracted (code_files skips it)"""
+    return any(p.startswith(".") for p in name.rstrip("/").split("/"))
+
+
+def extract(path, dest):
+    """A package's code into dest, made anew: mod.json, sites.toml, and native/'s folders and files but those code_files skips
+    (a part starting with '.'), each at most CODE_FILE_MAX (sites.toml TABLE_MAX). dest's code hash is then the package's
+    (host/mods.c package_code_hash). NativeError when the package cannot be taken (package_entries' checks, a file too
+    large, or not a package)"""
+    got = package_entries(path)
+    if got is None:
+        raise NativeError("it is not a package the game reads (no mod.json at its root)")
+    manifest, code = got
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(dest)
+    with open(os.path.join(dest, "mod.json"), "wb") as o:
+        o.write(manifest)
+    with zipfile.ZipFile(path) as z:
+        for name, info in code:
+            if _skipped(name):
+                continue
+            target = os.path.join(dest, *name.rstrip("/").split("/"))
+            if info.is_dir():
+                os.makedirs(target, exist_ok=True)
+                continue
+            cap = mod_sites.TABLE_MAX if name == mod_sites.TABLE else mod_sites.CODE_FILE_MAX + 1
+            if info.file_size >= cap:
+                raise NativeError("its package's %s is too large (%d bytes)" % (name, info.file_size))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(info) as src, open(target, "xb") as o:   # ("x": a name made twice is refused, never written over)
+                left = cap
+                while True:
+                    chunk = src.read(1 << 16)
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+                    if left <= 0:
+                        raise NativeError("its package's %s unpacks to more than it says" % name)
+                    o.write(chunk)
+    return dest
+
+
+def find_packages(root):
+    """[(rel, path)] of the package files under root a manifest mod may be (.lsmod, .zip), as host/mods.c find_mods walks: up
+    to four folders deep, names starting with '.', '-' or '_' left out, nothing looked at below a folder that is a mod (it
+    has mod.json, romfs, exefs or cheats)"""
+    out = []
+
+    def walk(d, rel, depth):
+        if depth > 0 and any(os.path.exists(os.path.join(d, n)) for n in ("mod.json",) + EMULATOR_PARTS):
+            return
+        if depth >= 4:
+            return
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return
+        for n in names:
+            if n.startswith((".", "-", "_")):
+                continue
+            full, sub = os.path.join(d, n), rel + "/" + n if rel else n
+            if os.path.isdir(full):
+                walk(full, sub, depth + 1)
+            elif n.lower().endswith(PACKAGE_EXT) and os.path.isfile(full):
+                out.append((sub, full))
+
+    if os.path.isdir(root):
+        walk(root, "", 0)
+    return out
+
+
+def packed(root, log=print):
+    """[(rel, path, id, permissions, why)] of the packages under root with native/ entries: why "" for one to take, else what
+    keeps it out (its names, two packages of one id)"""
+    found = []
+    for rel, path in find_packages(root):
+        try:
+            got = package_entries(path)
+        except NativeError as e:
+            found.append((rel, path, None, [], str(e)))
+            continue
+        if got is None or not any(n.startswith(FOLDER + "/") and not i.is_dir() for n, i in got[1]):
+            continue
+        try:
+            doc = json.loads(got[0].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(doc, dict) or not isinstance(doc.get("id"), str):
+            continue
+        perms = doc.get("permissions", [])
+        perms = [p for p in perms if isinstance(p, str)] if isinstance(perms, list) else []
+        found.append((rel, path, doc["id"], perms, ""))
+    ids = [f[2] for f in found if f[2]]
+    out, seen = [], set()
+    for rel, path, ident, perms, why in found:
+        if not ident:
+            log("native mods: %s: left out: %s" % (rel, why))
+            continue
+        if ident in seen:   # (one row an id: the first package's, which says why)
+            log("native mods: %s: left out: another package of %s holds native code too" % (rel, ident))
+            continue
+        seen.add(ident)
+        if ids.count(ident) > 1:
+            why = "two packages of this id hold native code: keep one in the mods folder"
+        out.append((rel, path, ident, perms, why))
+    return out
 
 
 def _windows():
@@ -109,12 +289,31 @@ def sources(path):
     return [f[len(pre):] for f in files if f.startswith(pre) and f.lower().endswith(C_EXT + CXX_EXT)]
 
 
-def collect(game, user=None, mods=None, log=print):
-    """The mods with native/, in mods.json's order (those it does not name after, by their ids): [{id, path, hash, take, why,
-    native}]. take: it holds native, its "native" field is right, and it is accepted as it is now (its hash is the entry's
-    "accepted"). On or off, as for code mods: the build takes every accepted mod (a library nobody turns on is not loaded)"""
+def collect(game, user=None, mods=None, log=print, work=None):
+    """The mods with native/, folders and packages, in mods.json's order (those it does not name after, by their ids): [{id,
+    path, hash, take, why, native, package}]. take: it holds native, its "native" field is right, and it is accepted as it is
+    now (its hash is the entry's "accepted"). On or off, as for code mods: the build takes every accepted mod (a library
+    nobody turns on is not loaded). A package's path is its extracted code's folder under work (<work>/native/packages; a
+    temporary folder's when work is None), package the package's own path"""
     import exefs_patches
-    found = mod_sites.find(exefs_patches.mods_root(game), has=lambda d: os.path.isdir(os.path.join(d, FOLDER)))
+    root = exefs_patches.mods_root(game)
+    found = [f + (None,) for f in mod_sites.find(root, has=lambda d: os.path.isdir(os.path.join(d, FOLDER)))]
+    packs = packed(root, log)
+    if packs:   # (a folder of the id wins over its packages: host/mods.c merge_ids)
+        folders = {f[2] for f in mod_sites.find(root, has=lambda d: True)}
+        if work is None:
+            import tempfile
+            work = tempfile.mkdtemp(prefix="native_mods_")
+        for rel, path, ident, perms, why in packs:
+            if ident in folders:
+                log("native mods: %s: not built: a folder of the id %s is the mod (a folder wins over a package)" % (rel, ident))
+                continue
+            dest = os.path.join(work, FOLDER, PACKAGES, re.sub(r"[^a-z0-9_-]", "_", ident.replace("/", "__")))
+            try:   # (extracted even when left out, so its line has its hash: the game's Mods tab then shows the why)
+                extract(path, dest)
+            except (NativeError, OSError, zipfile.BadZipFile) as e:
+                why, dest = "its package cannot be unpacked: %s" % e, None
+            found.append((rel, dest or path, ident, perms, (path, why, dest is not None)))
     if not found:
         return []
     listed = exefs_patches.list_file(game, user, None, lambda *_: None, mods)
@@ -127,14 +326,17 @@ def collect(game, user=None, mods=None, log=print):
     for i, (ident, on, acc) in enumerate(entries or []):
         order.setdefault(ident, (i, on, acc))
     out = []
-    for rel, path, ident, perms in sorted(found, key=lambda f: (order.get(f[2], (len(order),))[0], f[2])):
+    for rel, path, ident, perms, pack in sorted(found, key=lambda f: (order.get(f[2], (len(order),))[0], f[2])):
         _, _, acc = order.get(ident, (None, True, None))
-        h = mod_sites.code_hash(path)
-        m = {"id": ident, "path": path, "hash": h or "", "take": False, "why": "", "native": None}
-        try:
-            m["native"] = read_manifest(path)
-        except NativeError as e:
-            m["why"] = str(e)
+        broken = pack[1] if pack else ""
+        h = mod_sites.code_hash(path) if not pack or pack[2] else None
+        m = {"id": ident, "path": path, "hash": h or "", "take": False, "why": broken, "native": None,
+             "package": pack[0] if pack else None}
+        if not broken:
+            try:
+                m["native"] = read_manifest(path)
+            except NativeError as e:
+                m["why"] = str(e)
         if m["why"]:
             pass
         elif entries is None:
@@ -277,7 +479,7 @@ def build(game, game_dir, work, user=None, mods=None, log=print, cc=None):
     """(nx2/make_game.py) Every taken native mod compiled into <game_dir>/mods_native, each on its own: one that fails is
     left out, and the rest go on. native_mods.txt written into game (its libraries' paths relative to it); none found: no
     list, and the libraries of mods no longer there removed. Returns the rows written"""
-    found = collect(game, user=user, mods=mods, log=log)
+    found = collect(game, user=user, mods=mods, log=log, work=work)
     out_dir = os.path.join(game_dir, OUT_FOLDER)
     rows, keep = [], set()
     if any(m["take"] for m in found):
@@ -311,22 +513,24 @@ def build(game, game_dir, work, user=None, mods=None, log=print, cc=None):
 
 
 def main(argv=None):
-    """python -I nx2/native_mods.py <mod folder> [--out <folder>]: the mod's native/ compiled as the build compiles it (its
-    acceptance and permission are the game's to check), the library in --out"""
+    """python -I nx2/native_mods.py <mod folder or package> [--out <folder>]: the mod's native/ compiled as the build compiles
+    it (its acceptance and permission are the game's to check), the library in --out (a package's code extracted there)"""
     import argparse
     p = argparse.ArgumentParser(description=main.__doc__)
     p.add_argument("mod")
     p.add_argument("--out", default=None)
     a = p.parse_args(argv)
     path = os.path.abspath(a.mod)
+    out = os.path.abspath(a.out or os.path.join(path if os.path.isdir(path) else os.path.dirname(path), "build"))
     try:
+        if os.path.isfile(path):
+            path = extract(path, os.path.join(out, "src"))
         native = read_manifest(path)
     except NativeError as e:
         print("%s: %s" % (path, e))
         return 1
     with open(os.path.join(path, "mod.json"), "rb") as f:
         ident = json.loads(f.read().decode("utf-8")).get("id", "local/mod")
-    out = os.path.abspath(a.out or os.path.join(path, "build"))
     m = {"id": ident, "path": path, "hash": mod_sites.code_hash(path) or "", "native": native}
     state, lib, note = build_one(m, compiler(), out, os.path.join(out, "obj"))
     print("%s: %s %s%s" % (ident, state, lib, (": " + note) if note else ""))

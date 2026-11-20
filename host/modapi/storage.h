@@ -70,6 +70,17 @@ unsigned modstore_save_serial(void);
 /* 1 while a playthrough's data is open (a slot loaded or saved, or play begun since the title screen) */
 int modstore_save_open(void);
 
+/* ---- (longshot) a mod's own data from C (host/modapi/native.c: a native mod's storage_get and storage_set, LSN 1.1): the
+   store its script has (<owner>~<name>.json in each scope's folder), with the script's rules (key bytes, quotas, key
+   count). A native mod's start attaches it (modstore_attach) when its manifest asks for storage. Any thread ---- */
+
+/* The key's value: 1 with its JSON text in *json (malloc'd), 0 when it has none (or the arguments are not a scope and a key of
+   1 to 256 bytes), -1 when the scope's file is refused (a newer version's) */
+int modstore_mod_get(const char *mod, int scope, const char *key, char **json);
+/* The key's value kept (json, checked JSON text; NULL takes the key out): 1, 0 when it is not (past the scope's quota or key
+   count, logged; out of memory; the arguments), -1 when the scope's file is refused */
+int modstore_mod_put(const char *mod, int scope, const char *key, const char *json);
+
 #ifdef __cplusplus
 }
 #endif

@@ -640,7 +640,7 @@ export class Together {
   inspect() {
     const all = [...this.mods].sort((a, b) => Number(isSystem(b)) - Number(isSystem(a)));
     const out = [];
-    let total = 0, average = 0, faults = 0, running = 0;
+    let total = 0, average = 0, faults = 0, running = 0, nativeMs = 0;
     for (const m of all) {
       const st = this.fakeStats.get(m.manifest.id) ?? {};
       const faultList = m.isStandIn ? [] : m.faults;
@@ -659,13 +659,17 @@ export class Together {
         lastBreakdown: st.lastBreakdown ?? "", heapBytes: on ? st.heapBytes ?? 0 : 0, heapLimit: on ? 64 << 20 : 0,
         gcMs: on ? st.gcMs ?? 0 : 0, gcRuns: st.gcRuns ?? 0, subscriptions: on ? st.subscriptions ?? 0 : 0,
         ui: { nodes: 0, ops: 0, ...(st.ui ?? {}) }, claims: [...(st.claims ?? [])],
+        native: st.native ? { frameMs: 0, averageMs: 0, maxMs: 0, sitesMs: 0, siteCalls: 0, totalMs: 0, on: true, ...st.native }
+          : null,
       });
+      const nat = out[out.length - 1].native;
+      if (nat) nativeMs += nat.frameMs + nat.sitesMs;
       if (on)
         total += frameMs, average += avg, running++;
       faults += out[out.length - 1].faults;
     }
     return { frame: this.primary.frame, budget: { callbackMs: 5, frameWarnMs: 2, frameFaultMs: 8, allWarnMs: 4,
-      heapBytes: 64 << 20 }, mods: out, totalMs: total, averageMs: average, faults, running };
+      heapBytes: 64 << 20 }, mods: out, totalMs: total, averageMs: average, nativeMs, faults, running };
   }
 
   byId(id) {

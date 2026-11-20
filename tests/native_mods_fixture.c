@@ -1,8 +1,18 @@
 /* A native mod for tests/test_native_mods.py, built the way the build builds one (nx2/native_mods.py): functions that
-   return what the loader must refuse, and, with FIXTURE_NEWER, an entry built for the next major version of the table. */
+   return what the loader must refuse, the storage calls (LSN 1.1) for the driver to make, and, with FIXTURE_NEWER, an entry
+   built for the next major version of the table; with FIXTURE_ANSWER, one that answers that version (a minor before this
+   header's, or after). */
 #include "longshot_native.h"
 
-#ifdef FIXTURE_NEWER
+#if defined(FIXTURE_ANSWER)
+
+LSN_EXPORT int lsn_mod_main(const LsnApi *api, LsnMod *self) {
+    if (!api) return FIXTURE_ANSWER;
+    api->log(self, LSN_LOG_INFO, "the %d.%d fixture's entry ran", FIXTURE_ANSWER >> 16, FIXTURE_ANSWER & 0xffff);
+    return LSN_OK;
+}
+
+#elif defined(FIXTURE_NEWER)
 
 /* (by hand, not LSN_MOD_MAIN: a header of the next major would answer this) */
 LSN_EXPORT int lsn_mod_main(const LsnApi *api, LsnMod *self) {
@@ -63,11 +73,39 @@ static LsnStatus not_finite(void *user, const LsnValue *args, uint32_t nargs, Ls
     return LSN_OK;
 }
 
+/* (1.1) store(scope, key, json | null): storage_set's status, as a number */
+static LsnStatus store(void *user, const LsnValue *args, uint32_t nargs, LsnValue *result) {
+    (void)user;
+    if (nargs != 3 || args[0].type != LSN_NUMBER || args[1].type != LSN_STRING) return LSN_E_FAILED;
+    result->type = LSN_NUMBER;
+    result->u.n = api->storage_set(self, (int)args[0].u.n, args[1].u.s, args[2].type == LSN_STRING ? args[2].u.s : 0);
+    return LSN_OK;
+}
+
+/* (1.1) load(scope, key, cap): [storage_get's status, the text or null, the bytes it said it needs] */
+static LsnStatus load(void *user, const LsnValue *args, uint32_t nargs, LsnValue *result) {
+    (void)user;
+    static char buf[256];
+    static LsnValue out[3];
+    if (nargs != 3 || args[0].type != LSN_NUMBER || args[1].type != LSN_STRING || args[2].type != LSN_NUMBER) return LSN_E_FAILED;
+    size_t need = 0, cap = (size_t)args[2].u.n;
+    if (cap > sizeof buf) cap = sizeof buf;
+    const LsnStatus st = api->storage_get(self, (int)args[0].u.n, args[1].u.s, buf, cap, &need);
+    out[0].type = LSN_NUMBER, out[0].u.n = st;
+    out[1].type = st == LSN_OK ? LSN_STRING : LSN_NULL, out[1].u.s = buf;
+    out[1].len = 0;
+    while (st == LSN_OK && buf[out[1].len]) out[1].len++;
+    out[2].type = LSN_NUMBER, out[2].u.n = (double)need;
+    result->type = LSN_ARRAY, result->len = 3, result->u.items = out;
+    return LSN_OK;
+}
+
 LSN_MOD_MAIN(table, mod) {
     api = table, self = mod;
     if (api->export_fn(self, "echo", echo, 0) || api->export_fn(self, "badUtf8", bad_utf8, 0) ||
         api->export_fn(self, "deep", deep, 0) || api->export_fn(self, "late", late, 0) ||
-        api->export_fn(self, "notFinite", not_finite, 0))
+        api->export_fn(self, "notFinite", not_finite, 0) || !LSN_HAS(api, storage_get) ||
+        api->export_fn(self, "store", store, 0) || api->export_fn(self, "load", load, 0))
         return LSN_E_FAILED;
     if (api->export_fn(self, "echo", echo, 0) != LSN_E_TAKEN || api->export_fn(self, "bad name", echo, 0) != LSN_E_ARGUMENT)
         return LSN_E_FAILED;

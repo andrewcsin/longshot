@@ -454,6 +454,9 @@ export declare class FakeGame {
     frameMs?: number; averageMs?: number; maxMs?: number; history?: number[]; warnings?: number; faults?: number;
     heapBytes?: number; gcMs?: number; gcRuns?: number; subscriptions?: number; ui?: { nodes?: number; ops?: number };
     claims?: string[]; lastFault?: string; lastBreakdown?: string;
+    /** A native mod's time (inspect()'s `native`; unset: null, no native code) */
+    native?: { frameMs?: number; averageMs?: number; maxMs?: number; sitesMs?: number; siteCalls?: number; totalMs?: number;
+      on?: boolean };
   }): this;
   /** What a system mod's mods.control calls asked, in order (the fake game switches nothing itself: turnOff() does). */
   readonly controls: readonly { op: "restart" | "setEnabled" | "reload"; id: string; on?: boolean }[];

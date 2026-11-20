@@ -786,7 +786,7 @@ static int run_support(Unit *u, Ctx *c) {
         return 1;
     }
     memcpy(GP(out), mine, 16);
-    HOS_WRITTEN(GP(out), 16);
+    A64_MARK(out, 16);
     COUNT(&u->answered);
     return 1;
 }

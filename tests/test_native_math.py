@@ -1202,7 +1202,7 @@ BROKEN = (("relxf: the rows' sum in another order", BROKEN_RELXF_SUM, "relxf-ker
 # support (0x817472e0)
 BROKEN_SUPPORT_TIE = ("hos_math_kernels.c", "best[0] >= best[1] ? idx[0] : idx[1]", "best[0] > best[1] ? idx[0] : idx[1]")
 BROKEN_SUPPORT_START = ("hos_math_kernels.c", "start = jump == 88 ? 4 : 3;", "start = 3;")
-BROKEN_SUPPORT_MARK = ("hos_math.c", "    HOS_WRITTEN(GP(out), 16);\n", "")
+BROKEN_SUPPORT_MARK = ("hos_math.c", "    A64_MARK(out, 16);\n", "")
 RUNS += (("support", {"HOS_MATH": "1"}), ("check-support", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "support"}))
 BROKEN += (("support: a tie of lanes 0 and 1 taken by lane 1", BROKEN_SUPPORT_TIE, "support", {"HOS_MATH": "1"}),
            ("support: the rounds start at the fourth vertex for a count of 0 mod 4", BROKEN_SUPPORT_START, "support",

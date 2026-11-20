@@ -117,7 +117,8 @@ and the rendered pages inspected. A passing integrity check alone is not a visua
 
 ## UI-only settings fixture
 
-`scripts/screenshots/menu.cpp` compiles the real `gpu/vk/vk_menu.cpp`, translation code and bundled ImGui. It calls
+`scripts/screenshots/menu.cpp` compiles the real `gpu/vk/vk_menu.cpp`, the menu's model and feature modules
+(`gpu/vk/menu_model.cpp`, `gpu/vk/menu/*.cpp`, which hold most of its rows), translation code and bundled ImGui. It calls
 its drawing function with deterministic illustrative settings and renders the resulting geometry through SDL2's
 software renderer. It uses bundled Libertinus fonts over a solid background and draws the banner's logo from `assets/longshot.png`. It does not initialize a game,
 Vulkan device, game-font loader, saved configuration or save workflow. Hardware-specific capabilities are disabled

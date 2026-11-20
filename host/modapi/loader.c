@@ -1173,6 +1173,7 @@ static void on_update(void *user, uint64_t frame) {
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
         modrt_spawn_frame();    /* (the last mod's spawns still going away: their slots freed; one load when none) */
         modrt_actor_writes_flush();   /* (its writes still pending dropped as they age: nothing when none) */
+        modrt_attach_frame();   /* (its attachments being undone, its answers taken back: a few loads when none) */
         modrt_rules_frame();
         modrt_game_events_frame();   /* (and the map, save and flag watches off: host/modapi/game_events.c) */
         return;
@@ -1197,6 +1198,7 @@ static void on_update(void *user, uint64_t frame) {
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_actor_writes_flush();   /* (the frame's writes to actors, to the game's table: host/modapi/actors.c) */
+    modrt_attach_frame();   /* (the hooks' answers, then the attachments asked and undone: host/modapi/attach.c) */
     modrt_memory_apply();   /* (the frame's memory writes, after the flags': host/modapi/memory.c) */
     modrt_audio_frame();    /* (the placed voices heard from this frame's camera, after every update listener: audio.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */

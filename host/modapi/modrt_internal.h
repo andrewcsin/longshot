@@ -855,6 +855,21 @@ void modrt_actor_player_life(ModRt *mod, int64_t life);
 /* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
 void modrt_actor_writes_mod_gone(ModRt *m);
 
+/* ---- attaching and answers (attach.c): actors.attach, detach, attached and answer over host/game/attach.h and
+   host/game/queries.h ---- */
+/* Once a frame, after the writes to actors: the hooks asked about the listed actors and their answers to the game's
+   tables, the attachments that ended freed, and the asks and clears handed to the game. A few loads with neither */
+void modrt_attach_frame(void);
+/* Whether the actor service must be watched: something is attached (it ends with its actors), or a hook is asked about
+   the listed actors */
+int modrt_attach_listing(void);
+int modrt_answer_listing(void);
+/* The actor service's poll: an actor (its handle) went (died 0) or died (1). Its attachments, as child or parent, end */
+void modrt_attach_actor_gone(uint32_t id, uint32_t generation, int died);
+/* A runtime goes (runtime.c modrt_destroy): its binds undone, its hooks gone */
+void modrt_attach_mod_gone(ModRt *m);
+void modrt_answers_mod_gone(ModRt *m);
+
 /* ---- spawning (spawn.c): actors.spawn and actors.remove over host/game/spawn.h ---- */
 
 /* At the acquire phase, after the actors' poll: what the game made of each spawn (its Promise settled with the key once

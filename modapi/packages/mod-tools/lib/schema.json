@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "488daf124c0eb7e834f171785132a00c17c49567af2f26c6b751bceb678c1ecb",
+ "schemaSha256": "4111453922599285708d365832e4dfd0e09eb8ebd285467dce7e576646004a78",
  "version": "0.1",
  "modules": [
   {
@@ -377,7 +377,7 @@
   {
    "name": "actors.write",
    "risk": "high",
-   "told": "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move and whether they are seen",
+   "told": "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told",
    "since": "0.1",
    "host": null,
    "system": false
@@ -593,8 +593,24 @@
    "kind": "function"
   },
   {
+   "name": "actors.answer",
+   "kind": "function"
+  },
+  {
+   "name": "actors.attach",
+   "kind": "function"
+  },
+  {
+   "name": "actors.attached",
+   "kind": "function"
+  },
+  {
    "name": "actors.damaged",
    "kind": "event"
+  },
+  {
+   "name": "actors.detach",
+   "kind": "function"
   },
   {
    "name": "actors.died",
@@ -1430,6 +1446,25 @@
    ]
   },
   {
+   "name": "AttachMode",
+   "values": [
+    "rotTrans",
+    "rotYOnlyTrans",
+    "scaleRotTrans",
+    "trans",
+    "transModelRot",
+    "scaleTrans"
+   ]
+  },
+  {
+   "name": "BehaviourQuery",
+   "values": [
+    "isDead",
+    "isThrown",
+    "isPutAway"
+   ]
+  },
+  {
    "name": "PadButton",
    "values": [
     "a",
@@ -1577,6 +1612,18 @@
     {
      "name": "light",
      "path": "actors.light"
+    },
+    {
+     "name": "attach",
+     "path": "actors.attach"
+    },
+    {
+     "name": "detach",
+     "path": "actors.detach"
+    },
+    {
+     "name": "attached",
+     "path": "actors.attached"
     }
    ],
    "dispose": null
@@ -3706,6 +3753,70 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "AttachOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "bone",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "offset",
+     "type": {
+      "kind": "record",
+      "name": "ActorPoint"
+     },
+     "feature": null
+    },
+    {
+     "name": "rotation",
+     "type": {
+      "kind": "record",
+      "name": "ActorAngles"
+     },
+     "feature": null
+    },
+    {
+     "name": "mode",
+     "type": {
+      "kind": "enum",
+      "name": "AttachMode"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "AnswerFilter",
+   "options": true,
+   "fields": [
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "typePrefix",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -8443,6 +8554,211 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "attach",
+     "path": "actors.attach",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.attach",
+     "params": [
+      {
+       "name": "child",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "parent",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "AttachOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "AttachOptions",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "detach",
+     "path": "actors.detach",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.detach",
+     "params": [
+      {
+       "name": "child",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "attached",
+     "path": "actors.attached",
+     "permission": "actors.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.attached",
+     "params": [
+      {
+       "name": "child",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "answer",
+     "path": "actors.answer",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.answer",
+     "params": [
+      {
+       "name": "query",
+       "type": {
+        "kind": "enum",
+        "name": "BehaviourQuery"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "filter",
+       "type": {
+        "kind": "record",
+        "name": "AnswerFilter"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "AnswerFilter",
+       "optional": false
+      },
+      {
+       "name": "fn",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "subscription"
+     },
+     "async": false,
+     "callback": 2,
+     "subscribes": true,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null,
      "handle": null,

@@ -1505,6 +1505,90 @@ rule = "actor_writes"
 value = "actors.writes"
 args = ["x0:ptr:actor"]
 
+# The mods' attachments (host/game/attach.c; docs/dev/reference/actors.md#attaching): the same entry, after
+# actors.write. A model bind is the game's own (f_808b01e0, as the action OneShotModelBindSetModelBind asks it) and is
+# made from the child's own update, as the action runs from the child's own tree: here, on the thread about to update it,
+# from the table of binds and clears the main thread published (an inline rule: one relaxed load while none is asked).
+[[site]]
+name = "actors.bind"
+doc = "A GameActor's frame begins (x0 the actor): the mods' asked binds and clears of its model bind are made"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+shape = "data"
+thread = "worker"
+rule = "actor_binds"
+value = "actors.binds"
+args = ["x0:ptr:actor"]
+
+# The mods' answers to behaviour-tree queries (host/game/queries.c; docs/dev/reference/actors.md#answers). Each is the
+# query's store of its answer, the node's actor at node +8 -> +8 -> +0x1f0: an inline table rule before it (query_answer,
+# the generalised actors.lights): for an actor a mod answered for, the mod's answer (0 or 1); for every other, the
+# game's. Off, one relaxed load. The queries run in the actors' trees, on the job threads: worker sites.
+#
+# QueryDeathIsDead (f_808541b0): x0 the node (put back after the notifier's calls, at +0x124 and +0x13c), w21 the
+# answer, stored as a byte through the node's +0x20 at +0x74.
+[[site]]
+name = "actors.answers.isDead"
+doc = "QueryDeathIsDead is about to store its answer (w21) through its node's +0x20 (x0 the node): the mods' answers stand"
+function = "f_808541b0"
+at = "before"
+offset = 0x74
+signature_offset = 0x64
+signature = "6b15011f 540004e1 f9400268 927ef508 39000115"   # (cmp w8, w21; b.ne; ldr x8, [x19]; and x8, x8, #~3; strb w21, [x8])
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isDead"
+args = ["x0:ptr:node", "w21:u32:answer"]
+guards = [
+    { offset = 0x18, signature = "f9400408 f9400508 f940f908" },   # (ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0])
+    { offset = 0x124, signature = "aa1603e0" },   # (mov x0, x22: the node back, after the notifier)
+    { offset = 0x13c, signature = "aa1603e0" },   # (mov x0, x22)
+]
+
+# QueryLiftableIsThrownState (f_82a6b220): x0 the node (put back from x20 after the notifier, at +0x100 and +0x118), w19
+# the answer
+# (active and state 6), stored as a byte at +0x8c.
+[[site]]
+name = "actors.answers.isThrown"
+doc = "QueryLiftableIsThrownState is about to store its answer (w19) through its node's +0x20 (x0 the node): the mods' answers stand"
+function = "f_82a6b220"
+at = "before"
+offset = 0x8c
+signature_offset = 0x5c
+signature = "7100191f 1a9f17e8 0a080133 f9401008 360800c8 f27ef508 54000080 39400108 6b13011f 54000301 f9401008 927ef508 39000113"   # (cmp w8, #6; cset w8, eq; and w19, w9, w8; ldr x8, [x0, #0x20]; tbz; ands; b.eq; ldrb; cmp w8, w19; b.ne; ldr x8, [x0, #0x20]; and x8, x8, #~3; strb w19, [x8]: the shortest run found once)
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isThrown"
+args = ["x0:ptr:node", "w19:u32:answer"]
+guards = [
+    { offset = 0x38, signature = "f9400408 f9400508 f940f908" },   # (the node's actor chain)
+    { offset = 0x100, signature = "aa1403e0" },   # (mov x0, x20: the node back, after the notifier)
+    { offset = 0x118, signature = "aa1403e0" },   # (mov x0, x20)
+]
+
+# QueryLiftableIsPutState (f_82a6aeb0): x19 the node (mov x19, x0 at +0x10), w1 the answer on each of the three paths
+# that meet at +0x40 (state 8, state 9 and active, or no liftable component: 0), on the way to the shared bool setter.
+[[site]]
+name = "actors.answers.isPutAway"
+doc = "QueryLiftableIsPutState is about to hand its answer (w1) to the shared setter (x19 the node): the mods' answers stand"
+function = "f_82a6aeb0"
+at = "before"
+offset = 0x40
+signature_offset = 0x30
+signature = "54000121 52800021 14000002 2a1f03e1 91008260"   # (b.ne; mov w1, #1; b +8; mov w1, wzr; add x0, x19, #0x20)
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isPutAway"
+args = ["x19:ptr:node", "w1:u32:answer"]
+guards = [
+    { offset = 0x10, signature = "aa0003f3 94000000/fc000000 94000000/fc000000" },   # (mov x19, x0; bl (the actor); bl (its liftable))
+    { offset = 0x5c, signature = "0a090101 17fffff8" },   # (and w1, w8, w9; b +0x40)
+]
+
 # The mods' lit bombs (host/game/actors.c; docs/dev/reference/actors.md#bombs). f_82b03400 is the execute of the AI query
 # QueryShootableGetState: the node (x0) names its actor at node +8 -> +8 -> +0x1f0, whose Shootable component
 # (components +0x3d0: an active bit at +0x20, the state at +0x24) it reads, and it stores the answer, a u32 in w19,

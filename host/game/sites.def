@@ -202,6 +202,16 @@ HOS_TABLE(rules_spawn, "rules.spawn", hos_rules_spawn_table)
 HOS_SITE(actors_update, "actors.update")
 HOS_TABLE(actors_writes, "actors.writes", hos_actor_writes_table)
 
+/* The mods' attachments (actors.attach): one table host/game/attach.c publishes while a bind or a clear is asked
+   (actors.bind reads it inline, at the entry of an actor's frame) */
+HOS_TABLE(actors_binds, "actors.binds", hos_actor_binds_table)
+
+/* The mods' answers to behaviour-tree queries (actors.answer): a table a query, host/game/queries.c publishes while a
+   mod answers it (each query's site reads its own inline, at the query's store of its answer) */
+HOS_TABLE(actors_answers_isDead, "actors.answers.isDead", hos_query_dead_table)
+HOS_TABLE(actors_answers_isThrown, "actors.answers.isThrown", hos_query_thrown_table)
+HOS_TABLE(actors_answers_isPutAway, "actors.answers.isPutAway", hos_query_put_table)
+
 /* The mods' lit bombs (actors.light): one table host/game/actors.c publishes for a few frames after a light
    (actors.light reads it inline, at QueryShootableGetState's answer) */
 HOS_TABLE(actors_lights, "actors.lights", hos_actor_lights_table)

@@ -304,6 +304,12 @@ export const services = {
   // (spawning: checked at the call, made at the next frame's poll, its Promise settled with the list's key: game._spawn)
   "actors.spawn": (game, actor, promise) => game._spawn(actor, promise),
   "actors.remove": (game, key) => game._spawnRemove(key),
+  // (attaching: checked at the call, made at the next frame, as host/modapi/attach.c over host/game/attach.c: game._attach)
+  "actors.attach": (game, child, parent, options) => game._attach(child, parent, options),
+  "actors.detach": (game, child) => game._detach(child),
+  "actors.attached": (game, child) => game._attached(child),
+  // (a behaviour-tree query answered: the hook kept, asked about the listed actors at each frame: game._answer)
+  "actors.answer": (game, query, filter, cb) => game._answer(query, filter, cb),
 
   // the content stage (lib/fake-content.js): called only from the content module's realm, which declares into its plan;
   // the mod's own script is refused before it gets here (ContextError: contexts ["content"])
@@ -363,6 +369,9 @@ export const REWARDS_PER_MOD = 4096;
 export const REWARD_HANDLES = 0x100000;   // (a reward's handle id is above it: rules.remove tells the two apart)
 export const ACTOR_WRITES_PER_MOD = 64;
 export const SPAWN_PER_MOD = 16;   // (a mod's actors spawned or waiting at once: host/modapi/spawn.c)
+export const ATTACH_PER_MOD = 16;  // (a mod's actors attached at once: host/modapi/attach.c)
+export const ANSWER_HOOKS_PER_MOD = 8;   // (a mod's answer hooks at once)
+export const ANSWER_ACTORS = 32;   // (actors a hook is asked about a frame)
 export const SPAWN_RATE = 8;       // (spawn calls a mod makes in 60 frames)   // (actors written a frame by one mod: host/modapi/actors.c)
 export function checkReward(what, rule) {
   const bad = (message) => {

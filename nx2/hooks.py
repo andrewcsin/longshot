@@ -198,6 +198,18 @@ RULES = {
                          TABLE_ANSWER % {"fn": "hos_rules_spawn_life", "params": "uint64_t, uint64_t, uint32_t",
                                          "out": "value",
                                          "call": "c->x[%(target)s], c->x[%(cell)s], (uint32_t)c->x[%(value)s]"}),
+    # An actor about to be updated on its own thread (actor: the actor), with the mods' asked attachments: a table. Off,
+    # one relaxed load; on, the host's C (host/game/attach.c hos_actor_binds) makes this actor's asked clear and bind of
+    # its model bind, the game's own calls, here on the actor's thread (docs/dev/reference/actors.md#attaching)
+    "actor_binds": ("table", {"actor": "x"},
+                    TABLE_CALL % {"fn": "hos_actor_binds", "params": "uint64_t", "call": "c->x[%(actor)s]"}),
+    # A behaviour-tree query's answer about to be stored for its node (node: the node; answer: the game's answer, a u32
+    # or a byte's value), with the mods' answers to that query: a table. Off, one relaxed load; on, the host's C
+    # (host/game/queries.c hos_query_answer) answers for the node's actor: the mod's answer for an actor a mod answered
+    # for, the game's own for every other (docs/dev/reference/actors.md#answers). The generalised actor_lights
+    "query_answer": ("table", {"node": "x", "answer": "w"},
+                     TABLE_ANSWER % {"fn": "hos_query_answer", "params": "uint64_t, uint32_t", "out": "answer",
+                                     "call": "c->x[%(node)s], (uint32_t)c->x[%(answer)s]"}),
     "reward_rules_drop": ("table", {"drop": "x", "info": "x"},
                           TABLE_CALL % {"fn": "hos_rewards_drop", "params": "uint64_t, uint64_t",
                                         "call": "c->x[%(drop)s], c->x[%(info)s]"}),

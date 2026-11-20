@@ -53,6 +53,7 @@ struct Texture {
     nvn_texdesc d{};
     nvn_texlayout L{};
     int nvn_format = 0;       // the format it was made for
+    uint64_t serial = 0;      // (longshot, RX_VK_TEX_PREP) the NVN texture's initialization it was made for (nvn_tex::serial)
     // contents
     bool uploaded = false;    // from guest memory, as of upload_gen
     uint64_t upload_gen = 0;
@@ -143,6 +144,10 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling);
 /// light. The host's announcements: a texture the game made, and one it released (any thread)
 void texture_ahead_made(const nvn_tex* t);
 void texture_ahead_gone(const nvn_tex* t);
+/// (longshot, smoothness, RX_VK_TEX_PREP: tex_prep.h) A texture's first upload prepared on worker threads as the game makes it:
+/// the host's announcements (the game's threads), as texture_ahead_made / gone's
+void texture_prep_made(const nvn_tex* t);
+void texture_prep_gone(const nvn_tex* t);
 /// Once a game frame, with the frame's draws: the next frame's allowance, and the list of textures drawn kept
 void texture_ahead_frame(int64_t draws);
 /// In a submission's recording (its uploads have their command buffer), before its commands: what the allowance lets through

@@ -31,7 +31,9 @@ def main():
     actual += "\n" + tex[start:tex.index(";", start) + 1] + "\n"
     # The actual gather, publication and command-buffer request. Decoder shaders are outside this cache fixture.
     stop = astc.index("    const uint64_t limit =", astc.index("    const uint64_t staged ="))
-    actual += "\n" + astc[:stop] + "    consume(cmd); return true;\n}\n"
+    # (RX_VK_TEX_PREP's `lead`, set before the cut, is read by the decoder's dispatch after it)
+    used = "    (void)lead;\n" if "    uint64_t lead = 0;\n" in astc[:stop] else ""
+    actual += "\n" + astc[:stop] + used + "    consume(cmd); return true;\n}\n"
     cpu = block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty) {")
     start = cpu.index("                    if (!some) continue;")
     start = cpu.index("\n", start) + 1

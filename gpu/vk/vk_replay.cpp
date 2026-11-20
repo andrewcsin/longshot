@@ -3137,6 +3137,7 @@ bool tex_pages_any(uint64_t gpu, uint64_t size) {
 void texture_created_of(const nvn_tex* t) {
     tex_pages_add(t, +1);
     texture_ahead_made(t);   // (longshot, RX_VK_TEX_AHEAD: it may be made and uploaded before its first draw)
+    texture_prep_made(t);   // (longshot, RX_VK_TEX_PREP: its first upload prepared on a worker)
 }
 uint64_t fence();
 // ---- (longshot, diagnostics) RX_VK_LOG_RB_WRITERS=1 (with RX_VK_LOG_READBACK_WAITS=1 for a line a wait) ----
@@ -7007,6 +7008,7 @@ void texture_released_of(const nvn_tex* t) {
     if (!t) return;
     tex_pages_add(t, -1);
     texture_ahead_gone(t);
+    texture_prep_gone(t);   // (RX_VK_TEX_PREP: its prepared first upload, if any, let go)
     if (!async_on()) {
         // (after the stopped work that may use it, when it goes on. The lock is held_mu, only while queues are
         // stopped: sync_order_mu, taken on every release, would make the thread finalizing textures (OptimizeChangeBank) wait

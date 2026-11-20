@@ -29,6 +29,8 @@
 #include <map>
 #include <optional>
 #include <deque>
+#include <condition_variable>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -64,6 +66,7 @@
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
 #include "astc_reuse.h"
+#include "tex_prep.h"
 #include "drawn_writeback.h"
 #include "vram_compact.h"
 #include "commit_room.h"
@@ -1060,25 +1063,28 @@ struct LevelGeo {
     unsigned tile_h, tile_d;    // block height / depth (log2 GOBs)
     uint64_t swizzled;          // bytes of one layer of it in the storage
 };
-LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image's; the storage's is level + skip)
+/// (gl: the storage's level. From the description alone: RX_VK_TEX_PREP's workers have no Texture)
+LevelGeo level_geo_of(const nvn_texdesc& d, VkImageType type, int block_w, int block_h, int bpb, uint32_t gl) {
     LevelGeo g{};
-    const uint32_t gl = level + tex.skip;
-    g.offset = host->tex_level_offset(&tex.d, gl);
-    const uint32_t w0 = std::max(1u, tex.d.width);
-    const uint32_t h0 = tex.type == VK_IMAGE_TYPE_1D ? 1 : std::max(1u, tex.d.height);
-    const uint32_t d0 = tex.type == VK_IMAGE_TYPE_3D ? std::max(1u, tex.d.depth) : 1;
+    g.offset = host->tex_level_offset(&d, gl);
+    const uint32_t w0 = std::max(1u, d.width);
+    const uint32_t h0 = type == VK_IMAGE_TYPE_1D ? 1 : std::max(1u, d.height);
+    const uint32_t d0 = type == VK_IMAGE_TYPE_3D ? std::max(1u, d.depth) : 1;
     g.w = std::max(1u, w0 >> gl);
     g.h = std::max(1u, h0 >> gl);
     g.d = std::max(1u, d0 >> gl);
-    g.tw = (g.w + tex.block_w - 1) / tex.block_w;
-    g.th = (g.h + tex.block_h - 1) / tex.block_h;
+    g.tw = (g.w + block_w - 1) / block_w;
+    g.th = (g.h + block_h - 1) / block_h;
     g.td = g.d;
-    host->tex_level_tiles(&tex.d, gl, &g.tile_h, &g.tile_d);
-    const uint64_t gobs_x = ((uint64_t)g.tw * tex.bpb + 63) / 64;
+    host->tex_level_tiles(&d, gl, &g.tile_h, &g.tile_d);
+    const uint64_t gobs_x = ((uint64_t)g.tw * bpb + 63) / 64;
     const uint64_t rows_y = (g.th + (8ull << g.tile_h) - 1) >> (3 + g.tile_h);
     const uint64_t slices = (g.td + (1ull << g.tile_d) - 1) >> g.tile_d;
     g.swizzled = gobs_x * rows_y * slices * (512ull << (g.tile_h + g.tile_d));
     return g;
+}
+LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image's; the storage's is level + skip)
+    return level_geo_of(tex.d, tex.type, tex.block_w, tex.block_h, tex.bpb, level + tex.skip);
 }
 
 /// The guest bytes [gpu, gpu + n) in host memory: in place when contiguous, else copied into scratch
@@ -1142,6 +1148,46 @@ bool overlaps(const Ranges* dirty, uint64_t a, uint64_t b) {
     return false;
 }
 
+// ---- (longshot, smoothness) RX_VK_TEX_PREP: a texture's first upload prepared on worker threads as the game makes it
+// (tex_prep.h says why and what makes it exact; the workers are further down, beside unswizzle_upload) ----
+int prep_mode() {
+    static const int m = [] {
+        const char* e = getenv("RX_VK_TEX_PREP");
+        const bool set = e && *e;
+        const int v = tex_prep::mode(set ? atoi(e) : -1, usable_cpus());
+        if (!set)
+            logf("vk: textures prepared on workers: %s (%u usable CPUs: on with 8 or fewer; RX_VK_TEX_PREP=1 or 0 says either way)",
+                 v ? "on" : "off", usable_cpus());
+        return v;
+    }();
+    return m;
+}
+struct Prep {
+    uint64_t serial = 0, gpu = 0, total = 0;
+    tex_prep::Kind kind = tex_prep::Kind::none;
+    nvn_texdesc d{};
+    uint32_t layers = 0, levels = 0;
+    int bpb = 0, block_w = 1, block_h = 1;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    uint8_t* map = nullptr;
+    uint64_t bytes = 0;
+    uint64_t hash = 0;     // (tex_prep::hash_storage of the storage it was made from, | 1: as blocks_hash keeps it)
+    uint64_t stride = 0;   // (ASTC: a layer's, in the buffer)
+    std::vector<tex_prep::Sub> subs;   // (the CPU route's levels and layers)
+    int64_t made_ms = 0;
+    uint64_t value = 0;    // (used: the submission whose copies read it)
+    Prep() = default;
+    Prep(const Prep&) = delete;
+    Prep& operator=(const Prep&) = delete;
+    ~Prep();
+};
+using PrepPtr = std::unique_ptr<Prep>;
+/// (the check, RX_VK_TEX_PREP=2) an ASTC texture's staged layers against the storage as the route reads it
+void prep_check_astc(const Prep& p, const Texture& tex, uint64_t total, uint64_t tail0, uint64_t tail);
+thread_local const Prep* prep_astc_in = nullptr;   // (upload_inner hands upload_astc_gpu the worker's buffer, if it is to read it)
+thread_local bool prep_astc_used = false;   // (upload_astc_gpu read its blocks from the worker's buffer)
+
 /// The view of one level the ASTC decoder writes: every layer, or one (layer)
 VkImageView astc_level_view(Texture* tex, uint32_t level, uint32_t layer) {
     if (layer == ~0u) return astc_target_view(tex, level);
@@ -1184,6 +1230,8 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     HT_SCOPE("texture upload_astc_gpu");
 #endif
     astc_fail = nullptr;
+    const Prep* const prep = prep_astc_in;   // (RX_VK_TEX_PREP: upload_inner's, for a first whole upload whose bytes hashed the same)
+    prep_astc_used = false;
     if (tex.type != VK_IMAGE_TYPE_2D || tex.samples != VK_SAMPLE_COUNT_1_BIT || !astc_ready()) {
         astc_fail = "not a 2D image the GPU decoder takes";
         return false;
@@ -1204,23 +1252,36 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         astc_fail = "layer stride too large";
         return false;
     }
-    const uint64_t stride = (tail + alignment - 1) & ~(alignment - 1);
-    const uint64_t staged = (layers.size() - 1) * stride + tail;
-    const Staging s = staging(staged, alignment);
-    if (!s.buffer) {
-        astc_fail = "no staging memory for its ASTC blocks";
-        return false;
+    uint64_t stride = (tail + alignment - 1) & ~(alignment - 1);
+    // (RX_VK_TEX_PREP: a worker laid its layers out whole, a layer every prep->stride bytes, from the bytes the first upload has
+    // just hashed the same: read from there, `lead` bytes into each layer, with nothing staged or copied here)
+    uint64_t lead = 0;
+    Staging s{};
+    if (prep && !dirty && layers.size() == tex.layers && prep->layers == tex.layers && prep->stride == layer_size &&
+        prep->total == total && prep->buffer && prep->bytes >= (uint64_t)tex.layers * layer_size) {
+        s = {prep->buffer, 0, prep->map, prep->alloc};
+        stride = prep->stride, lead = tail0;
+        prep_astc_used = true;
+        st_bytes += (int64_t)((layers.size() - 1) * stride + tail);   // (the blocks the decoder reads, as the staged ones count)
+        if (prep_mode() >= 2) prep_check_astc(*prep, tex, total, tail0, tail);
+    } else {
+        const uint64_t staged = (layers.size() - 1) * stride + tail;
+        s = staging(staged, alignment);
+        if (!s.buffer) {
+            astc_fail = "no staging memory for its ASTC blocks";
+            return false;
+        }
+        std::vector<uint8_t> scratch;
+        for (size_t k = 0; k < layers.size(); k++) {
+            const uint64_t at = (uint64_t)layers[k] * layer_size + tail0;
+            const uint64_t n = at < total ? std::min(tail, total - at) : 0;
+            uint8_t* dest = s.data + k * stride;
+            if (n) std::memcpy(dest, guest_bytes(tex.gpu + at, n, scratch), n);
+            if (n < tail) std::memset(dest + n, 0, tail - n);
+        }
+        flush_mapped_range(s.allocation, s.offset, staged);   // (encoded blocks read by the GPU decoder, not necessarily coherent)
+        st_bytes += (int64_t)staged;
     }
-    std::vector<uint8_t> scratch;
-    for (size_t k = 0; k < layers.size(); k++) {
-        const uint64_t at = (uint64_t)layers[k] * layer_size + tail0;
-        const uint64_t n = at < total ? std::min(tail, total - at) : 0;
-        uint8_t* dest = s.data + k * stride;
-        if (n) std::memcpy(dest, guest_bytes(tex.gpu + at, n, scratch), n);
-        if (n < tail) std::memset(dest + n, 0, tail - n);
-    }
-    flush_mapped_range(s.allocation, s.offset, staged);   // (encoded blocks read by the GPU decoder, not necessarily coherent)
-    st_bytes += (int64_t)staged;
     VkCommandBuffer cmd = upload_cmd();
     const uint64_t limit = dev.props.limits.maxStorageBufferRange;
     const uint64_t chunk_texels = astc_chunk_texels();
@@ -1232,6 +1293,8 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
          "astc decode + BC re-encode (never put off: a layer array, or over 1024x1024)"}};
     // (closed and opened again around an upload chunk's flush: a span across it would count the CPU's wait as GPU time)
     const char* const span_label = kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0];
+    // (the blocks the decoder reads, staged here or laid out by a worker: RX_VK_TEX_PREP)
+    const uint64_t staged = (layers.size() - 1) * stride + tail;
     std::optional<GprofSpan> span;
     span.emplace(cmd, span_label);
     span->bytes = staged;
@@ -1259,7 +1322,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         // views one layer, and the cost is a few more dispatches on every GPU, never a longer submission)
         const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
                          (!chunk_texels || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
-        const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
+        const bool repack = (lead + off) % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
         // (a level the small scratch holds: bc_small_layers() layers a run through it; a resized one has its own scratch)
         const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= kBcSmallDim && g.h <= kBcSmallDim;
         // (and no longer than the upload chunk holds: RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
@@ -1283,7 +1346,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
             while (!repack && k1 < layers.size() && k1 - k0 < run && k1 - k0 < max_layers &&
                    layers[k1] == layers[k1 - 1] + 1) ++k1;
             const uint32_t n = (uint32_t)(k1 - k0);
-            const uint64_t from = k0 * stride + off;
+            const uint64_t from = k0 * stride + lead + off;
             VkDescriptorBufferInfo bi{s.buffer, s.offset + from, (n - 1) * stride + bytes};
             if (repack) {
                 const Staging mip = staging(bytes, alignment);
@@ -1641,7 +1704,7 @@ uint64_t gpu_owned_since(uint64_t gpu, uint64_t n) {
 // (longshot, smoothness) What a frame's uploads cost by the way they went: when a frame's uploads take over 50 ms (the stutters at
 // area loads and in walking: 180-360 ms frames of 250-450 MB), one log line of the routes
 // (ASTC on the GPU, unswizzled on the GPU, on the CPU), their count, MB and ms, and the slowest textures
-enum UpRoute { UP_ASTC, UP_GPU, UP_CPU, UP_COUNT };
+enum UpRoute { UP_ASTC, UP_GPU, UP_CPU, UP_ASTC_PREP, UP_CPU_PREP, UP_COUNT };
 thread_local int up_route = UP_CPU;
 struct UpStat { int64_t n = 0, bytes = 0, ns = 0; };
 UpStat up_frame[UP_COUNT];
@@ -1657,7 +1720,8 @@ void upload_frame_report() {
     static int logged;
     if (ns >= 50000000 && logged < 300) {
         logged++;
-        static const char* names[UP_COUNT] = {"ASTC on the GPU", "unswizzled on the GPU", "on the CPU"};
+        static const char* names[UP_COUNT] = {"ASTC on the GPU", "unswizzled on the GPU", "on the CPU",
+                                              "ASTC on the GPU, staged by a worker", "unswizzled by a worker"};
         char line[900];
         int k = snprintf(line, sizeof line, "vk: a frame's uploads took %.0f ms:", ns / 1e6);
         for (int r = 0; r < UP_COUNT; r++)
@@ -1887,6 +1951,335 @@ void unswizzle_upload(std::span<uint8_t> dest, std::span<const uint8_t> src, uin
     Tegra::Texture::UnswizzleTexture(dest, src, bpb, width, height, depth, tile_h, tile_d, 0);
 }
 
+
+// ---- (longshot, smoothness) RX_VK_TEX_PREP's workers and the first upload's use of what they made (tex_prep.h) ----
+// RX_VK_TEX_PREP=1: on; =2 also does each first upload today's way and compares (a check). RX_VK_TEX_PREP_MB: the room the
+// prepared buffers have together (512 MB of host memory); RX_VK_TEX_PREP_THREADS: the workers (tex_prep::workers)
+Prep::~Prep() {
+    if (buffer) destroy_buffer(buffer, alloc);
+}
+int64_t prep_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+uint64_t prep_room() {
+    static const uint64_t room = (uint64_t)(getenv("RX_VK_TEX_PREP_MB") ? std::max(16, atoi(getenv("RX_VK_TEX_PREP_MB"))) : 1024) << 20;
+    return room;
+}
+struct PrepCounts {
+    int64_t announced, for_cpu, for_astc, prepared, bytes, ns, failed, used_cpu, used_cpu_bytes, used_astc, used_astc_bytes,
+        late, differed, live_kept, shape, unused, gone, aged, room, queue_full, checked, check_bad, hash_ns, hash_bytes;
+} prep_n{};
+// (never destroyed: the workers are detached and wait on them to the end, and a buffer freed after the allocator at the process's
+// exit would fault)
+std::mutex& prep_mu = *new std::mutex;   // (the workers' queue, what is pending, the ready ones, the retired ones, the counts)
+std::condition_variable& prep_cv = *new std::condition_variable;
+std::deque<nvn_tex>& prep_jobs = *new std::deque<nvn_tex>;
+std::unordered_set<uint64_t>& prep_pending = *new std::unordered_set<uint64_t>;     // (serials queued or being prepared)
+std::unordered_set<uint64_t>& prep_cancelled = *new std::unordered_set<uint64_t>;   // (of those: finalized, or uploaded without it, meanwhile)
+tex_prep::Ready<PrepPtr>& prep_ready = *new tex_prep::Ready<PrepPtr>(prep_room());
+std::vector<PrepPtr>& prep_retired = *new std::vector<PrepPtr>;   // (used by a recording: freed once its submission is done)
+// (the workers begin once the renderer has presented: the game makes textures before the device and its allocator exist, and a
+// worker's first buffer then read a null allocator, a crash at start-up. prep_mu)
+bool prep_go = false;
+unsigned prep_threads = 0;
+
+/// The format as tex_prep::kind_of looks at it
+tex_prep::Format prep_format(int nvn_format) {
+    tex_prep::Format f;
+    const VkFormatInfo fi = vk_format(nvn_format);
+    if (fi.format == VK_FORMAT_UNDEFINED) return f;
+    f.bpb = nvn_block_size(nvn_format, &f.block_w, &f.block_h);
+    f.known = f.bpb > 0;
+    f.astc = fi.astc;
+    f.depth = is_depth_format(fi.format);
+    int from = 0;
+    widened(fi.format, &from);
+    f.widened = from != 0;
+    return f;
+}
+tex_prep::Kind prep_kind(const nvn_tex& t) {
+    uint64_t avail = 0;
+    const uint8_t* live = t.gpu && t.gpu < tex_prep::kGuestLimit ? host->gpu_ptr(t.gpu, &avail) : nullptr;
+    return tex_prep::kind_of(prep_format(t.d.format), t.d.target, t.d.flags, t.d.samples, t.d.depth, t.gpu, t.L.size,
+                             live && avail >= t.L.size);
+}
+/// A worker's: the texture's storage copied once, hashed, and laid out for its route in a buffer of its own. Null when it
+/// cannot be (its shape, no memory)
+PrepPtr prep_make(const nvn_tex& t, tex_prep::Kind kind) {
+    const tex_prep::Format f = prep_format(t.d.format);
+    const uint64_t total = t.L.size;
+    auto p = std::make_unique<Prep>();
+    p->serial = t.serial, p->gpu = t.gpu, p->total = total, p->kind = kind, p->d = t.d;
+    p->layers = tex_prep::layers_of(t.d.target, t.d.depth);
+    p->levels = tex_prep::levels_of(t.d.levels, t.d.width, t.d.height);
+    p->bpb = f.bpb, p->block_w = f.block_w, p->block_h = f.block_h;
+    uint64_t read_end = total;   // (what the routes read: the CPU route's last span may run past the storage's end)
+    if (kind == tex_prep::Kind::astc) {
+        const uint64_t align = std::max<uint64_t>(256, dev.props.limits.minStorageBufferOffsetAlignment);
+        if (!tex_prep::astc_layout(total, p->layers, t.L.layer_size, align, &p->stride, &p->bytes)) return nullptr;
+    } else {
+        uint64_t out = 0;
+        for (uint32_t gl = 0; gl < p->levels; gl++) {
+            const LevelGeo g = level_geo_of(t.d, VK_IMAGE_TYPE_2D, f.block_w, f.block_h, f.bpb, gl);
+            for (uint32_t layer = 0; layer < p->layers; layer++) {
+                tex_prep::Sub sub;
+                sub.level = gl, sub.layer = layer;
+                sub.src_off = g.offset + (uint64_t)layer * t.L.layer_size;
+                if (sub.src_off >= total) continue;   // (as the CPU route: nothing of it in the storage, not uploaded)
+                sub.span = std::max<uint64_t>(g.swizzled, 1);
+                sub.tw = g.tw, sub.th = g.th, sub.td = g.td, sub.tile_h = g.tile_h, sub.tile_d = g.tile_d;
+                sub.out = tex_prep::place(out), sub.out_bytes = (uint64_t)g.tw * g.th * g.td * f.bpb;
+                out = sub.out + sub.out_bytes;
+                read_end = std::max(read_end, sub.src_off + sub.span);
+                p->subs.push_back(sub);
+            }
+        }
+        if (p->subs.empty() || !out) return nullptr;
+        p->bytes = tex_prep::place(out);
+    }
+    uint64_t avail = 0;
+    const uint8_t* live = host->gpu_ptr(t.gpu, &avail);
+    if (!live || avail < total) return nullptr;
+    void* m = nullptr;
+    if (!create_buffer_cached(p->bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, p->buffer,
+                              p->alloc, &m, false) || !m) {
+        p->buffer = VK_NULL_HANDLE, p->alloc = nullptr;
+        return nullptr;
+    }
+    p->map = (uint8_t*)m;
+    // (one copy of the storage: the hash and the layout are made from the same bytes, whatever the game does meanwhile)
+    static thread_local std::vector<uint8_t> copy;
+    copy.resize(read_end);
+    std::memcpy(copy.data(), live, total);
+    if (read_end > total) std::memset(copy.data() + total, 0, read_end - total);
+    p->hash = tex_prep::hash_storage(total, [&](uint64_t at, uint64_t) { return (const uint8_t*)copy.data() + at; }) | 1;
+    if (kind == tex_prep::Kind::astc) {
+        std::memcpy(p->map, copy.data(), total);
+        if (p->bytes > total) std::memset(p->map + total, 0, p->bytes - total);
+    } else {
+        for (const tex_prep::Sub& sub : p->subs)
+            unswizzle_upload(std::span<uint8_t>(p->map + sub.out, sub.out_bytes), std::span<const uint8_t>(copy.data() + sub.src_off, sub.span),
+                             (u32)f.bpb, sub.tw, sub.th, sub.td, sub.tile_h, sub.tile_d);
+    }
+    flush_mapped_range(p->alloc, 0, p->bytes);
+    if (copy.capacity() > (64ull << 20)) std::vector<uint8_t>().swap(copy);   // (a big one's copy not kept by the thread)
+    p->made_ms = prep_now_ms();
+    return p;
+}
+void prep_worker() {
+    helper_thread_start();
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   // (the game's threads and the renderer's first)
+#endif
+    for (;;) {
+        nvn_tex t;
+        {
+            std::unique_lock lk(prep_mu);
+            prep_cv.wait(lk, [] { return prep_go && !prep_jobs.empty(); });
+            t = prep_jobs.front();
+            prep_jobs.pop_front();
+            if (prep_cancelled.erase(t.serial)) {
+                prep_pending.erase(t.serial);
+                continue;
+            }
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        PrepPtr p = prep_make(t, prep_kind(t));
+        const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<PrepPtr> out;   // (freed after the lock)
+        std::lock_guard lk(prep_mu);
+        prep_pending.erase(t.serial);
+        prep_n.ns += ns;
+        if (!p) {
+            prep_n.failed++;
+        } else if (prep_cancelled.erase(t.serial)) {
+            out.push_back(std::move(p));
+        } else {
+            prep_n.prepared++, prep_n.bytes += (int64_t)p->total;
+            const int64_t before = prep_ready.dropped_for_room();
+            // (read before the call: its arguments are evaluated in no set order, and the moved Item may be made first. Read in
+            // the call, p->made_ms read a null p, a crash on the first texture prepared: clang, right to left)
+            const uint64_t bytes = p->bytes;
+            const int64_t made_ms = p->made_ms;
+            prep_ready.add(t.serial, bytes, made_ms, std::move(p), out);
+            prep_n.room += prep_ready.dropped_for_room() - before;
+        }
+    }
+}
+/// The first upload's: the worker's buffer for this texture (taken out), or null. One not ready yet is let go (counted late)
+PrepPtr prep_take(const Texture& tex) {
+    PrepPtr p;
+    std::lock_guard lk(prep_mu);
+    if (prep_ready.take(tex.serial, &p)) return p;
+    if (prep_pending.count(tex.serial)) prep_cancelled.insert(tex.serial), prep_n.late++;
+    return nullptr;
+}
+/// After the first upload: a buffer a recording read waits for its submission, the others go now
+void prep_release(PrepPtr p, bool used) {
+    if (!p) return;
+    if (!used) return;   // (never read by the GPU)
+    p->value = rec_value;
+    std::lock_guard lk(prep_mu);
+    prep_retired.push_back(std::move(p));
+}
+void prep_count(int64_t PrepCounts::*f, int64_t v = 1);
+struct PrepHold {
+    PrepPtr p;
+    bool used = false;
+    ~PrepHold() {
+        if (p && !used) prep_count(&PrepCounts::unused, 1);   // (reused instead, written since, its shape, ...)
+        prep_release(std::move(p), used);
+    }
+};
+void prep_count(int64_t PrepCounts::*f, int64_t v) {
+    std::lock_guard lk(prep_mu);
+    prep_n.*f += v;
+}
+/// The storage as the first upload's routes read it (as submitted), hashed as the workers hashed theirs (| 1)
+uint64_t prep_read_hash(const Texture& tex, uint64_t total) {
+    const auto t0 = std::chrono::steady_clock::now();
+    static thread_local std::vector<uint8_t> scratch;
+    const uint64_t h = tex_prep::hash_storage(total, [&](uint64_t at, uint64_t n) { return guest_bytes(tex.gpu + at, n, scratch); }) | 1;
+    std::lock_guard lk(prep_mu);
+    prep_n.hash_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    prep_n.hash_bytes += (int64_t)total;
+    return h;
+}
+void prep_check_bad(const Texture& tex, const char* what, uint32_t level, uint32_t layer) {
+    static std::atomic<int> told{0};
+    prep_count(&PrepCounts::check_bad);
+    if (told++ < 20)
+        logf("vk: textures prepared: #%u %#llx %ux%u x%u NVN %#x %s level %u layer %u: the worker's bytes DIFFER from the "
+             "upload's own", tex.id, (unsigned long long)tex.gpu, tex.width, tex.height, tex.layers, tex.nvn_format, what, level,
+             layer);
+}
+void prep_check_astc(const Prep& p, const Texture& tex, uint64_t total, uint64_t tail0, uint64_t tail) {
+    std::vector<uint8_t> scratch, want(tail);
+    for (uint32_t layer = 0; layer < tex.layers; layer++) {
+        const uint64_t at = (uint64_t)layer * p.stride + tail0;   // (p.stride is the route's layer size)
+        const uint64_t n = at < total ? std::min(tail, total - at) : 0;
+        if (n) std::memcpy(want.data(), guest_bytes(tex.gpu + at, n, scratch), n);
+        if (n < tail) std::memset(want.data() + n, 0, tail - n);
+        prep_count(&PrepCounts::checked);
+        if (std::memcmp(want.data(), p.map + (uint64_t)layer * p.stride + tail0, tail)) prep_check_bad(tex, "ASTC", 0, layer);
+    }
+}
+/// The CPU route's first upload of a prepared texture: true when every level and layer the image takes was copied from the
+/// worker's buffer (recorded); false: nothing recorded, the route goes on as before
+bool prep_cpu_upload(Prep& p, Texture& tex, uint64_t total) {
+    if (p.kind != tex_prep::Kind::cpu || p.total != total || p.gpu != tex.gpu || tex.type != VK_IMAGE_TYPE_2D || tex.sparse ||
+        tex.astc || tex.bc || p.bpb != tex.bpb || p.block_w != tex.block_w || p.block_h != tex.block_h ||
+        p.layers != tex.layers || tex.levels + tex.skip > p.levels) {
+        prep_count(&PrepCounts::shape);
+        return false;
+    }
+    {   // (the storage one run of guest memory, as the worker read it: the route's reads are then all as submitted)
+        uint64_t avail = 0;
+        if (!host->gpu_ptr(tex.gpu, &avail) || avail < total) {
+            prep_count(&PrepCounts::shape);
+            return false;
+        }
+    }
+    // (each level and layer the route would upload, found among the worker's with the same geometry)
+    std::vector<VkBufferImageCopy> copies;
+    std::vector<const tex_prep::Sub*> used;
+    bool live_kept = false;
+    for (uint32_t level = 0; level < tex.levels; level++) {
+        const LevelGeo g = level_geo(tex, level);
+        for (uint32_t layer = 0; layer < tex.layers; layer++) {
+            const uint64_t src_off = g.offset + (uint64_t)layer * tex.L.layer_size;
+            if (src_off >= total) continue;
+            const tex_prep::Sub* sub = nullptr;
+            for (const tex_prep::Sub& x : p.subs)
+                if (x.level == level + tex.skip && x.layer == layer) { sub = &x; break; }
+            if (!sub || sub->src_off != src_off || sub->span != std::max<uint64_t>(g.swizzled, 1) || sub->tw != g.tw ||
+                sub->th != g.th || sub->td != g.td || sub->tile_h != g.tile_h || sub->tile_d != g.tile_d) {
+                prep_count(&PrepCounts::shape);
+                return false;
+            }
+            // (a level running past the storage's end: the route reads what is inside it from guest memory as it is)
+            if (tex_prep::runs_past(*sub, total) && memory_has_shadow(tex.gpu + src_off, total - src_off)) live_kept = true;
+            VkBufferImageCopy c{};
+            c.bufferOffset = sub->out;
+            c.bufferRowLength = g.tw * tex.block_w;
+            c.bufferImageHeight = g.th * tex.block_h;
+            c.imageSubresource = {tex.aspect, level, layer, 1};
+            c.imageExtent = {g.w, std::min(g.h, g.th * (uint32_t)tex.block_h), g.d};
+            copies.push_back(c);
+            used.push_back(sub);
+        }
+    }
+    if (copies.empty()) return false;
+    switch (tex_prep::judge(p.hash, prep_read_hash(tex, total), live_kept)) {
+    case tex_prep::Use::differs: prep_count(&PrepCounts::differed); return false;
+    case tex_prep::Use::live_read_kept: prep_count(&PrepCounts::live_kept); return false;
+    case tex_prep::Use::take: break;
+    }
+    if (prep_mode() >= 2) {   // (the check: today's read and unswizzle of each, against the worker's)
+        std::vector<uint8_t> scratch, ref;
+        for (const tex_prep::Sub* sub : used) {
+            const uint8_t* src;
+            if (sub->src_off + sub->span <= total) {
+                src = guest_bytes(tex.gpu + sub->src_off, sub->span, scratch);
+            } else {
+                scratch.assign(sub->span, 0);
+                host->gpu_read(tex.gpu + sub->src_off, scratch.data(), total - sub->src_off);
+                src = scratch.data();
+            }
+            ref.resize(sub->out_bytes);
+            unswizzle_upload(std::span<uint8_t>(ref.data(), sub->out_bytes), std::span<const uint8_t>(src, sub->span), (u32)tex.bpb,
+                             sub->tw, sub->th, sub->td, sub->tile_h, sub->tile_d);
+            prep_count(&PrepCounts::checked);
+            if (std::memcmp(ref.data(), p.map + sub->out, sub->out_bytes)) {
+                prep_check_bad(tex, "unswizzled", sub->level, sub->layer);
+                return false;
+            }
+        }
+    }
+    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
+    vkCmdCopyBufferToImage(upload_cmd(), p.buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)copies.size(), copies.data());
+    uint64_t bytes = 0;
+    for (const tex_prep::Sub* sub : used) bytes += sub->out_bytes;
+    st_bytes += (int64_t)bytes;
+    std::lock_guard lk(prep_mu);
+    prep_n.used_cpu++, prep_n.used_cpu_bytes += (int64_t)total;
+    return true;
+}
+/// Once a present (texture_frame): the buffers whose copies are done, the ones prepared and never taken for 2 minutes, the log
+void prep_frame(uint64_t completed) {
+    if (!prep_mode()) return;
+    std::vector<PrepPtr> out;   // (freed after the lock)
+    std::lock_guard lk(prep_mu);
+    if (!prep_go) prep_go = true, prep_cv.notify_all();   // (the device and its allocator are there now)
+    for (size_t i = 0; i < prep_retired.size();) {
+        if (prep_retired[i]->value <= completed) {
+            out.push_back(std::move(prep_retired[i]));
+            prep_retired[i] = std::move(prep_retired.back());
+            prep_retired.pop_back();
+        } else {
+            i++;
+        }
+    }
+    prep_n.aged += prep_ready.age(prep_now_ms(), 300000, out);   // (5 minutes: 46 % of the asset MB are first drawn over 5 s after)
+    static uint64_t frames = 0;
+    if (++frames % 600) return;
+    static PrepCounts last{};
+    if (!std::memcmp(&last, &prep_n, sizeof last)) return;
+    last = prep_n;
+    logf("vk: textures prepared (RX_VK_TEX_PREP=%d, %u workers): %lld announced (%lld for the CPU route, %lld ASTC), %lld prepared "
+         "(%.0f MB, %.0f ms of the workers), %lld not; first uploads from them: unswizzled %lld (%.0f MB), ASTC staged %lld (%.0f MB) "
+         "(the replay hashed %.0f MB for them in %.0f ms); not taken: not ready in time %lld, written since %lld, a live read "
+         "kept %lld, shape %lld (taken and not used, decoded ASTC reused included: %lld); let go: finalized %lld, room %lld, aged %lld, queue full %lld; %zu waiting, %zu ready"
+         " (%.0f MB)%s",
+         prep_mode(), prep_threads, (long long)prep_n.announced, (long long)prep_n.for_cpu, (long long)prep_n.for_astc,
+         (long long)prep_n.prepared, prep_n.bytes / 1048576.0, prep_n.ns / 1e6, (long long)prep_n.failed, (long long)prep_n.used_cpu,
+         prep_n.used_cpu_bytes / 1048576.0, (long long)prep_n.used_astc, prep_n.used_astc_bytes / 1048576.0,
+         prep_n.hash_bytes / 1048576.0, prep_n.hash_ns / 1e6, (long long)prep_n.late, (long long)prep_n.differed,
+         (long long)prep_n.live_kept, (long long)prep_n.shape, (long long)prep_n.unused, (long long)prep_n.gone, (long long)prep_n.aged,
+         (long long)prep_n.room, (long long)prep_n.queue_full, prep_jobs.size(), prep_ready.size(), prep_ready.bytes() / 1048576.0,
+         prep_mode() >= 2 ? (prep_n.check_bad ? "; CHECK: some DIFFERED" : "; check: all the same") : "");
+}
+
 /// An image no upload takes, whatever memory there is: its upload fails every time, and it is not tried again
 bool upload_never(const Texture& tex) {
     return !tex.gpu || tex.samples != VK_SAMPLE_COUNT_1_BIT || !tex.guest_size ||
@@ -1915,11 +2308,33 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                  (unsigned long long)tex.first_seen);
         }
     }
+    // (RX_VK_TEX_PREP: an upload of the whole storage takes what a worker made of it, if any; used only where the bytes read
+    // now hash the same, else let go as the hold ends)
+    PrepHold prep;
+    if (prep_mode() && !dirty && tex.serial) prep.p = prep_take(tex);   // (a whole upload: the first, or one made again over it)
+    prep_astc_used = false;
     if (tex.astc) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
     }
-    if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
+    prep_astc_in = nullptr;
+    if (tex.astc && prep.p && prep.p->kind == tex_prep::Kind::astc && prep.p->gpu == tex.gpu) {
+        // (the hash reuse_upload has just made of the bytes as submitted, or made here: the worker's or not)
+        const uint64_t h = tex.blocks_hash ? tex.blocks_hash : prep_read_hash(tex, total);
+        if (h == prep.p->hash) prep_astc_in = prep.p.get();
+        else prep_count(&PrepCounts::differed);
+    }
+    const bool astc_ok = tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty));
+    prep_astc_in = nullptr;
+    if (astc_ok) {
+        if (prep_astc_used) {
+            prep.used = true, up_route = UP_ASTC_PREP;
+            std::lock_guard lk(prep_mu);
+            prep_n.used_astc++, prep_n.used_astc_bytes += (int64_t)total;
+        }
+        return true;
+    }
+    prep.used = prep.used || prep_astc_used;   // (a failed ASTC upload may have recorded dispatches reading it)
     up_route = UP_CPU;
     if (tex.bc) return false;   // (no CPU path into BC3)
     // (the GPU's unswizzle reads guest memory as it is: not where the capture kept the storage as it was at its submit)
@@ -1934,6 +2349,11 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     const int out_bpb = tex.astc ? 4 : widen_from ? (widen_from == 3 ? 4 : widen_from == 6 ? 8 : 16) : src_bpb;
     const uint32_t copy_layers = tex.type == VK_IMAGE_TYPE_3D ? 1 : tex.layers;
     const VkImageAspectFlags aspect = tex.aspect;
+    // (RX_VK_TEX_PREP: the levels and layers a worker unswizzled, copied from its buffer: nothing read or unswizzled here)
+    if (prep.p && !prep.used && !linear && !widen_from && prep_cpu_upload(*prep.p, tex, total)) {
+        prep.used = true, up_route = UP_CPU_PREP;
+        return true;
+    }
     std::vector<VkBufferImageCopy> copies;
     std::vector<uint8_t> scratch, lin;
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -2352,7 +2772,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     PROF_EXACT();   // (texture_get's slow path: PROF_TEXGET samples the rest)
     auto tex = std::make_unique<Texture>();
     Texture& x = *tex;
-    x.gpu = t->gpu, x.d = t->d, x.L = t->L, x.nvn_format = t->d.format;
+    x.gpu = t->gpu, x.d = t->d, x.L = t->L, x.nvn_format = t->d.format, x.serial = t->serial;
     x.guest = host->gpu_guest(t->gpu);
     x.guest_size = t->L.size;
     x.astc = astc, x.block_w = bw, x.block_h = bh, x.bpb = bpb;
@@ -2899,6 +3319,9 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     } else {
         tex = it->second.get();
     }
+    // (RX_VK_TEX_PREP: the newest initialization of its storage, whose prepared buffer a whole upload takes: the game makes a
+    // texture again at the same storage and shape when an area is visited again, and that image is then uploaded whole)
+    tex->serial = t->serial;
     return texture_touch(tex, for_sampling);
 }
 
@@ -3006,6 +3429,39 @@ void ahead_learn(const Texture& tex) {
         ahead_n.late++;   // (known, and its first draw came before it was prepared)
 }
 }  // namespace
+void texture_prep_made(const nvn_tex* t) {
+    if (!prep_mode() || !t) return;
+    const tex_prep::Kind kind = prep_kind(*t);
+    if (kind == tex_prep::Kind::none) return;
+    static std::once_flag started;
+    std::call_once(started, [] {
+        static const int asked = getenv("RX_VK_TEX_PREP_THREADS") ? atoi(getenv("RX_VK_TEX_PREP_THREADS")) : 0;
+        prep_threads = tex_prep::workers(asked, usable_cpus());
+        for (unsigned i = 0; i < prep_threads; i++) std::thread(prep_worker).detach();
+        logf("vk: textures prepared: %u worker(s) prepare the first uploads of the textures the game makes (RX_VK_TEX_PREP=%d, "
+             "%llu MB of room)", prep_threads, prep_mode(), (unsigned long long)(prep_room() >> 20));
+    });
+    std::lock_guard lk(prep_mu);
+    prep_n.announced++;
+    (kind == tex_prep::Kind::astc ? prep_n.for_astc : prep_n.for_cpu)++;
+    if (prep_jobs.size() >= 20000) {   // (the oldest waiting let go)
+        prep_cancelled.erase(prep_jobs.front().serial);
+        prep_pending.erase(prep_jobs.front().serial);
+        prep_jobs.pop_front();
+        prep_n.queue_full++;
+    }
+    prep_jobs.push_back(*t);
+    prep_pending.insert(t->serial);
+    prep_cv.notify_one();
+}
+void texture_prep_gone(const nvn_tex* t) {
+    if (!prep_mode() || !t) return;
+    std::vector<PrepPtr> out;   // (freed after the lock: never read by the GPU)
+    std::lock_guard lk(prep_mu);
+    if (prep_pending.count(t->serial)) prep_cancelled.insert(t->serial), prep_n.gone++;
+    PrepPtr p;
+    if (prep_ready.take(t->serial, &p)) prep_n.gone++, out.push_back(std::move(p));
+}
 void texture_ahead_made(const nvn_tex* t) {
     if (!ahead_on() || !t || !ahead_wanted(t->d, t->gpu, t->L.size)) return;
     std::lock_guard lk(ahead_mu);
@@ -5074,6 +5530,7 @@ void texture_frame(uint64_t completed) {
     }
     completed_value = completed;
     texture_complete_writes(completed);
+    prep_frame(completed);   // (RX_VK_TEX_PREP: the workers' buffers the GPU is done with, the old ones, the log line)
     frame_no++;
     drawn_writeback_frame();
     reuse_retire_frame();

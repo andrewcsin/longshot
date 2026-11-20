@@ -535,6 +535,16 @@ def build_fixture(cxx, temp):
         between(tex, "/// (longshot-amd) scratch [0, w) x [0, h), layers [0, n), blitted",
                 "\n/// The scratch for the upload recording now:"),
         block(tex, "struct LevelGeo {") + ";",
+    ])
+    if "LevelGeo level_geo_of(" in tex:   # (RX_VK_TEX_PREP: level_geo is level_geo_of on the texture's fields, as the workers use it)
+        prod.extend(["using nvn_texdesc = TexDesc;\nusing VkImageType = int;", block(tex, "LevelGeo level_geo_of(")])
+    if "thread_local const Prep* prep_astc_in" in tex:   # (RX_VK_TEX_PREP: no worker's buffer here, so the staged path runs)
+        prod.append("struct Prep {\n    uint32_t layers = 0;\n    uint64_t stride = 0, total = 0, bytes = 0;\n"
+                    "    VkBuffer buffer = VK_NULL_HANDLE;\n    uint8_t* map = nullptr;\n    VmaAllocation alloc = nullptr;\n};\n"
+                    "thread_local const Prep* prep_astc_in = nullptr;\nthread_local bool prep_astc_used = false;\n"
+                    "int prep_mode() { return 0; }\n"
+                    "void prep_check_astc(const Prep&, const Texture&, uint64_t, uint64_t, uint64_t) {}")
+    prod.extend([
         block(tex, "LevelGeo level_geo("),
         "using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;",
         block(tex, "bool overlaps("),

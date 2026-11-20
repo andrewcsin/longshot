@@ -83,6 +83,18 @@ Texture tex;
 uint32_t px_h=2, th=2, level=0, layer=0, y0=0;
 VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
 std::vector<VkBufferImageCopy> copies;
+// (RX_VK_TEX_PREP's names upload_astc_gpu reads: no worker's buffer is handed to it here, so its staged path runs as before)
+struct Prep {
+    uint32_t layers = 0;
+    uint64_t stride = 0, total = 0, bytes = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint8_t* map = nullptr;
+    VmaAllocation alloc = nullptr;
+};
+thread_local const Prep* prep_astc_in = nullptr;
+thread_local bool prep_astc_used = false;
+int prep_mode() { return 0; }
+void prep_check_astc(const Prep&, const Texture&, uint64_t, uint64_t, uint64_t) {}
 /* ACTUAL */
 
 void cpu(uint64_t n, uint8_t pattern) {

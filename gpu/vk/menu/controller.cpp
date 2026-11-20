@@ -102,7 +102,16 @@ MENU_MODULE(controller) {
               .text = [](int) { return std::string(vibration_cell()); },   // (its cell: what plays the controller now)
               .hint = hn_vibration_test,   // (its help line: the same, in words; every one, for the help's height)
               .on_activate = MENU_HOOK(menu_rumble_test),
-              .verb = "Test"}, menu::before("@Controls").order(202));
+              .verb = "Test"}, menu::before("@Controls").order(202))
+        // (RenHDrum's HD Haptics for a DualSense it plays: host/rumble_renhdrum.c, HOS_OPT_DS_HD_HAPTICS)
+        .row({.key = "dualsense_hd_haptics",
+              .label = "DualSense HD Haptics",
+              .help = "A DualSense also taps its speaker and kicks back on L2 and R2 while you hold them, from the game's "
+                      "vibration, with deeper heavy hits. Off: its fine haptics alone, as before.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.ds_hd_haptics,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::before("@Controls").order(203));
 }
 
 } // namespace mkwvk

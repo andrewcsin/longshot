@@ -27,6 +27,12 @@ The game sends a value per side: a low and a high band, an amplitude and a frequ
 | Basic | Every pad's motors |
 | Off | Nothing |
 
+DualSense HD Haptics (`dualsense_hd_haptics=`, on by default, `HOS_OPT_DS_HD_HAPTICS`) is RenHDrum's for a DualSense
+it plays: its speaker taps (channel 1 of the cable's sound card, or Opus inside Bluetooth report `0x36`) and a held L2 or
+R2 kicks back (`rh_ds_triggers`, effects blocks through SDL's `SendGamepadEffect` on the cable, inside `0x36` over
+Bluetooth), the motors' heavy hits a little deeper. Off: the speaker at 0, the triggers released and Bluetooth's plain
+`0x32`, as RenHDrum 0.4 played.
+
 Vibration strength (`rumble_strength=`, 25 to 200 %) applies to every backend. RenHDrum
 ([`host/rumble_renhdrum.c`](../../../host/rumble_renhdrum.c), source in
 [`third_party/renhdrum`](../../../third_party/renhdrum)) is loaded by full path from beside the game (`renhdrum.dll`,

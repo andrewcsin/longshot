@@ -52,8 +52,8 @@ build, which downloads only what is missing or changed. How players turn them on
   `libxess.dll` is there.
 - On Linux both fetch flags only say there is nothing to fetch: AMD publishes no Linux FSR 4 runtime (a Vulkan
   `amd_fidelityfx_upscaler_vk.so` put beside the game stands in), and there is no XeSS for Linux.
-- `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the environment or a
-  `HOS_ENV_FILE` file. `RX_VK_DLSS_DIR` is the one path `longshot_env.txt` takes ([switches](switches.md#longshot_envtxt)).
+- `RX_VK_DLSS_DIR`, `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the
+  environment (Steam's launch options) or a `HOS_ENV_FILE` file ([switches](switches.md#longshot_envtxt)).
 - Never put NGX's core, `_nvngx.dll`, beside the game: it comes with NVIDIA's driver. Without `nvngx_dlssg.dll` in a
   folder above, frame generation takes the driver's own copy, which may be older (one that makes 1 frame at most, or
   refuses every set).

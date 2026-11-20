@@ -23,15 +23,17 @@ stands in for a menu row overrides it for that run only; the options file keeps 
 ### longshot_env.txt
 
 - One `NAME=VALUE` a line. `#` starts a note, on a line of its own or after a value and a space. A UTF-8 BOM is fine.
-- Players pass this file around, so it only takes the game's own names (`RX_`, `HOS_`, `LONGSHOT_`, `EDEN_`, `NVN_`,
-  `SDL_`) and **no paths**. Left out:
+- Players pass this file around, so it only takes the game's own names (`RX_`, `HOS_`, `EDEN_`, `NVN_`, `SDL_`, and of
+  the `LONGSHOT_` names only the game's, `LONGSHOT_NO_AV1_NOTICE`, not the builder's) and **no paths**. Left out:
   - any value with a `/`, `\`, drive letter or `~`;
   - switches ending in `_FILE` or `_DIR`, and those that write files or press buttons on a timer (`HOS_INPUT_SCRIPT`,
     `HOS_INPUT_LIVE`, `RX_VK_MENU_SCRIPT`, `RX_VK_SHOTS`, `RX_VK_DUMP`, `HOS_CRASH_TEST` and others: `env_line_allowed`
-    in `host/hos_main.c`);
-  - `HOS_ENV_FILE`, `HOS_CONTROL_PEER_SID` and SDL's library overrides.
+    in `host/hos_main.c`), and every dump switch (any name with `_DUMP` in it);
+  - SDL's switches that write files (`*_SAVE_FRAMES`, the `disk` audio driver);
+  - `HOS_ENV_FILE`, `HOS_CONTROL_PEER_SID`, `HOS_PGO` and SDL's library overrides.
 
-  The one path it takes is `RX_VK_DLSS_DIR`'s, a folder on this PC (not a network share).
+  `RX_VK_DLSS_DIR` is a path too, so it is left out: the game's `ngx` folder and `%LOCALAPPDATA%\Longshot\ngx` or
+  `$XDG_DATA_HOME/longshot/ngx` need no switch; set it in the environment (Steam's launch options) or a `HOS_ENV_FILE` file.
 - The file `HOS_ENV_FILE` names has none of these limits: use it for a scripted or A/B run, so the player's file stays as
   it is. `HOS_OPTIONS_FILE=<path>` does the same for the options file (set in the environment or the `HOS_ENV_FILE` file).
 - Lines left out are logged as `env: longshot_env.txt: <name> left out (...)`.

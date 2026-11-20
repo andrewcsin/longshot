@@ -665,6 +665,10 @@ int restbl_sarc_put(const uint8_t *base, size_t base_n, RestblPut *puts, int npu
     size_t nout = 0;
     for (size_t i = 0; i < b.n; i++) outv[nout++] = &b.v[i];
     for (size_t i = 0; i < nadded; i++) outv[nout++] = &added[i];
+    /* (room past base and the puts for what the archive's own layout adds: each member's padding to its alignment, which a
+       member grown before it moves, and an added member's table entry and name) */
+    for (size_t i = 0; i < nout; i++) inputs += outv[i]->align - 1;
+    for (size_t i = 0; i < nadded; i++) inputs += 16 + ((strlen(added[i].name) + 4) & ~(size_t)3);
     if (arc_write(outv, nout, b.key, b.version, limit < inputs ? limit : inputs, out, out_n)) result = RESTBL_MERGED;
 done:
     free(b.v);

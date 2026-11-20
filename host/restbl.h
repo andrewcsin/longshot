@@ -108,7 +108,8 @@ int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, in
    or whose hash another member's name has.
    Each put's status says which. Returns RESTBL_MERGED with the archive (malloc'd), RESTBL_NOTHING when no put changes it,
    RESTBL_UNREADABLE when base is not an archive this can take, RESTBL_TOO_LARGE when the result would be over limit or
-   larger than base and the puts together, or cannot be a SARC archive */
+   larger than base and the puts together (with each member's padding to its alignment, and an added member's table entry
+   and name), or cannot be a SARC archive */
 enum { RESTBL_PUT_NOT = 0, RESTBL_PUT_REPLACED = 1, RESTBL_PUT_ADDED = 2, RESTBL_PUT_SAME = 3 };
 typedef struct {
     const char *name;        /* in: the member's path inside the archive */

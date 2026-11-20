@@ -20,5 +20,5 @@ payload = "Stopping"
 doc = """The player turned the mod off in the Mods tab while the game runs, or turned off a mod it needs: the last \
 callback of this instance, after which everything it made ends (subscriptions, timers, its UI, claims, rules, input, \
 the camera) and its interpreter is freed. Writes asked here are not made. Storage and settings stay: keep what should \
-outlive it there. Not fired when the mod stops for its faults, at a dev-mode reload (`dev.reloading` is), or when the \
-game quits."""
+outlive it there. Not fired when the mod stops for its faults, at a reload (`dev.reloading` is), or when the game \
+quits."""

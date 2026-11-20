@@ -16,11 +16,11 @@ no DOM, no CSS, no class components, no context, no portals, no suspense, and no
 
 ## A first HUD
 
-`mod.json` (the HUD reads Link, so it needs `state.read`):
+`mod.json` (a HUD needs `ui.hud`, and this one reads Link, so it needs `state.read` too):
 
 ```json
 { "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.tsx",
-  "permissions": ["state.read"], "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"] }
+  "permissions": ["state.read", "ui.hud"], "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"] }
 ```
 
 `tsconfig.json` is [the guide's](scripting.md#typescript-settings), with the two lines that tell the type
@@ -223,8 +223,8 @@ Each surface needs its permission in `mod.json`: `ui.hud` for a HUD or a World, 
 for a settings page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
 every call does; the game refuses the batch too. A mod that only sometimes shows a surface can list it in
 `optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
-mounts. A settings page is drawn in the mod's page of the Mods tab, under its [declared settings](settings.md); there the
-Up and Down keys (and the controller) move its focus, Left and Right change a `Choice`, `Slider` or `Toggle`, Enter
+mounts. A settings page opens from a line of the mod's page in the Mods tab, beside its
+[declared settings](settings.md), and is drawn in their place; there the Up and Down keys (and the controller) move its focus, Left and Right change a `Choice`, `Slider` or `Toggle`, Enter
 presses, and Esc goes back to the generated rows. A `TextInput` or a `Keybind` on a settings page is shown but typed
 into only in a window, for now.
 
@@ -241,7 +241,7 @@ A HUD root is shown **with the game's own HUD**: while the game hides its HUD (a
 hiding of its 2D layer), the mods' HUD roots are hidden too, as the hearts are, and shown again with them. A root that
 must stay, a speedrun timer or a recording overlay, is mounted with `hideWithGame: false`:
 
-```ts
+```tsx
 mount(<Hud region="top-right"><Timer /></Hud>, { hideWithGame: false });
 ```
 
@@ -299,20 +299,24 @@ close it: Esc does.
 
 ## World: labels over the world
 
-```ts
+```tsx
 import { list } from "longshot/actors";
 import { Column, Progress, Text, World, mount } from "longshot/ui";
 
 const [enemy] = list({ type: "Enemy_Octorok" });
-mount(
-  <World at={enemy.actor} offset={{ x: 0, y: 1.5, z: 0 }} maxDistance={40}>
-    <Column align="center">
-      <Text size="small" weight="bold">Octorok</Text>
-      <Progress value={enemy.life} max={enemy.maxLife} width={120} />
-    </Column>
-  </World>,
-);
+if (enemy && enemy.life !== null && enemy.maxLife !== null) {
+  mount(
+    <World at={enemy.actor} offset={{ x: 0, y: 1.5, z: 0 }} maxDistance={40}>
+      <Column align="center">
+        <Text size="small" weight="bold">Octorok</Text>
+        <Progress value={enemy.life} max={enemy.maxLife} width={120} />
+      </Column>
+    </World>,
+  );
+}
 ```
+
+(`life` and `maxLife` are null for an actor that has none, or when they could not be read.)
 
 A `World` root is drawn over the game's picture, centred above where its point is on the screen (its bottom edge's
 middle on the point), the same size at any distance, and under the HUD. **The game places it each frame, with no script

@@ -124,7 +124,7 @@ doc = "The game's state as a whole, in one game frame. Frozen."
 fields = [
   { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
   { name = "mode", type = "GameMode", doc = "What the game is doing." },
-  { name = "map", type = "string?", doc = "The current map's name from Longshot's name list; null on the title screen." },
+  { name = "map", type = "string?", doc = "The current map's name: the game's own name of it until Longshot's name list exists; null on the title screen." },
   { name = "age", type = "Age?", doc = "Link's age; null on the title screen." },
   { name = "timeOfDay", type = "Hours?", doc = "The time of day in the game; null on the title screen.", feature = "game.state.timeOfDay" },
 ]

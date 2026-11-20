@@ -5,7 +5,7 @@ and compare: a map begins and finishes loading, the game asks for a save, a flag
 paused or runs again. Another,
 `textShown`, is a [filter](reference.md#textshown) over the texts the game shows; it is in the API and the fake game,
 not yet in the game. Every one needs `state.read` (`textShown`: `state.write`). The [reference](reference.md) has each
-signature; [map-journal](../../modapi/examples/map-journal) uses four of them.
+signature; [map-journal](../../modapi/examples/map-journal) uses every one of them.
 
 ```ts
 import { flagChanged, mapLoaded, mapLoading, saveWriting } from "longshot/game";
@@ -59,8 +59,9 @@ mod's pause tells `game: true` with `paused` still true.
 
 ```ts
 import { paused } from "longshot/game";
+import log from "longshot/log";
 
-paused.on((e) => { if (e.game) timer.stop(); else if (!e.paused) timer.start(); });
+paused.on((e) => { if (e.game) log.info("the pause menu is open"); else if (!e.paused) log.info("playing again"); });
 ```
 
 - It is read from the game's **pause manager**, the one its pause menu, its loads and its events ask
@@ -111,7 +112,7 @@ if (has("game.textShown"))
 
 ## In the fake game
 
-[`longshot-mod test`](scripting.md) runs all four. What a test scripts:
+[`longshot-mod test`](scripting.md) runs them all. What a test scripts:
 
 | The game | In a test |
 |---|---|
@@ -120,4 +121,5 @@ if (has("game.textShown"))
 | The title screen | `game.toTitle()`: the next load's `from` is `null` |
 | A save | `game.saveGame(slot)`: `saveWriting` at the next frame |
 | A flag changes | `game.setFlag(name, value)`: `flagChanged` at the next frame, for a listener that named it; set the flag before the mod starts, or `on()` refuses the name, as the game does |
+| The game's pause | `game.setGamePaused(true)` (and `false`): `paused` with `game: true` (`false`) at the next frame; `state().mode` is set apart, with `game.setState` |
 | A text shown | `game.allowTextShown()` before the first frame, then `game.showText(text)`: the filters run at the next frame, and `game.texts` has `{ frame, text, shown }` |

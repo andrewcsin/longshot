@@ -7,7 +7,7 @@ name = "gfx"
 since = "0.1"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders the renderer runs as a pass over the \
 picture at a point the mod names. A shader sees the picture and its params, nothing else, and nothing reads its output \
-back. The world layer and models come later."""
+back. Shapes drawn inside the scene are its world layer, `gfx.world`; models come later."""
 
 [[function]]
 name = "effect"

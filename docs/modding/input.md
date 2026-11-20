@@ -37,7 +37,7 @@ if (turbo.held()) { /* ... */ }
 - The key is the setting's value: what the player picks in the mod's settings page (the `Keybind` element's names: `F6`,
   `A`, `Num1`, `Space`...), or the `default`. `pad` is a controller button or a chord, `PadButton` names joined with `+`
   (`"l+r"`, `"minus+rs"`, in any case); the action is held while the key is down or every button of the chord is. A mod
-  has at most 16 actions at once.
+  has at most 16 actions at once, and the mods 64 together (`LimitError`).
 - `pressed` and `released` fire once a frame at the most, after `update`, on the frame the action changed.
 - `action("turbo", { consume: true })` (needs `input.write`) keeps the chord's buttons from the game while the chord
   holds the action, so ZL+ZR for turbo does not also make Link do something. The key never reaches the game either way: Longshot's
@@ -96,7 +96,8 @@ press("zl", { seconds: 2 });       // held for two seconds
 ```
 
 The button is added to what the player holds from the next time the game reads the controller, for its seconds of real
-time (0.01 to 60), the control bridge's press for mods. At most 64 presses a frame (`LimitError`). A mod that stops takes
+time (0.01 to 60), the control bridge's press for mods. At most 64 presses a frame from one mod, and 256 held at once
+by the mods together (`LimitError`). A mod that stops takes
 its presses (and its rumble) with it.
 
 ## Rumble
@@ -107,7 +108,7 @@ rumble({ strength: 0.4, seconds: 0.15 });
 ```
 
 Played on the player's controller over the game's own rumble (which comes back after it), scaled by the player's Vibration
-setting, so nothing when they turned it off. Strength 0 to 1, 0.01 to 2 seconds; more than 10 a second from one mod are
+setting, so nothing when they turned it off. Strength 0 to 1 (0.5 left out), 0.01 to 2 seconds (0.2 left out); more than 10 a second from one mod are
 dropped, not refused.
 
 ## The mouse: pointer capture

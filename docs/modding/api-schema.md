@@ -28,6 +28,11 @@ fake game with `longshot-mod test`.
 > Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/worker`) are modules the host ships as
 > JavaScript, `modapi/together/runtime.js`, over `host/modapi/together.c`, `net.c` and `worker.c`
 > ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)).
+>
+> Around the API: the game compiles a mod's TypeScript as it loads it (`host/modapi/ts.c` over `host/ts`, oxc 0.157.0),
+> trusts its system mods by their files' hash (`system.c`), reloads mods as their files change (`watch.c`) and runs a
+> mod's tests in its test mode (`testing.c`). The first three are in [docs/dev/reference/mods.md](../dev/reference/mods.md)
+> and [system mods](system-mods.md), the test mode in [testing](testing.md).
 
 ## Layout
 
@@ -37,7 +42,7 @@ modapi/                                  the modding API, apart from the game's 
   generate.py                            the generator: python -I modapi/generate.py [--check]
   packages/api/                          @longshot/api: package.json + longshot.d.ts (generated)
   packages/mod-tools/                    @longshot/mod-tools: the longshot-mod command and the fake game
-    bin/longshot-mod.js                  the command: build, test, check, pack
+    bin/longshot-mod.js                  the command: test, check, pack, types, dev, lint... (tools.md); no build
     lib/schema.json                      the fake game's copy of the schema (generated)
     lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
     lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
@@ -47,8 +52,13 @@ modapi/                                  the modding API, apart from the game's 
     lib/compile.js, ts-hooks.js          TypeScript: oxc-transform with the game's options; the mod's tsc for check
     lib/source-maps.js                   the fake game's twin of host/modapi/sourcemap.c (Node's SourceMap)
     lib/check.js, pack.js                longshot-mod check and pack
+    lib/game-test.js                     longshot-mod test --game: the same tests in the real game (testing.md)
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
   ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
+  behaviour/runtime.js, *.d.ts           longshot/behaviour (scripted components), in JavaScript (behaviour.md)
+  testing/runner.js                      the test runner of the game's test mode (testing.md): no module of the API
+  system/<name>/                         the system mods the build ships: discord, mod-inspector (system-mods.md)
+  native/longshot_native.h               the C interface of native mods (native.md)
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
 host/modapi/longshot_api.h               the host's bindings (generated)
@@ -75,6 +85,10 @@ host/modapi/audio.c, audio_mix.c         longshot/audio: the services and placed
 host/modapi/claims.c                     claims at run time (spec 9.8): camera, input.pad; the Mods tab's note
 host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
+host/modapi/ts.c                         TypeScript compiled as a module loads (host/ts, oxc), its cache in modcache/js
+host/modapi/system.c, system_mods.h      the system mods: their trust by the hash of their files (system_mods.h generated)
+host/modapi/watch.c                      hot reload: the mods folder watched, its changes applied at the acquire phase
+host/modapi/testing.c, testing_js.h      the game's test mode (--mod-tests; testing_js.h generated)
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 host/modapi/memory.c, hooks.c           the unsafe tier: longshot/memory and longshot/romfs, longshot/hooks over the mods' own
                                          site slots (host/game/modsites.c; docs/modding/unsafe.md)
@@ -125,6 +139,9 @@ schema and run the generator.
 | `docs/modding/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
 | `host/modapi/ui_js.h` | `modapi/ui/runtime.js` as a C string (`modui_js_source`), naming the source's own SHA-256 (`MODUI_JS_SOURCE_SHA256`) |
 | `host/modapi/together_js.h`, `modapi/packages/mod-tools/lib/together-runtime.js` | `modapi/together/runtime.js` the same way (`modtogether_js_source`) |
+| `host/modapi/behaviour_js.h`, `modapi/packages/mod-tools/lib/behaviour-runtime.js` | `modapi/behaviour/runtime.js` the same way (`modbehaviour_js_source`) |
+| `host/modapi/testing_js.h`, `modapi/packages/mod-tools/lib/testing-runtime.js` | `modapi/testing/runner.js`, the game's test runner, the same way (`modtesting_js_source`) |
+| `host/modapi/system_mods.h` | The system mods the build ships (`modapi/system/<name>/`): each one's name, the hash of its files and its manifest's `system` defaults, and the local endpoints they declare (`modrt_system_ipc`). Made from `modapi/system/`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
 | `modapi/packages/mod-tools/lib/ui-runtime.js` | The same source, for the fake game, with a line naming where it comes from |
 
 The generator also checks that both packages' `version` is the API's `major.minor`.
@@ -210,12 +227,13 @@ named exports, the object the default). The fake game does the same in the mod's
 -1); the prelude does not freeze it (it freezes itself). The guide for authors is [Mods' UI](ui.md).
 
 A second source, `modapi/together/runtime.js` (made into `host/modapi/together_js.h` and `lib/together-runtime.js`),
-makes `longshot/mods`, `longshot/net` and `longshot/worker`, in a mod's runtime or a worker's. It is called with
+makes `longshot/mods`, `longshot/net`, `longshot/ipc` and `longshot/worker`, in a mod's runtime or a worker's. A third,
+`modapi/behaviour/runtime.js`, makes `longshot/behaviour` ([behaviour.md](behaviour.md)). It is called with
 `native`, `modtogether_js_define`'s object (`host/modapi/together.c`, with `worker.c`'s and `net.c`'s members; the list
 is in [mods together](mods-together.md#for-contributors)), and `api`, `{ longshot }`. `ui_module.c` picks the source by
 the specifier (`longshot/ui...` is the UI's). Such a module's `[[module]]` also names its `guide` (the page of
-`docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `worker`, answered by
-`host/modapi/services.c`) and the `permissions` its members check (so the permission table lists them).
+`docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `ipc`, `ipc.connect`,
+`worker`, answered by `host/modapi/services.c`) and the `permissions` its members check (so the permission table lists them).
 
 Each namespace is a file named after it (`game.flags.toml`), with functions, events and constants:
 
@@ -610,7 +628,9 @@ list.
 `on_frame` (100):
 
 1. The game's save moments (`modstore_frame`), then the player's answers to the permission prompt (`modrt_perms_frame`);
-   a mod that waited for a grant, or one in the start queue, starts (one a frame, in the resolver's load order).
+   a mod that waited for a grant, or one in the start queue, starts (one a frame, in the resolver's load order); in the
+   game's test mode, a mod's test runner starts or ends (`modrt_tests_frame`, [testing.md](testing.md)). With a mod
+   running, a write of Link's life is kept before anything reads it (`modrt_writes_frame`).
 2. The frame begins (`modrt_frame_begin`), the UI's events of the last frame (`modui_frame_begin`), and the API's
    Promises settled since (`modrt_promises_settle`, `permissions.request`'s).
 3. `game.frame` (0), `storage.save.loaded` (1), then the timers due (`modrt_timers_frame`: `time.after`, `time.every`,
@@ -619,15 +639,17 @@ list.
 `on_update` (110):
 
 4. `game.update` (2), `items.checked` and `items.granted` (3, 4), the actors' poll and `actors.removed`, `spawned`,
-   `died`, `lifted`, `thrown`, `dropped` (5 to 10), then `actors.damaged` (11), then what the mods' worker sites recorded since the last frame, to their listeners (`modrt_hooks_frame`,
-   [unsafe.md](unsafe.md)).
+   `died`, `lifted`, `thrown`, `dropped` (5 to 10), then `actors.damaged` (11); `actors.spawn`'s Promises settled from
+   what the game made since (`modrt_spawn_frame`); then what the mods' worker sites recorded since the last frame, to
+   their listeners (`modrt_hooks_frame`, [unsafe.md](unsafe.md)).
 5. `settings.changed` (12) and `permissions.changed` (13), for each mod on its own.
 6. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (14 to 16), then the
    pad's filters, and what the game reads until the next frame (`modrt_input_frame`).
 7. Mods together (`modtogether_frame`): calls between mods and their answers, mods' events, registries, the network and
    workers.
-8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`), the memory writes
-   (`modrt_memory_apply`), the placed sounds heard from this frame's camera (`modrt_audio_frame`) and the data rules'
+8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`), the writes to actors
+   (`modrt_actor_writes_flush`), the answers and the attachments asked and undone (`modrt_attach_frame`), the memory
+   writes (`modrt_memory_apply`), the placed sounds heard from this frame's camera (`modrt_audio_frame`) and the data rules'
    table for the game (`modrt_rules_frame`).
 9. `dev.reloading` (17) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (18) and the Mods tab's switches
    (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)).
@@ -635,11 +657,12 @@ list.
     `game.mapLoaded` (19, 20), `game.saveWriting` (21), `game.flagChanged` (22) and `game.paused` (23). Last, so what their listeners write
     is made at the next frame's writes, and a UI change drawn from the next frame.
 11. The frame's end and the Mods tab's numbers, the reap of the mods that stopped, input settled again without them
-    (`modrt_input_settle`), and the UI's snapshot (`modui_frame_end`).
+    (`modrt_input_settle`), the UI's snapshot (`modui_frame_end`) and the world layer's list (`modrt_world_frame_end`).
 
-With no mod running, `on_update` looks at the Mods tab's switches (a mod turned on starts at the next frame) and
-otherwise only gives back what the last mod left: the UI's snapshots, the game's own controller read and mouse, the
-actors' site, the rules' table and the moments' watches.
+With no mod running, `on_update` starts a watched mod again at its change (`modrt_watch_reloads`) and looks at the Mods
+tab's switches (a mod turned on starts at the next frame); otherwise it only gives back what the last mod left: the UI's
+snapshots and the world layer's list, the game's own controller read and mouse, the actors' site, the spawns, actor
+writes and attachments still going away, the rules' table and the moments' watches.
 
 ## The fake game
 
@@ -717,18 +740,23 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (the host checks them at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
-| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../dev/reference/actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../dev/reference/hooks.md#inline-data-rules)); `rewards` **in** (a namespace with its own `add`, its `Rule` handles beside the damage rules', under the claim `items.rewards`: [rules.md](rules.md#rewards)); `actorLife` later |
-| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
-| 6.2 | `content` (`longshot/content`), context `content` | `content.add` | M5 piece 6 | **In** ([content.md](content.md), [docs/dev/reference/content.md](../dev/reference/content.md)): the first context besides `mod` and `worker`, whose functions are callable only there (`generate.py` refuses another), each taking one structured `value` (its shape in the namespace's `ts_types`, TypeScript the module declares) and returning a game name; `content.read` and `content.patch` (registering typed patches from the mod's script) later |
-| 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` **in** for life and position (`setLife`, `setPosition`: methods of `Actor` with `method = true`, answering a `bool` at the call, made at the actor's own update: [actors.md](actors.md#writes)); spawning **in** under its own `actors.spawn` (`spawn`, async, its Promise settled with the list's key, and `remove` of the mod's own: [actors.md](actors.md#spawning), over the create co-op's #68 makes its bodies with: [docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)); attaching **in** under `actors.write` (`attach`, `detach`, `attached`, methods too: the game's model bind made at the child's own update, [actors.md](actors.md#attaching)); answers **in** for three behaviour-tree queries (`answer`, a callback and a subscription: [actors.md](actors.md#answers)) |
+| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../dev/reference/actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../dev/reference/hooks.md#inline-data-rules)); `rewards` **in** (a namespace with its own `add`, its `Rule` handles beside the damage rules', under the claim `items.rewards`: [rules.md](rules.md#rewards)); `actorLife` **in** (an actor's maximum life as the game sets it up, applied at two inline sites: [rules.md](rules.md#an-actors-health-at-spawn-actorlife)) |
+| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known` at the call (`GrantState`); `items.rewards` is a data rule (below) |
+| 6.2 | `content` (`longshot/content`), context `content` | `content.add` | M5 piece 6 | **In** ([content.md](content.md), [docs/dev/reference/content.md](../dev/reference/content.md)): the first context besides `mod` and `worker`, whose functions are callable only there (`generate.py` refuses another), each taking one structured `value` (its shape in the namespace's `ts_types`, TypeScript the module declares) and returning a game name; `content.read` **in** (`row`, `text`, `actorName`... under its own `content.read`: [docs/dev/reference/content.md](../dev/reference/content.md#reading-the-merged-data)); `content.patch` (registering typed patches from the mod's script) later |
+| 9.3 | `actors` | `actors.read`, `actors.write`, `actors.spawn` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` **in** for life and position (`setLife`, `setPosition`: methods of `Actor` with `method = true`, answering a `bool` at the call, made at the actor's own update: [actors.md](actors.md#writes)); spawning **in** under its own `actors.spawn` (`spawn`, async, its Promise settled with the list's key, and `remove` of the mod's own: [actors.md](actors.md#spawning), over the create co-op's #68 makes its bodies with: [docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)); attaching **in** under `actors.write` (`attach`, `detach`, `attached`, methods too: the game's model bind made at the child's own update, [actors.md](actors.md#attaching)); answers **in** for three behaviour-tree queries (`answer`, a callback and a subscription: [actors.md](actors.md#answers)) |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | **In** ([input.md](input.md)): handles that the mod releases, and the first [filter](#filters); the filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | **In** ([camera.md](camera.md)). Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
-| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../dev/reference/broker-net.md)) |
+| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's when the game is confined ([broker-net.md](../dev/reference/broker-net.md)) |
+| 9.4.1 | `ipc` (`longshot/ipc`: JavaScript) | `ipc` | | **In** for system mods ([ipc.md](ipc.md)): a local endpoint the manifest's `ipc` declares, opened by the same engine; only an endpoint a system mod of this build declares (`modrt_system_ipc`) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
+| 7.6 | `lifecycle` (`stopping`) | none | | **In** ([lifecycle.md](lifecycle.md)): the Mods tab's switch while the game runs |
 | 9 | `audio` | `audio` | M7 | **In** ([audio.md](audio.md)): `Sound`, a mod's resource; `Voice`, a handle that ends rather than being released (its methods answer `false`, as a game object's); `playAt`/`playOn` as module methods, since a handle's own method makes no handle yet and an options record holds no handle or `Vec3`; setters (`setVolume`) rather than properties |
 | 9.7 | `session` | `session` | M9 | |
-| 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer and models later |
+| 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer **in** (`gfx.world`, under its own `gfx.world`: [world.md](world.md)); models later |
+| 9 | `world` (`ray`) | `state.read` | | Its export is there; no build answers it yet (`has("world.ray")` is false), as `modapi/schema/world.toml` says |
+| 8.6 | `native` (`call`) and native source mods | none (the mod is marked unsafe) | M11 | **In** ([native.md](native.md)): C built with the game from the mod's `native/`, called from its script |
+| | `behaviour` (`longshot/behaviour`: JavaScript) | `actors.read` | the actor kit | **In** ([behaviour.md](behaviour.md)): scripted components on actor types |
 | 8.3, 12.4 | `memory`, `romfs`, `hooks` | `memory.read`, `memory.write`, `romfs.read`, `hooks.unsafe` | M11 | **In** ([unsafe.md](unsafe.md)): `bytes` results and parameters; `hooks.listen` by the site's name in the mod's own `sites.toml` (not a namespace a site: a mod's sites are its own, and are known at the build, not to the schema) |
 
 Each later phase (for example one after the job threads join, if plan S1's trace finds it) is a new `[[phase]]` in

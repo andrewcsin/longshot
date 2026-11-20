@@ -10,16 +10,16 @@ for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-
 `test/*.test.ts` typed with `satisfies Tests`, the recommended `tsconfig.json` (with `"jsx": "react-jsx"` and
 `"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (7.0.2) and the two `@longshot`
 packages as devDependencies and the scripts `check`, `test` and `pack`, and `"entry": "src/main.ts"` (or `.tsx`) in
-`mod.json` (seven-rupee's, custom-enemy's and magic-item's content modules too: `"content": "src/content.ts"`). There is no `dist/`: the game compiles
-each example's `src/` as it loads it, and that is what Longshot's own checks run or pack (heart-log, enemy-names and
+`mod.json` (seven-rupee's, custom-enemy's and magic-item's content modules too: `"content": "src/content.ts"`). There is
+no `dist/`: the game compiles each example's `src/` as it loads it, and that is what Longshot's own checks run or pack (heart-log, enemy-names and
 link-hud in the game's real runtime by `tests/test_modrt.py`, save-tally by `tests/test_modstore.py`,
 lib-and-dependent's two mods packed by `tests/test_mod_examples.py`). first-mod is the mod
 [your first mod](getting-started.md) builds step by step, whole. native-hello's C stays C, in `native/`.
 `longshot-env.d.ts` is not committed: `longshot-mod check` and `types` write it from `"requires"` and `"settings"`.
 lib-and-dependent's library commits its published declarations, `mod.d.ts` (`longshot-mod types` writes it). The two
 test mods, **misbehaving and ui-cases**, pass the API wrong things on purpose: each such call carries a
-`// @ts-expect-error` saying what the types refuse, so `tsc` checks that they still refuse it, and the game, which only
-strips types, runs the call as written.
+`// @ts-expect-error` saying what the types refuse, so `tsc` checks that they still refuse it, and the game, which checks
+no types, runs the call as written.
 
 first-mod also has the `mise.toml` [your first mod](getting-started.md) makes (`mise use node@26`). Run an example's
 tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the root of a Longshot
@@ -66,7 +66,7 @@ that the two give the same JavaScript, byte for byte.
 | [minimap](../../modapi/examples/minimap) | Free drawing and pictures ([Mods' UI](ui.md#free-drawing-canvas)): a `Canvas` drawing Link and the actors around him from `list()` as dots, drawn again only when a dot moved a pixel (`useGame` with an equality of its own); an `Image` of the mod's own PNG (`images/badge.png`, made for it) and an `Icon`; its tests read the draw list (`game.ui.canvas()`) and the image (`game.ui.image()`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/minimap` |
 | [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button` that a key the player binds (F7, `longshot/input`'s `action`) opens and closes, without taking the game's input, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, `"entry": "src/main.tsx"` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
 | [turbo-remap](../../modapi/examples/turbo-remap) | The controller ([Input](input.md)): a filter on what the game reads (`input.pad.intercept`: L+R as ZL, a stick mirrored), an action from a keybind setting with its key and its controller chord (`consume` keeps the chord from Link), timed presses and a rumble, and `game.input` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap` |
-| [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud` where the build can (not yet: `has()` and `NotAvailableError`), every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
+| [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud`, guarded with `has()` and `NotAvailableError` for a build without them, every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
 | [sepia-photo](../../modapi/examples/sepia-photo) | A screen effect ([Screen effects](gfx.md)): `effects/sepia.glsl` in the effect template, compiled beside it by `longshot-mod shaders`, made with `gfx.effect` on a key, its params set by name from two slider settings (`set`), released on the second press; `game.gfx` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sepia-photo` |
 | [debug-hitboxes](../../modapi/examples/debug-hitboxes) | The world layer ([World drawing](world.md)): a box around each enemy near Link that follows its actor (`gfx.world.box`, `follow`), seen dimmed through walls (`occlude: "fade"`), a ring on the ground around Link (`circle`, `moveTo`) and a text billboard over his head with his life (`billboard`, `setText`); `game.gfx.world` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/debug-hitboxes` |
 | [memory-viewer](../../modapi/examples/memory-viewer) | [The unsafe tier](unsafe.md): `read()` and `regions()` of `longshot/memory` in a window that shows memory as hex, a read a frozen `ArrayBuffer` copy, `MemoryError` and its `reason` for a range the game was not given or Longshot's own; tests against the fake game's `game.memory` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/memory-viewer` |
@@ -98,14 +98,10 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   itself (debug-hitboxes, [World drawing](world.md)).
 - **Changing a message box's text.** map-journal's `textShown` filter runs only in the fake game: the game's point where
   a message box takes its text is not found yet ([what is missing](../dev/reference/game-events.md#textshown)).
-- **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet
-  ([Camera](camera.md#pausing-the-game-and-hiding-the-hud)).
-- **The player's own bindings for an action.** An action's key is its keybind setting's default until the settings
-  service keeps the player's choice; its controller chord is the manifest's `pad`.
 - **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
   infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
 - **Hearts and the wallet.** rupee-rain fills to 999 rather than the wallet's size (the rupees' range stays 999:
   `player.state().maxRupees` says the wallet), and heart containers are denied until `items.grant`
   ([Writes](writes.md#not-written-and-why)). Link is moved with `player.setPosition`, within his map.
-- **A Promise.** `items.grant` cannot return one yet (the bindings have no asynchronous call): it says `queued` or
-  `known`, and the mod hears its grant arrive through `items.granted`, with its `mod` and `key`.
+- **A Promise from `items.grant`.** It answers at once, `queued` or `known`, and the mod hears its grant arrive through
+  `items.granted`, with its `mod` and `key`.

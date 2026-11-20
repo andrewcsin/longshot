@@ -9,8 +9,8 @@ those ideas, each with a short example and a link to where it is explained in fu
 
 A mod needs no build: the game compiles its TypeScript itself as it loads it
 ([how TypeScript runs](scripting.md#how-typescript-runs)). To test and check a mod you need its tools, which run on
-Node 22 or later: install [mise](https://mise.jdx.dev), then in your mod's folder `mise use node@26` (or use any Node 22
-or later you have). TypeScript 7, the type checker, comes per mod through npm, pinned in its `package.json`
+Node: install [mise](https://mise.jdx.dev), then in your mod's folder `mise use node@26` (any Node 22 or later you
+have works too). TypeScript 7, the type checker, comes per mod through npm, pinned in its `package.json`
 (`"typescript": "7.0.2"`), not through mise ([your first mod](getting-started.md#1-install-the-tools)).
 
 **Contents:** [The modules](#the-modules) · [Events are values](#events-are-values) ·
@@ -41,14 +41,14 @@ import, it cannot reach.
 | `longshot/ui` | The mod's UI in TSX: the HUD, windows, a settings page, labels over the world, slots | [Mods' UI](ui.md) |
 | `longshot/settings` | The settings `mod.json` declares: `get`, `set`, `changed` | [Settings](settings.md) |
 | `longshot/permissions` | What the player granted, and asking for an optional permission | [Permissions](#permissions-and-optional-permissions) |
-| `longshot/time` | Real-time timers: `after`, `every` | [Dev mode](dev.md#timers) |
+| `longshot/time` | Real-time timers: `after`, `every`, and when the game started (`gameStarted`) | [Dev mode](dev.md#timers) |
 | `longshot/dev` | Values kept across a hot reload, and `reloading` | [Dev mode](dev.md) |
 | `longshot/lifecycle` | `stopping`, before the player's switch stops the mod | [Lifecycle](lifecycle.md) |
 | `longshot/mods` | Other mods: their exports, events between mods, registries, claims | [Mods together](mods-together.md) |
 | `longshot/net` | WebSockets and HTTPS to the servers `mod.json` declares and the player grants | [The network](net.md) |
 | `longshot/worker` | Heavy work on a thread of its own, by messages | [Workers](workers.md) |
 | `longshot/gfx` | Screen effects (GLSL shaders) and shapes drawn inside the 3D scene | [Screen effects](gfx.md), [World drawing](world.md) |
-| `longshot/content` | What a mod adds to the game (items, actors, models, placements, texts, flags), declared once at the start | [Content](content.md) |
+| `longshot/content` | What a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once at the start, and the game's data read back (`read`) | [Content](content.md) |
 | `longshot/behaviour` | Scripted components: a behaviour of your own for each actor of a type, with its own state | [Behaviour](behaviour.md) |
 | `longshot/audio` | The mod's own sounds, played as they are or placed in the world | [Audio](audio.md) |
 | `longshot/world` | A ray against the game's own collision (not in any game build yet: `has("world.ray")` is false) | [Reference](reference.md#longshotworld) |
@@ -226,7 +226,8 @@ frame (in play, menus, pauses, loading and movies; frames the renderer generates
 1. `frame`, then the save slot's `loaded`, then the timers that are due;
 2. `update`, then the items', the actors' and the settings' and permissions' events, then input (actions and filters);
 3. calls and events between mods, the network and workers;
-4. the UI's changes, then the frame's writes to the game (`player.set`, `flags.set`), the sounds and the data rules;
+4. the UI's changes, then the frame's writes to the game (`player.set`, `flags.set`, the actors'), attachments, the
+   sounds and the data rules;
 5. reloads and the Mods tab's switches (`stopping`), then the game's moments (`mapLoaded`, `saveWriting`,
    `flagChanged`, `paused`).
 
@@ -272,17 +273,21 @@ A call without its permission throws `PermissionError`, whose `permission` names
 "optionalPermissions": ["ui.hud"]
 ```
 
-```ts
+```tsx
 import permissions from "longshot/permissions";
+import { mount, Hud, Text } from "longshot/ui";
 
-if (permissions.has("ui.hud") || await permissions.request("ui.hud"))
-  mount(<Badge />);                  // the player said yes
+async function showBadge() {
+  if (!permissions.has("ui.hud") && !(await permissions.request("ui.hud"))) return;   // the player said no
+  mount(<Hud region="top-right"><Text>Hello</Text></Hud>);
+}
+showBadge();
 permissions.changed.on(({ permission, granted }) => { /* taken back in the Mods tab, or granted */ });
 ```
 
 `request()` shows the game's prompt and settles at a later frame with the player's answer; the player can take an
 optional permission back at any time on the mod's Permissions page. Logging, `has`, `version`, the `frame` event,
-settings, `longshot/permissions`, `longshot/dev` and `longshot/time` need no permission. Ask for as little as you can:
+settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot/lifecycle` need no permission. Ask for as little as you can:
 `longshot-mod lint` warns about a permission declared and never used. More: [scripting](scripting.md#permissions),
 [the permission table](permissions.md).
 

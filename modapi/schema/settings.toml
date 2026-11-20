@@ -23,7 +23,7 @@ null)."""
 ts = "get<K extends SettingId>(id: K): SettingValue<K>"
 params = [{ name = "id", type = "string", doc = "The setting's id, as mod.json declares it." }]
 returns = { type = "value", doc = """Its value. Its default when what is stored is not one of its values any more (a newer \
-version of the mod changed the setting) or was written by a newer Longshot.""" }
+version of the mod changed the setting) or was written by a newer version of the mod or of Longshot.""" }
 throws = ["UnknownNameError"]
 unknown_name = { list = "settings", param = "id" }
 

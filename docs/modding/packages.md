@@ -1,7 +1,7 @@
 # Packing a mod: `.lsmod` and `.zip`
 
-A mod reaches players as one file: a **package**, `<owner>.<name>_<version>.lsmod`, or, for a mod made for an emulator,
-a plain `.zip`. Both are ordinary zip archives. This page says how to make one that Longshot takes, every rule the
+A mod reaches players as one file: a **package**, `<owner>.<name>_<version>.lsmod` (or a `.zip` with `mod.json` at its
+root, read the same way). It is an ordinary zip archive. This page says how to make one that Longshot takes, every rule the
 archive reader checks (with the exact message it gives when it refuses), and where an unpacked mod goes.
 
 What goes in `mod.json` is in [manifest.md](manifest.md).
@@ -22,7 +22,10 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 |---|---|---|
 | A **package** `something.lsmod` | a zip with `mod.json` at its root | the manifest's |
 | A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. A folder wins over a package of the same id, which is what you want while developing |
-| An **emulator mod** | a folder, or a plain `.zip`, with `romfs/` or `exefs/` one to four levels down, and no `mod.json` | `local/<folder or file name>` |
+| An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.json` | `local/<folder name>` |
+
+A `.zip` with no `mod.json` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of
+`mods/` ([using mods](../user/using-mods.md#mods-made-for-emulators)).
 
 While you develop, use a folder mod: nothing to pack, and the files are read where they are. Pack when you publish or
 share.
@@ -77,9 +80,6 @@ with zipfile.ZipFile("mooki.heart-tracker_1.2.0.lsmod", "w", zipfile.ZIP_DEFLATE
             path = os.path.join(folder, f)
             z.write(path, os.path.relpath(path, "heart-tracker").replace(os.sep, "/"))
 ```
-
-**An emulator mod's `.zip`** is taken as mod sites offer it: `romfs/` and `exefs/` may sit one to four folders down
-(`My Mod/romfs/...`). It follows every rule below too.
 
 ## What the reader checks
 
@@ -217,10 +217,9 @@ The game reads a mod's files by offset, which a compressed zip entry does not al
 into a cache** and read from there. The package itself is never changed.
 
 - Each package gets a folder named by the **SHA-256 of the package file**: `<cache>/<64 hex digits>/`, holding the
-  archive's files as they are in it. The cache folder itself is the mod loader's to choose (in the user folder, beside
-  `mods/`).
-- A package is unpacked at install, or at the first start that sees it. A package with the same bytes is found there
-  and never unpacked again; a new version is new bytes, so a new folder.
+  archive's files as they are in it. The cache is `modcache/packages/` in the game folder.
+- A package is unpacked when the game first loads it (at a start, or when it is turned on while the game runs). A
+  package with the same bytes is found there and never unpacked again; a new version is new bytes, so a new folder.
 - Unpacking goes into a fresh folder in the cache first (`.unpack-...`), each file created new and never through a
   link, and written to the disk. Only when every file is there is the folder renamed to its hash. A refused file or a
   full disk removes the fresh folder; one a crash leaves behind is never taken for the mod (its name is no hash). There

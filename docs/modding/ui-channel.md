@@ -1,10 +1,10 @@
 # Mods' UI: the channel, for contributors
 
-How a script mod's UI gets from its script to the screen and back (the Modding API spec, section 11; plan M4, piece 7).
+How a script mod's UI gets from its script to the screen and back (the Modding API spec, section 11).
 This page is for people working on Longshot: the host's side (`host/modapi/ui.c`, `ui.h`), the renderer's
 (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`) and the contract between them and the JavaScript side (the module
 `longshot/ui`, its reconciler, `longshot/ui/jsx-runtime`, the elements and hooks), which is written against this page.
-The renderer's rules are [design.md, section 14](../dev/reference/architecture.md#mod-ui-in-the-renderer).
+The renderer's rules are [architecture: mod UI in the renderer](../dev/reference/architecture.md#mod-ui-in-the-renderer).
 
 ```
  mod's runtime (QuickJS)            host (main thread, acquire phase)          renderer (the thread that presents)
@@ -95,9 +95,9 @@ At most 256 events wait for the next frame, all mods together; more are dropped 
     same (`lib/prelude.js`).
 - `modrt_ui_set_event_sink(m, sink, user)`: the C callback that gets a mod's events, for a JS side written in C.
 
-**Not wired yet:** the UI's permissions (`ui.hud`, `ui.window`, `ui.settings`, spec 12.4) are not checked until the
-schema has them, and the settings registry (`native.settings`, which `useSetting` needs) comes with the settings
-service: until then `useSetting` throws `NotAvailableError` in the game (the fake game has one).
+`host/modapi/ui_module.c` also gives the reconciler `native.settings` (`longshot/settings`' `get` and `set`, and
+`onChange` over its `changed` event), which `useSetting` reads; a build without it makes `useSetting` throw
+`NotAvailableError`.
 
 ## The caps
 
@@ -318,9 +318,9 @@ thread where the windows are (`MKWVK_UI_RECT_MSG`, WM_APP + 13, `gpu/vk/vk_api.h
 change, none while the Insert menu is open); a click there, when the mouse is free, is published to the renderer
 (`host/display.c`, `host/posix/display_sdl.c`) instead of capturing the mouse or reaching the game's own menu.
 
-**The settings page.** `modui_draw_settings` draws a mod's page in an area of the Mods tab, scrolled; `modui_has_settings`
-says whether it has one. **Not wired yet:** the Mods tab is being reworked on its own branch, so the call from its page
-area (and the page's keys) is left to that branch (a TODO in `gpu/vk/vk_modui.h`).
+**The settings page.** `modui_draw_settings` draws a mod's page in an area of the Mods tab, scrolled (`gpu/vk/vk_menu.cpp`
+`draw_mod_page_view`: a line of the mod's page opens it, drawn in the generated rows' place); `modui_has_settings` says whether it has one, and
+`modui_settings_input` takes the menu's keys while the page has the focus.
 
 ## Slots: mods' UI composed
 
@@ -353,7 +353,7 @@ frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile ge
 |---|---|
 | `host/modapi/runtime.c` `modrt_destroy` | the mod's UI given back first (`modui_mod_gone`) |
 | `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the mods' `requestFlush` functions after the update event's listeners (`modui_update_end`); the snapshot built after the reap |
-| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 37's additions to MkwVkHost, right after the Mods tab's and the code mods'; the script mods' pages and the texture packs follow them) |
+| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 37's additions to MkwVkHost, after the Mods tab's, version 36's `ab_value` and the code mods'; the script mods' pages and the texture packs follow them) |
 | `gpu/vk/vk_menu.cpp` `menu_tick` | `modui_tick()` first: the snapshot, a focused window's input |
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
 | `gpu/vk/vk_replay.cpp` option 1 | the game's input held back while a mod window has the focus |
@@ -363,14 +363,10 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
 
 ## Not yet
 
-- `ui.project(worldPos)` (spec 11.2: a world position's place on the HUD) comes with the world layer; a Canvas draws in
-  its own box only.
+- A Canvas draws in its own box only.
 - `d.measure` is an estimate in JavaScript (the renderer's fonts are not the mod's to read); a text's `align` places it
   exactly.
 - `World` is depth-tested at its point only (`occlude`), not drawn inside the scene: it is UI over the picture, scaled
   to its `metres` when it has them. A fixed orientation (not `billboard`) is not built. Drawing cut by a wall's edge is
   the world layer's ([World drawing](world.md)).
-- The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.
-- The settings page in the Mods tab, and its keys (above); `<SettingRow>` (spec 11.5) is the JS side's with the
-  settings registry.
-- The UI's permissions, and the settings registry (above).
+- `<SettingRow>` (spec 11.5): a settings page lays out its own rows from the input elements.

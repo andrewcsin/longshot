@@ -29,9 +29,8 @@ Longshot's checks.
   ```
 
   That writes a `mise.toml` beside `mod.json` pinning the mod's Node, and mise puts that Node on the PATH whenever you
-  are in the folder. `longshot-mod` needs Node 22 or later (22.13 or later for its quick path without TypeScript); 24
-  is a long-term-support line with everything it uses. Plain `node` from anywhere ([nodejs.org](https://nodejs.org), your
-  system's packages) works too, if it is 22 or later. The game never runs Node: it is only for your tools, the type
+  are in the folder. `longshot-mod` needs Node 22 or later; 26 is the one Longshot's own mods use. Plain `node` from
+  anywhere ([nodejs.org](https://nodejs.org), your system's packages) works too, if it is 22 or later. The game never runs Node: it is only for your tools, the type
   checker, `longshot-mod` and its fake game.
 - **A Longshot checkout.** The two packages a mod uses, `@longshot/api` (the API's types) and `@longshot/mod-tools`
   (the `longshot-mod` command), are not on a package registry yet, so a mod points at them in a checkout:
@@ -233,7 +232,9 @@ npx longshot-mod dev --game /path/to/the/game/folder
 `mods/local/first-mod/`. It prints the game's log lines that name the mod. To skip `--game` each time, put `{ "game":
 "/path/to/the/game/folder" }` in a `.longshot-mod.json` beside `mod.json`.
 
-**Start the game**, from the launcher as usual. The game finds the mod at its start:
+**Start the game**, from the launcher as usual. The game finds the mod at its start, and runs confined (in its
+[sandbox](../user/using-mods.md#permissions)) because a script mod is there. (A game started before the mod was copied
+finds it too, but its line says to restart the game: scripts only run in the sandbox, which a start sets up.)
 
 1. Open the menu (<kbd>F1</kbd>), go to the **Mods** tab and select **First Mod**, under Your mods. A mod found for the
    first time is off until you have seen what it asks for.

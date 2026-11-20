@@ -52,8 +52,8 @@ name = "longshot/ui"
 js = "modapi/ui/runtime.js"
 types = "modapi/ui/longshot-ui.d.ts"
 guide = "ui.md"
-doc = """Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and \
-other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
+doc = """Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, labels in the world (`World`), \
+windows, the settings page and other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
 
 [[module]]
 name = "longshot/ui/jsx-runtime"
@@ -103,7 +103,9 @@ script call on a hot path: what Link takes, what the other actors take, and what
 
 [[module]]
 name = "longshot/actors"
-doc = "The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events."
+doc = """The game's live actors (spec 9.3): a frozen list each frame, handles, their events (spawned, removed, died, \
+damaged, lifted, thrown, dropped), writes to them, actors a mod spawns or attaches to another's bone, and answers to \
+their behaviour's questions."""
 
 [[module]]
 name = "longshot/lifecycle"
@@ -141,7 +143,8 @@ doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports
 
 [[module]]
 name = "longshot/content"
-doc = """The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts), declared \
+doc = """The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, \
+behaviour trees), declared \
 once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after \
 the mods' changes (`read`)."""
 
@@ -169,7 +172,8 @@ guide = "net.md"
 features = ["net", "net.connect", "net.fetch"]
 permissions = ["net:<origin>", "net:*", "net.lan"]
 doc = """The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player \
-granted, made by Longshot's network broker; what arrives is heard at a serial phase."""
+granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at \
+a serial phase."""
 
 [[module]]
 name = "longshot/ipc"

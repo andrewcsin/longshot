@@ -20,10 +20,15 @@ when you restart":
 
 Nothing in `mod.json` asks for one or the other: it follows from what the mod has.
 
+One more case waits for a restart: a script mod turned on in a game that started with **no** script mod on. Such a game
+runs outside the [sandbox](../dev/reference/sandbox.md) (it is asked for only when a script mod is on at the start), so the
+mod's row says "restart the game to start it (it runs confined)", and it starts at the next start. A game that started
+with a script mod on, or with the sandbox turned off (`HOS_SANDBOX=0`), starts it at once.
+
 ## What happens when it is turned off
 
 At the frame the player turns it off, after the frame's other events (`dev.reloading`'s place, then `stopping`, order
-14 of [the frame's order](api-schema.md#the-frames-order)):
+18 of [the frame's order](api-schema.md#the-frames-order)):
 
 1. `stopping` fires, once, with `{ reason, mod }`:
    - `reason: "disabled"`: the player turned this mod off (`mod` is its own id);
@@ -37,11 +42,12 @@ At the frame the player turns it off, after the frame's other events (`dev.reloa
 
 ```ts
 import { stopping } from "longshot/lifecycle";
+import { state } from "longshot/game";
 import { save } from "longshot/storage";
 import log from "longshot/log";
 
 stopping.on(({ reason, mod }) => {
-  save.set("lastRoom", room);   // storage is kept: the next start reads it back
+  save.set("lastMap", state().map);   // storage is kept: the next start reads it back
   log.info(`stopping (${reason}${reason === "dependency" ? `: ${mod} was turned off` : ""})`);
 });
 ```
@@ -54,7 +60,7 @@ every callback. What it may not count on:
   off does not undo them (spec 9.3).
 - **No later frame.** Timers set, Promises started and UI mounted in the listener never run or show.
 - **It is not called for every stop.** A mod stopped for its faults (three in a minute) gets no `stopping`, nor does
-  one stopped for a dev-mode reload (that is `dev.reloading`), nor does any mod when the game quits. Keep what must
+  one stopped for a reload (its files changed, or Shift+F8: that is `dev.reloading`), nor does any mod when the game quits. Keep what must
   survive in storage as you go, not only in `stopping`.
 
 ## What is kept

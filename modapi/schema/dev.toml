@@ -6,7 +6,7 @@
 name = "dev"
 since = "0.1"
 doc = """Helpers for making a mod. While the game runs, saving a file of a mod that is a folder (or the launcher updating \
-it) reloads it within the frame, dev mode or not: `reloading` fires, the old instance is stopped (everything it made \
+it) reloads it a moment later (once its files have been still for 0.3 s), dev mode or not: `reloading` fires, the old instance is stopped (everything it made \
 ends, its UI goes), and its entry module runs again in a new interpreter. `keep` carries values over. Storage and \
 settings persist anyway. Dev mode (`HOS_MODS_DEV=1`) adds the overlay and its reload key. See [dev mode](dev.md)."""
 

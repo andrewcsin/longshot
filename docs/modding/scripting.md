@@ -1,6 +1,6 @@
 # Scripting mods: the author's guide
 
-> **Preview, API 0.x: runs in the game, not yet played.** The game loads script mods now: each in its own QuickJS-ng
+> **Preview, API 0.x: runs in the game, little played yet.** The game loads script mods: each in its own QuickJS-ng
 > interpreter, with the budgets below, its `frame` and `update` events at the frame's serial point, and the log.
 > `game.state()`, `game.flags` and `player.state()` read the game's own services
 > ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), but not
@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `4111453922599285`).
+This guide describes API **0.1** (schema sha256 `7409435851f39439`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -182,7 +182,7 @@ from the same schema as the game's own bindings, it cannot disagree with them. `
     "jsxImportSource": "longshot/ui",
     "noEmit": true                      // tsc only checks: the game compiles src/
   },
-  // longshot-env.d.ts: written by longshot-mod check (and types) from mod.json's "requires"
+  // longshot-env.d.ts: written by longshot-mod check (and dev, and types) from mod.json's "requires" and "settings"
   "include": ["src", "test", "longshot-env.d.ts"]
 }
 ```
@@ -212,9 +212,10 @@ Then `npm install`, and your editor marks a wrong call red as you type. (TypeScr
 `oxc-transform`, the npm build of the game's compiler, at the game's version.)
 
 A field a game build can lack is typed `Opt<Feature, T>`: `T | null`, unless your manifest `requires` that feature.
-`longshot-mod check` (and `types` alone) writes `longshot-env.d.ts` beside `mod.json` from its `requires`, and with it in
-your project `player.state()!.life` is a `number` rather than `number | null`. It is written again at every check, so it
-follows `requires`; leave it out of version control (the examples' `.gitignore` does):
+`longshot-mod check` (and `dev`, and `types` alone) writes `longshot-env.d.ts` beside `mod.json` from its `requires`
+(and its `settings`, each id with its value's type: [settings](settings.md)), and with it in your project
+`player.state()!.life` is a `number` rather than `number | null`. It is written again at every check, so it follows
+the manifest; leave it out of version control (the examples' `.gitignore` does):
 
 ```ts
 // longshot-env.d.ts, written by longshot-mod check from mod.json's "requires"
@@ -348,7 +349,8 @@ Time limits: a round of listeners that runs over 2 s is cut off and counts as a 
 module that runs that long fails `start()`). That catches a loop that never ends; the game's own budget, 5 ms a
 callback, is not enforced here (the game's is: see [Running it in the game](#running-it-in-the-game)). Other mods
 (`game.addMod`, `game.fakeMod`: [mods together](mods-together.md)), workers ([workers](workers.md)) and a fake server
-for the network (`game.net.server`: [the network](net.md)) are there; the settings service is not yet.
+for the network (`game.net.server`: [the network](net.md)) are there, and so are the mod's settings (`game.setSetting`,
+`game.setting`: [settings](settings.md)).
 
 ## The dev loop
 
@@ -361,8 +363,10 @@ beside a game in dev mode to try it there, `longshot-mod lint` before you share 
 | `longshot-mod test [folder] [--filter TEXT] [--echo]` | Runs the tests in the fake game, which compiles `src/` as the game does |
 | `longshot-mod check [folder]` | `mod.json`, its entry and the imports, then `tsc --noEmit` with the mod's `tsc` ([Checking types](#checking-types)) |
 | `longshot-mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
-| `longshot-mod dev [folder] --game DIR` | Watches, checks types and copies the mod into the game's `mods` folder, where dev mode reloads it ([the tools](tools.md#dev)) |
+| `longshot-mod dev [folder] --game DIR` | Watches, checks types and copies the mod into the game's `mods` folder, where the game reloads it, dev mode or not ([the tools](tools.md#dev)) |
 | `longshot-mod lint [folder]` | The manifest, the permissions the code uses against those it declares, `mod:` imports, the game's own files, budget hints ([the tools](tools.md#lint)) |
+| `longshot-mod types [folder] [--game DIR]` | `longshot-env.d.ts` from the manifest; a library's `mod.d.ts`; with `--game`, the types of the game's actor components ([the tools](tools.md#types)) |
+| `longshot-mod shaders [folder] [--check]` | Compiles the mod's screen effects (`.glsl`) to SPIR-V with glslang ([screen effects](gfx.md)) |
 | `longshot-mod add <owner/name> [folder]` | Another mod as a dependency, with its types ([the tools](tools.md#add)) |
 | `longshot-mod publish [folder] [--dry-run]` | Lint, pack and the release record; the upload waits for the portal ([the tools](tools.md#publish)) |
 | `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port)) |
@@ -390,7 +394,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `pause`, `frame`, `update`, `mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`, `paused`, `textShown`, `flags` | `camera.write`, `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set`, `setPosition` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
-| `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and other mods' slots. | [ui.md](ui.md) | (none) | [longshot/ui](reference.md#longshotui) |
+| `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, labels in the world (`World`), windows, the settings page and other mods' slots. | [ui.md](ui.md) | (none) | [longshot/ui](reference.md#longshotui) |
 | `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [ui.md](ui.md) | (none) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 | `longshot/items` | Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives. | `grant`, `pending`, `held`, `checked`, `granted` | `items.grant`, `items.read` | [longshot/items](reference.md#longshotitems) |
@@ -401,7 +405,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/input` | The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window. | `action`, `press`, `rumble`, `pad`, `pointer` | `input.read`, `input.write` | [longshot/input](reference.md#longshotinput) |
 | `longshot/camera` | The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`. | `state`, `override` | `camera.write`, `state.read` | [longshot/camera](reference.md#longshotcamera) |
 | `longshot/rules` | Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a script call on a hot path: what Link takes, what the other actors take, and what a placement (a chest) gives. | `remove`, `damageTaken`, `damageDealt`, `rewards`, `actorLife` | `state.write` | [longshot/rules](reference.md#longshotrules) |
-| `longshot/actors` | The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events. | `list`, `info`, `alive`, `setLife`, `setPosition`, `setRotation`, `setVelocity`, `setVisible`, `light`, `spawn`, `remove`, `attach`, `detach`, `attached`, `answer`, `removed`, `spawned`, `died`, `damaged`, `lifted`, `thrown`, `dropped` | `actors.read`, `actors.spawn`, `actors.write` | [longshot/actors](reference.md#longshotactors) |
+| `longshot/actors` | The game's live actors (spec 9.3): a frozen list each frame, handles, their events (spawned, removed, died, damaged, lifted, thrown, dropped), writes to them, actors a mod spawns or attaches to another's bone, and answers to their behaviour's questions. | `list`, `info`, `alive`, `setLife`, `setPosition`, `setRotation`, `setVelocity`, `setVisible`, `light`, `spawn`, `remove`, `attach`, `detach`, `attached`, `answer`, `removed`, `spawned`, `died`, `damaged`, `lifted`, `thrown`, `dropped` | `actors.read`, `actors.spawn`, `actors.write` | [longshot/actors](reference.md#longshotactors) |
 | `longshot/lifecycle` | The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it. | `stopping` | `none` | [longshot/lifecycle](reference.md#longshotlifecycle) |
 | `longshot/world` | The game's world (spec 9): a ray against its own collision. | `ray` | `state.read` | [longshot/world](reference.md#longshotworld) |
 | `longshot/gfx` | Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the upscaler (docs/modding/gfx.md), and the world layer, `gfx.world`: lines, boxes, circles and billboards drawn inside the 3D scene (docs/modding/world.md). | `effect`, `world` | `gfx.shader`, `gfx.world` | [longshot/gfx](reference.md#longshotgfx) |
@@ -409,10 +413,10 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/romfs` | The game's own files (its RomFS) as the game is served them, the mods' layers included (spec 6.1, 12.5): read by path, with a size cap. | `read`, `size` | `romfs.read` | [longshot/romfs](reference.md#longshotromfs) |
 | `longshot/hooks` | The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by Rebuild for mods, heard here. | `listen`, `sites`, `setValue` | `hooks.unsafe` | [longshot/hooks](reference.md#longshothooks) |
 | `longshot/native` | Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. | `call` | `none` | [longshot/native](reference.md#longshotnative) |
-| `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `place`, `text`, `flag`, `tree`, `read` | `content.add`, `content.read` | [longshot/content](reference.md#longshotcontent) |
+| `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `place`, `text`, `flag`, `tree`, `read` | `content.add`, `content.read` | [longshot/content](reference.md#longshotcontent) |
 | `longshot/audio` | The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or placed in the world (at a point, or on an actor) and heard from the camera. | `load`, `play`, `playAt`, `playOn` | `audio` | [longshot/audio](reference.md#longshotaudio) |
 | `longshot/mods` | Other mods (spec 9.8): their exports (`import . | [mods-together.md](mods-together.md) | `mods.inspect`, `mods.control` | [longshot/mods](reference.md#longshotmods) |
-| `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network broker; what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
+| `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
 | `longshot/ipc` | Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are heard at a serial phase. | [ipc.md](ipc.md) | `ipc` | [longshot/ipc](reference.md#longshotipc) |
 | `longshot/worker` | Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk by messages. | [workers.md](workers.md) | (none) | [longshot/worker](reference.md#longshotworker) |
 | `longshot/behaviour` | Scripted components (the actor kit): a mod's own behaviour, attached to actor types (its new actors' `scripts`, or `attach()` for the game's), run from the actors' events and the frame's snapshot at the rate the component asks, each actor with a state of its own. | [behaviour.md](behaviour.md) | `actors.read` | [longshot/behaviour](reference.md#longshotbehaviour) |
@@ -438,8 +442,8 @@ Some conventions hold everywhere:
 - **Events are values.** `frame` and `update` are objects; `update.on(listener)` subscribes.
 - **Room to grow.** A function that will gain options takes a trailing options record now (an event's `on(listener,
   options)`), so later options are new fields, not new arguments.
-- **Nothing blocks.** Every call answers at once; anything that will have to wait (none yet) will return a Promise.
-  Storage too: reads come from memory and writes reach the disk in the background ([storage](storage.md)).
+- **Nothing blocks.** Every call answers at once; one that has to wait for the player, the game or another mod
+  (`permissions.request`, `actors.spawn`, `net.fetch`, a call to another mod) returns a Promise. Storage does not wait: reads come from memory and writes reach the disk in the background ([storage](storage.md)).
 - **Data is JSON's.** A [`value`](reference.md#values) (what `storage` keeps) is null, booleans, finite numbers,
   strings, lists and plain objects (`Value` in the types); anything else is refused with `ArgumentError`, never quietly
   changed.
@@ -589,7 +593,8 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version`, the `frame`
-event, [settings](settings.md), `longshot/permissions`, `longshot/dev` and `longshot/time` need none.
+event, [settings](settings.md), `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot/lifecycle` need
+none.
 
 ### The permission prompt
 
@@ -612,11 +617,15 @@ frame. A mod turned on again after Not now is asked again, and starts as soon as
 
 ### Asking while it runs
 
-```ts
+```tsx
 import permissions from "longshot/permissions";
+import { mount, Hud, Text } from "longshot/ui";
 
-if (!permissions.has("ui.hud") && !(await permissions.request("ui.hud"))) return;   // the player said no
-mount(<Badge />);
+async function showBadge() {
+  if (!permissions.has("ui.hud") && !(await permissions.request("ui.hud"))) return;   // the player said no
+  mount(<Hud region="top-right"><Text>Hello</Text></Hud>);
+}
+showBadge();
 ```
 
 - `has(permission)` says whether it is granted now.
@@ -631,13 +640,13 @@ mount(<Badge />);
 
 ### Async functions and Promises
 
-`request` is the API's first **async** function: it returns a Promise the game settles later. The game settles them at a
+`request` is an **async** function: it returns a Promise the game settles later (so are `actors.spawn`, the network's
+`fetch` and calls to another mod). The game settles them at a
 serial point, in the acquire phase before `frame`, and runs what waits on each (`then`, the rest of an `async` function
 after its `await`) at once, under that frame's budget for the mod, as any listener; at most 64 settlements (or 2 ms of
 them) a frame, all mods together, the rest at the next frame in their order. So the code after an `await` runs on
 the main thread, at a serial point, as the rest of your code does: nothing changes under it but what the game does
-between frames. A Promise of a mod that stops is never settled. The spec's other permissions (actors, items, UI, the network...) arrive with the modules that use
-them. What `state.write` allows, and refuses, is in [Writes](writes.md).
+between frames. A Promise of a mod that stops is never settled. What `state.write` allows, and refuses, is in [Writes](writes.md).
 
 ## When your code runs: phases and threads
 
@@ -790,7 +799,8 @@ Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
    for. Turn it on in the Mods tab (or in `mods.json`): a script mod with nothing else
-   starts at once, any other at the next start ([lifecycle](lifecycle.md)).
+   starts at once, any other at the next start. A game that started with no script mod on runs outside the sandbox, so
+   in it every script mod waits for the next start too ([lifecycle](lifecycle.md#which-mods-switch-at-once)).
 2. **Its dependencies are resolved** as [the manifest guide](manifest.md#how-the-resolver-decides) says: a mod that
    does not load is named in the log (`mods: <id>: not loaded: ...`) and in its Mods tab row, with the reason code.
    A mod written for another API version is one of them (`api`): it never gets as far as an import.
@@ -855,9 +865,12 @@ One faulting callback does not stop the others, and does not stop the mod until 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
 module arrives when the game service under it exists. Here now: `longshot/ui` (HUD, windows, a settings page, slots:
 [Mods' UI](ui.md)), [settings](settings.md), the permission prompt, timers and [dev mode](dev.md), writing flags and
-Link's values ([writes](writes.md)), [input](input.md) and the [camera](camera.md), damage and reward
-[rules](rules.md), [actors](actors.md) and writes to them, and [mods working together](mods-together.md), [the
-network](net.md) and [workers](workers.md). In rough order, still to come: the rest of items (the whole inventory: [the
-items guide](items.md) has what is here) and content in M7; multiplayer in M9; graphics in M10. Later and additive:
-`once()`, and filters on more events (the actors' have them). How the API is put together, for people working
-on Longshot itself, is in [The API schema](api-schema.md).
+Link's values ([writes](writes.md)), [items](items.md), [input](input.md) and the [camera](camera.md), damage and reward
+[rules](rules.md), [actors](actors.md) (writes, spawning, attaching, answers) and [scripted components](behaviour.md),
+[content](content.md), [sounds](audio.md), [screen effects](gfx.md) and [world drawing](world.md),
+[mods working together](mods-together.md), [the network](net.md), [workers](workers.md), [local IPC](ipc.md) for
+system mods, and the [unsafe tier](unsafe.md) and [native mods](native.md). Still to come: the rest of items (the whole
+inventory: [the items guide](items.md) has what is here), and multiplayer with co-op
+([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)). Later and additive: `once()`, and filters on more
+events (the actors' have them). How the API is put together, for people working on Longshot itself, is in
+[The API schema](api-schema.md).

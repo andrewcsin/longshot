@@ -37,7 +37,7 @@ import ipc from "longshot/ipc";
 const c = ipc.connect("unix:$XDG_RUNTIME_DIR/app-ipc-0");   // a Connection, at once
 c.data.on((bytes) => { /* a Uint8Array, as the bytes came */ });
 c.closed.on((e) => { /* once: e.reason, e.error (null: the other end closed it) */ });
-c.send(new TextEncoder().encode("hello"));                  // queued, in order: true (false once it has closed)
+c.send(Uint8Array.of(0x68, 0x69));                          // queued, in order: true (false once it has closed)
 c.connected();                                              // true once the other end is reached
 c.close();                                                  // released: nothing more is heard of it
 ```
@@ -55,13 +55,15 @@ c.close();                                                  // released: nothing
     a mod this Longshot ships declares);
   - `"limit"`: past a limit the engine holds.
 - `send()` works before the connection is made: the bytes wait, in order. It takes a `Uint8Array`, at most
-  `ipc.limits.messageBytes`.
+  `ipc.limits.messageBytes`. The game has no `TextEncoder`: a mod that sends text turns it into UTF-8 bytes itself
+  (the Discord status's `utf8()` in `src/status.ts` does).
 - `data` is a stream: the bytes arrive in pieces of any size, with no message bounds. A protocol with frames gathers them
   itself.
 - `close()` is the connection's release (so is `[Symbol.dispose]`: `using c = ipc.connect(...)`): no `closed` follows,
   and every other member then throws `StaleHandleError`. Stopping the mod closes them all.
 - `ipc.pid` is the game's process id, which some peers want (Discord's `SET_ACTIVITY`).
 - Events come at the acquire phase, at the together step, as `longshot/net`'s do ([net.md](net.md)).
+- A [worker](workers.md) has no IPC: its calls throw `ContextError`. Its mod connects.
 
 ## Limits (`ipc.limits`)
 

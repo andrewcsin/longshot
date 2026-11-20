@@ -54,6 +54,8 @@ list before and after. Checked:
 - a folder name outside ASCII is the same id in the game and in the build (UTF-8 in the file); a name that is not UTF-8
   (Windows: the program built without the manifest) is never written, the file stays a list, and the mod is on after the
   named ones in the game and in the build;
+- a folder that takes no new file while mods.json itself may be written (the game confined: the sandbox gives the file
+  alone): the list is written in place and read at the next start; with no file there, the change is kept and said;
 - (Windows) another program has mods.json open: the write is tried again for a moment; when it still fails the change is
   kept, the Mods tab's note says so, and the next change writes both; a file that cannot be opened is not moved aside;
 - the build's own entry (exefs_patches.collect, which nx2/make_game.py calls with its --user and --mods) lists the mods'
@@ -1337,6 +1339,42 @@ def held_open(built, tmp):
 
 
 
+def sealed_folder(built, tmp):
+    """mods.json in a folder that takes no new file while the file itself may be written: the game confined (host/sandbox_linux.c
+    gives the game folder read only and mods.json alone written; Windows' AppContainer the same, host/sandbox_win_plan.h).
+    Made here with the folder's mode: the list is written in place, and the change is there at the next start"""
+    if WINDOWS:
+        print("skip: a folder that takes no new file is made here with its mode (POSIX)")
+        return
+    if os.geteuid() == 0:
+        print("skip: root writes into a folder whatever its mode")
+        return
+    g = Game(built, tmp / "sealed", ["a", "b"])
+    path = g.dir / "mods.json"
+    g.run(ops=["edit", 0, 0])
+    os.chmod(g.dir, 0o555)
+    try:
+        start, end, log = g.run(ops=["edit", 1, 0, "note", 0])
+        need("cannot write" not in log and "not saved" not in log, "a folder that takes no new file: the change is not written:\n" + log)
+        need(read(path) == {"mods": [entry("a", False), entry("b", False)]} and not (g.dir / "mods.json.new").exists(),
+             "a folder that takes no new file: mods.json is %s" % path.read_text(encoding="utf-8"))
+        start, end, log = g.run()
+        need(start == [("a", False), ("b", False)], "a folder that takes no new file: the change is lost at quit: %r" % start)
+    finally:
+        os.chmod(g.dir, 0o755)
+    # (no mods.json there, and none can be made: the change is kept for the run and the tab says so; the sandbox makes the
+    # file before it confines the game, so it has a file to give: tests/test_sandbox_linux.py)
+    g = Game(built, tmp / "sealed-none", ["a"])
+    os.chmod(g.dir, 0o555)
+    try:
+        start, end, log = g.run(ops=["edit", 0, 0, "note", 0])
+        need(end == [("a", False)] and "cannot write" in log and "not saved yet" in log and not (g.dir / "mods.json").exists(),
+             "no mods.json in a folder that takes no new file:\n" + log)
+    finally:
+        os.chmod(g.dir, 0o755)
+    print("ok: mods.json in a folder that takes no new file is written in place; with no file there the change is kept and said")
+
+
 def other_names(built, plain, tmp):
     name = "caf\u00e9 \u30b2\u30fc\u30e0"
     try:
@@ -1509,6 +1547,7 @@ def main():
         not_a_list(built, tmp)
         odd_lists(built, tmp)
         held_open(built, tmp)
+        sealed_folder(built, tmp)
         other_names(built, plain, tmp)
         build_entry(built, tmp)
         both_readers(built, tmp)

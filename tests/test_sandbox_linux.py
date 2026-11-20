@@ -11,7 +11,9 @@ kernel call:
 - host/sandbox_linux.c itself, built with HOS_SANDBOX_TEST over a made-up game folder, home and launcher layout: the kernel's
   calls are a stand-in that refuses what Landlock refuses (a folder's right on a file, a right the ruleset does not handle)
   and records the rules. Checked: when it confines (a script mod on, off, forced), the files the game writes under the
-  launcher's --user and in an installed bin/ layout against the rules, what it must not write or read (launcher/,
+  launcher's --user and in an installed bin/ layout against the rules (the mods' stores' modstore/; the settings,
+  mods.json, the items' journal and language.txt written in place, mods.json and the journal made first; HOS_MODS_LIST's
+  list in place of the user folder's, for the rule and for whether a script mod is on), what it must not write or read (launcher/,
   longshot_env.txt, the executable, the stamp), TSYNC asked on ABI 8 and the fallback when refused, a refused socket rule
   skipped alone, a restart's broker meaning no second layer, and the folders made before their rules;
 - in the source: the broker before the crash helper in main(), the sandbox before SDL's first thread, HOS_SANDBOX refused
@@ -20,6 +22,7 @@ kernel call:
     python -I -B tests/test_sandbox_linux.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import struct
 import subprocess
@@ -425,7 +428,6 @@ def layout(tmp, script=True, enabled=True, manifest_runtime="js"):
     mod = {"id": "a/heart", "name": "Heart"}
     if script:
         mod["runtime"] = manifest_runtime
-    import json
     (game / "mods/heart/mod.json").write_text(json.dumps(mod), encoding="utf-8")
     if not enabled:
         (user / "mods.json").write_text(json.dumps({"mods": [{"id": "local/heart", "enabled": False}]}), encoding="utf-8")
@@ -498,14 +500,21 @@ def test_apply(cc, tmp_root):
     check(info["broker"] == [str(game)], "the broker started with the game folder (bin/ layout: the folder above bin)")
     check(info["restrict"] == ["8"] and info["seccomp"] == ["1"], "ABI 9: Landlock and seccomp both with TSYNC")
     G, U = str(game), str(user)
-    writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", G + "/cache/longshot_vk_pipelines.bin",
+    writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", U + "/modstore/global/a.heart.json",
+              G + "/cache/longshot_vk_pipelines.bin",
               G + "/logs/longshot_log.txt", G + "/bug-reports/pending/r.txt", G + "/modcache/rsizetable.zs",
               G + "/perf_pending/1.json", G + "/perf_sent/1.json", str(home / ".cache/mesa_shader_cache/x")]
     for path in writes:
         check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
-    for path in (U + "/longshot_options.ini", G + "/language.txt"):
-        check(allowed(rules, path) & W, "the game writes %s in place" % path)
+    for path in (U + "/longshot_options.ini", U + "/mods.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
+        check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
+    # (mods.json and the items' journal were not there: made before their rules, mods.json an empty list, as the game would
+    # make them, so the Mods tab's switches and the mods' grants are kept at quit)
+    check(json.loads((user / "mods.json").read_text(encoding="utf-8")) == {"mods": []}, "mods.json made before its rule, a list")
+    check((user / "longshot_mod_items.txt").exists(), "the items' journal made before its rule")
+    check((user / "modstore").is_dir(), "the user folder's modstore/ made before its rule")
+    check(not (game / "mods.json").exists(), "with --user, no mods.json made in the game folder")
     for path in (U + "/launcher/settings.json", U + "/launcher/work/x", U + "/new.txt", G + "/longshot_env.txt",
                  G + "/bin/longshot", G + "/longshot_version.txt", G + "/image.bin", G + "/new.txt", str(home / ".ssh/id_ed25519")):
         check(not allowed(rules, path) & (W | FS_MAKE_REG), "the game does not write %s" % path)
@@ -544,6 +553,26 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
     check(allowed(rules, str(game / "longshot_options.ini")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
           not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings file alone in the game folder")
+    check(allowed(rules, str(game / "mods.json")) & W and not allowed(rules, str(game / "mods.json")) & FS_MAKE_REG and
+          json.loads((game / "mods.json").read_text(encoding="utf-8")) == {"mods": []},
+          "without --user: mods.json made in the game folder and written in place")
+    # HOS_MODS_LIST (the launcher's list for an instance): that file is the one read and written in place, not the user
+    # folder's; made when it is not there, nothing carried into it
+    case = fresh()
+    named = case / "home/.local/share/longshot/launcher/instances/one/mods.json"
+    named.parent.mkdir(parents=True)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
+    check(allowed(rules, str(named)) & W and not allowed(rules, str(named.parent / "x")) & (W | FS_MAKE_REG) and
+          json.loads(named.read_text(encoding="utf-8")) == {"mods": []}, "HOS_MODS_LIST: that file made and written in place")
+    check(not (user / "mods.json").exists() and not allowed(rules, str(user / "mods.json")) & W,
+          "HOS_MODS_LIST: the user folder's mods.json neither made nor written")
+    # (and it says whether the script mod is on: switched off there, the game is not confined)
+    case = fresh()
+    named = case / "list/mods.json"
+    named.parent.mkdir(parents=True)
+    named.write_text(json.dumps({"mods": [{"id": "local/heart", "enabled": False}]}), encoding="utf-8")
+    rules, said, info, _ = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
+    check(not rules and not info["broker"], "a script mod switched off in HOS_MODS_LIST's list: not confined")
     # a restart's broker: confined already, no second layer
     rules, said, info, _ = apply(exe, fresh(), extra={"T_ADOPTED": "1"})
     check(not rules and not info["restrict"] and info["result"] == "0 confined 1 net 1", "a restart: no second layer")

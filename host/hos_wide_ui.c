@@ -167,7 +167,7 @@ static Node *node_take(uint64_t key) {
 /* ---- names: the layouts and panes the ultrawide UI romfs mod's rules.py and menu.py treat by hand ---- */
 
 enum { LK_PLAIN, LK_WORLD, LK_WHOLE, LK_HELD };   /* (a layout placed by code from the world; on a screen kept whole; held) */
-enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, RULE_SLIDE, RULE_KEEP_ORIGIN, RULE_HELD_RIGHT };
+enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, RULE_SLIDE, RULE_KEEP_ORIGIN, RULE_HELD_RIGHT, RULE_TITLE_FRAME };
        /* (RULE_SLIDE: a pane the game slides in from beside its parent, planned where it comes to rest. RULE_HELD_RIGHT: a
           held layout's group at its canvas's right edge, moved in to the screen's right side where the HUD's canvas is
           wider than the screen (ui_ex < 0: 16:10 and narrower), so it keeps 16:9's distance from it; on a wider screen held
@@ -205,10 +205,10 @@ static const PaneRule RULES[] = {
        The icons' part itself is never looked into: its icons move as one with their group) */
     {"MapMenu_00", "N_MapIcon_00", RULE_KEEP_ORIGIN}, {"MapMenu_00", "Pa_MapIcon_00", RULE_KEEP},
     {"MapMenu_00", "Pa_WorldMap_00", RULE_KEEP},
-    {"Location_00", "P_DecoFrameLT_00", RULE_WIDEN}, {"Location_00", "P_DecoFrameLTSh_00", RULE_WIDEN},
-    {"Location_00", "P_DecoFrameRT_00", RULE_WIDEN}, {"Location_00", "P_DecoFrameRTSh_00", RULE_WIDEN},
-    {"Location_00", "P_DecoFrameLB_00", RULE_WIDEN}, {"Location_00", "P_DecoFrameLBSh_00", RULE_WIDEN},
-    {"Location_00", "P_DecoFrameRB_00", RULE_WIDEN}, {"Location_00", "P_DecoFrameRBSh_00", RULE_WIDEN},
+    {"Location_00", "P_DecoFrameLT_00", RULE_TITLE_FRAME}, {"Location_00", "P_DecoFrameLTSh_00", RULE_TITLE_FRAME},
+    {"Location_00", "P_DecoFrameRT_00", RULE_TITLE_FRAME}, {"Location_00", "P_DecoFrameRTSh_00", RULE_TITLE_FRAME},
+    {"Location_00", "P_DecoFrameLB_00", RULE_TITLE_FRAME}, {"Location_00", "P_DecoFrameLBSh_00", RULE_TITLE_FRAME},
+    {"Location_00", "P_DecoFrameRB_00", RULE_TITLE_FRAME}, {"Location_00", "P_DecoFrameRBSh_00", RULE_TITLE_FRAME},
     /* (the text box's choices: their column, at the canvas's right edge) */
     {"MessageDialog_00", "N_BtnNum_00", RULE_HELD_RIGHT},
 };
@@ -366,7 +366,10 @@ static void visit(int p, int depth) {
             visit(c, depth + 1);
             continue;
         }
-        if (n->rule == RULE_WIDEN) {
+        /* The frame grows in its prepared strips, not by scaling its pane.
+           At 16:9 and narrower keep the old planner, including visit_y's moves. */
+        if (n->rule == RULE_TITLE_FRAME && ui_ex > 0.0f) continue;
+        if (n->rule == RULE_WIDEN || n->rule == RULE_TITLE_FRAME) {
             widen(c, depth);
             continue;
         }
@@ -567,6 +570,286 @@ float hos_hud_reach(float r, float max) {
 float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r < full ? r / full : 1.0f; }
 
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
+/* The area title card's baked frame is drawn in three strips, not stretched.
+   Each quarter (and shadow) keeps its outside and middle ornaments at their own
+   size; only the plain line between them grows to the HUD's reach. Noise and
+   distortion coordinates span the whole widened quarter, preserving its reveal.
+
+   The planner publishes the choice once per present. Preparation snapshots it,
+   allocates independent constants, and records the original and three descriptors.
+   Drawing consumes that preparation, never the setting. A live option change can
+   therefore leave the already prepared frame at its earlier choice, but cannot
+   change half a pane. Descriptors are restored before returning to the game.
+   HOS_WIDE_UI_LOG also traces these pairs; ordinary play does not log each pane. */
+typedef struct {
+    float width, centre, source0, source1, effect0, effect1;
+} TitleStrip;
+static int title_strips(float extension, int right, TitleStrip out[3]) {
+    if (!(extension > 0.0f) || !isfinite(extension))
+        return 0;
+    const float source[4] = {0, 384, 1752, 1920};
+    const float dest[4] = {0, 384, 1752 + extension, 1920 + extension};
+    for (int i = 0; i < 3; i++) {
+        TitleStrip s = (TitleStrip){dest[i + 1] - dest[i],
+                                    -960 - extension + (dest[i] + dest[i + 1]) * .5f,
+                                    source[i] / 1920,
+                                    source[i + 1] / 1920,
+                                    dest[i] / (1920 + extension),
+                                    dest[i + 1] / (1920 + extension)};
+        if (right)
+            out[2 - i] = (TitleStrip){s.width, -s.centre, 1 - s.source1, 1 - s.source0, 1 - s.effect1, 1 - s.effect0};
+        else
+            out[i] = s;
+    }
+    return 1;
+}
+static float title_float(const unsigned char *p) {
+    float f;
+    memcpy(&f, p, 4);
+    return f;
+}
+static void title_put(unsigned char *p, float f) {
+    memcpy(p, &f, 4);
+}
+/* The prepared affine transform is three rows of four floats at +0x40. Keep all
+   size/clipping fields unchanged, scaling its across column and moving its origin.
+   Artwork samples source strips; generated effect coordinates span the whole new
+   quarter, so the noise/reveal does not restart at each strip. */
+static void title_strip_params(unsigned char out[0x640], const unsigned char in[0x640], TitleStrip s) {
+    memcpy(out, in, 0x640);
+    for (int row = 0; row < 3; row++) {
+        unsigned o = 0x40 + 16 * row;
+        float x = title_float(in + o);
+        title_put(out + o, x * (s.width / 1920));
+        title_put(out + o + 12, title_float(in + o + 12) + x * s.centre);
+    }
+    const unsigned offsets[3] = {0xc0, 0x110, 0x150};
+    for (int k = 0; k < 3; k++) {
+        float a = k ? s.effect0 : s.source0, b = k ? s.effect1 : s.source1;
+        for (int row = 0; row < 2; row++)
+            for (int component = 0; component < 2; component++) {
+                unsigned o = offsets[k] + row * 16 + component * 4;
+                float l = title_float(in + o), r = title_float(in + o + 8);
+                title_put(out + o, l + (r - l) * a);
+                title_put(out + o + 8, l + (r - l) * b);
+            }
+    }
+}
+static uint64_t title_plan;
+static uint64_t title_plan_read(void) {
+    return __atomic_load_n(&title_plan, __ATOMIC_ACQUIRE);
+}
+static uint32_t title_plan_epoch(void) {
+    return (uint32_t)(title_plan_read() >> 32);
+}
+static void title_plan_tick(float extension) {
+    static uint32_t epoch;
+    uint32_t bits;
+    memcpy(&bits, &extension, sizeof bits);
+    __atomic_store_n(&title_plan, ((uint64_t)++epoch << 32) | bits, __ATOMIC_RELEASE);
+}
+typedef struct {
+    uint64_t pane, picture, layout, material, sequence;
+    uint32_t epoch;
+    unsigned char original[24], strips[3][24];
+    float extension;
+    int valid, used, count;
+} TitlePrepared;
+static TitlePrepared title_saved[128];
+static unsigned char title_lock;
+static uint64_t title_sequence;
+static void title_enter(void) {
+    while (__atomic_test_and_set(&title_lock, __ATOMIC_ACQUIRE)) {
+    }
+}
+static void title_leave(void) {
+    __atomic_clear(&title_lock, __ATOMIC_RELEASE);
+}
+static void title_read(Ctx *c, uint64_t p, unsigned char *out, unsigned n) {
+    for (unsigned i = 0; i < n; i += 4) {
+        uint32_t v = (uint32_t)recomp_load32(c, p + i);
+        memcpy(out + i, &v, 4);
+    }
+}
+static void title_write(Ctx *c, uint64_t p, const unsigned char *in, unsigned n) {
+    for (unsigned i = 0; i < n; i += 4) {
+        uint32_t v;
+        memcpy(&v, in + i, 4);
+        recomp_store32(c, p + i, v);
+    }
+}
+static int title_is(Ctx *c, uint64_t p, const char *s) {
+    if (!p)
+        return 0;
+    for (unsigned i = 0; i < 64; i++) {
+        char a = (char)recomp_load8(c, p + i);
+        if (a != s[i])
+            return 0;
+        if (!a)
+            return 1;
+    }
+    return 0;
+}
+static int title_prefix(Ctx *c, uint64_t p, const char *s) {
+    if (!p)
+        return 0;
+    for (unsigned i = 0; s[i]; i++)
+        if (recomp_load8(c, p + i) != (unsigned char)s[i])
+            return 0;
+    return 1;
+}
+static int title_kind(Ctx *c, uint64_t pane, uint64_t *layout) {
+    static unsigned warned;
+    static const char *names8[] = {"P_DecoFrameLT_00", "P_DecoFrameLTSh_00", "P_DecoFrameRT_00", "P_DecoFrameRTSh_00",
+                                   "P_DecoFrameLB_00", "P_DecoFrameLBSh_00", "P_DecoFrameRB_00", "P_DecoFrameRBSh_00"};
+    if (!pane)
+        return -1;
+    uint32_t flags = (uint32_t)recomp_load32(c, pane + 0xa8);
+    if (((flags >> 22) & 15) != 1)
+        return -1;
+    *layout = recomp_load64(c, pane + 0x18);
+    if (!*layout)
+        return -1;
+    uint64_t res = recomp_load64(c, *layout + 0xf8);
+    if (!res)
+        return -1;
+    if (!title_is(c, recomp_load64(c, res + 0x18), "Location_00"))
+        return -1;
+    uint64_t base = recomp_load64(c, *layout + 0x100), names = recomp_load64(c, res + 0x20);
+    unsigned count = (unsigned)recomp_load32(c, *layout + 0x13c);
+    if (!base || !names || pane < base || (pane - base) % 0xb0 || (pane - base) / 0xb0 >= count)
+        return -1;
+    uint64_t name = recomp_load64(c, names + (pane - base) / 0xb0 * 8);
+    for (int i = 0; i < 8; i++)
+        if (title_is(c, name, names8[i]))
+            return i;
+    if (title_prefix(c, name, "P_DecoFrame") && !__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+        hos_log("wide UI: title unknown frame pane name; game's drawing retained");
+    return -1;
+}
+static int title_slot(uint64_t pane, uint64_t picture) {
+    for (int i = 0; i < 128; i++)
+        if (title_saved[i].pane == pane && title_saved[i].picture == picture)
+            return i;
+    for (int i = 0; i < 128; i++)
+        if (!title_saved[i].pane)
+            return i;
+    for (int i = 0; i < 128; i++)
+        if (title_saved[i].used)
+            return i;
+    return -1;
+}
+void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t params, uint64_t alloc, uint64_t align,
+                            uint64_t out, void (*allocate)(Ctx *)) {
+    allocate(c);
+    uint64_t layout = 0;
+    int kind = title_kind(c, pane, &layout);
+    if (kind < 0)
+        return;
+    const uint64_t choice = title_plan_read();
+    uint32_t bits = (uint32_t)choice;
+    float ext;
+    memcpy(&ext, &bits, 4);
+    TitlePrepared state = {0};
+    state.pane = pane;
+    state.picture = picture;
+    state.layout = layout;
+    state.material = recomp_load64(c, picture + 0x30);
+    state.epoch = (uint32_t)(choice >> 32);
+    state.valid = 1;
+    title_read(c, out, state.original, 24);
+    unsigned char original[0x640], changed[0x640];
+    title_read(c, params, original, sizeof original);
+    float alpha = title_float(original + 0x20);
+    uint32_t flags;
+    memcpy(&flags, original + 0x630, 4);
+    if (ext > 0 && alpha > 0) {
+        if ((flags & 7) != 3 || fabsf(title_float(original + 0xb0) - 1920) > .01f ||
+            fabsf(title_float(original + 0xb4) - 1080) > .01f) {
+            hos_log("wide UI: title guard failed kind %d; game's drawing retained", kind);
+        } else {
+            TitleStrip strips[3];
+            if (title_strips(ext, (kind / 2) & 1, strips)) {
+                Ctx saved = *c;
+                for (int i = 0; i < 3; i++) {
+                    title_strip_params(changed, original, strips[i]);
+                    title_write(c, params, changed, sizeof changed);
+                    *c = saved;
+                    c->x[0] = params;
+                    c->x[1] = alloc;
+                    c->x[2] = align;
+                    c->x[8] = out;
+                    allocate(c);
+                    title_read(c, out, state.strips[i], 24);
+                }
+                title_write(c, params, original, sizeof original);
+                title_write(c, out, state.original, 24);
+                *c = saved;
+                state.count = 3;
+                state.extension = ext;
+            }
+        }
+    }
+    title_enter();
+    int slot = title_slot(pane, picture);
+    uint64_t unused = 0;
+    if (slot >= 0) {
+        if (title_saved[slot].valid && !title_saved[slot].used && title_saved[slot].count)
+            unused = title_saved[slot].sequence;
+        state.sequence = ++title_sequence;
+        title_saved[slot] = state;
+    }
+    title_leave();
+    if (unused)
+        hos_log("wide UI: title unused preparation seq %llu", (unsigned long long)unused);
+    if (slot < 0) {
+        hos_log("wide UI: title no state slot; game's drawing retained");
+        return;
+    }
+    if (log_each > 0)
+        hos_log("wide UI: title prepare kind %d pane %llx seq %llu epoch %u strips %d E %.3f alpha %.6f", kind,
+                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, state.count, state.extension,
+                alpha);
+}
+int hos_wide_title_draw(Ctx *c, void (*draw)(Ctx *)) {
+    uint64_t picture = c->x[0], pane = recomp_load64(c, c->x[1] + 8), layout = 0;
+    int kind = title_kind(c, pane, &layout);
+    if (kind < 0)
+        return 0;
+    TitlePrepared state = {0};
+    title_enter();
+    int slot = title_slot(pane, picture);
+    if (slot >= 0) {
+        state = title_saved[slot];
+        title_saved[slot].used = 1;
+    }
+    title_leave();
+    unsigned char original[24];
+    title_read(c, picture + 0x48, original, 24);
+    uint32_t now = title_plan_epoch(); /* frame age only; no option or extension is read here */
+    if (!state.valid || state.used || state.layout != layout || state.material != recomp_load64(c, picture + 0x30) ||
+        memcmp(original, state.original, 24) || (uint32_t)(now - state.epoch) > 1) {
+        hos_log("wide UI: title draw fallback kind %d pane %llx seq %llu prepared %u now %u valid %d used %d", kind,
+                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, now, state.valid,
+                state.used);
+        return 0;
+    }
+    if (state.count) {
+        Ctx saved = *c;
+        for (int i = 0; i < 3; i++) {
+            title_write(c, picture + 0x48, state.strips[i], 24);
+            *c = saved;
+            draw(c);
+        }
+        title_write(c, picture + 0x48, original, 24);
+    } else
+        draw(c);
+    if (log_each > 0)
+        hos_log("wide UI: title draw kind %d pane %llx seq %llu epoch %u now %u strips %d descriptor restored", kind,
+                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, now, state.count);
+    return 1;
+}
+
 void hos_wide_ui_tick(void) {
     static const char *env;
     static int looked;
@@ -592,6 +875,7 @@ void hos_wide_ui_tick(void) {
         qx = k * GAME / r, qy = k, fit = r / GAME / k;
         if (hud) ex = CANVAS_HALF * (r / (k * GAME) - 1.0f), ey = CANVAS_HALF_Y * (1.0f / k - 1.0f);
     }
+    title_plan_tick(r > GAME * 1.001f && hud ? ex : 0.0f);
     hos_ui_qx = qx, hos_ui_qy = qy;
     const float fill_x = qx > 0.0f && qx < 1.0f ? 1.0f / qx : 1.0f, fill_y = qy > 0.0f && qy < 1.0f ? 1.0f / qy : 1.0f;
     extern volatile uint32_t hos_wide_keep_mask;   /* (bit 3: the loading fade's screen kept whole, the Full width row) */

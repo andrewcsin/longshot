@@ -179,6 +179,21 @@ struct StorageBufferDescriptor {
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
 
+/// (longshot) A "private" storage buffer (ir_opt/grass_pool_pass.h): a buffer of the back end's own, found by the guest address
+/// at c0+(cbuf_offset & 0xffff), standing in for that address's records (bit 31; c0 holds 64 KiB, so no real offset has it).
+/// Bit 30: the 48-byte pool (else the 8-byte list); bit 29: the program that makes it (else one that reads it, from the game's
+/// own buffer when nothing made one)
+inline constexpr u32 kPrivateStorageBit = 0x80000000u, kPrivateStoragePool = 0x40000000u, kPrivateStorageCreator = 0x20000000u;
+[[nodiscard]] constexpr u32 PrivateStorageOffset(u32 orig, bool pool, bool creator) noexcept {
+    return kPrivateStorageBit | (pool ? kPrivateStoragePool : 0u) | (creator ? kPrivateStorageCreator : 0u) | (orig & 0xffffu);
+}
+[[nodiscard]] constexpr bool IsPrivateStorage(const StorageBufferDescriptor& d) noexcept {
+    return d.cbuf_index == 0 && d.count == 1 && (d.cbuf_offset & kPrivateStorageBit) != 0;
+}
+[[nodiscard]] constexpr u32 PrivateStorageOrig(const StorageBufferDescriptor& d) noexcept {
+    return IsPrivateStorage(d) ? d.cbuf_offset & 0xffffu : d.cbuf_offset;
+}
+
 struct TextureBufferDescriptor {
     bool has_secondary;
     u32 cbuf_index;

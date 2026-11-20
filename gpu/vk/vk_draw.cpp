@@ -36,6 +36,7 @@
 #endif
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/ir_opt/grass_pool_pass.h"   // (the grass's lists made larger: grass_private_binding)
 
 #include "vk_paths.h"
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
@@ -332,6 +333,81 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
         it = miss_slot.emplace(prog, (uint32_t)miss_slot.size()).first;
     }
     return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
+}
+// (longshot, ir_opt/grass_pool_pass.h) The grass's lists made larger: their records in buffers of the GPU's own, one per
+// guest address the list is at (the game alternates two of each), found by the address the program's descriptor names.
+// A program that makes one (Shader::kPrivateStorageCreator) gets it made; one that reads it gets it if it is there, else
+// nothing and the game's own buffer (vk_draw.cpp's storage loop: the same reads as before). The headers stay in the game's
+// buffers. At most kGrassPrivateMax of each kind: past that the one used least recently is taken for the new address
+// (its records are the maker's to write again before any reader counts them). Never freed: about 20 MB a pool, 4 MB a list
+struct GrassPrivate {
+    uint64_t addr = 0, used = 0;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VmaAllocation mem = nullptr;
+    uint64_t size = 0;
+};
+constexpr size_t kGrassPrivateMax = 6;
+std::mutex grass_mu;
+std::vector<GrassPrivate> grass_private[2];   // [0] the blade lists, [1] the pools
+// (what the bindings found, whole run: a line every 600 frames when it changed. "lost" is a reader that found nothing for an
+// address that had a private one before, taken since for another: it reads the game's buffer, records nobody wrote)
+struct GrassTally {
+    uint64_t found[2]{}, absent[2]{}, lost[2]{}, made[2]{}, retaken[2]{}, sum = 0, logged_sum = 0, logged_frame = 0;
+    std::unordered_set<uint64_t> ever[2];
+};
+GrassTally grass_tally;
+void grass_tally_log(uint64_t frame) {
+    GrassTally& t = grass_tally;
+    if (frame < t.logged_frame + 600 || t.sum == t.logged_sum) return;
+    t.logged_frame = frame, t.logged_sum = t.sum;
+    logf("vk: grass: frame %llu: blade lists %llu found, %llu made, %llu retaken, %llu absent, %llu lost; pools %llu found, %llu made,"
+         " %llu retaken, %llu absent, %llu lost", (unsigned long long)frame, (unsigned long long)t.found[0], (unsigned long long)t.made[0],
+         (unsigned long long)t.retaken[0], (unsigned long long)t.absent[0], (unsigned long long)t.lost[0], (unsigned long long)t.found[1],
+         (unsigned long long)t.made[1], (unsigned long long)t.retaken[1], (unsigned long long)t.absent[1], (unsigned long long)t.lost[1]);
+}
+VkDescriptorBufferInfo grass_private_binding(uint64_t addr, uint32_t enc, uint64_t salign) {
+    const VkDescriptorBufferInfo none{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+    if (!addr) return none;
+    const bool pool = (enc & Shader::kPrivateStoragePool) != 0, creator = (enc & Shader::kPrivateStorageCreator) != 0;
+    std::lock_guard lk(grass_mu);
+    std::vector<GrassPrivate>& v = grass_private[pool];
+    const uint64_t frame = texture_frame_no() + 1;
+    grass_tally.sum++;
+    grass_tally_log(frame);
+    for (GrassPrivate& g : v)
+        if (g.addr == addr) return grass_tally.found[pool]++, g.used = frame, VkDescriptorBufferInfo{g.buf, 0, g.size};
+    if (!creator) {
+        (grass_tally.ever[pool].count(addr) ? grass_tally.lost : grass_tally.absent)[pool]++;
+        return none;
+    }
+    // the program's offsets are from the address rounded down to the storage alignment: the header, then the records
+    const uint64_t records = pool ? (uint64_t)Shader::Optimization::kGrassPoolCapNew * 48 : (uint64_t)Shader::Optimization::kGrassBladeCapNew * 8;
+    const uint64_t size = (salign + Shader::Optimization::kGrassListHeader + records + (64ull << 10) + 0xffff) & ~0xffffull;
+    GrassPrivate* g = nullptr;
+    if (v.size() < kGrassPrivateMax) {
+        GrassPrivate n;
+        if (!create_device_buffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, n.buf, n.mem)) {
+            static std::atomic<int> failed{0};
+            if (failed++ < 4) logf("vk: grass: no private %s for %#llx (%llu MB): the game's own buffer", pool ? "pool" : "blade list",
+                                   (unsigned long long)addr, (unsigned long long)(size >> 20));
+            return none;
+        }
+        n.size = size;
+        v.push_back(n);
+        g = &v.back();
+        grass_tally.made[pool]++;
+        logf("vk: grass: a private %s for %#llx (%llu MB, %zu of them)", pool ? "pool" : "blade list", (unsigned long long)addr,
+             (unsigned long long)(size >> 20), v.size());
+    } else {
+        g = &*std::min_element(v.begin(), v.end(), [](const GrassPrivate& a, const GrassPrivate& b) { return a.used < b.used; });
+        grass_tally.retaken[pool]++;
+        static std::atomic<int> told{0};
+        if (told++ < 8) logf("vk: grass: the private %s of %#llx taken for %#llx", pool ? "pool" : "blade list",
+                             (unsigned long long)g->addr, (unsigned long long)addr);
+    }
+    g->addr = addr, g->used = frame;
+    grass_tally.ever[pool].insert(addr);
+    return {g->buf, 0, g->size};
 }
 /// (RX_VK_DRAW_STATS_PROGS) a stage's uniform and storage buffers as recorded, hex (first 1 KB each), once per program
 void stats_dump_stage(uint64_t prog, const NvnState& s, int stage) {
@@ -3859,7 +3935,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     // Global fallbacks read descriptor words added after the IR's constant-bank usage was collected.
     if (st.info.uses_global_memory)
         for (const auto& d : st.info.storage_buffers_descriptors)
-            if (d.cbuf_index == index) used = std::max(used, d.cbuf_offset + d.count * 16u);
+            if (d.cbuf_index == index) used = std::max(used, Shader::PrivateStorageOrig(d) + d.count * 16u);
     if (index == 0 || index == 2) {   // the driver's banks: only what the program reads of them
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
@@ -4320,10 +4396,28 @@ void build_descriptors(const NvnState& s, const Program& p) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, d.count);
             const size_t first = out.bufs.size();
             for (uint32_t k = 0; k < d.count; k++) {
-                const uint32_t off = d.cbuf_offset + k * 16;
+                const uint32_t off = Shader::PrivateStorageOrig(d) + k * 16;
                 if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) {   // (EvilOOT, RX_VK_MISS_LOG)
                     out.bufs.push_back(miss_binding(p.key));
                     continue;
+                }
+                if (Shader::IsPrivateStorage(d)) {   // (longshot) the grass's records, larger (grass_private_binding)
+                    const uint64_t a = stage_cbuf_word(s, st, 0, off) | (uint64_t)stage_cbuf_word(s, st, 0, off + 4) << 32;
+                    const VkDescriptorBufferInfo g = grass_private_binding(a, d.cbuf_offset, salign);
+                    {
+                        static std::mutex lm;
+                        static std::unordered_set<uint64_t> told;
+                        std::lock_guard lk(lm);
+                        if (told.size() < 64 && told.insert(p.key ^ ((uint64_t)off << 48) ^ (uint64_t)(g.buffer != VK_NULL_HANDLE) << 47).second)
+                            logf("vk: grass: prog %016llx stage %d c0+%#x (%s%s) at %#llx: %s", (unsigned long long)p.key, ns, off,
+                                 (d.cbuf_offset & Shader::kPrivateStoragePool) ? "pool" : "blade list",
+                                 d.is_written ? ", writes" : "", (unsigned long long)a,
+                                 g.buffer ? "the private one" : "the game's own");
+                    }
+                    if (g.buffer) {
+                        out.bufs.push_back(g);
+                        continue;
+                    }
                 }
                 // (as EvilOOT, for OoT's culling tables in c4) through the stage's banks as
                 // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):

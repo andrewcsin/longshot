@@ -348,8 +348,11 @@ def check_wiring(c):
            block(fx, "bool make_effect(").index("fx_spirv_check") < block(fx, "bool make_effect(").index("extern_guarded_shader_module"))
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     pic = block(draw, "static Texture* upscale_picture(")
-    c.true("renderer: the upscale's picture is looked for only with frame interpolation or an effect on",
-           "(!fsr3fi::frames_wanted() && !fx_any())" in pic, pic[:400])
+    # (and with the mods' world layer to draw, vk_world_layer.h: tests/test_gfx_world.py; still nothing with none of the three)
+    c.true("renderer: the upscale's picture is looked for only with frame interpolation, an effect on or a world layer",
+           pic[pic.index("{") + 1:].lstrip().startswith(
+               "if (p.stages.empty() || (!fsr3fi::frames_wanted() && !fx_any() && !world_layer_any())) return nullptr;"),
+           pic[:400])
     written = block(draw, "static void upscale_written(VkCommandBuffer cmd, Texture* picture, uint32_t level) {")
     c.true("renderer: the effects after the upscale run before frame generation's HUD-less copy",
            written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE") < written.index("framegen_hud_before"), written)

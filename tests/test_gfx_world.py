@@ -148,7 +148,9 @@ def check_host(cc, tmp, c):
     said = modrt.mod_lines(lines, "local/w")
     text = "\n".join(lines)
     c.eq("host: with no shape made, nothing is published", lines[0] if lines else None, "wl none")
-    c.true("host: still nothing after a frame with no shape", "wl none" in lines[1:4], text)
+    first_list = next((i for i, l in enumerate(lines) if l.startswith("wl serial ")), len(lines))
+    c.true("host: still nothing after a frame with no shape (the mod running, no shape made)",
+           lines[:first_list].count("wl none") == 2, text)
     c.true("host: a shape is a frozen handle, its dispose its release", "made true true" in said, "\n".join(said))
     for what, part in (("far", "within 100000 of the world's origin"), ("nan", "not a finite number"),
                        ("color", 'is a colour "#rrggbb" or "#rrggbbaa"'), ("width", "style.width is from 0.5 to 16"),
@@ -378,7 +380,7 @@ def check_wiring(c):
 def check_world_scale(cxx, tmp, c):
     src = tmp / "scale.cpp"
     src.write_text('#include "modui_layout.h"\n#include <cstdio>\nint main() {\n'
-                   '  using namespace modui;\n'
+                   '  using namespace mkwvk::modui;\n'
                    '  const bool ok = world_scale(0, 100) == 1 && world_scale(50, 100) == 0.5f && world_scale(1, 100) == 0 &&\n'
                    '                  world_scale(5000, 10) == kWorldScaleMax && world_scale(3, 1000) == kWorldScaleMin;\n'
                    '  std::printf(ok ? "ok\\n" : "bad\\n");\n  return ok ? 0 : 1;\n}\n', encoding="utf-8")

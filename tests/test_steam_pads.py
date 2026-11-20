@@ -13,7 +13,8 @@ opens only Steam Input's stand-in pad, which has no gyroscope. The header is com
   open; a stand-in pad, another maker's pad, or a Valve pad with no stand-in open plays as before;
 - host/pad_sdl.c's pads_start, cut from the source and compiled with stand-ins for SDL and the log, gets a list as long
   as Steam's real one (some 800 entries, 11 KB, Valve's among the first and again further on, the Deck's twice, a
-  trailing comma) out of the environment and gives SDL the list without Valve's entries, and says so; with
+  trailing comma) out of the environment and gives SDL the list without Valve's entries, and says so, with the list's
+  size and the Deck's entries before and after as SDL reads it back; with
   HOS_DECK_GYRO=0 the Deck's two stay. Where it can't (a list from a file, an SDL that can't tell stand-in pads apart,
   SDL refusing the hint), the log warns that Valve's controllers stay in the list, and says why.
 
@@ -69,6 +70,11 @@ int main(void) {
     char small[16];
     CHECK(steam_pads_without_valve("0x28de/0x1304,0x2dc8/0x6000,0x054c/0x0ce6", small, sizeof small, 0) == -1 && !small[0]);
     CHECK(steam_pads_without_valve("0x28de/0x1304", small, 0, 0) == -1);
+    /* counting a list's entries and the Steam Deck's among them (the log's before and after) */
+    int deck = -1;
+    CHECK(steam_pads_count("0x28de/0x1205,0x2dc8/0x6000,0x28DE/0x1205,", &deck) == 3 && deck == 2);
+    CHECK(steam_pads_count("", &deck) == 0 && deck == 0);
+    CHECK(steam_pads_count(NULL, &deck) == 0 && deck == 0);
     /* motion only: a real Valve pad while a stand-in is open (the Steam Deck's built-in controls are one: vendor
        0x28de, no Steam Input handle; their buttons come through Steam Input's pad as the player's layout maps them) */
     CHECK(steam_pads_motion_only(0x28de, 0, 1) == 1);
@@ -141,6 +147,9 @@ static int hos_sdl_hint_override(const char *name, const char *value) {
     given = strdup(value);   /* (SDL keeps its own copy) */
     return 1;
 }
+static const char *hos_sdl_hint_value(const char *name) {
+    return strcmp(name, "SDL_GAMECONTROLLER_IGNORE_DEVICES") ? NULL : given ? given : getenv(name);
+}
 static int hos_sdl_init(uint32_t subsystems) { return subsystems == HOS_SDL_GAMEPAD; }
 static const char *hos_sdl_error(void) { return ""; }
 PADS_START_BODY
@@ -192,6 +201,9 @@ def check_pads_start(cc, d):
            given is not None and given.split(",") == others)
     expect("the log says Valve's controllers, the Deck's too, came out of the list",
            "taken out of Steam's ignore list" in log and "the Steam Deck's too" in log)
+    expect("the log gives the list's size before and after, and the Deck's entries in each, as SDL reads it",
+           "hid: SDL's controller ignore list: Steam's %d characters, %d entries (the Steam Deck's 2); now %d characters,"
+           " %d entries (the Steam Deck's 0)" % (len(steam), len(entries), len(",".join(others)), len(others)) in log)
     # HOS_DECK_GYRO=0: the Deck's two stay, the other Valve pads come out
     given, log = run_pads_start(exe, steam, deck_gyro="0")
     expect("HOS_DECK_GYRO=0: the Deck's entries stay, Valve's others come out",
@@ -207,6 +219,9 @@ def check_pads_start(cc, d):
             ("an SDL that can't tell Steam's stand-in pads apart", steam, 0, 1, "stand-in"),
             ("SDL refusing the hint", steam, 1, 0, "refused")):
         given, log = run_pads_start(exe, env_list, knows=knows, override_ok=override_ok)
+        expect("%s: the log gives the list SDL still reads" % what,
+               env_list.startswith("@") or "now %d characters, %d entries (the Steam Deck's 2)" % (len(steam), len(entries))
+               in log)
         expect("%s: the log says Valve's controllers stay in Steam's ignore list, and why" % what,
                "[warn] hid: Valve's controllers" in log and "stay in Steam's ignore list" in log and reason in log and
                "taken out" not in log)

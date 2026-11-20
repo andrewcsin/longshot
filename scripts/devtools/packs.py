@@ -22,7 +22,8 @@ PC's shared bases through the queue; the Test Farm runs them on its own, so thei
     dev.py packs rt DIR RUNTIME [PACK...]
         A game folder to run: the base's (romfs hard-linked, none for a --romfs-in-place base; the rest copied, as clones where the file system has them: the
         game writes its caches), the packs' files over it, the shaders prepared again when a pack changed the translator,
-        the program cache's format (kProgramCacheFormat) or the shader seed. A runtime this made before is refreshed in place: only the files that differ are replaced,
+        the program cache's format (kProgramCacheFormat) or the shader seed. A runtime this made before is refreshed in
+        place: only the files that differ are replaced,
         the ones no longer wanted removed, and its caches, logs, saves and settings kept.
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
         Play a runtime with no pack once per command (split as a POSIX shell would), copy the caches play made or grew

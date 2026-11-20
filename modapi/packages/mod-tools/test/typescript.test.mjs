@@ -192,6 +192,23 @@ test("a library's declarations, read from tsc's: re-exports, overloads, a functi
   ]);
 });
 
+test("a library's guarded export (mods-together's guard()) is a function in its declarations, its types the API's", (t) => {
+  const dir = makeMod({
+    "src/main.ts": 'import { guard } from "longshot/mods";\nimport items from "longshot/items";\n\n'
+      + 'export const grant = guard("items.grant", (item: string) => items.grant(item));\n',
+    "tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2023", lib: ["ES2023"], module: "NodeNext",
+      moduleResolution: "NodeNext", types: ["@longshot/api"], strict: true, noEmit: true }, include: ["src"] }),
+  }, { id: "mooki/guarded", exports: ["grant"], permissions: ["items.grant"], multiplayer: "all" });
+  if (!findTsc(dir))
+    return t.skip("no tsc here");
+  // (the API's types where npm install puts them: the mod's node_modules)
+  const api = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "api");
+  fs.cpSync(api, path.join(dir, "node_modules", "@longshot", "api"), { recursive: true });
+  const decl = modDeclarations(dir, JSON.parse(fs.readFileSync(path.join(dir, "mod.json"), "utf8")));
+  assert.deepEqual(decl.problems, []);
+  assert.match(decl.text, /export function grant\(item: string\): Promise<Awaited<import\("longshot"\)\.GrantState>>;/);
+});
+
 test("a library example's committed mod.d.ts is what longshot-mod types writes from its exports now", (t) => {
   const examples = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
   const libs = [];

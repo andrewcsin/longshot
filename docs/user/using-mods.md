@@ -25,7 +25,8 @@ A mod can be more than one kind: a script mod can bring its own textures, or add
 
 - **Back up your saves.** A mod can change what gets saved, and removing it later doesn't undo progress made with it.
   See [where Longshot keeps them](saves.md#where-longshot-keeps-them).
-- **Mods are found when the game starts.** Add, remove, rename or edit a mod with the game closed, then start it again.
+- **The game can stay open.** It sees a mod you add, change or remove while it runs, and uses it at once where it can
+  ([Changes while you play](#changes-while-you-play)).
 - **Each version has its own mods.** Each version you build has its own game folder, with its own `mods` folder. An
   update of the game keeps it. A mod made for an older version of the game may need an update of its own.
 
@@ -58,8 +59,8 @@ opens, you install a mod from a file or a folder.
      don't unpack it);
    - a **folder with a `mod.json`**: copy the folder into `mods`;
    - a **mod made for an emulator**: one folder per mod, with its `romfs` folder in it ([below](#mods-made-for-emulators)).
-4. **Start the game**, then turn the mod on in the [Mods tab](#the-mods-tab). A mod with a script stays off until you have
-   seen what it asks for.
+4. **Turn it on** in the [Mods tab](#the-mods-tab). The game finds it while it runs, or at its next start. A mod with a
+   script stays off until you have seen what it asks for.
 
 ### Mods made for emulators
 
@@ -77,8 +78,8 @@ mods/
 ```
 
 Deeper layouts work too, such as `mods/contents/<title id>/<name>/romfs`, and a pack made for a console's SD card, with
-its `atmosphere/contents/...` and `atmosphere/exefs_patches/<name>/` folders. A plain `.zip` of such a mod can go in
-`mods` as it is.
+its `atmosphere/contents/...` and `atmosphere/exefs_patches/<name>/` folders. Unpack a `.zip` of such a mod first: the
+game reads a `.zip` only when it has a `mod.json` in it, as a package does.
 
 - **`romfs`**, the game's files, works at the next start.
 - **`exefs`**, patches to the game's code (`.ips`, `.pchtxt`) and code modules, asks you first, then goes in at the next
@@ -128,8 +129,8 @@ Its name, then these rows, in this order:
 3. **Settings**: the mod's own options, drawn as the menu's own rows, then **Its own settings page** (Open) for a mod
    that has one. A mod that plays sounds also has a **Sound volume** row.
 4. **Cheats**, for a mod that was on when the game started and has cheats: each switched at once.
-5. **About**: **Version and author**, **State**, **Has** (what the mod holds) and **Notes**. The help box shows each in
-   full.
+5. **About**: **Version** (and its author), **State**, **Has** (what the mod holds) and **Notes**. The help box shows
+   each in full.
 6. **Start <mod> again**, for a mod that faulted.
 7. **Reload**, in [dev mode](../modding/dev.md), for a running folder mod.
 8. **Move in the list** (not for built-in mods): back to the list with the mod picked up. Up and Down move it; Enter or
@@ -142,8 +143,9 @@ Back returns to the list, with that mod selected.
 One row per permission the mod has, in the words the prompt uses, with a diamond for its risk (gold for medium and high,
 red for unsafe); the help box shows the permission's name and its risk (Low, Medium, High or Unsafe).
 
-- **Optional permissions** (the ones a mod asks for only when it needs them) have an Off and On switch. Granting one asks
-  twice: press Enter again within 5 seconds. Taking one back is immediate, and the mod hears it.
+- **Optional permissions** (the ones a mod asks for only when it needs them) say **Granted** or **Not granted**, and
+  switch. Granting one asks twice: press Enter again within 5 seconds. Taking one back is immediate, and the mod hears
+  it.
 - **Required permissions** say **Required, granted** or **Required, not granted**: they go with the mod's switch.
 - A built-in mod's permissions are shown, and cannot be changed.
 
@@ -155,7 +157,7 @@ Which mods are on, their order and what you granted are kept in `mods.json`, bes
 ## Permissions
 
 A script mod reaches the game only through Longshot's API, and only with your permission. When you turn one on, the
-game asks, in a window of its own:
+game asks, over everything else on the screen:
 
 > **Permissions**
 >
@@ -164,7 +166,7 @@ game asks, in a window of its own:
 > - Can see what happens in your game
 > - Can draw on your screen over the game
 >
-> You can see and change them in the Mods tab. Not now keeps the mod off.
+> You can see them in the Mods tab: the mod's Permissions. Not now keeps the mod off.
 >
 > **Not Now** · **Allow**
 
@@ -193,8 +195,8 @@ the game refuses such a mod before it loads.
 **Script mods run in a sandbox.** A script mod can do only what its permissions let it. While one is on, the game also
 confines itself, on Linux and on Windows: it can read its own folder and write its own folders (saves, caches, logs),
 nothing else of yours, and it has no network of its own. What needs the network or your desktop (sending a crash
-report, opening a link, a mod's granted servers, the Discord status's connection) goes through a small helper process beside the game.
-On Windows the first start with a script mod takes a few seconds longer.
+report, opening a link, a mod's granted servers, the Discord status's connection) goes through a small helper process
+beside the game. On Windows the first start with a script mod takes a few seconds longer.
 
 ### Unsafe mods
 
@@ -240,9 +242,10 @@ launcher, or to copy one in by hand:
   none. A script mod starts at once, asking first for any permission it lacks, when the game is running in its sandbox,
   which it does when a script mod was on as it started. If none was, its line says **"Restart the game to start it (it
   runs confined)"**: scripts only ever run in the sandbox, and closing the menu offers the restart. The same goes for a
-  script mod switched on in the Mods tab or in the launcher. A mod of game files alone (a mod made for an emulator, or one with no script) is used from the
-  next time the game loads those files: re-enter the area. Anything else (a code mod, cheats, a texture pack, a mod
-  with a content module) says **"Found while the game runs: it loads at the next start"**.
+  script mod switched on in the Mods tab or in the launcher. A mod of game files alone (a mod made for an emulator, or
+  a folder with no script) is used from the next time the game loads those files: re-enter the area. Anything else (a
+  code mod, cheats, a texture pack, a mod with a content module) says **"Found while the game runs: it loads at the next
+  start"**.
 - **A mod updated** in place: a script mod reloads by itself; game files are used from their next load. If its
   `mod.json`, its code or its cheats changed, its line says **"Changed while the game runs: ... Restart the game to
   apply it"**, and closing the menu offers the restart.
@@ -255,6 +258,9 @@ launcher, or to copy one in by hand:
 A file the game has already loaded keeps its old version until it loads it again, and a file that grew more than the
 game set room for at the start (or a new file of a kind the game sizes ahead) waits for a restart; the mod's line says
 so.
+
+To have the game not watch at all (every change then waits for the next start), start it with the environment variable
+`HOS_MODS_WATCH=0`.
 
 **With the game closed**, you can also rename a mod's folder so that it starts with `_` or `-` (`_02-new-music`).
 Everything inside it is then left out, and the mod is not in the tab. Remove the `_` to bring it back.
@@ -344,8 +350,9 @@ off), and each of the other lines becomes its setting, once; from then on the Mo
 
 When a mod stops the game from starting, or you want to check whether a problem comes from a mod, start without mods:
 **Play without mods**, on the version's Mods page in the launcher. It starts the game once with every mod off, without
-changing your list: no mod files, no cheats, no scripts, and no built-in mods but the Discord status (the mod inspector is off
-too). The Mods tab's first line then says **Safe start**: "Your mods are off". The Discord status keeps working.
+changing your list: no mod files, no cheats, no scripts, and no built-in mods but the Discord status (the mod inspector
+is off too). The Mods tab's first line then says **Safe start**: "Your mods are off". The Discord status keeps working.
+Without the launcher, start the game with the environment variable `HOS_NO_MODS=1` for the same.
 
 Code that a build put into the game stays in it until the next build: to take a code mod out for good, turn it off and
 build again.
@@ -435,7 +442,8 @@ folder**). The run before is in `longshot_log.1.txt`.
 | `mods: ...: ExeFS ...: not in the game yet: ...` | That code patch waits for a build |
 | `sandbox: ...` | What the game's sandbox did, while a script mod is on |
 
-No `mods:` lines at all means there is no `mods` folder in this version's game folder.
+No `mods: ... mods from` line means the game found no mods: no `mods` folder in this version's game folder, or nothing
+in it.
 
 **Something stops working only while a script mod is on** (a controller, the overlay, the sound): start once with the
 environment variable `HOS_SANDBOX=0` to check whether the sandbox is the cause, and report it with both logs.

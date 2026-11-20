@@ -31,6 +31,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "broker.h"
 #else
 #include <errno.h>
 #include <poll.h>
@@ -67,6 +68,12 @@ typedef HANDLE Ipc;
 static uint64_t now_ms(void) { return GetTickCount64(); }
 static void sleep_ms(unsigned ms) { Sleep(ms); }
 static Ipc ipc_connect(int i) {
+    /* (in the process sandbox's AppContainer, which cannot open Discord's pipe: through the broker, a stream it relays to
+       Discord, the handshake and SET_ACTIVITY only (host/broker_windows.c); -1 when no Discord client is on that pipe) */
+    if (hos_broker_running()) {
+        const int h = hos_broker_discord_open(i);
+        return h > 0 ? (HANDLE)(intptr_t)h : INVALID_HANDLE_VALUE;
+    }
     char name[48];
     snprintf(name, sizeof name, "\\\\.\\pipe\\discord-ipc-%d", i);
     /* (identification only: another program that made a pipe of this name cannot act as this one) */

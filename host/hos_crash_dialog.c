@@ -70,9 +70,10 @@ int hos_crash_test_box(const char *title, const char *text, const char *const *b
 int hos_crash_test_clipboard(const char *text);
 int hos_crash_test_open(const char *what);
 #endif
-/* (Linux, in the process sandbox: the network, the desktop and systemd go through the broker the game handed this helper a
-   channel to (host/broker.c, docs/dev/reference/sandbox.md). Not in the test's build, which has its own stand-ins for all three) */
-#if !defined(_WIN32) && !defined(HOS_CRASH_DIALOG_TEST)
+/* (in the process sandbox: the network, the desktop and systemd go through the broker: Linux's the game handed this helper a
+   channel to (host/broker.c), Windows' the helper reaches by the pipe LONGSHOT_BROKER_PIPE names (host/broker_windows.c);
+   docs/dev/reference/sandbox.md. Not in the test's build, which has its own stand-ins for all three) */
+#if !defined(HOS_CRASH_DIALOG_TEST)
 #include "broker.h"
 #define CRASH_BROKER 1
 #else
@@ -881,6 +882,12 @@ static int clipboard(const char *text) {   /* (Windows' own: the text stays on t
 static int open_thing(const char *what) {   /* (a link, a folder or a file: what the system opens it with) */
 #ifdef HOS_CRASH_DIALOG_TEST
     return hos_crash_test_open(what);
+#endif
+#if CRASH_BROKER
+    /* (in the AppContainer, what ShellExecuteW starts from here would be confined too: the broker opens it, when its rule
+       allows (the issue form, the game folder's logs\ and bug-reports\)) */
+    const int brokered = hos_broker_open(what);
+    if (brokered >= 0) return brokered;
 #endif
     wchar_t *w = wide_of(what);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -1779,6 +1786,9 @@ int hos_crash_helper_main(int argc, char **argv) {
 #endif
     const int mode = hos_crash_args(argc, argv, &a);
     if (!mode) return -1;
+#if defined(_WIN32) && CRASH_BROKER
+    hos_broker_from_env();   /* (LONGSHOT_BROKER_PIPE: the game runs in the sandbox's AppContainer, and this helper with it) */
+#endif
 #ifndef _WIN32
 #if CRASH_BROKER
     broker_fd = hos_broker_from_env();   /* (LONGSHOT_BROKER_FD: the game's sandbox handed one down) */

@@ -105,9 +105,10 @@ somewhere else halfway through (on Windows the engine checks the address but Win
 - On Linux the engine uses the system's libcurl (with WebSocket support, curl 7.86 or later) for TLS. Without it,
   `has("net")` is false and every connection is `NetError` with reason `unavailable`.
 - On Windows it uses WinHTTP (Windows 8 or later for WebSockets).
-- On Linux, when the game runs in its sandbox (spec 12.2: while a script mod is on), the engine runs in the broker process
-  beside it, and the game itself has no network at all; the same checks are made there. Without the sandbox
-  (`HOS_SANDBOX=0`, and on Windows for now) it runs on a thread of the game.
+- When the game runs in its sandbox (spec 12.2: while a script mod is on), the engine runs in the broker process beside
+  it, on Linux and on Windows, and the game itself has no network at all; the same checks are made there. Without the
+  sandbox (`HOS_SANDBOX=0`) it runs on a thread of the game. Your mod sees no difference: the same grants, limits and
+  errors.
 
 With no mod using the network, the engine never starts.
 

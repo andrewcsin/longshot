@@ -27,6 +27,7 @@
 #include <exception>
 #include <list>
 #include <map>
+#include <optional>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -729,9 +730,12 @@ uint32_t bc_layers() {
 /// (longshot) The small scratch: levels no larger than kBcSmallDim (the terrain's material arrays from their second level
 /// down) decode and encode bc_small_layers() layers a run through it, not one. A run is a decode, an encode, a copy and
 /// three full barriers: an array of 90 layers and 11 levels made ~990 of them, and the GPU spent most of the time between
-/// them (Hyrule Field's entry on an RX 9070 XT: 51 ms an array at one layer a run, 15 ms at 8; #1720). 32 MB, beside
-/// the 2048 x 2048 scratch's 20. RX_VK_BC_SMALL_LAYERS=<n>: its layers (8; 1: no small scratch, every run one layer).
-/// Their runs can't hold a repacked level (upload_astc_gpu), the cause of the grid lines one layer a run was for
+/// them (Hyrule Field's entry on an RX 9070 XT: 51 ms an array at one layer a run, 15 ms at 8; #1720). 36 MB (32 for the
+/// image, 4 more of the output buffer), beside the 2048 x 2048 scratch's 20; not made on a card of small VRAM
+/// (low_vram_texture_mips) or where it would land in system memory. RX_VK_BC_SMALL_LAYERS=<n>: its layers (8; 1: no
+/// small scratch, every run one layer). One layer a run (ec89f92e) was for grid lines on the far ground, layers after a
+/// run's first wrong at the small levels on an RX 6600; no cause was found. Runs still never hold a repacked level
+/// (upload_astc_gpu); multi-layer runs showed no grid lines on RDNA4 RADV, other GPUs are still to be seen
 constexpr uint32_t kBcSmallDim = 1024;
 uint32_t bc_small_layers() {
     static const uint32_t n = getenv("RX_VK_BC_SMALL_LAYERS") ? std::clamp<uint32_t>((uint32_t)atoi(getenv("RX_VK_BC_SMALL_LAYERS")), 1u, kBcLayers) : kBcLayers;
@@ -776,6 +780,7 @@ uint32_t bc_idle_s() {
     static const uint32_t v = getenv("RX_VK_BC_IDLE_S") ? (uint32_t)atoi(getenv("RX_VK_BC_IDLE_S")) : 0;
     return v;
 }
+bool low_vram_texture_mips();   // (below: a card of small VRAM makes no small scratch)
 bool bc_scratch_make() {   // (bc_mu held)
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D;
@@ -792,8 +797,28 @@ bool bc_scratch_make() {   // (bc_mu held)
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.format = VK_FORMAT_R8G8B8A8_UNORM;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, bc_layers()};
+    if (bc_small_layers() > 1 && !low_vram_texture_mips()) {   // (not made: its levels go through the first scratch, one layer a run)
+        VkImageCreateInfo si = ii;
+        si.extent = {kBcSmallDim, kBcSmallDim, 1};
+        si.arrayLayers = bc_small_layers();
+        const char* why = nullptr;
+        if (!create_image(si, bc_small, bc_small_alloc, !pool)) why = "could not be made";
+        else if (!allocation_in_vram(bc_small_alloc)) why = "would be in system memory";
+        else {
+            VkImageViewCreateInfo sv = vi;
+            sv.image = bc_small;
+            sv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, bc_small_layers()};
+            if (vkCreateImageView(dev.device, &sv, nullptr, &bc_small_view) != VK_SUCCESS) why = "has no view";
+        }
+        if (why) {
+            if (bc_small) destroy_image(bc_small, bc_small_alloc);
+            bc_small = VK_NULL_HANDLE, bc_small_alloc = nullptr, bc_small_view = VK_NULL_HANDLE;
+            static std::atomic<int> told{0};
+            if (told++ < 2) logf("vk: the small BC3 scratch %s: its levels go one layer a run", why);
+        }
+    }
     const uint64_t big_out = (uint64_t)(kBcDim / 4) * (kBcDim / 4) * bc_layers() * 16;
-    const uint64_t small_out = bc_small_layers() > 1 ? (uint64_t)(kBcSmallDim / 4) * (kBcSmallDim / 4) * bc_small_layers() * 16 : 0;
+    const uint64_t small_out = bc_small ? (uint64_t)(kBcSmallDim / 4) * (kBcSmallDim / 4) * bc_small_layers() * 16 : 0;
     const uint64_t out = std::max(big_out, small_out);   // (one output buffer: a run of either scratch)
     const VkBufferUsageFlags out_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const auto make_out = [&] {
@@ -810,19 +835,10 @@ bool bc_scratch_make() {   // (bc_mu held)
         if (bc_scratch_view) vkDestroyImageView(dev.device, bc_scratch_view, nullptr);
         destroy_image(bc_scratch, bc_scratch_alloc);
         bc_scratch = VK_NULL_HANDLE, bc_scratch_view = VK_NULL_HANDLE;
+        if (bc_small_view) vkDestroyImageView(dev.device, bc_small_view, nullptr);
+        if (bc_small) destroy_image(bc_small, bc_small_alloc);
+        bc_small = VK_NULL_HANDLE, bc_small_alloc = nullptr, bc_small_view = VK_NULL_HANDLE;
         return false;
-    }
-    if (bc_small_layers() > 1) {   // (not made: its levels go through the first scratch, one layer a run)
-        ii.extent = {kBcSmallDim, kBcSmallDim, 1};
-        ii.arrayLayers = bc_small_layers();
-        if (create_image(ii, bc_small, bc_small_alloc, !pool)) {
-            vi.image = bc_small;
-            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, bc_small_layers()};
-            if (vkCreateImageView(dev.device, &vi, nullptr, &bc_small_view) != VK_SUCCESS) {
-                destroy_image(bc_small, bc_small_alloc);
-                bc_small = VK_NULL_HANDLE, bc_small_view = VK_NULL_HANDLE;
-            }
-        }
     }
     bc_scratch_fresh = true;
     bc_have = true;
@@ -1007,22 +1023,24 @@ void bc_scratch_idle() {
     if (!bc_have.load(std::memory_order_relaxed) || !bc_idle_s()) return;
     std::lock_guard lk(bc_mu);
     if (!bc_have || std::chrono::steady_clock::now() - bc_used_at < std::chrono::seconds(bc_idle_s())) return;
+    uint64_t freed = allocation_size(bc_scratch_alloc) + allocation_size(bc_out_alloc);
     Dead d{bc_last_value, bc_scratch, bc_scratch_alloc, {bc_scratch_view}, {}};
     d.buffer = bc_out, d.buffer_alloc = bc_out_alloc;
     dead.push_back(std::move(d));
     bc_scratch = VK_NULL_HANDLE, bc_scratch_alloc = nullptr, bc_scratch_view = VK_NULL_HANDLE, bc_out = VK_NULL_HANDLE, bc_out_alloc = nullptr;
     bc_have = false, bc_scratch_fresh = false;
     if (bc_small) {
+        freed += allocation_size(bc_small_alloc);
         dead.push_back(Dead{bc_last_value, bc_small, bc_small_alloc, {bc_small_view}, {}});
         bc_small = VK_NULL_HANDLE, bc_small_alloc = nullptr, bc_small_view = VK_NULL_HANDLE;
     }
     const bool second = bc_scratch2 != VK_NULL_HANDLE;
     if (second) {   // (longshot-amd: the second scratch, 16 MB a layer, with it)
+        freed += allocation_size(bc_scratch2_alloc);
         dead.push_back(Dead{bc_last_value, bc_scratch2, bc_scratch2_alloc, {bc_scratch2_view}, {}});
         bc_scratch2 = VK_NULL_HANDLE, bc_scratch2_alloc = nullptr, bc_scratch2_view = VK_NULL_HANDLE, bc_scratch2_fresh = false;
     }
-    logf("vk: the BC3 scratch (%u MB%s) unused for %u s: given back", (second ? 36 : 20) * bc_layers() + (bc_small_layers() > 1 ? 4 * bc_small_layers() : 0),
-         second ? ", both" : "", bc_idle_s());
+    logf("vk: the BC3 scratch (%u MB%s) unused for %u s: given back", (unsigned)(freed >> 20), second ? ", both" : "", bc_idle_s());
 }
 
 /// The storage view of one level (every layer) the ASTC decoder writes
@@ -1212,8 +1230,11 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         {"astc decode (the upload budget can put it off)", "astc decode (never put off: a layer array, or over 1024x1024)"},
         {"astc decode + BC re-encode (the upload budget can put it off)",
          "astc decode + BC re-encode (never put off: a layer array, or over 1024x1024)"}};
-    GprofSpan span(cmd, kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0]);
-    span.bytes = staged;
+    // (closed and opened again around an upload chunk's flush: a span across it would count the CPU's wait as GPU time)
+    const char* const span_label = kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0];
+    std::optional<GprofSpan> span;
+    span.emplace(cmd, span_label);
+    span->bytes = staged;
     if (tex.bc) {
         if (!bc_scratch_layout(cmd, tex.bc_resized)) {
             astc_fail = "no memory for the BC3 scratch";
@@ -1241,7 +1262,10 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
         // (a level the small scratch holds: bc_small_layers() layers a run through it; a resized one has its own scratch)
         const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= kBcSmallDim && g.h <= kBcSmallDim;
-        const uint32_t bc_run = small ? bc_small_layers() : bc_layers();
+        // (and no longer than the upload chunk holds: RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
+        const uint64_t level_texels = std::max<uint64_t>(1, (uint64_t)g.w * g.h);
+        const uint32_t bc_run = (uint32_t)std::min<uint64_t>(small ? bc_small_layers() : bc_layers(),
+                                                             chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull);
         AstcPush pc{};
         pc.block_dims[0] = tex.block_w;
         pc.block_dims[1] = tex.block_h;
@@ -1282,10 +1306,12 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
             const uint64_t step_texels = std::max<uint64_t>((uint64_t)g.w * g.h * n, 65536ull);
             const bool chunk_full = step_texels > chunk_texels || up_astc_texels > chunk_texels - step_texels;
             if (chunk_texels && up_astc_texels && chunk_full) {
+                span.reset();
                 if (replay_flush_upload(cmd)) {
                     last_barrier_cmd = VK_NULL_HANDLE;   // (cmd was reset and re-begun in place with the same handle)
                     full_barrier(cmd);
                 }
+                span.emplace(cmd, span_label);
                 up_astc_texels = 0;
             }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipe);

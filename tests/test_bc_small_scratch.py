@@ -4,8 +4,9 @@ An ASTC array kept as BC3 is decoded into a scratch image and encoded from it on
 encode, a copy and three full barriers. The 2048 x 2048 scratch has one layer (RX_VK_BC_LAYERS), so the terrain's
 material arrays (1365 x 1365 x 90, 11 levels) made ~990 runs, and at Hyrule Field's entry on an RX 9070 XT the GPU took
 51 ms an array, most of it between runs (#1720). Levels no larger than 1024 x 1024 now go through a small scratch of
-bc_small_layers() layers (8; RX_VK_BC_SMALL_LAYERS=1: none): 15 ms an array, for 32 MB more. One layer a run was the
-answer to Hyrule Field's grid lines, whose cause was a run over a repacked level: no run may hold one (`!repack`).
+bc_small_layers() layers (8; RX_VK_BC_SMALL_LAYERS=1: none): 15 ms an array, for 36 MB more, not made on a small-VRAM
+card or out of VRAM. One layer a run (ec89f92e) was for Hyrule Field's grid lines on an RX 6600, whose cause was not
+found; runs still never hold a repacked level (`!repack`), and a run is no longer than the upload chunk holds.
 
 python -I -B tests/test_bc_small_scratch.py [--cxx g++]
 """
@@ -61,16 +62,19 @@ def main():
     upload = block(tex, "bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {")
     small = "const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= kBcSmallDim && g.h <= kBcSmallDim;"
     need(small in upload, "a level the small scratch can't hold (or a resized texture's) may go through it")
-    need("const uint32_t bc_run = small ? bc_small_layers() : bc_layers();" in upload and "tex.bc ? bc_run" in upload,
+    need("std::min<uint64_t>(small ? bc_small_layers() : bc_layers()," in upload and "tex.bc ? bc_run" in upload,
          "a level's runs aren't the layers of the scratch they go through")
     need("(small ? bc_small_view : bc_scratch_view)" in upload, "a small level isn't decoded into the small scratch")
     need("small ? bc_small_view : VK_NULL_HANDLE);" in upload, "a small level isn't encoded from the small scratch")
     need("while (!repack && k1 < layers.size()" in upload, "a run may hold a repacked level again (Hyrule Field's grid lines)")
+    need("chunk_texels / level_texels" in upload, "a run may be longer than the upload chunk holds")
 
     make = block(tex, "bool bc_scratch_make() {")
-    need("ii.extent = {kBcSmallDim, kBcSmallDim, 1};" in make and "ii.arrayLayers = bc_small_layers();" in make,
+    need("si.extent = {kBcSmallDim, kBcSmallDim, 1};" in make and "si.arrayLayers = bc_small_layers();" in make,
          "the small scratch is not made at its size and layers")
-    need("if (bc_small_layers() > 1) {" in make, "the small scratch is made at RX_VK_BC_SMALL_LAYERS=1")
+    need("if (bc_small_layers() > 1 && !low_vram_texture_mips()) {" in make, "the small scratch is made at RX_VK_BC_SMALL_LAYERS=1 or on a small-VRAM card")
+    need("!allocation_in_vram(bc_small_alloc)" in make, "the small scratch is kept in system memory")
+    need("bc_small ? (uint64_t)(kBcSmallDim / 4)" in make, "the output buffer grows for a small scratch that wasn't made")
     need("(kBcSmallDim / 4) * (kBcSmallDim / 4) * bc_small_layers() * 16" in make and "std::max(big_out, small_out)" in make,
          "the output buffer can't hold a small scratch's run")
     layout = block(tex, "bool bc_scratch_layout(")

@@ -270,7 +270,7 @@ SW(RX_VK_BATCH_POLL_US, tune, int, "2000 us", "A progress poll sends held submit
 SW(RX_VK_BC_IDLE_S, tune, int, "0: the BC scratch images are kept once made", "Seconds of disuse after which the ASTC-to-BC scratch images are given back; 0 never.")
 SW(RX_VK_BC_LAYERS, tune, int, "1 (clamped 1-8)", "How many layers the 2048 x 2048 ASTC-to-BC scratch images have, which is how many one run decodes and encodes at a level over 1024.")
 SW(RX_VK_BC_POOL, attempt, bool, "off: the BC scratch images each get a dedicated allocation", "=1 takes the two ASTC-to-BC scratch images from the shared image pool instead of dedicated allocations.")
-SW(RX_VK_BC_SMALL_LAYERS, tune, int, "8 (clamped 1-8; 1: no small scratch)", "How many layers the 1024 x 1024 ASTC-to-BC scratch has, which is how many one run decodes and encodes at a level of 1024 or less.")
+SW(RX_VK_BC_SMALL_LAYERS, tune, int, "8 (clamped 1-8; 1: no small scratch)", "How many layers the 1024 x 1024 ASTC-to-BC scratch has, which is how many one run decodes and encodes at a level of 1024 or less (36 MB; not made on a small-VRAM card or out of VRAM).")
 SW(RX_VK_BC_STORAGE, kill, bool, "on: compressed images get STORAGE usage when the raw format supports it", "=0 makes block-compressed images without storage usage, as before v2.0.8 on AMD, so the game's BC encoders do not run there.")
 SW(RX_VK_BENCH, diag, string, "no benchmark", "Replays the frame at the given present repeatedly (<present>[,<times>], 50 times) to time it.")
 SW(RX_VK_BG_IMPORT, attempt, bool, "off: pools are imported by chunk at first use", "1 imports every pool the game makes eagerly on a background thread.")

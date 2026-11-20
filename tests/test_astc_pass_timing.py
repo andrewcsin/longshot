@@ -34,12 +34,17 @@ def need(ok, why):
 def main():
     tex = TEX.read_text(encoding="utf-8")
     upload = block(tex, "bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {")
-    span = "GprofSpan span(cmd, kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0]);"
-    need(span in upload, "the ASTC decode has no RX_VK_PASS_TIMING span of its own")
+    label = "const char* const span_label = kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0];"
+    span = "span.emplace(cmd, span_label);"
+    need(label in upload and span in upload, "the ASTC decode has no RX_VK_PASS_TIMING span of its own")
     at = upload.index(span)
     need(upload.index("const uint64_t limit =") < at, "the span opens inside the staging prefix the staging test compiles")
     need(at < upload.index("vkCmdDispatch("), "a decode's dispatch runs before its span opens")
     need(at < upload.index("bc_scratch_layout(cmd"), "the BC scratch's layout change runs before the span opens")
+    # (an upload chunk's flush ends the command buffer and waits on the CPU: the span closes before it, opens after)
+    need("span.reset();" in upload and "replay_flush_upload(cmd)" in upload, "the span is not closed around an upload chunk's flush")
+    flush = upload.index("replay_flush_upload(cmd)")
+    need(upload.index("span.reset();") < flush < upload.index(span, flush), "a span runs across an upload chunk's flush")
     labels = block(upload, "static const char* const kSpans[2][2] = {")
     need(labels.count('"astc ') == 4, "a label of the ASTC spans does not start with the kind 'astc'")
     need(labels.count("BC re-encode") == 2 and labels.count("never put off") == 2, "the four labels are not the four cases")

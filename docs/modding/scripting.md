@@ -6,8 +6,8 @@
 > ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), but not
 > every field is sure yet: `game.state.timeOfDay` (the world's clock), `player.state.velocity` (his controller's) and
 > `player.state.maxRupees` (the wallet's flag) are read from the game's code and wait for a game run to confirm them,
-> and `map` is the game's own name of the map until Longshot's name list exists. The permission prompt is not drawn yet
-> ([granting by hand](#running-it-in-the-game) until it is); and nothing here has been played with real mods yet.
+> and `map` is the game's own name of the map until Longshot's name list exists; and few real mods have been played
+> with yet.
 > While the API is 0.x, a new minor version may change or remove anything here.
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
@@ -219,11 +219,12 @@ The compiler is, in this order:
 
 1. **The mod's own `typescript`** (from its `devDependencies`, found from the mod's folder), file by file with its
    `transpileModule`, and the target from your `tsconfig.json` (`ES2023` when it names none; a newer target is
-   warned about, since the game's language is ES2023).
+   warned about, since the game's language is ES2023). TSX compiles to `longshot/ui`'s JSX runtime (`"jsx":
+   "react-jsx"`, `"jsxImportSource": "longshot/ui"`, unless your `tsconfig.json` says otherwise).
 2. **Node's own type stripping** (`module.stripTypeScriptTypes`, Node 22.13 or later, or 23.2 or later), when the mod
    has no `typescript`. It only erases types, so it refuses an `enum`, a `namespace` or a parameter property
    (`constructor(private x: number)`), saying so; `"erasableSyntaxOnly": true` above keeps you from writing them. It
-   has no JSX either: a mod with a `.tsx` needs its own `typescript`.
+   does not take JSX either: a mod with `.tsx` files (a UI in TSX, [Mods' UI](ui.md)) needs its own `typescript`.
 3. Neither: the command stops with exit code 77 and says what to install.
 
 Type checking is not the build's job: `longshot-mod check` runs `tsc --noEmit` with your `tsconfig.json` (and checks
@@ -761,12 +762,13 @@ Build it first (`longshot-mod build`: the game loads `dist/`, never `src/`), the
 Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
-   for. Turn it on in the Mods tab (or in `mods.json`); like every mod switch, it applies at the next start.
+   for. Turn it on in the Mods tab (or in `mods.json`): a script mod with nothing else
+   starts at once, any other at the next start ([lifecycle](lifecycle.md)).
 2. **Its dependencies are resolved** as [the manifest guide](manifest.md#how-the-resolver-decides) says: a mod that
    does not load is named in the log (`mods: <id>: not loaded: ...`) and in its Mods tab row, with the reason code.
    A mod written for another API version is one of them (`api`): it never gets as far as an import.
-3. **Its permissions must be granted.** The game will ask for them in its own window; that window is not built yet, so
-   until it is, a grant is written by hand in `mods.json`, in the mod's entry:
+3. **Its permissions must be granted.** The game asks for them in [its own window](#the-permission-prompt). The grants
+   are kept in `mods.json`, in the mod's entry, where a test setup can also write them by hand:
 
    ```json
    { "mods": [ { "id": "local/heart-log", "enabled": true, "granted": ["state.read"] } ] }
@@ -783,8 +785,9 @@ Insert menu's Mods tab under its id. Then:
    too long). From then on its callbacks run at the frame's serial point, mods in load order.
 
 Lines your mod logs go to the game's log as `mod runtime: <id>: <text>` (one line each: control characters become
-spaces). `log.debug` lines are not shown until dev mode exists. There is no hot reload yet: a change to a mod, or a
-switch in the Mods tab, applies at the next start.
+spaces). `log.debug` lines are there in [dev mode](dev.md) only, which also reloads a folder mod when its files change.
+Without it, a change to a mod applies at the next start; a script mod's switch in the Mods tab applies at once
+([lifecycle](lifecycle.md)).
 
 ### The limits
 

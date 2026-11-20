@@ -11,6 +11,28 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 > **Preview.** Built from reading the game's files; not yet played with. [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
+## In short
+
+A new rupee worth seven, and a pot of the mod's own that drops it, declared by the mod's content module (`content.js`,
+named by `mod.json`'s `"content"`), which runs once while the game starts:
+
+```js
+import { actor, item, place } from "longshot/content";
+
+const rupee = item({                        // a copy of the blue rupee, worth seven green ones
+  id: "Rupee7",
+  from: "Obj_Rupee_Blue",
+  name: { en: "Seven Rupee" },
+  pouch: { BundleActorNum: 7 },
+});
+const pot = actor({ id: "LuckyPot", from: "Obj_Pot_A_01" });
+place({ id: "LuckyPot1", map: "KokiriForest", age: "child", actor: pot, position: [-77, 117, -4],
+  params: { Drop__DropActor: rupee } });   // each declaration returns its game name, for the next
+```
+
+Then the mod's script gives it like any item: `items.grant(":Rupee7")`. The whole mod, with its colour and its tests,
+is [seven-rupee](../../modapi/examples/seven-rupee).
+
 ## The content module
 
 ```json

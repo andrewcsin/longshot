@@ -62,8 +62,9 @@ mount(<LinkHud />);
 ```
 
 `longshot-mod build` writes `dist/main.js`, which is what the game runs (`longshot-mod test` compiles `src/` on the fly;
-a `.tsx` needs the mod's own `typescript`, since Node's type stripping has no JSX). The whole example, with a window, a
-list and its tests, is [link-hud](../../modapi/examples/link-hud); every example with a UI is TSX.
+a `.tsx` needs the mod's own `typescript`, since Node's type stripping has no JSX). [Your first mod](getting-started.md)
+builds such a HUD step by step ([first-mod](../../modapi/examples/first-mod)); a larger example, with a window, a list
+and its tests, is [link-hud](../../modapi/examples/link-hud); every example with a UI is TSX.
 
 **Without a compiler**, `h(type, props, ...children)` makes the same elements (TSX compiles to exactly this shape):
 

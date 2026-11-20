@@ -1,12 +1,12 @@
 # Example mods
 
-Thirty-one example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
-tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
-and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
-already holds ([items.md](../dev/reference/items.md)).
+Thirty-three example script mods live in [`modapi/examples/`](../../modapi/examples) (lib-and-dependent holds two), each
+with its `mod.json`, its code, its tests in the fake game and a README. They use only API 0.1 (the
+[reference](reference.md)), and hold no game data: map and flag names and placement ids in them are made up; item names
+are the game's own actor names, which the repository already holds ([items.md](../dev/reference/items.md)).
 
 Every one is **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts` (`src/main.tsx`
-for a UI in TSX: damage-tuner, enemy-hud, enemy-names, minimap, link-hud, memory-viewer and ui-cases), tests in
+for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-hud, memory-viewer and ui-cases), tests in
 `test/*.test.ts` typed with `satisfies Tests`, the recommended `tsconfig.json` (with `"jsx": "react-jsx"` and
 `"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (6.0.3) and the two `@longshot`
 packages as devDependencies and the scripts `build`, `check`, `test` and `pack`, and `"entry": "dist/main.js"` in
@@ -14,7 +14,8 @@ packages as devDependencies and the scripts `build`, `check`, `test` and `pack`,
 committed, built from `src/` (each built file's first line says so): it is what the game loads from the example's
 folder with no compiler, and what Longshot's own checks run or pack (heart-log, enemy-names and link-hud in the game's
 real runtime by `tests/test_modrt.py`, save-tally by `tests/test_modstore.py`, lib-and-dependent's two mods packed by
-`tests/test_mod_examples.py`). native-hello's C stays C, in `native/`. `longshot-env.d.ts` is not committed: the build
+`tests/test_mod_examples.py`). first-mod is the mod [your first mod](getting-started.md) builds step by step, whole.
+native-hello's C stays C, in `native/`. `longshot-env.d.ts` is not committed: the build
 writes it from `"requires"` and `"settings"`. The two test mods, **misbehaving and ui-cases**, pass the API wrong things
 on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsc` checks that they
 still refuse it, and the build (which only strips types) hands the game the call as written.
@@ -34,6 +35,7 @@ and commit `dist/` with it.
 
 | Example | What it shows | Its tests |
 |---|---|---|
+| [first-mod](../../modapi/examples/first-mod) | The mod [your first mod](getting-started.md) builds step by step: an `update` listener that logs Link's hearts, a TSX HUD (`mount`, `Hud`, `useGame`) that turns red at a number of hearts the player chooses (a declared slider setting read with `useSetting`), built by `longshot-mod build` with `dist/` committed; its tests read the log and the HUD and change the setting (`game.setSetting`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/first-mod` |
 | [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: imports of the API's modules, one permission, the two features it requires, an `update` listener reading `player.state()` (null when there is no Link), and the TypeScript layout (`src/` built to `dist/`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
 | [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
 | [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes, each a `Store` (`global`, `profile`, `save` of `longshot/storage`): per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration by `dataVersion` when the mod starts and at `save.loaded`, and a newer version's data refused (`NewerDataError`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
@@ -66,7 +68,8 @@ and commit `dist/` with it.
 | [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**. It breaks each rule on purpose, its wrong calls marked `// @ts-expect-error`: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, `has()` false for a name that is no feature, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 | [ui-cases](../../modapi/examples/ui-cases) | **A test mod, never to be published.** The reconciler's rules, one case each, picked by a setting: keys that move without being made again, an idle tree that sends nothing, effects and their cleanups, a component that throws, hooks out of order, `useFrame`, `useGame`, `useSetting`, a slot filled, text typed and a list's item chosen, a batch the host refuses, HUD roots hidden with the game's HUD or kept (`hideWithGame`), `project()`'s `behind`, a `Canvas` drawn when it renders and sent only when its list changed (its clips, its caps, an `onDraw` that throws), an image that fails and an icon name refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/ui-cases` |
 
-To start a mod of your own, copy heart-log (or the example closest to what you want), change its `id` and `name`, and
+To start a mod of your own, follow [your first mod](getting-started.md), or copy first-mod or heart-log (or the example
+closest to what you want), change its `id` and `name`, and
 point its `package.json`'s `file:` paths at your Longshot checkout.
 Do not copy misbehaving or ui-cases.
 

@@ -85,3 +85,6 @@ void modnet_gone(ModRt *m);
 void modnet_shutdown(void);
 /* Whether longshot/net can work here (has("net")) */
 int modnet_available(void);
+/* m's granted origins changed while it runs (host/modapi/perms.c: the prompt, the Mods tab): the engine is sent its grant
+   again before its next connection, at once when the link is open (a grant replaces the last). Its workers' too */
+void modnet_regrant(ModRt *m);

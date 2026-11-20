@@ -108,6 +108,14 @@ static int ready(ModRt *m, NetMod *n) {
     return n->granted;
 }
 
+void modnet_regrant(ModRt *m) {
+    for (NetMod *n = nmods; n; n = n->next) {
+        if ((n->m != m && n->m->parent != m) || !n->granted) continue;
+        n->granted = 0;
+        if (link_) ready(n->m, n);   /* (the link open: the new grant now; else at the next connection, as the first) */
+    }
+}
+
 /* A rejected promise with the exception pending (PermissionError, LimitError, ArgumentError the checks threw) */
 static JSValue rejected_pending(ModRt *m) {
     JSValue err = JS_GetException(m->cx);

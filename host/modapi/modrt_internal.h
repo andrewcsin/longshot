@@ -401,6 +401,9 @@ void modrt_perms_gone(const ModRt *m);
 void modrt_perms_listed(const char *id, const char *granted_json);
 /* What the player granted the mod (bits of lsapi_permission): mods.json's, and the answers since */
 uint32_t modrt_perms_granted(const char *id);
+/* Whether the player granted the mod this net:<origin> permission (compared as origins, host/broker_net.h bnet_origin_of):
+   mods.json's "granted" list, and the prompt's and the Mods tab's answers since. Any thread */
+int modrt_perms_origin(const char *id, const char *perm);
 /* The loader's: a mod that is on waits for these permissions (its start, or an update that asks for more): the prompt asks */
 void modrt_prompt_start(const char *id, uint32_t missing, int update);
 /* (loader.c) the player granted a waiting mod these: it starts at the next frame when it waits for nothing more */

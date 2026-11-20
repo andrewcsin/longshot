@@ -60,7 +60,7 @@ def build(cc, out):
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
-                   ["-lm", "-lpthread", "-ldl", "-o", str(exe)], check=True)
+                   ["-lm", "-lpthread", "-ldl", "-Wl,--wrap=bnet_link_open", "-o", str(exe)], check=True)
     return exe
 
 

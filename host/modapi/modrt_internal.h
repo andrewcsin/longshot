@@ -464,7 +464,8 @@ const char *modrt_claim_declarer(const char *claim, const char *except_id);
    the game reads until the next frame handed to it */
 void modrt_input_frame(void);
 /* What the game's hooks watch and what it reads, settled to the running mods: the pad watched while a running mod holds
-   input.read or input.write, the camera while one holds state.read or camera.write; the game's own read back, and the
+   input.read or input.write, the camera while one holds state.read, camera.write or ui.hud (World roots are placed through
+   it); the game's own read back, and the
    mouse back to its mouse look, when nothing of a mod is left. Called when a mod starts (runtime.c modrt_run_add), after
    the reap (loader.c on_update, also when no mod is left), and by modrt_input_frame */
 void modrt_input_settle(void);
@@ -517,6 +518,35 @@ void modrt_game_camera_watch(int on);
 int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov);
 /* The view the game builds from now on: on, with eye, target and fov (degrees; 0: the game's); off restores the game's */
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov);
+/* The view a frame is drawn with, for projecting (World roots, ui.project: camera.c modrt_camera_project) */
+typedef struct {
+    int has_matrix;           /* rows: the game's view matrix as recorded (host/game/camera.h GameCamera.matrix); 0: none */
+    double rows[3][4];        /* world to view, rows right, up, back; column 3 -dot(row, eye) */
+    double eye[3], target[3]; /* metres */
+    double fov;               /* the projection's vertical angle, radians; 0 unknown */
+    double aspect;            /* the picture's width over its height (the cameras' ratio: the game's 16:9, or the widescreen
+                                 picture's) */
+} ModRtView;
+/* 1 with it; 0 when there is no gameplay view now (or none watched); -1 when every copy was torn */
+int modrt_game_camera_view(ModRtView *out);
+
+/* (camera.c) A world position (metres, the game's axes) on the screen of this frame's view: in the picture as fractions
+   (fx 0 left to 1 right, fy 0 top to 1 bottom), in the 1920x1080 virtual UI space a picture of the game's shape filling
+   the window has (docs/modding/ui-channel.md "Sizes": its height 1080 on a screen 16:9 or wider), its depth along the
+   view and its distance from the eye. The view is read once a frame (the first call's). 0 when there is no view */
+typedef struct {
+    double fx, fy;            /* (in the picture: 0 to 1 each way; past it, off the screen) */
+    double x, y;              /* virtual px */
+    double depth;             /* metres in front of the eye along the view; <= 0 behind it */
+    double distance;          /* metres from the eye */
+    int in_front;             /* depth past the near plane (MODRT_PROJECT_NEAR) */
+    int on_screen;            /* in front, and within the picture */
+} ModRtProjected;
+#define MODRT_PROJECT_NEAR 0.05
+int modrt_camera_project(const double world[3], ModRtProjected *out);
+/* (actors.c) Where the actor of a handle is now (its slot and generation): 1 with its position, 0 when it is gone or its
+   position unknown */
+int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]);
 
 /* ---- data rules (rules.c) ---- */
 

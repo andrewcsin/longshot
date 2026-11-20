@@ -161,7 +161,8 @@ void modrt_input_settle(void) {
         const ModRt *m = modrt_running[k];
         if (m->stopped) continue;
         want_pad |= granted(m, LSAPI_PERM_INPUT_READ) || granted(m, LSAPI_PERM_INPUT_WRITE);
-        want_camera |= granted(m, LSAPI_PERM_STATE_READ) || granted(m, LSAPI_PERM_CAMERA_WRITE);
+        /* (ui.hud too: a World root is placed through the view: ui.c, camera.c modrt_camera_project) */
+        want_camera |= granted(m, LSAPI_PERM_STATE_READ) || granted(m, LSAPI_PERM_CAMERA_WRITE) || granted(m, LSAPI_PERM_UI_HUD);
     }
     if (want_pad != pad_watching) {
         modrt_game_pad_watch(want_pad);

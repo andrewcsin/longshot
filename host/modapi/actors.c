@@ -73,6 +73,13 @@ lsapi_status lsapi_impl_actors_info(lsapi_ctx *ctx, lsapi_handle actor, bool *pr
     return LSAPI_OK;
 }
 
+int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]) {
+    const GameActor *a = game_actors_find(id, generation);
+    if (!a || !(a->have & GAME_ACTOR_POS)) return 0;
+    for (int k = 0; k < 3; k++) out[k] = a->pos[k];
+    return 1;
+}
+
 lsapi_status lsapi_impl_actors_alive(lsapi_ctx *ctx, lsapi_handle actor, bool *out) {
     (void)ctx;
     *out = game_actors_find(actor.id, actor.generation) != NULL;

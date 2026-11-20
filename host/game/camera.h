@@ -13,6 +13,11 @@ typedef struct {
     double eye[3], target[3];   /* metres, the game's axes (y up) */
     double fov;                 /* the vertical angle the projection was built with, radians; 0 unknown */
     int64_t at_ns;              /* when the view was last built (hos_now_ns) */
+    /* the view matrix the frame is drawn with (the view's +8 after the hooks: the game's, the free camera's or a mod's), as
+       the game lays it out: world to view, row-major 3x4, rows right, up and back (the view looks along -back), column 3
+       -dot(row, eye). matrix_ns 0 while none was recorded since watching began */
+    float matrix[12];
+    int64_t matrix_ns;
 } GameCamera;
 
 #define GAME_CAMERA_LIVE_NS 250000000LL   /* a view built within it is the camera now (none: a title screen, a load) */
@@ -31,6 +36,9 @@ int game_camera_view_hook(const double eye[3], const double target[3], double ou
 /* (host/oot_fov.c, camera zero's projection outside events) The angle recorded when watched; the override's angle in its
    place when one is on with a field of view: 1 with *angle changed */
 int game_camera_fov_hook(float *angle);
+/* (hos_main.c hos_oot_free_view, once the view's matrix is written for the frame) The 12 floats at the view's +8, recorded
+   when watched: World roots and ui.project project with them (host/modapi/camera.c) */
+void game_camera_matrix_hook(const float m[12]);
 /* 1 when anything is watched or set (the hooks' first look: one relaxed load) */
 int game_camera_active(void);
 

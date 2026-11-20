@@ -20,6 +20,7 @@ static void update_active(void) {
 int game_camera_active(void) { return __atomic_load_n(&active, __ATOMIC_ACQUIRE); }
 
 void game_camera_watch(int on) {
+    if (on && !__atomic_load_n(&watching, __ATOMIC_RELAXED)) last.matrix_ns = 0;   /* (a matrix from before is no record) */
     __atomic_store_n(&watching, on != 0, __ATOMIC_RELAXED);
     update_active();
 }
@@ -86,6 +87,17 @@ int game_camera_view_hook(const double eye[3], const double target[3], double ou
     /* (with an override on, what the camera is now is the override's: game.camera.state() says so) */
     if (__atomic_load_n(&watching, __ATOMIC_RELAXED)) record(on ? out_eye : eye, on ? out_target : target, NULL);
     return on;
+}
+
+void game_camera_matrix_hook(const float m[12]) {
+    if (!__atomic_load_n(&watching, __ATOMIC_ACQUIRE)) return;
+    for (int i = 0; i < 12; i++)
+        if (!(m[i] == m[i]) || m[i] > 1e7f || m[i] < -1e7f) return;   /* (no matrix: a NaN or a stray value) */
+    unsigned s = __atomic_load_n(&last_seq, __ATOMIC_RELAXED);
+    if ((s & 1u) || !__atomic_compare_exchange_n(&last_seq, &s, s + 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    memcpy(last.matrix, m, sizeof last.matrix);
+    last.matrix_ns = hos_now_ns();
+    __atomic_store_n(&last_seq, s + 2u, __ATOMIC_RELEASE);
 }
 
 int game_camera_fov_hook(float *angle) {

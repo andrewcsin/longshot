@@ -5,6 +5,9 @@
      f_814f59a0 and f_814f63a0 for each bone of an animation: x0 the blender, whose byte +0xc bit 0 is its multiplicative
      scale mode; x1 the blended records, 80 bytes a bone; x2 the bone's animation result, 48 bytes; w3 the bone; s0 the
      weight). It writes the 0x48 bytes of the record x1 + 0x50 * w3 and calls powf only in the multiplicative mode.
+   - f_814f7080 (main+0x14d7080; the same blend for results whose rotation may be a quaternion; called by f_814f5a60 for
+     each bone, same arguments). Both blends are also entries of g3d's blend table (0x8489a8a8, through the slot
+     0x84cb4e90), called from f_814f9000 at three places, none of which reads a scratch register or NZCV after the call.
    - f_814f0620 (main+0x14d0620; g3d's animation curves of one bone at a frame; called by the skeletal animation's calc
      routines f_814f3500, f_814f3620, f_814f3900, f_814f3d80 for each bone: x0 the bone's animation, x1 its result, x2
      its curves' cache records, s0 the frame). It writes each curve's value into the result and updates the cache
@@ -40,7 +43,7 @@ static int anim_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_ANIM") ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
         if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f0620) on the host%s (HOS_NATIVE_ANIM)",
+            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620) on the host%s (HOS_NATIVE_ANIM)",
                     m == ANIM_CHECK ? ", each call checked against the lifted routine" : "");
     }
     return m;
@@ -52,7 +55,8 @@ static int anim_mode(void) {
 enum { WHY_TAKEN, WHY_PATH, WHY_FLOAT_MODE, WHY_RANGE, WHY_OVERLAP, WHY_INPUT, WHY_DIFF, WHY_COUNT };
 static const char *const why_name[WHY_COUNT] = {"taken", "the other path", "FPCR/FPSR", "memory", "overlap", "inputs", "DIFFERENT"};
 typedef struct AnimStats { const char *name; long counts[WHY_COUNT], calls; } AnimStats;
-static AnimStats stats_blend = {.name = "f_814f6c60"}, stats_curves = {.name = "f_814f0620"};
+static AnimStats stats_blend = {.name = "f_814f6c60"}, stats_blend_quat = {.name = "f_814f7080"},
+                 stats_curves = {.name = "f_814f0620"};
 
 static void anim_count(AnimStats *s, int why) {
     __atomic_fetch_add(&s->counts[why], 1, __ATOMIC_RELAXED);
@@ -86,8 +90,10 @@ static int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a
 
 #define SINCOS_PTR 0x84cb4dc8ULL   /* (main's pointer to g3d's sine table) */
 
-int hos_anim_814f6c60(Ctx *c, A64Fn lifted) {
-    AnimStats *const s = &stats_blend;
+typedef int (*BlendKernel)(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
+
+/* (both blends: the same arguments, the same memory, the same declines) */
+static int blend_hook(Ctx *c, A64Fn lifted, AnimStats *s, BlendKernel kernel) {
     const int mode = anim_mode();
     if (!mode || anim_inside) return 0;
     const uint64_t blender = c->x[0], res = c->x[2];
@@ -114,18 +120,21 @@ int hos_anim_814f6c60(Ctx *c, A64Fn lifted) {
     if (mode == ANIM_CHECK) {
         uint8_t mine[ANIM_RECORD];
         memcpy(mine, d, ANIM_RECORD);
-        const int took = anim_blend_euler(r, mine, t, w);
+        const int took = kernel(r, mine, t, w);
         anim_inside = 1;
         lifted(c);
         anim_inside = 0;
         anim_compare(s, took, mine, d, ANIM_RECORD);
         return 1;   /* (the lifted routine ran: its result stays) */
     }
-    if (!anim_blend_euler(r, d, t, w)) return anim_count(s, WHY_INPUT), 0;
+    if (!kernel(r, d, t, w)) return anim_count(s, WHY_INPUT), 0;
     HOS_WRITTEN(d, 0x48);
     anim_count(s, WHY_TAKEN);
     return 1;
 }
+
+int hos_anim_814f6c60(Ctx *c, A64Fn lifted) { return blend_hook(c, lifted, &stats_blend, anim_blend_euler); }
+int hos_anim_814f7080(Ctx *c, A64Fn lifted) { return blend_hook(c, lifted, &stats_blend_quat, anim_blend_7080); }
 
 /* (the kernel's guest memory: the guest window) */
 static void *anim_mem(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }

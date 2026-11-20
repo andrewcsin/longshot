@@ -40,6 +40,9 @@ LIFTED = ('#include "a64.h"\n'
           "}\n"
           "void f_814f6ea0(Ctx *__restrict A64_NOESC c) {\n"
           "}\n"
+          "void f_814f7080(Ctx *__restrict A64_NOESC c) {\n"
+          "    /* nop/hint */\n"
+          "}\n"
           "void f_814f0620(Ctx *__restrict A64_NOESC c) {\n"
           "    /* nop/hint */\n"
           "}\n")
@@ -77,6 +80,7 @@ FIXTURE = r'''
 #include "anim_kernels.h"
 int hos_anim_814f6c60(Ctx *c, A64Fn lifted);
 int hos_anim_814f0620(Ctx *c, A64Fn lifted);
+int hos_anim_814f7080(Ctx *c, A64Fn lifted);
 uint8_t *window, *high, *tabs;
 uint8_t marks[WINDOW >> 12];
 static int lifted_calls, logged_diff, lifted_bad;
@@ -145,6 +149,18 @@ static void on(void) {
     c = ctx(RECS + 0x50, RES, -1), c.fpcr = 1u << 24;   /* (a negative bone: SMADDL; FZ is no reason to decline) */
     CHECK(hos_anim_814f6c60(&c, lifted_blend) == 1 && !memcmp(window + RECS, want, 0x50));
     puts("PASS: on: the bone index is signed (x1 + 0x50 * w3), FZ is taken");
+    scene();
+    {   /* (f_814f7080: a result with a quaternion, byte +2 bits 4-5) */
+        const float q[4] = {0.5f, -0.5f, 0.5f, 0.5f};
+        memcpy(window + RES + 0x20, q, 16), window[RES + 2] = 0x10;
+    }
+    memcpy(want, window + RECS + 0x50, 0x50);
+    CHECK(anim_blend_7080(window + RES, want, window + TABLE, 0.5f) == 1);
+    c = ctx(RECS, RES, 1);
+    CHECK(hos_anim_814f7080(&c, lifted_blend) == 1 && !memcmp(window + RECS + 0x50, want, 0x50) && lifted_calls == 0);
+    c = ctx(RECS, RES, 1), c.fpsr = 0;
+    CHECK(hos_anim_814f7080(&c, lifted_blend) == 0);
+    puts("PASS: on: f_814f7080 answers a quaternion blend with its kernel's bytes, and leaves FPSR.IXC clear to the lifted routine");
     struct { const char *why; uint64_t fpcr, fpsr, recs, res; int32_t bone; int mode; } no[] = {
         {"the multiplicative scale mode", 0, 0x10, RECS, RES, 0, 1},
         {"default NaN", 1u << 25, 0x10, RECS, RES, 0, 0},
@@ -301,19 +317,20 @@ def main():
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
-    assert oot_patches.ANIM_FUNCS == ("814f6c60", "814f0620")
+    assert oot_patches.ANIM_FUNCS == ("814f6c60", "814f7080", "814f0620")
     for f in oot_patches.ANIM_FUNCS:
         assert counts["anim hook " + f] == 1, f
         head, call = oot_patches.ANIM_HEAD % f, oot_patches.ANIM_CALL % (f, f)
         assert out.count(call) == 1 and out.count(oot_patches.ANIM_DECLS[f]) == 1, f
         assert out.index(call) == out.index(head) + len(head), "the hook is not f_%s's first statement" % f
     assert "hos_anim_" not in out[out.index("void f_814f6c00("):out.index("void f_814f6c60(")], "another function was hooked"
-    assert "hos_anim_" not in out[out.index("void f_814f6ea0("):out.index("void f_814f0620(")], "another function was hooked"
+    assert "hos_anim_" not in out[out.index("void f_814f6ea0("):out.index("void f_814f7080(")], "another function was hooked"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
-    assert again == out and counts2["anim hook 814f6c60"] == counts2["anim hook 814f0620"] == 1, "a second run changed the text"
+    assert again == out and all(counts2["anim hook " + f] == 1 for f in oot_patches.ANIM_FUNCS), "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
     assert plain == LIFTED and not counts3["anim hook 814f6c60"], "the hooks are made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60 and f_814f0620, once each, the supported build only")
+    print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60, f_814f7080 and f_814f0620, once each, the supported build "
+          "only")
 
     cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
     if not cc:

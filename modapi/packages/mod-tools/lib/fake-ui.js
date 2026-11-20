@@ -11,17 +11,20 @@ const TYPES = ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", 
   "Hud", "Window", "SettingsPage", "World"];
 
 const set = (...names) => new Set(names);
-const SURFACES = set("Hud", "Window", "SettingsPage");
+const SURFACES = set("Hud", "Window", "SettingsPage", "World");
 const CONTAINERS = set("Row", "Column", "Stack", "Grid", "Scroll", "Section", "Tabs", "Tab", "List");
 const INPUTS = set("Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List");
-const ELEMENTS = new Set(TYPES.filter((t) => !SURFACES.has(t) && t !== "World"));
+const ELEMENTS = new Set(TYPES.filter((t) => !SURFACES.has(t)));
 const PARENTS = new Set([...CONTAINERS, ...SURFACES, "Button", "Badge"]);
 const union = (...sets) => new Set(sets.flatMap((s) => [...s]));
 
 // The caps (host/modapi/ui.h)
 // (nodes: the spec's 12.6, 2,000 elements; ops: 4 a node and some, so a whole tree fits one batch)
 export const CAPS = Object.freeze({ nodes: 2000, ops: 4 * 2000 + 192, textBytes: 4096, propsBytes: 8192, depth: 64, windows: 4,
-  hudRoots: 8, slotFills: 16, slots: 64, batchBytes: 1 << 20 });
+  hudRoots: 8, slotFills: 16, slots: 64, batchBytes: 1 << 20, worldRoots: 64 });
+// (a World root: its maxDistance when it gives none, and the share of it it fades out over; metres from the origin a
+// point may be: host/modapi/ui.c's WORLD_DISTANCE, WORLD_FADE_SHARE, WORLD_FAR_ORIGIN, MODUI_WORLD_FAR)
+const WORLD_DISTANCE = 30, WORLD_FADE_SHARE = 0.2, WORLD_FAR_ORIGIN = 1e6, WORLD_FAR = 1000;
 const OPTIONS_MAX = 64, OPTION_BYTES = 128;
 
 const ALIGN = ["start", "center", "end", "stretch"];
@@ -47,7 +50,7 @@ const P = {
   color: ["color", 0, 0, set("Text", "Badge", "Progress", "Divider", "Icon", "Section")],
   size: ["size", 0, 4096, set("Text", "Icon", "Spacer")],
   weight: ["enum", 0, WEIGHT, set("Text")],
-  outline: ["bool", 0, 0, set("Text", "Badge", "Row", "Column", "Stack", "Grid", "Scroll", "Section", "Hud")],
+  outline: ["bool", 0, 0, set("Text", "Badge", "Row", "Column", "Stack", "Grid", "Scroll", "Section", "Hud", "World")],
   title: ["str", 0, 256, set("Section", "Tab", "Window")],
   label: ["str", 0, 256, set("Toggle", "Choice", "Slider", "TextInput", "Keybind")],
   help: ["str", 0, 1024, INPUTS],
@@ -71,6 +74,10 @@ const P = {
   anchor: ["enum", 0, ANCHOR, set("Hud")],
   margin: ["num", 0, 512, set("Hud")],
   id: ["str", 1, 64, set("Window")],
+  at: ["at", 0, 0, set("World")],
+  offset: ["vec", -100, 100, set("World")],
+  maxDistance: ["num", 0.5, WORLD_FAR, set("World")],
+  fade: ["num", 0, WORLD_FAR, set("World")],
   onPress: ["event", 0, 0, set("Button", "List")],
   onChange: ["event", 0, 0, set("Toggle", "Choice", "Slider", "TextInput", "Keybind", "List", "Tabs")],
   onSubmit: ["event", 0, 0, set("TextInput")],
@@ -86,6 +93,21 @@ const isInt = (v, lo, hi) => isNum(v) && Math.floor(v) === v && v >= lo && v <= 
 const NAME = /^[A-Za-z0-9._:-]{1,64}$/;
 
 class Refusal extends Error {}
+
+/** {x, y, z}, each a number from lo to hi (host/modapi/ui.c vec_of) */
+function isVec(v, lo, hi) {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 3
+    && ["x", "y", "z"].every((k) => isNum(v[k]) && v[k] >= lo && v[k] <= hi);
+}
+/** A World's at: {x, y, z} or {actor: {id, generation}} (host/modapi/ui.c at_of) */
+function isAt(v) {
+  if (v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && "actor" in v) {
+    const h = v.actor;
+    return h !== null && typeof h === "object" && !Array.isArray(h) && Object.keys(h).length === 2
+      && isInt(h.id, 1, 4294967295) && isInt(h.generation, 0, 4294967295);
+  }
+  return isVec(v, -WORLD_FAR_ORIGIN, WORLD_FAR_ORIGIN);
+}
 
 function refuseIf(cond, message) {
   if (cond)
@@ -141,6 +163,13 @@ function checkProp(type, name, v) {
         refuseIf(!SIZES.includes(v) && !(isNum(v) && v >= 8 && v <= 96),
           `${type}'s "size" is "small", "body", "large", "title" or a number from 8 to 96`);
       break;
+    case "at":
+      refuseIf(!isAt(v), `World's "at" is a point {x, y, z} (metres, each within ${WORLD_FAR_ORIGIN} of the origin) or an `
+        + "actor {actor: {id, generation}} (its handle's)");
+      break;
+    case "vec":
+      refuseIf(!isVec(v, lo, hi), `World's "offset" is {x, y, z}, metres, each from ${lo} to ${hi}`);
+      break;
     case "options":
       refuseIf(!Array.isArray(v) || v.length > OPTIONS_MAX, `Choice's "options" is an array of at most ${OPTIONS_MAX} texts`);
       refuseIf(v.some((o) => typeof o !== "string" || bytes(o) > OPTION_BYTES),
@@ -177,7 +206,7 @@ function fits(p, c) {
   if (!PARENTS.has(p))
     return "takes no children";
   if (SURFACES.has(c))
-    return "cannot hold a surface (Hud, Window and SettingsPage are mounted, not inserted)";
+    return "cannot hold a surface (Hud, Window, SettingsPage and World are mounted, not inserted)";
   if (p === "Tabs" && c !== "Tab")
     return "holds only Tab";
   if (c === "Tab" && p !== "Tabs")
@@ -317,7 +346,6 @@ export class FakeUi {
       + "the commit that removed it" : "already exists"}`);
     refuseIf(typeof a[2] !== "string", "its type is an element's name");
     refuseIf(!TYPES.includes(a[2]), `"${String(a[2]).slice(0, 40)}" is not an element (docs/modding/ui-channel.md lists them)`);
-    refuseIf(a[2] === "World", "World is not there yet (the world layer, spec 10.2, is a later piece)");
     refuseIf(this._live() >= CAPS.nodes, `a mod may have ${CAPS.nodes} nodes`);
     const props = this._props(a[2], {}, a[3]);
     this._nodes.set(id, { id, type: a[2], props, text: "", children: [], parent: null, slot: null });
@@ -412,18 +440,17 @@ export class FakeUi {
     refuseIf(a.length !== 3 && a.length !== 4, `["mount", id, surface, opts]`);
     const n = this._node(a[1], "its id");
     const sname = a[2];
-    refuseIf(typeof sname !== "string", `the surface is "hud", "window", "settings" or "slot"`);
-    refuseIf(sname === "world", "the World surface is not there yet (spec 10.2: a later piece)");
-    refuseIf(!["hud", "window", "settings", "slot"].includes(sname),
-      `"${sname.slice(0, 20)}" is no surface: "hud", "window", "settings" or "slot"`);
+    refuseIf(typeof sname !== "string", `the surface is "hud", "window", "settings", "world" or "slot"`);
+    refuseIf(!["hud", "window", "settings", "world", "slot"].includes(sname),
+      `"${sname.slice(0, 20)}" is no surface: "hud", "window", "settings", "world" or "slot"`);
     const opts = a.length === 4 ? a[3] : null;
     refuseIf(opts !== null && (typeof opts !== "object" || Array.isArray(opts)), "opts are an object");
     refuseIf(n.parent, `node ${n.id} is in a tree: a root is mounted, not a child`);
-    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"],
+    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"], world: ["ui.hud"],
       slot: ["ui.hud", "ui.window", "ui.settings"] }[sname];
     refuseIf(!need.some((p) => this._granted(p)), `mounting on "${sname}" needs the permission ${need.join(" or ")}`
       + " (mod.json's permissions)");
-    const own = { hud: "Hud", window: "Window", settings: "SettingsPage", slot: null }[sname];
+    const own = { hud: "Hud", window: "Window", settings: "SettingsPage", world: "World", slot: null }[sname];
     refuseIf(SURFACES.has(n.type) && n.type !== own, `a ${n.type} cannot be mounted on "${sname}"`);
     const want = { node: n.id, surface: sname, opts: {}, focus: true, closed: false };
     for (const [k, v] of Object.entries(opts ?? {})) {
@@ -432,7 +459,10 @@ export class FakeUi {
         || (sname === "window" && ((k === "id" && typeof v === "string" && NAME.test(v))
           || (k === "title" && typeof v === "string" && bytes(v) <= 256) || (k === "focus" && typeof v === "boolean")))
         || (sname === "slot" && ((k === "mod" && typeof v === "string" && bytes(v) <= 256)
-          || (k === "name" && typeof v === "string" && NAME.test(v))));
+          || (k === "name" && typeof v === "string" && NAME.test(v))))
+        || (sname === "world" && ((k === "at" && isAt(v)) || (k === "offset" && isVec(v, -100, 100))
+          || (k === "maxDistance" && isNum(v) && v >= 0.5 && v <= WORLD_FAR) || (k === "fade" && isNum(v) && v >= 0
+          && v <= WORLD_FAR)));
       refuseIf(!ok, `"${sname}"'s opts take no "${k.slice(0, 40)}" of that value (docs/modding/ui-channel.md, Surfaces)`);
       want.opts[k] = v;
     }
@@ -441,6 +471,8 @@ export class FakeUi {
       want.opts.id = n.props.id;
     }
     refuseIf(sname === "slot" && (!want.opts.mod || !want.opts.name), "a slot's opts are {mod: its owner's id, name}");
+    refuseIf(sname === "world" && !want.opts.at && !(n.type === "World" && n.props.at),
+      "a World root needs a place: its opts' \"at\", or the World's");
     if (this._mountOf(n)) {
       const m = this._mountOf(n);
       refuseIf(!(m.surface === "window" && sname === "window" && m.closed), `node ${n.id} is mounted already`);
@@ -455,6 +487,8 @@ export class FakeUi {
       `a mod may have ${CAPS.hudRoots} HUD roots`);
     refuseIf(sname === "slot" && others.filter((m) => m.surface === "slot").length >= CAPS.slotFills,
       `a mod may fill ${CAPS.slotFills} slots`);
+    refuseIf(sname === "world" && others.filter((m) => m.surface === "world").length >= CAPS.worldRoots,
+      `a mod may have ${CAPS.worldRoots} World roots`);
     want.order = ++this._order;
     this._mounts = [...others, want];
   }
@@ -519,6 +553,34 @@ export class FakeUi {
   /** The windows shown (mounted and not closed by the player) */
   windows() {
     return this.mounts().filter((m) => m.surface === "window" && m.open);
+  }
+
+  /**
+   * The World roots, in the order mounted, each placed as the game's host places it this frame (host/modapi/ui.c
+   * world_resolve): {root, at, offset, maxDistance, fade, visible, x, y (the 1920x1080 virtual space), fx, fy (fractions
+   * of the picture), depth, distance, alpha}. Hidden (visible false) behind the camera, off the picture, beyond
+   * maxDistance, its actor gone, or with no camera. The fake game gives the camera and the actors (this._world).
+   */
+  worlds() {
+    return this._mounts.filter((m) => m.surface === "world").sort((a, b) => a.order - b.order).map((m) => {
+      const n = this._nodes.get(m.node);
+      const el = n.type === "World" ? n.props : {};
+      const at = m.opts.at ?? el.at ?? null, offset = m.opts.offset ?? el.offset ?? { x: 0, y: 0, z: 0 };
+      const far = m.opts.maxDistance ?? el.maxDistance ?? WORLD_DISTANCE;
+      const fade = m.opts.fade ?? el.fade ?? far * WORLD_FADE_SHARE;
+      const out = { root: this.node(m.node), at, offset, maxDistance: far, fade, visible: false, x: 0, y: 0, fx: 0, fy: 0,
+        depth: 0, distance: 0, alpha: 0 };
+      const w = this._world;
+      const base = !at || !w ? null : at.actor ? w.actorPosition(at.actor.id, at.actor.generation) : at;
+      const pr = base ? w.project({ x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z }) : null;
+      if (pr && pr.inFront && pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 && pr.fy <= 1.2 && pr.distance <= far) {
+        const alpha = fade > 0 ? Math.min(1, (far - pr.distance) / fade) : 1;
+        if (alpha > 0.004)
+          Object.assign(out, { visible: true, x: pr.x, y: pr.y, fx: pr.fx, fy: pr.fy, depth: pr.depth,
+            distance: pr.distance, alpha });
+      }
+      return out;
+    });
   }
 
   /** The settings page's root, or null */
@@ -636,9 +698,10 @@ export class FakeUi {
     while (root.parent)
       root = this._nodes.get(root.parent);
     const m = this._mountOf(root);
-    if (name !== "layout" && (!m || m.surface === "hud" || m.closed))
+    if (name !== "layout" && (!m || m.surface === "hud" || m.surface === "world" || m.closed))
       throw new Error(`the ${n.type} (node ${n.id}) is ${!m ? "not on the screen" : m.closed ? "in a closed window"
-        : "on the HUD, which never takes input"}: the player cannot reach it`);
+        : m.surface === "world" ? "on a World root, which never takes input" : "on the HUD, which never takes input"}: `
+        + "the player cannot reach it");
     this._events.push([n.id, name, payload]);
     return n;
   }

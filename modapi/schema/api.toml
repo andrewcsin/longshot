@@ -344,7 +344,7 @@ name = "ui.hud"
 risk = "low"
 told = "Can draw on your screen over the game"
 since = "0.1"
-host = "longshot/ui's mount() of a Hud (host/modapi/ui.c)"
+host = "longshot/ui's mount() of a Hud or a World (host/modapi/ui.c)"
 
 [[permission]]
 name = "ui.window"

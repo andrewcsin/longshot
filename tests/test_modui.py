@@ -114,7 +114,7 @@ def source_checks():
     body = tick[tick.index("{") + 1:].lstrip()
     check(body.startswith("if (!host || host->version < 38 || !host->ui_snapshot) return;"),
           "gpu/vk/vk_modui.cpp: modui_tick does more than ask the host first")
-    gone = tick[tick.index("if (!snap) {"):tick.index("if (snap->serial != snap_serial)")]
+    gone = tick[tick.index("if (!snap) {"):tick.index("if (snap->layout != snap_serial)")]
     check("by_key.clear()" in gone and "snap_serial = 0;" in gone and "released = false;" in gone,
           "gpu/vk/vk_modui.cpp: a snapshot gone after one leaves its nodes' state and the mouse held")
     check("if (inside(f.hit)) {" in modui and "inside(f.r)" not in modui,

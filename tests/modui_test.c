@@ -14,6 +14,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,32 @@ void hos_log_at(int level, const char *fmt, ...) {
 int64_t hos_now_ns(void) { return 0; }
 ModRt **modrt_running;
 int modrt_nrunning;
+
+/* (camera.c's projection and actors.c's positions, as a test's: a camera at the origin looking along -z, a point x m
+   across at 10 m deep at fx 0.5 + x / 20, y up at fy 0.5 - y / 20; actors by slot, generation 1) */
+static int view_on = 1;
+int modrt_camera_project(const double w[3], ModRtProjected *out) {
+    memset(out, 0, sizeof *out);
+    if (!view_on) return 0;
+    out->depth = -w[2], out->distance = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    out->in_front = out->depth > MODRT_PROJECT_NEAR;
+    out->fx = 0.5 + w[0] / 20, out->fy = 0.5 - w[1] / 20;
+    out->x = out->fx * 1920, out->y = out->fy * 1080;
+    out->on_screen = out->in_front && out->fx >= 0 && out->fx <= 1 && out->fy >= 0 && out->fy <= 1;
+    return 1;
+}
+static double actor_at[8][3];
+static int actor_live[8];
+int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]) {
+    if (id >= 8 || generation != 1 || !actor_live[id]) return 0;
+    memcpy(out, actor_at[id], sizeof actor_at[id]);
+    return 1;
+}
+static const MkwVkUiSurface *world_of(const MkwVkUiSnapshot *s, int k) {
+    for (uint32_t i = 0; i < s->nsurfaces; i++)
+        if (s->surfaces[i].kind == MKWVK_UI_SURFACE_WORLD && !k--) return &s->surfaces[i];
+    return NULL;
+}
 
 #define CHECK(x)                                                                                                            \
     do {                                                                                                                    \
@@ -153,13 +180,20 @@ int main(void) {
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"fontFamily\":\"serif\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Button\",{\"onPress\":\"yes\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Row\",{\"gap\":-1}]]"));
-    CHECK(refused(a, "[[\"create\",10,\"World\",{}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"World\",{\"at\":\"here\"}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"World\",{\"at\":{\"x\":1,\"y\":2}}]]"));   /* (a point is x, y and z) */
+    CHECK(refused(a, "[[\"create\",10,\"World\",{\"at\":{\"actor\":{\"id\":0,\"generation\":1}}}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"World\",{\"offset\":{\"x\":0,\"y\":500,\"z\":0}}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"World\",{\"maxDistance\":5000}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"Text\",{\"at\":{\"x\":0,\"y\":0,\"z\":0}}]]"));   /* (World's only) */
     CHECK(refused(a, "[[\"create\",0,\"Text\",null]]"));
     CHECK(refused(a, "[[\"create\",1,\"Text\",null]]"));   /* (exists) */
     CHECK(refused(a, "[[\"jump\",1]]"));
     CHECK(refused(a, "{\"ops\":[]}"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",null"));
-    CHECK(refused(a, "[[\"mount\",1,\"world\",{}]]"));
+    CHECK(refused(a, "[[\"mount\",1,\"world\",{}]]"));   /* (a Window on the World surface) */
+    CHECK(refused(a, "[[\"create\",10,\"World\",{}],[\"mount\",10,\"world\",{}]]"));   /* (no at: no place) */
+    CHECK(refused(a, "[[\"create\",10,\"World\",{}],[\"create\",11,\"World\",{}],[\"insert\",10,11,0]]"));
     /* atomic: the first op was applied, the second refused: neither stays */
     CHECK(refused(a, "[[\"create\",10,\"Text\",{}],[\"insert\",3,10,0]]"));   /* (a Text holds no children) */
     CHECK(commit(a, "[[\"create\",10,\"Text\",{}]]"));                        /* (10 was never kept) */
@@ -485,7 +519,72 @@ int main(void) {
         frame();
     }
 
-    printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, events, the snapshot's handoff\n",
-           faults);
+    /* ---- World roots: placed by the host each frame, hidden when they cannot be shown, at most 64, ui.hud's ---- */
+    {
+        ModRt *g = mod("g");
+        ModRt *only[1] = {g};
+        modrt_running = only, modrt_nrunning = 1;
+        actor_live[3] = 1, actor_at[3][0] = 2, actor_at[3][1] = 0, actor_at[3][2] = -10;
+        CHECK(commit(g, "[[\"create\",1,\"World\",{\"at\":{\"x\":0,\"y\":1,\"z\":-10}}],[\"create\",2,\"Text\",null],"
+                        "[\"text\",2,\"Octorok\"],[\"insert\",1,2,0],[\"mount\",1,\"world\",{}],"
+                        "[\"create\",3,\"World\",{\"at\":{\"actor\":{\"id\":3,\"generation\":1}},\"offset\":{\"x\":0,\"y\":2,\"z\":0},"
+                        "\"maxDistance\":40,\"fade\":0}],[\"mount\",3,\"world\",{}],"
+                        "[\"create\",4,\"Text\",null],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5}}],"
+                        "[\"create\",5,\"Text\",null],[\"mount\",5,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":-35}}],"
+                        "[\"create\",6,\"Hud\",{}],[\"mount\",6,\"hud\",{}]]"));
+        const MkwVkUiSnapshot *s = frame();
+        CHECK(s && world_of(s, 3) && !world_of(s, 4) && s->surfaces[0].kind == MKWVK_UI_SURFACE_WORLD &&
+              s->surfaces[4].kind == MKWVK_UI_SURFACE_HUD);   /* (World roots first, in the order mounted) */
+        const MkwVkUiSurface *p0 = world_of(s, 0), *p1 = world_of(s, 1), *p2 = world_of(s, 2), *p3 = world_of(s, 3);
+        CHECK(p0->visible && fabsf(p0->fx - 0.5f) < 1e-6f && fabsf(p0->fy - 0.45f) < 1e-6f && fabsf(p0->depth - 10) < 1e-4f);
+        CHECK(s->nodes[p0->root].type == MKWVK_UI_WORLD && !strcmp(s->nodes[s->nodes[p0->root].first].text, "Octorok"));
+        CHECK(p0->alpha > 0.99f);   /* (10 m of 30: no fade yet) */
+        CHECK(p1->visible && fabsf(p1->fx - 0.6f) < 1e-6f && fabsf(p1->fy - 0.4f) < 1e-6f && p1->alpha == 1.0f);   /* (the actor, offset) */
+        CHECK(!p2->visible);   /* (behind the camera) */
+        CHECK(!p3->visible);   /* (35 m: past the default 30) */
+        const uint64_t layout = s->layout;
+        CHECK(frame() == s);   /* (nothing moved: no new snapshot) */
+        actor_at[3][0] = -2;   /* the actor moves: a new snapshot, the same trees */
+        const MkwVkUiSnapshot *t2 = frame();
+        CHECK(t2 != s && t2->layout == layout && t2->nnodes == s->nnodes && fabsf(world_of(t2, 1)->fx - 0.4f) < 1e-6f);
+        actor_live[3] = 0;   /* gone: hidden, its root kept */
+        const MkwVkUiSnapshot *t3 = frame();
+        CHECK(t3 != t2 && !world_of(t3, 1)->visible && t3->layout == layout);
+        view_on = 0;   /* no gameplay view: all hidden */
+        const MkwVkUiSnapshot *t4 = frame();
+        CHECK(!world_of(t4, 0)->visible && t4->layout == layout);
+        view_on = 1;
+        /* a fade: 27 m of 30 with the default fade (a fifth, 6 m) is half shown */
+        CHECK(commit(g, "[[\"set\",1,{\"at\":{\"x\":0,\"y\":0,\"z\":-27}}]]"));
+        const MkwVkUiSnapshot *t5 = frame();
+        CHECK(t5->layout != layout && fabsf(world_of(t5, 0)->alpha - 0.5f) < 1e-4f);
+        /* a World is display only: no child that is a surface; a World root has no focus (it is no window) */
+        CHECK(refused(g, "[[\"create\",7,\"Window\",{\"id\":\"x\"}],[\"insert\",1,7,0]]"));
+        CHECK(!modui_window_open(g));
+        /* at most 64 */
+        char *many = repeat("[\"create\",%d,\"Text\",null]", 100, 60);
+        CHECK(commit(g, many));
+        free(many);
+        char ops[8192];
+        size_t o = 0;
+        o += (size_t)snprintf(ops + o, sizeof ops - o, "[");
+        for (int i = 0; i < 60; i++)
+            o += (size_t)snprintf(ops + o, sizeof ops - o, "%s[\"mount\",%d,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":-5}}]",
+                                  i ? "," : "", 100 + i);
+        snprintf(ops + o, sizeof ops - o, "]");
+        CHECK(commit(g, ops));   /* (60 and the 4 before: 64) */
+        CHECK(refused(g, "[[\"create\",200,\"Text\",null],[\"mount\",200,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":-5}}]]"));
+        /* ui.hud's: without it refused, and one taken back is not drawn */
+        g->granted = 1u << LSAPI_PERM_UI_WINDOW;
+        CHECK(refused(g, "[[\"create\",201,\"World\",{\"at\":{\"x\":0,\"y\":0,\"z\":-5}}],[\"mount\",201,\"world\",{}]]"));
+        modui_permissions_changed();
+        const MkwVkUiSnapshot *t6 = frame();
+        CHECK(t6 && !world_of(t6, 0));
+        CHECK(commit(g, "[[\"reset\"]]"));
+        frame();
+    }
+
+    printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, World roots, events, the "
+           "snapshot's handoff\n", faults);
     return 0;
 }

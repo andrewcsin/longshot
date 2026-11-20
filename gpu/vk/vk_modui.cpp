@@ -39,7 +39,7 @@ using modui::Rect;
 // ---- the snapshot of this present ----
 
 const MkwVkUiSnapshot* snap = nullptr;   // (the host's until the next ui_snapshot call: never kept past it)
-uint64_t snap_serial = 0;
+uint64_t snap_serial = 0;   // (the snapshot's layout adopted: MkwVkUiSnapshot.layout, 1 or more; 0 none)
 std::unordered_map<uint64_t, int> by_key;   // (a node's key: its mod's serial and its id; to its index in snap)
 
 uint64_t key_of(int node) { return (uint64_t)snap->mods[snap->nodes[node].mod].serial << 32 | snap->nodes[node].id; }
@@ -790,6 +790,7 @@ bool modui_shown() {
     if (!snap) return false;
     for (uint32_t i = 0; i < snap->nsurfaces; i++)
         if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_HUD ||
+            (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WORLD && snap->surfaces[i].visible) ||
             (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && !closing.count(window_key(snap->surfaces[i]))))
             return true;
     return false;
@@ -814,7 +815,8 @@ void modui_tick() {
         }
         return;
     }
-    if (snap->serial != snap_serial) snap_serial = snap->serial, adopt();
+    // (a snapshot of moved World points only has the last one's trees: the same nodes at the same indexes)
+    if (snap->layout != snap_serial) snap_serial = snap->layout, adopt();
     if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) {
         set_focus(0, -1, "");
         focus_win = next_focus();
@@ -1004,6 +1006,35 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
     modui::Layout lay(*snap, tm, modui::Inputs{scroll.data(), tabs.data()}, &memo);
     Draw d{c, scr, &lay, false, false};
     d.k.s = scr.scale * 1.5f;   // (the menu's points: 720 to the height, 1080 virtual px)
+    // World roots: over the game's picture, under the HUD, display only (never a focusable), farther ones first; each
+    // centred above the point the host projected for this frame (MkwVkUiSurface.fx, fy: fractions of the picture, placed
+    // as the present places the picture), faded by its alpha
+    {
+        std::vector<int> worlds;
+        for (uint32_t i = 0; i < snap->nsurfaces; i++)
+            if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WORLD && snap->surfaces[i].visible) worlds.push_back((int)i);
+        if (!worlds.empty()) {
+            std::stable_sort(worlds.begin(), worlds.end(),
+                             [](int a, int b) { return snap->surfaces[a].depth > snap->surfaces[b].depth; });
+            const Rect pic = modui::picture_rect(c.w, c.h, host && host->aspect_ratio ? host->aspect_ratio() : 0.0f);
+            const Rect whole{-scr.ox / scr.scale, -scr.oy / scr.scale, c.w / scr.scale, c.h / scr.scale};
+            for (int i : worlds) {
+                const MkwVkUiSurface& sf = snap->surfaces[i];
+                float w = 0, h = 0;
+                lay.measure(sf.root, std::min(whole.w, 960.0f), -1, &w, &h);
+                lay.place(sf.root, modui::world_place(scr, pic, sf.fx, sf.fy, w, h), whole);
+                const int v0 = c.d->VtxBuffer.Size;
+                draw_node(d, sf.root, ui::kInk, true);
+                const float alpha = std::clamp(sf.alpha, 0.0f, 1.0f);
+                if (alpha < 0.999f)
+                    for (int v = v0; v < c.d->VtxBuffer.Size; v++) {
+                        ImU32& col = c.d->VtxBuffer[v].col;
+                        const ImU32 a = (ImU32)((float)((col >> IM_COL32_A_SHIFT) & 0xff) * alpha + 0.5f);
+                        col = (col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+                    }
+            }
+        }
+    }
     // the HUD: each region's roots stacked in load order, never over each other
     for (int region = 0; region < MKWVK_UI_REGION_COUNT; region++) {
         std::vector<int> roots, anchors;

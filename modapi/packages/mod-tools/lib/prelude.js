@@ -560,6 +560,13 @@
         uiFns.flush = fn;
         ask("uiRequestFlush", "", "");
       },
+      project(x, y, z) {   // (host/modapi/ui.c js_project)
+        return ask("uiProject", JSON.stringify({ x: +x, y: +y, z: +z }), "");
+      },
+      actorRef(v) {   // (host/modapi/ui.c js_actor_ref: an Actor handle's slot and generation, which only the host knows)
+        const w = v !== null && typeof v === "object" ? handleWire.get(v) : undefined;
+        return w && w.$handle === "Actor" ? [w.id, w.generation] : null;
+      },
       settings: Object.freeze(Object.assign(Object.create(null), {
         get: modules["longshot/settings"].get,
         set: modules["longshot/settings"].set,

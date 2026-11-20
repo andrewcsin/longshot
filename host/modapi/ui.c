@@ -32,22 +32,23 @@ static const char *const type_names[MKWVK_UI_TYPE_COUNT] = {
     "Hud", "Window", "SettingsPage", "World"};
 
 #define E(t) (1u << MKWVK_UI_##t)
-#define E_SURFACES (E(HUD) | E(WINDOW) | E(SETTINGS_PAGE))
+#define E_SURFACES (E(HUD) | E(WINDOW) | E(SETTINGS_PAGE) | E(WORLD))
 #define E_CONTAINERS (E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(TABS) | E(TAB) | E(LIST))
 #define E_INPUTS (E(BUTTON) | E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST))
-#define E_ELEMENTS ((((1u << MKWVK_UI_TYPE_COUNT) - 1) & ~1u) & ~E_SURFACES & ~E(WORLD))
+#define E_ELEMENTS ((((1u << MKWVK_UI_TYPE_COUNT) - 1) & ~1u) & ~E_SURFACES)
 /* (the elements that hold children: the containers, the surfaces, and Button and Badge, whose children are their label) */
 #define E_PARENTS (E_CONTAINERS | E_SURFACES | E(BUTTON) | E(BADGE))
 
 /* the strings a node's props hold */
 enum { S_LABEL, S_TITLE, S_PLACEHOLDER, S_HELP, S_UNIT, S_FOCUS_KEY, S_KEY, S_SRC, S_VALUE, S_ID, S_COUNT };
 
-typedef enum { K_NUM, K_INT, K_BOOL, K_STR, K_ENUM, K_COLOR, K_PAD, K_GROW, K_EVENT, K_OPTIONS, K_VALUE, K_SIZE } Kind;
+typedef enum { K_NUM, K_INT, K_BOOL, K_STR, K_ENUM, K_COLOR, K_PAD, K_GROW, K_EVENT, K_OPTIONS, K_VALUE, K_SIZE, K_AT, K_VEC } Kind;
 
 enum {
     P_WIDTH, P_HEIGHT, P_GROW, P_GAP, P_PADDING, P_ALIGN, P_JUSTIFY, P_WRAP, P_COLUMNS, P_COLOR, P_SIZE, P_WEIGHT, P_OUTLINE,
     P_TITLE, P_LABEL, P_HELP, P_PLACEHOLDER, P_VALUE, P_MIN, P_MAX, P_STEP, P_UNIT, P_OPTIONS, P_SELECTED, P_MAX_LENGTH,
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
+    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
     P_COUNT
 };
@@ -84,7 +85,7 @@ static const Prop props_table[P_COUNT] = {
     [P_SIZE] = {"size", K_SIZE, -1, 0, 4096, NULL, E(TEXT) | E(ICON) | E(SPACER)},
     [P_WEIGHT] = {"weight", K_ENUM, -1, 0, 0, weight_names, E(TEXT)},
     [P_OUTLINE] = {"outline", K_BOOL, -1, 0, 0, NULL,
-                   E(TEXT) | E(BADGE) | E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(HUD)},
+                   E(TEXT) | E(BADGE) | E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(HUD) | E(WORLD)},
     [P_TITLE] = {"title", K_STR, S_TITLE, 0, 256, NULL, E(SECTION) | E(TAB) | E(WINDOW)},
     [P_LABEL] = {"label", K_STR, S_LABEL, 0, 256, NULL, E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND)},
     [P_HELP] = {"help", K_STR, S_HELP, 0, 1024, NULL, E_INPUTS},
@@ -109,6 +110,10 @@ static const Prop props_table[P_COUNT] = {
     [P_ANCHOR] = {"anchor", K_ENUM, -1, 0, 0, anchor_names, E(HUD)},
     [P_MARGIN] = {"margin", K_NUM, -1, 0, 512, NULL, E(HUD)},
     [P_ID] = {"id", K_STR, S_ID, 1, 64, NULL, E(WINDOW)},
+    [P_AT] = {"at", K_AT, -1, 0, 0, NULL, E(WORLD)},
+    [P_OFFSET] = {"offset", K_VEC, -1, -100, 100, NULL, E(WORLD)},
+    [P_MAX_DISTANCE] = {"maxDistance", K_NUM, -1, 0.5, MODUI_WORLD_FAR, NULL, E(WORLD)},
+    [P_FADE] = {"fade", K_NUM, -1, 0, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_ON_PRESS] = {"onPress", K_EVENT, -1, MKWVK_UI_WANT_PRESS, 0, NULL, E(BUTTON) | E(LIST)},
     [P_ON_CHANGE] = {"onChange", K_EVENT, -1, MKWVK_UI_WANT_CHANGE, 0, NULL,
                      E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST) | E(TABS)},
@@ -126,6 +131,15 @@ static const Prop props_table[P_COUNT] = {
 #define TEXT_SIZE_LARGE 32.0f
 #define TEXT_SIZE_TITLE 36.0f
 
+/* Where a World root is: a point (metres, the game's axes) or an actor (its handle's slot and generation), whose position
+   the host reads each frame */
+enum { AT_NONE, AT_POINT, AT_ACTOR };
+typedef struct {
+    uint8_t kind;             /* AT_* */
+    double p[3];
+    uint32_t id, gen;
+} WorldAt;
+
 /* A node's props: the numbers as the snapshot has them (n's strings unused), the strings here */
 typedef struct UiProps {
     uint64_t has;             /* 1 << P_*: the props given */
@@ -136,6 +150,9 @@ typedef struct UiProps {
     int noptions;
     uint8_t region, anchor;   /* Hud (P_REGION, P_ANCHOR) */
     float margin;             /* Hud (P_MARGIN) */
+    WorldAt at;               /* World (P_AT) */
+    double offset[3];         /* World (P_OFFSET): metres added to at */
+    float max_distance, fade; /* World (P_MAX_DISTANCE, P_FADE): metres */
 } UiProps;
 
 /* ---- a mod's arena ---- */
@@ -154,8 +171,9 @@ typedef struct UiNode {
 } UiNode;
 
 enum { SURF_HUD = MKWVK_UI_SURFACE_HUD, SURF_WINDOW = MKWVK_UI_SURFACE_WINDOW, SURF_SETTINGS = MKWVK_UI_SURFACE_SETTINGS,
-       SURF_SLOT = 8 };
-#define MOUNTS (MODUI_WINDOWS + MODUI_HUD_ROOTS + 1 + MODUI_SLOT_FILLS)
+       SURF_WORLD = MKWVK_UI_SURFACE_WORLD, SURF_SLOT = 8 };
+#define MOUNTS (MODUI_WINDOWS + MODUI_HUD_ROOTS + 1 + MODUI_SLOT_FILLS + MODUI_WORLD_ROOTS)
+#define WORLD_DISTANCE 30.0f      /* a World root's maxDistance when it gives none, metres */
 
 typedef struct UiMount {
     int32_t node;             /* the root's pool index; -1: a free mount */
@@ -168,6 +186,13 @@ typedef struct UiMount {
     char *owner, *slot;       /* slot fill: the owning mod's id, and the slot's name */
     uint64_t order;           /* when it was mounted: a mod's surfaces in that order */
     uint64_t opened;
+    /* World: its opts (over the World element's props), and where it was this frame (world_resolve) */
+    uint8_t has_at, has_offset, has_max, has_fade;
+    WorldAt at;
+    double offset[3];
+    float max_distance, fade;
+    float fx, fy, depth, alpha;
+    uint8_t visible;
 } UiMount;
 
 #define HASH_SIZE 16384       /* (twice the nodes a batch can hold at once: the live ones and as many created after removals) */
@@ -408,10 +433,54 @@ static void clear_prop(UiProps *p, int k) {
     case P_REGION: p->region = 0; break;
     case P_ANCHOR: p->anchor = 0; break;
     case P_MARGIN: p->margin = 0; break;
+    case P_AT: memset(&p->at, 0, sizeof p->at); break;
+    case P_OFFSET: memset(p->offset, 0, sizeof p->offset); break;
+    case P_MAX_DISTANCE: p->max_distance = 0; break;
+    case P_FADE: p->fade = 0; break;
     default:
         if (d->kind == K_EVENT) n->events &= ~(uint32_t)d->lo;
         break;
     }
+}
+
+#define WORLD_FAR_ORIGIN 1e6   /* metres from the world's origin a World point may be (the actors' positions' own bound) */
+
+/* {x, y, z}, each a number from lo to hi: 1 with it in out */
+static int vec_of(const ModJson *v, double lo, double hi, double out[3]) {
+    if (v->type != MOD_JSON_OBJECT) return 0;
+    int got = 0;
+    for (const ModJson *c = v->child; c; c = c->next) {
+        const int k = !strcmp(c->key, "x") ? 0 : !strcmp(c->key, "y") ? 1 : !strcmp(c->key, "z") ? 2 : -1;
+        if (k < 0 || (got >> k & 1) || c->type != MOD_JSON_NUMBER || !(c->num >= lo && c->num <= hi)) return 0;
+        out[k] = c->num, got |= 1 << k;
+    }
+    return got == 7;
+}
+
+/* A World's at: {x, y, z} or {actor: {id, generation}} (an Actor handle's, as the reconciler sends it) */
+static int at_of(const ModJson *v, WorldAt *out) {
+    WorldAt a;
+    memset(&a, 0, sizeof a);
+    if (v->type != MOD_JSON_OBJECT) return 0;
+    if (v->child && !v->child->next && !strcmp(v->child->key, "actor")) {
+        const ModJson *h = v->child;
+        int got = 0;
+        if (h->type != MOD_JSON_OBJECT) return 0;
+        for (const ModJson *c = h->child; c; c = c->next) {
+            const int k = !strcmp(c->key, "id") ? 0 : !strcmp(c->key, "generation") ? 1 : -1;
+            if (k < 0 || (got >> k & 1) || !is_int(c, k ? 0 : 1, 4294967295.0)) return 0;
+            if (k) a.gen = (uint32_t)c->num;
+            else a.id = (uint32_t)c->num;
+            got |= 1 << k;
+        }
+        if (got != 3) return 0;
+        a.kind = AT_ACTOR;
+    } else {
+        if (!vec_of(v, -WORLD_FAR_ORIGIN, WORLD_FAR_ORIGIN, a.p)) return 0;
+        a.kind = AT_POINT;
+    }
+    *out = a;
+    return 1;
 }
 
 /* One prop of an element of type t set from its JSON value (null: taken off). 1, or 0 with the refusal said */
@@ -438,7 +507,18 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_MAX: n->max = v->num; break;
         case P_STEP: n->step = v->num; break;
         case P_MARGIN: p->margin = (float)v->num; break;
+        case P_MAX_DISTANCE: p->max_distance = (float)v->num; break;
+        case P_FADE: p->fade = (float)v->num; break;
         }
+        break;
+    case K_AT:
+        if (!at_of(v, &p->at))
+            return refuse(b, "World's \"at\" is a point {x, y, z} (metres, each within %g of the origin) or an actor "
+                          "{actor: {id, generation}} (its handle's)", WORLD_FAR_ORIGIN);
+        break;
+    case K_VEC:
+        if (!vec_of(v, d->lo, d->hi, p->offset))
+            return refuse(b, "World's \"offset\" is {x, y, z}, metres, each from %g to %g", d->lo, d->hi);
         break;
     case K_INT:
         if (!is_int(v, d->lo, d->hi))
@@ -798,7 +878,6 @@ static int op_create(Batch *b, const ModJson *const *a, int n) {
     int t = 1;
     while (t < MKWVK_UI_TYPE_COUNT && strcmp(type_names[t], a[2]->str)) t++;
     if (t == MKWVK_UI_TYPE_COUNT) return refuse(b, "\"%.40s\" is not an element (docs/modding/ui-channel.md lists them)", a[2]->str);
-    if (t == MKWVK_UI_WORLD) return refuse(b, "World is not there yet (the world layer, spec 10.2, is a later piece)");
     if (u->live >= MODUI_NODES) return refuse(b, "a mod may have %d nodes", MODUI_NODES);
     UiProps *p = props_from(b, t, NULL, a[3]);
     if (!p) return 0;
@@ -853,7 +932,7 @@ static int op_text(Batch *b, const ModJson *const *a, int n) {
 /* Whether a child of type c may go into a parent of type p (1), or why not */
 static const char *fits(int p, int c) {
     if (!(E_PARENTS & (1u << p))) return "takes no children";
-    if (E_SURFACES & (1u << c)) return "cannot hold a surface (Hud, Window and SettingsPage are mounted, not inserted)";
+    if (E_SURFACES & (1u << c)) return "cannot hold a surface (Hud, Window, SettingsPage and World are mounted, not inserted)";
     if (p == MKWVK_UI_TABS && c != MKWVK_UI_TAB) return "holds only Tab";
     if (c == MKWVK_UI_TAB && p != MKWVK_UI_TABS) return "cannot hold a Tab (a Tab goes in Tabs)";
     return NULL;
@@ -988,28 +1067,31 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
     const int32_t i = node_arg(b, a[1], "its id");
     if (i < 0) return 0;
     UiNode *nd = &u->nodes[i];
-    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "the surface is \"hud\", \"window\", \"settings\" or \"slot\"");
+    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "the surface is \"hud\", \"window\", \"settings\", \"world\" or \"slot\"");
     const char *sname = a[2]->str;
     const int surface = !strcmp(sname, "hud") ? SURF_HUD : !strcmp(sname, "window") ? SURF_WINDOW
-                      : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "slot") ? SURF_SLOT : 0;
-    if (!strcmp(sname, "world")) return refuse(b, "the World surface is not there yet (spec 10.2: a later piece)");
-    if (!surface) return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\" or \"slot\"", sname);
+                      : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "world") ? SURF_WORLD
+                      : !strcmp(sname, "slot") ? SURF_SLOT : 0;
+    if (!surface)
+        return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\", \"world\" or \"slot\"", sname);
     /* each surface's permission (spec 11.6; api.toml's ui.*): longshot/ui's mount() throws PermissionError first, so a batch
        refused here is a reconciler that did not ask (a fault). A slot is drawn inside another mod's surface: any of the three */
     const uint32_t g = u->m ? u->m->granted : 0;
     const uint32_t ui_any = 1u << LSAPI_PERM_UI_HUD | 1u << LSAPI_PERM_UI_WINDOW | 1u << LSAPI_PERM_UI_SETTINGS;
-    const int need = surface == SURF_HUD ? LSAPI_PERM_UI_HUD : surface == SURF_WINDOW ? LSAPI_PERM_UI_WINDOW
+    /* (World is drawn with the HUD, over the game's picture, display only: ui.hud's, not the spec's gfx.world, which is the
+       world layer's depth-tested drawing; docs/modding/ui.md "World") */
+    const int need = surface == SURF_HUD || surface == SURF_WORLD ? LSAPI_PERM_UI_HUD : surface == SURF_WINDOW ? LSAPI_PERM_UI_WINDOW
                    : surface == SURF_SETTINGS ? LSAPI_PERM_UI_SETTINGS : -1;
     if (need >= 0 ? !(g >> need & 1u) : !(g & ui_any))
         return refuse(b, "mounting on \"%s\" needs the permission %s (mod.json's \"permissions\", granted by the player)", sname,
-                      surface == SURF_HUD ? "ui.hud" : surface == SURF_WINDOW ? "ui.window"
+                      surface == SURF_HUD || surface == SURF_WORLD ? "ui.hud" : surface == SURF_WINDOW ? "ui.window"
                       : surface == SURF_SETTINGS ? "ui.settings" : "ui.hud, ui.window or ui.settings");
     const ModJson *opts = n == 4 ? a[3] : NULL;
     if (opts && opts->type != MOD_JSON_OBJECT && opts->type != MOD_JSON_NULL) return refuse(b, "opts are an object");
     if (nd->parent >= 0) return refuse(b, "node %u is in a tree: a root is mounted, not a child", nd->id);
     /* the root's element: the surface's own, or any element but a surface (a slot's: never a surface) */
     const int own = surface == SURF_HUD ? MKWVK_UI_HUD : surface == SURF_WINDOW ? MKWVK_UI_WINDOW
-                  : surface == SURF_SETTINGS ? MKWVK_UI_SETTINGS_PAGE : 0;
+                  : surface == SURF_SETTINGS ? MKWVK_UI_SETTINGS_PAGE : surface == SURF_WORLD ? MKWVK_UI_WORLD : 0;
     if ((E_SURFACES & (1u << nd->type)) && nd->type != own)
         return refuse(b, "a %s cannot be mounted on \"%s\"", type_names[nd->type], sname);
     /* the opts */
@@ -1036,6 +1118,16 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
                 strs[2] = v->str;
             else if (surface == SURF_SLOT && !strcmp(k, "name") && v->type == MOD_JSON_STRING && name_ok(v->str))
                 strs[3] = v->str;
+            else if (surface == SURF_WORLD && !strcmp(k, "at") && at_of(v, &want.at))
+                want.has_at = 1;
+            else if (surface == SURF_WORLD && !strcmp(k, "offset") && vec_of(v, -100, 100, want.offset))
+                want.has_offset = 1;
+            else if (surface == SURF_WORLD && !strcmp(k, "maxDistance") && v->type == MOD_JSON_NUMBER && v->num >= 0.5 &&
+                     v->num <= MODUI_WORLD_FAR)
+                want.max_distance = (float)v->num, want.has_max = 1;
+            else if (surface == SURF_WORLD && !strcmp(k, "fade") && v->type == MOD_JSON_NUMBER && v->num >= 0 &&
+                     v->num <= MODUI_WORLD_FAR)
+                want.fade = (float)v->num, want.has_fade = 1;
             else
                 return refuse(b, "\"%s\"'s opts take no \"%.40s\" of that value (docs/modding/ui-channel.md, Surfaces)", sname, k);
         }
@@ -1044,6 +1136,8 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
         else return refuse(b, "a window needs an id (its opts' \"id\", or the Window's)");
     }
     if (surface == SURF_SLOT && (!strs[2] || !strs[3])) return refuse(b, "a slot's opts are {mod: its owner's id, name}");
+    if (surface == SURF_WORLD && !want.has_at && !(nd->type == MKWVK_UI_WORLD && nd->props && (nd->props->has >> P_AT & 1)))
+        return refuse(b, "a World root needs a place: its opts' \"at\", or the World's");
     /* mounted already: a window the player closed opens again; anything else is refused */
     if (nd->mount >= 0) {
         UiMount *mt = &u->mounts[nd->mount];
@@ -1051,7 +1145,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
             return refuse(b, "node %u is mounted already", nd->id);
     }
     /* the caps, and the uniqueness of a window's id and of the settings page */
-    int windows = 0, huds = 0, fills = 0, k = -1;
+    int windows = 0, huds = 0, fills = 0, worlds = 0, k = -1;
     for (int j = 0; j < MOUNTS; j++) {
         const UiMount *mt = &u->mounts[j];
         if (mt->node < 0) {
@@ -1060,6 +1154,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
         }
         if (mt->node == i) continue;
         windows += mt->surface == SURF_WINDOW, huds += mt->surface == SURF_HUD, fills += mt->surface == SURF_SLOT;
+        worlds += mt->surface == SURF_WORLD;
         if (surface == SURF_SETTINGS && mt->surface == SURF_SETTINGS) return refuse(b, "the mod's settings page is mounted already");
         if (surface == SURF_WINDOW && mt->surface == SURF_WINDOW && mt->key && !strcmp(mt->key, strs[0]))
             return refuse(b, "the mod has a window \"%s\" already", strs[0]);
@@ -1067,6 +1162,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
     if (surface == SURF_WINDOW && windows >= MODUI_WINDOWS) return refuse(b, "a mod may have %d windows", MODUI_WINDOWS);
     if (surface == SURF_HUD && huds >= MODUI_HUD_ROOTS) return refuse(b, "a mod may have %d HUD roots", MODUI_HUD_ROOTS);
     if (surface == SURF_SLOT && fills >= MODUI_SLOT_FILLS) return refuse(b, "a mod may fill %d slots", MODUI_SLOT_FILLS);
+    if (surface == SURF_WORLD && worlds >= MODUI_WORLD_ROOTS) return refuse(b, "a mod may have %d World roots", MODUI_WORLD_ROOTS);
     if (nd->mount >= 0) k = nd->mount;
     if (k < 0) return refuse(b, "the mod's mounts are full");
     if (!journal_mount(b, k, i)) return 0;
@@ -1339,6 +1435,7 @@ static SnapBlock *latest;     /* published, not taken yet (atomic) */
 static SnapBlock *held;       /* the renderer's (its thread only) */
 static SnapBlock *retired;    /* let go by the renderer, to free (a lock-free stack: pushed by it, taken whole here) */
 static uint64_t snap_serial;
+static uint64_t layout_serial;   /* (MkwVkUiSnapshot.layout: one more for each build something but World points changed) */
 
 typedef struct {
     MkwVkUiNode *nodes;
@@ -1475,7 +1572,7 @@ static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
    permissions.changed, and a mount() now throws PermissionError) */
 static int mount_permitted(const ModUi *u, const UiMount *mt) {
     const uint32_t g = u->m ? u->m->granted : 0;
-    if (mt->surface == SURF_HUD) return g >> LSAPI_PERM_UI_HUD & 1u;
+    if (mt->surface == SURF_HUD || mt->surface == SURF_WORLD) return g >> LSAPI_PERM_UI_HUD & 1u;
     if (mt->surface == SURF_WINDOW) return g >> LSAPI_PERM_UI_WINDOW & 1u;
     if (mt->surface == SURF_SETTINGS) return g >> LSAPI_PERM_UI_SETTINGS & 1u;
     return (g >> LSAPI_PERM_UI_HUD | g >> LSAPI_PERM_UI_WINDOW | g >> LSAPI_PERM_UI_SETTINGS) & 1u;
@@ -1517,6 +1614,10 @@ static void surfaces_of(Build *bd, int kind) {
                 s.anchor = mt->has_anchor ? mt->anchor : hud_el && (p->has >> P_ANCHOR & 1) ? p->anchor : MKWVK_UI_ALIGN_DEFAULT;
                 s.margin = mt->has_margin ? mt->margin : hud_el && (p->has >> P_MARGIN & 1) ? p->margin : 32.0f;
             }
+            if (kind == SURF_WORLD) {
+                s.fx = mt->fx, s.fy = mt->fy, s.depth = mt->depth, s.alpha = mt->alpha;
+                s.visible = mt->visible;
+            }
             if (kind == SURF_WINDOW) {
                 const char *title = mt->title ? mt->title : p && p->s[S_TITLE] ? p->s[S_TITLE] : "";
                 s.key = pool(bd, mt->key, strlen(mt->key));
@@ -1525,6 +1626,59 @@ static void surfaces_of(Build *bd, int kind) {
             bd->surfaces[bd->nsurfaces++] = s;
         }
     }
+}
+
+/* ---- World roots: where each is this frame ---- */
+
+/* The share of a World root's maxDistance it fades out over, when it gives no fade */
+#define WORLD_FADE_SHARE 0.2f
+
+/* Each running mod's World roots placed for this frame, at the acquire phase on the main thread: the point (its at, an
+   actor's position as the actor service read it this frame, plus its offset) through the view the game recorded
+   (camera.c modrt_camera_project), never anything the renderer reads from the game. Hidden behind the camera, off the
+   picture (with a margin: the root is drawn above its point), beyond maxDistance, its actor gone, or with no gameplay
+   view. 1 when any of them is shown otherwise than in the last snapshot */
+static int world_resolve(void) {
+    static const double zero[3] = {0, 0, 0};
+    int changed = 0;
+    for (int r = 0; r < modrt_nrunning; r++) {
+        ModRt *m = modrt_running[r];
+        ModUi *u = m->ui;
+        if (!u || m->stopped) continue;
+        for (int j = 0; j < MOUNTS; j++) {
+            UiMount *mt = &u->mounts[j];
+            if (mt->node < 0 || mt->surface != SURF_WORLD) continue;
+            const UiProps *p = u->nodes[mt->node].props;
+            const int el = u->nodes[mt->node].type == MKWVK_UI_WORLD && p;
+            const WorldAt at = mt->has_at ? mt->at : el ? p->at : (WorldAt){0};
+            const double *off = mt->has_offset ? mt->offset : el && (p->has >> P_OFFSET & 1) ? p->offset : zero;
+            const float far = mt->has_max ? mt->max_distance
+                            : el && (p->has >> P_MAX_DISTANCE & 1) ? p->max_distance : WORLD_DISTANCE;
+            const float fade = mt->has_fade ? mt->fade : el && (p->has >> P_FADE & 1) ? p->fade : far * WORLD_FADE_SHARE;
+            double w[3];
+            int have = 0;
+            if (at.kind == AT_POINT) memcpy(w, at.p, sizeof w), have = 1;
+            else if (at.kind == AT_ACTOR) have = modrt_actor_position(at.id, at.gen, w);
+            float fx = 0, fy = 0, depth = 0, alpha = 0;
+            uint8_t vis = 0;
+            ModRtProjected pr;
+            if (have) {
+                for (int k = 0; k < 3; k++) w[k] += off[k];
+                if (modrt_camera_project(w, &pr) && pr.in_front && pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 &&
+                    pr.fy <= 1.2 && pr.distance <= far) {
+                    fx = (float)pr.fx, fy = (float)pr.fy, depth = (float)pr.depth;
+                    alpha = fade > 0 ? (float)fmin(1.0, (far - pr.distance) / fade) : 1.0f;
+                    vis = alpha > 0.004f;
+                }
+            }
+            if (!vis) fx = fy = depth = alpha = 0;
+            if (vis != mt->visible || fabsf(fx - mt->fx) > 1e-5f || fabsf(fy - mt->fy) > 1e-5f || fabsf(alpha - mt->alpha) > 0.004f ||
+                fabsf(depth - mt->depth) > 0.01f)
+                changed = 1;
+            mt->fx = fx, mt->fy = fy, mt->depth = depth, mt->alpha = alpha, mt->visible = vis;
+        }
+    }
+    return changed;
 }
 
 static void free_retired(void) {
@@ -1573,13 +1727,18 @@ static SnapBlock *finish(Build *bd) {
     blk->s.version = MKWVK_UI_SNAPSHOT_VERSION;
     blk->s.nnodes = (uint32_t)bd->nnodes, blk->s.nsurfaces = (uint32_t)bd->nsurfaces, blk->s.nmods = (uint32_t)bd->nmods;
     blk->s.serial = snap_serial;
+    blk->s.layout = layout_serial;
     blk->s.nodes = n, blk->s.surfaces = s, blk->s.mods = md;
     return blk;
 }
 
 void modui_frame_end(void) {
     free_retired();
-    if (!dirty) return;
+    /* (World roots move with the camera and their actors: a snapshot each frame one is shown otherwise, its trees as the
+       last one's when nothing else changed, MkwVkUiSnapshot.layout the same) */
+    const int moved = world_resolve();
+    if (!dirty && !moved) return;
+    if (dirty) layout_serial++;
     dirty = 0;
     snap_serial++;
     Build bd;
@@ -1596,6 +1755,7 @@ void modui_frame_end(void) {
         bd.mods[bd.nmods].id = pool(&bd, m->id, strlen(m->id));
         bd.nmods++;
     }
+    if (!bd.failed) surfaces_of(&bd, SURF_WORLD);
     if (!bd.failed) surfaces_of(&bd, SURF_HUD);
     if (!bd.failed) surfaces_of(&bd, SURF_WINDOW);
     if (!bd.failed) surfaces_of(&bd, SURF_SETTINGS);
@@ -1742,6 +1902,49 @@ void modui_update_end(void) {
     }
 }
 
+/* project(x, y, z): longshot/ui's project(position) (state.read; the reconciler asks first): { x, y, visible, depth } in
+   the 1920x1080 virtual space for a point of the world on this frame's view (camera.c modrt_camera_project), or null with
+   no gameplay view */
+static JSValue js_project(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (!m || m->stopped || !(m->granted >> LSAPI_PERM_STATE_READ & 1u)) return JS_NULL;
+    double w[3];
+    for (int k = 0; k < 3; k++)
+        if (argc <= k || JS_ToFloat64(cx, &w[k], argv[k]) < 0) return JS_EXCEPTION;
+    ModRtProjected pr;
+    if (!modrt_camera_project(w, &pr)) return JS_NULL;
+    JSValue o = JS_NewObject(cx);
+    if (JS_IsException(o)) return o;
+    /* (each Define takes its value: a failed one frees it) */
+    if (JS_DefinePropertyValueStr(cx, o, "x", JS_NewFloat64(cx, pr.x), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(cx, o, "y", JS_NewFloat64(cx, pr.y), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(cx, o, "visible", JS_NewBool(cx, pr.on_screen), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(cx, o, "depth", JS_NewFloat64(cx, pr.depth), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(cx, o);
+        return JS_EXCEPTION;
+    }
+    return o;
+}
+
+/* actorRef(v): an Actor handle's slot and generation, [id, generation], for a World's at (a handle has no data a script
+   reads: only the host knows it); null when v is no Actor handle */
+static JSValue js_actor_ref(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (!m || argc < 1 || !JS_IsObject(argv[0])) return JS_NULL;
+    const lsapi_handle *h = (const lsapi_handle *)JS_GetOpaque(argv[0], m->handle_class);
+    if (!h || h->type != LSAPI_HANDLE_ACTOR) return JS_NULL;
+    JSValue a = JS_NewArray(cx);
+    if (JS_IsException(a)) return a;
+    if (JS_DefinePropertyValueUint32(cx, a, 0, JS_NewUint32(cx, h->id), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueUint32(cx, a, 1, JS_NewUint32(cx, h->generation), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(cx, a);
+        return JS_EXCEPTION;
+    }
+    return a;
+}
+
 int modui_js_define(ModRt *m, JSValueConst obj) {
     JSContext *cx = m->cx;
     JSValue commit = JS_NewCFunction(cx, js_commit, "commit", 1);
@@ -1751,6 +1954,10 @@ int modui_js_define(ModRt *m, JSValueConst obj) {
     JSValue flush = JS_NewCFunction(cx, js_request_flush, "requestFlush", 1);
     if (JS_IsException(flush) || JS_DefinePropertyValueStr(cx, obj, "requestFlush", flush, JS_PROP_ENUMERABLE) < 0)
         return 0;
+    JSValue project = JS_NewCFunction(cx, js_project, "project", 3);
+    if (JS_IsException(project) || JS_DefinePropertyValueStr(cx, obj, "project", project, JS_PROP_ENUMERABLE) < 0) return 0;
+    JSValue ref = JS_NewCFunction(cx, js_actor_ref, "actorRef", 1);
+    if (JS_IsException(ref) || JS_DefinePropertyValueStr(cx, obj, "actorRef", ref, JS_PROP_ENUMERABLE) < 0) return 0;
     return 1;
 }
 

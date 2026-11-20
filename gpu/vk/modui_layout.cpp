@@ -16,7 +16,7 @@ bool leaf(int t) {
     switch (t) {
     case MKWVK_UI_TEXT: case MKWVK_UI_IMAGE: case MKWVK_UI_ICON: case MKWVK_UI_PROGRESS: case MKWVK_UI_BUTTON_PROMPT:
     case MKWVK_UI_CANVAS: case MKWVK_UI_SPACER: case MKWVK_UI_DIVIDER: case MKWVK_UI_TOGGLE: case MKWVK_UI_CHOICE:
-    case MKWVK_UI_SLIDER: case MKWVK_UI_TEXT_INPUT: case MKWVK_UI_KEYBIND: case MKWVK_UI_WORLD:
+    case MKWVK_UI_SLIDER: case MKWVK_UI_TEXT_INPUT: case MKWVK_UI_KEYBIND:
         return true;
     default:
         return false;
@@ -25,7 +25,8 @@ bool leaf(int t) {
 int align_of(const MkwVkUiNode& n) {
     if (n.type == MKWVK_UI_BUTTON || n.type == MKWVK_UI_BADGE) return MKWVK_UI_ALIGN_CENTER;
     if (n.align != MKWVK_UI_ALIGN_DEFAULT) return n.align;
-    return n.type == MKWVK_UI_ROW ? MKWVK_UI_ALIGN_CENTER : MKWVK_UI_ALIGN_STRETCH;
+    // (a World root's children centred over its point, as a label is)
+    return n.type == MKWVK_UI_ROW || n.type == MKWVK_UI_WORLD ? MKWVK_UI_ALIGN_CENTER : MKWVK_UI_ALIGN_STRETCH;
 }
 int justify_of(const MkwVkUiNode& n) {
     return n.type == MKWVK_UI_BUTTON || n.type == MKWVK_UI_BADGE ? (int)MKWVK_UI_JUSTIFY_CENTER : (int)n.justify;
@@ -201,7 +202,7 @@ void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h
     case MKWVK_UI_TEXT: text_size(node, iw, &cw, &ch); break;
     case MKWVK_UI_IMAGE: cw = ch = 64; break;
     case MKWVK_UI_ICON: cw = ch = text_px(s_, node); break;
-    case MKWVK_UI_CANVAS: case MKWVK_UI_WORLD: break;
+    case MKWVK_UI_CANVAS: break;
     case MKWVK_UI_PROGRESS: cw = unlimited(iw) ? kProgressW : std::min(kProgressW, iw), ch = kProgressH; break;
     case MKWVK_UI_BUTTON_PROMPT:
         if (n.prompt == MKWVK_UI_PROMPT_KEY) {
@@ -424,6 +425,23 @@ Screen screen_for(float w, float h, bool middle) {
         s.v = Rect{0, 0, w / s.scale, h / s.scale};
     }
     return s;
+}
+
+Rect picture_rect(float w, float h, float aspect) {
+    if (!(aspect > 0) || !(aspect < 1e3f)) aspect = 16.0f / 9.0f;
+    if (!(w > 0) || !(h > 0)) return Rect{0, 0, w, h};
+    if (w / h > aspect) {
+        const float pw = std::floor(h * aspect + 0.5f);
+        return Rect{std::floor((w - pw) * 0.5f), 0, pw, h};
+    }
+    const float ph = std::floor(w / aspect + 0.5f);
+    return Rect{0, std::floor((h - ph) * 0.5f), w, ph};
+}
+
+Rect world_place(const Screen& scr, const Rect& pic, float fx, float fy, float w, float h) {
+    const float px = pic.x + fx * pic.w, py = pic.y + fy * pic.h;   // (pixels)
+    const float vx = (px - scr.ox) / scr.scale, vy = (py - scr.oy) / scr.scale;
+    return Rect{vx - w * 0.5f, vy - h, w, h};
 }
 
 Rect hud_cell(int region, Rect v, float margin) {

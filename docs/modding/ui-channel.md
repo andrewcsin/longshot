@@ -35,7 +35,7 @@ like a thrown error: three in a minute stop the mod.
 | `["insert", parentId, id, beforeId \| 0]` | the node made (or moved to be) a child of parent, before `beforeId` (0: last) |
 | `["remove", id]` | the node and its subtree gone (unmounted first if mounted) |
 | `["reset"]` | every node of the mod's gone, as `remove` of each root: the reconciler starts a resync with it (after a refused batch, or a flush an interrupt or out-of-memory cut short, whose commit it may never have seen answered) |
-| `["mount", id, surface, opts]` | a root on a surface: `"hud"`, `"window"`, `"settings"` or `"slot"` (below) |
+| `["mount", id, surface, opts]` | a root on a surface: `"hud"`, `"world"`, `"window"`, `"settings"` or `"slot"` (below) |
 | `["unmount", id]` | off its surface (the node stays: the reconciler removes it) |
 | `["slot", id, name \| null]` | the node is an extension point other mods may fill, by name (null: no longer) |
 
@@ -105,6 +105,7 @@ Checked by the host before anything is kept; a batch over one is refused whole (
 | a tree's depth | 64 (also the depth composed across slots: deeper is not shown, and logged once) |
 | windows a mod has mounted | 4 |
 | HUD roots a mod has mounted | 8 |
+| World roots a mod has mounted | 64 |
 | the settings page | 1 a mod |
 | roots a mod has in slots | 16 |
 | slots a mod declares | 64 |
@@ -150,7 +151,7 @@ along its parent's axis) and `onLayout`.
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height`, `gap`, `padding`, `align`, `justify`, `onClose` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
-| `World` | | | **not yet** (spec 10.2): refused |
+| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
 "The input props": `disabled`, `help` (shown in the help box while it has the focus, 1 KiB), `focusKey`, `autoFocus`,
 `onFocus`, `onBlur` (and `onChange` where it has a value).
@@ -191,20 +192,33 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 |---|---|---|---|
 | HUD | `["mount", id, "hud", opts]` | `region` (`"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`; default top-left), `anchor` (`"start"`, `"center"`, `"end"`: its place across the region; default the region's side), `margin` (from the screen's edges, default 32) | over the game, under the Insert menu; never takes input |
 | Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default true: it takes the focus when it opens) | floating over the game; the game draws its title bar (its title and the mod's id) and its close box |
+| World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
-A mount needs its surface's permission (`ui.hud`, `ui.window`, `ui.settings`; a slot any one of them): the host
+A mount needs its surface's permission (`ui.hud` for the HUD and World, `ui.window`, `ui.settings`; a slot any one of them): the host
 refuses the batch without it, naming the permission (`host/modapi/ui.c`), after the reconciler has thrown
 `PermissionError` at the `mount()` call. A mounted settings page is drawn by the Mods tab
 (`modui_draw_settings`, focused: its controls take the menu's keys through `modui_settings_input`).
 
-A root is the surface's own element (`Hud`, `Window`, `SettingsPage`) or any element that is not a surface; a slot's root
+A root is the surface's own element (`Hud`, `World`, `Window`, `SettingsPage`) or any element that is not a surface; a slot's root
 is never a surface. A root has no parent; a node in a tree is not mounted.
 
 **The HUD's regions.** The screen inside the margin is a 3x3 grid; each region is one cell. The roots in a region stack
 in load order (each mod's in the order mounted), from the top in the top row, from the middle in the middle row, from the
 bottom in the bottom row, never over each other, each no wider than its cell; what passes its cell is cut.
+
+**World roots.** Each frame, at the acquire phase on the main thread after the update round, the host places each running
+mod's World roots (`host/modapi/ui.c` `world_resolve`): its point is `at` (an actor's position as the actor service read
+it this frame, `host/modapi/actors.c` `modrt_actor_position`) plus `offset`, projected through the view the game
+recorded for the frame (`host/modapi/camera.c` `modrt_camera_project`: the game's own view matrix, its projection's
+vertical angle and the picture's ratio; docs/dev/reference/camera.md). The root's surface in the snapshot carries the
+result: `fx`, `fy` (fractions of the picture), `depth`, `alpha`, `visible` (0 behind the camera, off the picture with a
+margin of a tenth across and a fifth below, past `maxDistance`, its actor gone, no view). The renderer never reads the
+game: it places the root centred above `(fx, fy)` of the picture as the present fits it in the window
+(`gpu/vk/modui_layout.h` `picture_rect`, `world_place`), farther roots first, faded by `alpha`, never focusable. When
+only those points moved, the snapshot is built again with the same trees (`MkwVkUiSnapshot.layout` unchanged: the
+renderer keeps what it measured); with nothing moved no snapshot is built.
 
 **Windows.** A window takes input only while it has the focus: the newest window opened that takes the focus has it, and
 the shoulder buttons move it between the mod windows that take it. While one has it the game gets no input (the menu's
@@ -260,7 +274,8 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
   set come later.
 - `Canvas`: its place is kept; its draw list (`text`, `rect`, `line`, `circle`, `path`, `image`, `clip`, `measure`, spec
   11.2) is a later piece.
-- `World` and the world surface: refused until the world layer (spec 10.2).
+- `World` is not depth-tested (spec 10.2's `occlude`) and has no `billboard` choice or size in metres: it is drawn over
+  the picture at a size of its own. Both wait for the world layer.
 - The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.
 - The settings page in the Mods tab, and its keys (above); `<SettingRow>` (spec 11.5) is the JS side's with the
   settings registry.

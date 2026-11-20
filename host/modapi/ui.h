@@ -40,6 +40,8 @@ extern "C" {
 #define MODUI_WINDOWS 4           /* windows a mod has mounted */
 #define MODUI_HUD_ROOTS 8         /* HUD roots a mod has mounted */
 #define MODUI_SLOT_FILLS 16       /* roots a mod has mounted into slots (its own guard: the contract names none) */
+#define MODUI_WORLD_ROOTS 64      /* World roots a mod has mounted (labels over things in the world) */
+#define MODUI_WORLD_FAR 1000.0    /* metres: a World root's maxDistance at most (its default 30) */
 #define MODUI_SLOTS 64            /* slots a mod declares */
 #define MODUI_BATCH_BYTES (1 << 20)   /* a batch's JSON text (host/mod_json.h MOD_JSON_MAX) */
 #define MODUI_EVENTS 256          /* events waiting for the next frame, all mods together; more are dropped (and counted) */

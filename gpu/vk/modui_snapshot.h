@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 1
+#define MKWVK_UI_SNAPSHOT_VERSION 2   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -42,7 +42,7 @@ enum { MKWVK_UI_PROMPT_CONFIRM, MKWVK_UI_PROMPT_BACK, MKWVK_UI_PROMPT_UPDOWN, MK
 enum { MKWVK_UI_REGION_TOP_LEFT, MKWVK_UI_REGION_TOP, MKWVK_UI_REGION_TOP_RIGHT, MKWVK_UI_REGION_LEFT, MKWVK_UI_REGION_CENTER,
        MKWVK_UI_REGION_RIGHT, MKWVK_UI_REGION_BOTTOM_LEFT, MKWVK_UI_REGION_BOTTOM, MKWVK_UI_REGION_BOTTOM_RIGHT,
        MKWVK_UI_REGION_COUNT };
-enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTINGS };
+enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTINGS, MKWVK_UI_SURFACE_WORLD };
 
 /* The events a node wants (its on* props): MkwVkUiNode.events */
 enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT = 4, MKWVK_UI_WANT_FOCUS = 8,
@@ -90,6 +90,13 @@ typedef struct MkwVkUiSurface {
     const char *key;          /* window: its id (unique among its mod's windows) */
     const char *title;        /* window: its title ("" none); the game adds the mod's name */
     uint64_t opened;          /* a number that changes each time the surface is mounted or opened again */
+    /* World: where its point is on the picture this frame, as the host projected it at the acquire phase from the view the
+       game recorded (host/modapi/camera.c modrt_camera_project): fx 0 the picture's left edge to 1 its right, fy 0 its top
+       to 1 its bottom. The root is drawn centred above the point (its bottom edge's middle on it). Not shown while visible
+       is 0 (behind the camera, off the picture, beyond its maxDistance, its actor gone, no gameplay view); alpha its fade
+       (0 to 1); depth metres from the camera along its view (nearer ones are drawn over farther ones) */
+    float fx, fy, depth, alpha;
+    uint8_t visible;
 } MkwVkUiSurface;
 
 typedef struct MkwVkUiMod {
@@ -101,8 +108,11 @@ typedef struct MkwVkUiSnapshot {
     uint32_t version;         /* MKWVK_UI_SNAPSHOT_VERSION */
     uint32_t nnodes, nsurfaces, nmods;
     uint64_t serial;          /* one more for each snapshot published */
+    uint64_t layout;          /* one more for each snapshot whose trees, props or mounts changed: a snapshot published only
+                                 because World points moved keeps the last one's, and its nodes are the same at the same
+                                 indexes (what the renderer measured of them still holds) */
     const MkwVkUiNode *nodes;
-    const MkwVkUiSurface *surfaces;   /* HUD roots (load order), then windows, then settings pages */
+    const MkwVkUiSurface *surfaces;   /* World roots (load order), HUD roots (load order), then windows, then settings pages */
     const MkwVkUiMod *mods;           /* in load order */
 } MkwVkUiSnapshot;
 

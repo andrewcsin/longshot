@@ -130,6 +130,13 @@ struct Screen {
 };
 Screen screen_for(float w, float h, bool middle);
 
+/// The game's picture in a window of w x h pixels, as the present places it (vk_present_rect.h present_rect: the picture's
+/// shape fitted in the middle, bars beside or above it): aspect the picture's width over its height (0: the game's 16:9)
+Rect picture_rect(float w, float h, float aspect);
+/// Where a World root of size (w, h) virtual px goes for its point (fx, fy: fractions of the picture, MkwVkUiSurface's) on
+/// the screen scr of a window whose picture is pic (pixels): centred above the point, its bottom edge's middle on it
+Rect world_place(const Screen& scr, const Rect& pic, float fx, float fy, float w, float h);
+
 /// A HUD region's cell of the screen v: the 3x3 grid of v inside margin
 Rect hud_cell(int region, Rect v, float margin);
 /// HUD roots of one region stacked in their cell in load order, never over each other: from the top (top row), the middle

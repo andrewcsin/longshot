@@ -281,6 +281,21 @@ int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *ha
     *fov = camera_fov, *has_fov = camera_fov > 0;
     return 1;
 }
+/* (the view a frame is drawn with: the scripted camera's eye and target, its fov in radians, a 16:9 picture or the ratio
+   "aspect" set; the game's matrix only when "cameramatrix" gave one) */
+static int camera_has_matrix;
+static double camera_rows[3][4], camera_aspect = 16.0 / 9.0;
+int modrt_game_camera_view(ModRtView *out) {
+    if (!camera_live || !camera_watching || frame_no <= camera_watched_at) return 0;
+    memset(out, 0, sizeof *out);
+    memcpy(out->eye, camera_eye, sizeof camera_eye);
+    memcpy(out->target, camera_target, sizeof camera_target);
+    out->fov = camera_fov * (3.14159265358979323846 / 180.0);
+    out->aspect = camera_aspect;
+    out->has_matrix = camera_has_matrix;
+    memcpy(out->rows, camera_rows, sizeof camera_rows);
+    return 1;
+}
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov) {
     if (on) printf("CAMERA on %.2f %.2f %.2f -> %.2f %.2f %.2f fov %.1f\n", eye[0], eye[1], eye[2], target[0], target[1],
                    target[2], fov);
@@ -575,6 +590,19 @@ int main(void) {
             camera_fov = atof(argv[7]);
         } else if (!strcmp(c, "nocamera")) {
             camera_live = 0;
+        } else if (!strcmp(c, "cameramatrix") && argc == 13) {   /* the game's view matrix, 12 numbers row by row */
+            camera_has_matrix = 1;
+            for (int i = 0; i < 12; i++) camera_rows[i / 4][i % 4] = atof(argv[1 + i]);
+        } else if (!strcmp(c, "aspect") && argc == 2) {
+            camera_aspect = atof(argv[1]);
+        } else if (!strcmp(c, "worlds")) {   /* the World roots of the last snapshot: mod, shown, fx, fy, alpha */
+            const MkwVkUiSnapshot *snap = modui_host_snapshot();
+            for (uint32_t i = 0; snap && i < snap->nsurfaces; i++) {
+                const MkwVkUiSurface *sf = &snap->surfaces[i];
+                if (sf->kind == MKWVK_UI_SURFACE_WORLD)
+                    printf("world %s %d %.3f %.3f %.2f\n", snap->mods[sf->mod].id, sf->visible, sf->fx, sf->fy, sf->alpha);
+            }
+            printf("worlds end %llu\n", snap ? (unsigned long long)snap->layout : 0ULL);
         } else if (!strcmp(c, "takes") && argc == 2) {
             takes = atoi(argv[1]);
         } else if (!strcmp(c, "trace")) {

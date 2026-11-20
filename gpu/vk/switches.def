@@ -645,6 +645,7 @@ SW(RX_VK_SAMPLER_CACHE, player, bool, "the per-thread sampler table on; the para
 SW(RX_VK_SEED_CHECK, diag, bool, "off (shader seed closed after the start)", "1 keeps the shader seed open and marks each program miss with the seed stages it holds.")
 SW(RX_VK_SHADER_DIR, diag, string, "compiled-in built-in shaders", "Takes each built-in shader from <folder>/<name>.spv when that file is SPIR-V, logging each once.")
 SW(RX_VK_SHADOW_BIAS, tune, string, "250000,0 (units,slope) added on character shadow maps", "Sets the depth bias <units>,<slope> added to the characters' shadow maps; 0 leaves the game's own.")
+SW(RX_VK_SHARED_LAYOUTS, attempt, bool, "off: each program has its own descriptor set layout and pipeline layout", "=1 (any value but 0, false, off or no): programs whose layouts are defined alike (bindings' types, counts and stages in order, push flag, push constant stages) share one set layout and one pipeline layout, counted and destroyed with their last program, so a switch between them pushes only the descriptors that changed; the log says `vk: shared layouts: N definitions for M programs`. Read once, at its first use (HOS_AB cannot alternate it).")
 SW(RX_VK_SHOTS, diag, string, "no screenshots", "Folder for a PNG every RX_VK_SHOT_EVERY presents; also the frame dumps' fallback folder.")
 SW(RX_VK_SHOT_EVERY, diag, int, "300 presents", "How often RX_VK_SHOTS writes a PNG, in presents (minimum 1).")
 SW(RX_VK_SHOT_FROM, diag, int, "-1: no range", "First present of a range in which every present is shot (with RX_VK_SHOTS and RX_VK_SHOT_TO).")

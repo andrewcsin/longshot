@@ -633,6 +633,105 @@ VkFormat supported_vertex_format(VkFormat f) {
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END;
 
+/// A program's descriptor set layout and pipeline layout, made from its bindings (in order), whether its set is pushed, and the
+/// stages of its one push constant range (0 to kPushSize). One the driver did not make is VK_NULL_HANDLE (after a failed create
+/// its handle is undefined): a set layout not made makes no pipeline layout
+void make_layouts(const std::vector<VkDescriptorSetLayoutBinding>& bindings, bool push, VkShaderStageFlags stages,
+                  VkDescriptorSetLayout* set, VkPipelineLayout* layout) {
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    if (push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = (uint32_t)bindings.size();
+    li.pBindings = bindings.data();
+    if (const VkResult r = vkCreateDescriptorSetLayout(dev.device, &li, nullptr, set); r != VK_SUCCESS) {
+        logf("vk: a program's descriptor set layout was not made (VkResult %d)", (int)r);
+        *set = VK_NULL_HANDLE, *layout = VK_NULL_HANDLE;
+        return;
+    }
+    const VkPushConstantRange range{stages, 0, kPushSize};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1;
+    pi.pSetLayouts = set;
+    pi.pushConstantRangeCount = 1;
+    pi.pPushConstantRanges = &range;
+    if (const VkResult r = vkCreatePipelineLayout(dev.device, &pi, nullptr, layout); r != VK_SUCCESS) {
+        logf("vk: a program's pipeline layout was not made (VkResult %d)", (int)r);
+        *layout = VK_NULL_HANDLE;
+    }
+}
+
+// ---- (longshot, RX_VK_SHARED_LAYOUTS=1, an experiment) programs whose layouts are defined alike share one ----
+// Each program has a pipeline layout of its own, and bind_descriptors pushes only the writes that changed while the layout is the
+// one it pushed with: every draw of another program pushes its whole set again. Programs whose
+// bindings (types, counts, stages, in order), push flag and push constant stages are the same share one set layout and one
+// pipeline layout, so a switch between them pushes what changed. The pushed set stays bound across them (the same layout
+// object), as it does between two draws of one program. Off by default until measured; =0 or unset: a layout a program
+bool shared_layouts_on() {
+    static const bool on = [] {
+        const bool v = env_on("RX_VK_SHARED_LAYOUTS");
+        if (v) logf("vk: RX_VK_SHARED_LAYOUTS: programs whose layouts are defined alike share one (pushes of changed descriptors only across them)");
+        return v;
+    }();
+    return on;
+}
+/// What a layout is defined by, as words: the push flag and the push constant stages, then each binding's type and stages, and
+/// its count (its number is its place; no immutable samplers)
+std::vector<uint64_t> layout_key(const std::vector<VkDescriptorSetLayoutBinding>& bindings, bool push, VkShaderStageFlags stages) {
+    std::vector<uint64_t> key;
+    key.reserve(1 + 2 * bindings.size());
+    key.push_back((uint64_t)push << 32 | stages);
+    for (const VkDescriptorSetLayoutBinding& b : bindings)
+        key.push_back((uint64_t)b.descriptorType << 32 | b.stageFlags), key.push_back(b.descriptorCount);
+    return key;
+}
+struct LayoutShare {
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    uint32_t refs = 0;   // (the programs holding it: the last one let go destroys it, layout_release)
+};
+std::mutex layout_share_mu;   // (pipelines are prepared on workers)
+std::map<std::vector<uint64_t>, LayoutShare> layout_shares;
+std::unordered_map<VkPipelineLayout, std::map<std::vector<uint64_t>, LayoutShare>::iterator> layout_share_of;
+/// The shared layouts for a definition: made at its first program, counted for each
+void layout_take(const std::vector<VkDescriptorSetLayoutBinding>& bindings, bool push, VkShaderStageFlags stages,
+                 VkDescriptorSetLayout* set, VkPipelineLayout* layout) {
+    std::lock_guard lk(layout_share_mu);
+    const auto it = layout_shares.try_emplace(layout_key(bindings, push, stages)).first;
+    LayoutShare& s = it->second;
+    if (!s.refs) {
+        make_layouts(bindings, push, stages, &s.set, &s.layout);
+        if (!s.set || !s.layout) {   // (not made whole: the program's own, as without sharing, destroyed by itself)
+            *set = s.set, *layout = s.layout;
+            layout_shares.erase(it);
+            return;
+        }
+        layout_share_of[s.layout] = it;
+    }
+    s.refs++;
+    *set = s.set, *layout = s.layout;
+    static uint64_t takes;   // (layout_share_mu held) (at 64, 128, 256 ... programs: how many layouts they share, for the A/B)
+    if (++takes >= 64 && !(takes & (takes - 1)))
+        logf("vk: shared layouts: %zu definitions for %llu programs", layout_shares.size(), (unsigned long long)takes);
+}
+/// A program's layouts let go: a shared one destroyed with its last program, a program's own at once
+void layout_release(Program& p) {
+    {
+        std::lock_guard lk(layout_share_mu);
+        const auto o = p.layout ? layout_share_of.find(p.layout) : layout_share_of.end();
+        if (o != layout_share_of.end()) {
+            LayoutShare& s = o->second->second;
+            if (--s.refs == 0) {
+                vkDestroyPipelineLayout(dev.device, s.layout, nullptr);
+                vkDestroyDescriptorSetLayout(dev.device, s.set, nullptr);
+                layout_shares.erase(o->second);
+                layout_share_of.erase(o);
+            }
+            p.layout = VK_NULL_HANDLE, p.set_layout = VK_NULL_HANDLE;
+            return;
+        }
+    }
+    if (p.layout) vkDestroyPipelineLayout(dev.device, p.layout, nullptr), p.layout = VK_NULL_HANDLE;
+    if (p.set_layout) vkDestroyDescriptorSetLayout(dev.device, p.set_layout, nullptr), p.set_layout = VK_NULL_HANDLE;
+}
 void ensure_layout(Program& p) {
     if (p.layout) return;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
@@ -653,21 +752,11 @@ void ensure_layout(Program& p) {
         add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.vk_stage, st.info.image_descriptors);
     }
     p.push = dev.push_descriptor && vkCmdPushDescriptorSetKHR && total <= dev.max_push_descriptors;
-    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    if (p.push) li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = (uint32_t)bindings.size();
-    li.pBindings = bindings.data();
-    vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &p.set_layout);
     VkShaderStageFlags stages = 0;
     for (const Stage& st : p.stages) stages |= st.vk_stage;
-    const VkPushConstantRange range{stages, 0, kPushSize};
-    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1;
-    pi.pSetLayouts = &p.set_layout;
-    pi.pushConstantRangeCount = 1;
-    pi.pPushConstantRanges = &range;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
+    if (shared_layouts_on()) layout_take(bindings, p.push, stages, &p.set_layout, &layout);
+    else make_layouts(bindings, p.push, stages, &p.set_layout, &layout);
     p.push_stages = stages;
     for (const Stage& st : p.stages) p.uses_render_area |= st.info.uses_render_area;
     p.uses_push = p.uses_render_area;
@@ -4736,6 +4825,8 @@ void draw_skip_report(double frames) { skip_report_impl(frames), fine_report(fra
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
 }
+/// (vk_progcache.cpp: a borrowed program's layouts let go, shared ones counted: layout_release)
+void program_layout_release(Program& p) { layout_release(p); }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
     return cur && cur->mapped == base && n && at + n >= at && at + n <= cur->used;
 }
@@ -10187,8 +10278,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                 pcache_built_since_save++;
             }
         }
-        if (p.layout) vkDestroyPipelineLayout(dev.device, p.layout, nullptr), p.layout = VK_NULL_HANDLE;
-        if (p.set_layout) vkDestroyDescriptorSetLayout(dev.device, p.set_layout, nullptr), p.set_layout = VK_NULL_HANDLE;
+        layout_release(p);
         // (compiled on the worker that translated it: each variant moves the bar, its program's share at most. The pass apart
         // counts its own, below)
         warm_seen = true;

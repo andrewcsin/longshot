@@ -268,6 +268,13 @@ def source_checks():
           "content.toml: no content.flag, its type or its \"not saved\"")
     check("lsapi_impl_content_flag" in (ROOT / "host/modapi/content.c").read_text(encoding="utf-8"), "content.c: no content.flag")
     check('"content.flag"' in (ROOT / "modapi/packages/mod-tools/lib/services.js").read_text(encoding="utf-8"), "services.js: no content.flag")
+    # (the content stage is the host's own: every content.* feature is there on every build, has() true for it. content.flag
+    #  was missing from services.c's list, so a game said "no content.flag" and every content module using it failed)
+    svc = (ROOT / "host/modapi/services.c").read_text(encoding="utf-8")
+    api = (ROOT / "host/modapi/longshot_api.h").read_text(encoding="utf-8")
+    import re as _re
+    for f in sorted(set(_re.findall(r"\b(LSAPI_FEATURE_CONTENT(?:_[A-Z_]+)?),", api))):
+        check("case %s:" % f in svc, "services.c: %s is not among the host's own features (has() false in the game)" % f)
     c = (ROOT / "host/modapi/content.c").read_text(encoding="utf-8")
     check('"GameDataList.Product."' in c and "/GameData/*" in c, "content.c: the flag list is not found in the game's GameData/")
     p = (ROOT / "host/mod_patch.c").read_text(encoding="utf-8")

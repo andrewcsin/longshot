@@ -87,7 +87,8 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
 - **Containers** (`Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Section`, `Tab`, `List`, the surfaces): `gap`,
   `padding`, `align`, and most `justify`; `Row` and `Column` `wrap`; `Grid` `columns`; `Section` and `Tab` `title`.
 - **Text** holds text only: strings and numbers (`<Text>{n} rupees</Text>`), at most 4 KiB. Put other elements beside
-  it, in a `Row`. A string anywhere else (`<Button>OK</Button>`, `<Badge>3</Badge>`) is a `Text` of its own.
+  it, in a `Row`. A string anywhere else (`<Button>OK</Button>`, `<Badge>3</Badge>`) is a `Text` of its own; strings and numbers side
+  by side are one (`<Badge>{n} rupees</Badge>` is one `Text`, "5 rupees").
 - **Inputs are controlled**: the value shown is the mod's (`value`), and `onChange` says what the player wants; the mod
   sets it, and the game shows it from the next frame. `Toggle` (`value: boolean`), `Choice` (`options`, `value`: the
   index), `Slider` (`value`, `min`, `max`, `step`, `unit`), `TextInput` (`value`, `placeholder`, `maxLength`,

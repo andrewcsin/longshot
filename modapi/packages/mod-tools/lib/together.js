@@ -22,6 +22,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // The limits of host/modapi/together.c, net.c (host/broker_net.h) and worker.c
 export const NET_LIMITS = Object.freeze({ connections: 8, messageBytes: 1048576, bytesPerSecond: 1048576 });
+export { WORKER_QUEUE_BYTES };
 export const WORKER_LIMITS = Object.freeze({ workers: 2, messageBytes: 1048576, queue: 64, callMs: 10000 });
 const REGISTRY_ENTRY_BYTES = 65536;
 const REGISTRY_ENTRIES = 256;   // one mod's, in one registry
@@ -29,7 +30,12 @@ const WORKER_FAULTS = 3;
 const REDIRECTS = 5;
 const BUILT_IN_REGISTRIES = ["keybinds", "hud", "markers", "commands", "items", "locations", "actors"];
 const LOCAL = /^[a-z][A-Za-z0-9]{0,63}$/;
-const RAW = ["romfs.read", "memory.read"];
+const REGISTRIES_CREATED = 16;           // registries one mod may create
+const REGISTRY_BYTES = 1 << 20;          // one mod's entries in all registries, as JSON
+const WORKER_QUEUE_BYTES = 8 << 20;      // messages waiting for one worker, each way
+// (raw game data: romfs.read, memory.read and memory.read.*, in permissions or optionalPermissions; spec 12.5)
+const isRaw = (p) => p === "romfs.read" || p === "memory.read" || (typeof p === "string" && p.startsWith("memory.read."));
+const isNetPermission = (p) => typeof p === "string" && (p.startsWith("net:") || p === "net.lan");
 
 // ---- the manifest's parts these need ----
 
@@ -120,13 +126,21 @@ export function manifestProblems(manifest) {
       problems.push(`"net" names an origin twice`);
   }
   // (a net: permission listed without a "net" entry declares its origin as well, as host/mod_manifest.c takes it)
+  // raw game data and a way out of the PC are never held together (spec 12.5): refused, field "permissions"
+  const all = [...(Array.isArray(manifest.permissions) ? manifest.permissions : []),
+    ...(Array.isArray(manifest.optionalPermissions) ? manifest.optionalPermissions : [])];
+  const raw = all.find(isRaw);
+  const out = all.find((p) => isNetPermission(p) || p === "session")
+    ?? (Array.isArray(manifest.net) && manifest.net.length ? `"net": ${JSON.stringify(manifest.net[0])}` : undefined);
+  if (raw && out)
+    problems.push(`"permissions": ${raw} cannot be held together with ${out} (game data stays on the PC, spec 12.5)`);
   return problems;
 }
 
-const hasNet = (m) => (m.manifest.permissions ?? []).concat(m.manifest.optionalPermissions ?? [])
-  .some((p) => typeof p === "string" && (p.startsWith("net:") || p === "net.lan"))
-  || (Array.isArray(m.manifest.net) && m.manifest.net.length > 0);
-const hasRaw = (m) => (m.manifest.permissions ?? []).some((p) => RAW.includes(p));
+// (net: the permissions granted now, as the host keeps them at run time; a stand-in holds what its spec lists. raw: the
+//  manifest's, in either list)
+const hasNet = (m) => (m.isStandIn ? m.manifest.permissions : [...m.granted]).some(isNetPermission);
+const hasRaw = (m) => (m.manifest.permissions ?? []).concat(m.manifest.optionalPermissions ?? []).some(isRaw);
 /** The game-data rule (spec 12.5): no value from a mod holding raw game data reaches a mod holding the network. */
 const flowOk = (from, to) => !(hasRaw(from) && hasNet(to));
 
@@ -689,6 +703,8 @@ export class Together {
       return this.regList(mod, a);
     case "regWatch":
       if (b)
+        this._registry(a, mod);   // (its own registry is made by watching it)
+      if (b)
         mod._watching.add(a);
       else
         mod._watching.delete(a);
@@ -717,6 +733,9 @@ export class Together {
         throw new ApiError("ContextError", "worker post(): the worker has stopped");
       if (w.inbox.length >= WORKER_LIMITS.queue)
         throw new ApiError("LimitError", `worker post(): ${WORKER_LIMITS.queue} messages wait for the worker already`);
+      if (w.inbox.reduce((n, t) => n + bytesOfText(t), 0) + bytesOfText(b) > WORKER_QUEUE_BYTES)
+        throw new ApiError("LimitError", `worker post(): the messages waiting for the worker would pass ${WORKER_QUEUE_BYTES} `
+          + "bytes");
       w.inbox.push(b);
       return null;
     }
@@ -732,20 +751,42 @@ export class Together {
 
   // ---- registries ----
 
-  _registry(name) {
-    if (!this.registries.has(name))
-      this.registries.set(name, { entries: [], changed: false });
+  // A registry, or null when it does not exist. Longshot's always exist; a mod's exists once that mod added to it or
+  // watched it (it creates it: at most REGISTRIES_CREATED a mod). create: the mod asking, which creates it when it is its own
+  _registry(name, create = null) {
+    if (!this.registries.has(name)) {
+      const owner = name.slice(0, name.lastIndexOf(":"));
+      if (!BUILT_IN_REGISTRIES.includes(name)) {
+        if (!create || create.manifest.id !== owner)
+          return null;
+        const made = [...this.registries.values()].filter((r) => r.owner === create).length;
+        if (made >= REGISTRIES_CREATED)
+          throw new ApiError("LimitError", `registry "${name}": a mod may create ${REGISTRIES_CREATED} registries`);
+      }
+      this.registries.set(name, { entries: [], changed: false, owner: BUILT_IN_REGISTRIES.includes(name) ? null : create });
+    }
     return this.registries.get(name);
   }
 
   regAdd(mod, name, entryText) {
     if (!BUILT_IN_REGISTRIES.includes(name) && !/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:[a-z][A-Za-z0-9]{0,63}$/.test(name))
       throw new ApiError("ArgumentError", `registry "${name}": not a registry's name`);
-    if (bytesOfText(entryText) > REGISTRY_ENTRY_BYTES)
+    const size = bytesOfText(entryText);
+    if (size > REGISTRY_ENTRY_BYTES)
       throw new ApiError("LimitError", `registry "${name}" add(): an entry is at most ${REGISTRY_ENTRY_BYTES} bytes as JSON`);
-    const r = this._registry(name);
+    const r = this._registry(name, mod);
+    if (!r)
+      throw new ApiError("ArgumentError", `registry "${name}" add(): no such registry (${name.slice(0, name.lastIndexOf(":"))} `
+        + "has not made it: a mod's registry exists once that mod adds to it or watches it)");
     if (r.entries.filter((e) => e.mod === mod).length >= REGISTRY_ENTRIES)
       throw new ApiError("LimitError", `registry "${name}" add(): a mod may have ${REGISTRY_ENTRIES} entries in one registry`);
+    let used = 0;
+    for (const x of this.registries.values())
+      for (const e of x.entries)
+        if (e.mod === mod)
+          used += bytesOfText(e.entry);
+    if (used + size > REGISTRY_BYTES)
+      throw new ApiError("LimitError", `registry "${name}" add(): a mod's entries are at most ${REGISTRY_BYTES} bytes in all`);
     const id = this.nextEntry++;
     r.entries.push({ mod, id, entry: entryText });
     r.changed = true;
@@ -754,6 +795,8 @@ export class Together {
 
   regRemove(mod, name, id) {
     const r = this._registry(name);
+    if (!r)
+      return;
     const i = r.entries.findIndex((e) => e.mod === mod && e.id === id);
     if (i >= 0) {
       r.entries.splice(i, 1);
@@ -763,6 +806,8 @@ export class Together {
 
   regList(mod, name) {
     const r = this._registry(name);
+    if (!r)
+      return [];
     return r.entries.filter((e) => this.running(e.mod) && flowOk(e.mod, mod))
       .map((e, k) => ({ e, k }))
       .sort((x, y) => this._index(x.e.mod) - this._index(y.e.mod) || x.k - y.k)
@@ -887,21 +932,33 @@ export class Together {
       return undefined;
     }
     this.inflight.set(c.callId, { ...c, to });
-    to._realmCall("together:serve", { callId: c.callId, name: c.name, args: c.args, caller: c.from.manifest.id },
-      `${c.name} export`);
+    const ran = to._realmServe({ callId: c.callId, name: c.name, args: c.args, caller: c.from.manifest.id });
+    if (ran !== null && this.inflight.has(c.callId)) {
+      // (it ran over its time: the caller's call faulted, as the game charges a call's time to the caller; the
+      //  caller's promise rejects, and the fault is the caller's, not the callee's)
+      this.inflight.delete(c.callId);
+      this.returns.push({ call: { ...c, to }, result: { ok: false, reason: "timeout", message: `${c.toId} ${c.name}() `
+        + `ran over its time (${ran})` } });
+      if (!c.from.isStandIn)
+        c.from._fault(`a call to ${c.toId} ${c.name}()`, { name: "Timeout", message: `${c.toId} ${c.name}() ran over its `
+          + `time (${ran})`, stack: "" });
+    }
     return undefined;
   }
 
   _return({ call, result }) {
     const to = call.to;
     const name = `${to.manifest.id} ${call.name}()`;
-    if (!result.ok) {
-      const what = result.reason === "threw" ? `${name} threw: ${result.message}` : result.message;
-      return this._settleCall(call, false, callError(to.manifest.id, result.reason, `a call to ${name}: ${what}`));
-    }
-    if (!flowOk(to, call.from))
+    // (the flow first, for an answer and an error alike: a refused answer carries nothing of the callee's, no text,
+    //  no field, no value, as the host's answer_error and answer_thrown)
+    if (result.reason !== "not-running" && result.reason !== "timeout" && !flowOk(to, call.from))
       return this._settleCall(call, false, callError(to.manifest.id, "refused", `a call to ${name}: ${to.manifest.id} `
         + "holds raw game data, and no value of it may reach a mod with the network (spec 12.5)"));
+    if (!result.ok) {
+      const reason = result.reason === "timeout" ? "threw" : result.reason;
+      const what = result.reason === "threw" ? `${name} threw: ${result.message}` : result.message;
+      return this._settleCall(call, false, callError(to.manifest.id, reason, `a call to ${name}: ${what}`));
+    }
     return this._settleCall(call, true, JSON.parse(result.value));
   }
 

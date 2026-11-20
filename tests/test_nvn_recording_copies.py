@@ -11,20 +11,25 @@ before 18 Nov (HOS_NVN_REC_OLD=1) and as now. Checks:
   used, digest for digest;
 - the size hint: from its second life on, the draw context's first segment is the size it needed in its last life and
   never grows; after a life that needed little it starts at 64 KiB again; another address starts at 64 KiB (old: always
-  64 KiB, grown by doubling);
-- a recording that fills over half of its segment becomes its handle, in place (old: copied; the segment stays), a small
-  one is copied and its segment stays;
+  64 KiB, grown by doubling); every recording is copied and its segment stays with the command buffer, either way;
+- a copy's block either way as before: a 24-byte prefix, so that a 65,504-byte recording's copy is in the 64 KiB pool
+  class (a 48-byte prefix put it in the 128 KiB one, review of #1812);
 - a called recording let go while the recording that called it lives on: the caller's bytes are its own and unchanged,
   the handle is refused, and its block goes back only once the replay has passed the submits made before it was let go;
 - the sweep lets go exactly the copies whose mark in control memory the game overwrote, in slices and batches, and the
   count it hands EndRecording's log line is theirs;
+- the ticket a copy let go is freed after covers the submits made before its mark was seen overwritten (review of #1812),
+  run deterministically: the sweep paused once it has read the ticket (in rx_nvn_pushed) while a producer submits the
+  copy at N + 1 and then overwrites its mark, and paused between the ticket's two reads while a flush moves a held submit
+  naming the copy to the pushed ones; the copy must not be freed when the replay is at N;
 - six threads at once (3,000 recordings each; their draw contexts call their eight model recordings; orphans whose
   control memory is then overwritten, swept while the others record): every call's bytes are the callee's as last
   recorded, every handle called is live, and at the end, every copy let go and freed, nothing is left (copies, live
   handles, dead list, their bytes, segments).
 
-Then six broken variants of the new code (records over the handle's room, no size hint, a hint that never shrinks, small
-recordings handed over, copies freed before the replay passed them, a sweep's batches at its first buckets) must each fail.
+Then broken variants of the new code (no size hint, a hint that never shrinks, copies freed before the replay passed them,
+a sweep's batches at its first buckets, the sweep's ticket taken before its marks are read, the held count read after the
+pushed one, a 48-byte prefix) must each fail.
 No game or GPU is involved.
 
 python -I -B tests/test_nvn_recording_copies.py [--cc clang]
@@ -123,10 +128,19 @@ static void die(const char *fmt, ...) {
     exit(3);
 }
 static uint64_t h2g(const void *p) { return p ? (uint64_t)((const uint8_t *)p - A64_MEM) : 0; }
-static volatile uint64_t pushed, replayed;   /* (the submits queued and replayed so far) */
-static uint64_t rx_nvn_pushed(void) { return __atomic_load_n(&pushed, __ATOMIC_ACQUIRE); }
+static volatile uint64_t pushed, replayed, held;   /* (the submits queued, replayed so far, and held: HOS_NVN_HOLD) */
+/* (tickets below) a producer's step run once, right after the next read of pushed (pause_any: of pushed or held) once it is
+   armed: where the sweep is paused, waiting for copy_lock once it has read the ticket, or between the ticket's two reads */
+static void (*volatile pause_hook)(void);
+static volatile int pause_any;
+static void pause_point(int of_pushed) {
+    if (!of_pushed && !pause_any) return;
+    void (*f)(void) = __atomic_exchange_n(&pause_hook, (void (*)(void))NULL, __ATOMIC_SEQ_CST);
+    if (f) f();
+}
+static uint64_t rx_nvn_pushed(void) { const uint64_t v = __atomic_load_n(&pushed, __ATOMIC_ACQUIRE); pause_point(1); return v; }
 static uint64_t rx_nvn_replayed(void) { return __atomic_load_n(&replayed, __ATOMIC_ACQUIRE); }
-static uint64_t held_count(void) { return 0; }
+static uint64_t held_count(void) { const uint64_t v = __atomic_load_n(&held, __ATOMIC_ACQUIRE); pause_point(0); return v; }
 static void *hos_xmalloc(size_t s, const char *what) { void *p = malloc(s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
 static void *hos_xcalloc(size_t n, size_t s, const char *what) { void *p = calloc(n, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
 static void *hos_xrealloc(void *o, size_t s, const char *what) { void *p = realloc(o, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
@@ -192,10 +206,11 @@ static int refused(uint64_t h) {
     return 0;
 }
 static void take_due(void) {   /* the dead copies the replay has passed, back to the pool */
+    frees f = {NULL, NULL};
     AcquireSRWLockExclusive(&copy_lock);
-    copy_prefix *gone = take_dead_copies();
+    take_dead_copies(&f);
     ReleaseSRWLockExclusive(&copy_lock);
-    copies_free(gone);
+    frees_run(&f);
 }
 
 /* ---- eight frames: a draw context made anew every frame at one address calls the cached model recordings ---- */
@@ -218,11 +233,8 @@ static void frames(void) {
     for (int f = 0; f < 8; f++) {
         for (int m = 0; m < NMODEL; m++)
             if (f == 0 || m % (f + 1) == 0) record_model(m, f);
-        if (f == 0) {
-            require(old_mode ? slot_of(model_obj(0))->seg != NULL : slot_of(model_obj(0))->seg == NULL,
-                    "a 40 KiB model recording: its segment handed over (old: kept)");
-            require(slot_of(model_obj(1))->seg != NULL, "a small model recording's segment was handed over");
-        }
+        if (f == 0)
+            require(slot_of(model_obj(0))->seg != NULL && slot_of(model_obj(1))->seg != NULL, "a model recording's segment was not kept");
         INIT(CTX_OBJ);
         CMDMEM(CTX_OBJ);
         CTLMEM(CTX_OBJ, CTX_CTL + (uint64_t)(f & 1) * 0x1000, 0x1000);
@@ -241,16 +253,13 @@ static void frames(void) {
         const uint64_t h = END(CTX_OBJ);
         printf("frame %d: %016llx command memory used %llu control memory used %llu\n", f, (unsigned long long)digest(h),
                (unsigned long long)CMD_USED(CTX_OBJ), (unsigned long long)CTL_USED(CTX_OBJ));
-        const int in_place = h == (uint64_t)(uintptr_t)(seg + REC_HEAD);
+        require(h != (uint64_t)(uintptr_t)seg && r->seg == seg, "a segment became a handle");
         if (old_mode) {
             require(cap0 == 64u << 10, "old: a segment started at other than 64 KiB");
-            require(!in_place && r->seg == seg, "old: a segment became a handle");
         } else {
             const size_t want = f == 0 || f == 7 ? 64u << 10 : 512u << 10;
             require(cap0 == want, "the draw context's first segment is not the size its last life needed");
             if (f >= 1 && f <= 5) require(cap1 == cap0, "a hinted segment grew");
-            if (big) require(in_place && r->seg == NULL, "a recording filling its segment was copied");
-            else require(!in_place && r->seg == seg, "a small recording's 512 KiB segment became its handle");
         }
         __atomic_add_fetch(&pushed, 1, __ATOMIC_SEQ_CST);
         __atomic_store_n(&replayed, pushed - 1, __ATOMIC_SEQ_CST);
@@ -278,7 +287,7 @@ static void lifetime(void) {
     INIT(C1), CMDMEM(C1), CTLMEM(C1, 0x511000, 0x1000);
     BEGIN(C1);
     draw(C1, 7, 7, 7, 7);
-    blob(C1, 40u << 10, 77);   /* (handed over, but with HOS_NVN_REC_OLD) */
+    blob(C1, 40u << 10, 77);
     const uint64_t hc = END(C1);
     G64(HARR2) = hc;
     BEGIN(P1);
@@ -303,6 +312,13 @@ static void lifetime(void) {
     require(!refused(hp) && digest(hp) == d, "the caller's recording changed when its callee was freed");
 }
 
+static int node_at(uint64_t ctl, uint64_t h) {   /* the copy h is in the bucket of its control position, with that position */
+    AcquireSRWLockShared(&copy_lock);
+    int found = 0;
+    for (const rec_node *n = rec_buckets[rec_bucket(ctl)]; n; n = n->next) found |= n->ctl == ctl && n->copy == (uint8_t *)(uintptr_t)h;
+    ReleaseSRWLockShared(&copy_lock);
+    return found;
+}
 /* ---- the sweep: the copies whose mark the game overwrote, and only those ---- */
 #define S1 0x22000ull
 #define S1_CTL 0x520000ull
@@ -313,7 +329,7 @@ static void sweep(void) {
         BEGIN(S1);
         draw(S1, 9, i, 0, 0);
         hs[i] = END(S1);
-        require(((const copy_prefix *)(uintptr_t)hs[i] - 1)->ctl == S1_CTL + (uint64_t)i * 64, "a copy's control position");
+        require(node_at(S1_CTL + (uint64_t)i * 64, hs[i]), "a copy's control position");
     }
     for (int i = 0; i < 200; i += 3) memset(GP(S1_CTL + (uint64_t)i * 64), 0xee, 16);   /* (reused by the game) */
     size_t logged = 0;   /* (the counts EndRecording would log: the first sweeps of the run, so every one) */
@@ -339,6 +355,92 @@ static void sweep(void) {
     }
     require(logged == (size_t)swept, "the sweeps' counts for the log are not the copies they let go");
     printf("sweep: %d of 200 let go\n", swept);
+}
+
+/* ---- a copy's block: the 24-byte prefix and the pool class as before, either way ---- */
+#define Z1 0x23000ull
+static void sizes(void) {
+    INIT(Z1), CMDMEM(Z1), CTLMEM(Z1, 0x530000, 0x1000);
+    BEGIN(Z1);
+    blob(Z1, 65504 - 8 - (8 + sizeof(nvn_p_update_ub)) - 8, 5);   /* (BEGIN, the update, END: 65,504 bytes) */
+    const uint64_t h = END(Z1);
+    const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;
+    require(rec_len(h) == 65504, "the test's recording is not 65,504 bytes");
+    require(sizeof(copy_prefix) == 24 && pre->bytes == 24 + 65504 && pre->cls == 16,
+            "a 65,504-byte recording's copy is not a 24-byte prefix and the recording in the 64 KiB class");
+    printf("sizes: a %zu-byte recording, a %llu-byte copy in class %llu\n", rec_len(h), (unsigned long long)pre->bytes,
+           (unsigned long long)pre->cls);
+}
+
+/* ---- the ticket a copy let go is freed after: the submits made before its mark was seen overwritten ---- */
+#define T1 0x24000ull
+#define T1_CTL 0x540000ull
+#define T2 0x25000ull
+#define T2_CTL 0x550000ull
+static void sweep_at(unsigned from) {   /* a sweep's slice from bucket `from`, as EndRecording runs it */
+    if (old_mode) {
+        AcquireSRWLockExclusive(&copy_lock);
+        sweep_next = from;
+        sweep_overwritten_copies();
+        ReleaseSRWLockExclusive(&copy_lock);
+    } else {
+        size_t live = 0;
+        sweep_slice(from, &live);
+    }
+}
+static void later_submit(void) {   /* a producer: a submit naming T1's copy (N + 1), then T1's mark overwritten */
+    __atomic_add_fetch(&pushed, 1, __ATOMIC_SEQ_CST);
+    memset(GP(T1_CTL), 0xee, 16);
+}
+static void flush_held(void) {   /* held_flush: the held submit counted up in pushed first, the held count cleared after */
+    __atomic_add_fetch(&pushed, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&held, 0, __ATOMIC_SEQ_CST);
+}
+static uint64_t record_one(uint64_t g, uint64_t ctl) {
+    INIT(g), CMDMEM(g), CTLMEM(g, ctl, 0x1000);
+    BEGIN(g);
+    draw(g, 5, 5, 5, 5);
+    return END(g);
+}
+static void tickets(void) {
+    __atomic_store_n(&replayed, pushed, __ATOMIC_SEQ_CST);
+    take_due();
+    require(ndead == 0, "copies the replay passed were not freed");
+    /* a sweep paused at its ticket while a producer submits the copy at N + 1 and then overwrites its mark */
+    const uint64_t h1 = record_one(T1, T1_CTL), n0 = pushed;
+    const LONG64 bytes = copy_bytes, b1 = (LONG64)((const copy_prefix *)(uintptr_t)h1 - 1)->bytes;
+    __atomic_store_n(&pause_hook, later_submit, __ATOMIC_SEQ_CST);
+    sweep_at(rec_bucket(T1_CTL));
+    if (__atomic_exchange_n(&pause_hook, (void (*)(void))NULL, __ATOMIC_SEQ_CST)) later_submit();   /* (no ticket read: after it) */
+    require(pushed == n0 + 1, "the producer's submit");
+    sweep_at(rec_bucket(T1_CTL));
+    require(!live_handle_has(h1), "the copy whose mark was overwritten was not let go");
+    require(replayed == n0, "the replay is not at N");   /* (not yet at the submit that names the copy: every sweep, and this) */
+    take_due();
+    require(ndead == 1 && copy_bytes == bytes,
+            "a copy submitted at N + 1 and then overwritten was freed with the replay at N (the ticket read before the marks)");
+    __atomic_store_n(&replayed, n0 + 1, __ATOMIC_SEQ_CST);
+    take_due();
+    require(ndead == 0 && copy_bytes == bytes - b1, "a copy the replay passed was not freed");
+    /* a held submit names the copy, the game overwrites its mark; the flush runs between the ticket's two reads */
+    const uint64_t h2 = record_one(T2, T2_CTL), n1 = pushed;
+    const LONG64 bytes2 = copy_bytes, b2 = (LONG64)((const copy_prefix *)(uintptr_t)h2 - 1)->bytes;
+    __atomic_store_n(&held, 1, __ATOMIC_SEQ_CST);
+    memset(GP(T2_CTL), 0xee, 16);
+    pause_any = 1;
+    __atomic_store_n(&pause_hook, flush_held, __ATOMIC_SEQ_CST);
+    sweep_at(rec_bucket(T2_CTL));
+    pause_any = 0;
+    require(pause_hook == NULL && pushed == n1 + 1 && held == 0, "the sweep read no ticket for an overwritten mark");
+    require(!live_handle_has(h2), "the copy whose mark was overwritten was not let go");
+    require(replayed == n1, "the replay is not at N");
+    take_due();
+    require(ndead == 1 && copy_bytes == bytes2,
+            "a copy a held submit named was freed before the replay passed it (the held count read after pushed)");
+    __atomic_store_n(&replayed, n1 + 2, __ATOMIC_SEQ_CST);   /* (counted once or twice: by n1 + 2 at most) */
+    take_due();
+    require(ndead == 0 && copy_bytes == bytes2 - b2, "a copy the replay passed was not freed");
+    printf("tickets: a later submit and a held flush beside a paused sweep, both copies kept until the replay passed them\n");
 }
 
 /* ---- six recording threads at once ---- */
@@ -418,8 +520,9 @@ static void worker(worker_arg *w) {
         if (it % 16 == 0) {   /* an orphan: recorded, its control memory then reused by the game for other data */
             BEGIN(orphan);
             draw(orphan, t, -3, it, 0);
-            const uint64_t h = END(orphan);
-            memset(GP(((const copy_prefix *)(uintptr_t)h - 1)->ctl), 0xab, 16);
+            const uint64_t h = END(orphan), at = obj(orphan)->ctl + obj(orphan)->ctl_used - 64;   /* (the last 64 bytes taken) */
+            require(node_at(at, h), "an orphan's control position");
+            memset(GP(at), 0xab, 16);
             w->orphans++;
         }
     }
@@ -450,7 +553,7 @@ static void finish(void) {
     take_due();
     require(ncopies == 0 && nlive == 0 && ndead == 0 && copy_bytes == 0, "copies left after every one was let go and freed");
     for (int m = 0; m < NMODEL; m++) FINAL(model_obj(m));
-    FINAL(P1), FINAL(C1), FINAL(S1);
+    FINAL(P1), FINAL(C1), FINAL(S1), FINAL(Z1), FINAL(T1), FINAL(T2);
     for (int t = 0; t < THREADS; t++) {
         for (int j = 0; j < MODELS; j++) FINAL(area(t) + (uint64_t)j * 0x200);
         FINAL(area(t) + 0x2200);
@@ -465,6 +568,8 @@ int main(int argc, char **argv) {
     frames();
     lifetime();
     sweep();
+    sizes();
+    tickets();
     threads();
     finish();
     printf("PASS (%s)\n", old_mode ? "HOS_NVN_REC_OLD=1" : "default");
@@ -503,19 +608,29 @@ def main():
 
     # broken variants of the new code: each must fail the run without HOS_NVN_REC_OLD (the check it names)
     BROKEN = [
-        ("no-head", "r->cur = r->seg ? r->seg + REC_HEAD : NULL;", "r->cur = r->seg;",
-         "a reused segment's records start at its head, over the room the handle's prefix takes"),
-        ("no-hint", "r->hint = seg_hints[seg_hint_at(me)].cap;", "(void)0;",
+        ("no-hint", [("r->hint = seg_hints[seg_hint_at(me)].cap;", "(void)0;")],
          "a command buffer's first segment ignores the size its last life needed"),
-        ("never-shrinks", "seg_hints[k].cap = seg_cap_for(r->peak);",
-         "seg_hints[k].cap = seg_cap_for(r->peak > seg_hints[k].cap ? r->peak : seg_hints[k].cap);",
+        ("never-shrinks", [("seg_hints[k].cap = seg_cap_for(r->peak);",
+                            "seg_hints[k].cap = seg_cap_for(r->peak > seg_hints[k].cap ? r->peak : seg_hints[k].cap);")],
          "the size hint keeps a big life's size after a life that needed little"),
-        ("hand-over-small", " || cls != pool_class(sizeof(copy_prefix) + n))", ")",
-         "a recording using under half of its segment becomes its handle (a 512 KiB block for a few bytes)"),
-        ("free-early", "const uint64_t done = rx_nvn_replayed();", "const uint64_t done = UINT64_MAX - 1;",
+        ("free-early", [("const uint64_t done = rx_nvn_replayed();", "const uint64_t done = UINT64_MAX - 1;")],
          "a copy let go goes back to the pool before the replay has passed the submits made before it"),
-        ("batch-from", "swept += sweep_buckets(from + s, count, after);", "swept += sweep_buckets(from, count, after);",
+        ("batch-from", [("swept += sweep_buckets(from + s, count, &f);", "swept += sweep_buckets(from, count, &f);")],
          "a sweep's batches all sweep the slice's first buckets"),
+        # (as at b8d2204b: the ticket read before the batch had the lock and had read its marks)
+        ("ticket-early", [("    rec_node *found = NULL;\n    size_t swept = 0;\n",
+                           "    rec_node *found = NULL;\n    size_t swept = 0;\n    const uint64_t early = rx_nvn_pushed() + held_count();\n"),
+                          ("    const uint64_t after = retire_ticket();\n    while (found) {",
+                           "    const uint64_t after = early;\n    while (found) {")],
+         "the sweep's ticket taken before its marks are read: a later submit's copy freed too soon"),
+        ("pushed-first", [("    const uint64_t held_now = held_count();\n    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n"
+                           "    return rx_nvn_pushed() + held_now;",
+                           "    const uint64_t pushed_now = rx_nvn_pushed();\n    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n"
+                           "    return pushed_now + held_count();")],
+         "the ticket reads the held count after pushed: a flush between them is counted nowhere"),
+        ("prefix-48", [("typedef struct { uint64_t magic, bytes, cls; } copy_prefix;",
+                        "typedef struct { uint64_t magic, bytes, cls, ctl, next, marked; } copy_prefix;")],
+         "a 48-byte prefix: a 65,504-byte recording's copy in the 128 KiB class"),
     ]
     with tempfile.TemporaryDirectory(prefix="nvn-recording-copies-") as temporary:
         path = Path(temporary)
@@ -530,15 +645,19 @@ def main():
             outputs[mode] = [line for line in result.stdout.splitlines() if not line.startswith("PASS")]
         if outputs["old"] != outputs["new"]:
             raise SystemExit("FAIL: the recordings or what the game is told differ from HOS_NVN_REC_OLD=1's")
-        for name, old, new, what in BROKEN:
-            if nvn.count(old) != 1:
-                raise SystemExit("FAIL: host/nvn_native.c no longer has the line the broken variant '%s' changes" % name)
-            broken = build(path, "broken-" + name, nvn.replace(old, new))
+        for name, changes, what in BROKEN:
+            text = nvn
+            for old, new in changes:
+                if text.count(old) != 1:
+                    raise SystemExit("FAIL: host/nvn_native.c no longer has the line the broken variant '%s' changes" % name)
+                text = text.replace(old, new)
+            broken = build(path, "broken-" + name, text)
             result = subprocess.run([str(broken), "new"], capture_output=True, text=True, timeout=120)
             if result.returncode == 0 or "FAIL" not in result.stderr:
                 raise SystemExit("FAIL: broken variant '%s' passed: %s" % (name, what))
             print("broken variant %s: caught (%s)" % (name, result.stderr.strip().splitlines()[-1]))
-        print("PASS: the same recordings either way; size hints, segments as handles, lifetimes, the sweep, six threads")
+        print("PASS: the same recordings either way; size hints, the copies' blocks, lifetimes, the sweep and its tickets, "
+              "six threads")
 
 
 if __name__ == "__main__":

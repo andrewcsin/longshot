@@ -25,8 +25,9 @@ across a flip not a transition, the name not checked, a period of 0 accepted, a 
 The wiring's safety under flips, with the existing check of that switch run while hos_ab_value flips at every call:
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
 of a plain walk, the 256-mark step and the 32-mark one taking turns).
-HOS_NVN_REC_OLD's: tests/test_nvn_recording_copies.py's six threads with hos_ab_value flipping every 16 reads (every call's
-bytes the callee's, every handle live, nothing left at the end: segments, copies, the dead list).
+HOS_NVN_REC_OLD's: tests/test_nvn_recording_copies.py's copies' blocks, the sweep's tickets and six threads with
+hos_ab_value flipping every 16 reads (every call's bytes the callee's, every handle live, no copy freed before the replay
+passed its submits, nothing left at the end: segments, copies, the dead list).
 The places of the calls (hos_ab_start before the game's threads, hos_ab_present in rx_nvn_present, hos_ab_end in
 hos_close_finish, hos_ab_frame last in vk_host) and the list of wired switches are read from the source.
 
@@ -487,7 +488,7 @@ def flips_recordings(cc, tmp):
               block(nvn, "static void *rec(nvn_cmd *o, uint32_t op, size_t payload)")]
     text = t.FIXTURE.replace("@PIECES@", "\n".join(pieces))
     stub = re.compile(r"^static int hos_ab_value\(const char \*name, int normal\) \{[^\n]*$", re.M)
-    main_old = "    frames();\n    lifetime();\n    sweep();\n    threads();\n    finish();\n"
+    main_old = "    frames();\n    lifetime();\n    sweep();\n    sizes();\n    tickets();\n    threads();\n    finish();\n"
     if len(stub.findall(text)) != 1 or text.count(main_old) != 1:
         fail("tests/test_nvn_recording_copies.py's fixture has no hos_ab_value stub or main to change: update the test")
     text = stub.sub(lambda m: "static volatile long long ab_calls, ab_old;\nstatic int hos_ab_value(const char *name, int normal) {\n"

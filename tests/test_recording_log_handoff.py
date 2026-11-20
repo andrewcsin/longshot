@@ -22,8 +22,8 @@ FIXTURE = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-typedef struct copy_prefix { uint64_t ctl; struct copy_prefix *next; } copy_prefix;
-static copy_prefix *slots[1], **rec_buckets = slots;
+typedef struct rec_node { uint64_t ctl; struct rec_node *next; } rec_node;
+static rec_node *slots[1], **rec_buckets = slots;
 enum { REC_BUCKETS = 1, SWEEP_EVERY = 1024, SWEEP_SLICE = 1 };
 static unsigned rec_shift, sweep_next;
 static size_t ncopies, npins;
@@ -59,7 +59,7 @@ static void hos_log(const char *fmt, ...) {
     fflush(stdout);
     if (getchar() == EOF) abort();
 }
-static void publish(copy_prefix *pre, void *copy) {
+static void publish(rec_node *n, void *copy) {
     /* PUBLISH */
 }
 int main(int argc, char **argv) {
@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     debug_sweep = atoi(argv[2]);
     old_mode = atoi(argv[3]);
     const int limit = debug_sweep ? SWEEP_EVERY : 50000;
-    copy_prefix node = {0};
+    rec_node node = {0};
     for (int i = 1; i <= limit; i++) {
         publish(&node, &node);
         if (core != atoi(argv[1]) || copy_lock) return 2;

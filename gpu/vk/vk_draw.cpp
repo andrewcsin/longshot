@@ -37,6 +37,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 
+#include "../asm/fnv.h"
 #include "vk_paths.h"
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
@@ -2046,10 +2047,7 @@ std::string state_list_path(const char* name) {
 }
 template <class R>
 uint64_t state_hash(const R& r) {
-    uint64_t h = 0xCBF29CE484222325ull;
-    const uint8_t* b = (const uint8_t*)&r;
-    for (size_t i = 0; i < sizeof r; i++) h = (h ^ b[i]) * 1099511628211ull;
-    return h;
+    return lsasm_fnv1a64(&r, sizeof r, LSASM_FNV1A64_BASIS);
 }
 /// The targets a record's draw renders into on this device: each NVN format as the draw's own texture_get and texture_view make it
 /// (attachment_format), the sample count and whether there is depth as the game had them
@@ -2341,14 +2339,11 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     for (size_t i = 0; i < recs.size(); i++) {
         const StateRec& r = recs[i];
         uint64_t h = 0xCBF29CE484222325ull;
-        const auto add = [&h](const void* d, size_t n) {
-            for (size_t k = 0; k < n; k++) h = (h ^ ((const uint8_t*)d)[k]) * 1099511628211ull;
-        };
+        const auto add = [&h](const void* d, size_t n) { h = lsasm_fnv1a64(d, n, h); };
         add(r.code, sizeof r.code), add(&r.mesh, 4), add(r.color_types, 8);
-        for (int k = 0; k < 16; k++) {   // (the input types, not the formats: what the program key holds)
-            const uint8_t t = (uint8_t)attribute_type_of(r.vattr[k]);
-            add(&t, 1);
-        }
+        uint8_t types[16];   // (the input types, not the formats: what the program key holds)
+        for (int k = 0; k < 16; k++) types[k] = (uint8_t)attribute_type_of(r.vattr[k]);
+        add(types, sizeof types);
         const auto [it, fresh] = by_program.emplace(h, want.size());
         if (fresh) want.push_back({&r});
         rec_program[i] = it->second;
@@ -6232,8 +6227,8 @@ void probe_draw(const NvnState& s, const Program& p, int pass_draws) {
                 sb.resize((size_t)n);
                 uint64_t hash = 0xcbf29ce484222325ull, nz = 0;
                 const bool read = addr && n && memory_read_as_submitted(addr, sb.data(), n);
-                if (read)
-                    for (uint64_t j = 0; j < n; j++) nz += sb[j] != 0, hash = (hash ^ sb[j]) * 0x100000001b3ull;
+                if (read)   // (the count apart: it vectorizes, and the hash is serial either way)
+                    hash = lsasm_fnv1a64(sb.data(), (size_t)n, hash), nz = n - (uint64_t)std::count(sb.begin(), sb.end(), 0);
                 char line[200];
                 snprintf(line, sizeof line, "S %llu %016llx s%d c%u+%#x%s addr %#llx size %#llx read %d nz %llu hash %016llx", (unsigned long long)f,
                          (unsigned long long)p.key, ns, (unsigned)d.cbuf_index, off, d.is_written ? "w" : "r", (unsigned long long)addr,
@@ -9856,7 +9851,7 @@ bool seed_file_hash(const std::string& path, uint64_t* out) {
             std::memcpy(w, buf.data() + at, 32);
             for (int k = 0; k < 4; k++) lane[k] = mix(lane[k], w[k]);
         }
-        for (; at < n; at++) tail = (tail ^ buf[at]) * 1099511628211ull;
+        tail = lsasm_fnv1a64(buf.data() + at, n - at, tail);
     }
     const bool ok = !ferror(f);
     fclose(f);
@@ -9916,9 +9911,7 @@ PrepareWhy prepare_check(const std::string& path, const std::string& seed, uint6
 constexpr uint32_t kWarmRecipe = 2;   // (2: the libraries are in our pipeline cache)
 uint64_t warmed_stamp(bool libraries) {
     uint64_t h = program_cache_stamp();
-    const auto add = [&h](const void* d, size_t n) {
-        for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 1099511628211ull;
-    };
+    const auto add = [&h](const void* d, size_t n) { h = lsasm_fnv1a64(d, n, h); };
     add(dev.props.pipelineCacheUUID, VK_UUID_SIZE);
     const uint32_t v[] = {dev.props.vendorID, dev.props.deviceID, dev.props.driverVersion,
                           libraries ? (gpl_libs_cached() ? 1u : 3u) : 0u, kWarmRecipe};
@@ -12063,8 +12056,7 @@ void record_draw(const NvnState& s, const Program& p, const DrawArgs& d, const T
             uint8_t b[512];
             const uint64_t k = std::min<uint64_t>(sizeof b, u.size ? u.size : sizeof b);
             uint64_t h = 1469598103934665603ull;
-            if (host->gpu_read(u.addr, b, k))
-                for (uint64_t j = 0; j < k; j++) h = (h ^ b[j]) * 1099511628211ull;
+            if (host->gpu_read(u.addr, b, k)) h = lsasm_fnv1a64(b, (size_t)k, h);
             n += snprintf(line + n, sizeof line - n, " s%d.c%d %#llx+%#llx h%016llx", ns, i + 3, (unsigned long long)u.addr,
                           (unsigned long long)u.size, (unsigned long long)h);
         }

@@ -37,6 +37,7 @@
 
 #include "zstd.h"
 
+#include "../asm/fnv.h"
 #include "shader_recompiler/shader_info.h"
 #include "longshot_env.h"
 #include "fallback_loaded.h"
@@ -75,9 +76,7 @@ static_assert(std::is_same_v<decltype(Program::workgroup), std::array<uint32_t, 
 
 /// The program cache's stamp for this translator had its format been `format`
 uint64_t program_cache_stamp_of(uint32_t format) {
-    uint64_t h = translator_stamp();
-    for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
-    return h;
+    return lsasm_fnv1a64(&format, sizeof format, translator_stamp());
 }
 
 uint64_t program_cache_stamp() {

@@ -36,6 +36,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../asm/fnv.h"
 #include "vk_texture.h"
 #include "vk_new.h"
 #ifdef TRACY_ENABLE
@@ -1641,8 +1642,7 @@ std::unordered_map<uint32_t, std::vector<uint8_t>> verify_snap;   // (each verif
 uint64_t guest_hash(const Texture& tex, bool snapshot = false) {
     std::vector<uint8_t> b(tex.guest_size);
     if (!host->gpu_read(tex.gpu, b.data(), b.size())) return 0;
-    uint64_t h = 1469598103934665603ull;
-    for (uint8_t c : b) h = (h ^ c) * 1099511628211ull;
+    const uint64_t h = lsasm_fnv1a64(b.data(), b.size(), 1469598103934665603ull);   // (this hash's own seed, not FNV's basis)
     if (snapshot) verify_snap[tex.id] = std::move(b);
     return h;
 }

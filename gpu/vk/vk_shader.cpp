@@ -52,6 +52,7 @@
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/runtime_info.h"
 
+#include "../asm/fnv.h"
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "flat_map.h"
@@ -114,12 +115,6 @@ constexpr uint32_t kControlMagic = 0x98761234;
 constexpr uint32_t kControlSize = 0xd8;
 constexpr uint32_t kAmpereHeader = 128;
 
-uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-    const uint8_t* b = (const uint8_t*)p;
-    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
-    return h;
-}
-
 /// A stage's package, read from guest memory and lowered to Maxwell
 struct Code {
     int stage = -1;   // NVN stage: 0 vertex, 1 fragment, 5 compute
@@ -159,7 +154,7 @@ bool control_end(const uint8_t* ctl, uint32_t* end_out) {
     return *end_out = end, true;
 }
 uint64_t code_key(const uint8_t* ctl, const uint8_t* area, uint32_t end) {
-    return hash_bytes(area, end, hash_bytes(ctl, kControlSize));
+    return lsasm_fnv1a64(area, end, lsasm_fnv1a64(ctl, kControlSize, LSASM_FNV1A64_BASIS));
 }
 Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t key);
 
@@ -1179,7 +1174,7 @@ bool scene_tonemap_for(const Code* fs) { return fs && fs->scene_fit && scene_ton
 uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], const uint8_t color_types[8],
                       bool tonemap = false) {
     uint64_t key = vs.key ^ (fs ? fs->key * 31 : 0);
-    if (tonemap) key = hash_bytes("psychov35", 9, key);
+    if (tonemap) key = lsasm_fnv1a64("psychov35", 9, key);
     for (int i = 0; i < 16; i++) {
         const auto used = header_of(vs).vtg.InputGeneric((size_t)i);
         const bool read = used[0] || used[1] || used[2] || used[3];
@@ -1187,16 +1182,16 @@ uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], 
     }
     uint8_t written[8];
     written_types(fs, color_types, written);
-    return hash_bytes(written, 8, key);
+    return lsasm_fnv1a64(written, 8, key);
 }
 uint64_t mesh_key(const Code* task, const Code& mesh, const Code* fs, const Code* prim, const uint8_t color_types[8]) {
-    uint64_t key = hash_bytes("mesh", 4, mesh.key);
+    uint64_t key = lsasm_fnv1a64("mesh", 4, mesh.key);
     if (task) key = key * 1099511628211ull ^ task->key;
     if (fs) key = key * 1099511628211ull ^ fs->key;
-    if (prim) key = hash_bytes(prim->sph, sizeof prim->sph, key);
+    if (prim) key = lsasm_fnv1a64(prim->sph, sizeof prim->sph, key);
     uint8_t written[8];
     written_types(fs, color_types, written);
-    return hash_bytes(written, 8, key);
+    return lsasm_fnv1a64(written, 8, key);
 }
 } // namespace
 
@@ -1337,9 +1332,7 @@ void mesh_nocull(Shader::IR::Program& program, uint64_t code_key) {
 } // namespace
 uint64_t translator_stamp() {
     uint64_t h = 0xCBF29CE484222325ull;
-    const auto add = [&h](const void* d, size_t n) {
-        for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 1099511628211ull;
-    };
+    const auto add = [&h](const void* d, size_t n) { h = lsasm_fnv1a64(d, n, h); };
     // (what translates shaders, nx2/build.py: a rebuild of anything else keeps the cache. It was the DLL's bytes, and every build
     // lost it)
     const uint64_t translator = LONGSHOT_SHADER_STAMP;

@@ -45,9 +45,10 @@ def main():
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory(prefix="drawn-writeback-") as tmp:
-        exe = Path(tmp) / "drawn-writeback"
+        exe, kernels = Path(tmp) / "drawn-writeback", Path(tmp) / "fnv.o"   # (hash: gpu/asm/fnv.S's lsasm_fnv1a64_words)
+        subprocess.run([args.cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/fnv.S"), "-o", str(kernels)], check=True)
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                        str(ROOT / "tests/test_drawn_writeback.cpp"), "-o", str(exe)], check=True)
+                        str(ROOT / "tests/test_drawn_writeback.cpp"), str(kernels), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

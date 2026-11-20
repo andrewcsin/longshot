@@ -20,6 +20,7 @@
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
 #include "hos.h"
 #include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
+#include "../gpu/asm/fnv.h"
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_RENDER_THREAD: the present poll, nvnEventGetValue) */
 #include <stdio.h>
@@ -2267,10 +2268,7 @@ static SRWLOCK pin_lock = SRWLOCK_INIT;
 static uint64_t pin_hash(const nvn_tex *o) {   /* (FNV-1a over the object, its serial as 0) */
     nvn_tex k = *o;
     k.serial = 0;
-    const uint8_t *p = (const uint8_t *)&k;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < sizeof k; i++) h = (h ^ p[i]) * 0x100000001b3ull;
-    return h;
+    return lsasm_fnv1a64(&k, sizeof k, LSASM_FNV1A64_BASIS);
 }
 static int pin_same(const nvn_tex *a, const nvn_tex *b) {
     nvn_tex x = *a, y = *b;

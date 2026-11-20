@@ -300,6 +300,7 @@ FIXTURE_HEAD = r'''
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
+#include "gpu/asm/fnv.h"   // (state_hash's lsasm_fnv1a64)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 constexpr uint32_t VK_PRIMITIVE_TOPOLOGY_PATCH_LIST = 10;   // (vulkan_core.h)
 enum VkFormat : uint32_t { VK_FORMAT_UNDEFINED = 0 };
@@ -559,10 +560,12 @@ def check_game(tool, draw, cxx):
     g = graphics(tool, 5, 6)
     with tempfile.TemporaryDirectory(prefix="state-computes-") as tmp:
         folder = Path(tmp)
-        source, exe = folder / "fixture.cpp", folder / "fixture.exe"
+        source, exe, kernels = folder / "fixture.cpp", folder / "fixture.exe", folder / "fnv.o"
         source.write_text(fixture, encoding="utf-8")
         tool.write(str(folder / "tool_wrote.bin"), [g, tool.compute_record(K2)])
-        subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror", str(source), "-o", str(exe)], check=True)
+        subprocess.run([cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/fnv.S"), "-o", str(kernels)], check=True)
+        subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-function", "-Werror", "-I" + str(ROOT), str(source),
+                        str(kernels), "-o", str(exe)], check=True)
         subprocess.run([str(exe), str(folder)], check=True)
         # the list the game's code wrote, in the tool: the records it makes itself, and a list the release's check takes
         wrote = str(folder / "game_wrote.bin")

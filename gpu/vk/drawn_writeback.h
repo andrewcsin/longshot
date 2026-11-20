@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstring>
 
+#include "../asm/fnv.h"
+
 namespace drawn_writeback {
 
 // On the console a texture the GPU drew is in its memory as soon as the drawing is done, and Ocarina of Time relies on
@@ -52,14 +54,7 @@ inline bool all_zero(const uint8_t* p, size_t n) {
     return true;
 }
 inline uint64_t hash(const uint8_t* p, size_t n) {   // (FNV-1a over 8-byte words; 0 stands for "none", so never returned)
-    uint64_t h = 1469598103934665603ull;
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        uint64_t w;
-        std::memcpy(&w, p + i, 8);
-        h = (h ^ w) * 1099511628211ull;
-    }
-    for (; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    const uint64_t h = lsasm_fnv1a64_words(p, n, 1469598103934665603ull);
     return h ? h : 1;
 }
 inline bool may_write(const uint8_t* now, size_t n, uint64_t own_hash) {

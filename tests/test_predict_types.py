@@ -60,6 +60,7 @@ CHECK = r'''
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "gpu/asm/fnv.h"   // (ClassHash's lsasm_fnv1a64)
 namespace Shader {
 enum class AttributeType : uint8_t { Float, SignedInt, UnsignedInt, SignedScaled, UnsignedScaled, Disabled };
 }
@@ -150,7 +151,7 @@ def main():
     shader = _with_cache(ROOT / "gpu/vk/vk_shader.cpp")
     pieces = [body(predict, "struct Locations {"), body(predict, "Locations spirv_locations("), body(predict, "bool types_fit(")]
     # (the signature fallback's pick, with what it needs: Class, its hashes, Seen)
-    pieces += [body(predict, "uint64_t fnv("), "using Class = std::vector<uint32_t>;", body(predict, "struct ClassHash {"),
+    pieces += ["using Class = std::vector<uint32_t>;", body(predict, "struct ClassHash {"),
                body(predict, "struct PairHash {"), body(predict, "struct Seen {"), body(predict, "template <class Fits>")]
 
     decide = body(predict, "std::vector<std::unique_ptr<PipeNote>> predict_pipelines(")
@@ -175,8 +176,10 @@ def main():
         temp = Path(temp)
         (temp / "predict_types.inc").write_text("\n".join(pieces) + "\n", encoding="utf-8")
         (temp / "check.cpp").write_text(CHECK, encoding="utf-8")
-        exe = temp / "check.exe"
-        cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(temp), str(temp / "check.cpp"), "-o", str(exe)]
+        exe, kernels = temp / "check.exe", temp / "fnv.o"
+        subprocess.run([a.cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/fnv.S"), "-o", str(kernels)], check=True)
+        cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(temp), "-I" + str(ROOT), str(temp / "check.cpp"),
+               str(kernels), "-o", str(exe)]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if result.returncode:
             print(result.stdout + result.stderr)

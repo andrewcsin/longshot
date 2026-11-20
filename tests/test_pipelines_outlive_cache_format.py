@@ -44,6 +44,7 @@ HARNESS = r"""
 #include <unordered_set>
 #include <vector>
 #include "pcache_stamp.h"
+#include "gpu/asm/fnv.h"   // (program_cache_stamp_of: lsasm_fnv1a64)
 
 static const char* g_dir = nullptr;
 static uint64_t translator_stamp() { return TRANSLATOR; }
@@ -147,10 +148,12 @@ def check_readers(draw_src):
 def build(cxx, tmp, name, translator, fmt, progcache, draw):
     src = Path(tmp) / (name + ".cpp")
     exe = Path(tmp) / (name + ".exe")
+    kernels = Path(tmp) / (name + "-fnv.o")
     src.write_text(HARNESS.replace("PROGCACHE", progcache).replace("DRAW", draw), encoding="utf-8")
+    subprocess.run([cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/fnv.S"), "-o", str(kernels)], check=True)
     subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                    "-DTRANSLATOR=0x%xull" % translator, "-DFORMAT=%du" % fmt, "-I", str(ROOT / "gpu" / "vk"), str(src),
-                    "-o", str(exe)], check=True)
+                    "-DTRANSLATOR=0x%xull" % translator, "-DFORMAT=%du" % fmt, "-I", str(ROOT / "gpu" / "vk"),
+                    "-I", str(ROOT), str(src), str(kernels), "-o", str(exe)], check=True)
     return exe
 
 

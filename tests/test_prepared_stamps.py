@@ -64,6 +64,7 @@ def main():
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "gpu/asm/fnv.h"   // (seed_file_hash's tail: lsasm_fnv1a64)
 """ + helpers + r"""
 int main(int argc, char** argv) {
     const std::string dir = argv[1], path = dir + "/longshot_prepared.bin", seed = dir + "/longshot_shaders.bin";
@@ -132,9 +133,10 @@ int main(int argc, char** argv) {
 }
 """
     with tempfile.TemporaryDirectory(prefix="prepared-stamps-") as tmp:
-        c, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
+        c, exe, kernels = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture", Path(tmp) / "fnv.o"
         c.write_text(cpp, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/fnv.S"), "-o", str(kernels)], check=True)
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-I" + str(ROOT), str(c), str(kernels), "-o", str(exe)], check=True)
         work = Path(tmp) / "game"
         work.mkdir()
         got = subprocess.run([str(exe), str(work)], capture_output=True, text=True)

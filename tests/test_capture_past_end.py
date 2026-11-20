@@ -14,8 +14,8 @@ every platform. The GPU has no such limit (a 32-bit program offset; an Ampere BR
 now the largest code area the renderer reads, 16 MiB. A lowered branch past the 8 MiB reach of Maxwell's BRA, CAL and BRX
 takes their absolute forms, JMP, JCAL and JMX.
 
-Compiled from the real source: vk_shader.cpp's hash_bytes, Code, code_key and parse_code, with the recompiler's headers,
-over packages (control section and code area) built here:
+Compiled from the real source: vk_shader.cpp's Code, code_key (with gpu/asm/fnv.S's lsasm_fnv1a64) and parse_code, with
+the recompiler's headers, over packages (control section and code area) built here:
 - a loop left by predicated EXITs, its closing branch to itself, padding, then a word that reads as a branch outside
   every program: a BRA between two instructions (at instruction 16404, +0x40140), 16 MiB or more on or before the
   start, a BSSY before the start, a CALL between two instructions; the same in a graphics stage, after its 128-byte
@@ -88,7 +88,7 @@ void logf(const char* fmt, ...) {
 struct { bool native_mma = false; } dev;
 
 @CONSTANTS@
-@HASH_BYTES@
+#include "gpu/asm/fnv.h"   // (code_key's lsasm_fnv1a64: gpu/asm/fnv.S, linked in)
 @CODE@
 @CODE_KEY@
 Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area);
@@ -293,7 +293,6 @@ def main():
     parts = {
         "@CONSTANTS@": "\n".join(statement(shader, "constexpr uint32_t " + k)
                                  for k in ("kControlMagic", "kControlSize", "kAmpereHeader")),
-        "@HASH_BYTES@": block(shader, "uint64_t hash_bytes("),
         "@CODE@": block(shader, "struct Code {") + ";",
         "@CODE_KEY@": block(shader, "uint64_t code_key("),
         "@PARSE_CODE@": (block(shader, "Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t key) {")
@@ -304,10 +303,13 @@ def main():
         code = code.replace(name, text)
     with tempfile.TemporaryDirectory(prefix="capture-past-end-") as tmp:
         src, exe = Path(tmp) / "fixture.cpp", Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")
+        kernels = Path(tmp) / "fnv.o"
         src.write_text(code, encoding="utf-8")
+        subprocess.run([a.cxx, "-x", "assembler-with-cpp", "-c", str(root / "gpu/asm/fnv.S"), "-o", str(kernels)],
+                       check=True, timeout=300)
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wno-everything" if "clang" in a.cxx else "-w",
                         "-I" + str(root / "gpu" / "vk" / "eden"), "-I" + str(root / "gpu" / "vk" / "compat"),
-                        str(src), "-o", str(exe)], check=True, timeout=300)
+                        "-I" + str(root), str(src), str(kernels), "-o", str(exe)], check=True, timeout=300)
         run = subprocess.run([str(exe)], timeout=120)
     bad = callers(root)
     for b in bad:

@@ -48,7 +48,7 @@ def wiring():
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     fails = []
     # (a program's key says whether it has PsychoV35, and the program is translated so: each place that makes one decides once)
-    if "if (tonemap) key = hash_bytes(\"psychov35\", 9, key);" not in shader:
+    if "if (tonemap) key = lsasm_fnv1a64(\"psychov35\", 9, key);" not in shader:
         fails.append("graphics_key does not keep PsychoV35's programs apart")
     for made in re.finditer(r"graphics_key\(([^;]*)\);", shader):
         args = made.group(1)

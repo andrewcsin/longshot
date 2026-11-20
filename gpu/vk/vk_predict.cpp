@@ -12,16 +12,13 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../asm/fnv.h"
 #include "vk_draw.h"
 #include "vk_shader.h"
 
 namespace mkwvk {
 namespace {
 
-uint64_t fnv(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
-    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)p)[i]) * 0x100000001b3ull;
-    return h;
-}
 /// The locations of a module's Input (storage 1) or Output (3) variables: each one (mask), those of an integer type (ints), and of
 /// those the signed ones (sign). The program's key was made for those types (graphics_key: the vertex inputs' attribute types;
 /// written_types: the colour outputs'), and the translator declares each variable with its type (GetAttributeType)
@@ -105,7 +102,7 @@ Class output_class(const PipeNote& n) {
     return c;
 }
 struct ClassHash {
-    size_t operator()(const Class& c) const { return (size_t)fnv(c.data(), c.size() * 4); }
+    size_t operator()(const Class& c) const { return (size_t)lsasm_fnv1a64(c.data(), c.size() * 4, LSASM_FNV1A64_BASIS); }
 };
 struct PairHash {
     size_t operator()(const std::pair<uint64_t, uint64_t>& p) const { return (size_t)(p.first * 1099511628211ull ^ p.second); }
@@ -145,7 +142,7 @@ std::vector<std::unique_ptr<PipeNote>> predict_pipelines(const std::vector<std::
     program_cache_each([&](const KeptProgram& k) {
         Face f;
         for (const auto& [stage, spirv] : k.stages) {
-            const uint64_t h = fnv(spirv.data(), spirv.size() * 4);
+            const uint64_t h = lsasm_fnv1a64(spirv.data(), spirv.size() * 4, LSASM_FNV1A64_BASIS);
             if (stage == VK_SHADER_STAGE_VERTEX_BIT) f.vs = h, f.vs_in = spirv_locations(spirv, 1), f.vs_locs = f.vs_in.mask;
             else if (stage == VK_SHADER_STAGE_TASK_BIT_EXT || stage == VK_SHADER_STAGE_MESH_BIT_EXT) f.vs = h, f.vs_locs = 0, f.vs_in = {};
             else if (stage == VK_SHADER_STAGE_FRAGMENT_BIT) f.fs = h, f.fs_out = spirv_locations(spirv, 3), f.fs_locs = f.fs_out.mask;

@@ -25,6 +25,8 @@
      heapused                     "heapused <bytes>" of every running mod
      faults                       "faults <id> <total> <stopped 0|1>" for each running mod
      reap                         stopped mods destroyed
+     raw <id>                     the running mod holds raw game data from now on (spec 12.5's rule, which no permission of
+                                  this API version can set yet)
      wait                         until no worker has a turn to run (host/modapi/worker.c's pool, real threads), at most
                                   5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
@@ -620,6 +622,9 @@ int main(void) {
         } else if (!strcmp(c, "flush")) {
             modstore_flush(5000000000LL);
             printf("flushed\n");
+        } else if (!strcmp(c, "raw") && argc == 2) {
+            for (int i = 0; i < modrt_nrunning; i++)
+                if (!strcmp(modrt_running[i]->id, argv[1])) modrt_running[i]->raw_data = 1;
         } else if (!strcmp(c, "wait")) {
             int idle = 0;
             for (int i = 0; i < 5000 && !(idle = modworker_idle()); i++) {

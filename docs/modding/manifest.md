@@ -210,6 +210,10 @@ Permission names are the API's, listed with what the player is told in the permi
 
 An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
 
+Game data stays on the PC (spec 12.5): `romfs.read` or `memory.read` cannot be held, in either list, together with a way
+off the PC (`net`'s origins, `net:...`, `net.lan`, `session`); such a manifest is refused (field `permissions`). All the
+origins together (`net` and the `net:` permissions of both lists) are at most 64.
+
 **A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
 and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or
 off: a manifest mod changes the game's code only through the unsafe tier (`exefs`, `hooks.unsafe`), behind the player's

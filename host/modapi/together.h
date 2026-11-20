@@ -14,7 +14,9 @@
 #define MODTG_PENDING 256          /* calls and loads one mod has waiting for an answer */
 #define MODTG_EMITS_A_FRAME 256    /* events one mod emits in a frame */
 #define MODTG_LISTENS 256          /* event names one mod listens to */
-#define MODTG_REGISTRIES 128       /* registries in all */
+#define MODTG_REGISTRIES 4096      /* registries in all (each mod makes at most MODTG_REGS_A_MOD) */
+#define MODTG_REGS_A_MOD 16        /* registries one mod makes */
+#define MODTG_REG_BYTES ((size_t)1 << 20)   /* one mod's entries in all registries together, as JSON */
 #define MODTG_REG_ENTRIES 256      /* entries one mod has in one registry */
 #define MODTG_ROUNDS 8             /* rounds of calls and answers in one frame's step; the rest wait for the next frame */
 #define MODTG_EXPORT_NS MODRT_CALLBACK_NS   /* one export's call (its synchronous part) */

@@ -2203,6 +2203,163 @@
      "net:http://tracker.example.org"
     ]
    }
+  },
+  {
+   "name": "raw game data and the network together",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "romfs.read"
+    ],
+    "net": [
+     "https://api.example.org"
+    ]
+   }
+  },
+  {
+   "name": "raw game data and an optional network permission",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "memory.read"
+    ],
+    "optionalPermissions": [
+     "net:wss://x.example.org"
+    ]
+   }
+  },
+  {
+   "name": "raw game data and a room",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "optionalPermissions": [
+     "romfs.read",
+     "session"
+    ]
+   }
+  },
+  {
+   "name": "raw game data alone",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "romfs.read"
+    ]
+   }
+  },
+  {
+   "name": "more than 64 origins counting the net: permissions",
+   "valid": false,
+   "field": "net",
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "https://h0.example.org",
+     "https://h1.example.org",
+     "https://h2.example.org",
+     "https://h3.example.org",
+     "https://h4.example.org",
+     "https://h5.example.org",
+     "https://h6.example.org",
+     "https://h7.example.org",
+     "https://h8.example.org",
+     "https://h9.example.org",
+     "https://h10.example.org",
+     "https://h11.example.org",
+     "https://h12.example.org",
+     "https://h13.example.org",
+     "https://h14.example.org",
+     "https://h15.example.org",
+     "https://h16.example.org",
+     "https://h17.example.org",
+     "https://h18.example.org",
+     "https://h19.example.org",
+     "https://h20.example.org",
+     "https://h21.example.org",
+     "https://h22.example.org",
+     "https://h23.example.org",
+     "https://h24.example.org",
+     "https://h25.example.org",
+     "https://h26.example.org",
+     "https://h27.example.org",
+     "https://h28.example.org",
+     "https://h29.example.org",
+     "https://h30.example.org",
+     "https://h31.example.org",
+     "https://h32.example.org",
+     "https://h33.example.org",
+     "https://h34.example.org",
+     "https://h35.example.org",
+     "https://h36.example.org",
+     "https://h37.example.org",
+     "https://h38.example.org",
+     "https://h39.example.org"
+    ],
+    "optionalPermissions": [
+     "net:wss://o0.example.org",
+     "net:wss://o1.example.org",
+     "net:wss://o2.example.org",
+     "net:wss://o3.example.org",
+     "net:wss://o4.example.org",
+     "net:wss://o5.example.org",
+     "net:wss://o6.example.org",
+     "net:wss://o7.example.org",
+     "net:wss://o8.example.org",
+     "net:wss://o9.example.org",
+     "net:wss://o10.example.org",
+     "net:wss://o11.example.org",
+     "net:wss://o12.example.org",
+     "net:wss://o13.example.org",
+     "net:wss://o14.example.org",
+     "net:wss://o15.example.org",
+     "net:wss://o16.example.org",
+     "net:wss://o17.example.org",
+     "net:wss://o18.example.org",
+     "net:wss://o19.example.org",
+     "net:wss://o20.example.org",
+     "net:wss://o21.example.org",
+     "net:wss://o22.example.org",
+     "net:wss://o23.example.org",
+     "net:wss://o24.example.org",
+     "net:wss://o25.example.org",
+     "net:wss://o26.example.org",
+     "net:wss://o27.example.org",
+     "net:wss://o28.example.org",
+     "net:wss://o29.example.org"
+    ]
+   }
   }
  ]
 }

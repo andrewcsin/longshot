@@ -34,7 +34,8 @@ parent.message.on((m) => {
   `longshot/worker`, and the mod's own files; importing anything else (`longshot/game`, `longshot/ui`, another mod's
   `mod:` exports) is refused, and the worker does not start. So it cannot race the game. `longshot/mods` and
   `longshot/net` throw `ContextError` in a worker: its mod does that.
-- **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. A worker's message reaches its
+- **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. While they wait, they count
+  against the mod's heap. A worker's message reaches its
   mod at the next serial phase of the frame (after `update`); a mod's message reaches its worker at the worker's next turn.
 - **Turns.** A worker runs its entry module, then one message at a time. One message's handling may take 10 seconds; the
   entry module 1 second, so do the heavy work in a message, not at the top of the module.
@@ -49,7 +50,7 @@ parent.message.on((m) => {
 |---|---|---|
 | Workers running at once, a mod | 2 | `start()` throws `LimitError` |
 | A message | 1 MB as JSON | `post()` throws `LimitError` (and `ArgumentError` for what is not a value) |
-| Messages waiting, each way | 64 | `post()` throws `LimitError` |
+| Messages waiting, each way | 64, and 8 MB | `post()` throws `LimitError` |
 | One message's handling | 10 s | interrupted; a fault |
 
 `limits` of `longshot/worker` says them.

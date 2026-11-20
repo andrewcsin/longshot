@@ -201,10 +201,15 @@ struct ModRt {
     int raw_data;           /* its manifest holds romfs.read or memory.read: no value of it reaches a mod with the net */
     int cancel;             /* (__atomic) set from another thread: the running callback is interrupted (a worker stopped) */
     char last_fault[256];   /* what its last fault was (worker.c tells the mod) */
+    struct ModRt *fault_to; /* while one of its exports is called: the caller, which its faults are charged to */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
 ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap);
+/* What the host keeps for a mod outside its interpreter (queued calls and events, worker messages), charged to its heap's
+   counter: 1, or 0 when there is no room (nothing charged) */
+int modrt_heap_charge(ModRtHeap *h, size_t n);
+void modrt_heap_uncharge(ModRtHeap *h, size_t n);
 /* The same for a worker of parent (host/modapi/worker.c): context LSAPI_CONTEXT_WORKER, no grants, its allocations
    charged to the parent's heap. Made on the worker's thread; the parent outlives it */
 ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_cap);

@@ -23,6 +23,10 @@ int modrt_sites_built(const char *id, const char *hash, char *why, size_t cap) {
 }
 int modrt_loads(const char *id) { (void)id; return 0; }
 void modrt_start(void) {}
+int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
+    (void)id; (void)romfs_dir; (void)cache_dir; (void)out; (void)cap;
+    return 0;
+}
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {
     (void)id;
     if (detail_cap) detail[0] = 0;

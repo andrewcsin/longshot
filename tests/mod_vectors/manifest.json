@@ -2370,6 +2370,102 @@
      "net:wss://o29.example.org"
     ]
    }
+  },
+  {
+   "name": "a content module and no entry (it adds content; no script runs)",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "multiplayer": "all",
+    "content": "content.js",
+    "permissions": [
+     "content.add"
+    ]
+   }
+  },
+  {
+   "name": "a content module beside an entry",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "multiplayer": "all",
+    "content": "content.js",
+    "entry": "main.js",
+    "permissions": [
+     "content.add",
+     "items.grant"
+    ]
+   }
+  },
+  {
+   "name": "a content module without a runtime",
+   "valid": false,
+   "field": "content",
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "content": "content.js",
+    "permissions": [
+     "content.add"
+    ]
+   }
+  },
+  {
+   "name": "a content module that is not a .js or .mjs file",
+   "valid": false,
+   "field": "content",
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "multiplayer": "all",
+    "content": "content.ts",
+    "permissions": [
+     "content.add"
+    ]
+   }
+  },
+  {
+   "name": "a content module without content.add",
+   "valid": false,
+   "field": "content",
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "multiplayer": "all",
+    "content": "content.js",
+    "entry": "main.js"
+   }
+  },
+  {
+   "name": "content.add cannot be local",
+   "valid": false,
+   "field": "multiplayer",
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "content": "content.js",
+    "permissions": [
+     "content.add"
+    ]
+   }
   }
  ]
 }

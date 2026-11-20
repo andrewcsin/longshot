@@ -103,6 +103,7 @@ char *mod_setting_json_of(const ModSetting *s, const struct ModJson *v);
 
 typedef struct {
     char *id, *name, *license, *runtime, *entry, *default_language;
+    char *content;                /* the content module (spec 6.2: host/modapi/content.c), a path inside the mod; NULL none */
     char *author;                 /* who made it, as the Mods tab shows it: NULL when not given */
     ModVersion version;
     int has_api;                  /* api given: */

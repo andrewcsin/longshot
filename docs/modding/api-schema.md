@@ -55,6 +55,8 @@ host/modapi/storage.c, storage.h        longshot/storage (the Store's services):
 host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
                                          update (modrt_writes_apply), the trace
 host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/dev/reference/items.md)
+host/modapi/content.c                    the content stage: a mod's content module run once at the start (context content),
+                                         its plan and outputs cached, longshot/content's services (docs/dev/reference/content.md)
 host/modapi/input.c, camera.c            longshot/input and longshot/camera, game.pause: actions, filters, presses, rumble,
                                          the pointer, the camera override (docs/dev/reference/mods-input.md, docs/dev/reference/camera.md)
 host/modapi/claims.c                     claims at run time (spec 9.8): camera, input.pad; the Mods tab's note
@@ -155,6 +157,11 @@ members are the module's exports, the same objects `import game from "longshot/g
 their mod's own files (`host/modapi/runtime.c`'s module normalizer); their context is `worker`, so the thunks refuse every
 function whose `contexts` does not name it.
 
+**The content module** (spec 6.2, [content.md](content.md)) imports only `"longshot"`, `"longshot/log"`,
+`"longshot/content"` and its mod's own files; its context is `content`, the only one `longshot/content`'s functions name
+(and `longshot/content` is refused in the other two). Its namespace's `ts_types` (a string of TypeScript in its
+`[namespace]`) declares the shapes its `value` arguments take, beside the module's members in `longshot.d.ts`.
+
 **Another mod's exports** are imported as `"mod:<owner>/<name>"` (spec 9.8): not a module of the schema but the callee's
 manifest's `exports`, each an async function ([mods together](mods-together.md)).
 
@@ -204,7 +211,7 @@ doc = "The game's flags, by name. ..."
 name = "get"
 since = "0.1"
 permission = "state.read"          # or "none"
-contexts = ["mod"]                 # only longshot and log may add "worker" (spec 7.4)
+contexts = ["mod"]                 # only longshot and log may add "worker" and "content"; content's are ["content"]
 doc = "A flag's value. A flag that is a switch reads 0 or 1."
 params = [{ name = "name", type = "string", doc = "The flag's name from the name list." }]
 returns = { type = "int", doc = "Its value now." }
@@ -685,6 +692,7 @@ return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The
 | 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../dev/reference/actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../dev/reference/hooks.md#inline-data-rules)); `rewards` **in** (a namespace with its own `add`, its `Rule` handles beside the damage rules', under the claim `items.rewards`: [rules.md](rules.md#rewards)); `actorLife` later |
 | 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
+| 6.2 | `content` (`longshot/content`), context `content` | `content.add` | M5 piece 6 | **In** ([content.md](content.md), [docs/dev/reference/content.md](../dev/reference/content.md)): the first context besides `mod` and `worker`, whose functions are callable only there (`generate.py` refuses another), each taking one structured `value` (its shape in the namespace's `ts_types`, TypeScript the module declares) and returning a game name; `content.read` and `content.patch` (registering typed patches from the mod's script) later |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` **in** for life and position (`setLife`, `setPosition`: methods of `Actor` with `method = true`, answering a `bool` at the call, made at the actor's own update: [actors.md](actors.md#writes)); spawning is not offered ([docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)) |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | **In** ([input.md](input.md)): handles that the mod releases, and the first [filter](#filters); the filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | **In** ([camera.md](camera.md)). Spec 12.4's `camera.control`, named for what it changes as `state.write` is |

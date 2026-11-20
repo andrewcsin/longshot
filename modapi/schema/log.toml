@@ -12,7 +12,7 @@ are dropped and counted, and once the second has passed the log says how many (s
 name = "debug"
 since = "0.1"
 permission = "none"
-contexts = ["mod", "worker"]
+contexts = ["mod", "worker", "content"]
 doc = "A line only shown with dev mode on."
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
 
@@ -20,7 +20,7 @@ params = [{ name = "parts", type = "value", variadic = true, doc = "What to prin
 name = "info"
 since = "0.1"
 permission = "none"
-contexts = ["mod", "worker"]
+contexts = ["mod", "worker", "content"]
 doc = "An ordinary line."
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
 
@@ -28,7 +28,7 @@ params = [{ name = "parts", type = "value", variadic = true, doc = "What to prin
 name = "warn"
 since = "0.1"
 permission = "none"
-contexts = ["mod", "worker"]
+contexts = ["mod", "worker", "content"]
 doc = "Something the player or the author should look at."
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
 
@@ -36,6 +36,6 @@ params = [{ name = "parts", type = "value", variadic = true, doc = "What to prin
 name = "error"
 since = "0.1"
 permission = "none"
-contexts = ["mod", "worker"]
+contexts = ["mod", "worker", "content"]
 doc = "Something went wrong in the mod. It does not stop the mod: a thrown exception does that (spec 7.5)."
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]

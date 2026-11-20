@@ -499,8 +499,10 @@ def load():
             fail(where, "unknown permission '%s' (declare it in api.toml, or 'none')" % f["permission"])
         if not f["contexts"] or set(f["contexts"]) - ctxs:
             fail(where, "contexts must name some of %s" % ", ".join(sorted(ctxs)))
-        if ns not in (ROOT_NS, "log") and f["contexts"] != ["mod"]:   # (an interface's too: its bindings are game data)
-            fail(where, "only longshot and log are callable from a worker (spec 7.4)")
+        if ns == "content" and f["contexts"] != ["content"]:   # (the content stage's own: no game, no frames)
+            fail(where, "content's functions run in the content context only (spec 6.2)")
+        if ns not in (ROOT_NS, "log", "content") and f["contexts"] != ["mod"]:   # (an interface's too: its bindings are game data)
+            fail(where, "only longshot and log are callable from a worker or the content module (spec 7.4, 6.2)")
         params, pseen = [], set()
         for j, p in enumerate(f.get("params", [])):
             pw = "%s param %s" % (where, p.get("name"))
@@ -724,7 +726,7 @@ def load():
         d = raw[fname]
         keys(fname, d, ["namespace"], ["function", "event", "constant", "filter"]
              + (list(WRITE_TABLES) if ns == WRITES_NS else []))
-        keys(fname + " [namespace]", d["namespace"], ["name", "since", "doc"], ["module", "implements"])
+        keys(fname + " [namespace]", d["namespace"], ["name", "since", "doc"], ["module", "implements", "ts_types"])
         if d["namespace"]["name"] != ns:
             fail(fname, "[namespace] name must be '%s'" % ns)
         for part in ns.split("."):
@@ -745,7 +747,10 @@ def load():
         out = {"name": ns, "module": module, "parent": parent, "member": ns.split(".")[-1],
                "since": d["namespace"]["since"], "doc": text(fname + ".doc", d["namespace"]["doc"]),
                "functions": [], "events": [], "constants": [], "filters": [],
-               "implements": d["namespace"].get("implements")}
+               "implements": d["namespace"].get("implements"),
+               # (TypeScript the module declares beside its members, for the shapes its `value` arguments take: the
+               #  bindings check those as JSON, docs/modding/<guide> says them)
+               "ts_types": text(fname + ".ts_types", d["namespace"]["ts_types"]) if "ts_types" in d["namespace"] else None}
         seen = set(n.split(".")[-1] for n in ns_names if "." in n and n.rsplit(".", 1)[0] == ns)
         if ns == ROOT_NS:
             seen |= {e["name"] for e in s["errors"]}
@@ -2786,6 +2791,9 @@ def emit_dts(s):
             for c in n["constants"]:
                 ts_type_names(c["type"], names)
         collect(ns)
+        if ns.get("ts_types"):   # (the shared types its own declarations name)
+            code = re.sub(r"/\*.*?\*/", "", ns["ts_types"], flags=re.S)
+            names.update(w_ for w_ in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code) if w_ in root_types)
         children = [n for n in s["namespaces"] if n["parent"] == ns["name"]]
         for c in children:
             collect(c)
@@ -2793,6 +2801,8 @@ def emit_dts(s):
         w('declare module %s {\n' % json.dumps(m["name"]))
         if names:
             w('%simport type { %s } from "longshot";\n\n' % (ind, ", ".join(sorted(names))))
+        if ns.get("ts_types"):
+            w("".join(ind + line + "\n" if line else "\n" for line in ns["ts_types"].strip("\n").split("\n")) + "\n")
 
         def members(n, indent):
             for c in n["constants"]:

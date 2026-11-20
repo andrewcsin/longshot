@@ -645,7 +645,7 @@ static int can_start(Row *r) {
         set_state(r, ROW_CANNOT, "its runtime \"%s\" is not one this Longshot runs (\"js\")", m->runtime);
         return 0;
     }
-    if (!m->entry || !*m->entry) {
+    if ((!m->entry || !*m->entry) && !m->content) {
         set_state(r, ROW_CANNOT, "mod.json names no \"entry\" module");
         return 0;
     }
@@ -742,6 +742,12 @@ static int prepare(Row *r) {
         set_state(r, ROW_CANNOT, "%s", why);
         hos_log_at(MODRT_LOG_WARN, "mods: %s: not started: %s", r->id, why);
         return 0;
+    }
+    if (!m->entry) {   /* (longshot) a content module and no script: its content is added at the start (content.c), nothing runs */
+        set_state(r, ROW_CONTENT, NULL);
+        hos_log_at(MODRT_LOG_INFO, "mods: %s %u.%u.%u: loads (its content module only: %s)", r->id, m->version.major,
+                   m->version.minor, m->version.patch, m->content);
+        return 1;
     }
     set_state(r, ROW_PENDING, NULL);
     npending++;
@@ -912,6 +918,19 @@ int modrt_content_root(const char *id, const char *permission, char *out, size_t
         }
     }
     return snprintf(out, cap, "%s", r->root) < (int)cap;
+}
+
+/* (longshot) A loading mod whose content module may run (host/modapi/content.c): its manifest names one, and the player
+   granted it everything it requires (content.add among it), checked as for its script's start. 1 with its folder, its
+   manifest and its grants */
+int modrt_content_ready(const char *id, char *root, size_t cap, const ModManifest **man, uint32_t *grants) {
+    Row *r = row_of(id);
+    if (!r || !r->chosen || !r->chosen->man.content || !modrt_loads(id)) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if ((s != ROW_PENDING && s != ROW_CONTENT) || !r->root[0] || !(r->start_grants >> LSAPI_PERM_CONTENT_ADD & 1u)) return 0;
+    *man = &r->chosen->man;
+    *grants = r->start_grants;
+    return snprintf(root, cap, "%s", r->root) < (int)cap;
 }
 
 /* ---- running: the acquire phase ---- */

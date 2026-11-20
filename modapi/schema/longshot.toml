@@ -17,7 +17,7 @@ doc = """Which API, which Longshot and which game build are running: the same, f
 name = "has"
 since = "0.1"
 permission = "none"
-contexts = ["mod", "worker"]
+contexts = ["mod", "worker", "content"]
 doc = """Whether a feature exists in this game build: a namespace (`game.flags`), a function or an event \
 (`game.flags.get`, `game.frame`) or a record's field (`player.state.life`). A named hook can be missing on one game \
 build until its site is mapped, so one mod can support several builds. A name this API version does not have is \

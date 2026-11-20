@@ -10,6 +10,7 @@
    actor that is gone stays stale (info() null, alive() false) whatever later takes its slot. Snapshots are copied out of
    the service's list into a frame's buffer the call's result points at (valid until the next call, as the bindings
    copy it into the script's own objects at once). */
+#include "modrt.h"
 #include "modrt_internal.h"
 
 #include <math.h>
@@ -227,6 +228,15 @@ static int keep_query(Answer *a, const lsapi_actor_query *q) {
 }
 
 lsapi_status lsapi_impl_actors_list(lsapi_ctx *ctx, const lsapi_actor_query *q, lsapi_actor_info_list *out) {
+    /* (longshot) a mod's actor by its id ("owner/name:id", ":id" its own): its game name (host/modapi/content.c) */
+    static char named[64];
+    lsapi_actor_query by_name;
+    if (q->has_type && memchr(q->type.ptr, ':', q->type.len) &&
+        modrt_content_resolve(ctx->mod->id, q->type.ptr, q->type.len, named, sizeof named)) {
+        by_name = *q;
+        by_name.type = (lsapi_str){named, strlen(named)};
+        q = &by_name;
+    }
     const lsapi_status st = checked(ctx, q);
     if (st != LSAPI_OK) return st;
     snapshots();

@@ -29,6 +29,7 @@ import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
+import { DEFAULT_ROMFS, FakeContentStage } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
@@ -173,7 +174,12 @@ export function readManifest(modDir) {
   const system = isSystemFolder(modDir, manifest.id);
   if (manifest.runtime !== "js")
     problems.push(`"runtime" must be "js" for a mod with a script`);
-  if (typeof manifest.entry !== "string" || !/\.m?js$/.test(manifest.entry))
+  if (manifest.content !== undefined && (typeof manifest.content !== "string" || !/\.m?js$/.test(manifest.content)))
+    problems.push(`"content" must name the mod's content module, such as "content.js" (spec 6.2)`);
+  else if (manifest.content !== undefined && !(manifest.permissions ?? []).includes("content.add"))
+    problems.push(`a content module needs "content.add" in "permissions"`);
+  if ((manifest.entry !== undefined || manifest.content === undefined)
+      && (typeof manifest.entry !== "string" || !/\.m?js$/.test(manifest.entry)))
     problems.push(`"entry" must name the mod's JavaScript module, such as "main.js"`);
   // (checked before a line of the mod is read, as the game's resolver does: a mismatch is said as one, never as an
   //  import that fails to link)
@@ -253,6 +259,8 @@ export class FakeGame {
    * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that
    *                                     build; false for one without it (hideGameHud throws NotAvailableError)
    * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
+   * @param {object} [options.romfs]    the fake RomFS the content stage's outputs name and are checked against
+   *                                     (lib/fake-content.js DEFAULT_ROMFS: { mals, tables, actors, maps })
    */
   constructor(options = {}) {
     /** (a mod addMod added: the game it runs in, whose world it shares) */
@@ -362,6 +370,10 @@ export class FakeGame {
     this._permChanges = [];
     /** Dev mode: dev.enabled(), dev.keep's values across hotReload(), and how many reloads */
     this.devMode = options.dev ?? false;
+    /** The content stage (spec 6.2; lib/fake-content.js): the fake RomFS, and what the mod's content module declared and
+     *  the files made of it, after start(): { names, results, plan, outputs, problems, error } (null: no content module) */
+    this.romfs = { ...DEFAULT_ROMFS, ...(options.romfs ?? {}) };
+    this.content = null;
     this._kept = new Map();
     this.reloads = 0;
     /** Stopped by turnOff() (the Mods tab's switch while the game runs), not by its faults */
@@ -1050,6 +1062,12 @@ export class FakeGame {
       const target = path.join(from, specifier);
       return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
     };
+    if (this.manifest.content !== undefined) {   // (the content stage: once, before the entry, as the game runs it: a
+      if (this.content === null)                  //  reload runs the entry again, not the content module)
+        await this._runContent();
+      if (this.manifest.entry === undefined)
+        return this;
+    }
     let entryFile = path.join(this.modDir, this.manifest.entry);
     if (typescript) {
       const source = sourceOfBuilt(this.modDir, entryFile);
@@ -2094,8 +2112,46 @@ export class FakeGame {
     return a ? this._actorSnapshot(a) : null;
   }
 
+  // The content stage (lib/fake-content.js): the mod's content module run in its own realm, its declarations named and
+  // made into files. Not granted content.add: the game does not run it (the mod waits for the grant)
+  async _runContent() {
+    if (!this.granted.has("content.add")) {
+      this.content = { names: {}, results: [], plan: null, outputs: {}, problems: [], error: "content.add is not granted" };
+      return;
+    }
+    const stage = new FakeContentStage(this, makeRealm, schema, memberName, FUNCTIONS);
+    try {
+      const plan = await stage.run(inside, RUN_LIMIT_MS);
+      this.content = {
+        names: Object.fromEntries(plan.decls.filter((d) => d.kind === "item" || d.kind === "actor").map((d) => [d.id, d.name])),
+        results: plan.decls.map((d) => ({ kind: d.kind, id: d.id, name: d.name })),
+        plan: plan.plan(), outputs: plan.outputs(this.romfs), problems: plan.problems(this.romfs), error: null };
+    } catch (err) {
+      this.content = { names: {}, results: [], plan: null, outputs: {}, problems: [], error: err.message };
+      this._fault("the content module", { name: "Error", message: err.message, stack: "" });
+      this._throwNewFaults();
+    }
+  }
+
+  // content.*() from the mod's own script never reaches here (its context is "content"); the stage declares directly
+  _contentDeclare(kind) {
+    throw new ApiError("ContextError", `longshot/content ${kind}(): only the mod's content module declares content`);
+  }
+
+  // A mod's content by its id, "owner/name:id" (":id": this mod's own), as its game name; any other text as it is
+  _contentName(item) {
+    const at = typeof item === "string" ? item.indexOf(":") : -1;
+    if (at < 0)
+      return item;
+    const mod = at === 0 ? this.manifest.id : item.slice(0, at);
+    const games = [this, ...(this._world ?? this)._t.mods];
+    const owner = games.find((g) => g instanceof FakeGame && g.manifest?.id === mod);
+    return owner?.content?.names?.[item.slice(at + 1)] ?? item;
+  }
+
   // items.grant(item, { count, key }) (host/modapi/items.c): queued, or known when a grant with the key was made before
   _grantItem(item, { count = 1, key } = {}) {
+    item = this._contentName(item);
     itemName(item);
     if (count < 1 || count > 999)
       throw new ApiError("ArgumentError", `count: 1 to 999, not ${count}`);

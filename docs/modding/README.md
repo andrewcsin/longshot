@@ -25,6 +25,8 @@ For script mod authors:
 - [Mods' UI](ui.md): components in TSX, the elements, hooks, the HUD, windows, the settings page and slots, style,
   performance, and testing a UI in the fake game.
 - [Items](items.md): checks, items reaching the inventory, and giving items, for trackers and multiworld clients.
+- [Content](content.md): adding to the game: new items, actors, models, placements in maps and texts, declared by a
+  content module once at the start and made of the player's own game files.
 - [Settings](settings.md): a mod's declared settings in `mod.json`, drawn by the game in the Mods tab, read and heard
   with `longshot/settings`, typed by `longshot-mod types`, kept per scope.
 - [When the player turns your mod off](lifecycle.md): script mods switched in the Mods tab while the game runs,

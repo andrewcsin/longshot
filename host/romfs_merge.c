@@ -3,7 +3,9 @@
    operations on keys, folded over the base in load order"). */
 #include "hos.h"
 #include "byml.h"
+#include "mod_content.h"
 #include "mod_patch.h"
+#include "mod_text.h"
 #include "modcache.h"
 #include "restbl.h"
 #include "romfs_layers.h"
@@ -256,6 +258,27 @@ static void patch_hash(Patch *pt) {
     if (!pt->hashed) pt->hashed = modcache_hash(pt->host, pt->size, pt->mtime, &pt->hash) ? 1 : -1;
 }
 
+/* ---- (longshot) new packs of the content stage (romfs_content_pack) */
+typedef struct { char *spec, *dir; int layer, done; } NewPack;
+static NewPack *new_packs;
+static int nnew_packs;
+
+void romfs_content_pack(const char *spec_host, const char *dir, int layer) {
+    NewPack *g = (NewPack *)realloc(new_packs, sizeof *g * (size_t)(nnew_packs + 1));
+    if (!g) return;
+    new_packs = g;
+    NewPack *np = &new_packs[nnew_packs];
+    memset(np, 0, sizeof *np);
+    if (!(np->spec = copy_str(spec_host)) || !(np->dir = copy_str(dir))) {
+        free(np->spec), free(np->dir);
+        return;
+    }
+    for (char *q = np->spec; *q; q++) if (*q == '\\') *q = '/';
+    for (char *q = np->dir; *q; q++) if (*q == '\\') *q = '/';
+    np->layer = layer;
+    nnew_packs++;
+}
+
 /* ---- the archives members and patches go into */
 typedef struct {
     const char *key, *rel;   /* (the archive's RomFS path in lower case, and as spelled) */
@@ -325,8 +348,11 @@ static void op_failed(int use, int op, const char *why, void *ctx) {
 
 /* bytes (a BYML document) with the patches pats[0..n) applied in their order: the document written again (malloc'd),
    NULL when nothing of them applied or it cannot be read; res[i] each patch's: 'a' all its ops, 'p' some, 'f' none */
+static uint8_t *text_patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
+                             size_t *out_n);
 static uint8_t *patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
                         size_t *out_n) {
+    if (n && pats[0]->patch.kind == MOD_PATCH_TEXTS) return text_patched(bytes, len, pats, n, rel, pc, res, out_n);
     Byml doc;
     const char *why = NULL;
     memset(res, 'f', (size_t)n);
@@ -353,6 +379,33 @@ static uint8_t *patched(const uint8_t *bytes, size_t len, Patch **pats, int n, c
     free(uses);
     byml_free(&doc);
     return out;
+}
+
+/* the same for a text archive (bytes: a decompressed SARC) and its texts patches (mod_text.h), each applied on what the ones
+   before it made; a patch of another kind in the group does not apply to it */
+static uint8_t *text_patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
+                             size_t *out_n) {
+    uint8_t *cur = NULL;
+    size_t cur_n = len;
+    memset(res, 'f', (size_t)n);
+    for (int i = 0; i < n; i++) {
+        if (pats[i]->patch.kind != MOD_PATCH_TEXTS) {
+            if (pc->failures++ < FAIL_LINES) hos_log("mods: %s (%s): %s is a text archive: only texts patches apply to it", pats[i]->file,
+                                                     name_of(pats[i]->layer), rel);
+            continue;
+        }
+        const ModPatchUse use = {&pats[i]->patch, pats[i]->layer};
+        Patch *one[1] = {pats[i]};
+        FailCtx f1 = {one, rel, pc};
+        int done = 0;
+        size_t made_n = 0;
+        uint8_t *made = mod_text_apply(cur ? cur : bytes, cur ? cur_n : len, &use, 1, op_failed, &f1, &done, &made_n);
+        res[i] = done == pats[i]->patch.nops ? 'a' : done ? 'p' : 'f';
+        if (made) free(cur), cur = made, cur_n = made_n;
+        else res[i] = 'f';
+    }
+    *out_n = cur_n;
+    return cur;
 }
 
 /* what one patch came to ('a', 'p', 'f', 'w': a lower mod's whole file), in its counts */
@@ -801,9 +854,92 @@ static void read_patches(int (*game_file)(const char *, char *, size_t), int *ba
     }
 }
 
+/* a content pack's component patch, by its path in the stage's folder (mod_content_pack's read) */
+static char *pack_part(const char *rel, size_t *n, void *ctx) {
+    char path[MAX_PATH];
+    if (strstr(rel, "..") || (size_t)snprintf(path, sizeof path, "%s/%s", (const char *)ctx, rel) >= sizeof path) return NULL;
+    return (char *)read_whole(path, n, MOD_PATCH_MAX);
+}
+
+#define CONTENT_PACK_RECORD "longshot content pack 1"
+/* one new pack made (or found made) and served: 1, 0 when its copied actor's pack is not served yet (another new pack's,
+   made later) or it failed (said) */
+static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, size_t), PutCount *pc, int last_round) {
+    size_t sn = 0;
+    char *spec = (char *)read_whole(np->spec, &sn, 1 << 20), name[MOD_CONTENT_NAME], from[MOD_CONTENT_NAME];
+    if (!spec || !mod_content_pack_names(spec, sn, name, sizeof name, from, sizeof from)) {
+        hos_log("mods: %s: content: %s is not a pack spec", name_of(np->layer), np->spec);
+        free(spec);
+        return np->done = 1, 0;
+    }
+    char rel[MAX_PATH], key[MAX_PATH], from_rel[MAX_PATH], from_key[MAX_PATH], base_host[MAX_PATH], path[MAX_PATH], why[300];
+    snprintf(rel, sizeof rel, "Pack/Actor/%s.pack.zs", name);
+    snprintf(from_rel, sizeof from_rel, "Pack/Actor/%s.pack.zs", from);
+    romfs_key(rel, key, sizeof key), romfs_key(from_rel, from_key, sizeof from_key);
+    const RomfsPath *p = romfs_find(from_key);
+    const RomfsCopy *top = p ? romfs_top(p) : NULL;
+    if (p && p->made) snprintf(base_host, sizeof base_host, "%s", p->made);
+    else if (top && !p->is_dir) snprintf(base_host, sizeof base_host, "%s", top->host);
+    else if (!game_file(from_rel, base_host, sizeof base_host)) {
+        if (last_round || !strstr(from, "_M")) {
+            hos_log("mods: %s: content: %s copies %s, which has no pack (Pack/Actor/%s.pack.zs): it is not added",
+                    name_of(np->layer), name, from, from);
+            np->done = 1;
+        }
+        free(spec);
+        return 0;
+    }
+    for (char *q = base_host; *q; q++) if (*q == '\\') *q = '/';
+    uint64_t h = 0, sz = 0, k = modcache_mix(MODCACHE_HASH0, CONTENT_PACK_RECORD, sizeof CONTENT_PACK_RECORD);
+    k = modcache_mix64(k, MOD_CONTENT_VERSION);
+    k = modcache_mix(modcache_mix(k, key, strlen(key) + 1), spec, sn);
+    if (!modcache_hash_path(base_host, &h, &sz)) {
+        hos_log("mods: %s: content: %s cannot be read: %s is not added", name_of(np->layer), from_rel, name);
+        free(spec);
+        return np->done = 1, 0;
+    }
+    k = modcache_mix64(k, h);
+    for (const char *line = spec; line && *line;) {   /* (each component's patch, by its bytes) */
+        const char *end = strchr(line, '\n');
+        if (!strncmp(line, "component ", 10)) {
+            const char *sp = memchr(line + 10, ' ', (size_t)((end ? end : line + strlen(line)) - line - 10));
+            char part[MAX_PATH];
+            if (sp) {
+                snprintf(part, sizeof part, "%.*s", (int)((end ? end : line + strlen(line)) - sp - 1), sp + 1);
+                size_t pn = 0;
+                char *bytes = pack_part(part, &pn, np->dir);
+                k = bytes ? modcache_mix(k, bytes, pn) : modcache_mix64(k, 0);
+                free(bytes);
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    const char *leaf = strrchr(rel, '/') + 1;
+    int ok = modcache_made(k, leaf, path, sizeof path, NULL, 0);
+    if (ok) {
+        pc->cached++;
+    } else {
+        size_t bn = 0, out_n = 0;
+        uint8_t *base = hos_zs_read(base_host, &bn, PART_MAX), *out = NULL;
+        if (!base) snprintf(why, sizeof why, "%s cannot be decompressed", from_rel);
+        else ok = mod_content_pack(base, bn, spec, sn, pack_part, np->dir, &out, &out_n, why, sizeof why);
+        if (ok && !(ok = modcache_put(k, leaf, out, out_n, NULL, path, sizeof path))) snprintf(why, sizeof why, "it cannot be written");
+        if (!ok) hos_log("mods: %s: content: %s (a copy of %s) is not added: %s", name_of(np->layer), name, from, why);
+        pc->made += ok;
+        free(base), free(out);
+    }
+    free(spec);
+    np->done = 1;
+    if (!ok) return 0;
+    RomfsPath *served = romfs_path(key, rel);
+    if (served) romfs_made(served, path);
+    pc->files++;
+    return 1;
+}
+
 void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, int (*game_file)(const char *rel, char *out, size_t cap)) {
     layer_names = names, nlayer_names = nlayers;
-    if (!nparts && !npatches) return;
+    if (!nparts && !npatches && !nnew_packs) return;
     const int64_t t0 = hos_now_ns();
     int bad_lines = 0;
     read_patches(game_file, &bad_lines);
@@ -922,6 +1058,21 @@ void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, i
         put_one(apps[i].key, apps[i].rel, pick, n, pats, np, game_file, &pc);
     }
     if (pc.clashes > CLASH_LINES) hos_log("mods: pack members: and %d more members several mods put in", pc.clashes - CLASH_LINES);
+    {   /* (longshot) the content stage's new packs, once every member and patch is in their copied packs. One copying another
+           new pack's actor waits for it: a round each, until a round makes none */
+        int made_packs = 0;
+        for (int round = 0, progress = 1; progress && round <= nnew_packs; round++) {
+            progress = 0;
+            for (int i = 0; i < nnew_packs; i++)
+                if (!new_packs[i].done) {
+                    const int r = content_pack_one(&new_packs[i], game_file, &pc, round == nnew_packs);
+                    made_packs += r, progress |= new_packs[i].done;
+                }
+        }
+        for (int i = 0; i < nnew_packs; i++)   /* (what waited on a pack never made) */
+            if (!new_packs[i].done) content_pack_one(&new_packs[i], game_file, &pc, 1);
+        if (nnew_packs) hos_log("mods: content: %d new actors' packs of %d served", made_packs, nnew_packs);
+    }
     for (int i = 0; i < nconflicts; i++) {   /* (now that each patch's result is known) */
         conflict_said(&conflicts[i], &conflict_lines);
         free(conflicts[i].path);

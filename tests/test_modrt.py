@@ -58,7 +58,7 @@ def build(cc, out):
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/gfx.c", "host/modapi/recipes.c",
             "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
-            "host/modapi/memory.c", "host/modapi/hooks.c",
+            "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/content.c", "host/mod_content.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)

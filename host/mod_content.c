@@ -1,0 +1,738 @@
+/* (longshot) The content stage's declarations, names and outputs: host/mod_content.h has the rules. */
+#include "mod_content.h"
+#include "mod_json.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- names */
+static uint32_t fnv32(const char *s) {
+    uint32_t h = 0x811c9dc5u;
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 0x01000193u;
+    return h;
+}
+static uint64_t fnv64_part(uint64_t h, const char *s) {   /* (the text and a NUL after it) */
+    for (;; s++) {
+        h = (h ^ (unsigned char)*s) * 0x100000001b3ull;
+        if (!*s) return h;
+    }
+}
+
+void mod_content_word(const char *mod_id, char *out) { snprintf(out, 10, "M%08x", (unsigned)fnv32(mod_id)); }
+
+uint64_t mod_content_place_hash(const char *mod_id, const char *file, const char *id) {
+    uint64_t h = fnv64_part(0xcbf29ce484222325ull, "longshot content place");
+    return fnv64_part(fnv64_part(fnv64_part(h, mod_id), file), id);
+}
+
+int mod_content_id_ok(const char *id) {
+    const size_t n = id ? strlen(id) : 0;
+    if (!n || n > MOD_CONTENT_ID || !((id[0] >= 'A' && id[0] <= 'Z') || (id[0] >= 'a' && id[0] <= 'z'))) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((id[i] >= 'A' && id[i] <= 'Z') || (id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9'))) return 0;
+    return 1;
+}
+
+/* a game actor's or file's name part: letters, digits and '_', 1 to 63 bytes */
+static int game_name_ok(const char *s) {
+    const size_t n = s ? strlen(s) : 0;
+    if (!n || n >= MOD_CONTENT_NAME) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_')) return 0;
+    return 1;
+}
+
+/* ---- the declarations */
+enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_COUNT };
+static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text"};
+
+typedef struct {
+    int kind;
+    char id[MOD_CONTENT_ID + 1];
+    char name[MOD_CONTENT_NAME];   /* its result: a game name, a placement id, a label */
+    char *def;                     /* its JSON text, as given */
+    size_t len;
+    ModJson *json;
+} Decl;
+
+struct ModContent {
+    char *mod, *lang;
+    char word[10];
+    Decl *v;
+    int n, cap;
+};
+
+ModContent *mod_content_new(const char *mod_id, const char *default_language) {
+    ModContent *c = (ModContent *)calloc(1, sizeof *c);
+    if (!c) return NULL;
+    c->mod = strdup(mod_id ? mod_id : "");
+    c->lang = strdup(default_language ? default_language : "");
+    if (!c->mod || !c->lang) {
+        mod_content_free(c);
+        return NULL;
+    }
+    mod_content_word(c->mod, c->word);
+    return c;
+}
+
+void mod_content_free(ModContent *c) {
+    if (!c) return;
+    for (int i = 0; i < c->n; i++) free(c->v[i].def), mod_json_free(c->v[i].json);
+    free(c->v), free(c->mod), free(c->lang);
+    free(c);
+}
+
+int mod_content_count(const ModContent *c) { return c ? c->n : 0; }
+int mod_content_entry(const ModContent *c, int i, const char **kind, const char **id, const char **name) {
+    if (!c || i < 0 || i >= c->n) return 0;
+    if (kind) *kind = kinds[c->v[i].kind];
+    if (id) *id = c->v[i].id;
+    if (name) *name = c->v[i].name;
+    return 1;
+}
+
+static int say(char *why, size_t cap, const char *fmt, ...) {
+    if (why && cap) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(why, cap, fmt, ap);
+        va_end(ap);
+    }
+    return 0;
+}
+
+static const Decl *find_decl(const ModContent *c, int kind, const char *by_name) {   /* kind -1: an item or an actor */
+    for (int i = 0; i < c->n; i++)
+        if ((kind < 0 ? c->v[i].kind <= K_ACTOR : c->v[i].kind == kind) && !strcmp(c->v[i].name, by_name)) return &c->v[i];
+    return NULL;
+}
+
+/* every key of obj one of known (NULL-terminated): 1, or 0 with why naming the first other */
+static int only(const ModJson *obj, const char *const *known, const char *what, char *why, size_t cap) {
+    for (const ModJson *m = obj->child; m; m = m->next) {
+        int ok = 0;
+        for (const char *const *k = known; *k && !ok; k++) ok = !strcmp(m->key, *k);
+        if (!ok) return say(why, cap, "%s has the field \"%.40s\", which it does not take", what, m->key);
+    }
+    return 1;
+}
+
+static const char *str_field(const ModJson *obj, const char *key) {
+    const ModJson *v = mod_json_get(obj, key);
+    return v && v->type == MOD_JSON_STRING ? v->str : NULL;
+}
+
+/* a localized text: a string, or an object of language: string */
+static int localized_ok(const ModJson *v, const char *what, char *why, size_t cap) {
+    if (!v) return 1;
+    if (v->type == MOD_JSON_STRING && strlen(v->str) > 16384) return say(why, cap, "%s is at most 16384 bytes", what);
+    if (v->type != MOD_JSON_STRING && (v->type != MOD_JSON_OBJECT || !v->count))
+        return say(why, cap, "%s is a string, or an object of language: string", what);
+    for (const ModJson *m = v->child; m; m = m->next) {
+        if (m->type != MOD_JSON_STRING || strlen(m->str) > 16384) return say(why, cap, "%s's \"%.20s\" is not a string of at most 16384 bytes", what, m->key);
+        if (!*m->key || strlen(m->key) > 16) return say(why, cap, "%s has a language \"%.20s\" that is no language's code", what, m->key);
+    }
+    for (const char *p = v->type == MOD_JSON_STRING ? v->str : ""; *p; p++)
+        if ((unsigned char)*p < 0x20 && *p != '\n') return say(why, cap, "%s holds a control character", what);
+    for (const ModJson *m = v->type == MOD_JSON_OBJECT ? v->child : NULL; m; m = m->next)
+        for (const char *p = m->str; *p; p++)
+            if ((unsigned char)*p < 0x20 && *p != '\n') return say(why, cap, "%s holds a control character", what);
+    return 1;
+}
+
+/* an object of path: value (a component's, a row's): each path a JSON pointer's parts */
+static int paths_ok(const ModJson *v, const char *what, char *why, size_t cap) {
+    if (!v) return 1;
+    if (v->type != MOD_JSON_OBJECT) return say(why, cap, "%s is an object of paths and values", what);
+    for (const ModJson *m = v->child; m; m = m->next) {
+        const char *k = m->key[0] == '/' ? m->key + 1 : m->key;
+        if (!*k || strstr(k, "//") || k[strlen(k) - 1] == '/' || strlen(k) > 256)
+            return say(why, cap, "%s's path \"%.60s\" is not a path (parts between '/')", what, m->key);
+        for (const char *p = k; *p; p++)
+            if ((unsigned char)*p < 0x20 || *p == '"' || *p == '\\') return say(why, cap, "%s's path \"%.60s\" holds a character a path does not", what, m->key);
+    }
+    return 1;
+}
+
+static const char *const tables[] = {"ActorInfo", "GameActorInfo", "PouchActorInfo"};
+
+static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char *why, size_t cap) {
+    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", NULL};
+    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "name", "description", "getMessage",
+                                             "pouch", NULL};
+    const char *what = item ? "an item" : "an actor";
+    if (!only(d, item ? known_item : known_actor, what, why, cap)) return 0;
+    const char *from = str_field(d, "from"), *id = str_field(d, "id"), *model = str_field(d, "model");
+    if (!from || !game_name_ok(from)) return say(why, cap, "%s's \"from\" names the actor it copies (letters, digits and _)", what);
+    if (mod_json_get(d, "model") && (!model || !find_decl(c, K_MODEL, model)))
+        return say(why, cap, "%s's \"model\" is a model's name that content.model gave, declared before it", what);
+    /* its category: what it copies' first part */
+    char cat[MOD_CONTENT_NAME];
+    const char *us = strchr(from, '_');
+    if (us && us > from) snprintf(cat, sizeof cat, "%.*s", (int)(us - from), from);
+    else snprintf(cat, sizeof cat, "Mod");
+    if (strlen(cat) + 1 + 9 + 1 + strlen(id) >= MOD_CONTENT_NAME)
+        return say(why, cap, "%s's name would be over 63 bytes: a shorter id (the actor it copies starts \"%s_\")", what, cat);
+    if (snprintf(name, MOD_CONTENT_NAME, "%s_%s_%s", cat, c->word, id) >= MOD_CONTENT_NAME) return say(why, cap, "%s's name is too long", what);
+    const ModJson *params = mod_json_get(d, "params"), *rows = mod_json_get(d, "rows");
+    if (params && params->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"params\" is an object of components", what);
+    for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
+        if (!game_name_ok(m->key) || strchr(m->key, '_')) return say(why, cap, "%s's params: \"%.40s\" is no component's reference (PouchContentRef)", what, m->key);
+        char w[80];
+        snprintf(w, sizeof w, "%s's params.%.40s", what, m->key);
+        if (!paths_ok(m, w, why, cap)) return 0;
+    }
+    if (rows && rows->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"rows\" is an object of tables", what);
+    for (const ModJson *m = rows ? rows->child : NULL; m; m = m->next) {
+        int known = 0;
+        for (int t = 0; t < 3; t++) known |= !strcmp(m->key, tables[t]);
+        if (!known || (!item && !strcmp(m->key, "PouchActorInfo")))
+            return say(why, cap, "%s's rows: \"%.40s\" is not ActorInfo or GameActorInfo%s", what, m->key, item ? " or PouchActorInfo" : "");
+        char w[80];
+        snprintf(w, sizeof w, "%s's rows.%.40s", what, m->key);
+        if (!paths_ok(m, w, why, cap)) return 0;
+    }
+    if (item) {
+        if (!localized_ok(mod_json_get(d, "name"), "an item's name", why, cap) ||
+            !localized_ok(mod_json_get(d, "description"), "an item's description", why, cap) ||
+            !localized_ok(mod_json_get(d, "getMessage"), "an item's getMessage", why, cap) ||
+            !paths_ok(mod_json_get(d, "pouch"), "an item's pouch", why, cap))
+            return 0;
+        if (mod_json_get(rows, "PouchActorInfo") && mod_json_get(d, "pouch"))
+            return say(why, cap, "an item's pouch row is \"pouch\" or rows.PouchActorInfo, not both");
+    }
+    return 1;
+}
+
+static int file_ok(const char *f) {   /* a path inside the mod's folder: parts between '/', none empty, "." or "..", no '\\' or ':' */
+    if (!f || !*f || *f == '/' || strlen(f) > 400) return 0;
+    for (const char *p = f; *p;) {
+        const size_t n = strcspn(p, "/");
+        if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
+        for (size_t i = 0; i < n; i++)
+            if ((unsigned char)p[i] < 0x20 || p[i] == '\\' || p[i] == ':' || p[i] == '"') return 0;
+        p += n;
+        if (*p == '/' && !*++p) return 0;
+    }
+    return 1;
+}
+static int tail(const char *s, const char *t) {
+    const size_t n = strlen(s), k = strlen(t);
+    return n >= k && !strcmp(s + n - k, t);
+}
+static const char *leaf(const char *p) { return strrchr(p, '/') ? strrchr(p, '/') + 1 : p; }
+
+static int model_ok(ModContent *c, const ModJson *d, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"id", "file", "textures", NULL};
+    if (!only(d, known, "a model", why, cap)) return 0;
+    const char *file = str_field(d, "file");
+    if (!file_ok(file) || !tail(file, ".bfres.zs"))
+        return say(why, cap, "a model's \"file\" is its .bfres.zs file in the mod's folder (\"models/x.bfres.zs\")");
+    const ModJson *tex = mod_json_get(d, "textures");
+    if (tex && (tex->type != MOD_JSON_ARRAY || tex->count > 64)) return say(why, cap, "a model's \"textures\" is a list of at most 64 files");
+    for (const ModJson *t = tex ? tex->child : NULL; t; t = t->next) {
+        if (t->type != MOD_JSON_STRING || !file_ok(t->str) || !tail(t->str, ".bntx.zs"))
+            return say(why, cap, "a model's textures are .bntx.zs files in the mod's folder");
+        if (strncmp(leaf(t->str), c->word, 9) || leaf(t->str)[9] != '_')
+            return say(why, cap, "a model's texture file is named %s_<name>.bntx.zs, so it is no game texture and no other "
+                       "mod's (\"%.60s\")", c->word, leaf(t->str));
+    }
+    snprintf(name, MOD_CONTENT_NAME, "%s_%s", c->word, str_field(d, "id"));
+    return 1;
+}
+
+static int number_list(const ModJson *v, int n) {
+    if (!v || v->type != MOD_JSON_ARRAY || v->count != n) return 0;
+    for (const ModJson *m = v->child; m; m = m->next)
+        if (m->type != MOD_JSON_NUMBER || m->num > 1e7 || m->num < -1e7) return 0;
+    return 1;
+}
+
+static int place_ok(ModContent *c, const ModJson *d, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", NULL};
+    if (!only(d, known, "a placement", why, cap)) return 0;
+    const char *map = str_field(d, "map"), *actor = str_field(d, "actor"), *age = str_field(d, "age"), *layer = str_field(d, "layer");
+    if (!map || !game_name_ok(map)) return say(why, cap, "a placement's \"map\" is a map's name (KokiriForest)");
+    if (!actor || !game_name_ok(actor)) return say(why, cap, "a placement's \"actor\" is an actor's game name");
+    if (strstr(actor, "_M") && !find_decl(c, -1, actor)) {
+        char w[10];
+        const char *at = strstr(actor, "_M");
+        memcpy(w, at + 1, 9), w[9] = 0;
+        int hex = strlen(at) >= 11 && at[10] == '_';
+        for (int k = 1; hex && k < 9; k++) hex = (w[k] >= '0' && w[k] <= '9') || (w[k] >= 'a' && w[k] <= 'f');
+        if (hex && strcmp(w, c->word))
+            return say(why, cap, "a placement's actor \"%.63s\" is another mod's: a mod places its own and the game's", actor);
+    }
+    if (!number_list(mod_json_get(d, "position"), 3)) return say(why, cap, "a placement's \"position\" is [x, y, z]");
+    if (mod_json_get(d, "rotation") && !number_list(mod_json_get(d, "rotation"), 3)) return say(why, cap, "a placement's \"rotation\" is [x, y, z] in degrees");
+    if (mod_json_get(d, "scale") && !number_list(mod_json_get(d, "scale"), 3)) return say(why, cap, "a placement's \"scale\" is [x, y, z]");
+    const ModJson *params = mod_json_get(d, "params");
+    if (params && params->type != MOD_JSON_OBJECT) return say(why, cap, "a placement's \"params\" is an object (its Dynamic)");
+    if (mod_json_get(d, "age") && (!age || (strcmp(age, "child") && strcmp(age, "adult") && strcmp(age, "both"))))
+        return say(why, cap, "a placement's \"age\" is \"child\", \"adult\" or \"both\"");
+    if (mod_json_get(d, "layer") && (!layer || (strcmp(layer, "dynamic") && strcmp(layer, "static"))))
+        return say(why, cap, "a placement's \"layer\" is \"dynamic\" or \"static\"");
+    char file[200];
+    snprintf(file, sizeof file, "Banc/%s/%s_%s_%s.bcett.byml.zs", map, map, age && !strcmp(age, "adult") ? "Adult" : "Child",
+             layer && !strcmp(layer, "static") ? "Static" : "Dynamic");
+    snprintf(name, MOD_CONTENT_NAME, "0x%016llx", (unsigned long long)mod_content_place_hash(c->mod, file, str_field(d, "id")));
+    return 1;
+}
+
+static int text_ok(const ModJson *d, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"file", "label", "text", NULL};
+    if (!only(d, known, "a text", why, cap)) return 0;
+    const char *file = str_field(d, "file"), *label = str_field(d, "label");
+    if (!file || !file_ok(file) || !tail(file, ".msbt")) return say(why, cap, "a text's \"file\" is a message file in the archives (ActorMsg/PouchContent.msbt)");
+    if (!label || !*label || strlen(label) > 255) return say(why, cap, "a text's \"label\" is 1 to 255 bytes");
+    for (const char *p = label; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == '"' || *p == '\\') return say(why, cap, "a text's label holds a character a label does not");
+    if (!mod_json_get(d, "text")) return say(why, cap, "a text has \"text\"");
+    if (!localized_ok(mod_json_get(d, "text"), "a text's text", why, cap)) return 0;
+    snprintf(name, MOD_CONTENT_NAME, "%.63s", label);
+    return 1;
+}
+
+int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t len, char *out, size_t cap, char *why,
+                        size_t why_cap) {
+    if (why && why_cap) why[0] = 0;
+    int k = -1;
+    for (int i = 0; i < K_COUNT && k < 0; i++)
+        if (!strcmp(kind, kinds[i])) k = i;
+    if (k < 0) return say(why, why_cap, "\"%.20s\" is not a kind of content", kind);
+    if (c->n >= MOD_CONTENT_DECLS) return say(why, why_cap, "a mod declares at most %d things", MOD_CONTENT_DECLS);
+    if (len > MOD_CONTENT_DEF_MAX) return say(why, why_cap, "a declaration is at most %d bytes as JSON", MOD_CONTENT_DEF_MAX);
+    char jwhy[200];
+    ModJson *d = mod_json_parse(def, len, jwhy, sizeof jwhy);
+    if (!d) return say(why, why_cap, "not JSON: %s", jwhy);
+    char name[MOD_CONTENT_NAME] = "";
+    const char *id = str_field(d, "id");
+    int ok = d->type == MOD_JSON_OBJECT ? 1 : say(why, why_cap, "a declaration is an object");
+    if (ok && k != K_TEXT && (!id || !mod_content_id_ok(id)))
+        ok = say(why, why_cap, "\"id\" is the mod's own name for it: a letter, then letters and digits, at most %d", MOD_CONTENT_ID);
+    for (int i = 0; ok && k != K_TEXT && i < c->n; i++)   /* (items and actors share their names; models and places their own) */
+        if (c->v[i].kind != K_TEXT && !strcmp(c->v[i].id, id) &&
+            ((c->v[i].kind <= K_ACTOR && k <= K_ACTOR) || c->v[i].kind == k))
+            ok = say(why, why_cap, "the id \"%s\" is this mod's %s already", id, kinds[c->v[i].kind]);
+    if (ok) {
+        switch (k) {
+        case K_ITEM: ok = actor_ok(c, d, 1, name, why, why_cap); break;
+        case K_ACTOR: ok = actor_ok(c, d, 0, name, why, why_cap); break;
+        case K_MODEL: ok = model_ok(c, d, name, why, why_cap); break;
+        case K_PLACE: ok = place_ok(c, d, name, why, why_cap); break;
+        default: ok = text_ok(d, name, why, why_cap); break;
+        }
+    }
+    if (ok && c->n == c->cap) {
+        const int ncap = c->cap ? c->cap * 2 : 16;
+        Decl *g = (Decl *)realloc(c->v, sizeof *g * (size_t)ncap);
+        if (!g) ok = say(why, why_cap, "out of memory");
+        else c->v = g, c->cap = ncap;
+    }
+    char *copy = ok ? (char *)malloc(len + 1) : NULL;
+    if (ok && !copy) ok = say(why, why_cap, "out of memory");
+    if (!ok) {
+        mod_json_free(d);
+        return 0;
+    }
+    memcpy(copy, def, len), copy[len] = 0;
+    Decl *e = &c->v[c->n++];
+    memset(e, 0, sizeof *e);
+    e->kind = k, e->def = copy, e->len = len, e->json = d;
+    snprintf(e->id, sizeof e->id, "%s", k == K_TEXT ? "" : id);
+    snprintf(e->name, sizeof e->name, "%s", name);
+    if (out && cap) snprintf(out, cap, "%s", name);
+    return 1;
+}
+
+/* ---- text out */
+typedef struct { char *p; size_t n, cap; int bad; } Buf;
+static void put(Buf *b, const char *s, size_t n) {
+    if (b->bad) return;
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        while (cap < b->n + n + 1) cap *= 2;
+        char *g = (char *)realloc(b->p, cap);
+        if (!g) {
+            b->bad = 1;
+            return;
+        }
+        b->p = g, b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+static void puts_(Buf *b, const char *s) { put(b, s, strlen(s)); }
+static void putf(Buf *b, const char *fmt, ...) {
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (k > 0) put(b, tmp, (size_t)k < sizeof tmp ? (size_t)k : sizeof tmp - 1);
+}
+static void put_str(Buf *b, const char *s) {   /* a JSON string */
+    puts_(b, "\"");
+    for (; *s; s++) {
+        const unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') putf(b, "\\%c", ch);
+        else if (ch == '\n') puts_(b, "\\n");
+        else if (ch < 0x20) putf(b, "\\u%04x", ch);
+        else put(b, s, 1);
+    }
+    puts_(b, "\"");
+}
+static void put_raw(Buf *b, const Decl *e, const ModJson *v) { put(b, e->def + v->start, v->end - v->start); }
+
+char *mod_content_plan(const ModContent *c, size_t *len) {
+    Buf b = {0};
+    puts_(&b, "{\"content\": 1, \"mod\": ");
+    put_str(&b, c->mod);
+    puts_(&b, ", \"decls\": [");
+    for (int i = 0; i < c->n; i++) {
+        putf(&b, "%s\n  {\"kind\": \"%s\", \"def\": ", i ? "," : "", kinds[c->v[i].kind]);
+        put(&b, c->v[i].def, c->v[i].len);
+        puts_(&b, "}");
+    }
+    puts_(&b, "\n]}\n");
+    if (b.bad) {
+        free(b.p);
+        return NULL;
+    }
+    if (len) *len = b.n;
+    return b.p;
+}
+
+ModContent *mod_content_from_plan(const char *mod_id, const char *default_language, const char *text, size_t len, char *why,
+                                  size_t why_cap) {
+    char jwhy[200];
+    ModJson *root = mod_json_parse_members(text, len, MOD_CONTENT_DECLS + 8, jwhy, sizeof jwhy);
+    if (!root) return say(why, why_cap, "the plan is not JSON: %s", jwhy), NULL;
+    const ModJson *v = mod_json_get(root, "content"), *mod = mod_json_get(root, "mod"), *decls = mod_json_get(root, "decls");
+    ModContent *c = NULL;
+    if (!v || v->type != MOD_JSON_NUMBER || v->num != 1 || !mod || mod->type != MOD_JSON_STRING || strcmp(mod->str, mod_id) ||
+        !decls || decls->type != MOD_JSON_ARRAY)
+        say(why, why_cap, "not a plan of this mod's");
+    else if ((c = mod_content_new(mod_id, default_language)) != NULL)
+        for (const ModJson *d = decls->child; d; d = d->next) {
+            const char *kind = str_field(d, "kind");
+            const ModJson *def = mod_json_get(d, "def");
+            char out[MOD_CONTENT_NAME], w[256];
+            if (!kind || !def || !mod_content_declare(c, kind, text + def->start, def->end - def->start, out, sizeof out, w, sizeof w)) {
+                say(why, why_cap, "the plan's declaration %d: %s", mod_content_count(c) + 1, kind && def ? w : "not one");
+                mod_content_free(c);
+                c = NULL;
+                break;
+            }
+        }
+    mod_json_free(root);
+    return c;
+}
+
+/* ---- the outputs */
+/* a language code's language: "USen" en, "CNzh" zh-Hans, "TWzh" zh-Hant, another as it is */
+static void lang_of(const char *code, char *out, size_t cap) {
+    if (!strcmp(code, "CNzh")) snprintf(out, cap, "zh-Hans");
+    else if (!strcmp(code, "TWzh")) snprintf(out, cap, "zh-Hant");
+    else if (strlen(code) == 4) snprintf(out, cap, "%s", code + 2);
+    else if (snprintf(out, cap, "%s", code) >= (int)cap) out[0] = 0;
+}
+/* the keys a localized text may have for an archive ("Mals/USen.Product.110.sarc.zs"), best first: its code, its
+   language, the manifest's defaultLanguage ("USen") and its language, English */
+enum { LANG_KEYS = 5 };
+static void lang_keys(const char *archive, const char *dflt, char keys[LANG_KEYS][24]) {
+    const char *l = leaf(archive);
+    snprintf(keys[0], 24, "%.*s", (int)(strcspn(l, ".") < 23 ? strcspn(l, ".") : 23), l);   /* USen */
+    lang_of(keys[0], keys[1], 24);
+    if (snprintf(keys[2], 24, "%s", dflt ? dflt : "") >= 24) keys[2][0] = 0;
+    lang_of(keys[2], keys[3], 24);
+    snprintf(keys[4], 24, "en");
+}
+/* the text of a localized value for an archive: NULL none (an object without any of its keys: its first text) */
+static const char *text_for(const ModJson *v, const char *archive, const char *dflt) {
+    if (!v) return NULL;
+    if (v->type == MOD_JSON_STRING) return v->str;
+    char keys[LANG_KEYS][24];
+    lang_keys(archive, dflt, keys);
+    for (int k = 0; k < LANG_KEYS; k++) {
+        const char *s = keys[k][0] ? str_field(v, keys[k]) : NULL;
+        if (s) return s;
+    }
+    return v->child && v->child->type == MOD_JSON_STRING ? v->child->str : NULL;
+}
+
+typedef struct { ModContentPut *put; void *ctx; int stopped; } Out;
+static int emit(Out *o, const char *rel, Buf *b) {
+    if (o->stopped || b->bad) return 0;
+    if (!o->put(rel, (const uint8_t *)b->p, b->n, NULL, o->ctx)) return o->stopped = 1, 0;
+    return 1;
+}
+
+/* the actor table's rows patch: each actor and item copying its row (and, of its overrides, the table's) */
+static int rows_patch(const ModContent *c, const char *target, const char *table, Out *o) {
+    Buf b = {0};
+    int any = 0;
+    puts_(&b, "{\"description\": \"the content stage: new actors' rows\", \"target\": ");
+    put_str(&b, target);
+    puts_(&b, ", \"rows\": [");
+    for (int i = 0; i < c->n; i++) {
+        const Decl *e = &c->v[i];
+        if (e->kind > K_ACTOR) continue;
+        const int pouch = !strcmp(table, "PouchActorInfo");
+        if (pouch && e->kind != K_ITEM) continue;
+        const ModJson *rows = mod_json_get(e->json, "rows");
+        const ModJson *set = pouch && mod_json_get(e->json, "pouch") ? mod_json_get(e->json, "pouch") : mod_json_get(rows, table);
+        putf(&b, "%s\n  {\"op\": \"add\", \"key\": ", any++ ? "," : "");
+        put_str(&b, e->name);
+        puts_(&b, ", \"from\": ");
+        put_str(&b, str_field(e->json, "from"));
+        const char *model = str_field(e->json, "model");
+        if (set || (model && !strcmp(table, "ActorInfo"))) {
+            puts_(&b, ", \"set\": {");
+            int n = 0;
+            if (model && !strcmp(table, "ActorInfo")) {   /* (the row says the model too: its project and file) */
+                puts_(&b, "\"ModelProjectName\": "), put_str(&b, model);
+                puts_(&b, ", \"FmdbName\": "), put_str(&b, model);
+                n = 2;
+            }
+            for (const ModJson *m = set ? set->child : NULL; m; m = m->next) {
+                if (model && !strcmp(table, "ActorInfo") && (!strcmp(m->key, "ModelProjectName") || !strcmp(m->key, "FmdbName")))
+                    continue;   /* (the model's names win) */
+                if (n++) puts_(&b, ", ");
+                put_str(&b, m->key), puts_(&b, ": "), put_raw(&b, e, m);
+            }
+            puts_(&b, "}");
+        }
+        puts_(&b, "}");
+    }
+    puts_(&b, "\n]}\n");
+    char rel[96];
+    snprintf(rel, sizeof rel, "patches/rows-%s.json", table);
+    const int ok = !any || emit(o, rel, &b);
+    free(b.p);
+    return ok;
+}
+
+/* one text set op for label, when v has a text for the archive */
+static int text_op(Buf *b, int *any, const char *label, const ModJson *v, const char *archive, const char *dflt) {
+    const char *t = text_for(v, archive, dflt);
+    if (!t) return 0;
+    putf(b, "%s\n  {\"op\": \"set\", \"label\": ", (*any)++ ? "," : "");
+    put_str(b, label);
+    puts_(b, ", \"text\": ");
+    put_str(b, t);
+    puts_(b, "}");
+    return 1;
+}
+
+static int texts_patches(const ModContent *c, const ModContentGame *g, Out *o) {
+    /* the message files the texts name, the items' first (ActorMsg/PouchContent.msbt), each once */
+    const char *files[MOD_CONTENT_DECLS + 1];
+    int nfiles = 0;
+    for (int i = 0; i < c->n; i++) {
+        const char *f = c->v[i].kind == K_ITEM ? "ActorMsg/PouchContent.msbt" : c->v[i].kind == K_TEXT ? str_field(c->v[i].json, "file") : NULL;
+        int seen = 0;
+        for (int k = 0; f && k < nfiles && !seen; k++) seen = !strcmp(files[k], f);
+        if (f && !seen) files[nfiles++] = f;
+    }
+    for (int a = 0; a < g->nmals; a++)
+        for (int f = 0; f < nfiles; f++) {
+            Buf b = {0};
+            int any = 0;
+            puts_(&b, "{\"description\": \"the content stage: texts\", \"target\": ");
+            put_str(&b, g->mals[a]);
+            puts_(&b, ", \"file\": ");
+            put_str(&b, files[f]);
+            puts_(&b, ", \"texts\": [");
+            for (int i = 0; i < c->n; i++) {
+                const Decl *e = &c->v[i];
+                char label[MOD_CONTENT_NAME + 24];
+                if (e->kind == K_ITEM && !strcmp(files[f], "ActorMsg/PouchContent.msbt")) {
+                    const ModJson *name = mod_json_get(e->json, "name"), *desc = mod_json_get(e->json, "description"),
+                                  *get = mod_json_get(e->json, "getMessage");
+                    snprintf(label, sizeof label, "%s_Name", e->name), text_op(&b, &any, label, name, g->mals[a], c->lang);
+                    snprintf(label, sizeof label, "%s_Caption", e->name), text_op(&b, &any, label, desc, g->mals[a], c->lang);
+                    snprintf(label, sizeof label, "%s_GetCaption", e->name), text_op(&b, &any, label, desc, g->mals[a], c->lang);
+                    snprintf(label, sizeof label, "%s_GetMessage", e->name), text_op(&b, &any, label, get ? get : name, g->mals[a], c->lang);
+                } else if (e->kind == K_TEXT && !strcmp(files[f], str_field(e->json, "file"))) {
+                    text_op(&b, &any, str_field(e->json, "label"), mod_json_get(e->json, "text"), g->mals[a], c->lang);
+                }
+            }
+            puts_(&b, "\n]}\n");
+            char rel[160], code[LANG_KEYS][24];
+            lang_keys(g->mals[a], NULL, code);
+            snprintf(rel, sizeof rel, "patches/texts-%s-%d.json", code[0], f);
+            const int ok = !any || emit(o, rel, &b);
+            free(b.p);
+            if (!ok) return 0;
+        }
+    return 1;
+}
+
+static uint32_t srt_hash(const double *v, int n) {   /* (the game's rule for SRTHash is not known: docs/dev/reference/content.md) */
+    uint32_t h = 0x811c9dc5u;
+    for (int i = 0; i < n; i++) {
+        const float f = (float)v[i];
+        unsigned char b[4];
+        memcpy(b, &f, 4);
+        for (int k = 0; k < 4; k++) h = (h ^ b[k]) * 0x01000193u;
+    }
+    return h;
+}
+
+static void numbers(const ModJson *v, double *out, double scale, double dflt) {
+    int i = 0;
+    for (const ModJson *m = v ? v->child : NULL; m && i < 3; m = m->next) out[i++] = m->num * scale;
+    for (; i < 3; i++) out[i] = dflt;
+}
+
+static int place_patches(const ModContent *c, Out *o) {
+    /* each map file the placements go into, once, in their order */
+    char (*files)[200] = (char (*)[200])malloc(sizeof *files * (size_t)(2 * c->n + 1));
+    int nfiles = 0;
+    if (!files) return 0;
+    for (int i = 0; i < c->n; i++) {
+        if (c->v[i].kind != K_PLACE) continue;
+        const char *map = str_field(c->v[i].json, "map"), *age = str_field(c->v[i].json, "age"), *layer = str_field(c->v[i].json, "layer");
+        const int child = !age || strcmp(age, "adult"), adult = !age || strcmp(age, "child");
+        for (int a = 0; a < 2; a++) {
+            if (!(a ? adult : child)) continue;
+            char f[200];
+            snprintf(f, sizeof f, "Banc/%s/%s_%s_%s.bcett.byml.zs", map, map, a ? "Adult" : "Child",
+                     layer && !strcmp(layer, "static") ? "Static" : "Dynamic");
+            int seen = 0;
+            for (int k = 0; k < nfiles && !seen; k++) seen = !strcmp(files[k], f);
+            if (!seen) snprintf(files[nfiles++], 200, "%s", f);
+        }
+    }
+    for (int f = 0; f < nfiles; f++) {
+        Buf b = {0};
+        int any = 0;
+        puts_(&b, "{\"description\": \"the content stage: placements\", \"target\": ");
+        put_str(&b, files[f]);
+        puts_(&b, ", \"placements\": [");
+        for (int i = 0; i < c->n; i++) {
+            const Decl *e = &c->v[i];
+            if (e->kind != K_PLACE) continue;
+            const char *map = str_field(e->json, "map"), *age = str_field(e->json, "age"), *layer = str_field(e->json, "layer");
+            char mine[2][200];
+            snprintf(mine[0], 200, "Banc/%s/%s_Child_%s.bcett.byml.zs", map, map, layer && !strcmp(layer, "static") ? "Static" : "Dynamic");
+            snprintf(mine[1], 200, "Banc/%s/%s_Adult_%s.bcett.byml.zs", map, map, layer && !strcmp(layer, "static") ? "Static" : "Dynamic");
+            const int child = !age || strcmp(age, "adult"), adult = !age || strcmp(age, "child");
+            if (!((child && !strcmp(files[f], mine[0])) || (adult && !strcmp(files[f], mine[1])))) continue;
+            double t[3], r[3], s[3], srt[9];
+            numbers(mod_json_get(e->json, "position"), t, 1, 0);
+            numbers(mod_json_get(e->json, "rotation"), r, 3.14159265358979323846 / 180.0, 0);
+            numbers(mod_json_get(e->json, "scale"), s, 1, 1);
+            for (int k = 0; k < 3; k++) srt[k] = s[k], srt[3 + k] = r[k], srt[6 + k] = t[k];
+            putf(&b, "%s\n  {\"op\": \"add\", \"hash\": \"0x%016llx\", \"value\": {\"Gyaml\": ", any++ ? "," : "",
+                 (unsigned long long)mod_content_place_hash(c->mod, files[f], e->id));
+            put_str(&b, str_field(e->json, "actor"));
+            putf(&b, ", \"SRTHash\": %u, \"Translate\": [%.9g, %.9g, %.9g]", (unsigned)srt_hash(srt, 9), t[0], t[1], t[2]);
+            if (mod_json_get(e->json, "rotation")) putf(&b, ", \"Rotate\": [%.9g, %.9g, %.9g]", r[0], r[1], r[2]);
+            if (mod_json_get(e->json, "scale")) putf(&b, ", \"Scale\": [%.9g, %.9g, %.9g]", s[0], s[1], s[2]);
+            const ModJson *params = mod_json_get(e->json, "params");
+            if (params && params->count) puts_(&b, ", \"Dynamic\": "), put_raw(&b, e, params);
+            puts_(&b, "}}");
+        }
+        puts_(&b, "\n]}\n");
+        char rel[64];
+        snprintf(rel, sizeof rel, "patches/place-%d.json", f);
+        const int ok = !any || emit(o, rel, &b);
+        free(b.p);
+        if (!ok) return free(files), 0;
+    }
+    free(files);
+    return 1;
+}
+
+static int pack_specs(const ModContent *c, Out *o) {
+    for (int i = 0; i < c->n; i++) {
+        const Decl *e = &c->v[i];
+        if (e->kind > K_ACTOR) continue;
+        Buf b = {0};
+        putf(&b, "longshot content pack 1\nname %s\nfrom %s\n", e->name, str_field(e->json, "from"));
+        const ModJson *params = mod_json_get(e->json, "params");
+        const char *model = str_field(e->json, "model");
+        for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
+            char ref[80];
+            snprintf(ref, sizeof ref, "%s%s", m->key, tail(m->key, "Ref") ? "" : "Ref");
+            if (model && !strcmp(ref, "ModelInfoRef")) continue;   /* (written below, with the model's names) */
+            putf(&b, "component %s packs/%s/%s.json\n", ref, e->name, ref);
+            Buf p = {0};
+            puts_(&p, "{\"target\": \"component\", \"ops\": [");
+            int n = 0;
+            for (const ModJson *k = m->child; k; k = k->next) {
+                putf(&p, "%s\n  {\"op\": \"set\", \"path\": ", n++ ? "," : "");
+                put_str(&p, k->key), puts_(&p, ", \"value\": "), put_raw(&p, e, k), puts_(&p, "}");
+            }
+            puts_(&p, "\n]}\n");
+            char rel[200];
+            snprintf(rel, sizeof rel, "packs/%s/%s.json", e->name, ref);
+            const int ok = !n || emit(o, rel, &p);
+            free(p.p);
+            if (!ok) return free(b.p), 0;
+        }
+        if (model) {   /* the ModelInfo component: its model names, and the params' changes of it */
+            putf(&b, "component ModelInfoRef packs/%s/ModelInfoRef.json\nmodel %s %s\n", e->name, model, model);
+            Buf p = {0};
+            puts_(&p, "{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
+            put_str(&p, model);
+            puts_(&p, "},\n  {\"op\": \"set\", \"path\": \"FmdbName\", \"value\": ");
+            put_str(&p, model);
+            puts_(&p, "}");
+            const ModJson *mi = mod_json_get(params, "ModelInfoRef") ? mod_json_get(params, "ModelInfoRef") : mod_json_get(params, "ModelInfo");
+            for (const ModJson *k = mi ? mi->child : NULL; k; k = k->next) {
+                puts_(&p, ",\n  {\"op\": \"set\", \"path\": ");
+                put_str(&p, k->key), puts_(&p, ", \"value\": "), put_raw(&p, e, k), puts_(&p, "}");
+            }
+            puts_(&p, "\n]}\n");
+            char rel[200];
+            snprintf(rel, sizeof rel, "packs/%s/ModelInfoRef.json", e->name);
+            const int ok = emit(o, rel, &p);
+            free(p.p);
+            if (!ok) return free(b.p), 0;
+        }
+        char rel[120];
+        snprintf(rel, sizeof rel, "packs/%s.txt", e->name);
+        const int ok = emit(o, rel, &b);
+        free(b.p);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static int assets(const ModContent *c, Out *o) {
+    for (int i = 0; i < c->n && !o->stopped; i++) {
+        const Decl *e = &c->v[i];
+        if (e->kind != K_MODEL) continue;
+        char rel[300];
+        snprintf(rel, sizeof rel, "romfs/Model/%s.%s.bfres.zs", e->name, e->name);
+        if (!o->put(rel, NULL, 0, str_field(e->json, "file"), o->ctx)) return o->stopped = 1, 0;
+        const ModJson *tex = mod_json_get(e->json, "textures");
+        for (const ModJson *t = tex ? tex->child : NULL; t; t = t->next) {
+            snprintf(rel, sizeof rel, "romfs/Tex/%s", leaf(t->str));
+            if (!o->put(rel, NULL, 0, t->str, o->ctx)) return o->stopped = 1, 0;
+        }
+    }
+    return 1;
+}
+
+int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContentPut *putfn, void *ctx, char *why, size_t why_cap) {
+    Out o = {putfn, ctx, 0};
+    int ok = 1;
+    const char *paths[3] = {g->actor_info, g->game_actor_info, g->pouch_actor_info};
+    for (int t = 0; ok && t < 3; t++)
+        if (paths[t]) ok = rows_patch(c, paths[t], tables[t], &o);
+    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && pack_specs(c, &o) && assets(c, &o);
+    if (!ok) say(why, why_cap, o.stopped ? "an output could not be written" : "out of memory");
+    {   /* plan.json last: its presence says the outputs are whole */
+        size_t n = 0;
+        char *plan = ok ? mod_content_plan(c, &n) : NULL;
+        if (ok && (!plan || !putfn("plan.json", (const uint8_t *)plan, n, NULL, ctx))) ok = say(why, why_cap, "the plan could not be written");
+        free(plan);
+    }
+    return ok;
+}

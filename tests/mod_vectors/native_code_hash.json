@@ -1,0 +1,119 @@
+{
+ "about": "The hash of a manifest mod's own code as mods.json's \"accepted\" keeps it: its native/ folder (native source mods, docs/modding/native.md) and its sites.toml (docs/modding/unsafe.md). Made by Longshot's nx2/mod_sites.py code_hash (host/mods.c manifest_code_hash is the same over these cases). Each case: the mod's files (path under the mod's folder: text, or for \"bin.c\" hex of the bytes; mod.json is in every one) and the hash, null for a mod without such code. Made by tests/fixtures/mod_vectors/SOURCE.md's command; Core/ModsCode.cs ManifestHash must give the same.",
+ "manifest": "{\"id\": \"me/my-mod\", \"name\": \"My mod\", \"version\": \"1.0.0\", \"api\": \"0.1\", \"runtime\": \"js\", \"entry\": \"main.js\", \"permissions\": [\"native\"], \"native\": {\"entry\": \"hello.c\", \"std\": \"c17\"}}\n",
+ "cases": [
+  {
+   "name": "one C source",
+   "files": {
+    "native/hello.c": "#include \"longshot_native.h\"\nLSN_MOD_MAIN(api, self) { return 0; }\n"
+   },
+   "hash": "fnv1a64:0b151dc4641d427e"
+  },
+  {
+   "name": "its own hook sites alone",
+   "files": {
+    "sites.toml": "# fake sites, not a real table\n"
+   },
+   "hash": "fnv1a64:5a8a084bbbe1b2ac"
+  },
+  {
+   "name": "sources, a header, a folder of vendored code and sites.toml, by their names' bytes",
+   "files": {
+    "native/hello.c": "c",
+    "native/hello.h": "h",
+    "native/B.cc": "B",
+    "native/a.cpp": "a",
+    "native/a/b.c": "ab",
+    "native/vendor/lib/z.cxx": "z",
+    "sites.toml": "s"
+   },
+   "hash": "fnv1a64:5cd9ac336109afbb"
+  },
+  {
+   "name": "every file of native/ is code, whatever it is",
+   "files": {
+    "native/README.md": "notes",
+    "native/data.bin": "x",
+    "native/main.c": "m"
+   },
+   "hash": "fnv1a64:8ddd888f78781d40"
+  },
+  {
+   "name": "names starting with '.' are left out at every depth",
+   "files": {
+    "native/main.c": "m",
+    "native/.main.c.swp": "editor",
+    "native/.git/config": "x",
+    "native/sub/.hidden": "x",
+    "native/sub/s.c": "s"
+   },
+   "hash": "fnv1a64:f0b18fc6712c7ba0"
+  },
+  {
+   "name": "a name outside ASCII",
+   "files": {
+    "native/café.c": "café",
+    "native/z.c": "z"
+   },
+   "hash": "fnv1a64:43029ecac505dbd1"
+  },
+  {
+   "name": "an empty file",
+   "files": {
+    "native/empty.h": "",
+    "native/main.c": "m"
+   },
+   "hash": "fnv1a64:cde0062cbc31f1c0"
+  },
+  {
+   "name": "binary bytes",
+   "files": {
+    "native/bin.c": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+   },
+   "hash": "fnv1a64:106d7eeeb02f6112"
+  },
+  {
+   "name": "its exefs folder, cheats and romfs are not code",
+   "files": {
+    "native/main.c": "m",
+    "exefs/p.ips": "p",
+    "exefs/subsdk9": "x",
+    "cheats/c.txt": "[c]",
+    "romfs/a.txt": "file",
+    "main.js": "// script"
+   },
+   "hash": "fnv1a64:fef0d7166b13cdb5"
+  },
+  {
+   "name": "seven folders deep",
+   "files": {
+    "native/1/2/3/4/5/6/7/x.c": "deep"
+   },
+   "hash": "fnv1a64:edf04a40a4f09d05"
+  },
+  {
+   "name": "eight folders deep: no hash",
+   "files": {
+    "native/1/2/3/4/5/6/7/8/x.c": "too deep"
+   },
+   "hash": "unreadable"
+  },
+  {
+   "name": "no native/ and no sites.toml: no code",
+   "files": {
+    "main.js": "// a script mod",
+    "romfs/a.txt": "file",
+    "exefs/p.ips": "p"
+   },
+   "hash": null
+  },
+  {
+   "name": "a file named native is no native folder",
+   "files": {
+    "native": "not a folder",
+    "main.js": "//"
+   },
+   "hash": null
+  }
+ ]
+}

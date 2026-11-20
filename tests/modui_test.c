@@ -30,10 +30,20 @@ void modrt_fault(ModRt *m, const char *where, const char *what) {
     faults++;
     snprintf(last_fault, sizeof last_fault, "%s: %s", where, what);
 }
+/* (the host's log: the last "mods: world:" line kept, and how many were said) */
+static char world_said[512];
+static int world_lines;
 void hos_log_at(int level, const char *fmt, ...) {
-    (void)level, (void)fmt;
+    (void)level;
+    char line[512];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    if (!strncmp(line, "mods: world: ", 13)) snprintf(world_said, sizeof world_said, "%s", line), world_lines++;
 }
-int64_t hos_now_ns(void) { return 0; }
+static int64_t now_ns;
+int64_t hos_now_ns(void) { return now_ns; }
 ModRt **modrt_running;
 int modrt_nrunning;
 
@@ -50,6 +60,7 @@ int modrt_camera_project(const double w[3], ModRtProjected *out) {
     out->on_screen = out->in_front && out->fx >= 0 && out->fx <= 1 && out->fy >= 0 && out->fy <= 1;
     return 1;
 }
+const char *modrt_camera_view_said(void) { return view_on ? "the test's" : "none in the test"; }
 static double actor_at[8][3];
 static int actor_live[8];
 int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]) {
@@ -548,17 +559,27 @@ int main(void) {
         CHECK(p1->visible && fabsf(p1->fx - 0.6f) < 1e-6f && fabsf(p1->fy - 0.4f) < 1e-6f && p1->alpha == 1.0f);   /* (the actor, offset) */
         CHECK(!p2->visible);   /* (behind the camera) */
         CHECK(!p3->visible);   /* (35 m: past the default 30) */
+        /* the line once a second while any World root exists: how many, how many shown, why the others are not */
+        CHECK(world_lines == 1 && !strcmp(world_said, "mods: world: 4 roots, 2 visible; hidden: 1 behind, 0 off screen, 1 far, "
+                                                      "0 gone, 0 no view (the view: the test's)"));
         const uint64_t layout = s->layout;
         CHECK(frame() == s);   /* (nothing moved: no new snapshot) */
+        CHECK(world_lines == 1);   /* (not again within the second) */
         actor_at[3][0] = -2;   /* the actor moves: a new snapshot, the same trees */
         const MkwVkUiSnapshot *t2 = frame();
         CHECK(t2 != s && t2->layout == layout && t2->nnodes == s->nnodes && fabsf(world_of(t2, 1)->fx - 0.4f) < 1e-6f);
         actor_live[3] = 0;   /* gone: hidden, its root kept */
+        now_ns = 1000000000LL;   /* (a second on: said again) */
         const MkwVkUiSnapshot *t3 = frame();
         CHECK(t3 != t2 && !world_of(t3, 1)->visible && t3->layout == layout);
+        CHECK(world_lines == 2 && !strcmp(world_said, "mods: world: 4 roots, 1 visible; hidden: 1 behind, 0 off screen, 1 far, "
+                                                      "1 gone, 0 no view (the view: the test's)"));
         view_on = 0;   /* no gameplay view: all hidden */
+        now_ns = 2000000000LL;
         const MkwVkUiSnapshot *t4 = frame();
         CHECK(!world_of(t4, 0)->visible && t4->layout == layout);
+        CHECK(world_lines == 3 && !strcmp(world_said, "mods: world: 4 roots, 0 visible; hidden: 0 behind, 0 off screen, 0 far, "
+                                                      "1 gone, 3 no view (the view: none in the test)"));
         view_on = 1;
         /* a fade: 27 m of 30 with the default fade (a fifth, 6 m) is half shown */
         CHECK(commit(g, "[[\"set\",1,{\"at\":{\"x\":0,\"y\":0,\"z\":-27}}]]"));

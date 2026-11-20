@@ -204,6 +204,17 @@ It is hidden while its point is behind the camera or off the picture, while it i
 `maxDistance` (30 m by default, at most 1,000), while its actor is gone, and while there is no gameplay camera (the title
 screen, a load); it fades out over its last `fade` metres (a fifth of `maxDistance` by default; 0 none).
 
+While any mod has a World root, the game's log says once a second how many there are, how many are drawn, and why the
+others are not, each by its first reason:
+
+```text
+mods: world: 3 roots, 2 visible; hidden: 0 behind, 1 off screen, 0 far, 0 gone, 0 no view (the view: the game's matrix)
+```
+
+`far` is past `maxDistance` (or faded out), `gone` an actor no longer in the game's list, `no view` no gameplay camera;
+the end says what the frame's view was made from (the game's own view matrix, or its eye and target), or why there was
+none. A label that never shows is then one line away from its cause.
+
 - **Permission `ui.hud`** (the spec's 11.6 names `gfx.world`: that is for the world layer's depth-tested drawing, which is
   later; a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
   handle comes from `longshot/actors`.

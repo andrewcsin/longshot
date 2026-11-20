@@ -175,7 +175,10 @@ These need a run in the game before the writes leave preview:
   that frame does not overwrite a counter the mods just wrote. Link's life is the exception found so far: the game copies
   his life component into `PlayerStatus.Life` each frame, so a write of the flag alone was undone a frame later (the
   feature suite's first game run, 2026-11-20). A write of his life (`player.set`, or `PlayerStatus.Life` by name) now
-  also sets his life component at his next update; that it holds is the next run's to confirm;
+  also sets his life component at his next update. The second run found the game's copy comes before that update, so
+  the flag read his old life for one frame after the write; for a few frames after one the host now sets the flag to
+  his component's value at the start of the frame, before any mod reads, and logs what each frame found
+  (`Link's life written ...`). That it holds is the next run's to confirm;
 - a rupee count above the wallet the player has: whether the game clamps it.
 
 ## For people working on Longshot

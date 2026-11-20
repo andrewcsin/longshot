@@ -40,7 +40,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/actors.h"
 #include "game/phases.h"
+#include "game/player.h"
 
 /* ---- the trace ---- */
 
@@ -111,6 +113,44 @@ void modrt_writes_drop(const char *id) {
     nqueue = k;
 }
 
+/* ---- Link's life after a write ----
+
+   The game copies Link's life component into PlayerStatus.Life each frame, and does it before his update, where his
+   component's write is made (actors.c modrt_actor_player_life, at the site actors.write: a write is never made from the
+   main thread). So the frame after a write of his life the flag read his old life again, and only the frame after that
+   the new one (the feature suite's game run of 2026-11-20 17:02: flagChanged 12 -> 8, 8 -> 12, 12 -> 8, and the test's
+   read of the flag in between 12). For LIFE_HOLD_FRAMES frames after such a write, at the start of each acquire phase
+   (modrt_writes_frame, before any script runs or reads), the flag is set to his life component's value when that is the
+   value written and the flag is not: the game's own copy, made before anything reads the flag. What each of those frames
+   found is logged at info for the first LIFE_HOLD_TOLD writes (debug after), so a game run says which of the two the game
+   undid if a write still does not hold. Nothing at all without a write of his life */
+#define LIFE_HOLD_FRAMES 4   /* (GAME_ACTOR_WRITE_FRAMES, the frames the site has to make the write, and one) */
+#define LIFE_HOLD_TOLD 3
+static struct { int frames, step, told, writes; int64_t value; } life_hold;
+
+void modrt_writes_frame(void) {
+    if (!life_hold.frames) return;
+    life_hold.frames--, life_hold.step++;
+    if (!modrt_nrunning) {   /* (every mod gone: nothing of theirs is kept up) */
+        life_hold.frames = 0;
+        return;
+    }
+    const uint32_t hash = modrt_game_flag_hash("PlayerStatus.Life", 17);
+    const char *kind = NULL;
+    int64_t flag = 0;
+    int32_t life = 0;
+    const int has_flag = modrt_game_flag_find(hash, &kind, &flag) > 0 && kind;
+    const int has_life = game_actor_life_now(game_player_actor(), &life);
+    const int set = has_flag && has_life && life == life_hold.value && flag != life &&
+                    modrt_game_flag_write(hash, kind, life);
+    char f[32] = "unread", l[32] = "unread";
+    if (has_flag) snprintf(f, sizeof f, "%lld", (long long)flag);
+    if (has_life) snprintf(l, sizeof l, "%d", (int)life);
+    hos_log_at(life_hold.told ? MODRT_LOG_INFO : MODRT_LOG_DEBUG, "mod runtime: Link's life written %lld, frame +%d: "
+               "PlayerStatus.Life %s, his life component %s%s", (long long)life_hold.value, life_hold.step, f, l,
+               set ? " (the game's copy came first: the flag set to his component's)" : "");
+}
+
 void modrt_writes_apply(void) {
     if (!modrt_nrunning) {   /* (never a write with no mod running: what was queued goes with them) */
         nqueue = 0;
@@ -138,8 +178,11 @@ void modrt_writes_apply(void) {
             continue;
         }
         record(&p->w, NULL);
-        if (p->hash == modrt_game_flag_hash("PlayerStatus.Life", 17))   /* (Link's life: his life component too) */
+        if (p->hash == modrt_game_flag_hash("PlayerStatus.Life", 17)) {   /* (Link's life: his life component too) */
             modrt_actor_player_life((ModRt *)runs(p->w.mod), p->w.value);
+            life_hold.value = p->w.value, life_hold.frames = LIFE_HOLD_FRAMES, life_hold.step = 0;
+            life_hold.told = life_hold.writes++ < LIFE_HOLD_TOLD;
+        }
         hos_log_at(p->first ? MODRT_LOG_INFO : MODRT_LOG_DEBUG, "mod runtime: %s: %s%s %s %lld -> %lld", p->w.mod,
                    p->first ? "changed the game (state.write; later writes at debug): " : "write: ", p->w.call, p->w.flag,
                    (long long)p->w.before, (long long)p->w.value);

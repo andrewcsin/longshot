@@ -1,10 +1,14 @@
 """HOS_NATIVE_SOLVER: the rigid-body physics pieces' hooks (host/oot_solver.c, nx2/oot_patches.py patch_solver_native).
 
-- nx2/oot_patches.py puts the two wired pieces' hooks in once (the triangle set-up's and the quaternion matrix's, first in
-  their function), on the supported build only; a second run changes nothing; report() warns by name about a piece that
-  is not found. The mesh triangle walk is NOT wired: the patch leaves its function as lifted and names no address of it
-  (so the lift keeps its locals); its two label splices are made here with the patch's own splice code from a table of
-  this test's (WALK_UNWIRED), so that code and the host's body stay tested.
+- nx2/oot_patches.py puts the wired pieces' hooks in once (WIRED below: the triangle set-up's, the quaternion matrix's
+  and the later leaves', first in their function), on the supported build only; a second run changes nothing; report()
+  warns by name about a piece that is not found. The mesh triangle walk is NOT wired: the patch leaves its function as
+  lifted and names no address of it (so the lift keeps its locals); its two label splices are made here with the
+  patch's own splice code from a table of this test's (WALK_UNWIRED), so that code and the host's body stay tested. A
+  leaf that is not wired is held the same way (LEAVES_UNWIRED).
+- the leaves added on 2026-11-20 (within f_803be11c: three vectors within a tolerance of three others) are tested as
+  the first two are: a scalar reference, a few thousand random inputs with zeros of both signs among them, the calls
+  left to the lifted code, and check mode with an exact and a wrong stand-in.
 - host/oot_solver.c, built as it is over a guest window of its own (and the page of the triangle set-up's constant),
   against references written here in plain scalar C from the routines' instructions:
   - off (unset or 0): every hook answers 0, writes nothing and clears hos_solver_live, the splices' gate;
@@ -51,6 +55,14 @@ WALK_UNWIRED_DECLS = {
     "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
                 "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
 }
+# The leaves that are not wired, the same way (none now): a leaf whose hook first in its function does not save enough
+# against what it costs with the switch off goes here, with its function's size in instructions, and out of the patch
+# file.
+LEAVES_UNWIRED = {}
+LEAVES_UNWIRED_DECLS = {}
+LEAVES_UNWIRED_SIZE = {}
+# The pieces nx2/oot_patches.py wires: a hook first in the function.
+WIRED = ["80168130", "80171a90", "803be11c"]
 
 
 def lifted_text(skip_label=None, skip_fn=None):
@@ -64,7 +76,8 @@ def lifted_text(skip_label=None, skip_fn=None):
             fn("81a012e0", ["L_81a01374", "L_81a013a0", "L_81a014c0", "L_81a015b0", "L_81a01658"]) +
             "void f_81a016c0(Ctx *__restrict A64_NOESC c) {\nL_81a013a0:;\nL_81a015b0:;\n}\n" +
             fn("80171a90", ["L_80171b64"]) +
-            fn("80168130", []))
+            fn("80168130", []) +
+            "".join(fn(addr, []) for addr in sorted(set(WIRED + list(LEAVES_UNWIRED)) - {"80171a90", "80168130"})))
 
 
 def function_text(text, addr):
@@ -76,7 +89,8 @@ def function_text(text, addr):
 def check_patches():
     text = lifted_text()
     out, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
-    assert sorted(oot_patches.SOLVER_NATIVE) == ["80168130", "80171a90"], "the wired pieces are the two leaves"
+    assert sorted(oot_patches.SOLVER_NATIVE) == sorted(WIRED), "the wired pieces are not the ones this test knows"
+    assert not set(WIRED) & set(LEAVES_UNWIRED), "a leaf is both wired and not"
     for addr, (head, labels) in oot_patches.SOLVER_NATIVE.items():
         assert counts["solver native " + addr] == 1, addr
         body = function_text(out, addr)
@@ -92,8 +106,8 @@ def check_patches():
     plain, counts3, _ = oot_patches.patch_file(text, "code_hot.c", False)
     assert "hos_solver" not in plain and not any(counts3["solver native " + a] for a in oot_patches.SOLVER_NATIVE), \
         "the hooks are made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: the two leaves' hooks once, first in their function, behind the gate, the supported build "
-          "only, a second run the same")
+    print("PASS: nx2/oot_patches.py: the %d wired leaves' hooks once, first in their function, behind the gate, the supported "
+          "build only, a second run the same" % len(WIRED))
     # the walk: no splice, and nothing in the patch file that would cost its function its locals in the lift
     assert function_text(out, "81a012e0") == function_text(text, "81a012e0"), "the mesh triangle walk was changed"
     assert not oot_patches.touches(function_text(text, "81a012e0")), "the patches would change the mesh triangle walk"
@@ -123,6 +137,19 @@ def check_patches():
     assert oot_patches.patch_solver_native(walk, WALK_UNWIRED, WALK_UNWIRED_DECLS)[0] == walk, "a second run changed the text"
     short, done, missed = oot_patches.patch_solver_native(lifted_text(skip_label="L_81a015b0"), WALK_UNWIRED, WALK_UNWIRED_DECLS)
     assert not done and missed == ["81a012e0"] and "hos_solver" not in short
+    # the leaves that are not wired: left as lifted, no address of theirs in the patch file, and the splice code puts
+    # their hook first from this test's table
+    for addr, (head, labels) in LEAVES_UNWIRED.items():
+        assert function_text(out, addr) == function_text(text, addr), "f_%s was changed" % addr
+        assert not oot_patches.touches(function_text(text, addr)), "the patches would change f_%s" % addr
+        inside = [a for a in named if int(addr, 16) <= a < int(addr, 16) + 4 * LEAVES_UNWIRED_SIZE[addr]]
+        assert not inside, "nx2/oot_patches.py names an address inside f_%s: %s" % (addr, [hex(a) for a in inside])
+        leaf, done, missed = oot_patches.patch_solver_native(text, {addr: (head, labels)}, LEAVES_UNWIRED_DECLS)
+        first = len(oot_patches.SOLVER_NATIVE_HEAD % addr)
+        assert done == [addr] and not missed and not labels and "hos_solver_live" in head
+        assert function_text(leaf, addr)[first:].startswith(head + oot_patches.SOLVER_NATIVE_TAG), addr
+        assert LEAVES_UNWIRED_DECLS[addr] in leaf
+        assert oot_patches.patch_solver_native(leaf, {addr: (head, labels)}, LEAVES_UNWIRED_DECLS)[0] == leaf
     print("PASS: nx2/oot_patches.py: the splice code places label hooks once (the walk's table, not wired), leaves another "
           "function's labels and a function with a label missing alone")
 
@@ -162,7 +189,7 @@ uint8_t *window, one_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
 static int logged_first, logged_lines;
-static char last_line[2048];
+static char last_line[2048], first_line[2048];   /* (the counts come as two lines: the one with the walk, the last one) */
 int64_t hos_now_ns(void) { return now_ns; }
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -174,7 +201,11 @@ void hos_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
     if (strstr(line, "MISMATCH (the first)")) logged_first++;
-    if (strstr(line, "oot: solver (HOS_NATIVE_SOLVER=")) logged_lines++, strcpy(last_line, line);
+    if (strstr(line, "oot: solver (HOS_NATIVE_SOLVER=")) {
+        logged_lines++, strcpy(last_line, line);
+        if (strstr(line, "walk f_81a012e0")) strcpy(first_line, line);
+    }
+    if (strlen(line) >= 1000) { fprintf(stderr, "FAIL: a log line of %d characters\n", (int)strlen(line)); exit(1); }
     printf("  log: %.400s\n", line);
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -383,12 +414,48 @@ static void lifted_quat(Ctx *c) {
     for (int i = 0; i < 13; i++) memcpy(c->vreg[quat_vreg[i]], t.v[i], 16);
     if (lifted_wrong) c->vreg[7][0] ^= 0x100;
 }
+static void lifted_count(Ctx *c) { (void)c; lifted_calls++; }
 static void lifted_never(Ctx *c) { (void)c; fprintf(stderr, "FAIL: the lifted routine was called\n"); exit(1); }
+
+/* ---- within, f_803be11c(x0 = B, x1 = A, x2 = the tolerance): the reference, from its instructions: per lane the
+   largest of the three |A - B| (FABD, FMAX), all ones where the tolerance is not below it (FCMGE) */
+#define WA 0xb0000ull
+#define WB 0xb1000ull
+#define WT 0xb2000ull
+static float signed_zero(void) { return (rnd() & 1) ? -0.0f : 0.0f; }
+static void within_scene(int kind) {   /* 0 close or not, 1 zeros of both signs and exact differences, 2 the same vectors */
+    const float tol = kind == 1 ? ((rnd() & 1) ? signed_zero() : 0.5f) : 1e-3f;
+    for (int j = 0; j < 12; j++) {
+        float a = frand(-50, 50), b = a + ((rnd() % 8) ? frand(-1e-3f, 1e-3f) * 0.9f : frand(-4e-3f, 4e-3f));
+        if (kind == 1) a = (rnd() & 1) ? signed_zero() : 0.25f * (float)(int)(rnd() % 9), b = (rnd() & 1) ? signed_zero() : a + 0.5f * (float)((int)(rnd() % 3) - 1);
+        if (kind == 2) b = a;
+        putf(WA + 4 * j, a), putf(WB + 4 * j, b);
+    }
+    putf(WT, tol);
+}
+static uint32_t ref_within(uint64_t a, uint64_t b, uint64_t t, uint32_t k[4]) {
+    for (int j = 0; j < 4; j++) {
+        float m = 0;
+        for (int i = 0; i < 3; i++) {
+            const float d = fabsf(getf(a + 16 * i + 4 * j) - getf(b + 16 * i + 4 * j));
+            if (i == 0 || d > m) m = d;
+        }
+        k[j] = getf(t) >= m ? 0xffffffffu : 0;
+    }
+    return k[0] & k[1] & k[2];
+}
+static void lifted_within(Ctx *c) {   /* the stand-in for the lifted f_803be11c: the host's answer, or a wrong register */
+    SolverWithin t;
+    lifted_calls++;
+    CHECK(within_answer(c, &t) > 0);
+    within_apply(c, &t);
+    if (lifted_wrong) c->vreg[1][1] ^= 1ull << 40;
+}
 static long total(int k, int s) { return solver_total[k][s] + solver_local[k][s]; }
 
 static void run_off(void) {
     Ctx c, before;
-    walk_scene(9), tri_scene(3), quat_scene();
+    walk_scene(9), tri_scene(3), quat_scene(), within_scene(0);
     walk_ctx(&c, 5, 0);
     snapshot(), before = c;
     CHECK(hos_solver_live == 1);
@@ -399,7 +466,9 @@ static void run_off(void) {
     CHECK(hos_solver_80171a90(&c, lifted_never) == 0);
     c.x[0] = QOUT, c.x[1] = QIN;
     CHECK(hos_solver_80168130(&c, lifted_never) == 0);
-    c.x[0] = before.x[0], c.x[1] = before.x[1];
+    c.x[0] = WB, c.x[1] = WA, c.x[2] = WT;
+    CHECK(hos_solver_803be11c(&c, lifted_never) == 0);
+    c.x[0] = before.x[0], c.x[1] = before.x[1], c.x[2] = before.x[2];
     CHECK(untouched() && !memcmp(&c, &before, sizeof c) && !logged_lines);
     printf("PASS: off: every hook answers 0, writes nothing and clears the splices' gate\n");
 }
@@ -533,9 +602,52 @@ static void run_on(void) {
     QUAT_LEFT(c.x[0] = WINDOW - 40, S_RANGE);
     printf("PASS: on: the quaternion's matrix is the reference's over %ld quaternions; float modes, values and the window's end "
            "are left to the lifted code untouched\n", quats);
+    /* ---- within: three vectors within a tolerance of three others */
+    long withins = 0, held = 0, zeroed = 0;
+    for (int i = 0; i < 6000; i++) {
+        uint32_t k[4];
+        const int kind = i % 3 == 1 ? 1 : i % 10 == 0 ? 2 : 0;
+        within_scene(kind);
+        ctx_fill(&c);
+        c.x[0] = WB, c.x[1] = WA, c.x[2] = WT;
+        if (i % 7 == 0) c.x[0] = WA;                      /* (the two sets the same memory: nothing is written, any overlap is fine) */
+        if (i % 11 == 0) c.x[2] = WA + 4 * (rnd() % 12);  /* (the tolerance one of the floats) */
+        const uint32_t w8 = ref_within(c.x[1], c.x[0], c.x[2], k);
+        const uint64_t b2[2] = {(uint64_t)get32(c.x[0] + 0x24) << 32 | get32(c.x[0] + 0x20), (uint64_t)get32(c.x[0] + 0x2c) << 32 | get32(c.x[0] + 0x28)};
+        snapshot(), before = c;
+        memset(marks, 0, sizeof marks);
+        CHECK(hos_solver_803be11c(&c, lifted_never) == 1);
+        CHECK(c.x[0] == (w8 ? 1u : 0u) && c.x[8] == w8 && c.n == !!w8 && c.z == !w8 && c.c == 1 && c.v == 0);
+        CHECK(c.vreg[0][0] == ((uint64_t)(k[1] & k[2]) << 32 | w8) && c.vreg[0][1] == ((uint64_t)(k[1] & k[2] & k[3]) << 32 | (k[1] & k[2])));
+        CHECK(c.vreg[1][0] == ((uint64_t)(k[1] & k[2]) << 32 | (k[1] & k[2])) && c.vreg[1][1] == c.vreg[1][0]);
+        CHECK(c.vreg[2][0] == ((uint64_t)k[2] << 32 | k[2]) && c.vreg[2][1] == c.vreg[2][0] && !memcmp(c.vreg[3], b2, 16));
+        c.x[0] = before.x[0], c.x[8] = before.x[8], c.n = c.z = c.c = c.v = 1;
+        memcpy(c.vreg, before.vreg, 4 * 16);
+        CHECK(!memcmp(&c, &before, sizeof c) && untouched());   /* (nothing else changed, no memory written) */
+        for (size_t q = 0; q < sizeof marks; q++) CHECK(!marks[q]);
+        withins++, held += w8 & 1, zeroed += kind == 1;
+    }
+    CHECK(total(K_WITHIN, S_NATIVE) == withins && held > 1000 && held < withins - 1000 && zeroed > 1500);
+#define WITHIN_LEFT(setup, why) do { within_scene(0); ctx_fill(&c); c.x[0] = WB, c.x[1] = WA, c.x[2] = WT; setup; snapshot(), before = c; \
+        const long was = total(K_WITHIN, why); CHECK(hos_solver_803be11c(&c, lifted_never) == 0 && untouched() && !memcmp(&c, &before, sizeof c)); \
+        CHECK(total(K_WITHIN, why) == was + 1); } while (0)
+    WITHIN_LEFT(c.fpcr = 1u << 25, S_GATE);
+    WITHIN_LEFT(c.fpcr = 1u << 22, S_GATE);
+    WITHIN_LEFT(c.fpsr = 0, S_GATE);
+    WITHIN_LEFT(put32(WA + 0x2c, 0x7fc00000u), S_CLASS);         /* a NaN in the lane that is not part of the answer */
+    WITHIN_LEFT(put32(WB + 4, 0x7f800001u), S_CLASS);            /* a signalling NaN */
+    WITHIN_LEFT(put32(WT, 0xff800000u), S_CLASS);                /* an infinite tolerance */
+    WITHIN_LEFT(put32(WT, 0x00000001u), S_CLASS);                /* a subnormal tolerance */
+    WITHIN_LEFT(putf(WB + 0x14, 0x1p63f), S_CLASS);              /* a value past the proven range */
+    WITHIN_LEFT(c.x[1] = WINDOW - 0x2c, S_RANGE);
+    WITHIN_LEFT(c.x[2] = WINDOW - 2, S_RANGE);
+    printf("PASS: on: the tolerance test is the reference's over %ld calls (%ld within, %ld of zeros of both signs and exact "
+           "differences): registers, flags, no memory and no mark; float modes, values and the window's end are left to the "
+           "lifted code untouched\n", withins, held, zeroed);
     hos_solver_end();
-    CHECK(logged_lines == 1 && strstr(last_line, "(HOS_NATIVE_SOLVER=1)") && strstr(last_line, "walk f_81a012e0: on the host 1026"));
-    CHECK(!strstr(last_line, "MISMATCHES"));
+    CHECK(logged_lines == 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=1)") && strstr(first_line, "walk f_81a012e0: on the host 1026"));
+    CHECK(strstr(last_line, "within f_803be11c: on the host 6000, lifted for FPCR/FPSR 3, addresses 2, overlap 0, values 5, other 0"));
+    CHECK(!strstr(first_line, "MISMATCHES") && !strstr(last_line, "MISMATCHES"));
     printf("PASS: on: the log line counts each piece's calls on the host and those left to the lifted code by reason\n");
 }
 
@@ -583,14 +695,27 @@ static void run_check(void) {
         lifted_wrong = i == 7;
         CHECK(hos_solver_80168130(&c, lifted_quat) == 1);
     }
+    lifted_calls = 0;
+    for (int i = 0; i < 30; i++) {
+        within_scene(i % 3);
+        ctx_fill(&c);
+        c.x[0] = WB, c.x[1] = WA, c.x[2] = WT;
+        lifted_wrong = i == 21;
+        CHECK(hos_solver_803be11c(&c, lifted_within) == 1);
+    }
+    CHECK(lifted_calls == 30 && total(K_WITHIN, S_CHECKED) == 30 && total(K_WITHIN, S_MISMATCH) == 1);
+    within_scene(0), ctx_fill(&c);
+    c.x[0] = WB, c.x[1] = WA, c.x[2] = WT, c.fpsr = 0, lifted_calls = 0, lifted_wrong = 1;
+    CHECK(hos_solver_803be11c(&c, lifted_count) == 1);   /* (a call the host has no answer for: the lifted routine runs, nothing compared) */
+    CHECK(lifted_calls == 1 && total(K_WITHIN, S_CHECKED) == 30 && total(K_WITHIN, S_MISMATCH) == 1 && total(K_WITHIN, S_GATE) == 1);
     lifted_wrong = 0;
-    CHECK(lifted_calls == 30 && total(K_QUAT, S_CHECKED) == 30 && total(K_QUAT, S_MISMATCH) == 1 && logged_first == 1);
-    printf("PASS: check: the two leaves run their lifted routine once and compare after it: equal for an exact lift, a MISMATCH "
-           "for a wrong byte or register\n");
+    CHECK(total(K_QUAT, S_CHECKED) == 30 && total(K_QUAT, S_MISMATCH) == 1 && logged_first == 1);
+    printf("PASS: check: the leaves run their lifted routine once and compare after it: equal for an exact lift, a MISMATCH "
+           "for a wrong byte or register; a call the host has no answer for runs lifted and is not compared\n");
     now_ns += 11000000000ll;
     hos_solver_end();
-    CHECK(logged_lines >= 1 && strstr(last_line, "(HOS_NATIVE_SOLVER=check)") && strstr(last_line, "compared 40, MISMATCHES 2") &&
-          strstr(last_line, "MISMATCHES in all 4"));
+    CHECK(logged_lines >= 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=check)") && strstr(first_line, "compared 40, MISMATCHES 2") &&
+          strstr(last_line, "within f_803be11c: host answers 30,") && strstr(last_line, "compared 30, MISMATCHES 1; MISMATCHES in all 5"));
     printf("PASS: check: the log line has each piece's compared calls and MISMATCHES, and their sum\n");
 }
 

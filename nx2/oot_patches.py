@@ -826,10 +826,13 @@ SOLVER_NATIVE = {
     # the triangle set-up and the quaternion's rotation matrix, leaves
     "80171a90": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80171a90(c, f_80171a90)) return;", ()),
     "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
+    # three vectors within a tolerance of three others, a leaf
+    "803be11c": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_803be11c(c, f_803be11c)) return;", ()),
 }
 SOLVER_NATIVE_DECLS = {
     "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *c, A64Fn lifted);\n",
     "80168130": "extern volatile int hos_solver_live;\nextern int hos_solver_80168130(Ctx *c, A64Fn lifted);\n",
+    "803be11c": "extern volatile int hos_solver_live;\nextern int hos_solver_803be11c(Ctx *c, A64Fn lifted);\n",
 }
 SOLVER_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 

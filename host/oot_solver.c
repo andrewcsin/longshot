@@ -13,6 +13,8 @@
      tri   f_80171a90  the triangle set-up: the work buffer's triangle made into a triangle shape (its vertices, its
                        plane and the plane's copies, the counts), a leaf: a hook first in the function.
      quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf: a hook first.
+     within f_803be11c whether three vectors are within a tolerance of three others (1 or 0), a leaf that writes no
+                       memory: a hook first.
 
      HOS_NATIVE_SOLVER unset / 0  every call runs as lifted (the splices read hos_solver_live, 0 after the first call)
      HOS_NATIVE_SOLVER=1          a call the host can prove runs on the host; any other runs lifted, untouched
@@ -27,6 +29,10 @@
      Then no result is tiny, infinite or NaN, IEEE arithmetic gives the Arm bits, FZ changes nothing, and the only FPSR
      flag the Arm code would raise is IXC (set already). The operations are FSUB, FADD, FMUL, FDIV, FSQRT and SCVTF:
      all correctly rounded on both sides; no estimate instruction (FRECPE, FRSQRTE) and no fused multiply-add;
+   - FABD, FMAX and FCMGE (within): with no NaN and no subnormal operand (a difference of two values of the class
+     above is zero or of magnitude in [2^-86, 2^64)) they raise no flag. Arm's FMAX differs from SSE's only where both
+     operands are zero with different signs (Arm gives +0 whatever the order, SSE the second operand); FABD's result
+     has its sign cleared, a zero's too, so a maximum of FABD results is the same on both;
    - every address is inside the guest window, and nothing the piece writes overlaps what it reads after that write
      (the host reads first and writes last: with no overlap that is the game's order);
    - walk: the material table has at most 2^20 entries and its search ends within 40 steps without leaving them; x28
@@ -35,8 +41,9 @@
    (walk: at the label the splice jumps to; tri and quat: at their return). The pages written are marked for the GPU
    mirror (HOS_WRITTEN) as the lifted stores mark theirs; the guest stack is not (the lift marks no stack store).
 
-   The log: an "oot: solver" line at most every 10 s while calls come (per piece: calls answered, calls left to the
-   lifted code by reason, and in check mode calls compared and MISMATCHES), and the first mismatch's detail. */
+   The log: "oot: solver" lines (three pieces a line) at most every 10 s while calls come (per piece: calls answered,
+   calls left to the lifted code by reason, and in check mode calls compared and MISMATCHES), and the first mismatch's
+   detail. */
 #include "hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -75,8 +82,8 @@ static int solver_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_WALK, K_TRI, K_QUAT, K_COUNT };
-static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130"};
+enum { K_WALK, K_TRI, K_QUAT, K_WITHIN, K_COUNT };
+static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130", "within f_803be11c"};
 /* (S_NATIVE: answered; S_GATE..S_OTHER: left to the lifted code and why; check mode: compared, MISMATCHES) */
 enum { S_NATIVE, S_GATE, S_RANGE, S_ALIAS, S_CLASS, S_OTHER, S_CHECKED, S_MISMATCH, S_COUNT };
 static long solver_total[K_COUNT][S_COUNT];
@@ -85,26 +92,30 @@ static _Thread_local unsigned solver_local_calls;
 static int64_t solver_last_log;
 #define SOLVER_LOG_NS 10000000000LL
 #define SOLVER_FLUSH_CALLS 1024
+#define SOLVER_LINE_PIECES 3   /* (pieces a log line: hos_log cuts a line at 1024 characters) */
 
 static void solver_log_line(void) {
-    char line[1024];
-    size_t at = 0;
     const int check = solver_mode() == SOLVER_CHECK;
     long mism = 0;
-    at += (size_t)snprintf(line + at, sizeof line - at, "oot: solver (HOS_NATIVE_SOLVER=%s)", check ? "check" : "1");
-    for (int k = 0; k < K_COUNT && at < sizeof line; k++) {
-        long s[S_COUNT];
-        for (int i = 0; i < S_COUNT; i++) s[i] = __atomic_load_n(&solver_total[k][i], __ATOMIC_RELAXED);
-        mism += s[S_MISMATCH];
-        at += (size_t)snprintf(line + at, sizeof line - at,
-                               "%s %s: %s %ld, lifted for FPCR/FPSR %ld, addresses %ld, overlap %ld, values %ld, other %ld",
-                               k ? ";" : "", solver_name[k], check ? "host answers" : "on the host", s[S_NATIVE], s[S_GATE],
-                               s[S_RANGE], s[S_ALIAS], s[S_CLASS], s[S_OTHER]);
-        if (check && at < sizeof line)
-            at += (size_t)snprintf(line + at, sizeof line - at, ", compared %ld, MISMATCHES %ld", s[S_CHECKED], s[S_MISMATCH]);
+    for (int first = 0; first < K_COUNT; first += SOLVER_LINE_PIECES) {
+        char line[1000];
+        size_t at = 0;
+        const int end = first + SOLVER_LINE_PIECES < K_COUNT ? first + SOLVER_LINE_PIECES : K_COUNT;
+        at += (size_t)snprintf(line + at, sizeof line - at, "oot: solver (HOS_NATIVE_SOLVER=%s)", check ? "check" : "1");
+        for (int k = first; k < end && at < sizeof line; k++) {
+            long s[S_COUNT];
+            for (int i = 0; i < S_COUNT; i++) s[i] = __atomic_load_n(&solver_total[k][i], __ATOMIC_RELAXED);
+            mism += s[S_MISMATCH];
+            at += (size_t)snprintf(line + at, sizeof line - at,
+                                   "%s %s: %s %ld, lifted for FPCR/FPSR %ld, addresses %ld, overlap %ld, values %ld, other %ld",
+                                   k > first ? ";" : "", solver_name[k], check ? "host answers" : "on the host", s[S_NATIVE],
+                                   s[S_GATE], s[S_RANGE], s[S_ALIAS], s[S_CLASS], s[S_OTHER]);
+            if (check && at < sizeof line)
+                at += (size_t)snprintf(line + at, sizeof line - at, ", compared %ld, MISMATCHES %ld", s[S_CHECKED], s[S_MISMATCH]);
+        }
+        if (check && end == K_COUNT && at < sizeof line) snprintf(line + at, sizeof line - at, "; MISMATCHES in all %ld", mism);
+        hos_log("%s", line);
     }
-    if (check && at < sizeof line) snprintf(line + at, sizeof line - at, "; MISMATCHES in all %ld", mism);
-    hos_log("%s", line);
 }
 
 /* the thread's counts into the totals, and the line when 10 s have passed since the last */
@@ -574,12 +585,49 @@ static int quat_answer(const Ctx *c, SolverQuat *t) {
 #undef ALONE
     return 1;
 }
+
+/* ---- within: f_803be11c(x0 = three vectors of four floats, x1 = three more, x2 = a tolerance), a leaf ---------------
+   Per lane m = max(max(|[x1] - [x0]|, |[x1+0x10] - [x0+0x10]|), |[x1+0x20] - [x0+0x20]|) (FABD, FMAX) and k = all ones
+   where tolerance >= m (FCMGE, the tolerance in all four lanes), else zero. w8 = k0 & k1 & k2, w0 = 1 when that is
+   set, else 0. No memory is written. It leaves x0, x8, v0 = k1 & k2 & (k0, k1, k2, k3), v1 = k1 & k2 in every lane,
+   v2 = k2 in every lane, v3 = [x0+0x20], and NZCV of CMP w8, #0: N = (w8 != 0), Z = (w8 == 0), C = 1, V = 0.
+   The operands: the six vectors and the tolerance, every lane (lane 3 is computed too and stays in v0). The three
+   differences are zero or of magnitude in [2^-86, 2^64) then, with their signs cleared: FMAX and FCMGE of such values
+   raise no flag, and SSE's maxps and cmpleps give their bits. */
+typedef struct {
+    uint64_t x0, x8;
+    uint64_t v[4][2];            /* v0-v3 */
+} SolverWithin;
+
+static int within_answer(const Ctx *c, SolverWithin *t) {
+    if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+    const uint8_t *const a = rd(c->x[1], 0x30), *const b = rd(c->x[0], 0x30), *const tp = rd(c->x[2], 4);
+    if (!a || !b || !tp) return -S_RANGE;
+    const __m128 a0 = ldps(a), a1 = ldps(a + 16), a2 = ldps(a + 32), b0 = ldps(b), b1 = ldps(b + 16), b2 = ldps(b + 32);
+    const __m128 tol = _mm_castsi128_ps(_mm_set1_epi32((int)ld32(tp)));
+    const __m128i bad = _mm_or_si128(_mm_or_si128(_mm_or_si128(cls_bad(a0), cls_bad(a1)), _mm_or_si128(cls_bad(a2), cls_bad(b0))),
+                                     _mm_or_si128(_mm_or_si128(cls_bad(b1), cls_bad(b2)), cls_bad(tol)));
+    if (_mm_movemask_epi8(bad)) return -S_CLASS;
+    const __m128 mag = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    const __m128 d1 = _mm_and_ps(_mm_sub_ps(a1, b1), mag), d0 = _mm_and_ps(_mm_sub_ps(a0, b0), mag), d2 = _mm_and_ps(_mm_sub_ps(a2, b2), mag);
+    const __m128i k = _mm_castps_si128(_mm_cmple_ps(_mm_max_ps(_mm_max_ps(d0, d1), d2), tol));   /* tolerance >= m */
+    const __m128i k2 = _mm_shuffle_epi32(k, 0xaa), k12 = _mm_and_si128(_mm_shuffle_epi32(k, 0x55), k2), all = _mm_and_si128(k12, k);
+    t->x8 = (uint32_t)_mm_cvtsi128_si32(all), t->x0 = t->x8 != 0;
+    setv(t->v[0], all), setv(t->v[1], k12), setv(t->v[2], k2), setv(t->v[3], _mm_castps_si128(b2));
+    return 1;
+}
+
+static void within_apply(Ctx *c, const SolverWithin *t) {
+    c->x[0] = t->x0, c->x[8] = t->x8;
+    for (int i = 0; i < 4; i++) memcpy(c->vreg[i], t->v[i], 16);
+    c->n = (uint8_t)t->x0, c->z = !t->x0, c->c = 1, c->v = 0;
+}
 #endif   /* SOLVER_HOST */
 
 /* ---- the splices' entries --------------------------------------------------------------------------------------------
    walk, at f_81a012e0's label L_81a013a0: 1 = the body is done, go to L_81a015b0; 0 = run the lifted body.
    walk's exit, at L_81a015b0: check mode's comparison.
-   tri, quat, first in their function: 1 = done, return; 0 = run the lifted function. */
+   tri, quat, within, first in their function: 1 = done, return; 0 = run the lifted function. */
 int hos_solver_81a012e0(Ctx *c) {
 #if SOLVER_HOST
     const int mode = solver_mode();
@@ -666,6 +714,37 @@ int hos_solver_80168130(Ctx *c, A64Fn lifted) {
     memcpy(GP(t.out), t.m, 48);
     HOS_WRITTEN(GP(t.out), 48);
     for (int i = 0; i < 13; i++) memcpy(c->vreg[quat_vreg[i]], t.v[i], 16);
+    return 1;
+#else
+    (void)c, (void)lifted;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}
+
+int hos_solver_803be11c(Ctx *c, A64Fn lifted) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode || solver_inside) return 0;
+    SolverWithin t;
+    const int r = within_answer(c, &t);
+    solver_count(K_WITHIN, r > 0 ? S_NATIVE : -r);
+    if (mode == SOLVER_CHECK) {
+        solver_inside = 1;
+        lifted(c);
+        solver_inside = 0;
+        if (r > 0) {
+            char what[32] = "";
+            if (c->x[0] != t.x0 || c->x[8] != t.x8) snprintf(what, sizeof what, "an x register");
+            for (int i = 0; i < 4 && !what[0]; i++)
+                if (memcmp(c->vreg[i], t.v[i], 16)) snprintf(what, sizeof what, "v%d", i);
+            solver_local[K_WITHIN][S_CHECKED]++;
+            if (what[0]) solver_mismatch(K_WITHIN, what);
+        }
+        return 1;
+    }
+    if (r <= 0) return 0;
+    within_apply(c, &t);
     return 1;
 #else
     (void)c, (void)lifted;

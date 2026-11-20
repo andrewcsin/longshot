@@ -283,7 +283,10 @@ can hint (`focusKey`, `autoFocus`) but not break it.
 - `useFrame` renders every frame if it sets state: use it for animation only, and unmount what is not shown.
 - Give lists keys. A `List` is drawn virtualised, but every item is a component the reconciler keeps: thousands are fine,
   tens of thousands are not (a mod has at most 2,000 nodes).
-- **Budgets.** The flush that renders a frame's changes is a callback: 5 ms, as any. The **first** one (every tree the
+- **Budgets.** The flush that renders a frame's changes is a callback: 5 ms of CPU time, as any. Most of it is the
+  reconciler's JavaScript, not the host: a `<List>` row renders again only when its item's own fields, its index (when
+  `render` takes it) or `render` changed, so a list made anew each update with one row changed costs one row; a HUD
+  whose every row changes each frame costs some 30 us a row (in the C harness: a 200-row one is past 5 ms). The **first** one (every tree the
   mod mounted as it started, rendered when the reconciler's code runs for the first time) is part of the mod's start,
   as its entry module is: it may take 50 ms (`MODUI_FIRST_FLUSH_NS`), and its time is not counted in the frame's 8 ms. A
   first render over 2 ms is said in the log with how much of it was the game applying the batch. A large UI that builds

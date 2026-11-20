@@ -977,6 +977,125 @@ go.pressed.on((e) => log.info("pressed " + e.frame));
 """
 
 
+# ---- game.pause and longshot/ui hideGameHud (host/modapi/camera.c, ui_module.c; spec 9.10) ----
+
+PAUSE_IMPORT = 'import { hideGameHud } from "longshot/ui";\n'
+
+# two pauses and two hides of one mod: the game held and hidden once, given back after the last; handles' shape
+PAUSE_MAIN = r"""
+let p1, p2, h1, h2;
+game.update.on((f) => {
+  if (f.frame === 1) {
+    p1 = game.pause();
+    p2 = game.pause();
+    log.info("has " + has("game.pause") + " frozen " + Object.isFrozen(p1) + " dispose " + (p1[Symbol.dispose] === p1.release));
+    h1 = hideGameHud();
+    h2 = hideGameHud();
+    log.info("hidden");
+  }
+  if (f.frame === 2) {
+    p1.release();
+    p1.release();
+    h1.release();
+    log.info("one released");
+  }
+  if (f.frame === 3) {
+    p2.release();
+    h2.release();
+    h2[Symbol.dispose]();
+    log.info("all released");
+  }
+});
+"""
+
+# what is refused: no camera.write, outside play, the game refusing, a build without either, and the limit
+PAUSE_REFUSED = r"""
+game.update.on((f) => {
+  if (f.frame !== 1) return;
+  for (const [what, fn] of [["pause", () => game.pause()], ["hud", () => hideGameHud()]])
+    try { fn(); log.info(what + " held"); } catch (e) { log.info(what + " " + e.name + (e.feature ? " " + e.feature : "") +
+                                                               (e.permission ? " " + e.permission : "")); }
+});
+"""
+
+PAUSE_LIMIT = r"""
+game.update.on((f) => {
+  if (f.frame !== 1) return;
+  let n = 0;
+  try { for (;;) { game.pause(); n++; } } catch (e) { log.info("pauses " + n + " " + e.name); }
+  n = 0;
+  try { for (;;) { hideGameHud(); n++; } } catch (e) { log.info("hides " + n + " " + e.name); }
+});
+"""
+
+PAUSE_HOLDER = r"""
+let p = null;
+game.update.on((f) => {
+  if (f.frame === START) { p = game.pause(); log.info("holds"); }
+  if (f.frame === END) { p.release(); log.info("gave"); }
+});
+"""
+
+PAUSE_STOPPING = r"""
+game.update.on((f) => { if (f.frame === 1) { game.pause(); hideGameHud(); } else throw new Error("no"); });
+"""
+
+
+def check_pause(exe, tmp, c):
+    grant = ("state.read", "camera.write")
+    lines = run_direct(exe, tmp, "pause", PAUSE_IMPORT + PAUSE_MAIN, grant=grant, before=["state play"], after=["frames 4"])
+    said, joined = mod_lines(lines, "local/pause"), "\n".join(lines)
+    c.true("pause: has(), a frozen handle whose dispose is its release", "has true frozen true dispose true" in said, joined)
+    game = [l for l in lines if l.startswith(("PAUSE ", "HUD ")) and l != "HUD frame"]
+    c.eq("pause: two pauses and two hides ask the game once each, and give it back after the last",
+         game, ["PAUSE on", "HUD hide", "PAUSE off", "HUD show"])
+    one = next((i for i, l in enumerate(lines) if "one released" in l), -1)
+    off = lines.index("PAUSE off") if "PAUSE off" in lines else -1
+    c.true("pause: a released handle of two leaves the game held", 0 <= one < off, joined)
+    hidden = [i for i, l in enumerate(lines) if l == "HUD frame"]
+    show = lines.index("HUD show") if "HUD show" in lines else -1
+    c.true("hud: kept hidden each frame while held, and no more after", bool(hidden) and max(hidden) < show, joined)
+
+    lines = run_direct(exe, tmp, "noperm", PAUSE_IMPORT + PAUSE_REFUSED, grant=("state.read",), before=["state play"],
+                       after=["frames 1"])
+    c.eq("pause: both need camera.write", mod_lines(lines, "local/noperm"),
+         ["pause PermissionError camera.write", "hud PermissionError camera.write"])
+    lines = run_direct(exe, tmp, "title", PAUSE_IMPORT + PAUSE_REFUSED, grant=grant, before=["state title"],
+                       after=["frames 1"])
+    c.eq("pause: on the title screen a ContextError; the HUD is hidden anywhere", mod_lines(lines, "local/title"),
+         ["pause ContextError", "hud held"])
+    lines = run_direct(exe, tmp, "refused", PAUSE_IMPORT + PAUSE_REFUSED, grant=grant,
+                       before=["state play", "pausefail", "hudfail"], after=["frames 1"])
+    c.eq("pause: the game unable now is a ContextError, nothing held", mod_lines(lines, "local/refused"),
+         ["pause ContextError", "hud ContextError"])
+    c.true("pause: nothing to give back after a refusal", "PAUSE off" not in lines and "HUD show" not in lines,
+           "\n".join(lines))
+    lines = run_direct(exe, tmp, "absent", PAUSE_IMPORT + PAUSE_REFUSED, grant=grant,
+                       before=["state play", "remove game.pause", "nohud"], after=["frames 1"])
+    c.eq("pause: a build without them is NotAvailableError", mod_lines(lines, "local/absent"),
+         ["pause NotAvailableError game.pause", "hud NotAvailableError ui.hideGameHud"])
+    lines = run_direct(exe, tmp, "limit", PAUSE_IMPORT + PAUSE_LIMIT, grant=grant, before=["state paused"],
+                       after=["frames 1"])
+    c.eq("pause: 32 held at once, all mods together, then LimitError (also while paused)", mod_lines(lines, "local/limit"),
+         ["pauses 32 LimitError", "hides 32 LimitError"])
+
+    # two mods: a holds from frame 1 to 3, b from 2 to 4; the game is let go after b's release only
+    roots = {n: write_mod(tmp / ("hold-" + n), PAUSE_IMPORT + PAUSE_HOLDER.replace("START", a).replace("END", b))
+             for n, a, b in (("a", "1", "3"), ("b", "2", "4"))}
+    lines = drive(exe, ["grant " + " ".join(grant), "state play"] +
+                  ["run local/%s %s main.js" % (n, roots[n]) for n in "ab"] + ["frames 5"])
+    gave_b = next((i for i, l in enumerate(lines) if "local/b: gave" in l), -1)
+    c.eq("pause: held while any mod holds it", [l for l in lines if l.startswith("PAUSE ")], ["PAUSE on", "PAUSE off"])
+    c.true("pause: let go at the last holder's release", 0 <= gave_b < lines.index("PAUSE off") if "PAUSE off" in lines
+           else False, "\n".join(lines))
+
+    lines = run_direct(exe, tmp, "stoppause", PAUSE_IMPORT + PAUSE_STOPPING, grant=grant, before=["state play"],
+                       after=["frames 5"])
+    stop = next((i for i, l in enumerate(lines) if "stopped" in l.lower()), len(lines))
+    c.true("stop: a mod's pause and hide are given back when it stops", "PAUSE off" in lines[stop:] and
+           "HUD show" in lines[stop:], "\n".join(lines))
+
+
 def check_input(exe, tmp, c):
     grant = ("state.read", "input.read", "input.write", "camera.write")
     mid = "local/input"
@@ -1957,9 +2076,9 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_world,
-                      check_enemy_names, check_first_flush, check_example, check_timers, check_perms, check_switches,
-                      check_system):
+                      check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
+                      check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
+                      check_switches, check_system):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -1970,7 +2089,7 @@ def main():
         print("FAIL:", f)
     if c.failures:
         return 1
-    print("the script runtime: the prelude, budgets, values, the loader, writes, rules and actors, input and camera, "
+    print("the script runtime: the prelude, budgets, values, the loader, writes, rules and actors, input, camera and pause, "
           "the Mods tab's switches while the game runs, and the example mod pass")
     return 0
 

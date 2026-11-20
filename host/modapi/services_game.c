@@ -129,7 +129,7 @@ int modrt_game_mode(void) {
     if (!(s.have & GAME_STATE_MODE)) return -1;
     switch (s.mode) {
     case GAME_MODE_LOADING: return LSAPI_GAME_MODE_LOADING;
-    case GAME_MODE_PLAY: return LSAPI_GAME_MODE_PLAY;
+    case GAME_MODE_PLAY: return modrt_pause_held() ? LSAPI_GAME_MODE_PAUSED : LSAPI_GAME_MODE_PLAY;   /* (a mod's pause) */
     case GAME_MODE_PAUSED: return LSAPI_GAME_MODE_PAUSED;
     case GAME_MODE_MOVIE: return LSAPI_GAME_MODE_MOVIE;
     default: return LSAPI_GAME_MODE_TITLE;
@@ -146,7 +146,7 @@ lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
     game_state_read(&s);
     switch (s.have & GAME_STATE_MODE ? s.mode : GAME_MODE_TITLE) {
     case GAME_MODE_LOADING: out->mode = LSAPI_GAME_MODE_LOADING; break;
-    case GAME_MODE_PLAY: out->mode = LSAPI_GAME_MODE_PLAY; break;
+    case GAME_MODE_PLAY: out->mode = modrt_pause_held() ? LSAPI_GAME_MODE_PAUSED : LSAPI_GAME_MODE_PLAY; break;
     case GAME_MODE_PAUSED: out->mode = LSAPI_GAME_MODE_PAUSED; break;
     case GAME_MODE_MOVIE: out->mode = LSAPI_GAME_MODE_MOVIE; break;
     default: out->mode = LSAPI_GAME_MODE_TITLE; break;

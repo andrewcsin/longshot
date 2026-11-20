@@ -3,8 +3,8 @@
 Where the game builds its view, how Longshot already changes it (the free camera, the field of view, native mouse look,
 camera speed and centering), and what the script mods' camera service (`longshot/camera`, spec 9.10) is built on. For
 contributors; mod authors want [the camera guide](../../modding/camera.md). The code is `host/game/camera.c` (the hooks' side),
-`host/modapi/camera.c` (the API), `host/modapi/services_input.c` (between the two), and the hooks in `host/hos_main.c`
-(`hos_oot_free_view`) and `host/oot_fov.c`.
+`host/game/pause.c` (the game held still and its HUD hidden), `host/modapi/camera.c` (the API), `host/modapi/services_input.c`
+(between the two), and the hooks in `host/hos_main.c` (`hos_oot_free_view`) and `host/oot_fov.c`.
 
 Only the supported game build is covered (the one `nx2/oot_patches.py` and `nx2/oot_fov.py` patch). Nothing here has been
 run in the game yet; what a run has to confirm is [at the end](#what-a-game-run-has-to-confirm).
@@ -101,15 +101,98 @@ Once a run, `modrt_game_camera_view` compares the eye the matrix holds (`-R^T t`
 `mods: camera: the view matrix's eye ... is not the recorded eye` when they are more than 0.5 m apart (three times at
 most): the line a run looks for.
 
-**Pause and the HUD**: no safe point is known yet. There is no debug pause or frame advance in the host (the frame-step
-hook `hos_frame_step_buttons` is a pass-through stub), and the game's pause state is only inferred (`host/game/state.h`:
-Link not updated for 250 ms in a map). The sites `frame.stepDivide` and `frame.globalStepDivide` scale the game's step
-by `hos_frame_seconds_bits` and might hold the world still, but whether the game runs correctly with a zero step is
-unverified. There is no HUD visibility flag either (`HOS_OPT_HUD_LAYOUT` only places the HUD). So `game.pause` is in the
-API with its feature absent (`has("game.pause")` is false, the call throws `NotAvailableError`), and `longshot/ui`'s
-`hideGameHud()` throws `NotAvailableError` until the host gives it a `native.hideGameHud`. Both have their shape and their
-fake-game behaviour already (`new FakeGame({ pausable: true, hudHidable: true })`), so a photo mode written now works
-when they arrive.
+## Pause and the HUD
+
+`game.pause()` and `longshot/ui`'s `hideGameHud()` (spec 9.10, a photo mode's) are built on two things of the game's
+own, found by reading its code and data on a PC with the dump (nothing of either is in the repository but names,
+addresses and the names' hashes). Neither adds a hook site: both are asked of the game by `game_call` on the main
+thread at the acquire phase, and nothing of them runs while no mod holds one (parity gate 5).
+
+### The game's pause manager
+
+The game stops its world through one **pause manager** (its singleton at `0x84eb7e38`): a pause is asked for by its
+type's name hash (MurmurHash3, as the flags') and counted, and while a type's count is above 0 the systems ("rows") its
+column of the table `System/CombinationDataTableData/Default_engine__system__PauseConfig` (in `Pack/Bootup`) marks stop.
+How it was found and what it is:
+
+| Piece | Where | How it was found | Confidence |
+|---|---|---|---|
+| The request | `f_80b1b980(hash) -> was 0` | The event action `SeqOneShotRequestPause` (its name method `f_83bd43a0`, its execute 20 slots after it in the vtable, `f_83bd4260`) hashes its `PauseType` parameter and calls it. It finds the type's entry by binary search, adds 1 to its count (`ldadd` at +0x1c) and tells the manager's listener (+0x48, slot 0: `(hash, 1)`) | High |
+| The release | `f_80b1ba70(hash) -> is 0 again` | `SeqOneShotRequestReleasePause`'s execute calls it; it takes 1 off the count (never below 0, a `cas` loop) and tells the listener `(hash, 0)`. The event actions `OneShotPauseMgrRequestPause` and `SeqOneShotReleasePause` do the same inline through the same singleton | High |
+| The manager | `+0x00` count of types, `+0x08` entries of 0x20 bytes (the hash at +0x08, the rows' 128-bit mask at +0x0c, the count at +0x1c), `+0x10`/`+0x18`/`+0x24` the rows' hash table (keys, bit numbers, capacity; open addressing) | `f_80428cc0` (is a row paused: the OR of the masks of the entries whose count is not 0, the row's bit from the table) and the camera's own test in `f_82bab0f0` read it so | High |
+| The game's pause menu uses it | `f_802f64c0`, `f_8340b360`, `f_8340c940` ask for `PreGamePause`, then `GamePause`, then `PostGamePause` (a table of the three hashes at `0x83f36804`, indexed by the menu's state) and release each in turn | The hashes against the table's names | High |
+| The pause types | `ClickPause`, `DebugPause`, `EventBancChangePause`, `EventDisableController`, `EventDisableController_Camera`, `EventPlayMovie`, `EventSetupOrRestore`, `GameOverPause`, `GamePause`, `LoadingPause`, `PostGamePause`, `PreGamePause`, `ResetGimmick`, `ResetGimmickFromScript`, `SceneBeginning`, `SceneTransition`, `SystemPauseWhileLoading`, `UpdateBancResource`, `UpdateResourcePause`, `WarpPause` | The table's columns | High |
+
+What the types stop, for the rows a photo mode cares about (`P`: stopped):
+
+| Row | DebugPause | ClickPause | GamePause (the menu) | EventPlayMovie |
+|---|---|---|---|---|
+| Actor (every actor's update) | P | P | . | . |
+| Camera (the camera manager's calc) | P | . | P | . |
+| Graphics | . | P | P | . |
+| Custom_SceneDraw, Custom_ActorDraw | . | . | . | P |
+| Custom_PhysicsUpdateWorld, Custom_WorldMgr (the time of day) | . | . | P | P |
+| Custom_EffectSystem, Custom_SoundPauseAll, Custom_TimerMgr, Event, UI, LOD, Resource, Scene | P | P | some | some |
+
+**The type a mod's pause takes is `DebugPause`**, the developers' own: it stops the actors, the effects, the sound, the
+game's timers, events and the UI's update, and leaves the 3D drawn (`Graphics` runs; `GamePause` stops it, which is
+why the pause menu shows a still picture behind it). No code of the game asks for it (no hash of it is built anywhere in
+the code; a type asked for by an event's data was not looked for in the packs), so the count is the mods' alone.
+
+**But it stops the camera.** The camera manager's calc (`f_82bab0f0`) tests the row `Camera` first and returns when it
+is paused, and it is what builds the gameplay view (`f_8022f9c0`, then `f_804e48c0`, the view's loop where
+`hos_oot_free_view` and so a mod's override write the matrix). With it stopped, an override would have nothing to write
+into and `camera.state()` would read null after 250 ms. So while a mod holds the pause, **DebugPause's entry is given the
+camera back**: the `Camera` bit is cleared in its mask before the request and set again after the release, so the
+manager sees the same rows go as it saw come. The camera then runs over a still world, as `ClickPause` (actors stopped,
+the camera running) already has the game do, which says the engine allows it. Under it the right stick still turns the
+game's camera, since `Controller` and `Custom_Controller_Camera` are not DebugPause's: a photo mode keeps the controller
+with an exclusive `pad.intercept`.
+
+`host/game/pause.c` does that (`game_pause_hold`), and `host/modapi/camera.c` counts every mod's pauses over it: the
+first asks, the last release gives back, a mod's stop gives its own back. While one holds, `game.state().mode` reads
+`paused` for play (`services_game.c`), so `after()`'s game time stands still from the first frame.
+
+What was ruled out, and why:
+
+- **The frame step's sites** (`frame.stepDivide`, `frame.globalStepDivide`, the `frame.whole*` cuts). Their value
+  `frame.seconds` of 0 means "the game's own step", not a step of 0 (`host/nn_vi.c`), so a zero step is not even
+  representable there without a new rule; and a step of 0 would reach every division by the step (physics, animation,
+  the cloth) untested. The game has a pause made for this: the pause manager.
+- **The Debug tab's frame step**: there is none for this game (`hos_frame_step_buttons` is a pass-through stub,
+  `host/mkw_glue.c`).
+- **`GamePause`** (the pause menu's): it stops `Graphics`, so the 3D is not drawn again and the camera cannot move it.
+- **The game's world time scale** (the row `Custom_GameSpStepRateMgr`, a special step rate): a scale of 0 is the
+  frame step's problem again, and DebugPause already stops it.
+
+**Not stopped by DebugPause**: `Custom_WorldMgr` (the time of day may go on: the sky can move under a long photo mode)
+and `Custom_PhysicsUpdateWorld` (the physics world steps, with its actors stopped). A game run says whether either
+shows.
+
+### The game's 2D layer
+
+The game draws its UI in render layers named `Main`, `UI_3D`, `Layer3D` and `Layer2D` (the enum of the event action
+`OneShotSetLayerVisible`'s `Layer` parameter, its names at `0x83f0f580`). That action's execute (`f_82959180`, the
+name method `f_82959460` and the vtable's slot 20) maps the parameter to the layer's name hash (a table at
+`0x83f05220`), finds the layer's index in the names at `[0x84eb50a8] + 0x38` (32 lists, live by the bits of +0x108,
+each sorted hashes with the index at +0x38), takes the layer from `[0x84ea1cf0]`'s array, and sets bit 0 of its u16 at
++0x88 (shown) under the layer's lock. Cutscenes hide screens their own way (the table
+`Game/UI/ScreenVisibleEventTable`, the screen's byte at +0x1a8, `OneShotSetScreenVisible`); no "hide the HUD" switch
+of the game's was found, and the game's `HUDSetting` holds one value (`LineFeedWaitFrame`).
+
+**`hideGameHud()` hides `Layer2D`** through that action, called as an event would call it (its parameters below the
+caller's stack, as the item service calls `OneShotAddOrRemovePouchContent`), and puts back what it was after the last
+hide: hidden by the game already, nothing is asked; shown by the game meanwhile (an event's action), it is hidden again
+at the next frame and shown after. Confidence that `Layer2D` holds the HUD is **medium**: it is the only 2D UI layer by
+name, the HUD is the game's NintendoWare UI drawn after the gameplay upscale ([upscalers.md](upscalers.md), "The HUD"),
+and the UI system's code names `Layer2D` and `Layer3D` together (`f_80ec4b40`); that hiding it hides the hearts and
+nothing of the 3D is for a game run. It hides all of the game's 2D (text boxes and menus too), not Longshot's own
+overlay or the mods' UI, which the renderer draws.
+
+The renderer could also hide the HUD itself: frame generation already copies the picture right after the gameplay
+upscale (`framegen_hud_before`), before the game draws its HUD, and presenting that copy would leave the HUD out.
+That needs a gameplay upscale in the frame (not in menus or movies), a copy every frame (today only with FSR 3.1 frame
+generation), and a change to the renderer's interface; the game's own layer switch needs none of it, so it was not taken.
 
 ## What a game run has to confirm
 
@@ -126,4 +209,11 @@ when they arrive.
   camera, and the log has no `the view matrix's eye ... is not the recorded eye` line. In a cutscene the angle is not
   recorded (`hos_oot_fov` leaves events alone), so a label there uses the last gameplay angle; an event camera's view
   matrix is not camera zero's either: the run says what a label does there.
-- **A pause point**: the frame step sites with a zero step, or another hold, before `game.pause` gets its feature.
+- **The pause** with `modapi/examples/photo-mode` in play (Hyrule Field with enemies, a waterfall, a fire): Link, the
+  enemies, the effects and the sound stop on the first frame and the 3D keeps being drawn; the override flies and its
+  field of view changes; releasing it, everything goes on from where it stood (an enemy's attack, a timer such as the
+  Gerudo Training Ground's). Then: the pause taken during a cutscene, with the game's pause menu opened on top (Plus;
+  the photo mode keeps the controller, so with another mod), and left held across a minute (does the sky move:
+  `Custom_WorldMgr`). The log has no "pause could not be released".
+- **The HUD**: `hideGameHud()` hides the hearts, the buttons and the map and nothing of the 3D, and the release brings
+  them back; during a text box, and with an event that shows the layer itself.

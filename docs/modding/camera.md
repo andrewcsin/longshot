@@ -68,10 +68,26 @@ try { hud = hideGameHud(); } catch (e) { if (!(e instanceof NotAvailableError)) 
 // ... pause?.release(); hud?.release();
 ```
 
-Both are handles (released by `release()`, a `using` block's end, or the mod's stop). **Neither exists in a game build
-yet**: no point where the game can be held still safely, and no switch of the game's HUD, is known (docs/dev/reference/camera.md). So
-`has("game.pause")` is false and `game.pause()` throws `NotAvailableError`, and so does `hideGameHud()`. Write a photo mode
-that works without them, as the example does; it pauses and hides the HUD on the first build that can.
+Both are handles (released by `release()`, a `using` block's end, or the mod's stop), and both need `camera.write`.
+
+- **`game.pause()`** holds the world still: Link, the enemies and every other actor, the effects, the sound and the
+  game's timers stop, as in the game's own pause, while the 3D keeps being drawn, your script, your UI and your camera
+  override keep running. The game runs again when you release it. Several mods may hold it at once (there is no claim):
+  the game runs again when the last is released. It works in play and while the game is already paused (its pause
+  menu); on the title screen, while a map loads or in a movie it throws `ContextError`. While it holds,
+  `game.state().mode` reads `paused` and game time (`after`) stands still.
+- **The game's camera keeps running under the pause**, so `camera.state()` and an override work: take the override
+  before or after, either way. The right stick still turns the game's own camera around the still world, unless your
+  mod keeps the controller with an exclusive `pad.intercept`, as the example does.
+- **`hideGameHud()`** hides everything the game draws in 2D: the hearts, the buttons, the map, and its text boxes and
+  menus too (it is the game's 2D layer). Your own UI stays. Counted the same way: the HUD is back when the last hide is
+  released. It works anywhere, the title screen included.
+- 32 pauses and 32 hides at most, all mods together (`LimitError`).
+
+A game build without them says so: `has("game.pause")` is false and `game.pause()` throws `NotAvailableError`, and so
+does `hideGameHud()` (Longshot gives both only on the game build whose pause and layers it knows,
+[docs/dev/reference/camera.md](../dev/reference/camera.md)). Guard them as above, as the example does, and the photo mode
+works there too, flying over a world that goes on.
 
 ## Testing a camera mod in the fake game
 
@@ -86,5 +102,7 @@ that works without them, as the example does; it pauses and hides the HUD on the
 ```
 
 `game.camera.set(view)` is the game's camera from then on (`null`: none), `game.camera.view` the view the game would draw.
-`game.claimHeldBy("camera", "other/mod")` makes another mod hold the camera. `game.allowPause()` and `game.allowHideHud()`
-make the fake game do what a later game build will, and `game.paused` and `game.hudHidden` say whether the mod holds them.
+`game.claimHeldBy("camera", "other/mod")` makes another mod hold the camera. `game.paused` and `game.hudHidden` say
+whether the mod holds the game still and its HUD hidden; the fake game, like the game, can do both, and
+`game.allowPause(false)` and `game.allowHideHud(false)` make it a game build that cannot (or `new FakeGame({ pausable:
+false, hudHidable: false })`). The pause needs the game in play, as in the game: `game.enterMap("Field")` first.

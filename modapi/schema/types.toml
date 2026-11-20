@@ -35,7 +35,7 @@ values = [
   { name = "title", doc = "The title screen and the file select. There is no Link." },
   { name = "loading", doc = "A map is loading." },
   { name = "play", doc = "Link is in a map and the game runs." },
-  { name = "paused", doc = "The pause menu is open; the map is loaded but time stands still." },
+  { name = "paused", doc = "The pause menu is open, or a mod holds the game still (`pause()`); the map is loaded but time stands still." },
   { name = "movie", doc = "A cutscene or a movie has control." },
 ]
 

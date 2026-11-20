@@ -353,11 +353,14 @@ declare module "longshot/ui" {
   export function mount(element: UiElement, options?: MountOptions): Mounted;
 
   /**
-   * Hides the game's own HUD (hearts, buttons, map) until the handle is released (`release()`, a `using` block's end, the
-   * mod's stop): a photo mode's. Needs `camera.write`.
+   * Hides the game's own HUD (hearts, buttons, map: everything the game draws in 2D, its text boxes and menus too) until
+   * the handle is released (`release()`, a `using` block's end, the mod's stop): a photo mode's. Counted with every mod's
+   * (the HUD is back when the last is released), 32 in all. The mods' own UI stays. Needs `camera.write`.
    *
-   * @throws {NotAvailableError} on a game build that cannot hide its HUD for a mod (every build of API 0.1: docs/dev/reference/camera.md)
+   * @throws {NotAvailableError} on a game build that cannot hide its HUD for a mod (docs/dev/reference/camera.md)
    * @throws {PermissionError} without camera.write
+   * @throws {LimitError} with 32 hides held by all mods together
+   * @throws {ContextError} when the game's 2D layer is not there yet (the first frames), or in a worker
    */
   export function hideGameHud(): Handle;
 

@@ -582,6 +582,15 @@ void modrt_input_settle(void);
 /* A mod's handles and claims of input, camera and pause given back (runtime.c modrt_destroy) */
 void modrt_input_gone(ModRt *m);
 void modrt_camera_gone(ModRt *m);
+/* (camera.c) 1 while a mod holds the game still (game.pause): game.state() reads paused for play meanwhile */
+int modrt_pause_held(void);
+/* (camera.c, for ui_module.c's native.hideGameHud) The game's HUD hidden for m: its hide's id (> 0) and *gen, or minus an
+   lsapi_status (LSAPI_E_LIMIT, LSAPI_E_CONTEXT) with why; modrt_hud_show gives that hide back (a second time does
+   nothing). Shown again when the last hide is given back, or its mod stops */
+int modrt_hud_hide(ModRt *m, uint32_t *gen, char *why, size_t why_cap);
+void modrt_hud_show(ModRt *m, uint32_t id, uint32_t gen);
+/* After update (modrt_input_frame): while a hide is held, the game's HUD kept hidden */
+void modrt_hud_frame(void);
 /* (loader.c) The keybind setting of a mod's manifest: 1 with its key (the setting's value: the default until a settings
    service keeps the player's) and its controller buttons ("pad", "" none); 0 when the manifest has no such setting; -1 when
    it has one of another type */
@@ -660,6 +669,14 @@ const char *modrt_camera_view_said(void);
 /* (actors.c) Where the actor of a handle is now (its slot and generation): 1 with its position, 0 when it is gone or its
    position unknown */
 int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]);
+/* The game held still (1) or let go (0), at the first pause and after the last: 1 done, 0 when the game cannot now */
+int modrt_game_pause(int on);
+/* Whether this build can hide the game's HUD (longshot/ui's native.hideGameHud is given then) */
+int modrt_game_hud_hidable(void);
+/* The game's HUD hidden (1) or put back as it was (0), at the first hide and after the last: 1 done, 0 when it cannot now */
+int modrt_game_hud(int on);
+/* Each frame while hidden: hidden again if the game showed it */
+void modrt_game_hud_frame(void);
 
 /* ---- data rules (rules.c) ---- */
 

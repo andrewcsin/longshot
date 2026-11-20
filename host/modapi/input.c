@@ -377,6 +377,7 @@ static void pad_of_draft(const lsapi_pad_state *d, ModRtPad *out) {
 
 void modrt_input_frame(void) {
     modrt_input_settle();
+    modrt_hud_frame();   /* (camera.c: the game's HUD kept hidden while a mod hides it) */
     const int filters = modrt_filter_subscribed(LSAPI_FILTER_INPUT_PAD_INTERCEPT);
     if (!nlive && !filters) return;   /* (settle gave the game its own read back) */
     ModRtPad p;

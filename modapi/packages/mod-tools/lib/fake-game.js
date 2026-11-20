@@ -35,6 +35,8 @@ import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPer
   netPermissions } from "./together.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+/** Pauses, and hides of the HUD, held at once by all mods together (host/modapi/camera.c HOLDS_MAX) */
+const HOLDS_MAX = 32;
 
 /** lib/schema.json: the API this fake game implements. */
 export const schema = JSON.parse(fs.readFileSync(path.join(HERE, "schema.json"), "utf8"));
@@ -243,8 +245,10 @@ export class FakeGame {
    * @param {boolean} [options.echo]     also print the mod's log lines
    * @param {object} [options.storage]  the mod's stored data as an earlier game left it (storageSnapshot()): a restart
    * @param {object} [options.claims]   claims another mod holds, as { camera: "other/mod" } (spec 9.8)
-   * @param {boolean} [options.pausable] the game can be paused by a mod (game.pause); false as in the game today
-   * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud); false as today
+   * @param {boolean} [options.pausable] the game can be paused by a mod (game.pause): true, as the game build Longshot
+   *                                     knows; false for a build without it (has("game.pause") false)
+   * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that
+   *                                     build; false for one without it (hideGameHud throws NotAvailableError)
    * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
    */
   constructor(options = {}) {
@@ -267,13 +271,14 @@ export class FakeGame {
     this.strict = options.strict ?? true;
     this.dt = options.dt ?? 1 / 60;
     this.echo = options.echo ?? false;
-    // (game.pause has no safe point in the game yet: absent here too unless a test says the game can, docs/dev/reference/camera.md)
-    this.removed = new Set(options.pausable ? [] : ["game.pause"]);
+    // (game.pause and hideGameHud: the game's pause manager and its 2D layer, docs/dev/reference/camera.md; a build
+    // without them is a test's pausable: false, hudHidable: false)
+    this.removed = new Set(options.pausable === false ? ["game.pause"] : []);
     // (world.ray: no game build answers it yet, docs/dev/reference/world.md: absent here too unless a test gives the world
     // to cast against, options.ray or allowRay)
     this._ray = options.ray ?? null;
     if (!this._ray) this.removed.add("world.ray");
-    this._hudHidable = options.hudHidable ?? false;
+    this._hudHidable = options.hudHidable ?? true;
     /** Claims and their holders: another mod's (options.claims), and this mod's while it holds one. */
     this.claims = { ...(options.claims ?? {}) };
     /** Whether the mod holds the game still (game.pause), and the game's HUD hidden (longshot/ui hideGameHud). */
@@ -482,16 +487,19 @@ export class FakeGame {
   }
 
   /**
-   * What the game cannot do for a mod yet, done here as a later game would (docs/dev/reference/camera.md): game.pause (its feature is
-   * absent until then, as in the game) and longshot/ui's hideGameHud. Call before the first frames().
+   * game.pause and longshot/ui's hideGameHud, which the game build Longshot knows has (and this fake game by default):
+   * for a fake made without them (pausable: false, hudHidable: false). Call before the first frames().
    */
-  allowPause() {
-    this.removed.delete("game.pause");
+  allowPause(on = true) {
+    if (on)
+      this.removed.delete("game.pause");
+    else
+      this.removed.add("game.pause");
     return this;
   }
 
-  allowHideHud() {
-    this._hudHidable = true;
+  allowHideHud(on = true) {
+    this._hudHidable = on;
     return this;
   }
 
@@ -1095,7 +1103,7 @@ export class FakeGame {
       this.frame += 1;
       this.lastDt = dt ?? this.dt;
       this.time += this.lastDt;
-      if (this._state.mode === "play" && this.lastDt > 0 && this.lastDt < 10)
+      if (this._state.mode === "play" && !this.paused && this.lastDt > 0 && this.lastDt < 10)   // (a mod's pause: not game time)
         this._gameTime += this.lastDt;   // (game time: in play, as host/modapi/timers.c counts it)
       const mods = this._t.order.filter((m) => m instanceof FakeGame && !m.stopped);
       for (const m of mods)
@@ -1556,6 +1564,9 @@ export class FakeGame {
         return JSON.stringify({ value: this._hudHidable });
       if (op === "hideHud") {
         this._enter("longshot/ui hideGameHud()", "camera.write", null, ["mod"]);
+        if (this._hudHides >= HOLDS_MAX)
+          throw new ApiError("LimitError", `longshot/ui hideGameHud(): ${HOLDS_MAX} hides are held at once, all mods `
+            + "together: release one first");
         this._hudHides++;
         this.hudHidden = true;
         return "null";
@@ -1661,6 +1672,14 @@ export class FakeGame {
   }
 
   _pause() {
+    // (as host/modapi/camera.c: in play or paused, and at most HOLDS_MAX at once)
+    const mode = this._state.mode;
+    if (mode !== "play" && mode !== "paused")
+      throw new ApiError("ContextError", `longshot/game pause(): the game is held still in play (or while paused), not ${
+        mode === "loading" ? "while a map loads" : mode === "movie" ? "in a movie" : "on the title screen"}`);
+    if (this._pauses.size >= HOLDS_MAX)
+      throw new ApiError("LimitError", `longshot/game pause(): ${HOLDS_MAX} pauses are held at once, all mods together: `
+        + "release one first");
     const id = (this._nextPause = (this._nextPause ?? 0) + 1);
     this._pauses.add(id);
     this.paused = true;

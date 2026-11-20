@@ -246,9 +246,9 @@ export interface FakeGameOptions {
   storage?: StorageSnapshot;
   /** Claims another mod holds, as `{ camera: "other/mod" }` (spec 9.8). */
   claims?: { [claim: string]: string };
-  /** The game can be paused by a mod (game.pause); false, as in the game today. */
+  /** The game can be paused by a mod (game.pause): true, as the game build Longshot knows; false for one without it. */
   pausable?: boolean;
-  /** The game's HUD can be hidden by a mod (longshot/ui hideGameHud); false, as in the game today. */
+  /** The game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that build; false for one without it. */
   hudHidable?: boolean;
   /** Dev mode (HOS_MODS_DEV=1): what `dev.enabled()` says. Default false. */
   dev?: boolean;
@@ -320,9 +320,9 @@ export declare class FakeGame {
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
   readonly paused: boolean;
   readonly hudHidden: boolean;
-  /** What the game cannot do for a mod yet, done as a later game would: game.pause and hideGameHud. */
-  allowPause(): this;
-  allowHideHud(): this;
+  /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
+  allowPause(on?: boolean): this;
+  allowHideHud(on?: boolean): this;
   /** Another mod holds a claim (null: no one). */
   claimHeldBy(claim: string, modId: string | null): this;
   /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over

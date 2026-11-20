@@ -91,7 +91,13 @@ static bool open_fails, size_fails, time_fails;
 static int64_t seek_fails_at = -1, read_fails_from = -1;
 FILE* walk_fopen(const char* path, const char* mode) {
     if (open_fails) return nullptr;   // (another program holds the file with reads denied)
-    return fopen(path, mode);
+    FILE* f = fopen(path, mode);
+#ifndef _WIN32
+    // (a stream that is to fail part way keeps a 4 KB buffer, whatever the C library or the file system would choose: a buffer
+    // holding the whole file from the head's read would serve every note before the descriptor is swapped)
+    if (f && read_fails_from >= 0) setvbuf(f, nullptr, _IOFBF, 4096);
+#endif
+    return f;
 }
 int walk_fseek(FILE* f, int64_t at, int whence) {
     if (at == seek_fails_at) {   // (one seek fails, its stream's flags left as they are)
@@ -427,7 +433,7 @@ BROKEN = (("kept-unchecked", "once", KEPT_TEST, "if (!k.kept) {", "grown.size() 
           ("seek-failure-unseen", "fail", WHOLE, "if (whole) *whole = !ferror(f);", "seeked.size() == 3"),
           ("unread-id-kept", "fail", KEEP, "k.kept = whole && after == size && after_time == time;", "unknown.size() == 6"),
           ("unread-time-kept", "fail", SIZE_OF_ID, "*size = ec || !reads ? -1 : (int64_t)n;", "no_time[1].key == 2000"),
-          ("unreadable-unseen", "fail", SIZE_OF_ID, "*size = ec || ec_time ? -1 : (int64_t)n;", "relocked"))
+          ("unreadable-unseen", "fail", SIZE_OF_ID, "*size = ec || ec_time ? -1 : (int64_t)n;", "relocked.empty()"))
 
 
 def fixture(draw, pipelines):

@@ -338,9 +338,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-fallback-pipeline-") as temp:
         cpp, exe = Path(temp) / "pipeline.cpp", Path(temp) / "pipeline.exe"
         cpp.write_text(fixture + cache + MAIN, encoding="utf-8")
+        kernel = Path(temp) / "draw.o"   # (draw_key.h's vertex predicates compare through gpu/vk/asm/draw.S)
+        subprocess.run([args.cxx, "-c", str(ROOT / "gpu/vk/asm/draw.S"), "-o", str(kernel)], check=True)
         subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
                         "-Wno-missing-field-initializers", "-I", str(args.headers), "-I", str(ROOT / "gpu/vk"),
-                        str(cpp), "-o", str(exe)], check=True)
+                        str(cpp), str(kernel), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

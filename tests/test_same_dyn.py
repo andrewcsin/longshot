@@ -82,8 +82,10 @@ int main() {{
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"
         cpp.write_text(fixture, encoding="utf-8")
+        kernel = Path(tmp) / "draw.o"   # (dyn_same compares through gpu/vk/asm/draw.S: tests/test_asm_draw.py)
+        subprocess.run([a.cxx, "-c", str(ROOT / "gpu" / "vk" / "asm" / "draw.S"), "-o", str(kernel)], check=True)
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
-                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), "-o", str(exe)], check=True)
+                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), str(kernel), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

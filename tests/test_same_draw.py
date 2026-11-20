@@ -1,5 +1,7 @@
 """A draw keeps the last program and pipeline when the material has not changed.
 
+The pipeline's side is gpu/vk/draw_key.h's PipeSame, compared whole through gpu/vk/asm/draw.S (assembled here).
+
 python -I -B tests/test_same_draw.py [--cxx g++] [--headers <Vulkan headers>]
 """
 import argparse
@@ -34,7 +36,7 @@ def main():
     key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
     if '#include "draw_key.h"' not in draw:
         raise SystemExit("vk_draw.cpp does not include draw_key.h: what runs below is not what a draw runs")
-    for fn in ("bool pipe_same(",):
+    for fn in ("bool pipe_same(", "struct PipeSame {"):
         if fn in draw or fn not in key:
             raise SystemExit("draw_key.h is not the one place that defines " + fn)
     choose = block(shader, "const Program* program_for(")
@@ -53,19 +55,27 @@ using namespace mkwvk;
 int main() {{
     uint32_t va[16]{{}}, vb[16]{{}};
     uint8_t ct[8]{{}}, cu[8]{{}};
-    uint32_t fm[8]{{}}, fn[8]{{}};
-    uint32_t dv[16]{{}}, dw[16]{{}};
-    uint64_t bl[8]{{}}, bm[8]{{}};
-    va[3] = 7; vb[3] = 7; ct[1] = 2; cu[1] = 2; fm[0] = 9; fn[0] = 9; dv[1] = 4; dw[1] = 4; bl[0] = 11; bm[0] = 11;
+    va[3] = 7; vb[3] = 7; ct[1] = 2; cu[1] = 2;
     CHECK(prog_same(1, 5, 9, 3, 4, 8, 2, va, ct, 1, 5, 9, 3, 4, 8, 2, vb, cu));
     CHECK(!prog_same(1, 5, 9, 3, 4, 8, 2, va, ct, 1, 5, 9, 99, 4, 8, 2, vb, cu));
     CHECK(!prog_same(1, 5, 9, 3, 4, 8, 2, va, ct, 1, 5, 9, 3, 4, 1, 2, vb, cu));
     cu[1] = 3;
     CHECK(!prog_same(1, 5, 9, 3, 4, 8, 2, va, ct, 1, 5, 9, 3, 4, 8, 2, vb, cu));
-    CHECK(pipe_same(1, 2, 3, 4, 1, 5, fm, 6, va, dv, 7, bl, 8, 9, 0, 1, 1, 2, 3, 4, 1, 5, fn, 6, vb, dw, 7, bm, 8, 9, 0, 1));
-    CHECK(!pipe_same(1, 2, 3, 4, 1, 5, fm, 6, va, dv, 7, bl, 8, 9, 0, 1, 1, 99, 3, 4, 1, 5, fn, 6, vb, dw, 7, bm, 8, 9, 0, 1));
-    fn[0] = 10;
-    CHECK(!pipe_same(1, 2, 3, 4, 1, 5, fm, 6, va, dv, 7, bl, 8, 9, 0, 1, 1, 2, 3, 4, 1, 5, fn, 6, vb, dw, 7, bm, 8, 9, 0, 1));
+    PipeSame pa{{}};   // (what a pipeline was built from: compared whole)
+    pa.prog = 1, pa.variant = 2, pa.topo = 3, pa.samples = 4, pa.n = 1, pa.depth = 5, pa.nvattr = 6, pa.blend_en = 7, pa.chmask = 8;
+    pa.poly = 9, pa.clamp = 0, pa.a2c = 1, pa.formats[0] = 9, pa.vattr[3] = 7, pa.div[1] = 4, pa.blend[0] = 11;
+    PipeSame pb = pa;
+    CHECK(pipe_same(pa, pb));
+    pb.variant = 99;
+    CHECK(!pipe_same(pa, pb));
+    pb.variant = 2, pb.formats[0] = 10;
+    CHECK(!pipe_same(pa, pb));
+    pb.formats[0] = 9, pb.a2c = 0;
+    CHECK(!pipe_same(pa, pb));
+    pb.a2c = 1, pb.blend[7] = 1;   // (the key's last word)
+    CHECK(!pipe_same(pa, pb));
+    pb.blend[7] = 0;
+    CHECK(pipe_same(pa, pb));
     std::printf("PASS: the same material keeps its program and pipeline\\n");
 }}
 '''
@@ -73,8 +83,10 @@ int main() {{
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"
         cpp.write_text(fixture, encoding="utf-8")
+        kernel = Path(tmp) / "draw.o"   # (pipe_same compares through gpu/vk/asm/draw.S: tests/test_asm_draw.py)
+        subprocess.run([a.cxx, "-c", str(ROOT / "gpu" / "vk" / "asm" / "draw.S"), "-o", str(kernel)], check=True)
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
-                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), "-o", str(exe)], check=True)
+                        *(["-I", str(a.headers)] if a.headers else []), str(cpp), str(kernel), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

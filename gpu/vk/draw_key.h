@@ -4,7 +4,8 @@
 // arrays and plain structs, call no Vulkan function, write no log and read no global, thread-local, switch or device:
 // nothing here needs a device, so the checks in tests/ include this header and run them, where they used to cut each one out
 // of vk_draw.cpp by its text. Inline: each is in a draw's hot path. Only Vulkan's headers (for its types), NVN's (for its
-// constants) and the standard library.
+// constants), the standard library and gpu/vk/asm/draw.S's compares (asm/draw.h: pipe_same, dyn_same, vertex_set_same and
+// vertex_bind_range compare in vectors; they read nothing but their arguments either, and a test that runs them links draw.S).
 //
 // The keys pipeline_key() makes are kept on players' disks (the pipeline state list, the predicted keys, the notes): a change
 // to mix() or to what pipeline_key() mixes, or in which order, makes every one of them a key nothing asks for.
@@ -13,11 +14,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
 
 #include "../render/nvn_api.h"   // (NVN's constants: C)
+#include "asm/draw.h"            // (the compares in x86-64 asm: lsasm_same_bytes, lsasm_same_f32, lsasm_diff_mask64x4, ...)
 
 namespace mkwvk {
 
@@ -181,21 +184,19 @@ inline uint64_t pipeline_key(const KeyInputs& k) {
     return key;
 }
 
-/// What a graphics pipeline was built from, so the next draw of the same material does not hash it again
-inline bool pipe_same(uint64_t prog, uint64_t variant, int topo, uint32_t samples, int n, uint32_t depth, const uint32_t* formats,
-                      int nvattr, const uint32_t* vattr, const uint32_t* div, uint32_t blend_en, const uint64_t* blend,
-                      uint32_t chmask, uint32_t poly, uint32_t clamp, uint32_t a2c, uint64_t cprog, uint64_t cvariant, int ctopo,
-                      uint32_t csamples, int cn, uint32_t cdepth, const uint32_t* cformats, int cnvattr, const uint32_t* cvattr,
-                      const uint32_t* cdiv, uint32_t cblend_en, const uint64_t* cblend, uint32_t cchmask, uint32_t cpoly,
-                      uint32_t cclamp, uint32_t ca2c) {
-    if (prog != cprog || variant != cvariant || topo != ctopo || samples != csamples || n != cn || depth != cdepth ||
-        nvattr != cnvattr || blend_en != cblend_en || chmask != cchmask || poly != cpoly || clamp != cclamp || a2c != ca2c)
-        return false;
-    for (int i = 0; i < 8; i++)
-        if (formats[i] != cformats[i] || blend[i] != cblend[i]) return false;
-    for (int i = 0; i < 16; i++)
-        if (vattr[i] != cvattr[i] || div[i] != cdiv[i]) return false;
-    return true;
+/// What a graphics pipeline was built from, so the next draw of the same material does not hash it again. Compared whole, as
+/// bytes: every field a 4- or 8-byte integer, none between them
+struct PipeSame {
+    uint64_t prog, variant;
+    int32_t topo, n, nvattr;
+    uint32_t samples, depth, blend_en, chmask, poly, clamp, a2c;
+    uint32_t formats[8], vattr[16], div[16];
+    uint64_t blend[8];
+};
+static_assert(sizeof(PipeSame) == 280 && std::has_unique_object_representations_v<PipeSame>, "a key with no padding");
+/// (longshot, gpu/vk/asm/draw.S: field by field, the compare of two took 20 ns at clang -O2, 6 now)
+inline bool pipe_same(const PipeSame& a, const PipeSame& b) {
+    return lsasm_same_bytes(&a, &b, sizeof a) != 0;
 }
 
 // ---- descriptors ----
@@ -264,10 +265,10 @@ inline int words_same_store(const VkWriteDescriptorSet& w, uint64_t* o, const ui
 inline bool dyn_same(const float* fp, int nf, const uint32_t* up, int nu, const uint8_t* raw, int nb, const float* cfp,
                      const uint32_t* cup, const uint8_t* craw) {
     if (nf <= 0 || nu <= 0 || nb <= 0) return false;
-    for (int i = 0; i < nf; i++)
-        if (fp[i] != cfp[i]) return false;
-    // (the words and the bytes each at once: a draw that keeps its state, the usual one, compared every one of them in turn)
-    return !std::memcmp(up, cup, (size_t)nu * sizeof *up) && !std::memcmp(raw, craw, (size_t)nb);
+    // (longshot, gpu/vk/asm/draw.S: the floats compared as floats (-0 equals 0, a NaN nothing), the words and the bytes as
+    // bytes, in vectors. The three compares took 60 ns at clang -O2 a draw that got here, 16 now)
+    return lsasm_same_f32(fp, cfp, (size_t)nf) && lsasm_same_bytes(up, cup, (size_t)nu * sizeof *up) &&
+           lsasm_same_bytes(raw, craw, (size_t)nb);
 }
 
 // ---- passes ----
@@ -286,16 +287,10 @@ inline bool vertex_set_same(uint64_t stamp, const uint64_t* addr, const uint64_t
                             uint64_t cached_stamp, const uint64_t* cached_addr, const uint64_t* cached_size,
                             const uint32_t* cached_stride, int on) {
     if (!on || stamp != cached_stamp) return false;
-    for (int i = 0; i < 16; i++) {
-        const bool used = i != 15 && addr[i];
-        if (!used) {
-            if (cached_addr[i] || cached_stride[i]) return false;
-            continue;
-        }
-        const uint64_t sz = size[i] ? size[i] : 1;
-        if (cached_addr[i] != addr[i] || cached_size[i] != sz || cached_stride[i] != stride[i]) return false;
-    }
-    return true;
+    // (longshot, gpu/vk/asm/draw.S: a stream is used when its address is not 0 and it is not the 16th; the used have the kept
+    // address, size (0 kept as 1) and stride, the others address and stride 0 kept. The loop took 21 ns a draw with its
+    // streams kept, 7 now; 4 against 7 where the first stream moved, which then looks its streams up and binds them)
+    return lsasm_vertex_set_same(addr, size, stride, cached_addr, cached_size, cached_stride) != 0;
 }
 /// (longshot) The vertex bindings that differ from the ones last bound on this command buffer: first..first+count, count 0
 /// when none does. Only those are bound again: the driver takes every binding it is handed, and all 16 were handed to it
@@ -308,13 +303,19 @@ inline void vertex_bind_range(const VkBuffer* b, const VkDeviceSize* o, const Vk
         *first = 0, *count = 16;
         return;
     }
-    uint32_t a = 16, e = 0;
-    for (uint32_t i = 0; i < 16; i++)
-        if (b[i] != lb[i] || o[i] != lo[i] || z[i] != lz[i] || s[i] != ls[i]) {
-            if (a == 16) a = i;
-            e = i + 1;
-        }
-    *first = a == 16 ? 0 : a, *count = a == 16 ? 0 : e - a;
+    // (longshot, gpu/vk/asm/draw.S: the four arrays compared in vectors, a bit a differing binding; the loop took 20 ns at
+    // clang -O2, 14 now)
+    static_assert(sizeof(VkBuffer) == 8 && sizeof(VkDeviceSize) == 8, "the bindings as 64-bit lanes");
+    const uint64_t* const now[4] = {(const uint64_t*)b, o, z, s};
+    const uint64_t* const was[4] = {(const uint64_t*)lb, lo, lz, ls};
+    const uint64_t m = lsasm_diff_mask64x4(now, was, 16);
+    if (!m) {
+        *first = 0, *count = 0;
+        return;
+    }
+    // (the builtins, not <bit>: some of tests/ include this header at C++17. m is not 0)
+    const uint32_t a = (uint32_t)__builtin_ctzll(m), e = 64u - (uint32_t)__builtin_clzll(m);
+    *first = a, *count = e - a;
 }
 /// The index buffer already bound on this command buffer (a new recording is not)
 inline bool index_bind_same(uint64_t buffer, uint64_t offset, uint32_t type, uint64_t cached_buffer, uint64_t cached_offset,

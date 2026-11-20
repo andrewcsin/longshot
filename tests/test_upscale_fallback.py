@@ -131,6 +131,9 @@ void end_pass(VkCommandBuffer) {}
 bool temporal_wanted() { return false; }
 bool temporal_off() { return false; }
 bool scene_tonemap_on() { return psycho; }
+// (the mods' World roots' depth test, off here: vk_world_depth.h, vk_temporal.cpp temporal_world_depth)
+bool world_depth_wanted() { return false; }
+void temporal_world_depth(VkCommandBuffer, bool, const Texture *, const Texture *, uint32_t) {}
 namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off here too)
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
     return false;

@@ -58,7 +58,7 @@ def check_sources():
     check(at[at.index("{") + 1:].lstrip().startswith("if (!world_depth_wanted() || p.stages.empty()) return;"),
           "vk_draw.cpp world_depth_at does more than one relaxed load with no World root")
     check("temporal_world_depth(cmd, known, in, out, level);" in at, "world_depth_at does not hand the dispatch on")
-    disp = draw[draw.index("Texture* const picture = upscale_picture(s, p, &picture_level);"):]
+    disp = draw[draw.index("Texture* const picture = upscale_picture(s, p, &picture_level"):]   # (the screen effects' input too: gfx.md)
     check(disp.index("world_depth_at(cmd, s, p);") < disp.index("if (fsr3_stand_in(cmd, s, p))"),
           "vk_draw.cpp: the World roots' copy is not made before an upscaler takes the gameplay upscale")
     check("temporal_world_depth(cmd, false, src, dst, 0);" in draw,

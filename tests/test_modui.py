@@ -201,7 +201,7 @@ def source_checks():
           caps["MODUI_CANVAS_CMDS"], caps["MODUI_PATH_POINTS"], caps["MODUI_DRAW_TEXT"], caps["MODUI_CLIP_DEPTH"]) in runtime_js,
           "modapi/ui/runtime.js: the Canvas's caps are not the host's")
     gone_branch = block(modui, "void modui_tick() {")
-    gone_branch = gone_branch[gone_branch.index("if (!snap) {"):gone_branch.index("if (snap->serial != snap_serial)")]
+    gone_branch = gone_branch[gone_branch.index("if (!snap) {"):gone_branch.index("if (snap->layout != snap_serial)")]
     check("textures_keep(nullptr)" in gone_branch,
           "gpu/vk/vk_modui.cpp: the mods' images' textures are kept when the mods' UI is gone")
     check("textures_keep(snap);" in block(modui, "void adopt() {"),

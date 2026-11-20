@@ -13,9 +13,11 @@ and a fast float region's check copy (A64_FASTFP=check) put its else's there. Wi
 Checked here, with the blocks the emitters write (vecfp.wrap, fastfp.ff_region in both modes):
   1. none puts a "}" at the start of a line;
   2. split_text cuts a giant function with wrapped instructions in it (piece size 1 KB, every function a giant);
-  3. each oot_patches edit that looks for its place inside one function (the preload manager's choice: the others are hook
-     sites now) finds it after a wrapped instruction, a region of wrapped instructions, and a region's check copy, before its
-     place; and leaves a place in the next function alone.
+  3. each oot_patches edit that looks for its place inside one function finds it after a wrapped instruction, a region of
+     wrapped instructions, and a region's check copy, before its place; and leaves a place in the next function alone. None
+     is left (the last, the preload manager's choice, is the hook site preload.choice now, placed by the lift at its
+     instruction's address): so oot_patches' per-file pass leaves every function with these blocks as it is, and a new edit
+     inside a function comes back here with its place (edits()).
 
     python -I -B tests/test_function_ends.py
 """
@@ -94,17 +96,25 @@ def check_split():
 
 
 def edits():
-    """(what, the function's head, its place, the rest of the function, the edit, the text it must make). The other edits
-    oot_patches made by text are hook sites now, placed by the lift at their instructions' addresses (docs/dev/reference/
-    hooks.md), not by a search of the lifted C: only the preload manager's choice is still found in its function's text"""
-    place = "L_832b9dc8:;\nif (((c->x[21] >> 31) & 1)) { goto L_832b9e0c; }\n"
-    return (
-        ("preload choice", P.OCBH_HEAD, place, "return;\n", lambda s: P.patch_ocb_hold(s)[0],
-         "    c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]);   " + P.OCBH_MARK + "\n"),
-    )
+    """(what, the function's head, its place, the rest of the function, the edit, the text it must make) for each edit
+    oot_patches makes by text inside one function. None: every one is a hook site now, placed by the lift at its
+    instruction's address (docs/dev/reference/hooks.md), not by a search of the lifted C. The preload manager's choice was
+    the last (its place, kept for check_edits' check that the per-file pass leaves it alone: PRELOAD)"""
+    return ()
+
+
+PRELOAD = ("void f_832b9880(Ctx *__restrict A64_NOESC c) {\n",
+           "L_832b9dc8:;\nif (((c->x[21] >> 31) & 1)) { goto L_832b9e0c; }\n", "return;\n")
 
 
 def check_edits():
+    head, place, rest = PRELOAD   # (the per-file pass edits no function now: the text it is given, back as it was)
+    for shape, block in (("no block", ""),) + blocks():
+        src = '#include "a64.h"\n' + head + "    c->x[1]=c->x[2];\n" + (block + "\n" if block else "") + place + rest + "}\n" + TAIL
+        out, counts, lines = P.patch_file(src, "code_039.c", True)
+        check(out == src and not sum(counts.values()) and not lines,
+              "oot_patches' per-file pass changed a function after %s: a text edit inside a function is back without its "
+              "check here (edits())" % shape)
     for what, head, place, rest, edit, made in edits():
         for shape, block in (("no block", ""),) + blocks():
             src = '#include "a64.h"\n' + head + "    c->x[1]=c->x[2];\n" + (block + "\n" if block else "") + place + rest + "}\n" + TAIL

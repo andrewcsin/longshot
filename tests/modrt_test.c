@@ -737,6 +737,15 @@ int main(void) {
                     printf("world %s %d %.3f %.3f %.2f\n", snap->mods[sf->mod].id, sf->visible, sf->fx, sf->fy, sf->alpha);
             }
             printf("worlds end %llu\n", snap ? (unsigned long long)snap->layout : 0ULL);
+        } else if (!strcmp(c, "surfaces")) {   /* the last snapshot's surfaces: kind, mod, a window's key */
+            static const char *const kinds[] = {"?", "hud", "window", "settings", "world"};
+            const MkwVkUiSnapshot *snap = modui_host_snapshot();
+            for (uint32_t i = 0; snap && i < snap->nsurfaces; i++) {
+                const MkwVkUiSurface *sf = &snap->surfaces[i];
+                printf("surface %s %s %s\n", kinds[sf->kind <= 4 ? sf->kind : 0], snap->mods[sf->mod].id,
+                       sf->key ? sf->key : "-");
+            }
+            printf("surfaces end\n");
         } else if (!strcmp(c, "takes") && argc == 2) {
             takes = atoi(argv[1]);
         } else if (!strcmp(c, "trace")) {

@@ -1537,9 +1537,20 @@ def check_first_flush(exe, tmp, c):
     lines = drive(exe, ["found %s local/link-hud 0" % root,
                         'listed local/link-hud 1 - ["state.read","ui.hud","ui.window","input.read"]',
                         "state play test-field child 12", "player 1 12 12 0 0 0 0", "resolve %s" % (game / "modcache"),
-                        "start", "frames 3", "faults"])
+                        "start", "frames 3", "surfaces", "keys F7", "frames 1", "surfaces", "keys", "frames 1",
+                        "surfaces", "keys F7", "frames 1", "surfaces", "faults"])
     c.true("link-hud: runs", "found local/link-hud" in lines and not any("failed" in l or "fault in" in l for l in lines),
            "\n".join(lines))
+    shown = []
+    cur = []
+    for l in lines:
+        if l.startswith("surface "):
+            cur.append(l)
+        elif l == "surfaces end":
+            shown.append("open" if any(s.startswith("surface window local/link-hud") for s in cur) else "closed")
+            cur = []
+    c.eq("link-hud: its rupee log starts closed, F7 opens it, F7 again closes it (its keybind setting's default)",
+         shown, ["closed", "open", "open", "closed"])
     c.eq("link-hud: its first render costs no fault", [l for l in lines if l.startswith("faults")],
          ["faults local/link-hud 0 0"])
     for l in lines:

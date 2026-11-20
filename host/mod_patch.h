@@ -129,6 +129,9 @@ int mod_patch_touches(const ModPatch *p, const char *path);
 const char *mod_patch_short(const char *target, char *out, size_t cap);
 
 /* ---- for the other kinds' applier and makers (host/mod_text.c, host/mod_content.c) */
+/* 1 when j is a relative change, {"$add": x} (*mul 0) or {"$mul": x} (*mul 1), with its number in *x: the content stage's
+   components apply it to the value the copied file (or its parent) has (host/mod_content_pack.c) */
+int mod_patch_relative(const ModJson *j, int *mul, double *x);
 /* a string's text and length: NULL when j is no string */
 const char *mod_json_string(const ModJson *j, size_t *len);
 /* the hash the game names a flag by: MurmurHash3 x86 32, seed 0, of name[0..n) ("PlayerStatus.Life" is 0x31ab5580; the same

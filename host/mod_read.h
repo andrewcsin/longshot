@@ -37,6 +37,9 @@ int mod_read_table_row(const ModReadTable *t, const char *key, size_t klen, char
 int mod_read_table_rows(const ModReadTable *t);
 size_t mod_read_table_bytes(const ModReadTable *t);   /* (what it holds: its document and index) */
 void mod_read_table_free(ModReadTable *t);
+/* A whole BYML document whose root is a dictionary or an array (a component file), as JSON by the rules above: 1, or -1 with
+   *why */
+int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, const char **why);
 
 typedef struct ModReadTexts ModReadTexts;
 /* A text archive over sarc[0..n) (taken over, as mod_read_table's), or NULL with *why (not a SARC archive) */

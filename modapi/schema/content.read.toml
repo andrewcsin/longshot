@@ -64,3 +64,23 @@ params = [
 returns = { type = "value", async = true, doc = "The name, or null." }
 ts = "actorName(actor: string, options?: ReadTextOptions): Promise<string | null>"
 
+[[function]]
+name = "component"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """An actor's component parameters as the actor has them (`component("Enemy_Octorok", "Life")`): the file its \
+reference names (through the actor's parents' parameters), with what that file inherits from its own parents filled in, \
+as a value (the rules of `row`). A value that names another file of the actor's pack \
+(`"Work/Life/LifeParameters/...gyml"`) is that file's values in its place, four files deep at most, so a path read \
+here (`LifeParameters.MaxLife`) is the path `content.actor`'s `components` changes (`"LifeParameters/MaxLife"`). Null \
+when the actor has no pack, no such component, or takes it away. For a mod that sets values relative to the game's: \
+read here, keep the value (`storage`), and declare the change in the content module at the next start. A mod's own \
+actor by its id too (`:id`, `owner/name:id`)."""
+params = [
+  { name = "actor", type = "string", doc = "The actor's game name: `Enemy_Octorok`." },
+  { name = "name", type = "string", doc = "The component's reference, with or without `Ref`: `Life`, `DropRef`, `CppExecutorParam`." },
+]
+returns = { type = "value", async = true, doc = "The component's values, or null." }
+ts = "component(actor: string, name: string): Promise<Value | null>"
+

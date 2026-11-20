@@ -18,6 +18,7 @@
 #include "modrt.h"
 #include "modrt_internal.h"
 #include "mod_read.h"
+#include "mod_content.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,12 +42,12 @@ const char *hos_game_language(void);                               /* nn_applet.
 #define MODREAD_NAMES 64                    /* tables and archives listed */
 #define LABEL_MAX 255
 
-enum { JOB_ROW, JOB_TEXT, JOB_NAME };
+enum { JOB_ROW, JOB_TEXT, JOB_NAME, JOB_COMPONENT };
 
 typedef struct {
     int kind;
     char rel[160];          /* the file: RSDB/<table>... or Mals/<code>... */
-    char file[204];         /* a text's message file */
+    char file[204];         /* a text's message file; a component's reference */
     char *key;              /* the row's key, the text's label, the actor's name (malloc'd) */
     lsapi_promise promise;
 } Job;
@@ -129,6 +130,8 @@ typedef struct {
     char rel[160];
     ModReadTable *table;
     ModReadTexts *texts;
+    uint8_t *pack;          /* (an actor's pack, decompressed: a component's read) */
+    size_t pack_n;
     size_t bytes;
     uint64_t used;
     int failed;   /* (it could not be read: told once, null after) */
@@ -147,23 +150,29 @@ static void cache_trim(const Cached *keep) {
             if (&cache[i] != keep && cache[i].bytes && (!old || cache[i].used < old->used)) old = &cache[i];
         }
         if (total <= MODREAD_CACHE || !old) return;
-        mod_read_table_free(old->table), mod_read_texts_free(old->texts);
-        old->table = NULL, old->texts = NULL, old->bytes = 0;
+        mod_read_table_free(old->table), mod_read_texts_free(old->texts), free(old->pack);
+        old->table = NULL, old->texts = NULL, old->pack = NULL, old->bytes = 0;
     }
 }
 
+/* (texts: 0 a table, 1 a text archive, 2 a pack kept as its bytes) */
 static Cached *cached(const char *rel, int texts) {
     Cached *c = NULL;
     for (int i = 0; i < ncache && !c; i++)
         if (!strcmp(cache[i].rel, rel)) c = &cache[i];
     if (!c) {
-        if (ncache == (int)(sizeof cache / sizeof *cache)) return NULL;
-        c = &cache[ncache++];
+        if (ncache == (int)(sizeof cache / sizeof *cache)) {   /* (full: the least recently used entry goes, read or not) */
+            for (int i = 0; i < ncache; i++)
+                if (!c || cache[i].used < c->used) c = &cache[i];
+            mod_read_table_free(c->table), mod_read_texts_free(c->texts), free(c->pack);
+        } else {
+            c = &cache[ncache++];
+        }
         memset(c, 0, sizeof *c);
         snprintf(c->rel, sizeof c->rel, "%s", rel);
     }
     c->used = ++tick;
-    if (c->failed || c->table || c->texts) return c->failed ? NULL : c;
+    if (c->failed || c->table || c->texts || c->pack) return c->failed ? NULL : c;
     char path[1100];
     if (!hos_romfs_resolve(rel, path, sizeof path)) snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", rel);
     const int64_t t0 = hos_now_ns();
@@ -171,15 +180,16 @@ static Cached *cached(const char *rel, int texts) {
     uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
     const char *why = "it cannot be read or decompressed";
     if (data) {
-        if (texts) c->texts = mod_read_texts(data, n, &why);
+        if (texts == 2) c->pack = data, c->pack_n = n;
+        else if (texts) c->texts = mod_read_texts(data, n, &why);
         else c->table = mod_read_table(data, n, &why);
     }
-    if (!c->table && !c->texts) {
+    if (!c->table && !c->texts && !c->pack) {
         c->failed = 1;
         hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s: %s (its reads are null this session)", rel, why);
         return NULL;
     }
-    c->bytes = texts ? mod_read_texts_bytes(c->texts) : mod_read_table_bytes(c->table);
+    c->bytes = texts == 2 ? c->pack_n : texts ? mod_read_texts_bytes(c->texts) : mod_read_table_bytes(c->table);
     hos_log_at(MODRT_LOG_INFO, "mods: content.read: %s read (%zu KiB%s, %.1f ms)", rel, c->bytes >> 10,
                texts ? "" : ", its rows indexed", (double)(hos_now_ns() - t0) / 1e6);
     cache_trim(c);
@@ -205,6 +215,22 @@ static void settle_text(lsapi_promise p, char *text, size_t len) {
 
 static void run(Job *j) {
     const char *why = NULL;
+    if (j->kind == JOB_COMPONENT) {   /* (an actor's pack: the component found and made a document, then JSON) */
+        Cached *c = cached(j->rel, 2);
+        Byml doc;
+        char w[200] = "", *json = NULL;
+        size_t len = 0;
+        if (c && mod_content_component(c->pack, c->pack_n, j->key, j->file, &doc, NULL, 0, w, sizeof w)) {
+            size_t n = 0;
+            uint8_t *bytes = byml_write(&doc, &n);
+            byml_free(&doc);
+            if (!bytes || mod_read_doc_json(bytes, n, &json, &len, &why) < 0)
+                hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s's %s: %s", j->key, j->file, bytes ? why : "out of memory");
+            free(bytes);
+        }
+        settle_json(j->promise, json, len);
+        return;
+    }
     if (j->kind == JOB_ROW) {
         Cached *c = cached(j->rel, 0);
         char *json = NULL;
@@ -342,6 +368,35 @@ lsapi_status lsapi_impl_content_read_text(lsapi_ctx *ctx, lsapi_str file, lsapi_
     snprintf(j.rel, sizeof j.rel, "%s", rel);
     snprintf(j.file, sizeof j.file, "%.*s", (int)file.len, file.ptr);
     return enqueue(ctx, &j, label.ptr, label.len);
+}
+
+lsapi_status lsapi_impl_content_read_component(lsapi_ctx *ctx, lsapi_str actor, lsapi_str name, lsapi_promise promise) {
+    char buf[160];
+    actor = named(ctx, actor, buf, sizeof buf);
+    int ok = actor.len >= 1 && actor.len <= 63;
+    for (size_t i = 0; ok && i < actor.len; i++) {
+        const char ch = actor.ptr[i];
+        ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+    }
+    if (!ok) {
+        modrt_message(ctx, "an actor's name is 1 to 63 letters, digits and _, as Enemy_Octorok");
+        return LSAPI_E_ARGUMENT;
+    }
+    ok = name.len >= 1 && name.len <= 71;
+    for (size_t i = 0; ok && i < name.len; i++) {
+        const char ch = name.ptr[i];
+        ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+    }
+    if (!ok) {
+        modrt_message(ctx, "a component is named by its reference, letters and digits: Life, DropRef");
+        return LSAPI_E_ARGUMENT;
+    }
+    Job j;
+    memset(&j, 0, sizeof j);
+    j.kind = JOB_COMPONENT, j.promise = promise;
+    snprintf(j.rel, sizeof j.rel, "Pack/Actor/%.*s.pack.zs", (int)actor.len, actor.ptr);
+    snprintf(j.file, sizeof j.file, "%.*s", (int)name.len, name.ptr);
+    return enqueue(ctx, &j, actor.ptr, actor.len);
 }
 
 lsapi_status lsapi_impl_content_read_actor_name(lsapi_ctx *ctx, lsapi_str actor, const lsapi_read_text_options *options,

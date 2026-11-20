@@ -309,6 +309,7 @@ export const services = {
   "content.place": (game, def) => game._contentDeclare("place", def),
   "content.flag": (game, def) => game._contentDeclare("flag", def),
   "content.text": (game, def) => game._contentDeclare("text", def),
+  "content.tree": (game, def) => game._contentDeclare("tree", def),
   // (longshot/content's read: checked at the call, settled at the next frame, as the reader thread's; lib/fake-content.js)
   "content.read.row": (game, ...a) => {
     const promise = a.pop();
@@ -317,6 +318,11 @@ export const services = {
   "content.read.text": (game, ...a) => {
     const promise = a.pop();
     promise.resolve(game._contentRead().text("longshot/content read.text()", a[0], a[1], a[2], game._contentOutputs()));
+  },
+  "content.read.component": (game, ...a) => {
+    const promise = a.pop();
+    promise.resolve(game._contentRead().component("longshot/content read.component()", game._contentName(a[0]), a[1],
+      game._contentOutputs()));
   },
   "content.read.actorName": (game, ...a) => {
     const promise = a.pop();

@@ -854,9 +854,29 @@ static void read_patches(int (*game_file)(const char *, char *, size_t), int *ba
     }
 }
 
-/* a content pack's component patch, by its path in the stage's folder (mod_content_pack's read) */
+/* the file an actor's pack is served from (a pack made before this one, a layer's, the game's): 1 with its path */
+static int (*pack_game_file)(const char *, char *, size_t);   /* (content_pack_one's, while it runs) */
+static int actor_pack_host(const char *actor, char *out, size_t cap) {
+    char rel[MAX_PATH], key[MAX_PATH];
+    if ((size_t)snprintf(rel, sizeof rel, "Pack/Actor/%s.pack.zs", actor) >= sizeof rel) return 0;
+    romfs_key(rel, key, sizeof key);
+    const RomfsPath *p = romfs_find(key);
+    const RomfsCopy *top = p ? romfs_top(p) : NULL;
+    if (p && p->made) snprintf(out, cap, "%s", p->made);
+    else if (top && !p->is_dir) snprintf(out, cap, "%s", top->host);
+    else if (!pack_game_file || !pack_game_file(rel, out, cap)) return 0;
+    for (char *q = out; *q; q++) if (*q == '\\') *q = '/';
+    return 1;
+}
+
+/* a content pack's component patch, by its path in the stage's folder (mod_content_pack's read); "pack:<actor>" that
+   actor's pack, decompressed (a component copied from it) */
 static char *pack_part(const char *rel, size_t *n, void *ctx) {
     char path[MAX_PATH];
+    if (!strncmp(rel, "pack:", 5)) {
+        if (!actor_pack_host(rel + 5, path, sizeof path)) return NULL;
+        return (char *)hos_zs_read(path, n, PART_MAX);
+    }
     if (strstr(rel, "..") || (size_t)snprintf(path, sizeof path, "%s/%s", (const char *)ctx, rel) >= sizeof path) return NULL;
     return (char *)read_whole(path, n, MOD_PATCH_MAX);
 }
@@ -899,13 +919,18 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
         return np->done = 1, 0;
     }
     k = modcache_mix64(k, h);
-    for (const char *line = spec; line && *line;) {   /* (each component's patch, by its bytes) */
+    pack_game_file = game_file;
+    for (const char *line = spec; line && *line;) {   /* (each component's patch and each tree's changes, by their bytes) */
         const char *end = strchr(line, '\n');
-        if (!strncmp(line, "component ", 10)) {
-            const char *sp = memchr(line + 10, ' ', (size_t)((end ? end : line + strlen(line)) - line - 10));
+        const size_t ll = (size_t)((end ? end : line + strlen(line)) - line);
+        const int comp = ll > 10 && !strncmp(line, "component ", 10), tree = ll > 5 && !strncmp(line, "tree ", 5);
+        if (comp || tree) {
+            const char *a = memchr(line + (comp ? 10 : 5), ' ', ll - (comp ? 10 : 5));
+            const char *b = a ? memchr(a + 1, ' ', (size_t)(line + ll - a - 1)) : NULL;
             char part[MAX_PATH];
-            if (sp) {
-                snprintf(part, sizeof part, "%.*s", (int)((end ? end : line + strlen(line)) - sp - 1), sp + 1);
+            if (a) {
+                const char *stop = comp || !b ? line + ll : b;
+                snprintf(part, sizeof part, "%.*s", (int)(stop - a - 1), a + 1);
                 size_t pn = 0;
                 char *bytes = pack_part(part, &pn, np->dir);
                 k = bytes ? modcache_mix(k, bytes, pn) : modcache_mix64(k, 0);
@@ -913,6 +938,14 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
             }
         }
         line = end ? end + 1 : NULL;
+    }
+    char donors[16][MOD_CONTENT_NAME];   /* (each pack a component is copied from, by its bytes' hash) */
+    const int nd = mod_content_pack_donors(spec, sn, donors, 16);
+    for (int d = 0; d < nd; d++) {
+        char host[MAX_PATH];
+        uint64_t dh = 0, dsz = 0;
+        k = actor_pack_host(donors[d], host, sizeof host) && modcache_hash_path(host, &dh, &dsz) ? modcache_mix64(k, dh)
+                                                                                                 : modcache_mix64(k, 0);
     }
     const char *leaf = strrchr(rel, '/') + 1;
     int ok = modcache_made(k, leaf, path, sizeof path, NULL, 0);

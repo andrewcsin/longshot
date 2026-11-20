@@ -18,6 +18,7 @@
 // plain functions (fakeMod), in load order, sharing one game: one map, one Link, one set of flags. Each runs in a realm of
 // its own; calls, events, registries, the network and workers between them are lib/together.js's.
 
+import { checkComponents, readComponentTypes } from "./components.js";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -51,6 +52,8 @@ const PRELUDE = fs.readFileSync(path.join(HERE, "prelude.js"), "utf8").trim();
 const UI_RUNTIME = path.join(HERE, "ui-runtime.js");
 // longshot/mods, longshot/net and longshot/worker: the game's own source (modapi/together/runtime.js), copied here
 const TOGETHER_RUNTIME = path.join(HERE, "together-runtime.js");
+// longshot/behaviour: the game's own source (modapi/behaviour/runtime.js), copied here
+const BEHAVIOUR_RUNTIME = path.join(HERE, "behaviour-runtime.js");
 // What a worker imports of the API (spec 7.4): no game API
 const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
@@ -386,6 +389,7 @@ export class FakeGame {
     this.ui = this._newUi();
     this._uiFlush = false;
     this._uiModules = null;
+    this._behaviourModules = null;
     /** The mod's declared settings (mod.json "settings", read as the game reads them: lib/settings.js), their values in a
      *  store of their own beside its data (host/modapi/storage.c's "<id>+settings"), and this frame's changes (id -> by) */
     const declared = readSettings(this.manifest.settings);
@@ -1518,6 +1522,7 @@ export class FakeGame {
     this.prompts = [];
     this._uiFlush = false;
     this._uiModules = null;
+    this._behaviourModules = null;
     this.ui = this._newUi();
     this.reloads += 1;
     this._ownStarted = false;   // (this mod's entry again, in a new realm: the other mods of the game keep running)
@@ -1569,6 +1574,7 @@ export class FakeGame {
     this._uiFlush = false;
     this._uiModules = null;
     this._togetherModules = null;
+    this._behaviourModules = null;
     this.ui = this._newUi();
     this._ownStarted = false;
     await this._startOwn();
@@ -1599,6 +1605,14 @@ export class FakeGame {
 
   // longshot/ui and its jsx-runtime: the reconciler evaluated in the mod's realm, once, as the game does at the first import
   _jsModules(specifier) {
+    if (MODULES.get(specifier).source === "modapi/behaviour/runtime.js") {
+      if (!this._behaviourModules) {
+        const factory = new vm.Script(fs.readFileSync(BEHAVIOUR_RUNTIME, "utf8"), { filename: BEHAVIOUR_RUNTIME })
+          .runInContext(this._context);
+        this._behaviourModules = this._realm.behaviourModules(factory);
+      }
+      return this._behaviourModules;
+    }
     if (MODULES.get(specifier).source === "modapi/together/runtime.js") {
       if (!this._togetherModules) {
         const factory = new vm.Script(fs.readFileSync(TOGETHER_RUNTIME, "utf8"), { filename: TOGETHER_RUNTIME })
@@ -1837,6 +1851,16 @@ export class FakeGame {
       }
       if (op === "hudHidable")
         return JSON.stringify({ value: this._hudHidable });
+      if (op === "behaviourAttached") {   // (the content declarations' scripts: [new actor's game name, component])
+        const pairs = [];
+        for (const d of this.content?.plan?.decls ?? [])
+          if ((d.kind === "item" || d.kind === "actor") && Array.isArray(d.def.scripts)) {
+            const name = this.content.names[d.def.id];
+            for (const s of d.def.scripts)
+              pairs.push([name, s]);
+          }
+        return JSON.stringify({ value: pairs });
+      }
       if (op === "hideHud") {
         this._enter("longshot/ui hideGameHud()", "camera.write", null, ["mod"]);
         if (this._hudHides >= HOLDS_MAX)
@@ -2467,6 +2491,11 @@ export class FakeGame {
         names: Object.fromEntries(plan.decls.filter((d) => d.kind === "item" || d.kind === "actor").map((d) => [d.id, d.name])),
         results: plan.decls.map((d) => ({ kind: d.kind, id: d.id, name: d.name })),
         plan: plan.plan(), outputs: plan.outputs(this.romfs), problems: plan.problems(this.romfs), error: null };
+      // (the components against the player's own game's types, when longshot-mod types --game wrote them: lib/components.js)
+      const types = readComponentTypes(this.modDir);
+      if (types)
+        for (const d of plan.decls.filter((x) => x.kind === "item" || x.kind === "actor"))
+          this.content.problems.push(...checkComponents(types, d));
       // its flags in the game's list from the start, as the game's own (host/mod_patch.c "flags"): game.flags reads a bool,
       // an int, a uint and an enum (its value's hash), as the host's reader does; a float or string flag it does not
       for (const d of this.romfs.flags ? plan.decls.filter((x) => x.kind === "flag") : []) {

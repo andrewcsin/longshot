@@ -24,18 +24,30 @@
                       (patches/flags.json, mod_patch.h "flags": never saved, SaveFileIndex -1)
      packs/<name>.txt each new actor's pack: "longshot content pack 1", "name <name>", "from <actor>", then
                       "component <ref> <file>" (packs/<name>/<ref>.json: an ops patch of that component's file, copied
-                      from the actor it copies) and "model <project> <fmdb>"
+                      from the actor it copies; a path may go on through a file the component names, "Work/...gyml", which
+                      is then copied under the new name too), "add-file <ref> <member>" (a reference to a component file
+                      of the pack), "add-from <ref> <actor>" (that actor's component, copied from its pack with the files
+                      it needs), "remove <ref>" (the reference set to "", the game's own way to take a parent's component
+                      away: refused when the actor's own behaviour trees have a node of its name), "tree <id> <file>
+                      <member>" (trees/<name>.json: a behaviour tree of the pack copied and changed, host/mod_ainb.h, put in
+                      as AI/<name>.ainb) and "model <project> <fmdb>"
+     trees/<name>.json each tree's changes: {"tree": 1, "name", "from": "AI/<x>.ainb", "patch": [...]}
      romfs/...        the mod's own model and texture files, at the paths the game reads them (Model/, Tex/)
-     plan.json        the declarations as the content module made them: {"content": 1, "mod": id, "decls": [...]} */
+     plan.json        the declarations as the content module made them: {"content": 1, "mod": id, "decls": [...]}
+
+   A tree's name is <word>_<id>.<kind> (its source's kind: "action.root"); a component change whose value is that name is
+   written as the reference the game reads, "Work/AI/Root/<name>.ain" (its member found by its file name, as the game's own
+   are: docs/dev/reference/actor-components.md). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "byml.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define MOD_CONTENT_VERSION 1   /* (the outputs' rules: a change makes every mod's outputs again) */
+#define MOD_CONTENT_VERSION 2   /* (the outputs' rules: a change makes every mod's outputs again) */
 enum {
     MOD_CONTENT_ID = 24,          /* bytes of a declaration's id */
     MOD_CONTENT_NAME = 64,        /* a game name's buffer, its NUL included */
@@ -66,6 +78,9 @@ ModContent *mod_content_from_plan(const char *mod_id, const char *default_langua
    "owner/name:id") and the log */
 int mod_content_count(const ModContent *c);
 int mod_content_entry(const ModContent *c, int i, const char **kind, const char **id, const char **name);
+/* The i-th declaration's k-th scripted component ("mymod.Flee", its "scripts"), NULL past the last: longshot/behaviour
+   attaches them to the actor's game name */
+const char *mod_content_script(const ModContent *c, int i, int k);
 
 /* The game's files the outputs name, as this game has them (host/modapi/content.c lists them): the text archives
    ("Mals/USen.Product.110.sarc.zs"), the actor tables' paths and the flag list's ("GameData/GameDataList.Product.110.byml.zs")
@@ -84,14 +99,26 @@ int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContent
 
 /* (host/mod_content_pack.c) A new actor's pack: base (the decompressed pack of the actor it copies, as the layers serve
    it), spec (packs/<name>.txt's text) and its component patches (read(rel, &n, ctx): a patch file's text by its path in the
-   output folder, malloc'd; NULL none). Its new ActorParam (Actor/<name>.engine__actor__ActorParam.bgyml: $parent the copied
-   actor's, Components its changed references) and changed components (each the copied actor's file of that reference,
-   patched, under the new name) added to the copy. 1 with the pack (malloc'd), 0 with why */
+   output folder, malloc'd; NULL none; "pack:<actor>": that actor's pack, decompressed, for an add-from). Its new ActorParam
+   (Actor/<name>.engine__actor__ActorParam.bgyml: $parent the copied actor's, Components its changed, added and removed
+   references) and changed components (each the copied actor's file of that reference, patched, under the new name, with
+   the files a change goes through), the components copied from other actors and the trees added to the copy. 1 with the
+   pack (malloc'd), 0 with why */
 typedef char *ModContentRead(const char *rel, size_t *n, void *ctx);
 int mod_content_pack(const uint8_t *base, size_t base_n, const char *spec, size_t spec_n, ModContentRead *read, void *ctx,
                      uint8_t **out, size_t *out_n, char *why, size_t why_cap);
 /* the spec's name and from (into the buffers): 1, or 0 when it is not a pack spec */
 int mod_content_pack_names(const char *spec, size_t spec_n, char *name, size_t name_cap, char *from, size_t from_cap);
+/* the actors whose packs the spec copies components from (its add-from lines), each once: how many put in out */
+int mod_content_pack_donors(const char *spec, size_t spec_n, char (*out)[MOD_CONTENT_NAME], int cap);
+/* 1 when a behaviour tree (.ainb) of the pack has a node whose name holds the component's word as a CamelCase word
+   ("LiftableRef": QueryLiftableIsBindState), with the node's name and its file; 0 none. What a removal is refused by */
+int mod_content_tree_uses(const uint8_t *pack, size_t n, const char *ref, char *node, size_t node_cap, char *file, size_t file_cap);
+/* An actor's component as the actor sees it: the file its reference names (through the actor's $parent chain; ref with or
+   without "Ref"), merged over that file's own parents, "$parent" left out, into out (to byml_free); *file its member. 1, or
+   0 with why (no such component, taken away, not in the pack) */
+int mod_content_component(const uint8_t *pack, size_t n, const char *actor, const char *ref, Byml *out, char *file,
+                          size_t file_cap, char *why, size_t why_cap);
 
 #ifdef __cplusplus
 }

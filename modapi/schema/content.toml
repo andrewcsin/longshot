@@ -20,6 +20,17 @@ export type ContentLocalized = string | { readonly [language: string]: string };
 /** Changes of a copied actor's component parameters: by the component's reference in its actor's parameters
  *  (`PouchContentRef`, or `PouchContent`), an object of paths inside that component file and their values. */
 export type ContentParams = { readonly [component: string]: { readonly [path: string]: Value } };
+/** A number changed relative to the copied actor's own value: added to it, or multiplied by it (an integer stays one). */
+export type ContentRelative = { readonly $add: number } | { readonly $mul: number };
+/** Changes of a copied actor's components, by the component's reference (`Life`, `LifeRef`, `CppExecutorParam`): paths
+ *  inside its file and their values, a path going on through a file the component names (`"LifeParameters/MaxLife"`).
+ *  `longshot-mod types --game` augments this with the player's own game's components and their paths' types. */
+export interface ContentComponents {
+  readonly [component: string]: { readonly [path: string]: Value | ContentRelative | undefined } | undefined;
+}
+/** A component the copy gets that it did not have: a component file of its pack (`file`), or another actor's
+ *  component of that reference, copied with the files it needs (`from`). */
+export type ContentAdd = { readonly ref: string; readonly file: string } | { readonly ref: string; readonly from: string };
 /** Changes of the copied actor's rows in the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`):
  *  paths inside its row and their values. */
 export type ContentRows = { readonly [table: string]: { readonly [path: string]: Value } };
@@ -29,9 +40,32 @@ export type ContentActor = {
   /** The game's actor (or one of the mod's, by its game name) it is a copy of: `Enemy_Octorok`. */
   readonly from: string;
   readonly params?: ContentParams;
+  /** Its components' values changed (docs/modding/content.md#components). */
+  readonly components?: ContentComponents;
+  /** Components it gets (at most 32). */
+  readonly add?: readonly ContentAdd[];
+  /** Components taken away, by reference (at most 32): refused when the actor's own behaviour uses one. */
+  readonly remove?: readonly string[];
+  /** The mod's scripted components (`longshot/behaviour`'s `component()` names) its every actor runs (at most 16). */
+  readonly scripts?: readonly string[];
   readonly rows?: ContentRows;
   /** A model of `content.model` (its game name), used in place of the copied actor's. */
   readonly model?: string;
+};
+/** A node of a behaviour tree: its index, or its name (one node of that name). */
+export type ContentTreeNode = number | string;
+/** One change of a tree: a node's parameter (`param`: its own; `input`: an input's default), a blackboard entry's
+ *  default (`blackboard`), or one of a node's links led to another node (`link`). */
+export type ContentTreeChange =
+  | { readonly op: "param" | "input"; readonly node: ContentTreeNode; readonly name: string; readonly value: Value }
+  | { readonly op: "blackboard"; readonly name: string; readonly value: Value }
+  | { readonly op: "link"; readonly node: ContentTreeNode; readonly link: number; readonly to: ContentTreeNode };
+export type ContentTree = {
+  readonly id: string;
+  /** The tree copied: a behaviour tree of the pack of the actor that uses it, `"AI/Enemy_Octorok.action.root.ainb"`. */
+  readonly from: string;
+  /** Its changes, in order (at most 256). */
+  readonly patch?: readonly ContentTreeChange[];
 };
 export type ContentItem = ContentActor & {
   readonly name?: ContentLocalized;
@@ -171,3 +205,15 @@ params = [
 ]
 ts = "flag(def: ContentFlag): string"
 returns = { type = "string", doc = "The flag's game name, such as `M1a2b3c4d.ChestOpened`." }
+
+[[function]]
+name = "tree"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A behaviour tree of the mod's: a copy of one of the game's (an AINB file of the pack of the actor that uses it), with node parameters, inputs' defaults, blackboard defaults and links changed (docs/modding/behaviour.md#trees). A new actor uses it where one of its components names it: `components: { BSA: { ActionSlotMainAin: tree } }`. No new kinds of nodes: a tree is the game's own nodes."""
+params = [
+  { name = "def", type = "value", doc = "The tree: `{ id, from, patch? }` (docs/modding/behaviour.md#trees)" },
+]
+ts = "tree(def: ContentTree): string"
+returns = { type = "string", doc = "The tree's name, such as `M1a2b3c4d_Flee.action.root`: given as a component's value." }

@@ -1,9 +1,10 @@
-// Feature tests: longshot/actors' attach, detach, attached and answer. When a flag of the test's changes
-// (game.setFlag("features.attach.ask", n)), the mod attaches the nearest pot within 10 m of Link (spawning one 2 m ahead
-// of him when there is none) to the bone of his that "features.attach.bone" names (BONES), following its position only
-// ("trans", as the game binds a carried pot); "features.attach.detach" detaches it. Each change of attached() is logged.
-// "features.attach.answer" (1 on, 0 off; 2 on, with an Octorok spawned 3 m ahead of Link first) answers isDead true for
-// every Octorok within 4 m of Link (their own trees are told they are dead), and the mod logs each actor removed.
+// Feature tests: longshot/actors' attach, detach, attached and answer. When a flag of the mod's changes (its own flags in
+// the game's list, content.ts: game.setFlag("Mc2887b0a.Ask", n)), the mod attaches the nearest pot within 10 m of Link
+// (spawning one 2 m ahead of him when there is none) to the bone of his that "Mc2887b0a.Bone" names (BONES), following
+// its position only ("trans", as the game binds a carried pot); "Mc2887b0a.Detach" detaches it. Each change of
+// attached() is logged. "Mc2887b0a.Answer" (1 on, 0 off; 2 on, with an Octorok spawned 3 m ahead of Link first) answers
+// isDead true for every Octorok within 4 m of Link (their own trees are told they are dead), and the mod logs each actor
+// removed.
 
 import type { Actor } from "longshot";
 import { answer, attach, attached, detach, list, removed, spawn } from "longshot/actors";
@@ -13,8 +14,8 @@ import { state } from "longshot/player";
 
 // (the game's data names Link's bones; these are the names a game run tries: not confirmed for this game)
 const BONES = ["", "Weapon_R", "Head", "Spine_2"];
-const ASK = "features.attach.ask", BONE = "features.attach.bone", DETACH = "features.attach.detach";
-const ANSWER = "features.attach.answer";
+// (content.flag's names: the mod's word, "M" and the FNV-1a 32 of "features/attach", then the flag's id)
+const ASK = "Mc2887b0a.Ask", BONE = "Mc2887b0a.Bone", DETACH = "Mc2887b0a.Detach", ANSWER = "Mc2887b0a.Answer";
 let asked = 0, detached = 0, was = false, answering = 0;
 let pot: Actor | null = null;
 let hook: { off(): void } | null = null;
@@ -29,7 +30,7 @@ function attachTo(target: Actor) {
   if (!link)
     return log.info("attach: no Link");
   pot = target;
-  const bone = BONES[flags.has(BONE) ? flags.get(BONE) : 1] ?? BONES[1];
+  const bone = BONES[flags.has(BONE) ? flags.get(BONE) : 1] || BONES[1];   // (0, its start: Weapon_R)
   log.info(`attach ${bone}: ${attach(target, link.actor, { bone, offset: { x: 0, y: 0.2, z: 0 }, mode: "trans" })}`);
 }
 

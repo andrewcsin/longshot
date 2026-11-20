@@ -38,6 +38,10 @@ Two tests skip in the game until each has a route that makes its moment happen (
 - A test written `"name": async (game, assert) => ...` runs in both places. It reaches the state it needs only with the
   setup API (`loadSave("kokiri-start")`, `teleport`, `setPosition`, `press`, `replay`, `waitFor`, `give`, `setFlag`) and
   reads with `state()`, `player()`, `actors()`, `flag()`, `logs`; where it must, it branches on `game.isReal`.
+- A test that runs in the game sets only flags the game's list has (`game.setFlag` is `game.flags.set` there, and a name
+  the list lacks is `UnknownNameError`; the fake game makes any flag it is given): the game's own (`PlayerStatus.Life`),
+  or the mod's own content flags, which a mod whose tests ask it for steps declares in its content module (spawn and
+  attach: `src/content.ts`, named `M<word>.<id>`). `tests/test_game_features.py` checks it as text.
 - `{ fake: true, run }`: the fake game only (it uses the fake game's own helpers: `setActor`, `damage`, `enterMap`,
   `setHeld`, `showText`, `game.ui`, `game.gfx`...). They throw `FakeOnlyError` in the game.
 - `{ game: true, run }`: the game only (a route that only means something there). Skipped in the fake game.

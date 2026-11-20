@@ -284,7 +284,7 @@ def check_host(cc, glslang, tmp, c):
                        ("missing", "effects/none.glsl:"), ("uncompiled", "not compiled"),
                        ("stale", "compiled from another version of it"), ("no", 'the shader has no param "amout"'),
                        ("size", 'param "tint" is a list of 3 numbers'), ("number", 'param "amount" is a number')):
-        got = next((l for l in said if l.startswith("refused " + what)), "")
+        got = next((l for l in said if l.startswith("refused " + what + " ")), "")   # (with its space: "not" starts "no" too)
         c.true("host: gfx.effect refuses %s with ArgumentError, saying why" % what,
                "ArgumentError" in got and part in got, "\n".join(said))
     if glslang:

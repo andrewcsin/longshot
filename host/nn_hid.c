@@ -1000,7 +1000,8 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
    player holds is the angle the game gets. The left stick as the pad gave it is kept for stick_witness. */
 static volatile LONG pad_left_raw[2];
 void hos_stick_range(int percent, int32_t v[4]) {
-    InterlockedExchange(&pad_left_raw[0], v[0]), InterlockedExchange(&pad_left_raw[1], v[1]);
+    if (v[0] || v[1])   /* (a second pad at rest leaves the moving one's, for the log's "the pad gave") */
+        InterlockedExchange(&pad_left_raw[0], v[0]), InterlockedExchange(&pad_left_raw[1], v[1]);
     if (percent < 70 || percent >= 100) return;
     for (int s = 0; s < 4; s += 2) {
         const int64_t x = v[s], y = v[s + 1], ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, top = ax > ay ? ax : ay;

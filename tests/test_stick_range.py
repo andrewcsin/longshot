@@ -26,6 +26,23 @@ def check(cond, what):
         raise SystemExit("FAIL: " + what)
 
 
+def option_values(api):
+    """Each HOS_OPT_ enumerator's value in vk_api.h: its own, or the one before it in its enum plus 1"""
+    values = {}
+    for body in re.findall(r"enum\s*\{([^}]*)\}", re.sub(r"/\*.*?\*/", "", api, flags=re.S)):
+        if "HOS_OPT_" not in body:
+            continue
+        value = -1
+        for item in body.split(","):
+            m = re.match(r"\s*(\w+)\s*(?:=\s*(\d+))?\s*$", item)
+            if not m:
+                continue
+            value = int(m.group(2)) if m.group(2) else value + 1
+            if m.group(1).startswith("HOS_OPT_"):
+                values[m.group(1)] = value
+    return values
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -40,8 +57,18 @@ def main():
 
     number = re.search(r"enum \{ HOS_OPT_STICK_RANGE = (\d+) \};", api)
     check(number is not None, "vk_api.h has no HOS_OPT_STICK_RANGE")
-    check(len(re.findall(r"HOS_OPT_\w+ = %s\b" % number.group(1), api)) == 1,
-          "another HOS_OPT_ enum also takes option " + number.group(1))
+    ours = int(number.group(1))
+    # (the value each HOS_OPT_ enumerator takes, an implicit one too: HOS_OPT_HUD_HEALTH after HOS_OPT_HUD_LAYOUT = 71
+    # is 72, which an explicit "= 72" search never sees)
+    values = option_values(api)
+    others = sorted(name for name, v in values.items() if v == ours and name != "HOS_OPT_STICK_RANGE")
+    check(not others, "option %d is also %s" % (ours, ", ".join(others)))
+    # (nor read or answered by its bare number: rx_option(77, ...) in the host, id == 77 in the renderer)
+    bare = sorted(str(f.relative_to(ROOT)) for d in ("host", "gpu") for f in (ROOT / d).rglob("*")
+                  if f.suffix in (".c", ".cpp", ".h") and
+                  re.search(r"\brx_option\(\s*%d\s*,|\bid == %d\b" % (ours, ours),
+                            f.read_text(encoding="utf-8", errors="replace")))
+    check(not bare, "option %d is used by its number in %s" % (ours, ", ".join(bare)))
     # (once a pad, after its dead zone: the scaling twice would make 90% act as 81%; XInput's pads are read on their own
     # thread, by xinput_poll, and pads_read only takes that reading)
     pads = block(hid, "static void xinput_poll(")
@@ -76,6 +103,7 @@ static volatile LONG pad_left_raw[2];
 ''' + block(hid, "void hos_stick_range(") + r'''
 static void expect(int percent, int32_t lx, int32_t ly, int32_t rx, int32_t ry, int32_t wlx, int32_t wly, int32_t wrx, int32_t wry) {
     int32_t v[4] = {lx, ly, rx, ry};
+    const LONG before[2] = {pad_left_raw[0], pad_left_raw[1]};
     hos_stick_range(percent, v);
     if (v[0] != wlx || v[1] != wly || v[2] != wrx || v[3] != wry) {
         fprintf(stderr, "%d%%: (%ld, %ld, %ld, %ld) became (%ld, %ld, %ld, %ld), wanted (%ld, %ld, %ld, %ld)\n", percent,
@@ -83,7 +111,9 @@ static void expect(int percent, int32_t lx, int32_t ly, int32_t rx, int32_t ry, 
                 (long)wlx, (long)wly, (long)wrx, (long)wry);
         exit(1);
     }
-    if (pad_left_raw[0] != lx || pad_left_raw[1] != ly) {
+    /* (the left stick as the pad gave it, for HOS_STICK_LOG: kept when it moved, left as it was by one at rest) */
+    const LONG want[2] = {lx || ly ? lx : before[0], lx || ly ? ly : before[1]};
+    if (pad_left_raw[0] != want[0] || pad_left_raw[1] != want[1]) {
         fprintf(stderr, "%d%%: the left stick as the pad gave it was not kept\n", percent);
         exit(1);
     }
@@ -107,6 +137,13 @@ int main(void) {
     expect(80, 0, 0, 16000, 0, 0, 0, 20000, 0);
     expect(70, -22937, 0, 0, 0, -32767, 0, 0, 0);
     expect(90, 0, 0, 0, 0, 0, 0, 0, 0);
+    /* Two pads polled in turn, the second at rest: the log keeps the moving pad's left stick, not 0, 0 */
+    expect(90, 1200, 31000, 0, 0, 1268, 32767, 0, 0);
+    expect(90, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (pad_left_raw[0] != 1200 || pad_left_raw[1] != 31000) {
+        fprintf(stderr, "a second pad at rest overwrote the first pad's left stick for the log\n");
+        return 1;
+    }
     /* A stick past an axis's end comes back along its own direction */
     expect(90, 2000, 31000, 0, 0, 2114, 32767, 0, 0);
     expect(90, -32767, 32767, 0, 0, -32767, 32767, 0, 0);   /* (a square gate's corner stays the corner) */

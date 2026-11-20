@@ -72,6 +72,13 @@ int main() {
     CHECK(value_of("graphics", "reshade_preset") == "Off");
     opts.reshade = 3;
     CHECK(order("graphics", true).find("reshade_preset reshade_user_pick reshade_rescan #detail") != std::string::npos);
+    const auto* preset = menu::find("reshade_preset");
+    CHECK(preset && preset->hi == 23 && preset->choices.size() == 24);
+    CHECK(value_of("graphics", "reshade_preset") == "User");
+    opts.reshade = 4;
+    CHECK(value_of("graphics", "reshade_preset") == "Serfrost (Recommended)");
+    opts.reshade = 23;
+    CHECK(value_of("graphics", "reshade_preset") == "Clarity Base");
     CHECK(value_of("graphics", "hdr") == "Native (the game's)" && value_of("graphics", "hdr_tone_mapper") == "PsychoV35");
     CHECK(!strcmp(tx_hdr(0), "Off") && !strcmp(tx_hdr(2), "Native (the game's)"));
     for (const char* key : {"hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"})

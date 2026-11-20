@@ -13,19 +13,28 @@ static int probe(const std::filesystem::path& path) {
     if (path == "--builtins") {
         using namespace ls::reshade;
         std::string error;
-        const auto fx = compile_builtin_fx(mkwvk::reshade::color_fx, options, error);
-        if (!fx) {
-            std::cerr << error;
-            return 1;
-        }
-        for (const auto* text : mkwvk::reshade::color_presets) {
-            const auto preset = parse_preset(text, error);
-            if (!preset || preset->techniques.size() != 1 || fx->module.techniques.size() != 1 ||
-                fx->module.techniques[0].name != preset->techniques[0].name || fx->shaders.size() != 2 ||
-                fx->module.uniforms.size() != 2 || fx->module.techniques[0].passes.size() != 1) return 1;
-            const auto section = preset->shader_options.find(preset->techniques[0].shader);
-            if (section == preset->shader_options.end()) return 1;
-            for (const auto& uniform : fx->module.uniforms) if (!section->second.contains(uniform.name)) return 1;
+        using namespace mkwvk::reshade;
+        if (clarity_presets.size() != 20 || builtin_preset(0).shader || builtin_preset(user_preset).shader ||
+            builtin_preset(last_builtin_preset + 1).shader) return 1;
+        for (int i = 1; i <= last_builtin_preset; ++i) {
+            if (i == user_preset) continue;
+            const auto included = builtin_preset(i);
+            const auto preset = parse_preset(included.ini, error);
+            if (!preset || preset->techniques.size() != 1) return 1;
+            const auto& tech = preset->techniques[0];
+            const auto fx = compile_builtin_fx(included.shader, options, error, tech.shader);
+            if (!fx) {
+                std::cerr << error;
+                return 1;
+            }
+            if (fx->module.techniques.size() != 1 || fx->module.techniques[0].name != tech.name ||
+                fx->module.techniques[0].passes.size() != 1 || fx->shaders.size() != 2) return 1;
+            const auto section = preset->shader_options.find(tech.shader);
+            if (section == preset->shader_options.end() || section->second.empty()) return 1;
+            for (const auto& [name, value] : section->second) {
+                const auto uniform = std::ranges::find(fx->module.uniforms, name, &reshadefx::uniform::name);
+                if (uniform == fx->module.uniforms.end() || uniform->type.rows != 1 + std::ranges::count(value, ',')) return 1;
+            }
         }
         return 0;
     }

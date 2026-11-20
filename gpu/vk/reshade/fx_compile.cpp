@@ -80,8 +80,9 @@ std::optional<FxEffect> compile_fx(const std::filesystem::path& source,
     return compile(source, std::nullopt, include_paths, options, diagnostics, definitions);
 }
 
-std::optional<FxEffect> compile_builtin_fx(std::string source, const FxCompileOptions& options, std::string& diagnostics) {
-    return compile("LongshotColor.fx", std::move(source), {}, options, diagnostics, {});
+std::optional<FxEffect> compile_builtin_fx(std::string source, const FxCompileOptions& options,
+                                          std::string& diagnostics, const std::filesystem::path& name) {
+    return compile(name, std::move(source), {}, options, diagnostics, {});
 }
 
 }  // namespace ls::reshade

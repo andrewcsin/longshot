@@ -466,10 +466,11 @@ Prepared prepare(Request request, Scene scene) {
     helper_thread_start();
     Prepared result{request.revision, scene, {}, {}};
     try {
-        const bool builtin = request.preset == 1 || request.preset == 2;
+        const auto included = builtin_preset(request.preset);
+        const bool builtin = included.shader != nullptr;
         const auto root = builtin ? fs::path{} : user_root();
         const auto shaders = root / "shaders";
-        const auto preset = builtin ? parse_preset(color_presets[request.preset - 1], result.message) :
+        const auto preset = builtin ? parse_preset(included.ini, result.message) :
                                        load_preset(root / "presets", fs::u8path(request.name), result.message);
         if (!preset) return result;
         if (preset->techniques.empty() || preset->techniques.size() > 32) {
@@ -499,7 +500,7 @@ Prepared prepare(Request request, Scene scene) {
                     return result;
                 }
                 const auto filename = builtin ? id.shader : utf8(path.filename());
-                auto effect = builtin ? compile_builtin_fx(color_fx, options, result.message) :
+                auto effect = builtin ? compile_builtin_fx(included.shader, options, result.message, fs::u8path(id.shader)) :
                                        compile_fx(path, std::span(&shaders, 1), options, result.message,
                                                   preset_definitions(*preset, filename));
                 if (!effect) return result;
@@ -648,9 +649,10 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image) {
 }  // namespace
 
 void select(int preset) {
+    if (preset < 0 || preset > last_builtin_preset) preset = 0;
     if (!preset && !enabled.load(std::memory_order_acquire)) return;
     auto& s = state();
-    const auto name = preset == 3 ? read_selection() : std::string{};
+    const auto name = preset == user_preset ? read_selection() : std::string{};
     std::lock_guard lock(s.mutex);
     s.request = {preset, name, s.request.revision + 1};
     s.message = preset ? "Waiting for the SDR gameplay scene" : "Off";

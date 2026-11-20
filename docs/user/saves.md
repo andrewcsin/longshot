@@ -111,6 +111,17 @@ Starting `longshot.exe` directly without `--user` does not use the launcher's sh
 
 To keep your own copy, copy the save folder while the game is closed. Keep save files private.
 
+## The game's own backups
+
+The game also backs your saves up by itself, into the launcher's backups folder above, at each start and after it
+saves, when something changed. Each is a folder named `game-` and the time; the 20 newest are kept, and the launcher's
+own backups are left alone. A save folder with no saves at all, such as a new game folder or one built again into
+another folder, gets the newest backup back at its first start, and the log says so. A save folder that has saves is
+never touched. To go back to an older backup, close the game and copy that folder's contents into the save folder.
+
+This is for your own saves only: the game's usual save folder, or the launcher's. A game started with another
+`--user` folder, or by a script, makes no backups and restores none.
+
 ## Where the emulators keep them
 
 | Program | Linux | Windows |

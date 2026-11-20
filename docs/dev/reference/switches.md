@@ -135,6 +135,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>`, `HOS_OPTIONS_FILE=<path>` | A test's own switches and settings files |
+| `HOS_SAVE_BACKUP=0`, `HOS_SAVE_RESTORE=0`, `HOS_SAVE_BACKUPS=<folder>` | The game's save backups (`host/save_backup.c`, [Saves](../../user/saves.md#the-games-own-backups)): none made, or an empty save folder not filled from the newest; another backups folder, which also backs up a run given its own `--user`. A run with another `--user`, `HOS_HEADLESS` or `HOS_CONTROL` makes and restores none by itself |
 | `HOS_SKIP_OPENING=1` | Skip the new-game opening |
 | `HOS_OOT_CHEATS=1` | The Debug tab's tools (flight, free camera, teleport, inventory) |
 | `HOS_FIXED_TIME=<POSIX seconds>` | The game's clock starts there, so runs compare |

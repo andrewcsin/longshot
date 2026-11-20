@@ -53,7 +53,8 @@ const TOGETHER_RUNTIME = path.join(HERE, "together-runtime.js");
 const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
 const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
-  "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs"];
+  "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs", "_mapNow", "_mapWas",
+  "_savesNow", "_savesQueued", "_textsQueued", "texts"];
 
 const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
   ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
@@ -116,6 +117,11 @@ const ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 // The game's limits the fake game holds too (host/modapi/modrt_internal.h, timers.c, perms.c, dev.c)
 const LOG_LINES = 100;
 const SUBSCRIPTIONS = 1024;
+const WATCHED_FLAGS = 256;   // (flags flagChanged watches at once, all mods together: host/game/watch.h GAME_WATCH_FLAGS_MAX)
+const FLAG_NAME = 256;       // (a watched flag's name, at most: host/modapi/game_events.c)
+// (events from this order on are the game's moments, which host/modapi/loader.c fires at the end of the frame, after
+// the writes, the rules and dev.reloading: modrt_game_events_frame)
+const LATE_ORDER = 20;
 const TIMER_MAX_S = 31536000;
 const PROMPTS = 4;   // (a mod's requests waiting at once: host/modapi/perms.c PROMPTS_PER_MOD; 32 for all mods together)
 const KEEP_KEY_BYTES = 256;
@@ -256,6 +262,7 @@ export class FakeGame {
    * @param {object} [options.claims]   claims another mod holds, as { camera: "other/mod" } (spec 9.8)
    * @param {boolean} [options.pausable] the game can be paused by a mod (game.pause): true, as the game build Longshot
    *                                     knows; false for a build without it (has("game.pause") false)
+   * @param {boolean} [options.textShown] the game runs game.textShown's filters (showText); false as in the game today
    * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that
    *                                     build; false for one without it (hideGameHud throws NotAvailableError)
    * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
@@ -289,6 +296,10 @@ export class FakeGame {
     // to cast against, options.ray or allowRay)
     this._ray = options.ray ?? null;
     if (!this._ray) this.removed.add("world.ray");
+    // (game.textShown's place in the game is not found yet: absent here too unless a test says the game has it,
+    // docs/dev/reference/game-events.md)
+    if (!options.textShown)
+      this.removed.add("game.textShown");
     this._hudHidable = options.hudHidable ?? true;
     /** Claims and their holders: another mod's (options.claims), and this mod's while it holds one. */
     this.claims = { ...(options.claims ?? {}) };
@@ -336,6 +347,19 @@ export class FakeGame {
     this._held = new Map();
     this._itemsQueued = { checked: [], granted: [] };
     this._itemsNow = { checked: [], granted: [] };
+    // the game's moments (host/game/watch.c's polls): this frame's map loads, as the state the test set changed, the
+    // last poll's state, and the save requests (saveGame) since the last frame
+    this._mapNow = { loading: [], loaded: [] };
+    this._mapWas = null;
+    this._savesNow = 0;
+    this._savesQueued = 0;
+    /** The flags this mod's flagChanged listeners name (name -> listeners), and each one's last read */
+    this._flagWatch = new Map();
+    this._flagLast = new Map();
+    // textShown (showText): the texts waiting for the next frame, and every text shown: {frame, text, shown}
+    this._textsQueued = [];
+    /** Every text the game showed (showText), with what game.textShown's filters made of it: {frame, text, shown}. */
+    this.texts = [];
     /** The mod's grants, as the game's queue keeps them: {item, count, key, state: "queued"|"given"|"saved"}. */
     this._grants = [];
     this._subscribers = new Map();
@@ -732,6 +756,24 @@ export class FakeGame {
     return this.setPlayer({});
   }
 
+  /**
+   * The game shows a text in a message box (dialogue, a sign, Navi): at the next frame, game.textShown's filters
+   * (allowTextShown first, as the game cannot yet) get it, in load order, and what they leave is what is shown, kept in
+   * `texts` as {frame, text, shown} (shown "" when a filter cancelled).
+   */
+  showText(text) {
+    if (typeof text !== "string")
+      throw new Error("showText(text): the text, a string");
+    this._textsQueued.push(text);
+    return this;
+  }
+
+  /** What the game cannot do for a mod yet, done here as a later game would: game.textShown's filters (showText). */
+  allowTextShown() {
+    this.removed.delete("game.textShown");
+    return this;
+  }
+
   /** Back to the title screen: no map, no Link, and no playthrough's data in storage.save. */
   toTitle() {
     const was = this._state.mode === "title";
@@ -768,6 +810,7 @@ export class FakeGame {
    */
   saveGame(slot = this._storage.slot ?? 0) {
     checkSlot("saveGame", slot);
+    this._savesQueued += 1;   // (game.saveWriting at the next frame: the request, seen at the next serial point)
     for (const m of this._gameMods()) {
       m._storage.save(slot);
       m._settingsStore.save(slot);
@@ -1141,6 +1184,9 @@ export class FakeGame {
       await tick();
       this._itemsNow = this._itemsQueued;  // (what the game did since the last frame's serial point)
       this._itemsQueued = { checked: [], granted: [] };
+      this._mapPoll();   // (the map loads since the last frame, and the save requests: host/game/watch.c's polls)
+      this._savesNow = this._savesQueued;
+      this._savesQueued = 0;
       // (each event to every mod, in load order, before the next event: as lsapi_host_fire calls them. The timers after
       // frame and storage.save.loaded, before update; the actors' poll after update and the items', before the actors'
       // events: host/modapi/loader.c's order)
@@ -1165,6 +1211,8 @@ export class FakeGame {
           for (const m of mods)
             m._actorsPoll();
         }
+        if (e.order >= LATE_ORDER)
+          continue;
         for (const m of mods)
           m._fire(e);
       }
@@ -1182,6 +1230,7 @@ export class FakeGame {
         if (!m.stopped)
           m.input._frame();
       }
+      this._showTexts(mods);
       for (const m of mods)
         m._giveOne();
       await tick();
@@ -1203,6 +1252,10 @@ export class FakeGame {
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
         m._publishRewards();
       }
+      for (const e of order)   // (the game's moments last: what their listeners write is made at the next frame's)
+        if (e.order >= LATE_ORDER)
+          for (const m of mods)
+            m._fire(e);
       for (const m of mods)
         m._throwNewFaults();
     }
@@ -1279,6 +1332,7 @@ export class FakeGame {
     if (this._realm)
       this._realm.dispose();
     this._subscribers.clear();
+    this._flagWatch.clear();
     this._timers = [];
     this._callbackCount = 0;
     if (!this.stopped) {
@@ -1322,6 +1376,7 @@ export class FakeGame {
     }
     this._realm.dispose();
     this._subscribers.clear();
+    this._flagWatch.clear();
     this._timers = [];
     this._callbackCount = 0;
     this._settled = [];
@@ -1666,11 +1721,15 @@ export class FakeGame {
         const live = [...this._subscribers.values()].reduce((sum, n) => sum + n, 0);
         if (live >= SUBSCRIPTIONS)
           throw new ApiError("LimitError", `${memberName(a, ".on()")}: a mod may have ${SUBSCRIPTIONS} subscriptions at once`);
+        if (a === "game.flagChanged")
+          this._watchFlag(JSON.parse(b).flag);
         this._subscribers.set(a, (this._subscribers.get(a) ?? 0) + 1);
         return "null";
       }
       if (op === "unsubscribe") {
         this._subscribers.set(a, Math.max(0, (this._subscribers.get(a) ?? 0) - 1));
+        if (a === "game.flagChanged")
+          this._unwatchFlag(JSON.parse(b).flag);
         return "null";
       }
       if (op === "uiCommit") {
@@ -1717,6 +1776,94 @@ export class FakeGame {
         return JSON.stringify({ error: { name: err.name, message: err.message, fields: err.fields } });
       // (the fake's own checks of what it returns: in the game this is HostError, a Longshot bug)
       return JSON.stringify({ error: { name: "HostError", message: `fake game: ${err.stack}` } });
+    }
+  }
+
+  // ---- the game's moments (host/game/watch.c, host/modapi/game_events.c) ----
+
+  // The frame's map loads, from the state the test set, as the game's poll sees the load flag and the map: a load
+  // begins (mode "loading"), it ends (the mode is no longer "loading"), or the map changed with no load seen (both)
+  _mapPoll() {
+    const s = this._state;
+    const now = { loading: s.mode === "loading", map: s.map, from: null };
+    const was = this._mapWas;
+    const out = { loading: [], loaded: [] };
+    if (was) {
+      const left = was.loading ? was.from : (was.title ? null : was.map);
+      if (now.loading && !was.loading) {
+        now.from = left;
+        out.loading.push({ frame: this.frame, from: left });
+      } else if (now.loading) {
+        now.from = was.from;
+      } else if (was.loading) {
+        if (now.map !== null)
+          out.loaded.push({ frame: this.frame, map: now.map, from: was.from });
+      } else if (now.map !== null && now.map !== was.map) {
+        out.loading.push({ frame: this.frame, from: left });
+        out.loaded.push({ frame: this.frame, map: now.map, from: left });
+      }
+    }
+    now.title = s.mode === "title";
+    this._mapWas = now;
+    this._mapNow = out;
+  }
+
+  // A flag a flagChanged listener names: checked as the host checks it at on() (its name's length, the flag in the
+  // build's list, the watched flags of all mods together), and watched from the next frame
+  _watchFlag(name) {
+    const what = memberName("game.flagChanged", ".on()");
+    if (name.length < 1 || Buffer.byteLength(name) > FLAG_NAME)
+      throw new ApiError("ArgumentError", `${what}: a flag's name is 1 to ${FLAG_NAME} bytes`);
+    if (!this._flags.has(name))
+      throw new ApiError("UnknownNameError", `${what}: no flag named ${JSON.stringify(name)} in this game build`,
+        { list: "flags", value: name });
+    const all = new Set((this._world ?? this)._gameMods().flatMap((m) => [...m._flagWatch.keys()]));
+    if (!all.has(name) && all.size >= WATCHED_FLAGS)
+      throw new ApiError("LimitError", `${what}: ${WATCHED_FLAGS} flags are watched already, all mods together`);
+    this._flagWatch.set(name, (this._flagWatch.get(name) ?? 0) + 1);
+  }
+
+  _unwatchFlag(name) {
+    const n = (this._flagWatch.get(name) ?? 0) - 1;
+    if (n > 0)
+      this._flagWatch.set(name, n);
+    else
+      this._flagWatch.delete(name);
+  }
+
+  // The watched flags that changed since their last read (the first read of one tells nothing), one payload each
+  _flagChanges() {
+    const out = [];
+    for (const name of [...this._flagLast.keys()])
+      if (!this._flagWatch.has(name))
+        this._flagLast.delete(name);   // (no longer watched: named again, it starts from its next read)
+    for (const name of this._flagWatch.keys()) {
+      if (!this._flags.has(name))
+        continue;
+      const value = this._flags.get(name);
+      if (this._flagLast.has(name) && this._flagLast.get(name) !== value)
+        out.push({ frame: this.frame, flag: name, value, previous: this._flagLast.get(name) });
+      this._flagLast.set(name, value);
+    }
+    return out;
+  }
+
+  // The texts the game shows this frame through game.textShown's filters: each mod's in load order, the draft as the
+  // one before left it; a cancel shows nothing and runs no later mod's
+  _showTexts(mods) {
+    for (const text of this._textsQueued.splice(0)) {
+      let draft = { frame: this.frame, text };
+      let cancelled = false;
+      for (const m of mods) {
+        if (cancelled || m.stopped || !m._hasFilters("game.textShown"))
+          continue;
+        const out = m._runFilter("game.textShown", draft);
+        if (out === null)
+          cancelled = true;
+        else
+          draft = { frame: this.frame, text: out.text };
+      }
+      this.texts.push({ frame: this.frame, text, shown: cancelled ? "" : draft.text });
     }
   }
 

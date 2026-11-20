@@ -738,6 +738,17 @@ void modrt_actor_writes_flush(void);
 /* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
 void modrt_actor_writes_mod_gone(ModRt *m);
 
+/* ---- the game's moments (game_events.c): longshot/game mapLoading, mapLoaded, saveWriting and flagChanged ---- */
+
+/* After dev.reloading at the acquire phase (orders 20 to 23): the map loads, save requests and the flags the running mods'
+   flagChanged listeners name, watched (host/game/watch.h) only while some running mod granted state.read listens to
+   them, polled and fired. With none, every watch off: nothing read (parity gate 5) */
+void modrt_game_events_frame(void);
+/* on() of a watched event (lsapi_event_info.filter_required), its filter made (match): 1 when it is refused, the script's
+   exception thrown (flagChanged: a name too long, one this build's flags do not have once they exist, or one flag more
+   than the game watches at once) */
+int modrt_watch_refused(ModRt *m, int event, const void *match);
+
 /* ---- the loader (loader.c) ---- */
 
 /* The manifest of a mod the loader found (its chosen version when it loads), NULL when none: what the services read of it

@@ -1361,8 +1361,27 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
         match = make_filter(m, ev, argv[1], &refused);
         if (!match && refused) return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: %s", what, m->message);
         if (!match) return JS_EXCEPTION;
+    } else if (ev->filter_required) {   /* (a watched event: what the listener is to be told of, named) */
+        if (!JS_IsFunction(cx, argv[0]))
+            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s needs a function as its first argument", what);
+        return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s needs its filter (%s) as its second argument", what,
+                           ev->filter);
     } else if (!no_options(m, what, argc, argv)) {
         return JS_EXCEPTION;
+    }
+    if (ev->filter_required) {
+        int given = 0;
+        for (size_t i = 0; i < ev->filter_count && !given; i++)
+            given = *(const bool *)((const char *)match + ev->filter_fields[i].has_offset);
+        if (!given) {
+            free(match);
+            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its filter (%s) names nothing: give one of its fields",
+                               what, ev->filter);
+        }
+        if (modrt_watch_refused(m, magic, match)) {   /* (the service's own refusal: host/modapi/game_events.c) */
+            free(match);
+            return JS_EXCEPTION;
+        }
     }
     ModRtSub sub;
     memset(&sub, 0, sizeof sub);

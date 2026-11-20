@@ -56,9 +56,9 @@ def build(cc, out):
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
-            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/gfx.c", "host/modapi/recipes.c",
-            "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
-            "host/modapi/memory.c", "host/modapi/hooks.c", "host/mod_content.c",
+            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
+            "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
+            "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/mod_content.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
@@ -519,7 +519,8 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
 """)
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
-             "true true true true after,flags,frame,pause,state,update ArgumentError,ClaimError,ContextError,HostError,"
+             "true true true true after,flagChanged,flags,frame,mapLoaded,mapLoading,pause,saveWriting,state,textShown,"
+             "update ArgumentError,ClaimError,ContextError,HostError,"
              "LimitError,LongshotError,MemoryError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
              "StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
@@ -1758,6 +1759,57 @@ def check_timers(exe, tmp, c):
     c.true("timers: nothing left on the heap", "freed local/timers 0" in lines, "\n".join(lines))
 
 
+# ---- the game's moments (host/modapi/game_events.c over the scripted watch service) ----
+
+MOMENTS = r"""
+import { mapLoading, mapLoaded, saveWriting, flagChanged } from "longshot/game";
+mapLoading.on((e) => log.info("loading " + e.from + " " + (e.frame > 0)));
+mapLoaded.on((e) => log.info("loaded " + e.map + " " + e.from));
+saveWriting.on(() => log.info("saving"));
+flagChanged.on((e) => log.info("flag " + e.flag + " " + e.previous + ">" + e.value), { flag: "PlayerStatus.Life" });
+const once = flagChanged.on((e) => { log.info("once " + e.flag + " " + e.value); once.off(); },
+  { flag: "PlayerStatus.CurrentRupee" });
+const r = [];
+for (const [what, make] of [["none", () => flagChanged.on(() => {})], ["empty", () => flagChanged.on(() => {}, {})],
+                            ["other", () => flagChanged.on(() => {}, { type: "x" })],
+                            ["long", () => flagChanged.on(() => {}, { flag: "x".repeat(300) })],
+                            ["unknown", () => flagChanged.on(() => {}, { flag: "Nope" })]]) {
+  try { make(); r.push(what + ":taken"); } catch (e) { r.push(what + ":" + e.name + (e.list ? ":" + e.list + ":" + e.value : "")); }
+}
+log.info(r.join(" "));
+"""
+
+
+def check_moments(exe, tmp, c):
+    mid = "local/moments"
+    lines = run_direct(exe, tmp, "moments", MOMENTS, before=["flag PlayerStatus.Life 12", "flag PlayerStatus.CurrentRupee 5"],
+                       after=["savereq", "frames 1", "mapload KokiriForest_Child", "savereq", "savereq", "frames 1",
+                              "maploaded LostWood_Child KokiriForest_Child", "flag PlayerStatus.Life 8",
+                              "flag PlayerStatus.CurrentRupee 6", "frames 1", "flag PlayerStatus.CurrentRupee 7",
+                              "maploaded HyruleField_Child -", "frames 1", "stopall", "frames 1"])
+    said = mod_lines(lines, mid)
+    c.eq("moments: a watched event's filter required and checked at on(): none, empty, another field, too long, unknown",
+         said[:1], ["none:ArgumentError empty:ArgumentError other:ArgumentError long:ArgumentError "
+                    "unknown:UnknownNameError:flags:Nope"])
+    c.eq("moments: a load's start and end, a request before the watch saw none, two requests two events, the flags "
+         "named told once each change (the first read nothing), an off() listener no more",
+         said[1:], ["loading KokiriForest_Child true", "saving", "saving", "loaded LostWood_Child KokiriForest_Child",
+                    "flag PlayerStatus.Life 12>8", "once PlayerStatus.CurrentRupee 6", "loaded HyruleField_Child null"])
+    watch = [l for l in lines if l.startswith("watch ")]
+    c.eq("moments: watched only while listened to: on at the first frame, the flags named (two, then one after the "
+         "off()), all off once no mod runs", watch,
+         ["watch maps 1", "watch saves 1", "watch flags 2", "watch flags 1", "watch maps 0", "watch saves 0",
+          "watch flags 0"])
+
+    # no listener (and one without state.read): nothing watched, nothing read
+    lines = run_direct(exe, tmp / "none", "moments2",
+                       'import { frame, mapLoaded } from "longshot/game";\nframe.on(() => {});\n'
+                       'try { mapLoaded.on(() => {}); } catch (e) { log.info(e.name); }\n',
+                       grant=(), before=["flag PlayerStatus.Life 12"], after=["mapload -", "savereq", "frames 2"])
+    c.eq("moments: on() without state.read", mod_lines(lines, "local/moments2"), ["PermissionError"])
+    c.true("moments: no listener, nothing watched", not [l for l in lines if l.startswith("watch ")], "\n".join(lines))
+
+
 # ---- permissions, settings and a reload through the loader (host/modapi/perms.c, settings.c, dev.c) ----
 
 ASKS = r"""
@@ -2233,7 +2285,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
                       check_switches, check_system, check_unsafe):

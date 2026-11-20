@@ -711,7 +711,8 @@ def load():
                         "permission": e["permission"], "phase": e["phase"],
                         "thread": next(p["thread"] for p in s["phases"] if p["name"] == e["phase"]),
                         "order": e["order"], "payload": e["payload"], "doc": text(ew, e["doc"]), "feature": None,
-                        "scope": "all", "handle": name, "filter": None, "filter_fields": []})
+                        "scope": "all", "handle": name, "filter": None, "filter_fields": [],
+                        "filter_required": False})
         hd["functions"], hd["events"] = fns, evs
         del hd["raw"]
 
@@ -820,7 +821,8 @@ def load():
             where = "%s [[event]] #%d" % (fname, i + 1)
             # (scope "mod": fired for one mod at a time, its own (settings.changed: that mod's setting), with
             #  lsapi_fire_<event>(ctx, payload); "all", the default: for every mod that subscribed)
-            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"], ["scope", "filter"])
+            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"],
+                 ["scope", "filter", "filter_required"])
             if e.get("scope", "all") not in ("all", "mod"):
                 fail(where, "scope is \"all\" (every mod that subscribed) or \"mod\" (one mod's own)")
             member_name(where, e["name"])
@@ -859,13 +861,18 @@ def load():
                         fail(where, "filter %s's field %s is a bool, an int, a string or an enum that the payload %s has "
                              "too, of the same type (or T?)" % (filt, x["name"], e["payload"]))
                     fmap.append(x["name"])
+            # (filter_required: on() needs the filter, with at least one field given: an event that tells only what a
+            #  listener names, so the game watches nothing nobody asked for: game.flagChanged)
+            required = e.get("filter_required", False)
+            if not isinstance(required, bool) or (required and filt is None):
+                fail(where, "filter_required is true or false, and true only with a filter")
             path = ns + "." + e["name"]
             out["events"].append({"name": e["name"], "path": path, "since": e["since"],
                                   "permission": e["permission"], "phase": e["phase"],
                                   "thread": phases[e["phase"]]["thread"], "order": e["order"],
                                   "payload": e["payload"], "doc": text(where, e["doc"]), "feature": path,
                                   "scope": e.get("scope", "all"), "handle": None,
-                                  "filter": filt, "filter_fields": fmap})
+                                  "filter": filt, "filter_fields": fmap, "filter_required": required})
 
         # filters (spec 8.2): `name(filter, options?)` subscribes a function that changes a draft of a record at the
         # phase, chained in load order; an exclusive one takes the filter's claim and runs last
@@ -1831,6 +1838,7 @@ def emit_header(s):
       "    const char *filter;  /* the filter record's name, or NULL: on() takes SubscribeOptions */\n"
       "    lsapi_filter_parse parse_filter;\n    size_t filter_size;\n"
       "    const lsapi_filter_field *filter_fields;\n    size_t filter_count;\n"
+      "    bool filter_required;  /* on() needs the filter, a field of it given: it tells only what it is asked */\n"
       "} lsapi_event_info;\n")
     w("extern const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT];\n\n")
     w("/* What the game services call at the phase; typed, so a payload cannot be the wrong record. */\n")
@@ -2428,12 +2436,12 @@ def emit_header(s):
                 c_str(e["filter"]), c_ident(e["path"]), c_ident(e["filter"]), c_ident(e["path"]), len(e["filter_fields"]))
         else:
             filt = "NULL, NULL, 0, NULL, 0"
-        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s, %s, %d, %s },\n" % (
+        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s, %s, %d, %s, %s },\n" % (
             c_str(e["path"]), -1 if e["handle"] else ns_index[e["path"].rsplit(".", 1)[0]], c_str(e["name"]),
             c_upper(e["phase"]), e["order"], c_upper(e["thread"]), c_perm(e["permission"]),
             c_upper(e["feature"]) if e["feature"] else "NONE", c_ident(e["payload"]), ma, mi,
             "true" if e["scope"] == "mod" else "false",
-            hindex[e["handle"]] if e["handle"] else -1, filt))
+            hindex[e["handle"]] if e["handle"] else -1, filt, "true" if e["filter_required"] else "false"))
     w("};\n\n")
     w("const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1] = {\n")
     for h in s["handles"]:
@@ -2580,7 +2588,9 @@ def emit_dts(s):
         return extra
 
     def ev_type(e):
-        return "FilteredEvent<%s, %s>" % (e["payload"], e["filter"]) if e["filter"] else "Event<%s>" % e["payload"]
+        if e["filter"]:
+            return "%s<%s, %s>" % ("WatchedEvent" if e["filter_required"] else "FilteredEvent", e["payload"], e["filter"])
+        return "Event<%s>" % e["payload"]
 
     def ev_extra(e):
         return ["Fires at the `%s` phase on the %s thread, #%d in its order. Subscribe with `%s.on(listener)`."
@@ -2672,6 +2682,15 @@ def emit_dts(s):
               "@param filter The payload's fields to match; left out, every payload.",
               "@throws {PermissionError} {NotAvailableError} {ArgumentError} {LimitError}"], ind + "  "))
     w(ind + "  on(listener: (e: T) => void, filter?: F): Subscription;\n")
+    w(ind + "}\n\n")
+    w(ts_doc(["An event that tells a listener only what its filter names, and nothing without one: the game watches only",
+              "what some listener asked for (`flagChanged.on(fn, { flag: \"PlayerStatus.Life\" })`)."], ind))
+    w(ind + "export interface WatchedEvent<T, F> {\n")
+    w(ts_doc(["Calls `listener` each time the event fires with a payload the filter takes, from the next time on.", "",
+              "@param listener Called with the event's payload.",
+              "@param filter What to be told of: at least one of its fields given.",
+              "@throws {PermissionError} {NotAvailableError} {ArgumentError} {LimitError}"], ind + "  "))
+    w(ind + "  on(listener: (e: T) => void, filter: F): Subscription;\n")
     w(ind + "}\n\n")
     # handles: opaque objects whose only members are their methods
     if s["handles"]:
@@ -2785,7 +2804,8 @@ def emit_dts(s):
                 if f["returns"]:
                     ts_type_names(f["returns"]["type"], names)
             for e in n["events"]:
-                names.update(("FilteredEvent", e["payload"], e["filter"]) if e["filter"] else ("Event", e["payload"]))
+                names.update(("WatchedEvent" if e["filter_required"] else "FilteredEvent", e["payload"], e["filter"])
+                             if e["filter"] else ("Event", e["payload"]))
             for x in n["filters"]:
                 names.update(("Draft", "Subscription", FILTER_OPTIONS, x["draft"]))
             for c in n["constants"]:
@@ -2931,7 +2951,7 @@ def emit_json(s):
                          "feature": x["feature"]} for x in n["filters"]],
             "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"], "phase": e["phase"],
                         "order": e["order"], "payload": e["payload"], "feature": e["feature"], "scope": e["scope"],
-                        "filter": e["filter"]} for e in n["events"]],
+                        "filter": e["filter"], "filterRequired": e["filter_required"]} for e in n["events"]],
         } for n in s["namespaces"]],
         # (the write rules, as host/modapi/writes.c applies them: lib/services.js applies these)
         "writes": {
@@ -3080,7 +3100,14 @@ def emit_reference(s):
                 w("| | |\n|---|---|\n" + "".join("| %s | %s |\n" % r for r in rows) + "\n")
             for e in n["events"]:
                 w("### %s\n\n" % local_name(n, e["name"]))
-                if e["filter"]:
+                if e["filter"] and e["filter_required"]:
+                    w("```\n%s.on(listener: (e: %s) => void, filter: %s) -> Subscription\n```\n\n"
+                      % (local_name(n, e["name"]), e["payload"], e["filter"]))
+                    w("A [watched event](#watchedevent)%s: the listener gets only the payloads equal to each field of its "
+                      "%s, which it must give. " % (", fired for each mod on its own" if e["scope"] == "mod" else "",
+                                                     md_type_link({"kind": "record", "name": e["filter"]}))
+                      + " ".join(e["doc"].split()) + "\n\n")
+                elif e["filter"]:
                     w("```\n%s.on(listener: (e: %s) => void, filter?: %s) -> Subscription\n```\n\n"
                       % (local_name(n, e["name"]), e["payload"], e["filter"]))
                     w("A [filtered event](#filteredevent)%s: the listener gets only the payloads equal to each field of its "
@@ -3149,6 +3176,9 @@ def emit_reference(s):
     w("### FilteredEvent\n\nAn event whose `on(listener, filter?)` takes a filter record in place of the options: the "
       "listener is\ncalled only with the payloads whose fields equal every field the filter gives (a field left out "
       "matches any\nvalue). The filter is checked at `on()`, as an options record is.\n\n")
+    w("### WatchedEvent\n\nA filtered event whose filter is not optional: `on(listener, filter)` without one, or with "
+      "none of its\nfields given, is an ArgumentError. The game watches only what some listener named, so such an "
+      "event costs\nnothing for what nobody asked about.\n\n")
     w("### Subscription\n\nWhat `on()` returns, and a function that takes a callback (a timer): `off()` ends the\n"
       "subscription, and so does leaving a `using` block (its `[Symbol.dispose]` is the same function). Ending it twice does\n"
       "nothing; stopping a mod ends all of its own.\n\n")

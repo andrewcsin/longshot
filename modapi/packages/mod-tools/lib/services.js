@@ -401,6 +401,12 @@ export const events = {
   "actors.lifted": (game) => game._actorEvents.lifted,
   "actors.thrown": (game) => game._actorEvents.thrown,
   "actors.dropped": (game) => game._actorEvents.dropped,
+  // (the game's moments, as the frame's polls saw them: game._mapPoll from the state the test set, saveGame's requests,
+  // and the flags this mod's flagChanged listeners name, each against its last read: game._flagChanges)
+  "game.mapLoading": (game) => game._mapNow.loading,
+  "game.mapLoaded": (game) => game._mapNow.loaded,
+  "game.saveWriting": (game) => Array.from({ length: game._savesNow }, () => ({ frame: game.frame })),
+  "game.flagChanged": (game) => game._flagChanges(),
 };
 
 export const constants = {

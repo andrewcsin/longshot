@@ -361,8 +361,10 @@ class Harness:
             elif w[0] == "failed":
                 use, op, why = w[1].split(" ", 2)
                 res["failed"].append((int(use), int(op), why))
-            elif w[0] in ("applied", "conflicts"):
-                res[w[0]] = int(w[1])
+            elif w[0] == "applied":
+                res["applied"] = int(w[1])
+            elif w[0] == "conflicts":   # (mod_patch_conflicts' count, beside the "conflict" lines it said)
+                res["conflict_count"] = int(w[1])
         res["doc"] = read_byml(out.read_bytes())
         res["raw"] = out.read_bytes()
         return res
@@ -522,7 +524,7 @@ def conflict_checks(h):
     r = h.run(doc, (0, patch(op("set", "Life", 20), op("add", "Drops/-", {"Name": "A"}), op("set", "Speed", 3))),
               (1, patch(op("set", "Life", 30), op("add", "Drops/-", {"Name": "B"}), op("set", "Speed", 3))),
               (2, patch(op("remove", "Drops"), op("set", "Name", "two"), op("set", "Name", "three"))))
-    check(sorted(r["conflicts"]) == sorted([("Life", 0, 1), ("Drops", 0, 2), ("Drops", 1, 2)]),
+    check(sorted(r["conflicts"]) == sorted([("Life", 0, 1), ("Drops", 0, 2), ("Drops", 1, 2)]) and r.get("conflict_count") == 3,
           "the conflicts: %s (one key set to two values, a key under one removed; not the same value twice, two appends, a mod's "
           "own ops)" % r["conflicts"])
     check(r["doc"]["Life"] == I(30) and "Drops" not in r["doc"] and r["doc"]["Name"] == "three", "the lower mod's values: %r" % r["doc"])

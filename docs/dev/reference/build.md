@@ -29,7 +29,12 @@ game folder are drawn in [architecture](architecture.md#from-dump-to-game-folder
   chunks' level.
 - **Giant functions** (256 KB of C or more) compile as pieces (`LONGSHOT_SPLIT_GIANTS`, 8 KB).
 - **An all-`-O2` build**: `LONGSHOT_CHUNK_OPT=all` (or a file naming `code_*.c` chunks or `f_` functions), cut into parts of
-  `LONGSHOT_CHUNK_PART_MB` (6) to keep the compile time down.
+  `LONGSHOT_CHUNK_PART_MB` (6) to keep the compile time down. Where every chunk is already at the hot pieces' level, the
+  hot list gathers the same code at the same level, and one measurement found no gain from it: a local performance
+  branch with everything at `-O3` (`exp/x86-asm`, 2026-11-18, i7-9700, RTX 4060, Windows 11), an 849-function list with
+  `A64_HOT_CHUNK=1` (846 found) against no list, Kokiri Forest at 804x581, 3 interleaved rounds: 57.3 fps and 68.7 CPU ms a
+  frame with the list, 59.1 and 66.1 without. The two builds were a commit apart (the one with the list also changed
+  some float helpers), so this says no gain, not a loss.
 - **The renderer** is built with a play profile, `assets/profiles/longshot_vk.profdata.xz`; a checkout's own
   `work/longshot_vk.profdata`, or `RX_VK_PGO` set by hand, goes first. A function changed since the recording compiles
   without profile data ([recording one](../developing.md#record-the-renderers-play-profile)).

@@ -156,3 +156,6 @@ python -I scripts/longshot_saves.py export lichii     # Longshot -> Lichii
 
 For a portable emulator or any other folder, name it with `--from` or `--to`. The developer page on
 [saves](../dev/reference/saves.md) has every command and option, and how the script finds and copies saves.
+
+To look into a save (what each slot has and is missing, by name and area) or to change one without starting the game, see
+[the save editor](save-editor.md).

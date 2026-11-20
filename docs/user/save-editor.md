@@ -11,8 +11,8 @@ folder**: the tool reads what the game has (its flag list, its items, its quests
 files, so it knows this game version and ships nothing of it. Keep the output private like your saves: the lists are made from
 the game.
 
-Saves are [where they always are](saves-script.md#where-longshot-keeps-them): the tool finds Longshot's, or takes `--save <folder>`
-(a save folder, or one above it) and `--longshot <folder>` and `--profile <id>` as [the save script](saves-script.md) does.
+Saves are [where they always are](saves.md#where-longshot-keeps-them): the tool finds Longshot's, or takes `--save <folder>`
+(a save folder, or one above it) and `--longshot <folder>` and `--profile <id>` as [the save script](../dev/reference/saves.md#the-script) does.
 
 ## Quick start
 
@@ -109,8 +109,8 @@ Every command that changes a save:
    destination from what it held, or from holding nothing). Before the backup, and again after it, the files are compared with
    those bytes; a file that is different (a game saved and quit while the command worked, or another program wrote) stops the
    command with nothing written, and `--force` does not skip this: run the command again;
-3. **copies the whole save folder first**, to `edit-<profile>-<date>-<time>` in the backup folder [the save script](saves-script.md)
-   uses (its guide says where that is; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
+3. **copies the whole save folder first**, to `edit-<profile>-<date>-<time>` in the backup folder [the save script](../dev/reference/saves.md#the-script)
+   uses (the [saves guide](saves.md#where-longshot-keeps-them) says where that is; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
    files back;
 4. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
 5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back and reads each
@@ -124,7 +124,7 @@ refused when it is opened, so the report lists the slot as unreadable and no edi
 nothing to change writes nothing and makes no backup. `--dry-run` says what would change and writes nothing.
 
 The save file's layout (what the tool reads and writes, from the table to the list of keys at the end) is in
-[`scripts/oot_savefile.py`](../scripts/oot_savefile.py)'s header.
+[`scripts/oot_savefile.py`](../../scripts/oot_savefile.py)'s header.
 
 ## When something goes wrong
 

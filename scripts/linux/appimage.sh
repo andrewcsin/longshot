@@ -63,9 +63,10 @@ for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_/]+[.]h' host | sort -u); do if [ -f "$
 mkdir -p "$T/third_party/renhdrum/include"
 cp third_party/renhdrum/include/renhdrum.h "$T/third_party/renhdrum/include/"
 cp -a third_party/opus "$T/third_party/"
-# (miniz and QuickJS-ng, which every player's build compiles too: the mods' package reader (host/mod_archive.c) and the
-# script mods' runtime (host/modapi/); each folder carries its licence and PROVENANCE.md)
-cp -a third_party/miniz third_party/quickjs-ng "$T/third_party/"
+# (miniz, QuickJS-ng and stb_vorbis, which every player's build compiles too: the mods' package reader (host/mod_archive.c),
+# the script mods' runtime (host/modapi/) and their sounds' Ogg Vorbis decoder (host/modapi/audio_mix.c); each folder carries
+# its licence and PROVENANCE.md)
+cp -a third_party/miniz third_party/quickjs-ng third_party/stb_vorbis "$T/third_party/"
 # (RenHDrum, which some controllers' vibration plays through (host/rumble_renhdrum.c): renhdrum.so, built by the workflow
 # (scripts/renhdrum.py build --target linux) and named by RENHDRUM_SO; a player's build puts it beside the game. Without it
 # every controller keeps its motors or its own HD rumble)

@@ -26,7 +26,7 @@ Most mods are script mods, often with some files of their own.
    compiles a mod's TypeScript itself.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
    filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
-3. **[The example mods](examples.md)**: thirty-three small mods with their tests, from
+3. **[The example mods](examples.md)**: thirty-eight small mods with their tests, from
    [`first-mod`](../../modapi/examples/first-mod) (the tutorial's) and [`heart-log`](../../modapi/examples/heart-log) to a
    library and a mod that calls it, a WebSocket client, a worker, a randomizer, a photo mode, and test mods that break
    every rule.

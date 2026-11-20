@@ -172,6 +172,8 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `reward_rules_drop` | `xN:ptr:drop`, `xN:ptr:info` | a table | while a table is published, `hos_rewards_drop(c, table, drop, info)`: the mods' rewards, where a placement's drop was just read ([items.md](items.md#what-a-placement-gives)) |
 | `actor_lights` | `xN:ptr:slot`, `wN:u32:state` | a table | while a table is published, `state = hos_actor_lights(c, table, slot, state)`: a query's answer, 2 (lit) for an actor a mod lit ([actors.md](actors.md#bombs)) |
 | `spawn_rules_max`, `spawn_rules_life` | `xN:ptr:target`, `xN:ptr:cell`, `wN:u32:value` | a table | while a table is published, `value = hos_rules_spawn_max(...)` / `hos_rules_spawn_life(...)`: the mods' actor-life rules at a life component's set-up ([actors.md](actors.md#an-actors-life-at-spawn)) |
+| `actor_binds` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_binds(c, table, actor)`: the mods' asked clears and binds of an actor's model bind, made at the entry of its own update ([actors.md](actors.md#attaching)) |
+| `query_answer` | `xN:ptr:node`, `wN:u32:answer` | a table | while a table is published, `answer = hos_query_answer(c, table, node, answer)`: a behaviour-tree query's answer, the mods' for an actor a mod answered for (the generalised `actor_lights`; one table a query) ([actors.md](actors.md#answers)) |
 
 A table names a template and its registers, never C: a mod's rule (later) is the same data. Templates are added to
 `RULES` in `nx2/hooks.py` with their first user; one that only hands registers to the host's C (`actor_writes`,

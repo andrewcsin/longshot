@@ -8,9 +8,10 @@ read from the game's code and lifted C on a PC that has the dump, and from Longs
 actors (the Debug tab's Damage taken and heart protection, Link's update). **Nothing here has been run in the game**;
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
-The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/modapi/rules.c` and
-`host/modapi/actors.c` (the `longshot/rules` and `longshot/actors` modules), three sites in `game/<build>/sites.toml`
-(`rules.lifeHit`, `actors.update`, `actors.write`).
+The code: `host/game/rules.c`, `host/game/actors.c`, `host/game/spawn.c`, `host/game/attach.c` and
+`host/game/queries.c` (the game's side), `host/modapi/rules.c`, `host/modapi/actors.c`, `host/modapi/spawn.c` and
+`host/modapi/attach.c` (the `longshot/rules` and `longshot/actors` modules), and their sites in
+`game/<build>/sites.toml` ([below](#the-sites)).
 
 ## The answer, short
 
@@ -34,6 +35,9 @@ The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/
 | Each hit, as an event? | **Yes**: `actors.damaged`, noted where the damage rules apply (`rules.lifeHit`) while a mod listens, told at the next acquire phase ([below](#each-hit-actorsdamaged)) | High for where (the rules' site); medium for one note per hit (a failed compare-and-swap's second pass is folded) |
 | An actor's life at spawn? | **Yes**: `f_808f8c50` sets a life component's maximum and life from its data at the actor's creation and at its reset; the sites `rules.lifeInitMax` and `rules.lifeInit` are inline rules there ([below](#an-actors-life-at-spawn)) | High for the function (read plainly); medium that every actor's life is set only there |
 | Link moved? | **Yes**: `player.setPosition` queues a write by Link's address, made by `actors.write` through his controller's `ChangePosition` (`f_806d2530`), the method the Debug tab's flight calls every frame ([below](#links-position-playersetposition)) | High (the flight's call, and the notes "confirmed on screen"); the site's entry rather than his movement update is a run's to confirm |
+| Attaching one actor to another's bone? | **Yes, with the game's own model bind**: the request its action `OneShotModelBindSetModelBind` (`f_829108c0`) builds, handed to `f_808b01e0` from the child's own update (the site `actors.bind`); cleared with `f_80980340` ([below](#attaching)) | Medium-high for the request (every field read in the action and the bind); none run |
+| A physics joint between two actors? | **Not offered**: the Liftable's fixed joint (`f_80c07c00`, `f_8097bc40`, `f_8097c260`, `f_8019fb50`, `f_8097c610`) was read, but the heap a mod's constraint would live in and what the world does with a constraint whose body is deleted were not ([below](#attaching)) | — |
+| Answering a behaviour tree's question? | **Yes, for three queries**: `QueryDeathIsDead`, `QueryLiftableIsThrownState`, `QueryLiftableIsPutState`, each at its store of its answer (the sites `actors.answers.*`), from a table the mods' functions filled at the serial point ([below](#answers)) | Medium-high for the stores (each function read); none run |
 
 ## How it was found
 
@@ -341,6 +345,98 @@ only that the life parameter's pointer was not 0 before writing at it plus 8: a 
 written near guest address 0; it is checked now. Names stay a word of letters, digits and `_`, or unread.
 `tests/game_actor_fields_test.c` lists such actors and queues a write to one.
 
+### Attaching
+
+**The model bind** (read from the lifted code of this build, not run). An actor's ModelBind component is its
+components' `+0x18` (class `0x84c81388`). It keeps the bound parent as an actor link at `+0x70` (`+0x78` the parent's
+handle object, `+0x80` its id, -1 while nothing is bound), the bone's name in a buffer at `+0x88` (its capacity at
+`+0x90`), the bind type at `+0x1a0`, flags at `+0x1a4`, and the offset from the bone at `+0x40..+0x6f`, a 3x4 by rows
+(the rotation, the translation in the fourth lane). Its vtable's `+0x30` (`f_8097f570`) reads the `ModelBind` settings
+at set-up and clears any old bind; its `+0xc0` (`f_83b3dea0`) is the per-frame calc: the bone resolved by name once
+(`f_801d3460`, into `+0x38`/`+0x3a`; `0xffff`: not yet), its world matrix from the parent's model instance, times the
+offset, given to the caller as the child's transform.
+
+- **The action's request.** `OneShotModelBindSetModelBind`'s execute (`f_829108c0`) checks its actor link to the parent
+  (the link's handle object's `+0x48` is still the id, the actor's state at `+0x2c` not 7 to 11), builds a request on
+  its stack and calls `f_808b01e0(component, &request)`, which clears the old bind first (`f_80980340`) and reads:
+  `+0x08` an actor link to the parent; `+0x10` a second, empty link (its class `[0x84c9e270] + 0x10`, id -1 at `+0x20`,
+  the byte at `+0x24` 1), used when its id is set; `+0x28` the bone's name, set when `+0x30` is 1; `+0x38` the bind
+  type (7: unchanged; the action passes 0); `+0x3c` a flag for bit 0 of `+0x1a4`, set when `+0x3d` is 1 (the action
+  passes its own parameter, `node + 0x48`); `+0x3e`/`+0x3f` the same for bit 6 (not set); `+0x40..+0x6f` the offset
+  matrix (NaN at `+0x40`: unchanged; the action passes NaN and writes the matrix into the component itself after);
+  `+0x70`, `+0x7c`: a rotation and a translation used only when `+0x40` is NaN; `+0x88` 1 (then a check of the bound
+  actor sets bit 1); `+0x89..+0x8b` 0; `+0x8c` NaN.
+- **The link.** An actor link is `{+0x00 its class, +0x08 the actor's handle object, +0x10 the actor's id, +0x14..+0x17
+  bytes}`. `f_802dc200`, the link copy, calls `f_802dc440(link, actor, 0)` to point an empty link at an actor:
+  `+0x08 = [actor + 0x1b0]` (the handle object, whose `+0x40` is the actor and `+0x48` its id), `+0x10 = [actor + 0x18]`.
+  With 0 it takes no reference.
+- **How it is built** (`host/game/attach.c`): a slot's cells (`0x100` bytes in the host's block of the guest's system
+  region, never freed) hold the request, the parent's link and the bone's name. At the child's own update (the site
+  `actors.bind`, at the entry of GameActor's method `f_82c3d740`, after `actors.write`, on the thread about to update
+  it: the action runs from the child's own tree) it checks the child's component is not bound (`+0x80` -1: else the
+  game's bind stands, BUSY) and the parent is alive (the stale-handle test, on the actor), points the link at the
+  parent with `f_802dc440`, fills the request as the action does (the type and the offset the mod's, `+0x3c` 1), calls
+  `f_808b01e0`, and counts it made when the component names the parent. A detach is `f_80980340(component)`, made only
+  while the component still names this slot's parent (else the game rebound it: REPLACED, nothing cleared). Attaching
+  an actor again is its clear and its new bind in one update (the table puts a child's clears before its bind).
+- **What is offered**: the bind types by the enum's names (in order in the image at `0x83f19f80`, and the calc's
+  branches fit them): `RotTrans` 0, `RotYOnlyTrans` 1, `ScaleRotTrans` 2, `Trans` 3, `TransModelRot` 4, `ScaleTrans` 6.
+  `MultiBone` (5: sub-binds at `+0x1a8`/`+0x1b0`, run by `f_83b3de10`) is not.
+- **Unconfirmed in the code**: what bit 0 of `+0x1a4` does (the action sets it from its own parameter; `host/game/attach.c`
+  sets it to 1, read as "enabled": the clear sets it from the settings' `+0x9e`); whether the calc's caller is reached
+  for an actor that has no `ModelBind` settings of its own (a pot or an enemy may set its component up empty); what the
+  child's own physics and behaviour do while bound (the calc gives its transform; its controller may also move it).
+- **The script API** (`host/modapi/attach.c`): checked at the call (the bone 1 to 63 printable characters, the offset
+  within 1,000 m, the angles within 3,600 degrees; the child never Link nor the parent; one another mod attached
+  refused; a child the game holds: liftable bound, or its component bound, refused with false), 16 a mod, 64 slots in
+  all. The actor service's poll ends them: a child removed is forgotten (nothing to clear), a child or a parent that
+  died, or a parent removed, is cleared. A mod that stops or reloads has its binds cleared. In a co-op room
+  (`modrt_coop_room`) it is NotAvailableError, as spawning is.
+- **Parity (gate 5)**: with nothing asked, no table is published: the site is one relaxed load at each actor's update,
+  and the acquire phase a load or two.
+
+**The physics joint, not built.** The Liftable's carry is a fixed joint between two rigid bodies: made once at set-up
+(`f_80c07c00(&cinfo, heap)`, the creation info `"LiftableConstraint"`, 0.3, 1000, 0.1, 0.25, 100, 10, two identity
+frames), bound at pick-up (`f_8097bc40(constraint, the lifted body, the lifter's body)`, `f_8097c260(constraint,
+&pose, lifter body + 0x80, &pose)`, then `f_8019fb50` adds it to the world) and removed with `f_8097c610`.
+`f_8097c260` inverts its first and second arguments (each a 3x4 by rows), so the pose is a world frame both bodies'
+frames are taken from; `f_8097bd60` keeps the bodies as ids (`+0x160` of each), never their pointers. Two things stop
+it here: the create allocates from the heap it is given (the Liftable passes its set-up's `[x1 + 8]`; null takes the
+calling thread's current heap, else `[[0x84c9dff0] + 8]`), and where an actor keeps that heap after its set-up was not
+found, so a mod's constraint has no heap the code shows lives as long as it; and no free was found, while what the
+world does with a constraint in it whose body was deleted (a map change, an enemy defeated) was not read.
+
+### Answers
+
+A query node's main function (its vtable `+0xa0`) reads its actor at `node +8 -> +8 -> +0x1f0` and stores its answer
+through the pointer at `node + 0x20` (masked with `~3`), after comparing it with the answer before (a change calls the
+notifier `f_83c61cf0`/`f_83c61d00` with the game's own value). Answering one is the bombs' lights generalised: a site
+just before the store, an inline table rule (`query_answer`, `nx2/hooks.py`), which with no table is one relaxed load,
+and with one calls `hos_query_answer` (`host/game/queries.c`): the node's actor found in the table (sorted by address,
+its components where they were) answers the mod's value, every other the game's. The mods' functions never run on the
+game's threads ([the worker-outcome rule](hooks.md#who-may-change-the-outcome)): the script API (`host/modapi/attach.c`)
+calls each hook at the frame's serial point, after the writes to actors, once for each listed actor its filter
+matches (the first 32), with a budget of its own (1 ms a call), and the true or false it returns goes into the query's
+table (the first mod in load order that answers for an actor wins), published for the next frame. Each query read:
+
+| Query | Main function | Its answer, and the site |
+|---|---|---|
+| `QueryDeathIsDead` | `f_808541b0` | components `+0x1c0` (the death component), its flags `+0x20`: dead when `flags & 0xe` and `(flags & 0x6000) != 0x2000`; stored as a byte (`strb w21`) at `+0x74`, `x0` the node on every path there (put back at `+0x124` and `+0x13c` after the notifier). Its two other outputs (`+0x28`, `+0x30`: fields of the same flags) stay the game's. Without a death component the function answers false through the shared setter `f_80854960` and never reaches the store: not answered. Site `actors.answers.isDead` |
+| `QueryLiftableIsThrownState` | `f_82a6b220` | the liftable component (components `+0x2c0`) active and its state 6; stored as a byte (`strb w19`) at `+0x8c`, `x0` the node (put back from `x20` at `+0x100` and `+0x118`). Without a liftable component the output stays the false it stored first. Site `actors.answers.isThrown` |
+| `QueryLiftableIsPutState` | `f_82a6aeb0` | active and state 8 or 9 (putting away, put away); the answer in `w1` at `+0x40`, `x19` the node, where the three paths meet on the way to the shared setter (no liftable component: 0). Site `actors.answers.isPutAway` |
+
+Read and not answered: `QueryActorLife` (`f_829cfbc0`) sets three outputs through shared setters (`f_80854e00`,
+`f_8084fd40`) and works its ratio out from the component again, so no one store is its answer;
+`QueryLiftableIsBindState` (`f_82a6a600`) stores false itself but answers true through the shared setter on another
+path, so one site cannot answer both ways; `QueryIsPlayerChild` (`f_82a58470`) reads a game flag, not its actor. A
+shared setter (`f_80854960`, every bool query's) is not a site: it would hit every query at once.
+
+**Unconfirmed**: that the answer stored is what the tree acts on in the same update (the store is the query's output;
+the notifier before it saw the game's value, as the lights' site's does); what each tree does with an answer it did not
+expect (an enemy told it is dead: its death, as the notes expect; a pot told it is thrown); and that the trees ask
+these queries of the actors a mod names (the notes' survey lists which trees use each: 70 `QueryDeathIsDead`, 6
+`QueryLiftableIsThrownState`, 5 `QueryLiftableIsPutState`).
+
 ## The sites
 
 | Site | Function, form | What is done there |
@@ -350,12 +446,16 @@ written near guest address 0; it is checked now. Names stay a word of letters, d
 | `actors.write` | `f_82c3d740`, entry, after `actors.update` | the inline table rule `actor_writes`: while a table of writes is published, `hos_actor_writes` makes the actor's (`x0`) write, if it has one ([above](#writes-to-actors)) |
 | `actors.lights` | `f_82b03400` (`QueryShootableGetState`), before `+0xa4` (the store of its answer) | the inline table rule `actor_lights`: while lights are published, `w19` (the answer) is 2 for a lit actor's node ([above](#bombs)) |
 | `rules.lifeInitMax`, `rules.lifeInit` | `f_808f8c50`, before `+0x19c` and `+0x35c` (the maximum's and the life's stores) | the inline table rules `spawn_rules_max`, `spawn_rules_life` over `rules.spawn`: `w8` the ruled maximum, then the life held to it ([above](#an-actors-life-at-spawn)) |
+| `actors.bind` | `f_82c3d740`, entry, after `actors.write` | the inline table rule `actor_binds`: while binds or clears are asked, `hos_actor_binds` makes the actor's (`x0`) clear and bind of its model bind ([above](#attaching)) |
+| `actors.answers.isDead` | `f_808541b0` (`QueryDeathIsDead`), before `+0x74` | the inline table rule `query_answer`: while a mod answers it, `w21` is the mod's answer for an actor it answered for, the game's for every other ([above](#answers)) |
+| `actors.answers.isThrown` | `f_82a6b220` (`QueryLiftableIsThrownState`), before `+0x8c` | `query_answer` over its own table: `w19` |
+| `actors.answers.isPutAway` | `f_82a6aeb0` (`QueryLiftableIsPutState`), before `+0x40` | `query_answer` over its own table: `w1`, the node in `x19` |
 
 `rules.lifeHit` uses the same signature as the hook conversions' `player.lifeHit` (the Debug tab's), at the same
 instruction: both run there, the mods' rule first (it comes first in the table, and several `before` sites at one
-instruction run in the table's order). `actors.write` shares `actors.update`'s signature and entry the same way. All
-are `worker` sites: the job threads reach them, so nothing there takes a lock or calls script; the two that change the
-game's outcome are inline rules, as the [worker-outcome rule](hooks.md#who-may-change-the-outcome) asks.
+instruction run in the table's order). `actors.write` and `actors.bind` share `actors.update`'s signature and entry the
+same way. All are `worker` sites: the job threads reach them, so nothing there takes a lock or calls script; those that
+change the game's outcome are inline rules, as the [worker-outcome rule](hooks.md#who-may-change-the-outcome) asks.
 
 ### The rules and the Debug tab's Damage taken
 
@@ -488,3 +588,18 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     off in the Mods tab, and a dev-mode reload, take theirs; a spawn asked during the pause menu or a cutscene is made
     only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
+20. **Attaching** (UNCONFIRMED: no game run of a mod's attachment yet): the pot-hat example in Kokiri Forest, and
+    `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
+    runs, jumps and turns (`Head` is a guess at his bone's name: a pot that stays where it was means it is not one;
+    try `Weapon_R` and others from the game's data, and say which); `mode` `trans` keeps the pot's own turn and
+    `rotTrans` turns it with him; it falls off when he is hurt (detach) and then stays, under its own physics; Link
+    lifting the hat pot takes it (the game's bind replaces the mod's: `attached()` false, no crash); attaching a pot
+    Link carries is refused; an Octorok attached to Link: what its own behaviour does while bound; a map change, a
+    defeated parent and a mod turned off each end it with no crash and nothing left bound; and with nothing attached,
+    parity gate 5 (the site's one load at each actor's update).
+21. **Answers** (UNCONFIRMED: no game run of a mod's answer yet): the keese-ko example near Keese, and
+    `tests/game-features/attach`'s Octorok. An enemy told `isDead` plays its death and is removed (its drop: say
+    whether it drops); the other enemies fight on; with the hook off, none is told. `isThrown` true for a pot on the
+    ground, and `isPutAway` true for a bomb on the ground: what each one's tree does (say it). A hook that throws or
+    loops: no answer, a fault, no stall of the frame beyond its 1 ms. With no hook, parity gate 5 (each query's one
+    load).

@@ -1,21 +1,20 @@
-"""Sprint (host/nn_hid.c, the Controls page's row, the Controls tab's Sprint row): a control past the Switch's buttons with
+"""Sprint (host/nn_hid.c, the Controls page's line, the Gameplay tab's Sprint row, gpu/vk/menu/sprint.cpp): a control past the Switch's buttons with
 keys and gamepad inputs that, while the left stick is pushed, holds A, the game's own run. Off by default.
 
 The bindings: host/nn_hid.c's binding table is compiled alone (C), as tests/test_bound_keys.py does, and linked with the
-menu's apply_sprint_layout cut out of gpu/vk/vk_menu.cpp (C++), against a fake longshot_options.ini for each case. A new
+Sprint module's apply_sprint_layout cut out of gpu/vk/menu/sprint.cpp (C++), against a fake longshot_options.ini for each case. A new
 install's defaults are the ones from before Sprint (Shift B, the left stick's press LS) and give Sprint nothing; the row
 turned on gives it Shift and the press (B to V, LS keeping its other input) and turned off puts them back; a player who
 rebound B, Shift or the press, or whose V is taken, or who bound Sprint, keeps theirs. The sources are checked for the
 rest: read_input reads Sprint's key and gamepad input, npad_states hands sprint_step the stick only with the row on, the
-menu has the rows, writes the pad_ line and runs the layout when the row changes or the Controls page resets.
+module's row is on the Gameplay tab and lays the controls out as it changes, the Controls page has Sprint's line, writes
+its pad_ line and lays them out again as it resets.
 sprint_step is compiled alone: A only while steered, the key held, the gamepad input a toggle that ends when Link stops and
 wants a new press while he moves, hos_sprint_press_mask A's bit while it is Sprint's A (not the player's own), the
-player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too), and with
-HOS_SPRINT_STILL_MS the stick let go as it starts. nx2/oot_patches.py patch_sprint_press runs on lifted text: the mask goes
+player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too). nx2/oot_patches.py patch_sprint_press runs on lifted text: the mask goes
 between the pair that makes "pressed" and its store, in the two controllers' updates only, once.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
-import os
 import re
 import shutil
 import subprocess
@@ -29,7 +28,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
 
 MAIN = r"""
-void sprint_layout(int on);   /* (the menu's apply_sprint_layout, layout.cpp) */
+void sprint_layout(int on);   /* (the Sprint module's apply_sprint_layout, layout.cpp) */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s line %d: %s\n", which, __LINE__, #c); fails++; } } while (0)
 #define KEY(b) hos_binding(HOS_BIND_KEY, b, 0)
@@ -97,7 +96,7 @@ int main(int argc, char **argv) {
 }
 """
 
-# (the menu's layout, cut out of vk_menu.cpp, with the host table above as its MkwVkHost)
+# (the Sprint module's layout, cut out of gpu/vk/menu/sprint.cpp, with the host table above as its MkwVkHost)
 LAYOUT = r"""
 #include "vk_api.h"
 extern "C" int hos_binding(int set, int button, int slot);
@@ -127,19 +126,22 @@ class SprintTests(unittest.TestCase):
         npad = test_bound_keys.block(hid, "static void npad_states(")
         self.assertIn("const int sprint_held = rx_option(HOS_OPT_SPRINT, 0) ? sprint_now : 0;", npad,
                       "Sprint runs without the Controls tab's Sprint row on")
-        self.assertIn("sprint_step(&buttons, stick, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
-                      "npad_states does not give Sprint the stick as the game will get it")
+        self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
+                      "npad_states does not give Sprint the buttons as the game will get them")
         self.assertLess(npad.index("const int steered ="), npad.index("sprint_step("),
                         "Sprint must see the stick before it lets it go")
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        self.assertIn('{TAB_CONTROLS, "Sprint", &opts.sprint, 0, 1, 1, tx_onoff,', menu, "the Controls tab has no Sprint row")
-        row = menu[menu.index('{TAB_CONTROLS, "Sprint"'):]
-        row = row[:row.index("},") + 2]
+        module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
+        row = test_bound_keys.block(module, "MENU_MODULE(sprint)")
+        self.assertIn('menu::tab("gameplay")', row, "the Sprint row is not on the Gameplay tab")
+        self.assertIn('.key = "sprint"', row, "the Sprint row does not save as sprint=")
         self.assertIn("changes your controls", row, "the Sprint row does not warn that it changes the controls")
+        self.assertNotIn('"Sprint", &opts.sprint', menu, "the Sprint row is in vk_menu.cpp's table, not its module")
         self.assertIn("int sprint = 0;", (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8"),
                       "Sprint is not off by default")
-        self.assertIn("if (r.value == &opts.sprint) apply_sprint_layout(*r.value != 0);",
-                      test_bound_keys.block(menu, "void set_row("), "turning the row on or off does not lay out the controls")
+        self.assertIn(".on_change = MENU_HOOK(sprint_chosen)", row, "turning the row on or off does not lay out the controls")
+        self.assertIn("void sprint_chosen(int v) { apply_sprint_layout(v != 0); }", module,
+                      "the row's on_change does not lay out the controls")
         self.assertIn("if (opts.sprint) apply_sprint_layout(true);", menu, "Reset to defaults leaves Sprint with nothing")
         replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
         self.assertIn("if (id == HOS_OPT_SPRINT) return opts.sprint;", replay, "the host cannot see the Sprint row")
@@ -151,7 +153,7 @@ class SprintTests(unittest.TestCase):
         self.assertIn('{HOS_KEY_SPRINT, "Sprint"}', menu, "the Controls page has no Sprint row")
         self.assertIn("|| i == HOS_KEY_SPRINT) {\n                const int alternate", menu, "the menu does not write pad_sprint")
         api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-        self.assertIn("HOS_KEY_OC_NOTE_X, HOS_KEY_SPRINT, HOS_KEY_N };", api, "Sprint is not the control after the ocarina's notes")
+        self.assertIn("HOS_KEY_WALK, HOS_KEY_SPRINT, HOS_KEY_N };", api, "Sprint is not the control after Walk")
 
     def test_bindings(self):
         cc = shutil.which("gcc") or shutil.which("clang")
@@ -161,8 +163,8 @@ class SprintTests(unittest.TestCase):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "\nvoid hos_bind(")
         code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
-        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        layout = test_bound_keys.block(menu, "void apply_sprint_layout(")
+        module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
+        layout = test_bound_keys.block(module, "void apply_sprint_layout(")
         include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu")]
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-") as tmp:
             tmp = Path(tmp)
@@ -196,29 +198,18 @@ volatile uint32_t hos_sprint_press_mask;
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 static uint64_t b;
-static int32_t st[4];
 static void step_a(int held, int steered, int menu, int64_t ms, int own_a) {
-    b = own_a ? 1 : 0, st[0] = steered ? 30000 : 0, st[1] = 0;
-    sprint_step(&b, st, held, steered, menu, ms * 1000000);
+    b = own_a ? 1 : 0;
+    sprint_step(&b, held, steered, menu, ms * 1000000);
 }
 static void step(int held, int steered, int menu, int64_t ms) { step_a(held, steered, menu, ms, 0); }
 #define RUNS (b & 1)
-#define STILL (st[0] == 0)
 #define MASK hos_sprint_press_mask
-int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "still")) {   /* HOS_SPRINT_STILL_MS=120: the stick let go for the first 120 ms */
-        step(SPRINT_KEY, 1, 0, 1000);    CHECK(RUNS && STILL);
-        step(SPRINT_KEY, 1, 0, 1100);    CHECK(RUNS && STILL);
-        step(SPRINT_KEY, 1, 0, 1130);    CHECK(RUNS && !STILL);
-        step(0, 1, 0, 1200);             CHECK(!RUNS && !STILL);
-        step(SPRINT_KEY, 1, 0, 1300);    CHECK(RUNS && STILL);     /* again: a new start */
-        if (!fails) printf("PASS still\n");
-        return fails != 0;
-    }
+int main(void) {
     /* the key: A while held and steered, the stick as it is; the press mask A's bit while it is Sprint's A */
     step(SPRINT_KEY, 0, 0, 0);       CHECK(!RUNS && !MASK);   /* standing: nothing */
-    step(SPRINT_KEY, 1, 0, 1000);    CHECK(RUNS && !STILL && MASK == 1);
-    step(SPRINT_KEY, 1, 0, 1100);    CHECK(RUNS && !STILL && MASK == 1);
+    step(SPRINT_KEY, 1, 0, 1000);    CHECK(RUNS && MASK == 1);
+    step(SPRINT_KEY, 1, 0, 1100);    CHECK(RUNS && MASK == 1);
     /* the player's own A going down mid-sprint: A let go for the gap, then held as their press (the mask 0) */
     step_a(SPRINT_KEY, 1, 0, 1150, 1);   CHECK(!RUNS && MASK == 0);   /* the gap: A up */
     step_a(SPRINT_KEY, 1, 0, 1180, 1);   CHECK(!RUNS && MASK == 0);
@@ -230,7 +221,7 @@ int main(int argc, char **argv) {
     step(SPRINT_KEY, 1, 0, 1320);        CHECK(!RUNS);
     step(SPRINT_KEY, 1, 0, 1360);        CHECK(RUNS && MASK == 0);
     step(SPRINT_KEY, 1, 0, 1420);        CHECK(RUNS && MASK == 1);
-    step(0, 1, 0, 1450);             CHECK(!RUNS && !STILL && !MASK);   /* let go: walks */
+    step(0, 1, 0, 1450);             CHECK(!RUNS && !MASK);   /* let go: walks */
     /* their A down before Sprint starts: theirs, no gap */
     step_a(0, 1, 0, 1460, 1);        CHECK(RUNS && !MASK);    /* (the player's own A: not Sprint's) */
     step_a(SPRINT_KEY, 1, 0, 1470, 1);   CHECK(RUNS && MASK == 0);
@@ -238,7 +229,7 @@ int main(int argc, char **argv) {
     step(SPRINT_KEY, 1, 1, 1500);    CHECK(!RUNS && !MASK);   /* not with the menu open */
     step(0, 1, 0, 1600);
     /* the gamepad input: a toggle while steered */
-    step(SPRINT_PAD, 1, 0, 2000);    CHECK(RUNS && !STILL && MASK == 1);
+    step(SPRINT_PAD, 1, 0, 2000);    CHECK(RUNS && MASK == 1);
     step(0, 1, 0, 2050);             CHECK(RUNS && MASK == 1);   /* let go: still runs */
     step(SPRINT_PAD, 1, 0, 2300);    CHECK(RUNS);              /* held on: no change */
     step(0, 1, 0, 2400);             CHECK(RUNS);
@@ -271,11 +262,7 @@ class SprintStepTests(unittest.TestCase):
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Werror", str(tmp / "t.c"), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
-            env = {k: v for k, v in os.environ.items() if k != "HOS_SPRINT_STILL_MS"}
-            run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30, env=env)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            run = subprocess.run([str(binary), "still"], text=True, capture_output=True, timeout=30,
-                                 env=dict(env, HOS_SPRINT_STILL_MS="120"))
+            run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 

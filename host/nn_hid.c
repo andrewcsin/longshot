@@ -919,20 +919,13 @@ static int pad_sprint_down(void) {
    A is held already then, so as it goes down Sprint lets go of A for SPRINT_ROLL_GAP_MS (at least one game frame) and
    holds it again with the mask 0: the game sees A pressed, the player's roll (or talk, open, pick up). The mask stays 0
    while their A is down and for SPRINT_ROLL_GAP_MS after the gap, so a tap shorter than the gap still counts.
-   HOS_SPRINT_STILL_MS=<ms> (a game without the patch): the stick let go for that long as Sprint starts, so A goes down
-   with Link standing, the earlier way round the roll (0, the default, none).
    held: SPRINT_KEY | SPRINT_PAD as read now; steered: the left stick pushed; paused: the menu open, or the ocarina waiting
    for a note (A is a note there and the stick bends its pitch), where Sprint holds nothing; now: hos_now_ns. */
 volatile uint32_t hos_sprint_press_mask;
 #define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
-static void sprint_step(uint64_t *buttons, int32_t stick[4], int held, int steered, int paused, int64_t now) {
-    static int was_pad, latched, running, still_ms = -1, own_was;
-    static int64_t started, gap_until, owed_until;
-    if (still_ms < 0) {
-        const char *e = getenv("HOS_SPRINT_STILL_MS");
-        still_ms = e && *e ? atoi(e) : 0;
-        if (still_ms < 0 || still_ms > 2000) still_ms = 0;
-    }
+static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now) {
+    static int was_pad, latched, running, own_was;
+    static int64_t gap_until, owed_until;
     const int pad = !!(held & SPRINT_PAD);
     if (!steered || paused) latched = 0;
     else if (pad && !was_pad) latched = 1;   /* (pressed while he moves) */
@@ -946,7 +939,7 @@ static void sprint_step(uint64_t *buttons, int32_t stick[4], int held, int steer
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }
-    if (!running) running = 1, started = now;
+    if (!running) running = 1;
     else if (own_down) {   /* (theirs going down while Sprint holds A: a gap, then A again as their press) */
         gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
         owed_until = gap_until + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
@@ -958,7 +951,6 @@ static void sprint_step(uint64_t *buttons, int32_t stick[4], int held, int steer
     }
     __atomic_store_n(&hos_sprint_press_mask, own || now < owed_until ? 0u : 1u, __ATOMIC_RELAXED);
     *buttons |= 1ULL << B_A;
-    if (now - started < (int64_t)still_ms * 1000000) stick[0] = stick[1] = 0;   /* (A goes down with Link standing: no roll) */
 }
 
 uint64_t hos_flight_input(void) {
@@ -1354,7 +1346,7 @@ static void npad_states(Ctx *c) {
            (sprint_step). The row off (the default): its key and button do nothing */
         const int sprint_held = rx_option(HOS_OPT_SPRINT, 0) ? sprint_now : 0;
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go, and its toggle ends) */
-        sprint_step(&buttons, stick, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
+        sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);
     }

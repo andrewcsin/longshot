@@ -40,10 +40,12 @@ const USAGE = `usage: longshot-mod <command> [options]
       (glslangValidator -V -g -S frag --target-env vulkan1.0; docs/modding/gfx.md). --check: compare each .spv with a
       fresh compile instead. Exit 77: no glslang.
 
-  types [folder]
+  types [folder] [--game DIR]
       Write longshot-env.d.ts beside mod.json from its "requires": with it, TypeScript knows the fields of the
       features the mod requires are never null (the API's Opt<F, T>). Run it again when "requires" changes; build
-      and check write it too.
+      and check write it too. --game: also read the actor components of the game at DIR (a dump's folder, its romfs,
+      or a runtime's) into longshot-components.d.ts and .json: content.actor's "components" typed, and checked by the
+      fake game. Made of your own game files: never commit or ship them (.gitignore them; pack leaves them out).
 
   dev [folder] [--game DIR | --mods DIR] [--once] [--no-types] [--reload] [--no-log]
       Watch the mod, and at each change build it, check its types and copy it into the game's mods folder as
@@ -179,15 +181,33 @@ async function main(argv) {
     throw err;
   }
   if (command === "types") {
-    if (rest.length > 1 || rest.some((a) => a.startsWith("-"))) {
-      console.error(`longshot-mod types: one folder at most, and no options\n\n${USAGE}`);
+    let o;
+    try {
+      o = parse(command, rest, [], ["--game"]);
+    } catch (err) {
+      console.error(`${err.message}\n\n${USAGE}`);
+      return 2;
+    }
+    if (o._.length > 1) {
+      console.error(`longshot-mod types: one folder at most\n\n${USAGE}`);
       return 2;
     }
     const { writeEnvTypes } = await import("../lib/env-types.js");
-    const { file, warnings } = writeEnvTypes(rest[0] ?? ".");
+    const { file, warnings } = writeEnvTypes(o.modDir);
     for (const w of warnings)
       console.error(`warning: ${w}`);
     console.log(`wrote ${file}`);
+    if (o["--game"]) {
+      const { writeComponentTypes } = await import("../lib/components.js");
+      try {
+        const r = writeComponentTypes(o.modDir, o["--game"]);
+        console.log(`wrote ${r.files.join(" and ")}: ${r.types} component types of ${r.actors} actors (your game's files: `
+          + "do not commit or ship them)");
+      } catch (err) {
+        console.error(`longshot-mod types --game: ${err.message}`);
+        return err.name === "NoCompilerError" ? 77 : 1;
+      }
+    }
     return 0;
   }
   console.error(`longshot-mod: unknown command ${command}\n\n${USAGE}`);

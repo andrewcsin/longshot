@@ -17,7 +17,9 @@ import { build } from "./build.js";
 const LEFT_OUT = new Set(["src", "test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json",
   "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "tsconfig.json", "longshot-env.d.ts",
   // (longshot-mod add's: other mods' declarations and the versions taken, the author's, not the mod's)
-  "types", "longshot-lock.json"]);
+  "types", "longshot-lock.json",
+  // (longshot-mod types --game's: made of the player's own game files, which never ship)
+  "longshot-components.d.ts", "longshot-components.json"]);
 const ARCHIVE = /\.(zip|lsmod|7z|rar|tar|tgz|tar\.gz|tar\.xz|tar\.zst|tar\.bz2|txz|tbz2?|jar|cab|apk|war|ear|xpi|crx|iso|dmg)$/i;
 
 /** The files a package of the mod holds: [{name, file}], name relative with "/". */

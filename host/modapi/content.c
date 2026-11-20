@@ -58,6 +58,7 @@ lsapi_status lsapi_impl_content_model(lsapi_ctx *ctx, lsapi_json def, lsapi_str 
 lsapi_status lsapi_impl_content_place(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "place", def, out); }
 lsapi_status lsapi_impl_content_text(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "text", def, out); }
 lsapi_status lsapi_impl_content_flag(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "flag", def, out); }
+lsapi_status lsapi_impl_content_tree(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "tree", def, out); }
 
 /* ---- the names the runtime knows: every mod's declarations, for items.grant("owner/name:id") and actors.list ---- */
 typedef struct { char *mod; ModContent *c; } Added;
@@ -79,6 +80,22 @@ int modrt_content_resolve(const char *caller, const char *ref, size_t len, char 
             const char *kind, *did, *name;
             mod_content_entry(added[a].c, i, &kind, &did, &name);
             if ((!strcmp(kind, "item") || !strcmp(kind, "actor")) && !strcmp(did, id)) return snprintf(out, cap, "%s", name) < (int)cap;
+        }
+    }
+    return 0;
+}
+
+int modrt_content_scripts(const char *mod, int i, const char **type, const char **script) {
+    for (int a = 0; a < nadded && mod; a++) {
+        if (strcmp(added[a].mod, mod)) continue;
+        for (int d = 0; d < mod_content_count(added[a].c); d++) {
+            const char *name = NULL;
+            mod_content_entry(added[a].c, d, NULL, NULL, &name);
+            for (int k = 0;; k++) {
+                const char *s = mod_content_script(added[a].c, d, k);
+                if (!s) break;
+                if (!i--) return *type = name, *script = s, 1;
+            }
         }
     }
     return 0;

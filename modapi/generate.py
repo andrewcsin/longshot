@@ -17,6 +17,8 @@ Generated (each names the schema's SHA-256 in its first lines, so a stale copy i
     host/modapi/together_js.h                     longshot/mods, longshot/net and longshot/worker's source
                                                   (modapi/together/runtime.js) as a C string
     modapi/packages/mod-tools/lib/together-runtime.js   the same source, for the fake game
+    host/modapi/behaviour_js.h                    longshot/behaviour's source (modapi/behaviour/runtime.js) as a C string
+    modapi/packages/mod-tools/lib/behaviour-runtime.js  the same source, for the fake game
     host/modapi/system_mods.h                     the system mods the build ships (modapi/system/<name>/): each one's
                                                   name, the hash of its shipped files (nx2/system_mods.py tree_hash) and
                                                   its manifest's "system" defaults, compiled into the game, which trusts
@@ -61,8 +63,10 @@ JS_SOURCES = {
                              "lib": "modapi/packages/mod-tools/lib/ui-runtime.js"},
     "modapi/together/runtime.js": {"c": "host/modapi/together_js.h", "symbol": "modtogether_js_source",
                                    "lib": "modapi/packages/mod-tools/lib/together-runtime.js"},
+    "modapi/behaviour/runtime.js": {"c": "host/modapi/behaviour_js.h", "symbol": "modbehaviour_js_source",
+                                    "lib": "modapi/packages/mod-tools/lib/behaviour-runtime.js"},
 }
-JS_TYPES = {"modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts"}
+JS_TYPES = {"modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts", "modapi/behaviour/longshot-behaviour.d.ts"}
 
 # The packages whose version follows the API's (spec 13: "@longshot/api": "~0.3" is a mod's "api": "0.3").
 PACKAGES = ["modapi/packages/api/package.json", "modapi/packages/mod-tools/package.json"]

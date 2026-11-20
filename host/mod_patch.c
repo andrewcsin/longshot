@@ -1352,6 +1352,15 @@ static const char *apply_flag(Byml *doc, const ModPatchOp *op) {
     return NULL;
 }
 
+int mod_patch_relative(const ModJson *v, int *mul, double *x) {
+    if (!v || v->kind != J_OBJ || v->n != 1 || v->items[0]->kind != J_NUM) return 0;
+    if (!strcmp(v->keys[0], "$add")) *mul = 0;
+    else if (!strcmp(v->keys[0], "$mul")) *mul = 1;
+    else return 0;
+    *x = v->items[0]->num;
+    return 1;
+}
+
 const char *mod_json_string(const ModJson *j, size_t *len) {
     if (!j || j->kind != J_STR) return NULL;
     if (len) *len = j->len;

@@ -268,6 +268,7 @@ struct ModRt {
     int worker_id;          /* (a worker's) its number for the mod */
     JSValue exports_ns;     /* the entry module's namespace (what dependents call), JS_UNDEFINED until the entry ran */
     JSValue js_together;    /* the together source's modules by specifier (ui_module.c), JS_UNDEFINED until imported */
+    JSValue js_behaviour;   /* longshot/behaviour's (ui_module.c), JS_UNDEFINED until imported */
     JSValue deliver;        /* the function the together source gave native.onDeliver, JS_UNDEFINED none */
     const char *caller;     /* the mod whose call into an export runs now (its id), NULL outside one */
     struct ModTogether *tg; /* its listens, promises, workers and sockets (together.c), NULL until the first */
@@ -307,6 +308,9 @@ ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_
 ModRt *modrt_create_content(const char *id, const char *root, uint32_t granted, char *why, size_t why_cap);
 /* (host/modapi/content_read.c) 1 when no read of longshot/content's read waits or runs (tests/modrt_test.c readwait) */
 int modrt_content_read_idle(void);
+/* (host/modapi/content.c) The i-th [type, scripted component] pair of a mod's content declarations (content.actor's
+   scripts: the new actor's game name, the component's name): 1, 0 past the last */
+int modrt_content_scripts(const char *mod, int i, const char **type, const char **script);
 /* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
 /* Everything the mod made, its subscriptions with it, and the runtime itself, given back */

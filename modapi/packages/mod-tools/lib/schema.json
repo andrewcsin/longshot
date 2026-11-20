@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "73aff9947be5f23be869715e2bfb8e1e8d12b67eb5c22bade24febd3efbc652e",
+ "schemaSha256": "c4dae50dab64ea8ad8f8b2fd24a79ccf6e5f8ee0bf45a4ab5587fa14b53f61e3",
  "version": "0.1",
  "modules": [
   {
@@ -198,6 +198,13 @@
    "reserved": false,
    "js": true,
    "source": "modapi/together/runtime.js"
+  },
+  {
+   "name": "longshot/behaviour",
+   "namespace": null,
+   "reserved": false,
+   "js": true,
+   "source": "modapi/behaviour/runtime.js"
   }
  ],
  "contexts": [
@@ -691,6 +698,10 @@
    "kind": "function"
   },
   {
+   "name": "content.read.component",
+   "kind": "function"
+  },
+  {
    "name": "content.read.row",
    "kind": "function"
   },
@@ -700,6 +711,10 @@
   },
   {
    "name": "content.text",
+   "kind": "function"
+  },
+  {
+   "name": "content.tree",
    "kind": "function"
   },
   {
@@ -9361,6 +9376,45 @@
      "handle": null,
      "method": null,
      "dispose": false
+    },
+    {
+     "name": "tree",
+     "path": "content.tree",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.tree",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -9516,6 +9570,55 @@
        "structured": false,
        "record": "ReadTextOptions",
        "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "component",
+     "path": "content.read.component",
+     "permission": "content.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "content.read.component",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {

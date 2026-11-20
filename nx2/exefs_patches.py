@@ -395,6 +395,12 @@ def code_hash(mod_path):
         return None
     if not all(listable(n) for n in names):
         return "unnamed"
+    # (every file's size first: one over CODE_FILE_MAX, or not there, makes the mod unreadable before any of its files is read)
+    try:
+        if any(os.stat(os.path.join(patch_dir(mod_path), n)).st_size > CODE_FILE_MAX for n in names):
+            return "unreadable"
+    except OSError:
+        return "unreadable"
     h = 0xcbf29ce484222325
     for n in names:
         raw = code_bytes(os.path.join(patch_dir(mod_path), n))   # (a patch set's files are in it)

@@ -1249,6 +1249,34 @@ def patch_cloth_solve(s):
     return s, 1
 
 
+# The game's effect and sound trigger routines that host/oot_fxtriggers.c answers natively, bit for bit
+# (HOS_NATIVE_FXTRIGGERS, off by default; host/fxt_kernels.c): the effect link's "set the emitter's matrix" (0x8012ba70,
+# a leaf that only computes). Each gets a gate first in its lifted function: hos_fxt_on_<addr> is 1 until the first call
+# has read the switch, then 0 unless it is on (one load and an untaken branch when off); hos_fxt_<addr>(c, f_<addr>)
+# returns 1 when it answered.
+FXT_GATES = ("8012ba70",)
+FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
+            "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
+FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *c, A64Fn lifted);\n"
+
+
+def patch_fxtriggers(source):
+    """FXT_GATES' gates first in each of those functions found in source; (the text, the gates in it) or None without any"""
+    out, found = source, 0
+    for addr in FXT_GATES:
+        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
+        start = out.find(head)
+        if start < 0:
+            continue
+        found += 1
+        gate = FXT_GATE % (addr, addr, addr)
+        if gate in out:   # (made before: a lift patched again)
+            continue
+        at = start + len(head)
+        out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + FXT_DECL % (addr, addr), 1)
+    return (out, found) if found else None
+
+
 # f_8263e8e0, the steering update: after applying a turn it clamps the saved rate (+36) to the turn's magnitude times
 # the step. The turn was already scaled by the step, so a rate-limited update keeps rate * step squared: above 60 fps
 # Gohma can keep circling the ceiling without reaching her next point. Convert the turn back to a rate for
@@ -1720,6 +1748,12 @@ def patch_file(s, name, protect_hearts=False):
         if scene != out:
             lines.append("oot_patches: the scene buffer's format for native HDR in " + name)
         out = scene
+    fxt = patch_fxtriggers(out) if protect_hearts else None
+    if fxt is not None:
+        if fxt[0] != out:
+            lines.append("oot_patches: the native effect trigger gates (HOS_NATIVE_FXTRIGGERS) in " + name)
+        out = fxt[0]
+        counts["fxtriggers gates"] += fxt[1]
     if protect_hearts:   # (found by name alone: in another build these addresses are other functions)
         made, n = patch_camera_speed(out)
         counts["camera speed"] += n
@@ -1908,6 +1942,9 @@ def report(paths, counts, protect_hearts=False):
     elif whole_sites != len(WHOLE_SITES):   # (the frames' own time without them: the pick-up indicator stays above 60 fps)
         print("oot_patches: WARNING: %d of %d frame counters found for the step's whole frames (above 60 fps a counter can stop: "
               "the pick-up indicator, the water ripples, the time of day, Scarecrow's Song, the floor web)" % (whole_sites, len(WHOLE_SITES)))
+    if protect_hearts and total["fxtriggers gates"] != len(FXT_GATES):
+        print("oot_patches: WARNING: the native effect trigger gates were found at %d of %d functions (HOS_NATIVE_FXTRIGGERS "
+              "does nothing at the others)" % (total["fxtriggers gates"], len(FXT_GATES)))
 
 
 def apply(gen, *, protect_hearts=False, required=False):

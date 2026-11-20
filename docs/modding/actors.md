@@ -156,7 +156,8 @@ for (const b of list({ type: "Weapon_Bomb", nearest: true, limit: 1 })) light(b.
 ## Writes
 
 With the permission `actors.write` ("Can change the characters, enemies and things around you: their health, where they
-are, which way they face, how they move and whether they are seen", a high-risk one the player is asked about in words),
+are, which way they face, how they move, whether they are seen, what they hold on to and what their behaviour is told",
+a high-risk one the player is asked about in words),
 a mod changes an actor, always **through the game's own setter** for that thing, never by writing its memory:
 
 ```ts
@@ -203,13 +204,14 @@ mod that holds `actors.read`):
 
 ```ts
 import { remove, spawn } from "longshot/actors";
+import { after } from "longshot/game";
 import { state } from "longshot/player";
 
 const at = state()?.position;
 if (at) {
   const key = await spawn({ type: "Enemy_Octorok", position: { x: at.x, y: at.y, z: at.z + 6 }, rotation: { yaw: 180 } });
   if (key !== null)
-    game.after(60, () => remove(key));   // (gone a minute later, if it is still there)
+    after(60, () => remove(key));   // (gone a minute later, if it is still there)
 }
 ```
 
@@ -231,6 +233,95 @@ shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDe
 The [octorok-ambush](../../modapi/examples/octorok-ambush) example spawns an Octorok a few seconds after Link enters a map
 and removes it a minute later. None of it has been run in the game yet: what a run must show is in
 [docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
+
+## Attaching
+
+`attach(child, parent, { bone, offset?, rotation?, mode? })` (the permission `actors.write`) fixes one actor to a bone of
+another's model, as the game holds an item in a hand: it is the game's own **model bind**, the one its behaviour trees
+make with their action `OneShotModelBindSetModelBind`. From the child's next update on, the game places the child at
+the parent's bone each frame, moved by `offset` (metres, in the bone's own space) and turned by `rotation` (degrees),
+as `mode` says:
+
+| `mode` | The child follows | The game's name |
+|---|---|---|
+| `rotTrans` (left out) | the bone's position and rotation | `RotTrans` |
+| `rotYOnlyTrans` | the bone's position, and only its turn about the up axis | `RotYOnlyTrans` |
+| `scaleRotTrans` | the bone's position, rotation and scale | `ScaleRotTrans` |
+| `trans` | the bone's position only: it keeps its own turn (how the game binds a carried pot) | `Trans` |
+| `transModelRot` | the bone's position, and the parent model's rotation | `TransModelRot` |
+| `scaleTrans` | the bone's position and scale | `ScaleTrans` |
+
+```ts
+import { attach, attached, detach, list } from "longshot/actors";
+
+const [link] = list({ type: "Player", limit: 1 });
+const [pot] = list({ type: "Obj_Pot", limit: 1 });
+if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0, y: 0.15, z: 0 } })) {
+  // ... later
+  if (attached(pot.actor))
+    detach(pot.actor);
+}
+```
+
+- **The bone** is a name of the parent's model, as the game's data names its bones (1 to 63 printable ASCII
+  characters, no space). A name the model lacks leaves the child where it was: nothing tells the mod.
+- **The child** must be an actor the mod may write: **never Link** (ArgumentError: his place is the game's and
+  `player.setPosition`'s), never the parent itself (ArgumentError). The **parent** can be any actor, Link too.
+- **Arbitration**: an actor the game holds already (one being carried, equipped, or bound by its own behaviour) is not
+  attached: the call returns false. One another mod attached is ArgumentError, naming that mod. Attaching an actor this
+  mod attached already moves it: the old bind is cleared and the new one made at the same update.
+- **It ends** with `detach(child)` (true when it was this mod's; the game's clear, at the child's next update), when
+  either actor **dies** or **goes** (a map change takes both), when the **game binds the child** itself (its bind stands;
+  `attached()` turns false), and when the mod **stops or reloads**. `attached(child)` is true while this mod's
+  attachment stands.
+- **When**: in play only. Outside play, or for an actor that is gone or has no model bind, nothing is done and
+  `attach` returns false.
+- **Limits**: a mod has at most **16** actors attached at once, all mods together **64** (LimitError past either). In a
+  **co-op room** `attach` is NotAvailableError (its `feature` is `actors.attach`), as spawning is.
+- **Not offered**: the game's multi-bone bind, and a **physics joint** between two bodies (how the game carries a pot
+  with weight): [docs/dev/reference/actors.md](../dev/reference/actors.md#attaching) says what is missing.
+
+The [pot-hat](../../modapi/examples/pot-hat) example puts the nearest pot on Link's head. None of it has been run in the
+game yet: what a run must show is in [docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
+
+## Answers
+
+An actor's behaviour (its behaviour trees) asks the game questions: is it dead, is it thrown. `answer(query, filter, fn)`
+(the permission `actors.write`) answers one of those questions **in place of the game**, for the actors the filter names.
+What the actor does with the answer is its own tree's: told it is dead, an enemy plays its death.
+
+```ts
+import { answer } from "longshot/actors";
+import { state } from "longshot/player";
+
+const hook = answer("isDead", { type: "Enemy_Keese" }, (keese) => {
+  const me = state()?.position, at = keese.position;
+  return me && at && Math.hypot(at.x - me.x, at.z - me.z) < 2 ? true : null;   // (null: the game's own answer)
+});
+// hook.off() stops it: the game's own answers from the next frame
+```
+
+| `query` | The game's question | Asked by the trees of |
+|---|---|---|
+| `isDead` | `QueryDeathIsDead`: is it dead | actors with a death component (enemies, most characters) |
+| `isThrown` | `QueryLiftableIsThrownState`: is it in the air, thrown | actors Link can lift |
+| `isPutAway` | `QueryLiftableIsPutState`: is it being put away, or put away | actors Link can lift (a bomb back in the bag) |
+
+- **The filter** names a `type` (or `:id` for one of the mod's own), a `typePrefix` or a `key`, at least one
+  (ArgumentError with none): a hook is only ever asked about the actors it names.
+- **`fn(actor)`** is called once a frame, at the frame's serial point after the `update` listeners, for each actor in
+  the list that the filter matches (the first **32**), with its snapshot (an `ActorInfo`). It returns `true` or `false`,
+  or `null` or `undefined` to leave the game's own answer. Its answer stands for that actor's trees **from the next
+  frame** until the next call. It is synchronous and must return at once: each call has **1 ms**. A call that throws,
+  runs over, or returns anything else gives no answer that frame (the game's stands) and counts as a fault of the mod's.
+- **Arbitration**: where two mods answer for the same actor, the first in load order wins; within a mod, its first hook.
+- **Limits**: a mod has at most **8** hooks at once, all mods together **64** (LimitError past either).
+- **Cost**: with no hook, nothing is read or called, and the game's question costs one load more than it did.
+- **The risk**: an answer changes what an actor does, as a write does (an enemy told it is dead is gone), so it is
+  `actors.write`'s, as the writes are.
+
+The [keese-ko](../../modapi/examples/keese-ko) example tells the Keese near Link that they are dead. None of it has been
+run in the game yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm)).
 
 ## Behaviour of your own: scripted components
 
@@ -270,9 +361,21 @@ game defeating it), `key`, `type`, `position`, `rotation` and `state` (`asked`, 
 `why` (`removed`, `refused`, `gone`, `closed` for a map change, `stopped`). `game.refuseSpawn(type)` makes the game make
 none of a type (the Promise settles with null), and `game.setCoopRoom(true)` puts the game in a co-op room.
 
+An attachment is made at the frame after the call; `game.attached` holds `{ live, ended }`, by the test's actor keys:
+each live one's `child`, `parent`, `bone`, `mode`, `offset`, `rotation` and `state` (`asked`, `made`), and each ended
+one's `why` (`detached`, `gone`, `died`, `parent` for a parent that died or went, `busy`, `stopped`).
+`game.holdActor(key)` makes the game hold an actor itself (`attach` returns false for it). `game.answers(query)` is what
+the game's question answers from the next frame for the actors a hook answered for, by the test's keys
+(`{ near: true }`); an actor left out keeps the game's own answer. The fake game does not time a hook's call (it stops
+only one that never returns, after 2 s, as any callback); in the game each call has 1 ms.
+
 ## Not yet
 
-- **Spawning in a co-op room**: NotAvailableError until co-op lands, where it becomes a shared-world event ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
+- **Spawning and attaching in a co-op room**: NotAvailableError until co-op lands, where each becomes a shared-world
+  event ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
+- **A physics joint** between two actors' bodies, and the game's multi-bone bind: [Attaching](#attaching).
+- **Other questions** of the trees (an actor's life, whether it is carried): [docs/dev/reference/actors.md](../dev/reference/actors.md#answers)
+  says which were read and why they are not offered.
 - **Removing an actor the mod did not spawn**: not offered.
 - **Bombs**: the fuse's time left: [Lifting and throwing](#lifting-and-throwing).
 - **Who lifted something**, an actor's behaviour tree's state, target and alertness: [What an actor reads](#what-an-actor-reads).

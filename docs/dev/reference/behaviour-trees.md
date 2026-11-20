@@ -66,5 +66,8 @@ cheapest first:
 2. **A blackboard handshake**: a tree reads a blackboard entry (a query of the game's) that a scripted component sets.
    Needs a blackboard write in `actors.write` (the actor's blackboard component's layout: not read yet).
 3. **One engine site** on a class's factory (the `getName`/execute slots the actor notes describe): a node of an existing
-   class whose name the host maps to a mod's `onQuery`/`onExecute`, answered at the frame's serial point as `actors.light`
-   answers `QueryShootableGetState` today. A new site in the lifted code, under the unsafe tier's rules; not built.
+   class whose name the host maps to a mod's `onQuery`/`onExecute`. Not built. What is built is narrower:
+   `actors.answer` answers three of the game's own queries (`QueryDeathIsDead`, `QueryLiftableIsThrownState`,
+   `QueryLiftableIsPutState`) for the actors a mod names, at each query's store of its answer, from a table the mods'
+   functions filled at the frame's serial point, as `actors.light` answers `QueryShootableGetState`
+   ([actors.md](actors.md#answers)).

@@ -928,7 +928,7 @@ static int pad_sprint_down(void) {
 volatile uint32_t hos_sprint_press_mask;
 #define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
 static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now) {
-    static int was_pad, latched, running, own_was;
+    static int was_pad, latched, running, own_was, pending;
     static int64_t gap_until, owed_until;
     const int pad = !!(held & SPRINT_PAD);
     if (!steered || paused) latched = 0;
@@ -938,18 +938,27 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
     const int own = (int)(*buttons >> B_A & 1);   /* (the player's own A: the pads', the keys', a script's) */
     const int own_down = own && !own_was;
     own_was = own;
-    if (!want) {
-        running = 0, gap_until = owed_until = 0;
+    if (paused) {
+        running = pending = 0, gap_until = owed_until = 0;
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }
-    if (!running) running = 1;
+    if (!want) running = 0;
+    else if (!running) running = 1;
     else if (own_down) {   /* (theirs going down while Sprint holds A: a gap, then A again as their press) */
         gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
-        owed_until = gap_until + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
+        pending = 1;
     }
-    if (now < gap_until) {
+    if (pending && now < gap_until) {
         *buttons &= ~(1ULL << B_A);
+        __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    if (pending) {
+        pending = 0;
+        owed_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
+    }
+    if (!want && now >= owed_until) {
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }

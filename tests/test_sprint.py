@@ -247,6 +247,17 @@ int main(void) {
     step(0, 1, 0, 1480);
     step(SPRINT_KEY, 1, 1, 1500);    CHECK(!RUNS && !MASK);   /* not with the menu open */
     step(0, 1, 0, 1600);
+    /* a tap remains owed when Sprint is released or movement stops during the gap */
+    step(SPRINT_KEY, 1, 0, 1650);
+    step_a(SPRINT_KEY, 1, 0, 1660, 1); CHECK(!RUNS);
+    step(0, 1, 0, 1680);               CHECK(!RUNS && !MASK);
+    step(0, 1, 0, 1800);               CHECK(RUNS && !MASK); /* even after a long frame */
+    step(0, 1, 0, 1860);               CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 1870);
+    step_a(SPRINT_KEY, 1, 0, 1880, 1); CHECK(!RUNS);
+    step(SPRINT_KEY, 0, 0, 1900);      CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 0, 0, 1940);      CHECK(RUNS && !MASK);
+    step(0, 0, 0, 1990);               CHECK(!RUNS && !MASK);
     /* the gamepad input: a toggle while steered */
     step(SPRINT_PAD, 1, 0, 2000);    CHECK(RUNS && MASK == 1);
     step(0, 1, 0, 2050);             CHECK(RUNS && MASK == 1);   /* let go: still runs */

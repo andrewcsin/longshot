@@ -2,11 +2,13 @@
 nx2/oot_patches.py patch_crowd_native).
 
 - nx2/oot_patches.py puts the capsule routine's hook (f_820e2520) and the neighbour routine's (f_820e1d60) first in their
-  functions once, with their declarations once, on the supported build only; a second run changes nothing; without the function report() names it.
+  functions once, and f_820e3140's loop hooks after its head and exit labels once, with their declarations once, on the
+  supported build only; a second run changes nothing; without the function report() names it.
 - host/oot_crowd.c with host/crowd_kernels.c, built as they are over a guest window of their own (and the page of the
   constants' pointer at 0x84ca4680), the lifted routines stood in for by the kernels' own answers (an exact lift) or a
   wrong one, on made-up townspeople and capsules of every kind (behind, beside, inside, beyond an end, thin) and pairs of
-  townspeople (apart, overlapping, a zero weight, the neighbour first by priority):
+  townspeople (apart, overlapping, a zero weight, the neighbour first by priority), and f_820e3140's loop entered at its
+  head (no monitor stream, a stream that is off; declined with the stream on, no monitor yet, not the first entry):
   - off (unset or 0): the hook answers 0, writes nothing, calls nothing;
   - on: a call is answered with the kernel's bytes (its answer into a buffer says what they are), x0, NZCV, FPSR ORed,
     the pages written marked; which buffers a call writes follows the geometry (none when the character is behind the
@@ -46,8 +48,15 @@ DECL2 = "extern int hos_crowd_820e1d60(Ctx *c, A64Fn lifted);\n"
 
 def lifted_text(with_fn=True):
     body = ("void f_820e2520(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n    c->x[0] = 0;\nL_820e2be8:;\n}\n"
-            if with_fn else "") + "void f_820e1d60(Ctx *__restrict A64_NOESC c) {\n    c->x[0] = 1;\n}\n"
+            if with_fn else "") + "void f_820e1d60(Ctx *__restrict A64_NOESC c) {\n    c->x[0] = 1;\n}\n" + loop_fn()
     return '#include "a64.h"\n' + "void f_820e2350(Ctx *__restrict A64_NOESC c) {\n    c->x[1] = 1;\n}\n" + body
+
+
+def loop_fn(head=True):
+    """f_820e3140 as far as the patch reads it: its loop's head and exit labels (the head's line with the lift's poll)"""
+    return ("void f_820e3140(Ctx *__restrict A64_NOESC c) {\n    c->x[26] = 0;\n    goto L_820e33d4;\nL_820e338c:;\n"
+            "    c->x[26] += 1;\n" + ("L_820e33d4:; A64_POLL(c);\n" if head else "") + "    if (c->x[26] != 32) goto L_820e338c;\n"
+            "L_820e35d4:;\n    c->x[0] = 2;\n}\n")
 
 
 def check_patches():
@@ -62,13 +71,31 @@ def check_patches():
     fn2 = out[out.index("void f_820e1d60("):]
     assert fn2.split("\n")[1] == HOOK2 + oot_patches.CROWD_NATIVE_TAG.rstrip("\n"), "the hook is not first in f_820e1d60"
     assert out.count(HOOK2) == 1 and out.count(DECL2) == 1 and counts["crowd native 820e1d60"] == 1
+    fn3 = out[out.index("void f_820e3140("):]
+    lines = fn3.split("\n")
+    i = lines.index("L_820e33d4:; A64_POLL(c);")
+    assert lines[i + 1].startswith("    if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;"), lines[i + 1]
+    i = lines.index("L_820e35d4:;")
+    assert lines[i + 1].startswith("    hos_crowd_820e3140_exit(c);"), lines[i + 1]
+    assert out.count("hos_crowd_820e3140(c)") == 1 and out.count("extern int hos_crowd_820e3140(Ctx *c);") == 1
+    assert counts["crowd native 820e3140"] == 1
+    import contextlib as _cl
+    import io as _io
+    broken = text.replace("L_820e33d4:; A64_POLL(c);\n", "")
+    out_b, counts_b, _ = oot_patches.patch_file(broken, "code_026.c", True)
+    assert "hos_crowd_820e3140" not in out_b and not counts_b["crowd native 820e3140"], "hooked without its head label"
+    buf = _io.StringIO()
+    with _cl.redirect_stdout(buf):
+        oot_patches.report(["code_026.c"], [counts_b], True)
+    assert "f_820e3140 was hooked 0 times" in buf.getvalue(), buf.getvalue()
     assert "c->x[1] = 1;" in out and out.index(DECL) < out.index("void f_820e2350("), "other code moved"
     again, counts2, _ = oot_patches.patch_file(out, "code_026.c", True)
     assert again == out and counts2["crowd native 820e2520"] == 1, "a second run changed the file"
     plain, counts3, _ = oot_patches.patch_file(text, "code_026.c", False)
     assert HOOK not in plain and not counts3["crowd native 820e2520"], "hooked in a build that is not the supported one"
-    print("PASS: nx2/oot_patches.py: the hooks first in f_820e2520 and f_820e1d60, once, declared once; idempotent; the "
-          "supported build only")
+    print("PASS: nx2/oot_patches.py: the hooks first in f_820e2520 and f_820e1d60, and at f_820e3140's loop head and exit, "
+          "once, declared once; idempotent; the supported build only; a loop whose head label is missing left as lifted "
+          "and named")
     _, c_none, _ = oot_patches.patch_file(lifted_text(False), "code_026.c", True)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -311,6 +338,108 @@ static void run_check_agent(void) {
     printf("PASS: check (f_820e1d60): an exact lift compared; a penalty byte or v8 / v9 off a MISMATCH\n");
 }
 
+/* ---- f_820e3140's loop: the registers at its head, as the routine's start leaves them ---- */
+enum { FR = 0x7000, X29 = 0x7100, TLSB = 0x7200, MONO = 0x7300, STRM = 0x7400, FLGB = 0x7500 };
+static void setup_loop(int stream, int flag) {
+    setup(K_FAR);
+    put64(X29 - 0xb0, BT);
+    putf(X29 - 0x38, 1.0f), putf(X29 - 0x34, 1.0f), putf(X29 - 0xb8, rnd(0.2f, 2)), putf(X29 - 0xb4, rnd(0.2f, 2));
+    putf(X29 - 0x60, 1.0f), putf(X29 - 0x5c, 1.0f);
+    for (int i = 0; i < 128; i++) putf(PEN + 4 * i, rnd(-2, 2));
+    put64(TLSB + 0x20, MONO);
+    put64(MONO + 0x3e8, stream ? STRM : 0);
+    put64(STRM + 0x30, FLGB);
+    window[FLGB + 8] = (uint8_t)flag;
+}
+static Ctx ctx_loop(void) {
+    Ctx c = ctx0();
+    c.x[26] = 0, c.x[29] = X29, c.x[24] = TB, c.x[25] = PEN, c.x[27] = TLSB + 0x20;
+    for (int r = 0; r < 32; r++)
+        for (int l = 0; l < 4; l++) { const float f = rnd(-2, 2); memcpy((uint8_t *)c.vreg[r] + 4 * l, &f, 4); }
+    for (int l = 0; l < 4; l++) {
+        const float m = -3.4e38f, s = 1.0f / 127.0f, e = 1e-4f;
+        const uint32_t one = 1, zero = 0;
+        memcpy((uint8_t *)c.vreg[21] + 4 * l, &m, 4), memcpy((uint8_t *)c.vreg[20] + 4 * l, &s, 4);
+        memcpy((uint8_t *)c.vreg[30] + 4 * l, &one, 4), memcpy((uint8_t *)c.vreg[8] + 4 * l, &zero, 4);
+        memcpy((uint8_t *)c.vreg[28] + 4 * l, &zero, 4), memcpy((uint8_t *)c.vreg[16] + 4 * l, &e, 4);
+    }
+    memset(c.vreg[31], 0, 16);
+    return c;
+}
+
+static void run_on_loop(FILE *dump) {
+    for (int k = 0; k < 40; k++)
+        for (int fz = 0; fz < 2; fz++) {
+            setup_loop(k & 1, 0);
+            Ctx c = ctx_loop();
+            c.fpcr = fz ? 1u << 24 : 0;
+            const Ctx c0 = c;
+            memcpy(snap, window, sizeof snap);
+            _mm_setcsr(0x9fc0);
+            CHECK(hos_crowd_820e3140(&c) == 1);
+            CHECK(_mm_getcsr() == 0x9fc0);
+            _mm_setcsr(0x1f80);
+            CHECK(!changed());   /* (the loop stores nothing) */
+            CHECK(c.x[26] == 32 && c.x[24] == TB + 512 && c.x[25] == PEN + 512 && c.x[0] == MONO && c.z == 1 && c.c == 1);
+            CHECK(c.x[22] == ((k & 1) ? (uint64_t)STRM : 0) && c.x[8] == ((k & 1) ? 0 : BT + 31 * 8));
+            for (int l = 0; l < 4; l++) {   /* (the index words count iterations: 0..31) */
+                uint32_t ix;
+                memcpy(&ix, (uint8_t *)c.vreg[28] + 4 * l, 4);
+                CHECK(ix < 32);
+            }
+            for (int r = 0; r < 32; r++)   /* (the registers the loop does not write are as they were) */
+                if (!(r <= 3 || (r >= 8 && r <= 14) || r == 21 || r == 28)) CHECK(!memcmp(c.vreg[r], c0.vreg[r], 16));
+            CHECK(c.x[1] == c0.x[1] && c.x[19] == c0.x[19] && c.x[27] == c0.x[27]);
+            fwrite(c.vreg[21], 16, 1, dump), fwrite(c.vreg[28], 16, 1, dump), fwrite(&c.fpsr, 8, 1, dump);
+        }
+    printf("PASS: on (f_820e3140's loop): with no monitor stream and with one that is off, the 32 iterations on the host: "
+           "x0 / x8 / x22 / x24-x26, v21 and v28 (iteration indices), NZCV as cmp x26, #0x20, nothing stored, MXCSR kept\n");
+    struct { const char *what; int why; } d[] = {{"the monitor stream on", CROWD_MONITOR}, {"no monitor yet", CROWD_MONITOR},
+        {"not the first entry", CROWD_STATE}, {"the penalty table past the window", CROWD_RANGE}, {"FPSR.IXC clear", CROWD_FPX}};
+    for (unsigned i = 0; i < sizeof d / sizeof d[0]; i++) {
+        setup_loop(1, i == 0);
+        Ctx c = ctx_loop();
+        if (i == 1) put64(TLSB + 0x20, 0);
+        if (i == 2) c.x[26] = 5;
+        if (i == 3) c.x[25] = WINDOW - 0x100;
+        if (i == 4) c.fpsr = 0;
+        const Ctx c0 = c;
+        const long before = crowd_local[K_CHOOSE][S_WHY0 + d[i].why];
+        if (hos_crowd_820e3140(&c) != 0 || memcmp(&c, &c0, sizeof c)) { fprintf(stderr, "FAIL: %s not declined\n", d[i].what); exit(1); }
+        if (d[i].why != CROWD_STATE && crowd_local[K_CHOOSE][S_WHY0 + d[i].why] != before + 1) {
+            fprintf(stderr, "FAIL: %s not counted\n", d[i].what);
+            exit(1);
+        }
+    }
+    printf("PASS: on (f_820e3140's loop): the monitor stream on, no monitor yet, not the first entry, a table past the "
+           "window, FPSR.IXC clear: declined, registers untouched\n");
+}
+
+static void run_check_loop(void) {
+    for (int fault = 0; fault <= 2; fault++) {
+        setup_loop(0, 0);
+        Ctx c = ctx_loop();
+        const long m0 = crowd_local[K_CHOOSE][S_MISMATCH], k0 = crowd_local[K_CHOOSE][S_CHECKED];
+        CHECK(hos_crowd_820e3140(&c) == 0);   /* (check mode: the lifted loop runs) */
+        /* the stand-in for the lifted loop: the kernel's own exit registers, or one lane off, or FPSR off */
+        CrowdLoop o;
+        int why;
+        Ctx lift = ctx_loop();
+        lift = c;
+        CHECK(crowd_choose_820e3140(lift.x, (const uint64_t (*)[2])lift.vreg, 0, crowd_range, &o, &why));
+        memcpy(lift.vreg, o.v, sizeof o.v);
+        lift.x[0] = o.x0, lift.x[8] = o.x8, lift.x[22] = o.x22, lift.x[24] = o.x24, lift.x[25] = o.x25, lift.x[26] = o.x26;
+        lift.fpsr |= o.fpsr_or, lift.z = 1;
+        if (fault == 1) lift.vreg[21][0] ^= 1;
+        if (fault == 2) lift.fpsr |= 0x80;
+        hos_crowd_820e3140_exit(&lift);
+        CHECK(crowd_local[K_CHOOSE][S_CHECKED] == k0 + 1 && crowd_local[K_CHOOSE][S_MISMATCH] == m0 + (fault != 0));
+        hos_crowd_820e3140_exit(&lift);   /* (disarmed: a second exit compares nothing) */
+        CHECK(crowd_local[K_CHOOSE][S_CHECKED] == k0 + 1);
+    }
+    printf("PASS: check (f_820e3140's loop): the loop's exit compared with the kernel's registers; v21 or FPSR off a MISMATCH\n");
+}
+
 static void run_off(void) {
     setup(K_FAR);
     memcpy(snap, window, sizeof snap);
@@ -321,6 +450,10 @@ static void run_off(void) {
     memcpy(snap, window, sizeof snap);
     c = ctx_agent();
     CHECK(hos_crowd_820e1d60(&c, lifted_agent) == 0 && !changed() && !lifted_calls && c.vreg[8][1] == 0x5555);
+    setup_loop(0, 0);
+    c = ctx_loop();
+    const Ctx c3 = c;
+    CHECK(hos_crowd_820e3140(&c) == 0 && !memcmp(&c, &c3, sizeof c));
     printf("PASS: off: the hooks answer 0, write nothing and call nothing\n");
 }
 
@@ -364,6 +497,7 @@ static void run_on(void) {
                 fwrite(&o.w0, 4, 1, dump), fwrite(&o.fpsr_or, 4, 1, dump);
             }
     run_on_agent(dump);
+    run_on_loop(dump);
     fclose(dump);
     printf("PASS: on: behind, s0 == 0, far, thin, beside and beyond the end: the kernel's bytes, x0, NZCV, FPSR, the pages "
            "marked, nothing else written, MXCSR kept\n");
@@ -426,6 +560,7 @@ static void run_check(void) {
     CHECK(strstr(last_line, "compared 4") && strstr(last_line, "MISMATCHES 2") && strstr(last_line, "(the lift's) 1"));
     printf("PASS: check: an exact lift compared, a byte or x0 off a MISMATCH (logged once), NZCV alone the lift's\n");
     run_check_agent();
+    run_check_loop();
 }
 
 int main(int argc, char **argv) {

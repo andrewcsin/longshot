@@ -46,9 +46,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - Havok AI collision avoidance routines on host code with HOS_NATIVE_CROWD (host/oot_crowd.c, host/crowd_kernels.c): the
   capsule obstacles' time to impact over the candidate velocities (f_820e2520) and the neighbours' time to collision and
-  penalty (f_820e1d60), both leaves, get a hook first. Each answers only where the host gives the game's bits; off by
-  default, and anything the host does not take runs as lifted. The supported build only; a function not hooked once is
-  reported.
+  penalty (f_820e1d60), both leaves, get a hook first; the best candidate's choice (f_820e3140) one at its loop's head and
+  one at the loop's exit (its Havok timer calls and other callees stay lifted). Each answers only where the host gives
+  the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a
+  function not hooked once is reported.
 """
 import collections
 import glob
@@ -834,6 +835,20 @@ CROWD_NATIVE = {
 }
 CROWD_NATIVE_DECL = "extern int hos_crowd_%s(Ctx *c, A64Fn lifted);\n"
 CROWD_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
+# Loops hooked inside their function: (label, text put after the label's line) pairs, and the declarations. A function is
+# patched whole or not at all: each label once, every label its text jumps to present.
+CROWD_NATIVE_LOOPS = {
+    "820e3140": ((("L_820e33d4", "    if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;"),   # the head, first entry
+                  ("L_820e35d4", "    hos_crowd_820e3140_exit(c);")),   # the exit (check mode compares here)
+                 "extern int hos_crowd_820e3140(Ctx *c);\nextern void hos_crowd_820e3140_exit(Ctx *c);\n"),
+}
+
+
+def _crowd_label_line(body, label):
+    """(start, end) of the one line that defines label in body (the label and what the lift put after it on its line), or
+    None unless there is exactly one"""
+    found = [m for m in re.finditer(r"^" + label + r":;[^\n]*\n", body, re.M)]
+    return (found[0].start(), found[0].end()) if len(found) == 1 else None
 
 
 def patch_crowd_native(s):
@@ -852,6 +867,25 @@ def patch_crowd_native(s):
         s = s[:first] + call + CROWD_NATIVE_TAG + s[first:]
         if CROWD_NATIVE_DECL % addr not in s:
             s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + CROWD_NATIVE_DECL % addr, 1)
+        done.append(addr)
+    for addr, (labels, decl) in CROWD_NATIVE_LOOPS.items():
+        at = _function(s, CROWD_NATIVE_HEAD % addr)
+        if at is None:
+            continue
+        head, end = at
+        body = s[head:end]
+        if CROWD_NATIVE_TAG in body:   # (made before)
+            done.append(addr)
+            continue
+        places = [_crowd_label_line(body, label) for label, _ in labels]
+        targets = set(re.findall(r"goto (L_[0-9a-f]+);", "".join(text for _, text in labels)))
+        if None in places or any(_crowd_label_line(body, t) is None for t in targets):
+            continue   # (left as lifted: report() names it)
+        for (label, text), (_, line_end) in sorted(zip(labels, places), key=lambda p: -p[1][1]):   # (from the end: offsets hold)
+            body = body[:line_end] + text + CROWD_NATIVE_TAG + body[line_end:]
+        s = s[:head] + body + s[end:]
+        if decl not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
         done.append(addr)
     return s, done
 
@@ -1923,7 +1957,7 @@ def report(paths, counts, protect_hearts=False):
     if total["cloth time"] != 1:   # (without it, below 60 fps Link's cap and the other cloth run slow: they swing out and settle slowly)
         print("oot_patches: WARNING: the cloth's time was found %d times, not once" % total["cloth time"])
     if protect_hearts:   # (HOS_NATIVE_CROWD: a routine not hooked once runs as lifted whatever the switch)
-        for addr in CROWD_NATIVE:
+        for addr in list(CROWD_NATIVE) + list(CROWD_NATIVE_LOOPS):
             if total["crowd native " + addr] != 1:
                 print("oot_patches: WARNING: the collision avoidance routine f_%s was hooked %d times, not once: it runs as lifted "
                       "with HOS_NATIVE_CROWD" % (addr, total["crowd native " + addr]))

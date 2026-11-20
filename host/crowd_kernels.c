@@ -1038,3 +1038,189 @@ done:;
     return *why = CROWD_OK, 1;
 #endif
 }
+
+#ifdef CROWD_VECTOR
+/* f_820e3140's rule (its loop divides by "no obstacle" times near 3.4e38, so its quotients are subnormal in ordinary
+   calls: the "no tiny value" rule of the other two would decline most of them). Measured on this CPU and the reason:
+   - FPCR.FZ = 0: MXCSR 0x1f80. Arm and IEEE give the same subnormal results and the same values from them; both raise
+     underflow (UFC / UE) for a tiny inexact result, except that Arm detects tininess before rounding and x86 after, so a
+     result that rounds up to +-2^-126 is tiny on Arm only. DE does not matter (no IDC without FZ).
+   - FPCR.FZ = 1: MXCSR 0x9f80 (FTZ and DAZ). A tiny result, exact or not, is flushed to zero with UFC on Arm and with UE
+     on x86 (checked: 2^-70 * 2^-70 flushes with UE and PE); again a result that rounds up to +-2^-126 is flushed on Arm
+     (before rounding) and kept on x86 (after rounding: checked, (1 - 2^-23) * 2^-126 (1 + 2^-23) gives 0x00800000
+     under FTZ). A subnormal operand is flushed on both, but Arm sets IDC and DAZ says nothing: no float the loop reads
+     may be subnormal, and none it makes is (flushed).
+   Only a product or a quotient can round up to +-2^-126 (sums and differences that small are exact), so mulb / divb
+   collect such results and one declines the call; UE is UFC in both modes. */
+static inline __m128i edge126(V r) {
+    return _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7fffffff)), _mm_set1_epi32(0x00800000));
+}
+static inline V mulb(V a, V b, __m128i *mb) { const V r = _mm_mul_ps(a, b); *mb = _mm_or_si128(*mb, edge126(r)); return r; }
+static inline V divb(V a, V b, __m128i *mb) { const V r = _mm_div_ps(a, b); *mb = _mm_or_si128(*mb, edge126(r)); return r; }
+/* The NaN an invalid operation makes: Arm's default NaN is 0x7fc00000, x86's 0xffc00000; a NaN operand is passed on
+   by both alike (the first operand's when both are NaN). The loop's computed registers reach its exit (check mode
+   compares them there), so no float the loop reads may be a NaN: Arm passes a signalling NaN on before a quiet one
+   and x86 the first operand's, and the compiler may swap a commutative operation's operands (found: two different
+   quiet NaNs met in an FADD, Unicorn kept one, the AVX build the other). Then every NaN in the loop is one it made,
+   all 0xffc00000 on x86, and each such lane of a computed register at the exit is Arm's 0x7fc00000 (the loop's bitwise
+   steps only select or clear whole lanes; it has no FNEG or FABS on its results). */
+static inline V arm_dnan(V a) {
+    const __m128i x = _mm_castps_si128(a), m = _mm_cmpeq_epi32(x, _mm_set1_epi32((int)0xffc00000u));
+    return _mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(m, x), _mm_and_si128(m, _mm_set1_epi32(0x7fc00000))));
+}
+static int has_nan(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w;
+        memcpy(&w, p + 4 * i, 4);
+        if ((w & 0x7fffffffu) > 0x7f800000u) return 1;
+    }
+    return 0;
+}
+/* a subnormal among n floats (integer compares only) */
+static int has_subn(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w;
+        memcpy(&w, p + 4 * i, 4);
+        const uint32_t m = w & 0x7fffffffu;
+        if (m && m < 0x00800000u) return 1;
+    }
+    return 0;
+}
+static inline V ldv(const uint64_t v[32][2], int r) { return _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)v[r])); }
+static inline void stv(uint64_t v[32][2], int r, V a) { _mm_storeu_si128((__m128i *)v[r], _mm_castps_si128(a)); }
+#endif
+
+int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz, CrowdRange range, CrowdLoop *o, int *why) {
+#ifndef CROWD_VECTOR
+    (void)x, (void)v, (void)fz, (void)range, (void)o;
+    *why = CROWD_NO_SSE;
+    return 0;
+#else
+    if (x[26] != 0) return *why = CROWD_STATE, 0;   /* (the hook is for the loop's first entry) */
+    const uint64_t x29 = x[29];
+    const uint8_t *sb0 = (const uint8_t *)range(x29 - 0xb0, 8), *s38 = (const uint8_t *)range(x29 - 0x38, 8),
+                  *sb8 = (const uint8_t *)range(x29 - 0xb8, 8), *s60 = (const uint8_t *)range(x29 - 0x60, 8),
+                  *ptl = (const uint8_t *)range(x[27], 8);
+    if (!sb0 || !s38 || !sb8 || !s60 || !ptl) return *why = CROWD_RANGE, 0;
+    const uint64_t B = rd64(sb0), m = rd64(ptl);
+    const uint8_t *bytes = (const uint8_t *)range(B + 8, 256), *tbl = (const uint8_t *)range(x[24], 512),
+                  *pen = (const uint8_t *)range(x[25], 512);
+    if (!bytes || !tbl || !pen) return *why = CROWD_RANGE, 0;
+    /* the Havok monitor stream: the loop's lifted code makes the thread's monitor (f_816e1700) when [x27] is null and
+       writes a record a candidate block when its stream is on; then the lifted loop runs */
+    if (!m) return *why = CROWD_MONITOR, 0;
+    const uint8_t *pm = (const uint8_t *)range(m + 0x3e8, 8);
+    if (!pm) return *why = CROWD_RANGE, 0;
+    const uint64_t x22 = rd64(pm);
+    uint64_t x8 = B + 31 * 8;
+    if (x22) {
+        const uint8_t *p30 = (const uint8_t *)range(x22 + 0x30, 8);
+        if (!p30) return *why = CROWD_RANGE, 0;
+        const uint8_t *pf = (const uint8_t *)range(rd64(p30) + 8, 1);
+        if (!pf) return *why = CROWD_RANGE, 0;
+        if (*pf) return *why = CROWD_MONITOR, 0;
+        x8 = 0;   /* (ldrb w8: the flag byte, 0) */
+    }
+    if (v[31][0] || v[31][1]) return *why = CROWD_STATE, 0;   /* (the bytes are widened with v31, zero from 0x820e32dc) */
+    static const int fregs[] = {4, 5, 6, 7, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29};   /* (v27 is a mask) */
+    for (unsigned i = 0; i < sizeof fregs / sizeof fregs[0]; i++)
+        if (has_nan((const uint8_t *)v[fregs[i]], 4)) return *why = CROWD_FLAGS, 0;
+    if (has_nan(s38, 2) || has_nan(sb8, 2) || has_nan(s60, 2) || has_nan(tbl, 128) || has_nan(pen, 128))
+        return *why = CROWD_FLAGS, 0;
+    if (fz) {   /* (no subnormal read: Arm would set IDC, DAZ says nothing) */
+        for (unsigned i = 0; i < sizeof fregs / sizeof fregs[0]; i++)
+            if (has_subn((const uint8_t *)v[fregs[i]], 4)) return *why = CROWD_FLAGS, 0;
+        if (has_subn(s38, 2) || has_subn(sb8, 2) || has_subn(s60, 2) || has_subn(tbl, 128) || has_subn(pen, 128))
+            return *why = CROWD_FLAGS, 0;
+    }
+    const unsigned int csr = csr_get();
+    csr_set(fz ? 0x9f80u : 0x1f80u);
+    int bad = 0;
+    __m128i mb = _mm_setzero_si128();
+#undef MUL
+#undef DIV
+#define MUL(a, b) mulb((a), (b), &mb)
+#define DIV(a, b) divb((a), (b), &mb)
+    const V v4 = ldv(v, 4), v5 = ldv(v, 5), v6 = ldv(v, 6), v7 = ldv(v, 7), v16 = ldv(v, 16), v17 = ldv(v, 17),
+            v18 = ldv(v, 18), v19 = ldv(v, 19), v20 = ldv(v, 20), v22 = ldv(v, 22), v23 = ldv(v, 23), v24 = ldv(v, 24),
+            v25 = ldv(v, 25), v26 = ldv(v, 26), v27 = ldv(v, 27), v29 = ldv(v, 29);
+    const __m128i v30 = _mm_loadu_si128((const __m128i *)v[30]);
+    __m128i v8 = _mm_loadu_si128((const __m128i *)v[8]);
+    V v10 = ldv(v, 10), v11 = ldv(v, 11), v21 = ldv(v, 21), v28 = ldv(v, 28);
+    V v0 = Z(), v1 = Z(), v2 = Z(), v3 = Z(), v9 = Z(), v12 = Z(), v13 = Z(), v14 = Z();
+    for (int i = 0; i < 32; i++) {
+        V lo4, hi4;
+        v0 = ld16(tbl + 16 * i);                                /* 820e33dc */
+        v14 = ld8(s38);
+        v3 = ld8(sb8);
+        v13 = ld8(s60);
+        v12 = ld16(pen + 16 * i);
+        v9 = ld8(bytes + 8 * i);
+        v14 = movlh(v14, v14);                                   /* 820e33fc */
+        v1 = MUL(v26, v11);
+        v3 = movlh(v3, v3);
+        v2 = MUL(v19, v10);
+        v13 = movlh(v13, v13);
+        v1 = ADD(v2, v1);
+        v0 = fmax4(v0, v20, &bad);
+        v2 = MUL(v11, v14);
+        v3 = MUL(v10, v3);
+        v1 = MUL(v1, v24);
+        v2 = ADD(v2, v3);
+        v2 = MUL(v24, v2);
+        v2 = SUB(v2, v17);
+        v3 = CMGT(v2, v1);
+        v1 = bit(v1, v2, v3);
+        v2 = v3;
+        v3 = MUL(v10, v10);
+        v1 = AND(v1, v27);
+        v2 = bsl(v2, v7, v23);
+        v2 = MUL(v3, v2);
+        v3 = MUL(v11, v11);
+        v2 = ADD(v3, v2);
+        v3 = MUL(v25, v10);
+        v2 = MUL(v18, v2);
+        v2 = MUL(v13, v2);
+        v1 = SUB(v1, v2);
+        v2 = MUL(v5, v11);
+        v1 = ADD(v2, v1);
+        v2 = MUL(v6, v10);
+        v1 = ADD(v2, v1);
+        v2 = MUL(v22, v11);
+        v2 = ADD(v3, v2);
+        v1 = MUL(v13, v1);
+        v2 = MUL(v2, v13);
+        v2 = MUL(v0, v2);
+        v0 = DIV(v16, v0);
+        v2 = CMGT(v4, v2);
+        v3 = bic(v0, v2);
+        v0 = ADD(v12, v1);
+        v2 = SUB(v0, v3);
+        dec8(bytes + 8 * i, &lo4, &hi4);                         /* 820e338c */
+        v0 = MUL(v20, hi4);
+        v1 = MUL(v20, lo4);
+        v10 = ADD(v29, v0);
+        v0 = CMGT(v2, v21);
+        v11 = ADD(v29, v1);
+        v28 = bit(v28, _mm_castsi128_ps(v8), v0);
+        v8 = _mm_add_epi32(v30, v8);
+        v21 = bit(v21, v2, v0);
+    }
+    const unsigned int fl = csr_get() & 0x3fu;
+    csr_set(csr);
+#undef MUL
+#undef DIV
+#define MUL(a, b) mulc((a), (b), &mn)
+#define DIV(a, b) divc((a), (b), &mn)
+    if (bad || _mm_movemask_epi8(mb)) return *why = CROWD_FLAGS, 0;   /* (a NaN into FMAX, a result of +-2^-126) */
+    memcpy(o->v, v, sizeof o->v);
+    stv(o->v, 0, v0), stv(o->v, 1, arm_dnan(v1)), stv(o->v, 2, arm_dnan(v2)), stv(o->v, 3, arm_dnan(v3));
+    stv(o->v, 8, _mm_castsi128_ps(v8));
+    stv(o->v, 9, v9), stv(o->v, 10, arm_dnan(v10)), stv(o->v, 11, arm_dnan(v11)), stv(o->v, 12, v12), stv(o->v, 13, v13);
+    stv(o->v, 14, v14);
+    stv(o->v, 21, v21), stv(o->v, 28, v28);
+    o->x0 = m, o->x8 = x8, o->x22 = x22, o->x24 = x[24] + 512, o->x25 = x[25] + 512, o->x26 = 32;
+    o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 8u) | (fl >> 1 & 16u);   /* (UE as UFC) */
+    return *why = CROWD_OK, 1;
+#endif
+}

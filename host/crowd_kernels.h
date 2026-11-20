@@ -12,8 +12,8 @@ typedef void *(*CrowdRange)(uint64_t a, uint64_t n);
 
 /* why a call was declined (nothing written; the lifted routine runs) */
 enum { CROWD_OK = 0, CROWD_NO_SSE, CROWD_RANGE, CROWD_ALIAS, CROWD_POINT, CROWD_FLAGS, CROWD_OUT, CROWD_FCMP, CROWD_FPX,
-       CROWD_NREASONS };
-#define CROWD_REASON_NAMES {"ok", "no_sse", "range", "alias", "point", "flags", "out", "fcmp", "fpx"}
+       CROWD_MONITOR, CROWD_STATE, CROWD_NREASONS };
+#define CROWD_REASON_NAMES {"ok", "no_sse", "range", "alias", "point", "flags", "out", "fcmp", "fpx", "monitor", "state"}
 
 /* What a done call leaves: the bytes to store (the hook stores them, or compares them in check mode), w0, the NZCV the
    routine ends with, and the FPSR bits to OR in. */
@@ -44,6 +44,20 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
    entry. The same contract as crowd_capsule_820e2520 (path 1: the neighbour's weight is 0 or the scale 0, 7: apart,
    8: overlapping). */
 int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why);
+
+/* f_820e3140's loop (chooseBestCandidate, 0x820e33d4 to its exit 0x820e35d4), entered at its head with x26 == 0: the 32
+   iterations that score the 128 candidates (time to impact [x24], penalty [x25], the candidates from the block's bytes)
+   and keep the best score of each lane in v21 and its iteration's index word in v28. Taken only while the Havok monitor
+   stream is off (the thread's [x27] set, its +0x3e8 stream null or its flag byte clear): then the loop calls nothing
+   and stores nothing. x, v = the registers at the head; the answer is the registers at the exit (every one the loop
+   writes: x0, x8, x22, x24-x26, v0-v3, v8-v14, v21, v28; the others as given) and the FPSR bits to OR in. NZCV at the
+   exit is cmp x26, #0x20's: Z and C set. */
+typedef struct CrowdLoop {
+    uint64_t x0, x8, x22, x24, x25, x26;
+    uint64_t v[32][2];
+    uint32_t fpsr_or;
+} CrowdLoop;
+int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz, CrowdRange range, CrowdLoop *o, int *why);
 
 #ifdef __cplusplus
 }

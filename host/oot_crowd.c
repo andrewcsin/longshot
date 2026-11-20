@@ -9,6 +9,11 @@
      agent    f_820e1d60  scoreAgentObstacles' per-neighbour routine: one neighbouring character's time to collision for
                           each candidate (the score table) and a penalty per candidate (the penalty table), or when the
                           two overlap the push-out vector and the score table from a constant
+     choose   f_820e3140  chooseBestCandidate: its loop (0x820e33d4 to 0x820e35d4) scores the 128 candidates and keeps
+                          the best of each lane with its index. A hook at the loop's head (the first entry, x26 == 0)
+                          runs the 32 iterations while the Havok monitor stream is off (the loop then calls and stores
+                          nothing) and jumps to the exit; the call before the loop (f_820e2d40), the choice after it
+                          (f_81f33b18) and the monitor branch stay lifted. Check mode compares at the exit label.
    They run on the collision avoidance worker (NavMeshCAStepDepWorker1, priority 22), off the frame's critical path in
    the profiles measured: what a native routine saves is CPU time, not frame time.
 
@@ -52,8 +57,8 @@ static int crowd_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_CAPSULE, K_AGENT, K_COUNT };
-static const char *const crowd_name[K_COUNT] = {"capsule f_820e2520", "agent f_820e1d60"};
+enum { K_CAPSULE, K_AGENT, K_CHOOSE, K_COUNT };
+static const char *const crowd_name[K_COUNT] = {"capsule f_820e2520", "agent f_820e1d60", "choose f_820e3140"};
 enum { S_CALLS, S_NATIVE, S_CHECKED, S_NZCV, S_MISMATCH, S_WHY0, S_COUNT = S_WHY0 + CROWD_NREASONS };
 static long crowd_total[K_COUNT][S_COUNT];
 static _Thread_local long crowd_local[K_COUNT][S_COUNT];
@@ -189,3 +194,60 @@ static int crowd_agent(const uint64_t *x, uint64_t sp, int fz, CrowdRange range,
 /* "if (hos_crowd_820e2520(c, f_820e2520)) return;" first in the lifted routine, and the same for f_820e1d60 */
 int hos_crowd_820e2520(Ctx *c, A64Fn lifted) { return crowd_answer(K_CAPSULE, crowd_capsule, c, lifted); }
 int hos_crowd_820e1d60(Ctx *c, A64Fn lifted) { return crowd_answer(K_AGENT, crowd_agent, c, lifted); }
+
+/* ---- f_820e3140's loop ------------------------------------------------------------------------------------------- */
+/* check mode: the kernel's registers for the loop's exit, compared there by hos_crowd_820e3140_exit */
+static _Thread_local struct { int armed; uint64_t fpsr; CrowdLoop o; } crowd_pending;
+
+static void crowd_loop_regs(Ctx *c, const CrowdLoop *o) {
+    memcpy(c->vreg, o->v, sizeof o->v);
+    c->x[0] = o->x0, c->x[8] = o->x8, c->x[22] = o->x22, c->x[24] = o->x24, c->x[25] = o->x25, c->x[26] = o->x26;
+    c->fpsr |= o->fpsr_or;
+    c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* (cmp x26, #0x20 with x26 == 32) */
+}
+
+/* "if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;" at the loop's head L_820e33d4: 1 = the loop done,
+   the registers as it leaves them */
+int hos_crowd_820e3140(Ctx *c) {
+    crowd_pending.armed = 0;
+    const int mode = crowd_mode();
+    if (!mode) return 0;
+    crowd_local[K_CHOOSE][S_CALLS]++;
+    if (!RECOMP_FPX_OPEN(c)) return crowd_local[K_CHOOSE][S_WHY0 + CROWD_FPX]++, crowd_call_done(), 0;
+    int why = 0;
+    if (!crowd_choose_820e3140(c->x, (const uint64_t (*)[2])c->vreg, (int)((c->fpcr >> 24) & 1), crowd_range,
+                               &crowd_pending.o, &why))
+        return crowd_local[K_CHOOSE][S_WHY0 + why]++, crowd_call_done(), 0;
+    crowd_local[K_CHOOSE][S_NATIVE]++;
+    if (mode == CROWD_MODE_CHECK) {   /* (the lifted loop runs; its exit compares) */
+        crowd_pending.armed = 1, crowd_pending.fpsr = c->fpsr | crowd_pending.o.fpsr_or;
+        return 0;
+    }
+    crowd_loop_regs(c, &crowd_pending.o);
+    crowd_call_done();
+    return 1;
+}
+
+/* "hos_crowd_820e3140_exit(c);" after the loop's exit label L_820e35d4 */
+void hos_crowd_820e3140_exit(Ctx *c) {
+    if (!crowd_pending.armed) return;
+    crowd_pending.armed = 0;
+    const CrowdLoop *o = &crowd_pending.o;
+    crowd_local[K_CHOOSE][S_CHECKED]++;
+    const char *what = NULL;
+    if (memcmp(c->vreg, o->v, sizeof o->v)) what = "a vector register";
+    else if (c->x[0] != o->x0 || c->x[8] != o->x8 || c->x[22] != o->x22 || c->x[24] != o->x24 || c->x[25] != o->x25 ||
+             c->x[26] != o->x26)
+        what = "an x register";
+    else if (c->fpsr != crowd_pending.fpsr)
+        what = "FPSR";
+    if (what) {
+        crowd_local[K_CHOOSE][S_MISMATCH]++;
+        if (!__atomic_exchange_n(&crowd_first_logged, 1, __ATOMIC_RELAXED))
+            hos_log("oot: crowd: MISMATCH (the first) %s: %s differs at the loop's exit (FPSR %#" PRIx64 "/%#" PRIx64 ")",
+                    crowd_name[K_CHOOSE], what, (uint64_t)crowd_pending.fpsr, (uint64_t)c->fpsr);
+    } else if (!c->z) {
+        crowd_local[K_CHOOSE][S_NZCV]++;
+    }
+    crowd_call_done();
+}

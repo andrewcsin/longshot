@@ -9,7 +9,7 @@
 
 import input, { action, pad, press, rumble } from "longshot/input";
 import log from "longshot/log";
-import { update } from "longshot/game";
+import { frame } from "longshot/game";   // (frame needs no permission: turbo keeps time, it reads no state)
 
 pad.intercept((draft) => {
   if (draft.buttons.l && draft.buttons.r) {
@@ -33,7 +33,7 @@ turbo.pressed.on(() => {
 turbo.released.on(() => log.info("turbo: off"));
 
 let time = 0;
-update.on((f) => {
+frame.on((f) => {
   time += f.dt;
   if (!turbo.held() || time < next)
     return;

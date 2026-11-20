@@ -62,6 +62,7 @@ static NetMod *nmods;
 static uint32_t next_conn, next_mod;
 
 int modnet_available(void) { return bnet_available(); }
+int modnet_ipc_available(void) { return bnet_ipc_available(); }
 
 static NetMod *netmod_of(ModRt *m, int make) {
     for (NetMod *n = nmods; n; n = n->next)

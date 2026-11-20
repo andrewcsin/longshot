@@ -12,9 +12,11 @@ import dev from "longshot/dev";
 import { every } from "longshot/time";
 import type { Subscription } from "longshot";
 
-// (kept across a hot reload in dev mode: a reload does not tell the player again what they were told)
-type State = { told: boolean; alarms: number };
-const state = dev.keep<State>("state", () => ({ told: false, alarms: 0 }));
+// (kept across a hot reload in dev mode: a reload does not tell the player again what they were told. toldFor is the
+//  amount they were told the wallet passed, null while they were not: a new amount tells again, read where update reads
+//  it, since settings.changed comes after update in the frame it changed)
+type State = { toldFor: number | null; alarms: number };
+const state = dev.keep<State>("state", () => ({ toldFor: null, alarms: 0 }));
 
 let repeat: Subscription | null = null;
 
@@ -29,37 +31,38 @@ function stopRepeating(): void {
 
 update.on(() => {
   const p = player.state();
+  if (!settings.get("enabled"))
+    state.toldFor = null;   // (turned on again: told again)
   if (!p || !settings.get("enabled")) {
     stopRepeating();
     return;
   }
-  const past = p.rupees >= settings.get("threshold");
-  if (past && !state.told) {
-    state.told = true;
+  const threshold = settings.get("threshold");
+  const past = p.rupees >= threshold;
+  if (past && state.toldFor !== threshold) {
+    state.toldFor = threshold;
     state.alarms += 1;
     log.info(message(p.rupees));
+    stopRepeating();   // (a new amount: one repeat, the new one)
     if (settings.get("style") === 1)   // "Every 30 seconds", in real time
       repeat = every(30, () => {
         const now = player.state();
         if (now) log.info(message(now.rupees));
       });
-  } else if (!past && state.told) {
+  } else if (!past && state.toldFor !== null) {
     // (below it again: told again only after five seconds of play below it, so a wallet going up and down by one rupee
     //  does not tell the player each time; game time, which stops while the game is paused)
     stopRepeating();
     afterGameTime(5, () => {
       const now = player.state();
-      if (now && now.rupees < settings.get("threshold")) state.told = false;
+      if (now && now.rupees < settings.get("threshold")) state.toldFor = null;
     });
   }
 });
 
 // A setting the player changed in the Mods tab: what it changes now
+// (a new amount or the alarm turned off or on is update's: it reads them each frame, and has already this frame)
 changed.on(async ({ id, by }) => {
-  if (id === "threshold" || id === "enabled") {
-    state.told = false;
-    stopRepeating();
-  }
   if (id === "badge" && settings.get("badge") && !permissions.has("ui.hud")) {
     // (an optional permission, asked for when it is needed: the game asks the player, and the answer comes later)
     const granted = await permissions.request("ui.hud");

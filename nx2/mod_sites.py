@@ -143,23 +143,70 @@ def parse_mod_table(text, where=TABLE):
 
 # ---- a mod's code, as host/mods.c code_hash makes it (its sites.toml is its code) ----
 
-def code_hash(mod_path):
-    """mods.json's "accepted" of a mod with sites.toml: FNV-1a (64-bit) over the name's bytes, a 0 byte, its size (8 bytes,
-    little-endian) and its bytes, as nx2/exefs_patches.py code_hash over an ExeFS folder; None without one; "unreadable" when
-    it cannot be read or is over TABLE_MAX"""
-    path = os.path.join(mod_path, TABLE)
-    if not os.path.isfile(path):
+NATIVE = "native"   # (a native source mod's folder: nx2/native_mods.py; its files are the mod's code with its sites.toml)
+NATIVE_DEPTH = 8     # (host/mods.c NATIVE_DEPTH, NATIVE_FILES)
+NATIVE_FILES = 1024
+CODE_FILE_MAX = 64 << 20   # (host/mods.c CODE_FILE_MAX: a native file past it is not hashed)
+
+
+def code_files(mod_path):
+    """A manifest mod's code files, as host/mods.c manifest_code_hash lists them: its sites.toml and every file of its native/
+    folder, '/'-separated names under the mod's folder in the order of their bytes; a name with a leading '.' left out at every
+    depth. None when there are more than NATIVE_FILES or folders deeper than NATIVE_DEPTH (no hash then); [] for no code"""
+    names = []
+    root = os.path.join(mod_path, NATIVE)
+
+    def walk(d, rel, depth):
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            return False
+        for n in entries:
+            if n.startswith("."):
+                continue
+            full, sub = os.path.join(d, n), rel + "/" + n
+            if os.path.isdir(full):
+                if depth + 1 >= NATIVE_DEPTH or not walk(full, sub, depth + 1):
+                    return False
+                continue
+            if len(names) >= NATIVE_FILES:
+                return False
+            names.append(sub)
+        return True
+
+    if os.path.isdir(root) and not walk(root, NATIVE, 0):
         return None
+    if os.path.isfile(os.path.join(mod_path, TABLE)):
+        names.append(TABLE)
     try:
-        if os.path.getsize(path) >= TABLE_MAX:
-            return "unreadable"
-        with open(path, "rb") as f:
-            raw = f.read(TABLE_MAX)
-    except OSError:
+        return sorted(names, key=lambda n: n.encode("utf-8"))
+    except UnicodeEncodeError:   # (a name that is not UTF-8: host/mods.c calls it "unnamed", never accepted)
+        return None
+
+
+def code_hash(mod_path):
+    """mods.json's "accepted" of a manifest mod with code of its own (sites.toml, native/): FNV-1a (64-bit) over each code
+    file (code_files) as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes, as nx2/exefs_patches.py
+    code_hash over an ExeFS folder (a mod with only a sites.toml: that one file). None without code; "unreadable" when a file
+    cannot be read or is too large (sites.toml TABLE_MAX, a native file CODE_FILE_MAX), or the files cannot be listed"""
+    files = code_files(mod_path)
+    if files == []:
+        return None
+    if files is None:
         return "unreadable"
     h = 0xcbf29ce484222325
-    for b in TABLE.encode() + b"\0" + len(raw).to_bytes(8, "little") + raw:
-        h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    for name in files:
+        path = os.path.join(mod_path, *name.split("/"))
+        cap = TABLE_MAX if name == TABLE else CODE_FILE_MAX + 1
+        try:
+            if os.path.getsize(path) >= cap:
+                return "unreadable"
+            with open(path, "rb") as f:
+                raw = f.read(cap)
+        except OSError:
+            return "unreadable"
+        for b in name.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
+            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
     return "fnv1a64:%016x" % h
 
 
@@ -185,15 +232,17 @@ def _placed(rel, mod_id):
     return rel == mod_id or rel.endswith("/" + mod_id)
 
 
-def find(root):
-    """[(rel, path, id, permissions)] of the manifest mod folders under root with a sites.toml, up to four deep, '.', '-'
-    and '_' left out, as host/mods.c walks them (a folder with mod.json is a mod: nothing below it is looked at)"""
+def find(root, has=None):
+    """[(rel, path, id, permissions)] of the manifest mod folders under root with a sites.toml (or for which has(path) is
+    true: nx2/native_mods.py's native/ folder), up to four deep, '.', '-' and '_' left out, as host/mods.c walks them (a
+    folder with mod.json is a mod: nothing below it is looked at)"""
     out = []
+    has = has or (lambda d: os.path.isfile(os.path.join(d, TABLE)))
 
     def walk(d, rel, depth):
         if depth > 0 and os.path.isfile(os.path.join(d, "mod.json")):
             m = _manifest(os.path.join(d, "mod.json"))
-            if m and os.path.isfile(os.path.join(d, TABLE)) and _placed(rel, m[0]):
+            if m and has(d) and _placed(rel, m[0]):
                 out.append((rel, d, m[0], m[1]))
             return
         if depth >= 4:

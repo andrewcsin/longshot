@@ -58,6 +58,15 @@ int hos_site_set(const char *name, HosSiteFn fn);
 /* The callback of the site named name (hos_site_none when off), or NULL when the host has no such site */
 HosSiteFn hos_site_get(const char *name);
 
+/* (native source mods, host/modapi/native.c) A tap: a listener told at a site before its own callback, with the site's
+   index (hos_site_index) and the context, on the thread that reached it. Its answer is not the site's: the callback's is.
+   One handler for every tapped site; a site once tapped stays tapped (its slot holds a dispatcher, the owner's callback
+   kept apart, so hos_site_set and hos_site_get act on that one as before). hos_site_tap: 1, or 0 for an index out of range */
+typedef void (*HosSiteTapFn)(int site, Ctx *A64_NOESC c);
+int hos_site_index(const char *name);
+void hos_site_tap_handler(HosSiteTapFn fn);
+int hos_site_tap(int site);
+
 /* The sites the host knows, in host/game/sites.def's order: their count, and each one's name (NULL past the end) */
 int hos_site_count(void);
 const char *hos_site_name(int i);

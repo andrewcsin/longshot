@@ -14,6 +14,9 @@ typedef struct {
 } Slot;
 static Slot slots[HOS_MODSITES];   /* (written before a slot is turned on, on the main thread; read by the hooks after) */
 static HosModsiteFn volatile handler;
+static _Thread_local Ctx *visit_ctx;   /* (the visit's context, while the handler runs: hos_modsite_context) */
+
+void *hos_modsite_context(void) { return visit_ctx; }
 
 int hos_modsite_define(uint32_t slot, int nargs, const HosModsiteArg *args) {
     if (slot >= HOS_MODSITES || nargs < 0 || nargs > HOS_MODSITE_ARGS) return 0;
@@ -74,7 +77,10 @@ int hos_modsite_call(Ctx *A64_NOESC c, uint32_t slot) {
         v.v[i] = hos_modsite_arg_read(a->type, reg);
     }
     int write_back = 0;
+    Ctx *const outer = visit_ctx;
+    visit_ctx = c;
     const int answer = fn(&v, &write_back);
+    visit_ctx = outer;
     for (int i = 0; write_back && i < s->nargs; i++) {
         const HosModsiteArg *a = &s->args[i];
         const uint64_t w = hos_modsite_arg_write(a->type, v.v[i]);

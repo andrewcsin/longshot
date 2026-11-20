@@ -380,10 +380,18 @@ static int call_now(const Row *r, Listener *l, HosModsiteVisit *v, int *write_ba
     return answer;
 }
 
+/* (native source mods: host/modapi/native.c sets these when a native mod listens to one of its own sites; NULL and 0 else) */
+int (*modrt_native_visit)(HosModsiteVisit *v, int *write_back);
+uint8_t modrt_native_slot[HOS_MODSITES];
+
 /* (host/game/modsites.c, on the thread that reached a site of a slot that is on) */
 static int on_visit(HosModsiteVisit *v, int *write_back) {
     *write_back = 0;
     if (v->slot >= HOS_MODSITES) return 0;
+    if (modrt_native_slot[v->slot]) {   /* (a native listener's slot: native code, told there and then on any thread) */
+        int (*const nv)(HosModsiteVisit *, int *) = __atomic_load_n(&modrt_native_visit, __ATOMIC_ACQUIRE);
+        return nv ? nv(v, write_back) : 0;
+    }
     const Row *r = row_at[v->slot] ? &rows[row_at[v->slot] - 1] : NULL;
     if (!r || r->shape == SHAPE_DATA) return 0;
     if (!r->worker && game_phase_on_thread(GAME_PHASE_ACQUIRE)) {
@@ -423,6 +431,10 @@ lsapi_status lsapi_impl_hooks_listen(lsapi_ctx *ctx, lsapi_str site, lsapi_callb
         return LSAPI_E_ARGUMENT;
     }
     Listener *l = &listeners[r->slot];
+    if (modrt_native_slot[r->slot]) {
+        modrt_message(ctx, "site \"%s\" has a listener already: the mod's native code listens to it", r->name);
+        return LSAPI_E_ARGUMENT;
+    }
     if (l->mod && modrt_callback_live(l->mod, l->cb)) {
         modrt_message(ctx, "site \"%s\" has a listener already: one a site (off() it first)", r->name);
         return LSAPI_E_ARGUMENT;
@@ -462,6 +474,33 @@ lsapi_status lsapi_impl_hooks_set_value(lsapi_ctx *ctx, lsapi_str site, double v
     }
     hos_modsite_value_set((uint32_t)r->slot, (float)value);
     return LSAPI_OK;
+}
+
+/* (native source mods: host/modapi/native.c) The mod's own site of that name, as the game was built with it: 1 with its
+   slot, whether it is a worker site, whether its form asks an answer and its arguments' count; 0 with why (not built, a
+   data rule: it has no listener, or a script listens to it already). The slot is the native code's from then on, on */
+int modrt_sites_take_native(const char *id, const char *name, int *slot, int *worker, int *answers, int *nargs, char *why,
+                            size_t cap) {
+    const Row *r = NULL;
+    for (int i = 0; i < nrows && !r; i++)
+        if (!strcmp(rows[i].mod, id) && !strcmp(rows[i].name, name)) r = &rows[i];
+    if (!r || r->slot < 0) {
+        snprintf(why, cap, "%s", !r ? "no such site in this game's build of the mod's sites.toml"
+                                     : r->note[0] ? r->note : "the game was not built with it");
+        return 0;
+    }
+    if (r->shape == SHAPE_DATA) {
+        snprintf(why, cap, "it is a data rule: it has no listener");
+        return 0;
+    }
+    if (listeners[r->slot].mod || modrt_native_slot[r->slot]) {
+        snprintf(why, cap, "it has a listener already: one a site");
+        return 0;
+    }
+    *slot = r->slot, *worker = r->worker, *answers = r->answers, *nargs = r->nargs;
+    modrt_native_slot[r->slot] = 1;
+    slot_on(r->slot, 1);
+    return 1;
 }
 
 /* ---- the frame ---- */

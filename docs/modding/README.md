@@ -54,6 +54,7 @@ For script mod authors:
   upscaler: the template, `longshot-mod shaders`, the points, the GPU time budget and the permission `gfx.shader`.
 - [Unsafe mods](unsafe.md): the game's memory by address (`longshot/memory`), its files (`longshot/romfs`) and a mod's
   own hook sites (`sites.toml`, `longshot/hooks`), marked Unsafe, for players and authors.
+- [Native source mods](native.md): C or C++ in a mod's `native/` folder, compiled by the player's build into a library beside the game, called through `longshot/native`; it runs as the player
 - [The example mods](examples.md): twenty examples with their tests, eight in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that calls it, a
   WebSocket client, a worker, a TSX HUD, and test mods that break every rule.

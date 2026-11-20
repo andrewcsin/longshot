@@ -56,6 +56,9 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_NET_CONNECT:
     case LSAPI_FEATURE_NET_FETCH:
         return modnet_available() != 0;
+    case LSAPI_FEATURE_NATIVE:        /* (native source mods: host/modapi/native.c; a call with none loaded is a ModCallError) */
+    case LSAPI_FEATURE_NATIVE_CALL:
+        return true;
     default:
         return modstore_has(f) || modrt_game_has(f);   /* (storage is the host's own: host/modapi/storage.c) */
     }
@@ -238,4 +241,16 @@ lsapi_status lsapi_impl_log_warn(lsapi_ctx *ctx, const lsapi_value *parts, size_
 }
 lsapi_status lsapi_impl_log_error(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
     return log_line(ctx, MODRT_LOG_ERROR, "", parts, n);
+}
+
+/* ---- longshot/native (native source mods): host/modapi/native.c's, set when one loads ---- */
+
+lsapi_status (*modrt_native_call)(lsapi_ctx *ctx, lsapi_str name, lsapi_json args, lsapi_json *out);
+
+lsapi_status lsapi_impl_native_call(lsapi_ctx *ctx, lsapi_str name, lsapi_json args, lsapi_json *out) {
+    lsapi_status (*const call)(lsapi_ctx *, lsapi_str, lsapi_json, lsapi_json *) = modrt_native_call;
+    if (call) return call(ctx, name, args, out);
+    modrt_error_fields(ctx, ctx->mod->id, "not-running");
+    modrt_message(ctx, "no native mod runs in this game (none is built and accepted)");
+    return LSAPI_E_MOD_CALL;
 }

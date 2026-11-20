@@ -3539,6 +3539,11 @@ def main(a=None):
         os.remove(site_list)
     if site_mods:
         mod_sites.add_left(site_list, site_mods)
+    # (longshot, M11) native source mods (nx2/native_mods.py): each taken mod's native/ compiled with the game's compiler into a
+    # library of its own beside the game, never into the game (a native change compiles that mod alone); one that fails is
+    # left out with the compiler's first lines, the rest go on. native_mods.txt says what (host/modapi/native.c reads it)
+    import native_mods
+    native_mods.build(out, game_dir, work, user=getattr(a, "user", None), mods=getattr(a, "mods", None))
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
     if getattr(a, "fetch_xess_runtime", False):

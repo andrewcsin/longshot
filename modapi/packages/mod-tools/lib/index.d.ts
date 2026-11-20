@@ -351,6 +351,19 @@ export interface FakeSites {
   readonly dropped: number;
 }
 
+/** A value between a script and native code: JSON's plain data without objects. */
+export type NativeValue = null | boolean | number | string | ReadonlyArray<NativeValue>;
+
+/** Native source mods (longshot/native): the functions of the mod's C (or a dependency's), stood in for by a test. */
+export interface FakeNative {
+  /** The native function `name` (the mod's own, or "<owner>/<name>:<fn>" for a dependency's) is fn from now on. */
+  register(name: string, fn: (...args: NativeValue[]) => NativeValue | void): FakeNative;
+  /** The native mod (this one by default) turned off in the game: its functions are not called. */
+  off(mod?: string): FakeNative;
+  /** Every call made, in order (result undefined when it failed). */
+  readonly calls: ReadonlyArray<{ mod: string; name: string; args: NativeValue[]; result: NativeValue | undefined }>;
+}
+
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
 export interface StorageSnapshot {
   readonly global: object;
@@ -383,6 +396,7 @@ export declare class FakeGame {
   readonly memory: FakeMemory;
   readonly romfs: FakeRomfs;
   readonly sites: FakeSites;
+  readonly native: FakeNative;
   /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
   readonly claims: { readonly [claim: string]: string };
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */

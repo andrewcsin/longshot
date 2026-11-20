@@ -74,6 +74,27 @@ int modrt_sites_read(const char *path);
    1; 0 with why ("waits for a build: ...", "not available for your game version: ...") */
 int modrt_sites_built(const char *id, const char *hash, char *why, size_t cap);
 
+/* (longshot, the unsafe tier: host/modapi/native.c, native source mods; spec 8.6) The game folder's native_mods.txt (game_dir
+   ends with a separator), read once: the libraries the build made (nx2/native_mods.py). How many lines were kept; 0 with no
+   file. host/mods.c calls it only when a manifest mod has a native/ folder */
+int modrt_native_read(const char *game_dir);
+/* Whether the build made the mod's library from its code as it is now (hash: host/mods.c's code hash): 1; 0 with why ("waits
+   for a build: ...", "its native code did not compile: <the compiler's first lines>") */
+int modrt_native_built(const char *id, const char *hash, char *why, size_t cap);
+/* A mod the resolver loads: its library opened and its entry called (dir: its folder). 1 when it started; 0 with the log and
+   the Mods tab saying why, and the mod refused whole (modrt_refuse) */
+int modrt_native_load(const char *id, const char *dir);
+/* After the loads: the frame phases and the exit's shutdown callbacks, once, when a native mod started */
+void modrt_native_begin(void);
+/* The mod's switch in the game: off, its callbacks are no longer called (its library stays); on, they are again */
+void modrt_native_set_enabled(const char *id, int on);
+/* 1 when its native code started and is switched on */
+int modrt_native_running(const char *id);
+
+/* (longshot) A mod the resolver loads, refused after it decided (its native code did not start): it does not start, its
+   script included, and the Mods tab says why */
+void modrt_refuse(const char *id, const char *why);
+
 /* 1 when the resolver loads this mod (with a script or without one: its files are served as an emulator mod's are) */
 int modrt_loads(const char *id);
 

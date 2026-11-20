@@ -273,7 +273,10 @@ class Collect(unittest.TestCase):
             h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
         self.assertEqual(mod_sites.code_hash(d), "fnv1a64:%016x" % h)
         mods_c = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
-        self.assertIn('for (const char *c = "sites.toml";; c++)', mods_c, "host/mods.c hashes the name, then the size")
+        # (host/mods.c hashes a manifest mod's code files, sites.toml and native/, in manifest_code_hash: compiled and run
+        #  against code_hash in tests/test_native_mods.py, test_code_hash_is_the_games, a mod with sites.toml alone included)
+        self.assertIn("static void manifest_code_hash(Mod *m) {", mods_c, "host/mods.c hashes a manifest mod's code")
+        self.assertIn('_strdup("sites.toml")', mods_c, "host/mods.c hashes sites.toml by its name")
 
 
 class Shared(unittest.TestCase):

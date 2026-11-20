@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "world", "gfx", "memory", "romfs", "hooks", "lifecycle"]
+              "world", "gfx", "memory", "romfs", "hooks", "native", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -131,6 +131,10 @@ by path, with a size cap. Raw game data: a mod holding it cannot hold the networ
 name = "longshot/hooks"
 doc = """The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by \
 Rebuild for mods, heard here. Only for mods players trust (docs/modding/unsafe.md)."""
+
+[[module]]
+name = "longshot/native"
+doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. The code runs as the player: only for mods players trust (docs/modding/native.md)."""
 
 [[module]]
 name = "longshot/mods"
@@ -486,3 +490,10 @@ name = "hooks.unsafe"
 risk = "unsafe"
 told = "Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust"
 since = "0.1"
+
+[[permission]]
+name = "native"
+risk = "unsafe"
+told = "Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust"
+since = "0.1"
+host = "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)"

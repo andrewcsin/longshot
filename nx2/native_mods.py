@@ -1,0 +1,337 @@
+"""(longshot) Native source mods, the build's half (Modding API spec 8.6, plan M11; docs/modding/native.md): a manifest mod
+with a native/ folder of C or C++ sources and "native": {"entry", "std"} in its mod.json, compiled on the player's PC by the
+compiler that builds the game, for the same target, into a shared library of its own beside the game. It is never linked into
+the game: changing a native mod compiles that mod again (seconds), and nothing of the game.
+
+Such a mod runs as the player, so it is taken only as the player accepted it: its code hash (host/mods.c manifest_code_hash,
+nx2/mod_sites.py code_hash: its native/ files and its sites.toml) is the one mods.json's "accepted" keeps for it, and it holds
+the permission native.
+
+At the build (nx2/make_game.py, once the game folder holds the new game): collect() finds the folders with mod.json and
+native/ under the mods folder, in the list's order, and says which are taken; build() compiles each taken one, each source
+file of native/ (.c, .cc, .cpp, .cxx) into an object in the work folder and those into <game>/mods_native/<owner>__<name>.so
+(.dll on Windows), with
+
+  - the game's compiler (toolchain.find: llvm-mingw's clang for Windows, the build's clang otherwise), its target and its CPU
+    level (host_cpu.host_march, -ffp-contract=off as the host's), -O2, -fPIC, -fvisibility=hidden: the library exports its
+    entry, lsn_mod_main, and nothing else;
+  - one include path, modapi/native/ (longshot_native.h), and the mod's own native/ folder; nothing else is linked but the C
+    and C++ runtimes (static on Windows; libstdc++ static on Linux), and an undefined symbol fails the link;
+  - the language standard of mod.json ("c11", "c17", "c23" for C; "c++17", "c++20", "c++23" for C++; the other language's
+    files get c17 or c++20).
+
+One mod that does not compile is left out, alone: the build goes on, and its line says "failed" with the compiler's first
+error lines, which the Mods tab and the log show. A library already built from the same code with the same command is kept
+(its key: the code hash and the command), so a build with no native change compiles nothing. What happened is written to
+native_mods.txt in the game folder (write_list), which the game reads (host/modapi/native.c): a line a mod, its id, its code
+hash, built, failed or left (not taken), the library's path relative to the list, and a note.
+
+  python -I nx2/native_mods.py <mod folder> [--out <folder>]   (a mod compiled as the build compiles it, on this PC)
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+for p in (HERE, os.path.join(ROOT, "third_party", "a64-kit", "tools")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+import mod_sites  # noqa: E402
+
+PERMISSION = "native"
+FOLDER = mod_sites.NATIVE
+OUT_FOLDER = "mods_native"
+LIST_NAME = "native_mods.txt"
+LIST_HEADER = "# native_mods.txt "
+LIST_FORMAT = 1
+HEADER_DIR = os.path.join(ROOT, "modapi", "native")
+C_EXT = (".c",)
+CXX_EXT = (".cc", ".cpp", ".cxx")
+C_STD = ("c11", "c17", "c23")
+CXX_STD = ("c++17", "c++20", "c++23")
+COMPILE_TIMEOUT = 300
+ERROR_LINES = 4   # (the compiler's first error lines kept for the Mods tab)
+NOTE_MAX = 900
+
+
+class NativeError(ValueError):
+    """A native mod's manifest field or folder that the build cannot take: the message says what"""
+
+
+def _windows():
+    import toolchain
+    return toolchain.windows()
+
+
+def lib_name(mod_id):
+    """The library's file name: the id with "/" as "__" (ids are lower-case letters, digits, '-', '_' and one '/')"""
+    return re.sub(r"[^a-z0-9_-]", "_", mod_id.replace("/", "__")) + (".dll" if _windows() else ".so")
+
+
+def read_manifest(path):
+    """{"entry", "std"} of the mod.json's "native" field, checked; NativeError naming what is wrong"""
+    try:
+        with open(os.path.join(path, "mod.json"), "rb") as f:
+            doc = json.loads(f.read(mod_sites.MANIFEST_MAX).decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        raise NativeError("its mod.json cannot be read (%s)" % e) from None
+    nat = doc.get("native") if isinstance(doc, dict) else None
+    if not isinstance(nat, dict):
+        raise NativeError('its mod.json has no "native": {"entry": "...", "std": "..."}')
+    unknown = set(nat) - {"entry", "std"}
+    if unknown:
+        raise NativeError('"native" has unknown key%s %s (entry, std)' % ("s" * (len(unknown) > 1), ", ".join(sorted(unknown))))
+    entry, std = nat.get("entry"), nat.get("std", "c17")
+    if not isinstance(entry, str) or not entry or entry.startswith("/") or "\\" in entry or ".." in entry.split("/"):
+        raise NativeError('"native" "entry" is a source file\'s path inside native/ ("main.c")')
+    if not entry.lower().endswith(C_EXT + CXX_EXT):
+        raise NativeError('"native" "entry" is a C or C++ source (%s)' % ", ".join(C_EXT + CXX_EXT))
+    if not os.path.isfile(os.path.join(path, FOLDER, *entry.split("/"))):
+        raise NativeError('"native" "entry" %s is not a file of native/' % entry)
+    if std not in C_STD + CXX_STD:
+        raise NativeError('"native" "std" is one of %s' % ", ".join(C_STD + CXX_STD))
+    is_cxx = entry.lower().endswith(CXX_EXT)
+    if is_cxx != (std in CXX_STD):
+        raise NativeError('"native" "std" %s is not %s\'s language' % (std, entry))
+    return {"entry": entry, "std": std}
+
+
+def sources(path):
+    """The native/ folder's C and C++ sources, '/'-separated under it, in the order of their bytes (mod_sites.code_files'
+    rules: no name with a leading '.')"""
+    files = mod_sites.code_files(path) or []
+    pre = FOLDER + "/"
+    return [f[len(pre):] for f in files if f.startswith(pre) and f.lower().endswith(C_EXT + CXX_EXT)]
+
+
+def collect(game, user=None, mods=None, log=print):
+    """The mods with native/, in mods.json's order (those it does not name after, by their ids): [{id, path, hash, take, why,
+    native}]. take: it holds native, its "native" field is right, and it is accepted as it is now (its hash is the entry's
+    "accepted"). On or off, as for code mods: the build takes every accepted mod (a library nobody turns on is not loaded)"""
+    import exefs_patches
+    found = mod_sites.find(exefs_patches.mods_root(game), has=lambda d: os.path.isdir(os.path.join(d, FOLDER)))
+    if not found:
+        return []
+    listed = exefs_patches.list_file(game, user, None, lambda *_: None, mods)
+    try:
+        entries = exefs_patches.read_entries(listed) if listed and os.path.isfile(listed) else []
+    except (OSError, ValueError) as e:
+        log("native mods: %s cannot be read (%s): no native mod is built" % (listed, e))
+        entries = None
+    order = {}
+    for i, (ident, on, acc) in enumerate(entries or []):
+        order.setdefault(ident, (i, on, acc))
+    out = []
+    for rel, path, ident, perms in sorted(found, key=lambda f: (order.get(f[2], (len(order),))[0], f[2])):
+        _, _, acc = order.get(ident, (None, True, None))
+        h = mod_sites.code_hash(path)
+        m = {"id": ident, "path": path, "hash": h or "", "take": False, "why": "", "native": None}
+        try:
+            m["native"] = read_manifest(path)
+        except NativeError as e:
+            m["why"] = str(e)
+        if m["why"]:
+            pass
+        elif entries is None:
+            m["why"] = "mods.json cannot be read"
+        elif PERMISSION not in perms:
+            m["why"] = "its mod.json does not ask for the permission native, which native code needs"
+        elif not h or not h.startswith("fnv1a64:"):
+            m["why"] = "its native files cannot be read, or are too many or too large"
+        elif acc != h:
+            m["why"] = ("not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc else
+                        "not accepted yet: the Mods tab asks first")
+        else:
+            m["take"] = True
+        out.append(m)
+        log("native mods: %s: %s" % (ident, "taken (%s)" % h if m["take"] else "left out: " + m["why"]))
+    return out
+
+
+# ---- the compiler ----
+
+def compiler():
+    """{cc, cxx, target, cpu, link, windows}: the game's compiler for the game's target, as nx2/build.py chooses it"""
+    import toolchain
+    import host_cpu
+    target = list(toolchain.native_target())
+    if not toolchain.windows() and os.environ.get("LONGSHOT_SYSROOT"):
+        target.append("--sysroot=" + os.environ["LONGSHOT_SYSROOT"])
+    march = os.environ.get("RX_MARCH") or host_cpu.host_march()
+    return {"cc": toolchain.need(toolchain.find("clang")), "cxx": toolchain.need(toolchain.find("clang++")),
+            "target": target, "cpu": ["-march=" + march, "-ffp-contract=off"], "windows": toolchain.windows(),
+            "mingw": bool(toolchain.mingw())}
+
+
+def commands(path, native, cc, objdir, lib):
+    """[(source, object, command)] and the link's command for the mod at path, into lib"""
+    files = sources(path)
+    any_cxx = any(f.lower().endswith(CXX_EXT) for f in files)
+    std = native["std"]
+    c_std = std if std in C_STD else "c17"
+    cxx_std = std if std in CXX_STD else "c++20"
+    base = cc["target"] + cc["cpu"] + ["-O2", "-g0", "-fvisibility=hidden", "-fno-common", "-I" + HEADER_DIR,
+                                       "-I" + os.path.join(path, FOLDER), "-DLONGSHOT_NATIVE_MOD=1"]
+    if not cc["windows"]:
+        base.append("-fPIC")
+    out = []
+    for f in files:
+        is_cxx = f.lower().endswith(CXX_EXT)
+        obj = os.path.join(objdir, re.sub(r"[^A-Za-z0-9_.-]", "_", f) + ".o")
+        cmd = [cc["cxx"] if is_cxx else cc["cc"]] + base + ["-std=" + (cxx_std if is_cxx else c_std), "-c",
+                                                           os.path.join(path, FOLDER, *f.split("/")), "-o", obj]
+        out.append((f, obj, cmd))
+    link = [cc["cxx"] if any_cxx else cc["cc"]] + cc["target"] + ["-shared", "-fuse-ld=lld", "-o", lib]
+    if cc["windows"]:
+        link += ["-static"]   # (the C and C++ runtimes inside the library: no toolchain DLL beside the game)
+    else:
+        link += ["-Wl,-z,defs", "-Wl,--gc-sections"] + (["-static-libstdc++", "-static-libgcc"] if any_cxx else [])
+    link += [o for _, o, _ in out]
+    return out, link
+
+
+def first_errors(text):
+    """The compiler's first error lines, one line of the note: tabs and line breaks as spaces"""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    errs = [l for l in lines if re.search(r"\berror\b", l)] or lines
+    note = " | ".join(errs[:ERROR_LINES])
+    note = re.sub(r"[\t\r\n]", " ", note)
+    return note[:NOTE_MAX] + ("..." if len(note) > NOTE_MAX else "")
+
+
+def _run(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=COMPILE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 1, "error: the compiler ran past %d s" % COMPILE_TIMEOUT
+    except OSError as e:
+        return 1, "error: the compiler cannot be run: %s" % e
+    return r.returncode, (r.stderr or "") + (r.stdout or "")
+
+
+def build_one(m, cc, out_dir, work_dir, log=print):
+    """One taken mod compiled into out_dir: (state, library path, note): "built" or "failed". A library made from the same
+    code with the same commands (its .key beside it) is kept"""
+    os.makedirs(out_dir, exist_ok=True)
+    lib = os.path.join(out_dir, lib_name(m["id"]))
+    objdir = os.path.join(work_dir, lib_name(m["id"]) + ".obj")
+    files = sources(m["path"])
+    if not files:
+        return "failed", lib, "error: native/ has no C or C++ source (%s)" % ", ".join(C_EXT + CXX_EXT)
+    compiles, link = commands(m["path"], m["native"], cc, objdir, lib + ".new")
+    key = hashlib.sha1(json.dumps([m["hash"], [c for _, _, c in compiles], link], sort_keys=True).encode("utf-8"),
+                       usedforsecurity=False).hexdigest()
+    key_path = lib + ".key"
+    try:
+        with open(key_path, encoding="utf-8") as f:
+            if f.read().strip() == key and os.path.isfile(lib):
+                log("native mods: %s: built already (%s)" % (m["id"], os.path.basename(lib)))
+                return "built", lib, "built before from the same code"
+    except OSError:
+        pass
+    if os.path.isdir(objdir):
+        shutil.rmtree(objdir, ignore_errors=True)
+    os.makedirs(objdir, exist_ok=True)
+    for f, _, cmd in compiles:
+        code, text = _run(cmd)
+        if code:
+            note = first_errors(text)
+            log("native mods: %s: left out: %s does not compile: %s" % (m["id"], f, note))
+            return "failed", lib, "%s: %s" % (f, note)
+    code, text = _run(link)
+    if code:
+        note = first_errors(text)
+        log("native mods: %s: left out: its library does not link: %s" % (m["id"], note))
+        return "failed", lib, "link: " + note
+    os.replace(lib + ".new", lib)
+    with open(key_path, "w", encoding="utf-8") as f:
+        f.write(key + "\n")
+    log("native mods: %s: built %s (%d source%s)" % (m["id"], os.path.basename(lib), len(files), "s" * (len(files) != 1)))
+    return "built", lib, ""
+
+
+def list_line(mod_id, mod_hash, state, lib_rel, note):
+    return "\t".join([mod_id, mod_hash or "-", state, lib_rel or "-", re.sub(r"[\t\r\n]", " ", note or "")])
+
+
+def write_list(rows, path):
+    """native_mods.txt: the first line names the format; then a line a mod (rows: (id, hash, state, library relative to the
+    list's folder with '/', note)). No rows: no list"""
+    if not rows:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    lines = ["%s%d: the native mods this game folder has (nx2/native_mods.py): mod, hash, state, library, note"
+             % (LIST_HEADER, LIST_FORMAT)]
+    lines += [list_line(*r) for r in rows]
+    with open(path, "w", encoding="utf-8", newline="\n") as o:
+        o.write("\n".join(lines) + "\n")
+
+
+def build(game, game_dir, work, user=None, mods=None, log=print, cc=None):
+    """(nx2/make_game.py) Every taken native mod compiled into <game_dir>/mods_native, each on its own: one that fails is
+    left out, and the rest go on. native_mods.txt written into game (its libraries' paths relative to it); none found: no
+    list, and the libraries of mods no longer there removed. Returns the rows written"""
+    found = collect(game, user=user, mods=mods, log=log)
+    out_dir = os.path.join(game_dir, OUT_FOLDER)
+    rows, keep = [], set()
+    if any(m["take"] for m in found):
+        try:
+            cc = cc or compiler()
+        except SystemExit as e:   # (no compiler: every native mod is left out, the game is built)
+            cc, why = None, str(e)
+        for m in found:
+            if not m["take"]:
+                rows.append((m["id"], m["hash"], "left", None, m["why"]))
+                continue
+            if cc is None:
+                rows.append((m["id"], m["hash"], "failed", None, "the compiler is not found: " + why))
+                continue
+            state, lib, note = build_one(m, cc, out_dir, os.path.join(work, "native"), log)
+            keep.add(os.path.basename(lib))
+            rel = os.path.relpath(lib, game).replace(os.sep, "/")
+            rows.append((m["id"], m["hash"], state, rel if state == "built" else None, note))
+    else:
+        rows = [(m["id"], m["hash"], "left", None, m["why"]) for m in found]
+    if os.path.isdir(out_dir):   # (a mod taken out, or renamed: its library goes)
+        for n in os.listdir(out_dir):
+            stem = n[:-4] if n.endswith(".key") else n
+            if stem not in keep:
+                try:
+                    os.remove(os.path.join(out_dir, n))
+                except OSError:
+                    pass
+    write_list(rows, os.path.join(game, LIST_NAME))
+    return rows
+
+
+def main(argv=None):
+    """python -I nx2/native_mods.py <mod folder> [--out <folder>]: the mod's native/ compiled as the build compiles it (its
+    acceptance and permission are the game's to check), the library in --out"""
+    import argparse
+    p = argparse.ArgumentParser(description=main.__doc__)
+    p.add_argument("mod")
+    p.add_argument("--out", default=None)
+    a = p.parse_args(argv)
+    path = os.path.abspath(a.mod)
+    try:
+        native = read_manifest(path)
+    except NativeError as e:
+        print("%s: %s" % (path, e))
+        return 1
+    with open(os.path.join(path, "mod.json"), "rb") as f:
+        ident = json.loads(f.read().decode("utf-8")).get("id", "local/mod")
+    out = os.path.abspath(a.out or os.path.join(path, "build"))
+    m = {"id": ident, "path": path, "hash": mod_sites.code_hash(path) or "", "native": native}
+    state, lib, note = build_one(m, compiler(), out, os.path.join(out, "obj"))
+    print("%s: %s %s%s" % (ident, state, lib, (": " + note) if note else ""))
+    return 0 if state == "built" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

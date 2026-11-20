@@ -249,6 +249,8 @@ export const services = {
   "hooks.listen": (game, site, cb) => game.sites._listen(site, cb),
   "hooks.sites": (game) => game.sites._list(),
   "hooks.setValue": (game, site, value) => game.sites._setValue(site, value),
+  // native source mods (lib/fake-native.js, as host/modapi/native.c): the functions a test registered
+  "native.call": (game, name, args) => game.native._call(name, args),
 
   "actors.list": (game, filter = {}) => game._actorInfos(filter),
   "actors.info": (game, actor) => game._actorInfo(actor),

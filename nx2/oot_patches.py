@@ -40,6 +40,11 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   change cancels the one loading or loaded; a choice flickering between two (or in and out of a radius) reloaded them over
   and over with Link on one spot. Its choice goes through hos_oot_ocb_pick, which takes another neighbour only once it
   stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame). The supported build only.
+- Particle effects' routines on host code with HOS_NATIVE_VFX (host/oot_vfx.c and the host/vfx_*.c it calls), each at
+  its head: the gravity module's step (f_81281850), an emitter's buffer update and draw constants (f_81260600), the
+  effect resources' arrays (f_812eed00, f_812ef8c0), the initial-velocity module's emit callback (f_8127a980), an
+  emitter's emission step (f_8128b800) and the emitter update (f_8125f0e0); for the last two the lift's own statements
+  of a block are cut out as a function for the host. Only where they are the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only.
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -406,6 +411,176 @@ def patch_zstd_frames(source):
     return (source[:at] + ZSTD_FRAMES_CALL + source[at:]).replace('#include "a64.h"\n',
                                                                   '#include "a64.h"\nextern int hos_zstd_frames(Ctx *c);\n', 1)
 
+
+VFX_FUNCS = ("81281850", "81260600", "812eed00", "812ef8c0", "8127a980")   # (the gravity module's step; an emitter's
+# buffer update and draw constants; the effect resources' u16 placement arrays and entry arrays; the initial-velocity
+# module's emit callback.)
+VFX_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
+VFX_CALL = "    if (hos_vfx_%s(c, f_%s)) return;   /* (nx2/oot_patches.py: HOS_NATIVE_VFX, host/oot_vfx.c) */\n"
+VFX_EMITTER = "void f_8125f0e0(Ctx *__restrict A64_NOESC c) {\n"   # (the emitter update, whole: host/vfx_emitter.c)
+VFX_EMITTER_CALL = ("    if (hos_vfx_8125f0e0(c, f_8125f0e0, vfx_lifted_rows_8125f840)) return;   /* (nx2/oot_patches.py: "
+                    "HOS_NATIVE_VFX, host/oot_vfx.c) */\n")
+VFX_BLOCK_AFTER = re.compile(r"[^\n]*\bf_81260460\(c\);[^\n]*\n")   # (the call the block at 0x8125f840 follows)
+VFX_BLOCK_END = "goto L_8125ff28;\n"   # (the block's branch to the routine's tail)
+VFX_ROWS_HEAD = ("static void vfx_lifted_rows_8125f840(Ctx *__restrict A64_NOESC c) {   /* (nx2/oot_patches.py: the lift's "
+                 "statements of the block 0x8125f840..0x8125fad8, cut from f_8125f0e0 for host/vfx_emitter.c) */\n")
+VFX_EMISSION = "void f_8128b800(Ctx *__restrict A64_NOESC c) {\n"   # (an emitter's emission step, whole: host/vfx_emission.c)
+VFX_EMISSION_CALL = ("    if (hos_vfx_8128b800(c, f_8128b800, vfx_lifted_block_8128ba20)) return;   /* (nx2/oot_patches.py: "
+                     "HOS_NATIVE_VFX, host/oot_vfx.c) */\n")
+VFX_EMISSION_AFTER = re.compile(r"[^\n]*\bf_8003c3e0\(c\);[^\n]*\n")   # (the call the rotation block at 0x8128ba20 follows)
+VFX_EMISSION_END = re.compile(r"[^\n]*\bf_812618c0\(c\);")           # (the call that ends it: the struct's user)
+VFX_EMISSION_HEAD = ("static void vfx_lifted_block_8128ba20(Ctx *__restrict A64_NOESC c) {   /* (nx2/oot_patches.py: the "
+                     "lift's statements of the block 0x8128ba20..0x8128bc54, cut from f_8128b800 for host/vfx_emission.c) */\n")
+VFX_ROWS_NOT = re.compile(r"^\s*L_[0-9a-f]+:|\bgoto (?!L_ff_)|\breturn\b|\bf_[0-9a-f]{8}\(|A64_ICALL|A64_IJUMP|A64_POLL|"
+                          r"c->x\[(?:29|30|31)\]|c->(?:n|z|c|v)\b|\bsetjmp|recomp_sj_", re.M)
+# (the emission block reads SP (its frame) but must not write it; neither block may use the flags: the host does not
+# set them before it runs a block)
+VFX_EMISSION_NOT = re.compile(r"^\s*L_[0-9a-f]+:|\bgoto (?!L_ff_)|\breturn\b|\bf_[0-9a-f]{8}\(|A64_ICALL|A64_IJUMP|A64_POLL|"
+                              r"c->x\[(?:29|30)\]|c->x\[31\]\s*(?:[-+|&^]|<<|>>)?=(?!=)|c->(?:n|z|c|v)\b|\bsetjmp|"
+                              r"recomp_sj_", re.M)
+# the registers each cut may read before it writes them: what the host sets before it runs the cut
+VFX_CUT_READS = {"8125f0e0": {"x20", "x24"},
+                 "8128b800": {"x19", "x23", "x31", "v0", "v1", "v2", "v9", "v10", "v11"}}
+_WRITE_X = re.compile(r"c->x\[(\d+)\]\s*=(?!=)")
+_WHOLE_V = [re.compile(r"a64_vset(?:64|128)\(c->vreg\[(\d+)\],"), re.compile(r"a64_vst16\(c->vreg\[(\d+)\],"),
+            re.compile(r"a64_vfpx_\w+\(c,c->vreg\[(\d+)\],"), re.compile(r"a64_vfcmp\(c,c->vreg\[(\d+)\],"),
+            re.compile(r"&c->vreg\[(\d+)\]\[0\],&c->vreg\[\1\]\[1\]"),
+            # (main's lift: fastvec's loads and dups, fastfp's vector ops: the destination first, written whole)
+            re.compile(r"a64_vld16\(c->vreg\[(\d+)\],"), re.compile(r"a64_vdup\(c->vreg\[(\d+)\],"),
+            re.compile(r"a64_ff_v\w+\(c,c->vreg\[(\d+)\],")]
+# a fast-float region's saves of the registers it may undo (const uint64_t _ffx8 = c->x[8]; ..., _ffv01 = c->vreg[0][1])
+# and its undo (c->x[8] = _ffx8; ... c->fpsr = _ffsr;), each register from its own save: not reads or writes of the
+# block's own (nx2/fastfp.py; since main's regions span guest stores they save and put back SP too)
+_FF_SAVE = re.compile(r"(?:const uint64_t )?_ff\w+ = c->(?:x\[\d+\]|vreg\[\d+\]\[\d\]|fpsr)")
+_FF_UNDO = re.compile(r"c->x\[(\d+)\] = _ffx\1;|c->vreg\[(\d+)\]\[(\d)\] = _ffv\2\3;|c->fpsr = _ffsr;")
+_FF_GOTO = re.compile(r"\bgoto (L_ff_\w+);")
+_FF_LABEL = re.compile(r"^\s*(L_ff_\w+):;", re.M)
+_PART_V = re.compile(r"memcpy\(&c->vreg\[(\d+)\]\[0\],")
+_MENTION_X = re.compile(r"c->x\[(\d+)\]")
+_MENTION_V = re.compile(r"c->vreg\[(\d+)\]")
+
+
+def vfx_cut_reads(lines):
+    """the registers the cut statements read before the first statement that writes them whole (one statement a line,
+    the lift's form): a register mentioned in a statement more often than it is written there is read there; a partial
+    write (a memcpy into it) without a whole write in the same statement counts as a read"""
+    written, read = set(), set()
+    for st in lines.splitlines():
+        st = _FF_UNDO.sub("", _FF_SAVE.sub("", st))
+        wx = _WRITE_X.findall(st)
+        whole = [m for p in _WHOLE_V for m in p.findall(st)]
+        part = _PART_V.findall(st)
+        for x in set(_MENTION_X.findall(st)):
+            if "x" + x not in written and _MENTION_X.findall(st).count(x) > wx.count(x):
+                read.add("x" + x)
+        for v in set(_MENTION_V.findall(st)):
+            nw = sum(2 if "&c->vreg" in p.pattern else 1 for p in _WHOLE_V for m in p.findall(st) if m == v) + part.count(v)
+            if "v" + v not in written and (_MENTION_V.findall(st).count(v) > nw or (v in part and v not in whole)):
+                read.add("v" + v)
+        written |= {"x" + x for x in wx} | {"v" + v for v in whole}
+    return read
+VFX_DECLS = {a: "void f_%s(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_%s(Ctx *c, A64Fn lifted);\n" % (a, a)
+             for a in VFX_FUNCS}   # (the function itself declared too: main's build may cut a giant one into pieces before it)
+VFX_DECLS["8125f0e0"] = ("void f_8125f0e0(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_8125f0e0(Ctx *c, A64Fn lifted, A64Fn rows);\n"
+                         "static void vfx_lifted_rows_8125f840(Ctx *__restrict A64_NOESC c);\n")
+VFX_DECLS["8128b800"] = ("void f_8128b800(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_8128b800(Ctx *c, A64Fn lifted, A64Fn block);\n"
+                         "static void vfx_lifted_block_8128ba20(Ctx *__restrict A64_NOESC c);\n")
+
+
+def vfx_cut_ok(lines, not_re, reads):
+    """a cut's lines are a block of their own: none of the constructs not_re names, every goto to a fast-float region's
+    label (L_ff_...) defined in the lines, the braces balanced, and the registers read before written exactly reads.
+    A fast-float region's saves and undo are left out of the constructs' test: the undo puts each register back from
+    its own save (SP among them), which is no write of the block's"""
+    if not lines.strip() or not_re.search(_FF_UNDO.sub("", _FF_SAVE.sub("", lines))):
+        return False
+    labels = set(_FF_LABEL.findall(lines))
+    if any(g not in labels for g in _FF_GOTO.findall(lines)) or lines.count("{") != lines.count("}"):
+        return False
+    return vfx_cut_reads(lines) == reads
+
+
+def vfx_cut_rows(body):
+    """the lift's statements of the matrix block 0x8125f840..0x8125fad8 in f_8125f0e0's text (body): the lines after the
+    statement that calls f_81260460, up to the block's "goto L_8125ff28;". None unless there is exactly one such call
+    and the lines are a block of their own (vfx_cut_ok): no label, branch, return, call of a guest function, poll, or
+    use of x29 / x30 / SP, but for main's fast-float region around the block (nx2/fastfp.py: its saves, its fast path's
+    goto to its own label at its end, its undo, then the exact statements); the block uses x20, x24, scratch registers
+    and memory only (the host runs it for its twin as well)"""
+    calls = list(VFX_BLOCK_AFTER.finditer(body))
+    if len(calls) != 1:
+        return None
+    at = calls[0].end()
+    end = body.find(VFX_BLOCK_END, at)
+    if end < 0:
+        return None
+    lines = body[at:end]
+    return lines if vfx_cut_ok(lines, VFX_ROWS_NOT, VFX_CUT_READS["8125f0e0"]) else None
+
+
+def vfx_cut_emission(body):
+    """the lift's statements of f_8128b800's rotation block 0x8128ba20..0x8128bc54 in its text (body): the lines after the
+    statement that calls f_8003c3e0, up to the line that calls f_812618c0. None unless there is exactly one of each, in
+    that order, the lines are straight-line code (no label, branch, return, guest call, poll, write of x29 / x30 / SP;
+    the block reads SP: its frame) and they read exactly the registers host/vfx_emission.c sets before it runs them"""
+    a, b = list(VFX_EMISSION_AFTER.finditer(body)), list(VFX_EMISSION_END.finditer(body))
+    if len(a) != 1 or len(b) != 1 or b[0].start() < a[0].end():
+        return None
+    lines = body[a[0].end():b[0].start()]
+    return lines if vfx_cut_ok(lines, VFX_EMISSION_NOT, VFX_CUT_READS["8128b800"]) else None
+
+
+def patch_vfx(source):
+    """The particle routines on the host (host/oot_vfx.c, host/vfx_kernels.c, host/vfx_create.c, host/vfx_emitter.c),
+    HOS_NATIVE_VFX:
+    - f_81281850 (the gravity module's step), f_81260600 (an emitter's buffer update and draw constants), f_812eed00 and
+      f_812ef8c0 (the effect resources' u16 placement arrays and entry arrays), f_8127a980 (the initial-velocity module's
+      emit callback) return at once when their hos_vfx_<address> did the call;
+    - f_8125f0e0 (the emitter update) and f_8128b800 (an emitter's emission step) likewise, each hook handed the lift's
+      own statements of a block as a function of their own (vfx_lifted_rows_8125f840, vfx_lifted_block_8128ba20, cut
+      from the function's text, declared static above and put after it: the host runs them when its kernel does not
+      take the block). Only
+      when the cut is straight-line code and reads exactly the registers the host sets (vfx_cut_rows, vfx_cut_emission,
+      vfx_cut_reads).
+    With HOS_NATIVE_VFX off, or for anything the host does not take, the code runs as lifted.
+    (the text, the number of places done: one each), or None when it holds none of the functions"""
+    found = 0
+    for a in VFX_FUNCS:
+        head = VFX_HEAD % a
+        start = source.find(head)
+        if start < 0:
+            continue
+        found += 1
+        call = VFX_CALL % (a, a)
+        if call in source:   # (made before: a lift patched again)
+            continue
+        at = start + len(head)
+        source = (source[:at] + call + source[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + VFX_DECLS[a], 1)
+    for key, head, call, cut, cut_head in VFX_CUTS:
+        start = source.find(head)
+        if start < 0:
+            continue
+        end = source.find("\n}", start)
+        body = source[start:end]
+        if call in body:
+            found += 1
+            continue
+        lines = cut(body)
+        if lines is not None:   # (the cut function AFTER the function: nx2/guest_locals.py's check_patched counts the text
+            # from a function's head to the next head as that function's, and this one keeps its context; before it, the
+            # cut would count as the previous function's, which may have locals. Declared static with the others above.)
+            at = start + len(head)
+            source = (source[:start] + head + call + source[at:end] + "\n}\n\n" + cut_head + lines + "}" +
+                      source[end + 2:])
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + VFX_DECLS[key], 1)
+            found += 1
+    return (source, found) if found else None
+
+
+# (the whole routines whose hook is handed the lift's own statements of a block: the key, the function's head, the hook,
+# the cut, the cut function's head)
+VFX_CUTS = (("8125f0e0", VFX_EMITTER, VFX_EMITTER_CALL, vfx_cut_rows, VFX_ROWS_HEAD),
+            ("8128b800", VFX_EMISSION, VFX_EMISSION_CALL, vfx_cut_emission, VFX_EMISSION_HEAD))
 
 TEXT_HEAD = "void f_80b1e140(Ctx *__restrict A64_NOESC c) {"
 # (the letters' block: past the early returns, the auto-advance timer and the hidden / no-text checks; reached once a call)
@@ -1630,6 +1805,12 @@ def patch_file(s, name, protect_hearts=False):
             lines.append("oot_patches: the zstd whole-buffer decode's host hook in " + name)
         out = zf
         counts["zstd frames hook"] += 1
+    vfx = patch_vfx(out) if protect_hearts else None
+    if vfx is not None:
+        if vfx[0] != out:
+            lines.append("oot_patches: the particle routines' host hooks in " + name)
+        out = vfx[0]
+        counts["particle hooks"] += vfx[1]
     layout = patch_text_layout(out) if protect_hearts else None
     if layout is not None:
         out = layout
@@ -1891,6 +2072,9 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
+    if protect_hearts and total["particle hooks"] != len(VFX_FUNCS) + len(VFX_CUTS):   # (HOS_NATIVE_VFX: the others then run as lifted)
+        print("oot_patches: WARNING: the particle routines' places were found %d times, not %d" % (total["particle hooks"],
+                                                                                                    len(VFX_FUNCS) + len(VFX_CUTS)))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

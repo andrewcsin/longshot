@@ -226,23 +226,25 @@ static Obj *obj(uint64_t key, int kind) {
 /* obj without the checkpoint, for lookups under a host lock: a checkpoint there can give the core up and wait for one
    while the lock is held, and a thread that holds a core can then block on that lock (wait_any's scan under mw_lock vs
    poke_multiwait: a stall until the 250 ms vcore escape) */
-/* (longshot) HOS_OBJ_CACHE=<entries> (opt-in): the per-thread cache with that many entries (256 to 65536, rounded up to a
-   power of two), made on the heap at the thread's first lookup, instead of the fixed 1024; and a log line every 10 s with
-   its lookups and misses. OoT's f_80364080 (under the graphics front end's record pass, 0x806602e0) searches a table whose
-   every slot has its own mutex, locking and unlocking each slot it passes: a search over more slots than the cache holds
-   misses at every step, and obj_lookup was ~80 % of that function's time on the main thread and 2 % of the main thread's
-   samples in the Market (RTX 3090, 5900X). Four ways a set (a set is one 64-byte line), the oldest way replaced, and the set
-   chosen by a mixing hash: the fixed cache's multiply-and-shift sends mutexes at a power-of-two stride (an array of slots)
-   to few entries, and even 16384 entries of it missed 1,880 of a 4,000-slot walk at a 0x80 stride every pass
-   (tests/test_obj_cache_size.py). Unset or not a number: the fixed cache, as before. A thread that ends leaves its cache
-   (entries x 16 bytes); the log line counts the caches made. What obj_nockpt reaches runs under mw_lock in WaitAny's scan
-   (tests/test_multiwait_wake.py: only calls that keep the core): the counting is the thread's own there, and the sums
-   and the log line are made by obj() (obj_cache_flush), which no lock holder calls */
+/* (longshot) HOS_OBJ_CACHE=<entries> (16384 when unset): the per-thread cache with that many entries (256 to 65536,
+   rounded up to a power of two), made on the heap at the thread's first lookup, instead of the fixed 1024; and a log
+   line every 10 s with its lookups and misses. OoT's f_80364080 (under the graphics front end's record pass,
+   0x806602e0) searches a table whose every slot has its own mutex, locking and unlocking each slot it passes: a search
+   over more slots than the cache holds misses at every step, and obj_lookup was ~80 % of that function's time on the
+   main thread and 2 % of the main thread's samples in the Market (RTX 3090, 5900X). Four ways a set (a set is one
+   64-byte line), the oldest way replaced, and the set chosen by a mixing hash: the fixed cache's multiply-and-shift
+   sends mutexes at a power-of-two stride (an array of slots) to few entries, and even 16384 entries of it missed 1,880
+   of a 4,000-slot walk at a 0x80 stride every pass (tests/test_obj_cache_size.py). Unset, empty or not a number: 16384;
+   HOS_OBJ_CACHE=0: the fixed cache, as before. A thread that ends leaves its cache (entries x 16 bytes); the log line
+   counts the caches made. What obj_nockpt reaches runs under mw_lock in WaitAny's scan (tests/test_multiwait_wake.py:
+   only calls that keep the core): the counting is the thread's own there, and the sums and the log line are made by
+   obj() (obj_cache_flush), which no lock holder calls */
 static int obj_cache_entries(const char *v) {
+    enum { OBJ_CACHE_DEFAULT = 16384 };   /* (unset: the size the Market's walk fits in, measured) */
     long n = 0;
-    if (!v || !*v) return 0;
+    if (!v || !*v) return OBJ_CACHE_DEFAULT;
     for (const char *p = v; *p; p++) {
-        if (*p < '0' || *p > '9') return 0;
+        if (*p < '0' || *p > '9') return OBJ_CACHE_DEFAULT;
         if (n < 1000000) n = n * 10 + (*p - '0');
     }
     if (n <= 0) return 0;

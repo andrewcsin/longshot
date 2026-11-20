@@ -1,14 +1,14 @@
 """The per-thread cache in front of the sync objects' table, sized by HOS_OBJ_CACHE (host/nn_os_sync.c obj_cache_entries,
-obj_lookup_cached, obj_nockpt; opt-in).
+obj_lookup_cached, obj_nockpt; 16384 entries unless HOS_OBJ_CACHE says otherwise).
 
 Compiles the real object table (find_locked, bury_locked, find_dead_locked, insert_locked, find_unlocked, obj_lookup),
 the cache and obj_nockpt from host/nn_os_sync.c with a single-threaded harness (the SRW locks and the clock stubbed;
 obj_lookup counted). Checks:
 
-- obj_cache_entries: unset, empty, not a number, 0 or negative is 0 (the fixed cache); otherwise 256 to 65536, rounded up
+- obj_cache_entries: unset, empty or not a number is 16384; 0 is 0 (the fixed cache); otherwise 256 to 65536, rounded up
   to a power of two;
-- unset, a thread that walks 4,000 objects (a table whose slots each have a mutex, as OoT's f_80364080 searches one) keeps
-  missing in the fixed 1024-entry cache pass after pass; with HOS_OBJ_CACHE=16384 the passes after the first miss under 2 % (47 of 4,000
+- with HOS_OBJ_CACHE=0, a thread that walks 4,000 objects (a table whose slots each have a mutex, as OoT's f_80364080 searches one) keeps
+  missing in the fixed 1024-entry cache pass after pass; unset (16384) the passes after the first miss under 2 % (47 of 4,000
   here: the sets that hold five of the walk's slots); with HOS_OBJ_CACHE=256 they miss again (the size is honoured);
 - with the cache sized, an entry is not used once its object belongs to another address or kind (re-initialized as
   another kind, buried, its spare taken by another address): every lookup still returns the table's object for that
@@ -17,7 +17,7 @@ obj_lookup counted). Checks:
   obj_cache_flush as obj() calls it (nothing obj_nockpt reaches logs: it runs under mw_lock, test_multiwait_wake.py).
 
 `--bench` prints a micro-benchmark (not a frame rate): ns per lookup for that 4,000-object walk among 60,000 objects, with
-the fixed cache and with HOS_OBJ_CACHE=4096, 16384 and 65536.
+the fixed cache (HOS_OBJ_CACHE=0) and with 4096, 16384 and 65536 entries.
 
 python -I -B tests/test_obj_cache_size.py [--cc clang] [--bench]
 """
@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "check";
     const char *size = getenv("HOS_OBJ_CACHE");
     if (!strcmp(mode, "entries")) {
-        struct { const char *v; int want; } cases[] = {{NULL, 0}, {"", 0}, {"x", 0}, {"0", 0}, {"-5", 0}, {"12abc", 0},
+        struct { const char *v; int want; } cases[] = {{NULL, 16384}, {"", 16384}, {"x", 16384}, {"0", 0}, {"-5", 16384}, {"12abc", 16384},
             {"1", 256}, {"256", 256}, {"1000", 1024}, {"1024", 1024}, {"16384", 16384}, {"16385", 32768}, {"100000", 65536}};
         for (size_t i = 0; i < sizeof cases / sizeof *cases; i++)
             if (obj_cache_entries(cases[i].v) != cases[i].want) {
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     }
     const long last_pass = lookups_made - before;
     const int entries = obj_cache_entries(size);
-    if (!entries) require(last_pass > SLOTS / 2, "unset: the fixed cache misses a 4,000-object walk pass after pass");
+    if (!entries) require(last_pass > SLOTS / 2, "=0: the fixed cache misses a 4,000-object walk pass after pass");
     else if (entries >= 16384) require(last_pass <= SLOTS / 50, "sized: the walk's later passes miss under 2 %");
     else require(last_pass > SLOTS / 2, "a cache smaller than the walk misses again: the size is honoured");
     /* objects changing under the cache: compared with the table itself */
@@ -213,8 +213,8 @@ def main():
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture does not build")
-        runs = [("entries", None)] + ([("bench", v) for v in (None, "4096", "16384", "65536")] if a.bench else
-                                      [("check", v) for v in (None, "16384", "256")])
+        runs = [("entries", None)] + ([("bench", v) for v in ("0", "4096", None, "65536")] if a.bench else
+                                      [("check", v) for v in (None, "0", "256")])
         for mode, value in runs:
             env = dict(os.environ)
             env.pop("HOS_OBJ_CACHE", None)
@@ -225,7 +225,7 @@ def main():
             sys.stdout.write(r.stdout)
             if r.returncode:
                 sys.stderr.write(r.stderr)
-                raise SystemExit("FAIL: %s with HOS_OBJ_CACHE %s" % (mode, value or "unset"))
+                raise SystemExit("FAIL: %s with HOS_OBJ_CACHE %s" % (mode, "=" + value if value else "unset"))
     print("ok: test_obj_cache_size")
 
 

@@ -587,6 +587,15 @@ NGX_MSVC_RT = "vk_ngx_msvc_rt.cpp"
 # it; the camera jitter it needs is in every build: nx2/oot_jitter.py). A Linux build with it compiles the back end from the
 # headers the AppImage carries (FSR_HEADERS, which make_game.py's Linux check looks for before the game is read)
 FSR = os.environ.get("LONGSHOT_FSR", "") == "1"
+# LONGSHOT_DECK=1 (a build for the Steam Deck LCD's hardware profile: 4 physical / 8 logical VanGogh): host/hos_thread.c
+# lets a guest thread take a virtual core from any holder, whatever its priority, after 30 ms of waiting instead of
+# Horizon's 1 s. The Deck is where the game's six cores really do share four physical ones, so waits of tens of ms are
+# the normal case rather than a sign of a bug, and the actor-reveal threads that wait the whole 1 s stutter every camera
+# turn (measured 2x2 on an LCD Deck, Castle Town market, full-speed turns: waits over 20 ms 16,237 to 5,732 ms a boot,
+# idle frames over 50 ms 41% to 23%, no escapes in either arm; https://git.magicbean.dev/MagicBeanDev/Longshot/issues/1477).
+# HOS_VCORE_STARVE_US overrides either way. Unset: the 1 s Horizon rule, as everywhere.
+DECK = os.environ.get("LONGSHOT_DECK", "") == "1"
+DECK_FLAGS = ["-DLONGSHOT_DECK=1"] if DECK else []
 # LONGSHOT_TRACY=1 (a developer's build, never a player's: docs/dev/reference/profiling.md, Tracy): the game and the Vulkan back end with
 # the Tracy profiler's zones (host/hos_tracy.h) and Tracy's client (third_party/tracy), compiled into the executable alone,
 # which exports its C API; the back end's module calls that one client. It listens on 127.0.0.1 only and announces nothing
@@ -1872,7 +1881,7 @@ def main():
     # from elsewhere (FFmpeg, dav1d, the system's) is in extras, as before
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
-        (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
+        DECK_FLAGS + (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
     host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()

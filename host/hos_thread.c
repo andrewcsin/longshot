@@ -1882,7 +1882,21 @@ static void vc_acquire(HosThread *t) {
         esc_eq = vc_env_ns("HOS_VCORE_ESCAPE_EQ_US", 2000000);
         esc_better = vc_env_ns("HOS_VCORE_ESCAPE_US", 2000000);
         slice = vc_env_ns("HOS_VCORE_SLICE_US", 2000);
+        /* (longshot: Deck builds, LONGSHOT_DECK=1 in the builder's environment) The time after which a waiter may
+           take a core from any holder, whatever its priority. Horizon's rule and its 1 s default stand everywhere
+           else, and HOS_VCORE_STARVE_US overrides both. On the Steam Deck LCD (AMD VanGogh) the game's six cores
+           share four physical ones even after the replay's reserved core, so a wait of tens of ms for a core is the
+           normal case, not a sign of a bug, and the game's actor threads (PreActorModelCompose and the rest) wait
+           out the whole 1 s at every camera turn: the Castle Town market logged 16 s of waits over 20 ms a boot,
+           with 1000 ms waits on the threads the turn's reveals wait for. 30 ms measured on the Deck (the same
+           executable, the two thresholds 2x2 counterbalanced, Angela's market save, full-speed turns): those waits
+           16,237 to 5,732 ms a boot, idle frames over 50 ms 41% to 23%, no escape (two threads on one core, #1929)
+           in either arm. (issue #1477) */
+#ifdef LONGSHOT_DECK
+        starve = vc_env_ns("HOS_VCORE_STARVE_US", 30000);
+#else
         starve = vc_env_ns("HOS_VCORE_STARVE_US", 1000000);
+#endif
     }
     AcquireSRWLockExclusive(&vc_lock);
     vc_st.takes++;

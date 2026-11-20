@@ -60,7 +60,7 @@ static int64_t hos_now_ns(void) { return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-static int escapes_logged, hos_fps_timing;
+static int escapes_logged;
 static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
@@ -68,6 +68,15 @@ static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
 static int sleeps;
 static void (*on_sleep)(void);   /* (what the other threads do during one look: only the test sets it) */
+/* (the starved time the code under test uses: its own default, mirrored here for the timing checks; the Deck build's
+   LONGSHOT_DECK default is 30 ms, and HOS_VCORE_STARVE_US overrides both) */
+#ifdef LONGSHOT_DECK
+static int starve_ms = 30;
+static int order_ms = 10;    /* (the "before the starved time" releases: a third of it, under either default) */
+#else
+static int starve_ms = 1000;
+static int order_ms = 300;
+#endif
 /* (no other thread runs here, except what on_sleep does: a wait for a core lets the clock go on, 1 ms a look, as the real one
    times out) */
 static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
@@ -128,20 +137,20 @@ static void checkpoint(void) {
 }
 /* before the starved time the better waiter still gets the core: one release at look 300, one at 301 */
 static void order(void) {
-    if (sleeps == 300) vc_release(vc_owner[1]), picked_better = vc_owner[1] == &sb;
-    else if (sleeps == 301 && vc_owner[1] == &sb) vc_release(&sb);
+    if (sleeps == order_ms) vc_release(vc_owner[1]), picked_better = vc_owner[1] == &sb;
+    else if (sleeps == order_ms + 1 && vc_owner[1] == &sb) vc_release(&sb);
 }
 static void starvation(int off) {
     reset(2);   /* better threads take the core in turns */
     vc_take(&sa, 1), enqueue(&sb);
     on_sleep = take_turns;
     hos_vcore_back();
-    check(replaced > 100, "the better threads took the core in turns while sw waited");
+    check(replaced > starve_ms / 10, "the better threads took the core in turns while sw waited");
     if (off) {
         check(escapes_logged == 1 && !sw.vc_held && sleeps > 2000, "turn taking: without the boost sw escapes after 2 s");
     } else {
         check(escapes_logged == 0 && sw.vc_held == 2, "turn taking: the starved thread gets the core, no escape");
-        check(sleeps > 1000 && sleeps < 1100, "and not before it has waited 1 s");
+        check(sleeps > starve_ms && sleeps < starve_ms + 100, "and not before it has waited the starved time");
     }
 
     reset(3);   /* a better thread runs on, and answers a request at its checkpoints */
@@ -152,7 +161,7 @@ static void starvation(int off) {
         check(escapes_logged == 1 && !sw.vc_held && sa.vc_held == 2, "holder runs on: without the boost sw escapes");
     } else {
         check(escapes_logged == 0 && sw.vc_held == 2, "a holder that runs on gives the core to the starved thread");
-        check(sa.vc_held == 1 && sleeps > 1000 && sleeps < 1100, "and takes the other core after it, not before 1 s");
+        check(sa.vc_held == 1 && sleeps > starve_ms && sleeps < starve_ms + 100, "and takes the other core after it, not before the starved time");
     }
 
     reset(2);   /* before the starved time nothing changes: the better waiter first */
@@ -257,18 +266,26 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vcore-escape-") as temporary:
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
-        exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
-                       timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
-                             env={**os.environ, "HOS_VCORE_STARVE_US": "0"})
-        print(old.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("a starved thread escapes, or an escaped thread does not take a core again (issues 262, 1929)")
-        if old.returncode or "ok" not in old.stdout:
-            raise SystemExit("with HOS_VCORE_STARVE_US=0 the fixture no longer shows the old escape (issue 262)")
+        def build(exe_name, deck):
+            exe = folder / (exe_name + (".exe" if os.name == "nt" else ""))
+            subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H,
+                            *(["-DLONGSHOT_DECK=1"] if deck else []),
+                            str(folder / "fixture.cpp"), "-o", str(exe)], check=True, timeout=120)
+            return exe
+        for deck in (False, True):
+            exe = build("fixture-deck" if deck else "fixture", deck)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            print(result.stdout, end="")
+            old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
+                                 env={**os.environ, "HOS_VCORE_STARVE_US": "0"})
+            print(old.stdout, end="")
+            who = "Deck (30 ms default)" if deck else "default (1 s)"
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit(f"with the {who} profile, a starved thread escapes or an escaped thread does not "
+                                 "take a core again (issues 262, 1929, #1477)")
+            if old.returncode or "ok" not in old.stdout:
+                raise SystemExit(f"with the {who} profile and HOS_VCORE_STARVE_US=0 the fixture no longer shows "
+                                 "the old escape (issue 262)")
 
 
 if __name__ == "__main__":

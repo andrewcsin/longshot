@@ -123,6 +123,15 @@ def png(w, h, rgba):
             chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def ktx2(w, h, vk_format, pixels, supercompression=0):
+    """A KTX 2.0 file of one level (host/ktx2_decode.h): the header, the index, the level index, then the pixels"""
+    head = bytes([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A])
+    head += struct.pack("<9I", vk_format, 1, w, h, 0, 0, 1, 1, supercompression)
+    head += struct.pack("<4I2Q", 0, 0, 0, 0, 0, 0)
+    at = len(head) + 24
+    return head + struct.pack("<3Q", at, len(pixels), len(pixels)) + pixels
+
+
 def put(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -143,6 +152,7 @@ def main():
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-Wall", "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"),
                         "-I", str(ROOT / "third_party" / "miniz"), *MINIZ_FLAGS, str(tmp / "main.c"),
                         str(ROOT / "host" / "texture_packs.c"), str(ROOT / "host" / "png_decode.c"),
+                        str(ROOT / "host" / "ktx2_decode.c"),
                         str(ROOT / "third_party" / "miniz" / "miniz.c"), str(ROOT / "host" / "posix" / "win32_posix.c"),
                         "-o", str(exe), "-lpthread", "-ldl"], check=True)
         rom, game, cache = tmp / "romfs", tmp / "game", tmp / "game" / "modcache"
@@ -160,6 +170,9 @@ def main():
         put(hd / "textures" / "readme.txt", b"not an image")
         later = tmp / "mods" / "later"
         put(later / "textures" / "Tex" / "Rock_B_Nrm" / "Rock_B_Nrm.png", blue)
+        # (KTX2: B8G8R8A8 1x2 wins hd's PNG; a BC7 file and a supercompressed one are refused, saying why)
+        put(later / "textures" / "Grass_A_Alb.ktx2", ktx2(1, 2, 44, bytes([10, 20, 30, 40, 50, 60, 70, 80])))
+        put(tmp / "mods" / "bad" / "textures" / "Grass_A_Alb.ktx2", ktx2(4, 4, 145, bytes(16)))
         put(later / "textures" / "UI" / "Layout" / "Common" / "Btn_A.png", b"\x89PNG\r\n\x1a\nbroken")
         put(tmp / "mods" / "nofolder" / "mod.json", b"{}")
 
@@ -183,15 +196,20 @@ def main():
         theirs = (other / "modcache" / "texture_index.txt").read_text(encoding="utf-8").splitlines()
         if ours[:1] + ours[2:] != theirs[:1] + theirs[2:]:
             fail("the host's index and nx2/texture_index.py's differ:\n%s\n--\n%s" % ("\n".join(ours), "\n".join(theirs)))
-        got = {}
+        got, sums = {}, {}
         for line in out.splitlines():
             if line.startswith("replacement: "):
-                h, s, size, name, mod, dims, _ = line.split()[1:]
+                h, s, size, name, mod, dims, sums[name] = line.split()[1:]
                 got[name] = (int(h, 16), int(s, 16), int(size), mod, dims)
-        want = {"Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb": ("a/hd", "2x2"), "UI/Other.bntx.zs:Shared_Name": ("a/hd", "2x2"),
+        want = {"Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb": ("c/later", "1x2"), "UI/Other.bntx.zs:Shared_Name": ("a/hd", "2x2"),
                 "Tex/Rock_B_Nrm.bntx.zs:Rock_B_Nrm": ("c/later", "4x1"), "UI/Layout/Common.bntx.zs:Btn_A": ("c/later", "0x0")}
         if {k: (v[3], v[4]) for k, v in got.items()} != want:
             fail("the replacements: %r" % got, out)
+        acc = 0
+        for b in (30, 20, 10, 40, 70, 60, 50, 80):   # (the KTX2's B8G8R8A8 pixels as RGBA)
+            acc = (acc * 31 + b) & 0xFFFFFFFF
+        if sums["Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb"] != "%08x" % acc:
+            fail("a KTX2 image's B8G8R8A8 pixels are not handed over as RGBA", out)
         for label, (h, s, size, _, _) in got.items():
             rel, name = label.split(":")
             d = [t for t in ti.GAME[rel] if t[0] == name][0][1]
@@ -201,6 +219,7 @@ def main():
                     "textures/Nothing_Like_It.png is not used: the game has no such texture",
                     "textures/UI/Layout/Common/Arr.png is not used: Arr is an array",
                     "c/later's Tex/Rock_B_Nrm.bntx.zs:Rock_B_Nrm takes the place of a/hd's",
+                    "c/later's Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb takes the place of a/hd's",
                     "d/nofolder asks for gfx.textures but has no textures folder",
                     "texture packs: c/later: ",
                     "4 textures replaced (0 known from the last start)"):
@@ -225,6 +244,10 @@ def main():
         out6 = start("a/hd=%s" % hd)
         if "the game's files changed: making the texture index" not in out6:
             fail("a RomFS folder's time changed: the index is made again", out6)
+        # ---- KTX2 formats not taken: refused at the decode, saying why, the game's own texture drawn ----
+        out5 = start("e/bad=%s" % (tmp / "mods" / "bad"))
+        if "a KTX2 format that is not taken (BC, ASTC, 16-bit or float)" not in out5:
+            fail("a BC7 KTX2 image is refused with its reason", out5)
         # ---- no pack: nothing read, not even the index ----
         (cache / "texture_index.txt").unlink()
         out4 = start("b/nopermission")

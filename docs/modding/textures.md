@@ -6,7 +6,8 @@ the endless loading screens that oversized RomFS textures do, and your images ar
 
 > **Where this stands.** Longshot reads texture packs and the renderer replaces textures at upload, but no game run has
 > confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
-> images only; KTX2 and upscale recipes come later.
+> or uncompressed KTX2 images; a pack may also carry a [render-target recipe](#recipes). Upscale recipes run by the
+> launcher (a model applied to your own dump) come later.
 
 - [What a pack is](#what-a-pack-is)
 - [Naming the game's textures](#naming-the-games-textures)
@@ -14,6 +15,7 @@ the endless loading screens that oversized RomFS textures do, and your images ar
 - [What can and cannot be replaced](#what-can-and-cannot-be-replaced)
 - [Two packs, one texture](#two-packs-one-texture)
 - [If a texture is not replaced](#if-a-texture-is-not-replaced)
+- [Recipes](#recipes)
 - [How it works](#how-it-works)
 
 ## What a pack is
@@ -84,6 +86,11 @@ normal map, `_Rgh` roughness, `_AO` ambient occlusion.
 - **PNG**, any resolution up to 8192 on a side, not interlaced. Every PNG colour type and bit depth is read (greyscale,
   palette, RGB, with or without alpha, 1 to 16 bits; 16-bit channels keep their high byte, and a 16-bit image is at most
   4096 on a side). At most 64 MB a file.
+- **KTX2** (`textures/<name>.ktx2`, named as a PNG is), uncompressed 8-bit only: `R8`, `R8G8`, `R8G8B8`, `B8G8R8`,
+  `R8G8B8A8` or `B8G8R8A8`, `UNORM` or `SRGB` (either is read as the game's texture's colour space, below), one 2D image,
+  no supercompression. Its first level is read and the renderer makes the rest, as for a PNG. Basis Universal, BC and
+  ASTC blocks, Zstandard or ZLIB supercompression, 16-bit and float formats are refused, the log saying which. (BC kept
+  as BC, with the file's own levels, needs an upload path of its own in the renderer: later.)
 - **Any size.** The image does not need the game texture's size or shape: the renderer samples it in its place, with its
   own full chain of mip levels made from your image. Keep the aspect ratio of the texture you replace, or it is stretched.
 - **The channels are the texture's channels.** Red, green, blue and alpha go where the game's texture has them, and the
@@ -131,7 +138,31 @@ folder> --romfs <romfs>` reports how many uploads the index knows and whether th
 
 `RX_VK_TEX_PACKS=0` draws the game's own textures with packs on, to compare.
 
+## Recipes
+
+A mod that asks for `gfx.textures` may also carry a **recipe**: `recipe.json` beside its `mod.json`, saying how large the
+renderer draws some of the game's own pictures. It is data, and it may be all the mod has (no `textures/` folder).
+
+```json
+{ "renderTargets": { "sunShadow": 2 } }
+```
+
+| Target | What it is | Sizes | Its setting |
+|---|---|---|---|
+| `sunShadow` | The sun's shadow maps (its cascades) | 1 (1600 a side, the console's), 1.375 (2200), 1.92 (3072) | Graphics, Shadow resolution |
+
+- **Only targets the renderer already sizes** for a setting of its own are on the list, and a recipe only picks one of the
+  sizes that setting has: the scale asked is taken as the largest size not more than it (5% over is taken: `2` gives
+  3072). A scale below 1 or past 4, or a target not on the list, is left out, the log saying why.
+- **The player's setting wins.** The recipe stands in for the setting's Auto: a player who chose a size gets that size.
+- **Two mods, one target**: the later in the mod list wins, and the log names both.
+- More video memory: 3072 is about 113 MB against 1600's 31 MB.
+
+The log's line: `recipes: <mod>: sunShadow at 3072 (scale 2 asked) where its setting is Auto`.
+
 ## How it works
 
 For Longshot's developers: [design.md, section 15](../dev/reference/architecture.md#texture-packs-replace-at-upload) has the renderer's
-rules, `host/texture_packs.c` the pack's side and `nx2/texture_index.py` the index.
+rules, `host/texture_packs.c` the pack's side (`host/ktx2_decode.c` its KTX2 images) and `nx2/texture_index.py` the
+index; recipes are `host/modapi/recipes.c` over the renderer's list in `gpu/vk/mod_gfx.h`
+([architecture: render-target recipes](../dev/reference/architecture.md#render-target-recipes)).

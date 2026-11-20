@@ -17,7 +17,15 @@
 
 #define BCDEC_IMPLEMENTATION
 #define BCDEC_STATIC
+/* (bcdec is vendored unmodified: its static BC6H functions go unused here, since BC6H is refused) */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "../../third_party/bcdec/bcdec.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace {
 

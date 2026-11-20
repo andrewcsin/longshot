@@ -80,5 +80,8 @@ int modnet_define(ModRt *m, JSValueConst native);
 void modnet_frame(void);
 /* m is going: its connections closed, its grant withdrawn */
 void modnet_gone(ModRt *m);
+/* At the game's close (host/hos_relaunch.c hos_close_finish): the link closed and the engine's threads ended, at most 2 s
+   (host/broker_net.h bnet_shutdown). Nothing when no mod used the network */
+void modnet_shutdown(void);
 /* Whether longshot/net can work here (has("net")) */
 int modnet_available(void);

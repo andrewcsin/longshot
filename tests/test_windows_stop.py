@@ -52,6 +52,7 @@ void hos_pad_speaker_shutdown(void) { assert(order == 1); speaker_closed++; }   
 static void hos_log_flush(void) { assert(order == 2); order = 3; }
 void hos_crash_clean_end(void) { assert(order == 3); order = 4; clean_ends++; }
 void hos_fs_wait_writes(void) { assert(order == 1); }
+void modnet_shutdown(void) { assert(order == 1); }   /* (host/modapi/net.c: the mods' network, after the files) */
 void hos_input_movie_close(void) { assert(order == 1); }   /* (an input recording's end, before the log's flush) */
 void hos_ab_end(void) { assert(order == 2); }   /* (host/hos_ab.c: the A/B's sums after the close work, before the flush) */
 static void relaunch(void) { assert(order == 4); restarted++; }

@@ -42,6 +42,7 @@ typedef struct NetMod {
 static BNetLink *link_;
 static int64_t retry_at;   /* (hos_now_ns) when the link may be opened again after it failed or the engine went */
 #define NET_RETRY_NS 10000000000LL
+static int ever_opened;    /* a link was opened this run: modnet_shutdown has engine threads to wait for */
 static Conn *conns;
 static NetMod *nmods;
 static uint32_t next_conn, next_mod;
@@ -88,6 +89,7 @@ static void conn_drop(Conn *c) {
 static int ready(ModRt *m, NetMod *n) {
     if (!link_ && hos_now_ns() >= retry_at) {
         link_ = bnet_link_open();
+        if (link_) ever_opened = 1;
         if (!link_) {
             retry_at = hos_now_ns() + NET_RETRY_NS;   /* (asked again at a use 10 s on, not every frame) */
             hos_log_at(MODRT_LOG_WARN, "mods' network: no engine (%s): longshot/net refuses every connection",
@@ -592,6 +594,14 @@ void modnet_frame(void) {
         on_event(&ev);
         bnet_event_free(&ev);
     }
+}
+
+void modnet_shutdown(void) {
+    if (!ever_opened) return;   /* (no mod used the network: nothing started, nothing to stop) */
+    if (link_) bnet_link_close(link_);
+    link_ = NULL;
+    retry_at = (int64_t)1 << 62;   /* (no link opens after this) */
+    if (!bnet_shutdown()) hos_log_at(MODRT_LOG_WARN, "mods' network: the engine's threads did not end within 2 s");
 }
 
 void modnet_gone(ModRt *m) {

@@ -33,9 +33,12 @@
        (spec 7.4: frame, then update, each right after the scripts'), one at a time. Shutdown callbacks are called once, on
        the thread that ends the game normally (the process's exit); a crash calls none.
      - A site callback is called inline, on whatever thread reached the site, while the game's code waits: it must be quick
-       and thread-safe. Only at a serial site of the mod's own sites.toml, reached on the game's main thread, may it change
-       the site's arguments or give the site's answer (site_writable says when); everywhere else they are read-only, the
-       rule of docs/dev/reference/hooks.md#who-may-change-the-outcome.
+       and thread-safe. Only at a serial site, reached on the game's main thread, may it change the site's arguments or give
+       the site's answer (site_writable says when); everywhere else they are read-only, the rule of
+       docs/dev/reference/hooks.md#who-may-change-the-outcome. At a named site, also only as the site's one answerer: the
+       listeners are called after Longshot's own callback and the game services', in the mods' load order, and the first
+       that may answer does (Longshot's own callback where the site has one); the others read, and the clash is in the log
+       and the Mods tab. A replace site is read-only to a listener.
      - Nothing can preempt native code. The game measures each callback and warns in the log, naming the mod, when one runs
        past the script budgets (5 ms a callback, 2 ms a frame).
      - Strings are UTF-8 and NUL-terminated. A pointer the game hands a callback is valid until that callback returns.
@@ -148,18 +151,20 @@ typedef struct LsnApi {
 
     /* ---- hook sites ----
        listen_site: a named site of the game's site table (game/<build>/sites.toml, docs/dev/reference/hooks.md), told
-       each time the game reaches it, before the engine's own callback there (whose answer stands). Read-only.
+       each time the game reaches it, after the engine's own callback there and the game services', in the mods' load
+       order. Read-only, except as the site's answerer at a serial site (above).
        listen_own_site: a site of the mod's own sites.toml (spec 8.3), built into the game: LSN_E_UNKNOWN when the game was
-       not built with it. One listener a site, a script's or native code's */
+       not built with it. One listener an own site, a script's or native code's; a named site takes several */
     LsnStatus (*listen_site)(LsnMod *self, const char *name, LsnSiteFn fn, void *user);
     LsnStatus (*listen_own_site)(LsnMod *self, const char *name, LsnSiteFn fn, void *user);
     const char *(*site_name)(const LsnSite *site);
     uint64_t (*site_reg)(const LsnSite *site, int reg);          /* LSN_REG_*; 0 out of range */
-    /* An own site's argument i (its sites.toml's args, in order), as its type reads from the register (a float's bits in
-       the low 32); how many it has. Named sites have none here: read their registers */
+    /* A site's argument i (its table's args, in order: the mod's sites.toml for an own site, the game's for a named one),
+       as its type reads from the register (a float's bits in the low 32); how many it has */
     int (*site_nargs)(const LsnSite *site);
     uint64_t (*site_arg)(const LsnSite *site, int i);
-    /* 1 when this visit may change the outcome: an own serial site reached on the game's main thread */
+    /* 1 when this visit may change the outcome: a serial site reached on the game's main thread (a named one: as its
+       answerer, and not a replace site) */
     int (*site_writable)(const LsnSite *site);
     LsnStatus (*site_set_arg)(LsnSite *site, int i, uint64_t bits);  /* written back into its register after the callback */
     LsnStatus (*site_answer)(LsnSite *site, int answer);             /* the forms that ask: can_return, branch, allow */

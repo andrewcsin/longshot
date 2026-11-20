@@ -7,6 +7,9 @@
      HOS_VALUE(<ident>, "<name>", <type>, <sym>)   a value a data rule reads (rule sites' `value`): the C variable sym,
                                                    volatile, defined by the feature that owns it; hos_value_set writes it
      HOS_TABLE(<ident>, "<name>", <sym>)           a table a data rule reads: const void *volatile sym; hos_table_publish
+     HOS_VSLOT(<ident>, "<name>")                  a vslot site (a virtual method's slot in a vtable): a flag and a slot as
+                                                   HOS_SITE's, and a thunk the host puts in the game's vtable while the
+                                                   site has a subscriber (nx2/hooks.py place_vslots; off until then)
 
    <ident> is the site's name with each dot an underscore (nx2/hooks.py ident()); the lifted code names hos_site_on_<ident> and
    hos_site_fn_<ident>, so a site in a table with no line here would not link: the lift stops first, naming it

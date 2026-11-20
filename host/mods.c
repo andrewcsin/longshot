@@ -2421,8 +2421,11 @@ static void mod_text(Mod *m) {
                 snprintf(m->note + n, sizeof m->note - n, "%s%s Off until you accept its warning: turn it on to read it.",
                          n ? " " : "", m->code_changed ? "Its native code has changed since you accepted it." :
                          "It brings C or C++ the build compiles for your PC.");
-            else if (m->start_enabled && modrt_native_running(m->id))
-                snprintf(m->note + n, sizeof m->note - n, "%sIts native code runs.", n ? " " : "");
+            else if (m->start_enabled && modrt_native_running(m->id)) {
+                char sites[220];
+                modrt_native_note(m->id, sites, sizeof sites);   /* (a named site where another answers: native.c) */
+                snprintf(m->note + n, sizeof m->note - n, "%sIts native code runs.%s%s", n ? " " : "", sites[0] ? " " : "", sites);
+            }
         }
         if (m->sites) {   /* (the unsafe tier: its own sites, in the same words everywhere) */
             size_t n = strlen(m->detail);

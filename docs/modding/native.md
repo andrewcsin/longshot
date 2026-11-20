@@ -72,8 +72,14 @@ script's `call`); `listen_site` (a named site of the game's table), `listen_own_
 `site_answer`; `mem_read`, `mem_write`; `setting_json`. The header says each one's rules. The ones that matter most:
 
 - Register everything inside the entry. Frame, update and exported functions run on the game's main thread.
-- A site callback runs inline, on whatever thread reached the site: be quick and thread-safe. Only at a serial site of
-  your own `sites.toml`, reached on the main thread, may it change arguments or answer (`site_writable`).
+- A site callback runs inline, on whatever thread reached the site: be quick and thread-safe. Only at a serial site
+  reached on the main thread may it change arguments or answer (`site_writable`): one of your own `sites.toml`, or a named
+  site where your mod is the one answerer. A named site takes several listeners: Longshot's own callback first, then the
+  game services', then the native mods in load order. The first of them that may answer does (Longshot's own callback,
+  where the site has one); a later mod there only reads, and the log and the Mods tab say which site and who answers.
+  `site_nargs` and `site_arg` give a named site's arguments by its table's `args` too. A `replace` site is read-only to a
+  listener (its callback does the instruction's work). Every named site of today's table is a worker site, so there a
+  native listener reads.
 - Nothing can stop native code. The game times each callback and warns in the log, naming your mod, past 5 ms a
   callback or 2 ms a frame.
 - Values to and from the script are JSON's plain data without objects: null, booleans, numbers, strings and arrays (16

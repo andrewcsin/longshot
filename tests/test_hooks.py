@@ -2,7 +2,12 @@
 
   - the site table's reader: a table that follows the format reads; each rule broken stops with the file, the site and
     the rule (unknown keys, names, shapes, a filter off the serial thread, arguments by register and type, the signature's
-    words and masks, offsets, the format and the build); a vslot site reads (the format has it) and stops the lift;
+    words and masks, offsets, the format and the build); a vslot site reads (its vtable, slot and form);
+  - vslot sites against a made-up image and lift: a slot in the module's data, written by a relocation, holding a function
+    the lift found (the one the table names) is placed, and its slot and method go into a64_table.c after the kit's table
+    (the file as the kit writes it with none); a slot in code, without a relocation, holding no function or another one,
+    two sites on one slot, or a host line of the other kind stop the lift, naming the site;
+  - host/game/sites_forms.h is what nx2/hooks.py host_forms() writes from the tables (python -I nx2/hooks.py --host-forms);
   - the repository's tables: each reads with its folder's build id, and every site has its flag and slot in
     host/game/sites.def;
   - the resolver on a made-up code blob: a signature found exactly once resolves; not found, or found twice, stops with
@@ -150,24 +155,121 @@ class Reader(unittest.TestCase):
         self.bad(table(SITE, SITE), "test.step", "taken")
         self.bad(table(SITE, site(name='"test.step"', offset="0xc")), "taken")
 
-    def test_a_vslot_site_reads_and_is_not_placed_yet(self):
-        vslot = '\n[[site]]\nname = "actor.update"\nkind = "vslot"\ndoc = "An actor\'s update"\nvtable = 0x84000000\nslot = 5\n' \
-                'shape = "event"\nthread = "worker"\nargs = ["x0:ptr:actor"]\n'
-        (s,) = hooks.parse_table(table(vslot), "t", BUILD)
-        self.assertEqual((s.kind, s.vtable, s.slot, s.signature), ("vslot", 0x84000000, 5, None))
-        self.bad(table(vslot.replace('"event"', '"filter"').replace('"worker"', '"serial"')), "vslot")
-        self.bad(table(vslot.replace("slot = 5", "slot = -1")), "slot")
-        self.bad(table(vslot.replace("vtable = 0x84000000", "vtable = 0x84000004")), "vtable")
-        self.bad(table(vslot.replace("slot = 5", "slot = 5\nsignature = \"d10043ff\"")), "unknown key", "signature")
+    def test_a_vslot_site_reads(self):
+        (s,) = hooks.parse_table(table(VSLOT), "t", BUILD)
+        self.assertEqual((s.kind, s.vtable, s.slot, s.signature, s.at), ("vslot", 0x84000000, 5, None, "entry"))
+        (s,) = hooks.parse_table(table(VSLOT.replace('slot = 5', 'slot = 5\nat = "return"')), "t", BUILD)
+        self.assertEqual(s.at, "return")
+        self.bad(table(VSLOT.replace('"event"', '"filter"').replace('"worker"', '"serial"')), "vslot")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = -1")), "slot")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = 5000")), "slot", "below")
+        self.bad(table(VSLOT.replace("vtable = 0x84000000", "vtable = 0x84000004")), "vtable")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = 5\nsignature = \"d10043ff\"")), "unknown key", "signature")
+        self.bad(table(VSLOT.replace("slot = 5", 'slot = 5\nat = "after"')), "vslot", "entry, return")
+
+
+VSLOT = '\n[[site]]\nname = "actor.update"\nkind = "vslot"\ndoc = "An actor\'s update"\nvtable = 0x84000000\nslot = 5\n' \
+        'shape = "event"\nthread = "worker"\nargs = ["x0:ptr:actor"]\n'
+VTABLE = 0x84000000
+METHOD = 0x80001000
+
+
+class VModule:
+    """What place_vslots reads of an nx2/image.py module: its name, base, segments (offset, size, ...) and relocations"""
+
+    def __init__(self, relocs):
+        self.name, self.base = "main", 0x80000000
+        self.segments = [(0x0, 0x4000000, 0), (0x4000000, 0x10000, 0), (0x4010000, 0x10000, 0)]   # (code, rodata, data)
+        self.relocs = [{"offset": off, "type": "RELATIVE"} for off in relocs]
+
+
+class VImage:
+    """A relocated image's read() and modules, with the vtable's words"""
+
+    def __init__(self, words, relocs=None, hle=()):
+        self.words = dict(words)
+        self.modules = [VModule(relocs if relocs is not None else [a - 0x80000000 for a in self.words])]
+        self.hooks = {a: "hle" for a in hle}
+
+    def read(self, a, n):
+        return struct.pack("<Q", self.words.get(a, 0))[:n]
+
+
+def vslot_def(d, line='HOS_VSLOT(actor_update, "actor.update")\n'):
+    path = Path(d, "sites.def")
+    path.write_text(line, encoding="utf-8")
+    return str(path)
+
+
+class Vslots(unittest.TestCase):
+    def apply(self, img, funcs, extra="", line='HOS_VSLOT(actor_update, "actor.update")\n'):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, BUILD))
-            Path(d, BUILD, "sites.toml").write_text(table(vslot), encoding="utf-8")
-            sites_def = Path(d, "sites.def")
-            sites_def.write_text('HOS_SITE(actor_update, "actor.update")\n', encoding="utf-8")
+            Path(d, BUILD, "sites.toml").write_text(table(VSLOT.replace("slot = 5", "slot = 5" + extra)), encoding="utf-8")
+            lifter = FakeLifter(funcs)
+            logs = []
+            n = hooks.apply(lifter, img, BUILD, game=d, host_def=vslot_def(d, line), log=logs.append)
+            return lifter, n, logs
+
+    def bad(self, img, funcs, *words, extra="", line='HOS_VSLOT(actor_update, "actor.update")\n'):
+        with self.assertRaises(hooks.ResolveError) as e:
+            self.apply(img, funcs, extra, line)
+        for w in ("actor.update",) + words:
+            self.assertIn(w, str(e.exception))
+
+    def test_placed_and_written_into_the_table(self):
+        at = VTABLE + 8 * 5
+        lifter, n, logs = self.apply(VImage({at: METHOD}), {METHOD: straight(METHOD, 3)}, '\nfunction = "f_80001000"')
+        self.assertEqual(n, 1)
+        self.assertEqual(lifter.site_vslot, {"actor.update": (at, METHOD)})
+        self.assertTrue(any("actor.update vslot" in x and "f_80001000" in x for x in logs), logs)
+        self.assertFalse(getattr(lifter, "site_entry", None) or lifter.after or lifter.no_local, "a vslot site emits no code")
+        text = hooks.vslot_table_c(lifter.site_vslot)
+        self.assertIn('"actor.update"', text)
+        self.assertIn("0x%xULL, 0x%xULL" % (at, METHOD), text)
+        self.assertIn("hos_vslot_resolved(const uint64_t **at)", text)
+        self.assertEqual(hooks.vslot_table_c({}), "")
+
+    def test_the_slot_is_checked(self):
+        at = VTABLE + 8 * 5
+        funcs = {METHOD: straight(METHOD, 3)}
+        self.bad(VImage({at: METHOD}, relocs=[]), funcs, "no relocation")
+        self.bad(VImage({at: METHOD + 0x40}), funcs, "not a function the lift found")
+        self.bad(VImage({at: METHOD}, hle=[METHOD]), funcs, "not a function the lift found")
+        self.bad(VImage({at: METHOD}), funcs, "the table names f_80002000", extra='\nfunction = "f_80002000"')
+        code = VSLOT.replace("vtable = 0x84000000", "vtable = 0x80000100")
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, BUILD))
+            Path(d, BUILD, "sites.toml").write_text(table(code), encoding="utf-8")
             with self.assertRaises(hooks.ResolveError) as e:
-                hooks.apply(FakeLifter({}), None, BUILD, game=d, host_def=str(sites_def), log=lambda *_: None)
-            self.assertIn("actor.update", str(e.exception))
-            self.assertIn("not implemented", str(e.exception))
+                hooks.apply(FakeLifter(funcs), VImage({0x80000100 + 40: METHOD}), BUILD, game=d, host_def=vslot_def(d),
+                            log=lambda *_: None)
+            self.assertIn("not in main's data", str(e.exception))
+        self.bad(VImage({at: METHOD}), funcs, "HOS_VSLOT", line='HOS_SITE(actor_update, "actor.update")\n')
+        two = VSLOT + VSLOT.replace('"actor.update"', '"actor.again"')
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, BUILD))
+            Path(d, BUILD, "sites.toml").write_text(table(two), encoding="utf-8")
+            with self.assertRaises(hooks.ResolveError) as e:
+                hooks.apply(FakeLifter(funcs), VImage({at: METHOD}), BUILD, game=d,
+                            host_def=vslot_def(d, 'HOS_VSLOT(actor_update, "actor.update")\nHOS_VSLOT(actor_again, "actor.again")\n'),
+                            log=lambda *_: None)
+            self.assertIn("one site a slot", str(e.exception))
+
+    def test_a64_table_gets_them_after_the_kits(self):
+        import a64_lift
+        hooks.install()
+        lifter = a64_lift.Lifter.__new__(a64_lift.Lifter)
+        lifter.funcs, lifter.hooks = {METHOD: ({}, set())}, {}
+        with tempfile.TemporaryDirectory() as d:
+            lifter._write_table(d)
+            plain = Path(d, "a64_table.c").read_text(encoding="utf-8")
+            self.assertNotIn("hos_vslot_resolved", plain)
+            lifter.site_vslot = {"actor.update": (VTABLE + 40, METHOD)}
+            lifter._write_table(d)
+            text = Path(d, "a64_table.c").read_text(encoding="utf-8")
+            self.assertTrue(text.startswith(plain), "the kit's table changed")
+            self.assertEqual(text[len(plain):], hooks.vslot_table_c(lifter.site_vslot))
 
 
 class RepositoryTables(unittest.TestCase):
@@ -200,10 +302,17 @@ class RepositoryTables(unittest.TestCase):
         self.assertEqual(sorted(n for n in engine if n not in named), [],
                          "HOS_SITE_ENGINE lines whose site no table has (its hook never placed)")
 
+    def test_the_host_forms_are_current(self):
+        text = (ROOT / "host" / "game" / "sites_forms.h").read_text(encoding="utf-8")
+        self.assertEqual(text, hooks.host_forms(), "host/game/sites_forms.h is not what the tables make: "
+                         "python -I nx2/hooks.py --host-forms")
+        self.assertIn('HOS_SITE_FORM("text.letterStep", HOS_FORM_AFTER, 0, "x19:ptr:anim w9:u32:letters s0:f32:time")', text)
+        self.assertNotIn('"rules.lifeHit"', text, "an inline rule has no callback, so no form line")
+
     def test_the_host_list_names_each_site_once(self):
         text = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
         import re
-        lines = re.findall(r'^HOS_SITE(?:_ENGINE)?\((\w+),\s*"([^"]+)"', text, re.M)
+        lines = re.findall(r'^HOS_(?:SITE(?:_ENGINE)?|VSLOT)\((\w+),\s*"([^"]+)"', text, re.M)
         self.assertEqual(len(lines), len({i for i, _ in lines}))
         for ident, name in lines:
             self.assertRegex(name, hooks.NAME.pattern)

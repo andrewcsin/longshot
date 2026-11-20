@@ -26,6 +26,10 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import test_fpx_sticky as fs  # noqa: E402
 
 SEED = 20261115
+# (the runners' depth: --random is per guest word, and there are 130 of them, so the default 1M is 130M checks per
+# -march, about 6 minutes each on a Ryzen 9 3900X. TBL and EXT treat each byte lane alone: 50,000 states give each
+# word 800,000 index bytes, every value 0-255 about 3,000 times, the edge values far more. Run it alone for the full depth)
+RUN_ALL_ARGS = ["--random", "50000"]
 MARCHES = ("native", "x86-64-v3", "x86-64-v2", "x86-64")
 REGS = ((0, 5, 1), (5, 5, 1), (1, 5, 1), (2, 2, 2), (3, 30, 17))   # (rd, rn, rm)
 

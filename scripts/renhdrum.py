@@ -30,11 +30,12 @@ import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
-import urllib.request
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
+import helpers  # noqa: E402
+from helpers import ROOT  # noqa: E402
+
 SRC = os.path.join(ROOT, "third_party", "renhdrum")
 TARGETS = {"windows": "x86_64-pc-windows-gnullvm", "linux": "x86_64-unknown-linux-gnu"}
 BUILT = {"windows": "renhdrum.dll", "linux": "librenhdrum.so"}   # (cargo's names)
@@ -83,14 +84,6 @@ def shown(path):
 def fail(message):
     print("renhdrum: " + message, file=sys.stderr)
     raise SystemExit(1)
-
-
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 # ---- the file's own headers: no tool, and nothing loaded ----
@@ -176,9 +169,16 @@ def elf_info(data):
         fail("not a usable ELF image (%s)" % e)
 
 
-def problems(data):
-    """What makes the library unusable by host/rumble_renhdrum.c on a player's PC: [] when nothing does"""
-    if data[:4] == b"\x7fELF":
+def problems(data, target=None):
+    """What makes the library unusable by host/rumble_renhdrum.c on a player's PC: [] when nothing does. target (windows,
+    linux): the system it is for, whose format it must be. A Linux library named renhdrum.dll is refused by Windows with a
+    "Bad Image" box at the game's start (0xc000012f): the release once built one, on its Linux runner with no --target"""
+    is_elf = data[:4] == b"\x7fELF"
+    if target == "windows" and is_elf:
+        return ["a Linux (ELF) library, not a Windows DLL (scripts/renhdrum.py build --target windows)"]
+    if target == "linux" and not is_elf:
+        return ["not a Linux (ELF) library (scripts/renhdrum.py build --target linux)"]
+    if is_elf:
         machine, deps, exports = elf_info(data)
         ok_machine, own = 62, SYSTEM_NEEDED   # (EM_X86_64)
     else:
@@ -198,10 +198,12 @@ def cmd_check(a):
         fail("%s is not there (python -I scripts/renhdrum.py build makes it)" % shown(a.file))
     with open(a.file, "rb") as f:
         data = f.read()
+    # (the game's names: renhdrum.dll on Windows, renhdrum.so on Linux)
+    target = {".dll": "windows", ".so": "linux"}.get(os.path.splitext(a.file)[1].lower())
     deps = elf_info(data)[1] if data[:4] == b"\x7fELF" else pe_info(data)[1]
     print("%s: %d bytes, sha256 %s" % (shown(a.file), len(data), hashlib.sha256(data).hexdigest()))
     print("  needs: %s" % (", ".join(sorted(deps)) or "(nothing)"))
-    bad = problems(data)
+    bad = problems(data, target)
     for p in bad:
         print("  " + p)
     print("  usable" if not bad else "  not usable")
@@ -220,19 +222,12 @@ def host():
 def fetch(name, want, cache):
     """<cache>/<name>.tar.xz, downloaded when missing or not the pinned bytes; SystemExit when the download is not them"""
     path = os.path.join(cache, name + ".tar.xz")
-    if os.path.isfile(path) and sha256_of(path) == want:
-        return path
-    os.makedirs(cache, exist_ok=True)
-    tmp = path + ".part"
-    print("renhdrum: downloading %s.tar.xz" % name, flush=True)
-    req = urllib.request.Request(DIST + name + ".tar.xz", headers={"User-Agent": "longshot-renhdrum"})
-    with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f)
-    got = sha256_of(tmp)
-    if got != want:
-        os.remove(tmp)
-        fail("%s.tar.xz is not the pinned one (sha256 %s, want %s)" % (name, got, want))
-    os.replace(tmp, path)
+    if not (os.path.isfile(path) and helpers.sha256_file(path) == want):
+        print("renhdrum: downloading %s.tar.xz" % name, flush=True)
+        try:
+            helpers.download(DIST + name + ".tar.xz", path, want, timeout=300)
+        except (OSError, ValueError) as e:
+            fail(str(e))
     return path
 
 
@@ -240,11 +235,7 @@ def unpack_component(archive, name, prefix):
     """A Rust dist part's files into prefix: each component folder inside it (rustc/, cargo/, rust-std-<target>/) holds a
     tree laid out as the installed one (bin/, lib/), which install.sh would copy; merged here without running it"""
     with tempfile.TemporaryDirectory(dir=os.path.dirname(prefix)) as tmp:
-        with tarfile.open(archive) as t:
-            if hasattr(tarfile, "data_filter"):
-                t.extractall(tmp, filter="data")
-            else:
-                t.extractall(tmp)
+        helpers.extract(archive, tmp)
         top = os.path.join(tmp, name)
         with open(os.path.join(top, "components"), encoding="utf-8") as f:
             components = f.read().split()
@@ -328,7 +319,7 @@ def cmd_build(a):
             fail("cargo made no %s" % built)
         with open(built, "rb") as f:
             data = f.read()
-        bad = problems(data)
+        bad = problems(data, target)
         if bad:
             fail("what was built is not usable: " + "; ".join(bad))
         os.makedirs(os.path.dirname(out), exist_ok=True)

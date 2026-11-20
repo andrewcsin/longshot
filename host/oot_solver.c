@@ -4,9 +4,12 @@
    The pieces (nx2/oot_patches.py, patch_solver_native, makes the splices; this file answers them):
      walk  f_81a012e0  the mesh triangle walk: for each triangle key of a compressed collision mesh the routine decodes
                        the key's quad (four vertices, 16-bit packed or plain floats, scaled), writes the triangle, its
-                       flags and its material into the collide work buffer and calls the collide callback. The hook sits
-                       at the loop's head label and does one triangle's body, the material lookup f_818a0d60 included;
-                       the callback's call and the loop's control stay lifted.
+                       flags and its material into the collide work buffer and calls the collide callback. The hook is
+                       for the loop's head label and does one triangle's body, the material lookup f_818a0d60 included;
+                       the callback's call and the loop's control stay lifted. NOT SPLICED IN: the lifted code never
+                       calls it. Its two splices in the loop cost the lifted body 12 to 28 % with the switch off and
+                       the host's body saves 0 to 36 % with it on; it is kept, with its tests, for a version of the
+                       whole routine with one gate at its entry.
      tri   f_80171a90  the triangle set-up: the work buffer's triangle made into a triangle shape (its vertices, its
                        plane and the plane's copies, the counts), a leaf: a hook first in the function.
      quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf: a hook first.

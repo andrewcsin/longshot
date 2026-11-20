@@ -44,12 +44,12 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
-- Pieces of the rigid-body physics on host code with HOS_NATIVE_SOLVER (host/oot_solver.c): the mesh triangle walk
-  f_81a012e0 gets a hook at its loop's head label (one triangle's body; the callback's call stays lifted) and one at the
-  label the body ends at (check mode's comparison); the triangle set-up f_80171a90 and the quaternion's rotation matrix
-  f_80168130 get a hook first. Each answers only where the host gives the game's bits; off by default, and anything the
-  host does not take runs as lifted. The supported build only; a function whose places are not all found once is left
-  as it is, with a warning.
+- Pieces of the rigid-body physics on host code with HOS_NATIVE_SOLVER (host/oot_solver.c): the triangle set-up
+  f_80171a90 and the quaternion's rotation matrix f_80168130 get a hook first. Each answers only where the host gives
+  the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a
+  function whose places are not all found once is left as it is, with a warning. (The mesh triangle walk's body has a
+  host version too, not spliced in: its two splices in the walk's loop cost more with the switch off than they save
+  with it on. This file does not name its function or labels, so the lift leaves that function its locals.)
 """
 import collections
 import glob
@@ -823,16 +823,11 @@ CLOTH_SOLVE_DECL = "extern int hos_oot_cloth_solve(uint32_t step_bits);\n"
 # first call has read the switch and 0 from then on while it is off: a load and a branch not taken at each place.
 SOLVER_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_SOLVER, host/oot_solver.c) */\n"
 SOLVER_NATIVE = {
-    # the mesh triangle walk: one triangle's body from the loop's head to the callback's call
-    "81a012e0": (None, (("L_81a013a0", "    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a012e0(c)) goto L_81a015b0;"),
-                        ("L_81a015b0", "    if (__builtin_expect(hos_solver_live, 0)) hos_solver_81a012e0_exit(c);"))),
     # the triangle set-up and the quaternion's rotation matrix, leaves
     "80171a90": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80171a90(c, f_80171a90)) return;", ()),
     "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
 }
 SOLVER_NATIVE_DECLS = {
-    "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
-                "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
     "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *c, A64Fn lifted);\n",
     "80168130": "extern volatile int hos_solver_live;\nextern int hos_solver_80168130(Ctx *c, A64Fn lifted);\n",
 }
@@ -846,11 +841,15 @@ def _solver_label_line(body, label):
     return (found[0].start(), found[0].end()) if len(found) == 1 else None
 
 
-def patch_solver_native(s):
+def patch_solver_native(s, table=None, decls=None):
     """The physics pieces' hooks (SOLVER_NATIVE): (s, the functions of SOLVER_NATIVE in s with their hooks, made now or
-    before, and the functions of SOLVER_NATIVE in s whose places were not all found, left as they are)"""
+    before, and the functions of SOLVER_NATIVE in s whose places were not all found, left as they are). table and decls:
+    another table of the same shape and its declarations (a piece that is not wired here: its test and its offline
+    proof make its splices with this same code)"""
+    table = SOLVER_NATIVE if table is None else table
+    decls = SOLVER_NATIVE_DECLS if decls is None else decls
     done, missed = [], []
-    for addr, (head_call, labels) in SOLVER_NATIVE.items():
+    for addr, (head_call, labels) in table.items():
         at = _function(s, SOLVER_NATIVE_HEAD % addr)
         if at is None:
             continue
@@ -870,8 +869,8 @@ def patch_solver_native(s):
             first = len(SOLVER_NATIVE_HEAD % addr)
             body = body[:first] + head_call + SOLVER_NATIVE_TAG + body[first:]
         s = s[:head] + body + s[end:]
-        if SOLVER_NATIVE_DECLS[addr] not in s:
-            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOLVER_NATIVE_DECLS[addr], 1)
+        if decls[addr] not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decls[addr], 1)
         done.append(addr)
     return s, done, missed
 

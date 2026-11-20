@@ -1,9 +1,10 @@
 """HOS_NATIVE_SOLVER: the rigid-body physics pieces' hooks (host/oot_solver.c, nx2/oot_patches.py patch_solver_native).
 
-- nx2/oot_patches.py puts each piece's hooks in once (the mesh triangle walk's at its loop's head label and at the label
-  its body ends at, the triangle set-up's and the quaternion matrix's first in the function), on the supported build
-  only; a second run changes nothing; a function whose labels are not all there is left as it is and report() warns
-  about it by name.
+- nx2/oot_patches.py puts the two wired pieces' hooks in once (the triangle set-up's and the quaternion matrix's, first in
+  their function), on the supported build only; a second run changes nothing; report() warns by name about a piece that
+  is not found. The mesh triangle walk is NOT wired: the patch leaves its function as lifted and names no address of it
+  (so the lift keeps its locals); its two label splices are made here with the patch's own splice code from a table of
+  this test's (WALK_UNWIRED), so that code and the host's body stay tested.
 - host/oot_solver.c, built as it is over a guest window of its own (and the page of the triangle set-up's constant),
   against references written here in plain scalar C from the routines' instructions:
   - off (unset or 0): every hook answers 0, writes nothing and clears hos_solver_live, the splices' gate;
@@ -38,9 +39,25 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 
-def lifted_text(skip_label=None):
+# The mesh triangle walk's splices: not in nx2/oot_patches.py's table (they cost more with the switch off than the host's
+# body saves with it on), kept here so that the splice code and the host's body stay tested, and for the offline proof.
+# In the patch file itself the function and its labels must not be named at all: the lift keeps every function whose
+# address that file names with its registers in the context.
+WALK_UNWIRED = {
+    "81a012e0": (None, (("L_81a013a0", "    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a012e0(c)) goto L_81a015b0;"),
+                        ("L_81a015b0", "    if (__builtin_expect(hos_solver_live, 0)) hos_solver_81a012e0_exit(c);"))),
+}
+WALK_UNWIRED_DECLS = {
+    "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
+                "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
+}
+
+
+def lifted_text(skip_label=None, skip_fn=None):
     """A lifted file with the three functions as the lift writes them, as far as the patch reads them"""
     def fn(addr, labels):
+        if addr == skip_fn:
+            return ""
         body = "".join("%s:;\n    c->x[9] = c->x[9];\n" % l for l in labels if l != skip_label)
         return "void f_%s(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n%s}\n" % (addr, body)
     return ('#include "a64.h"\n' +
@@ -50,46 +67,64 @@ def lifted_text(skip_label=None):
             fn("80168130", []))
 
 
+def function_text(text, addr):
+    at = text.index(oot_patches.SOLVER_NATIVE_HEAD % addr)
+    end = text.find("\nvoid f_", at + 1)
+    return text[at:end + 1 if end > 0 else len(text)]
+
+
 def check_patches():
     text = lifted_text()
     out, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
+    assert sorted(oot_patches.SOLVER_NATIVE) == ["80168130", "80171a90"], "the wired pieces are the two leaves"
     for addr, (head, labels) in oot_patches.SOLVER_NATIVE.items():
         assert counts["solver native " + addr] == 1, addr
-        at = out.index(oot_patches.SOLVER_NATIVE_HEAD % addr)
-        end = out.find("\nvoid f_", at + 1)
-        body = out[at:end if end > 0 else len(out)]
-        if head:
-            first = len(oot_patches.SOLVER_NATIVE_HEAD % addr)
-            assert body[first:].startswith(head + oot_patches.SOLVER_NATIVE_TAG), "f_%s: the hook is not its first statement" % addr
-        for label, call in labels:
-            assert body.count(label + ":;\n" + call + oot_patches.SOLVER_NATIVE_TAG) == 1, "f_%s: %s" % (addr, label)
+        body = function_text(out, addr)
+        first = len(oot_patches.SOLVER_NATIVE_HEAD % addr)
+        assert head and not labels and body[first:].startswith(head + oot_patches.SOLVER_NATIVE_TAG), \
+            "f_%s: the hook is not its first statement" % addr
         for line in oot_patches.SOLVER_NATIVE_DECLS[addr].splitlines():
             assert line + "\n" in out, (addr, line)
-        assert "hos_solver_live" in (head or labels[0][1]), "f_%s: the splice does not ask the gate first" % addr
-    other = out[out.index("void f_81a016c0("):out.index("void f_80171a90(")]
-    assert "hos_solver" not in other, "another function's label of the same name was hooked"
+        assert "hos_solver_live" in head, "f_%s: the splice does not ask the gate first" % addr
+        assert oot_patches.touches(function_text(text, addr)), "f_%s is not named as a function the patches change" % addr
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and all(counts2["solver native " + a] == 1 for a in oot_patches.SOLVER_NATIVE), "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(text, "code_hot.c", False)
     assert "hos_solver" not in plain and not any(counts3["solver native " + a] for a in oot_patches.SOLVER_NATIVE), \
         "the hooks are made on builds other than the supported one"
-    for addr in oot_patches.SOLVER_NATIVE:   # (nx2/guest_locals.py: a hooked function must keep its registers in the context)
-        at = text.index(oot_patches.SOLVER_NATIVE_HEAD % addr)
-        end = text.find("\nvoid f_", at + 1)
-        assert oot_patches.touches(text[at:end + 1 if end > 0 else len(text)]), "f_%s is not named as a function the patches change" % addr
-    print("PASS: nx2/oot_patches.py: each physics piece's hooks once, in place, behind the gate, the supported build only, a "
-          "second run the same")
-    short, counts4, _ = oot_patches.patch_file(lifted_text(skip_label="L_81a015b0"), "code_hot.c", True)
-    start = short.index("void f_81a012e0(")
-    assert "hos_solver" not in short[start:short.index("void f_81a016c0(")], "a function missing a label was patched"
-    assert counts4["solver native 81a012e0"] == 0 and counts4["solver native missed 81a012e0"] == 1
-    assert counts4["solver native 80171a90"] == 1
+    print("PASS: nx2/oot_patches.py: the two leaves' hooks once, first in their function, behind the gate, the supported build "
+          "only, a second run the same")
+    # the walk: no splice, and nothing in the patch file that would cost its function its locals in the lift
+    assert function_text(out, "81a012e0") == function_text(text, "81a012e0"), "the mesh triangle walk was changed"
+    assert not oot_patches.touches(function_text(text, "81a012e0")), "the patches would change the mesh triangle walk"
+    named = oot_patches.mentioned_addresses()
+    walk_addresses = [a for a in named if 0x81a012e0 <= a < 0x81a012e0 + 4 * 241] + [a for a in named if 0x818a0d60 <= a < 0x818a0d60 + 4 * 38]
+    assert not walk_addresses, "nx2/oot_patches.py names an address inside the mesh triangle walk: %s" % [hex(a) for a in walk_addresses]
+    print("PASS: nx2/oot_patches.py: the mesh triangle walk is left as lifted, and the patch file names no address of it (the "
+          "lift keeps its locals)")
+    gone, counts4, _ = oot_patches.patch_file(lifted_text(skip_fn="80168130"), "code_hot.c", True)
+    assert counts4["solver native 80168130"] == 0 and counts4["solver native 80171a90"] == 1
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
         oot_patches.report(["code_hot.c"], [counts4], True)
-    assert re.search(r"WARNING: the physics piece f_81a012e0 was hooked 0 times", log.getvalue()), log.getvalue()
+    assert re.search(r"WARNING: the physics piece f_80168130 was hooked 0 times", log.getvalue()), log.getvalue()
     assert "f_80171a90 was hooked" not in log.getvalue()
-    print("PASS: nx2/oot_patches.py: a piece whose label is missing is left as lifted, and report() names it")
+    print("PASS: nx2/oot_patches.py: a piece whose function is not there is named by report()")
+    # the splice code itself, with the walk's table: its label splices in place, another function's labels of the same
+    # name untouched, a missing label = the function left alone
+    walk, done, missed = oot_patches.patch_solver_native(text, WALK_UNWIRED, WALK_UNWIRED_DECLS)
+    assert done == ["81a012e0"] and not missed
+    body = function_text(walk, "81a012e0")
+    for label, call in WALK_UNWIRED["81a012e0"][1]:
+        assert body.count(label + ":;\n" + call + oot_patches.SOLVER_NATIVE_TAG) == 1, label
+    assert "hos_solver" not in walk[walk.index("void f_81a016c0("):walk.index("void f_80171a90(")], \
+        "another function's label of the same name was hooked"
+    assert WALK_UNWIRED_DECLS["81a012e0"] in walk
+    assert oot_patches.patch_solver_native(walk, WALK_UNWIRED, WALK_UNWIRED_DECLS)[0] == walk, "a second run changed the text"
+    short, done, missed = oot_patches.patch_solver_native(lifted_text(skip_label="L_81a015b0"), WALK_UNWIRED, WALK_UNWIRED_DECLS)
+    assert not done and missed == ["81a012e0"] and "hos_solver" not in short
+    print("PASS: nx2/oot_patches.py: the splice code places label hooks once (the walk's table, not wired), leaves another "
+          "function's labels and a function with a label missing alone")
 
 
 HOS_H = r'''

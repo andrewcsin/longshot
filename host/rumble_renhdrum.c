@@ -12,7 +12,7 @@
 #include <windows.h>
 #include "../third_party/renhdrum/include/renhdrum.h"
 
-#define RH_ABI 0x000400u            /* include/renhdrum.h's RENHDRUM_VERSION; 0x000401 keeps its ABI */
+#define RH_ABI 0x000500u            /* include/renhdrum.h's RENHDRUM_VERSION: any 0.5.x keeps its ABI */
 #define RH_STALE_NS 250000000LL     /* a side the game stopped sending to goes silent: the DSPs hold their last value */
 #define RH_TEST_AMP 0.5f
 #define RH_FREQ_LOW 160.0f          /* the game's own when it sends none */
@@ -104,9 +104,9 @@ int rh_load(void) {
     RH_FUNCS(X)
 #undef X
     const uint32_t v = rh.version();
-    if (v != RH_ABI && v != 0x000401u) {
-        why("it is version %u.%u.%u, this build wants %u.%u.%u", (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF,
-            (RH_ABI >> 16) & 0xFF, (RH_ABI >> 8) & 0xFF, RH_ABI & 0xFF);
+    if ((v & 0xFFFF00u) != (RH_ABI & 0xFFFF00u)) {
+        why("it is version %u.%u.%u, this build wants %u.%u", (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF,
+            (RH_ABI >> 16) & 0xFF, (RH_ABI >> 8) & 0xFF);
         FreeLibrary(m);
         return 0;
     }

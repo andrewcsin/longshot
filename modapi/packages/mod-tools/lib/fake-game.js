@@ -26,8 +26,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as constantValues, events as eventPayloads,
-  itemName, services } from "./services.js";
+import { ACTOR_WRITES_PER_MOD, ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as constantValues,
+  events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
@@ -343,6 +343,8 @@ export class FakeGame {
     this._actorUses = [];
     this._actorEvents = { removed: [], spawned: [], died: [] };
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
+    this._actorWrites = [];           // this frame's setLife and setPosition: {handle, life?, position?}
+    this._actorWritesMade = [];       // those the actors took: {key, life?, position?}
 
     // mods together, the network and workers (lib/together.js): this mod's side
     this._listening = new Set();
@@ -545,12 +547,14 @@ export class FakeGame {
 
   /**
    * Places an actor, or changes one: `key` is the test's own name for it (the game's actor). The next frame's poll
-   * sees it, as the game's does: spawned the first frame, died when its life goes from above 0 to 0.
+   * sees it, as the game's does: spawned the first frame, died when its life goes from above 0 to 0. `movable: false`
+   * is an actor the game moves another way (no character controller): setPosition answers false for it.
    * @param {string} key
-   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null}} actor
+   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null, movable?: boolean}} actor
    */
   setActor(key, actor = {}) {
-    const was = this._actorsPlaced.get(key) ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 } };
+    const was = this._actorsPlaced.get(key)
+      ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 }, movable: true };
     const next = { ...was, ...actor };
     if (typeof next.type !== "string")
       throw new Error("setActor: type is the actor's type name, a string");
@@ -599,6 +603,11 @@ export class FakeGame {
   /** The rules the game applies now (those of the last frame's table), in the order they apply: {side, rule}. */
   get rules() {
     return structuredClone(this._rulesTable);
+  }
+
+  /** The writes to actors made so far (setLife, setPosition at the actor's next update): {key, life?, position?}. */
+  get actorWrites() {
+    return structuredClone(this._actorWritesMade);
   }
 
   /** Puts Link in a map: mode "play", the map, his age, and Link there. */
@@ -1056,6 +1065,8 @@ export class FakeGame {
       for (const m of mods)
         m._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       for (const m of mods)
+        m._applyActorWrites();   // (then the writes to actors: made at each actor's next update, seen the next frame)
+      for (const m of mods)
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
       for (const m of mods)
         m._throwNewFaults();
@@ -1141,6 +1152,7 @@ export class FakeGame {
     this._rulesTable = [];
     this.actorsWatched = false;
     this._actorList = [];
+    this._actorWrites = [];
     return this;
   }
 
@@ -1707,6 +1719,57 @@ export class FakeGame {
       },
     };
     return ui;
+  }
+
+  // ---- writes to actors (host/modapi/actors.c over host/game/actors.c: made at the actor's next update) ----
+
+  _actorWrite(handle, field, value) {
+    const what = memberName(field === "life" ? "actors.setLife" : "actors.setPosition", "()");
+    const a = this._actorList.find((x) => x.id === handle.id && x.generation === handle.generation);
+    if (field === "life") {
+      if (a && a.maxLife !== null && (!Number.isSafeInteger(value) || value < 1 || value > a.maxLife))
+        throw new ApiError("ArgumentError", `${what}: an actor's life is 1 to its maxLife (${a.maxLife}), not ${value} `
+          + "(0 is not set: a defeat is the game's)");
+    } else if (!["x", "y", "z"].every((k) => Number.isFinite(value[k]) && Math.abs(value[k]) <= 1e6))
+      throw new ApiError("ArgumentError", `${what}: a position is finite and within 1000000 m of the origin on each axis`);
+    if (!a || this._state.mode !== "play")
+      return false;
+    const placed = this._actorsPlaced.get(a.key);
+    if (!placed)
+      return false;
+    if (field === "life" && (a.life === null || a.maxLife === null || a.maxLife < 1 || a.life < 1
+      || !this.hasFeature("actors.died") || a.type === "Player"))
+      return false;
+    if (field === "position" && placed.movable === false)
+      return false;
+    let w = this._actorWrites.find((x) => x.key === a.key);
+    if (!w) {
+      if (this._actorWrites.length >= ACTOR_WRITES_PER_MOD)
+        throw new ApiError("LimitError", `${what}: a mod may write to ${ACTOR_WRITES_PER_MOD} actors a frame, and the mods `
+          + "together to 128");
+      w = { key: a.key };
+      this._actorWrites.push(w);
+    }
+    w[field] = field === "position" ? { x: value.x, y: value.y, z: value.z } : value;
+    return true;
+  }
+
+  // (after the frame's writes: each actor still there takes its write at its next update, seen by the next frame's poll)
+  _applyActorWrites() {
+    const writes = this._actorWrites;
+    this._actorWrites = [];
+    if (this.stopped || !this.granted.has("actors.write"))
+      return;
+    for (const w of writes) {
+      const placed = this._actorsPlaced.get(w.key);
+      if (!placed)
+        continue;   // (gone before its update: dropped)
+      if (w.life !== undefined && placed.maxLife !== null)
+        placed.life = Math.min(w.life, placed.maxLife);
+      if (w.position !== undefined)
+        placed.position = { ...w.position };
+      this._actorWritesMade.push(structuredClone(w));
+    }
   }
 
   // ---- actors (host/modapi/actors.c over host/game/actors.c's poll) ----

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "8d57495d6d102263645dcee72ce40eb31893a65ff709a01932adb78fa48c8870",
+ "schemaSha256": "7f932c3865c88f736e5a7376a09d8846a1c81cd4e075c300969e790f8241b270",
  "version": "0.1",
  "modules": [
   {
@@ -296,6 +296,14 @@
    "system": false
   },
   {
+   "name": "actors.write",
+   "risk": "high",
+   "told": "Can change the characters and enemies around you: their health, and where they stand",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "items.read",
    "risk": "low",
    "told": "Can see the items you find and the places you take them from",
@@ -424,6 +432,14 @@
   {
    "name": "actors.removed",
    "kind": "event"
+  },
+  {
+   "name": "actors.setLife",
+   "kind": "function"
+  },
+  {
+   "name": "actors.setPosition",
+   "kind": "function"
   },
   {
    "name": "actors.spawned",
@@ -995,6 +1011,14 @@
     {
      "name": "alive",
      "path": "actors.alive"
+    },
+    {
+     "name": "setLife",
+     "path": "actors.setLife"
+    },
+    {
+     "name": "setPosition",
+     "path": "actors.setPosition"
     }
    ],
    "dispose": null
@@ -5239,6 +5263,113 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "setLife",
+     "path": "actors.setLife",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.setLife",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "life",
+       "type": {
+        "kind": "unit",
+        "name": "QuarterHearts",
+        "of": {
+         "kind": "int"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "setPosition",
+     "path": "actors.setPosition",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.setPosition",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "position",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null,
      "handle": null,

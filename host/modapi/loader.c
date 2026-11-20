@@ -1046,6 +1046,7 @@ static void on_update(void *user, uint64_t frame) {
         modui_frame_end();
         modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
+        modrt_actor_writes_flush();   /* (its writes still pending dropped as they age: nothing when none) */
         modrt_rules_frame();
         return;
     }
@@ -1064,6 +1065,7 @@ static void on_update(void *user, uint64_t frame) {
     modtogether_frame();    /* (calls between mods and their answers, mods' events, registries, the network, workers) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
+    modrt_actor_writes_flush();   /* (the frame's writes to actors, to the game's table: host/modapi/actors.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
     modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
     switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod

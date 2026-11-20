@@ -1197,6 +1197,57 @@ def check_rules_actors(exe, tmp, c):
     c.true("rules: no rule ever set, nothing published", "published 0" in lines, "\n".join(lines))
 
 
+ACTOR_WRITES = r"""
+import { ClaimError } from "longshot";
+import { spawned, setLife, setPosition } from "longshot/actors";
+spawned.on((e) => {
+  const w = [];
+  for (const v of [0, 9, 1.5])
+    try { w.push(String(setLife(e.actor, v))); } catch (x) { w.push(x.name); }
+  w.push(String(e.actor.setLife(5)), String(setPosition(e.actor, { x: 1, y: 2, z: -3 })));
+  try { setPosition(e.actor, { x: NaN, y: 0, z: 0 }); w.push("nan took"); } catch (x) { w.push(x.name); }
+  try { setPosition(e.actor, { x: 2e6, y: 0, z: 0 }); w.push("far took"); } catch (x) { w.push(x.name); }
+  log.info("write " + e.type + " " + w.join(","));
+});
+"""
+
+
+def check_actor_writes(exe, tmp, c):
+    """actors.setLife and setPosition (host/modapi/actors.c: checked at the call, queued, handed to the game after the
+    frame's update listeners)"""
+    mid = "local/writes"
+    grant = ("state.read", "state.write", "actors.read", "actors.write")
+    lines = run_direct(exe, tmp, "writes", ACTOR_WRITES, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8",
+                               "actor 0x200 Npc_Mido - -", "actor 0x300 Obj_Pot 6 6", "actor 0x400 Player 12 12",
+                               "actor 0x500 Enemy_Keese 0 8"],
+                       after=["frames 3"])
+    said = mod_lines(lines, mid)
+    writes = sorted(l for l in said if l.startswith("write "))
+    # (life: 0, above the maximum and a fraction refused, for an actor with a maximum; one without health, Link and a
+    # defeated one false; position: an actor without a character controller false; NaN and 2,000 km refused)
+    c.eq("actors: setLife and setPosition checked at the call", writes, sorted([
+        "write Enemy_Octorok ArgumentError,ArgumentError,ArgumentError,true,true,ArgumentError,ArgumentError",
+        "write Npc_Mido false,false,ArgumentError,false,true,ArgumentError,ArgumentError",
+        "write Obj_Pot ArgumentError,ArgumentError,ArgumentError,true,false,ArgumentError,ArgumentError",
+        "write Player ArgumentError,false,ArgumentError,false,true,ArgumentError,ArgumentError",
+        "write Enemy_Keese ArgumentError,ArgumentError,ArgumentError,false,true,ArgumentError,ArgumentError"]))
+    handed = [l for l in lines if l.startswith("actorwrite ")]
+    c.eq("actors: the frame's writes handed to the game once, after update, one per actor (life and position merged)",
+         sorted(handed), sorted(["actorwrite 1.1 5 1,2,-3", "actorwrite 2.1 - 1,2,-3", "actorwrite 3.1 5 -",
+                                 "actorwrite 4.1 - 1,2,-3", "actorwrite 5.1 - 1,2,-3"]))
+    # no actors.write: PermissionError, nothing handed over
+    lines = run_direct(exe, tmp / "nowrite", "writes2",
+                       'import { spawned, setLife } from "longshot/actors";\n'
+                       'spawned.on((e) => { try { setLife(e.actor, 1); log.info("took"); } catch (x) { log.info(x.name); } });\n',
+                       grant=("state.read", "actors.read"), before=["state play test-field child 12",
+                                                                     "actor 0x100 Enemy_Octorok 8 8"],
+                       after=["frames 2"])
+    c.eq("actors: setLife without actors.write", mod_lines(lines, "local/writes2"), ["PermissionError"])
+    c.true("actors: nothing handed to the game without actors.write", not any(l.startswith("actorwrite") for l in lines),
+           "\n".join(lines))
+
+
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
     if not (EXAMPLE / "dist" / "main.js").is_file():
@@ -1767,8 +1818,8 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_actors_list, check_list_rows, check_input, check_world, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches, check_system):
+                      check_actors_list, check_list_rows, check_actor_writes, check_input, check_world, check_first_flush,
+                      check_example, check_timers, check_perms, check_switches, check_system):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

@@ -7,11 +7,13 @@
 #include "rules.h"
 #include "sites.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 unsigned game_actors_features(void) {
     if (hos_game_is_mkw() || !game_has(GAME_ACTOR_UPDATE)) return 0;
-    return GAME_ACTORS_LIST | (game_has(GAME_RULES_LIFE_APPLY) ? GAME_ACTORS_LIFE : 0);
+    const unsigned life = game_has(GAME_RULES_LIFE_APPLY) ? GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE : 0;
+    return GAME_ACTORS_LIST | life | (game_has(GAME_CCT_CHANGE_POSITION) ? GAME_ACTORS_WRITE_POS : 0);
 }
 
 /* ---- what the site records (on the game's job threads) ----
@@ -274,4 +276,227 @@ const GameActor *game_actors_find(uint32_t id, uint32_t generation) {
     if (!id || id > GAME_ACTORS_MAX) return NULL;
     const Entry *e = &list[id - 1];
     return e->used && e->a.generation == generation ? &e->a : NULL;
+}
+
+/* ---- writes (actors.h): queued on the main thread, made by the site actors.write on the actor's own thread ---- */
+
+/* the table the site reads (host/game/sites.def's HOS_TABLE line): NULL while no write is pending */
+const void *volatile hos_actor_writes_table;
+
+typedef struct {
+    uint64_t actor, components, life;   /* the actor, and its components and life component when it was queued */
+    uint32_t what, ticket;              /* GAME_ACTOR_WRITE_*; its ticket (tickets[]) */
+    int32_t value;                      /* the life */
+    float pos[3];
+} WriteEntry;
+
+typedef struct {
+    uint32_t n, epoch;
+    WriteEntry e[];   /* (sorted by actor: the site's binary search) */
+} WriteTable;
+
+/* Each pending write's ticket: (epoch << 2) | its state. A site takes a waiting ticket of its own table's epoch with a
+   compare-and-swap, so a site still holding an older table (whose epoch the ticket no longer has) never takes a write
+   the main thread handed on or dropped, and two sites never take one */
+enum { T_WAITING, T_TAKEN, T_MADE, T_DROPPED };
+#define EPOCH_MASK 0x3fffffffu
+static volatile uint32_t tickets[GAME_ACTOR_WRITES_MAX];
+
+typedef struct {
+    WriteEntry e;
+    int used, age;   /* age: the tables it was in without being taken (-1: new, not armed yet) */
+} Pending;
+static Pending pending[GAME_ACTOR_WRITES_MAX];   /* (slot i holds ticket i) */
+static int npending, published;
+static uint32_t epoch;
+static unsigned writes_made, writes_dropped;
+
+uint64_t game_actor_controller(uint64_t actor) {
+    static const unsigned chain[] = {0x50, 0x20, 0x10, 0x08};   /* (host/hos_main.c's oot_player_controller) */
+    uint64_t p = 0, vtable = 0, method = 0;
+    if (!game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &p, 8)) return 0;
+    for (unsigned i = 0; i < sizeof chain / sizeof chain[0]; i++)
+        if (!p || !game_peek(p + chain[i], &p, 8)) return 0;
+    if (!p || !game_peek(p, &vtable, 8) || !vtable || !game_peek(vtable + GAME_CCT_CHANGE_POSITION_SLOT, &method, 8) ||
+        method != GAME_CCT_CHANGE_POSITION)
+        return 0;
+    return p;
+}
+
+int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
+    const GameActor *a = game_actors_find(id, generation);
+    const unsigned features = game_actors_features();
+    uint64_t vtable = 0;
+    if (!a || !what || (what & ~(unsigned)(GAME_ACTOR_WRITE_LIFE | GAME_ACTOR_WRITE_POS)) ||
+        !game_peek(a->address, &vtable, 8) || vtable != GAME_ACTOR_VTABLE)
+        return 0;
+    const unsigned both = GAME_ACTOR_HAS_LIFE | GAME_ACTOR_HAS_MAX_LIFE;
+    if ((what & GAME_ACTOR_WRITE_LIFE) && (!(features & GAME_ACTORS_WRITE_LIFE) || (a->have & both) != both ||
+                                           a->max_life < 1 || a->life < 1 || !strcmp(a->type, "Player")))
+        return 0;
+    if ((what & GAME_ACTOR_WRITE_POS) && (!(features & GAME_ACTORS_WRITE_POS) || !game_actor_controller(a->address)))
+        return 0;
+    return 1;
+}
+
+/* the life, held to the maximum now, with a compare-and-swap as the game's own writes of it */
+static int write_life(const WriteEntry *e) {
+    uint64_t lc = 0, at = 0, maxp = 0;
+    int32_t max = 0;
+    if (!game_peek(e->components + GAME_ACTOR_LIFE_COMPONENT_AT, &lc, 8) || !lc || lc != e->life ||
+        !game_peek(lc + GAME_LIFE_CURRENT_AT, &at, 8) || !at || !game_peek(lc + GAME_LIFE_MAX_AT, &maxp, 8) || !maxp ||
+        !game_peek(maxp + 8, &max, 4) || max < 1)
+        return 0;
+    int32_t *p = (int32_t *)hos_guest_range(at + 8, 4);
+    if (!p || ((uintptr_t)p & 3)) return 0;
+    const int32_t v = e->value < max ? e->value : max;
+    int32_t old = __atomic_load_n(p, __ATOMIC_RELAXED);
+    while (old != v && !__atomic_compare_exchange_n(p, &old, v, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+    }
+    HOS_WRITTEN(p, 4);
+    return 1;
+}
+
+/* the controller moved by its own method, called on this thread (the Debug tab's flight calls it so: host/hos_main.c);
+   the point below the caller's stack, as game_call's callers put what a function reads through a pointer */
+static int write_pos(Ctx *c, const WriteEntry *e) {
+    const uint64_t controller = game_actor_controller(e->actor);
+    if (!controller || !c) return 0;
+    const uint64_t arg = (c->x[31] - 0x40) & ~0xfULL;
+    float *v = (float *)hos_guest_range(arg, 16);
+    if (!v) return 0;
+    v[0] = e->pos[0], v[1] = e->pos[1], v[2] = e->pos[2], v[3] = 0;
+    HOS_WRITTEN(v, 16);
+    return game_call(c, GAME_CCT_CHANGE_POSITION, arg, 2, (const uint64_t[]){controller, arg}, NULL);
+}
+
+void hos_actor_writes(Ctx *c, const void *table, uint64_t actor) {
+    const WriteTable *t = (const WriteTable *)table;
+    if (!t) return;
+    uint32_t lo = 0, hi = t->n;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (t->e[mid].actor < actor) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= t->n || t->e[lo].actor != actor) return;
+    const WriteEntry *e = &t->e[lo];
+    uint32_t want = t->epoch << 2 | T_WAITING;
+    if (e->ticket >= GAME_ACTOR_WRITES_MAX ||
+        !__atomic_compare_exchange_n(&tickets[e->ticket], &want, t->epoch << 2 | T_TAKEN, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_RELAXED))
+        return;
+    /* (still the actor it was queued for: its class, and its components where they were. Another actor in a deleted
+       one's memory has others: docs/dev/reference/actors.md) */
+    uint64_t vtable = 0, components = 0;
+    int ok = game_peek(actor, &vtable, 8) && vtable == GAME_ACTOR_VTABLE &&
+             game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &components, 8) && components == e->components;
+    if (ok && (e->what & GAME_ACTOR_WRITE_LIFE)) ok = write_life(e);
+    if (ok && (e->what & GAME_ACTOR_WRITE_POS)) ok = write_pos(c, e);
+    __atomic_store_n(&tickets[e->ticket], t->epoch << 2 | (ok ? T_MADE : T_DROPPED), __ATOMIC_RELEASE);
+}
+
+void game_actors_writes_counts(unsigned *made, unsigned *dropped) {
+    if (made) *made = writes_made;
+    if (dropped) *dropped = writes_dropped;
+}
+
+static int by_actor(const void *a, const void *b) {
+    const uint64_t x = ((const WriteEntry *)a)->actor, y = ((const WriteEntry *)b)->actor;
+    return x < y ? -1 : x > y;
+}
+
+static void unpublish(void) {
+    if (published) hos_table_publish("actors.writes", NULL);
+    published = 0;
+}
+
+int game_actors_writes(const GameActorWrite *w, int n) {
+    if ((n <= 0 || !w) && !npending) return 0;
+    /* the last table's: made, dropped by its site, being made, or still waiting (kept for a few frames, then dropped
+       with a compare-and-swap, so that a site that loads it late cannot take it after) */
+    for (int i = 0; i < GAME_ACTOR_WRITES_MAX; i++) {
+        Pending *p = &pending[i];
+        if (!p->used || p->age < 0) continue;   /* (not armed yet: its table could not be made last time) */
+        uint32_t s = __atomic_load_n(&tickets[i], __ATOMIC_ACQUIRE);
+        if ((s >> 2) == epoch && (s & 3) == T_WAITING) {
+            if (++p->age < GAME_ACTOR_WRITE_FRAMES) continue;
+            if (__atomic_compare_exchange_n(&tickets[i], &s, epoch << 2 | T_DROPPED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                static int told;
+                if (!told++)
+                    hos_log("actors: a write was not taken by its actor within %d frames (frozen out of range, or gone): "
+                            "dropped", GAME_ACTOR_WRITE_FRAMES);
+                writes_dropped++;
+            }
+            else writes_made++;   /* (taken just now: its site makes it) */
+        } else if ((s & 3) == T_DROPPED) writes_dropped++;
+        else writes_made++;
+        p->used = 0, npending--;
+    }
+    /* this frame's, each resolved to its actor now, and merged into a pending write of the same actor (the later field
+       wins) */
+    int queued = 0;
+    for (int k = 0; k < n && w; k++) {
+        const GameActor *a = game_actors_find(w[k].id, w[k].generation);
+        uint64_t components = 0, life = 0;
+        if (!a || !w[k].what || !game_peek(a->address + GAME_ACTOR_COMPONENTS_AT, &components, 8) || !components) continue;
+        if (!game_peek(components + GAME_ACTOR_LIFE_COMPONENT_AT, &life, 8)) life = 0;
+        int slot = -1, free_slot = -1;
+        for (int i = 0; i < GAME_ACTOR_WRITES_MAX && slot < 0; i++) {
+            if (pending[i].used && pending[i].e.actor == a->address && pending[i].e.components == components) slot = i;
+            else if (!pending[i].used && free_slot < 0) free_slot = i;
+        }
+        if (slot < 0) {
+            if (free_slot < 0) continue;   /* (GAME_ACTOR_WRITES_MAX pending: the API limits a frame's writes below it) */
+            slot = free_slot;
+            memset(&pending[slot], 0, sizeof pending[slot]);
+            pending[slot].used = 1, npending++;
+            pending[slot].e.actor = a->address, pending[slot].e.components = components, pending[slot].e.life = life;
+            pending[slot].e.ticket = (uint32_t)slot;
+            pending[slot].age = -1;
+        }
+        WriteEntry *e = &pending[slot].e;
+        if (w[k].what & GAME_ACTOR_WRITE_LIFE) e->what |= GAME_ACTOR_WRITE_LIFE, e->value = w[k].life;
+        if (w[k].what & GAME_ACTOR_WRITE_POS) e->what |= GAME_ACTOR_WRITE_POS, memcpy(e->pos, w[k].pos, sizeof e->pos);
+        queued++;
+    }
+    if (!npending) {
+        unpublish();
+        return queued;
+    }
+    WriteTable *t = (WriteTable *)malloc(sizeof *t + sizeof(WriteEntry) * (size_t)npending);
+    if (!t) return queued;   /* (out of memory: the table before stays, and the next frame tries again) */
+    const uint32_t was = epoch;
+    epoch = (epoch + 1) & EPOCH_MASK;
+    if (!epoch) epoch = 1;
+    t->n = 0, t->epoch = epoch;
+    for (int i = 0; i < GAME_ACTOR_WRITES_MAX; i++) {
+        Pending *p = &pending[i];
+        if (!p->used) continue;
+        if (p->age < 0) {   /* (new: no site holds a table with this ticket in this epoch) */
+            p->age = 0;
+            __atomic_store_n(&tickets[i], epoch << 2 | T_WAITING, __ATOMIC_RELEASE);
+        } else {            /* (handed on, unless a site took it since the look above) */
+            uint32_t want = was << 2 | T_WAITING;
+            if (!__atomic_compare_exchange_n(&tickets[i], &want, epoch << 2 | T_WAITING, 0, __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE)) {
+                writes_made++;
+                p->used = 0, npending--;
+                continue;
+            }
+        }
+        t->e[t->n++] = p->e;
+    }
+    qsort(t->e, t->n, sizeof t->e[0], by_actor);
+    if (!t->n) {   /* (every one taken since the look above) */
+        free(t);
+        unpublish();
+        return queued;
+    }
+    if (!hos_table_publish("actors.writes", t)) {
+        free(t);
+        return queued;
+    }
+    published = 1;
+    return queued;
 }

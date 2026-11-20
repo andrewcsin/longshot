@@ -1419,3 +1419,20 @@ signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp,
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:actor"]
+
+# The mods' writes to actors (host/game/actors.c; docs/dev/reference/actors.md): the same entry, after actors.update. The
+# actor's own update runs on the game's job threads, so a mod's write to its life or position is made here, on the thread
+# about to update it, from the table of writes the main thread published after the mods' update (an inline rule: one
+# relaxed load while nothing is pending). The frame's hits are applied later in the same method, on top of the write.
+[[site]]
+name = "actors.write"
+doc = "A GameActor's frame begins (x0 the actor): the mods' queued writes to it (life, position) are made"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+shape = "data"
+thread = "worker"
+rule = "actor_writes"
+value = "actors.writes"
+args = ["x0:ptr:actor"]
+

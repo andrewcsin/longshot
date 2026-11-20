@@ -672,6 +672,12 @@ void modrt_rules_mod_gone(ModRt *m);
 /* At the acquire phase, after items: the actor service watched while a running mod holds actors.read; its poll's
    removed, spawned and died fired as actors.removed, actors.spawned and actors.died, and its list kept for list() */
 void modrt_actors_frame(void);
+/* After every update listener and the frame's writes: the frame's setLife and setPosition (each checked and queued at
+   the call) handed to the actor service, which publishes them for the actors' next updates (host/game/actors.h); with
+   none queued and none pending, nothing */
+void modrt_actor_writes_flush(void);
+/* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
+void modrt_actor_writes_mod_gone(ModRt *m);
 
 /* ---- the loader (loader.c) ---- */
 

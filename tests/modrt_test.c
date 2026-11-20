@@ -52,6 +52,9 @@
                                   <min|-> <max|-> <target hash|-> <source|-> <damage min|-> <damage max|->" each
      published                    how many times the game was given a table: "published <n>"
 
+   The frame's writes to actors are printed as they are handed to the game ("actorwrite <id>.<generation> <life|->
+   <x,y,z|->", after the frame's update listeners).
+
    Storage (host/modapi/storage.c, tests/test_modstore.py):
 
      user <dir>                   the user folder: <dir>/save/<USER_ID> is the game's save folder, <dir>/modstore the mods'
@@ -405,6 +408,28 @@ const GameActor *game_actors_find(uint32_t id, uint32_t generation) {
     return NULL;
 }
 
+/* (writes to actors: host/game/actors.c's place. An actor takes a life write while it is listed with a life above 0 and a
+   maximum and is not Link; a position write unless its type starts with "Obj_" (no character controller here). The
+   writes handed over are printed: "actorwrite <id>.<generation> <life|-> <x,y,z|->") */
+int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
+    const GameActor *a = game_actors_find(id, generation);
+    if (!a) return 0;
+    if ((what & GAME_ACTOR_WRITE_LIFE) && (!(a->have & GAME_ACTOR_HAS_LIFE) || !(a->have & GAME_ACTOR_HAS_MAX_LIFE) ||
+                                           a->life < 1 || a->max_life < 1 || !strcmp(a->type, "Player")))
+        return 0;
+    if ((what & GAME_ACTOR_WRITE_POS) && !strncmp(a->type, "Obj_", 4)) return 0;
+    return 1;
+}
+int game_actors_writes(const GameActorWrite *w, int n) {
+    for (int i = 0; i < n; i++) {
+        char life[16] = "-", pos[64] = "-";
+        if (w[i].what & GAME_ACTOR_WRITE_LIFE) snprintf(life, sizeof life, "%d", (int)w[i].life);
+        if (w[i].what & GAME_ACTOR_WRITE_POS) snprintf(pos, sizeof pos, "%g,%g,%g", w[i].pos[0], w[i].pos[1], w[i].pos[2]);
+        printf("actorwrite %u.%u %s %s\n", w[i].id, w[i].generation, life, pos);
+    }
+    return n;
+}
+
 /* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */
 uint32_t modrt_game_flag_hash(const char *name, size_t len) {
     uint32_t h = 2166136261u;
@@ -498,6 +523,7 @@ static void step(void) {
     modtogether_frame();
     modui_update_end();
     modrt_writes_apply();
+    modrt_actor_writes_flush();
     modrt_rules_frame();
     modrt_dev_frame();
     modrt_frame_end();

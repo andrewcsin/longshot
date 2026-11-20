@@ -115,6 +115,17 @@ LIFE_RULES = (
     "if (_t) c->x[%%(next)s] = hos_rules_life(c, _t, c->x[%%(target)s], c->x[%%(life)s], (uint32_t)c->x[%%(old)s], "
     "(uint32_t)c->x[%%(next)s], %s); "
     "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
+# (a rule over a table that hands the host's C some registers and changes no register itself: %(fn)s the host function,
+# %(params)s its parameters' C types after the context and the table, %(call)s its arguments. Off, one relaxed load of
+# the pointer; on, the reader count around the call, as LIFE_RULES)
+TABLE_CALL = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern void %(fn)s(Ctx *, const void *, %(params)s); "
+    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) %(fn)s(c, _t, %(call)s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
 # The data rules' templates: (the host value's C type, {argument name: register letter}, the C, with %(sym)s the value's
 # symbol and %(<argument>)s each register's number). Each is the compiler's own C: a table names a template, never C
 RULES = {
@@ -139,6 +150,11 @@ RULES = {
     # hos_table_enter and hos_table_leave, written out: a lifted file includes only a64.h)
     "life_rules_hit": ("table", {"target": "x", "life": "x", "old": "w", "next": "w", "hit": "w"},
                        LIFE_RULES % "(uint32_t)c->x[%(hit)s]"),
+    # An actor about to be updated on its own thread (actor: the actor), with the mods' queued writes to actors (life,
+    # position): a table. Off, one relaxed load; on, the host's C (host/game/actors.c hos_actor_writes) makes this
+    # actor's write when the table has one, here on the actor's thread (docs/dev/reference/actors.md)
+    "actor_writes": ("table", {"actor": "x"},
+                     TABLE_CALL % {"fn": "hos_actor_writes", "params": "uint64_t", "call": "c->x[%(actor)s]"}),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 # (the forms that change the game's outcome: where it goes (branch, allow, jump; with can_return, an entry too) or what an

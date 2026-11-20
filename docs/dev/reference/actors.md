@@ -9,8 +9,8 @@ actors (the Debug tab's Damage taken and heart protection, Link's update). **Not
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
 The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/modapi/rules.c` and
-`host/modapi/actors.c` (the `longshot/rules` and `longshot/actors` modules), two sites in `game/<build>/sites.toml`
-(`rules.lifeHit`, `actors.update`).
+`host/modapi/actors.c` (the `longshot/rules` and `longshot/actors` modules), three sites in `game/<build>/sites.toml`
+(`rules.lifeHit`, `actors.update`, `actors.write`).
 
 ## The answer, short
 
@@ -24,8 +24,9 @@ The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/
 | How does the game keep its live actors? | Every actor here is a **GameActor** (the class the game registers by that name, Link's too). Its list was not found; each frame the game calls GameActor's method `f_82c3d740` per actor, on its job threads | High for the class and the method's callers being GameActors; medium for "called once a frame for every live actor" |
 | Type, position, health of an actor? | Type: its life component's resource name (above). Position: the floats at `+0x31c` (Link's are read there by `host/game/player.c`). Life and maximum: the life component's `+0x1c10` and `+0x1c18`, each a pointer to a parameter whose value is at `+8` (the event query `QueryActorLife` reads exactly these) | High for life (`QueryActorLife`); high for Link's position, medium for the others' |
 | A creation serial, to tell a new actor at an old one's address? | **Not found** in GameActor's creator (`f_80ad3230`); the service uses the actor's components and life component, its type and its life instead (below) | — |
-| Spawning? | The class registry and the event actions that create actors were found (below); a safe way for host code to create one was **not** built | Found, not built |
-| A safe point to write an actor's life or position? | **Not found.** Actors are updated on the job threads through the acquire phase; a write from the main thread there races the actor's own update | So `actors.write` is not offered |
+| Spawning? | The game's general create (`f_80392a70`, what `ExecuteGenericRequestCreateActor` calls) and the actor holders' were read ([below](#spawning)): the create is asynchronous, its request and the actor link it turns into are the caller's to keep and release across frames, and the holders create only what the owning actor declared. **Not built**: no safe way for host code was shown | Medium-high for what the functions do (read from the code); not run |
+| A safe point to write an actor's life or position? | **Yes: the actor's own update.** The entry of GameActor's per-frame method (`f_82c3d740`, where `actors.update` records) runs on the thread about to update that actor, before the frame's hits; an inline rule there makes the writes the main thread queued ([below](#writes-to-actors)) | High that the place is the actor's own thread; medium for a life written there holding (read from the code, not run) |
+| Moving an actor? | Through its **character controller's** own method (vtable `+0xe8`, `f_806d2530`): what `OneShotPhysicsCctChangePosition` calls, and the Debug tab's flight (tested in the game, for Link). An actor without one (a rigid body: `OneShotPhysicsRigidBodyChangePositionAndRotation`'s path, which needs its whole transform) is not moved | High for Link (the flight); medium for the other actors with a controller |
 
 ## How it was found
 
@@ -92,22 +93,63 @@ in the repository beyond function names, offsets and the masked words of each si
   the same type, or one the game revived: a new actor either way). What none of these tells (the same type, its
   components at the same addresses, not dead) is taken for the same actor: a run says how often that happens.
 
-### Spawning: what exists
+### Spawning
 
-`ExecuteGenericRequestCreateActor`, `OneShotActorHolderTryRequestCreateActor` and
-`OneShotActorHolderTryRequestCreateActorWithActorFileName` are event actions that create actors, as
-`OneShotAddOrRemovePouchContent` gives items (which the item service calls with `game_call`). One of them is the likely
-way to `actors.spawn(type, position)` (the spec's 18, with a cap). Their parameters were not read, and creating actors
-from the acquire phase while the placement threads run was not looked at, so it is **not built**. Removing an actor
-(`OneShotGenericDeleteThisActor`, `f_80c906f0`'s execute) is in the same state.
+What the game creates actors with, read from its code (nothing of it run):
 
-### Life writes from a mod: why not yet
+- **The general create, `f_80392a70`.** `ExecuteGenericRequestCreateActor`'s enter (`f_827062b0`) reads its parameters
+  `ActorName`, `InstanceName`, `Pos`, `Rot` (a 3 by 3 rotation, the identity by default) and `IsDeleteWhenLeave`, lays
+  out a create record on its stack (the position, the rotation, three words of a global, the instance's name, flags)
+  and calls `f_80392a70(the actor manager, &name, &record, &request, 1, 0, 0, 0)` with three more on the stack. 37
+  places call it, the AI's spawners among them (`f_82e21a90` three times), so it is called from the job threads too.
+- **It is asynchronous.** It returns at once with a request (`[request]`, its state in the low 16 bits of its first
+  word: 0 not yet, 4 failed; `f_80b4fae0`, `f_80b4fb90`). The action's update polls it each frame (`f_83acef60`) and,
+  once the actor exists, turns the request into an actor link (`f_82706500`, the link beside the request); its leave
+  deletes the actor when `IsDeleteWhenLeave` (`f_80965e80`), then releases the link (`f_8022b6f0`) and the request
+  (`f_80b4fa30`). The request and the link live in the event's own memory for as long as the event runs.
+- **The actor holders' actions** (`OneShotActorHolderTryRequestCreateActor`'s execute `f_8095f340`, the
+  `...WithActorFileName` one `f_80d472f0`) create only what the event's own actor's holder (`components[+0x110]`, a
+  table by the name's hash) declared, beside that actor: not a type at a position of the caller's choosing.
 
-`OneShotLifeSetOwnLife` (`f_82907fc0`) sets an actor's life through the life component's virtual method at slot 18
-(`+0x90`), with a small record (the life, and -1s). That is a game-sanctioned way to set a life; calling it from the
-acquire phase would race the actor's own update on its job thread, as a write of the field would. A safe point (a site
-in the actor's own update, as Link's writes would need) is the open question, so `actors.write` and `setLife` /
-`setPosition` are left out until one is found.
+Why it is not built: a host spawn would have to own a request and a link in guest memory across frames (the host can
+allocate it: `hos_sys_alloc`), poll and convert the request at the right moment, release both exactly once (on the
+mod's stop too, and on a map change, which deletes the actor under the link), and delete the actor itself, mirroring an
+event's whole life outside the event system. A release at the wrong time is a use after free in the game that the host
+cannot see, and which threads the event system runs those steps on, against the actor create thread, was not read. The
+next step is a spike: one request from the acquire phase, on a save in Kokiri Forest, with the link's layout read
+first. Removing an actor (`OneShotGenericDeleteThisActor`, `f_80c906f0`'s execute) is in the same state.
+
+### Writes to actors
+
+`OneShotLifeSetOwnLife` (`f_82907fc0`) sets an actor's life through a virtual method of what the life component's
+getter returns, with a small record; what that method does (it compares the record's second word with a range of
+constants) was not read far enough to call it. The write is made in the field instead, as the game's own apply makes
+it:
+
+- **Where.** The site `actors.write`: the entry of GameActor's per-frame method `f_82c3d740` (after `actors.update` at
+  the same instruction, which records the actor). That method runs on the thread updating the actor, so a write there is
+  the actor's own thread's, never the main thread's racing it; the frame's hits are applied later in the same method
+  (`f_804bd8c0`, at `+0x67c`), on top of the written life.
+- **How it gets there.** The mods' `setLife` and `setPosition` are checked and queued at the call (main thread), and
+  after every update listener the frame's writes go to the actor service (`game_actors_writes`), which resolves each
+  to its actor (address, components, life component), merges them with the writes still pending (one entry per actor,
+  the later field wins) and publishes one table, sorted by actor, as `actors.writes`. The site's inline rule
+  (`actor_writes`) loads the table's pointer (relaxed): no table, nothing more; a table, the reader count around
+  `hos_actor_writes`, which binary-searches the actor and takes its entry's ticket with a compare-and-swap (one taker,
+  ever: the ticket carries the table's epoch, so a site still holding an older table cannot take a write handed on to a
+  newer one or dropped). It checks the actor is the one queued (GameActor's class, its components where they were).
+- **Life.** The life parameter (`[component+0x1c10]+8`), written with a compare-and-swap (the game's own writes of it
+  are compare-and-swaps, its apply's three and the maximum's clamp), held to the maximum read then. Only a value from
+  1 to the maximum, of an actor alive (life above 0) and not Link: a defeat is the game's (the death component reacts to
+  the hit, not read), and Link's life is the flag `PlayerStatus.Life` (`player.set`), which the game keeps in step with
+  his component.
+- **Position.** The actor's character controller, by the chain Link's has (`components[+0x50]`, `+0x20`, `+0x10`,
+  `+0x08`: `OneShotPhysicsCctChangePosition`'s), whose class has `f_806d2530` at vtable `+0xe8`, called with `game_call`
+  on the actor's thread with the point below the caller's stack, as the Debug tab's flight does inside Link's update. An
+  actor without such a controller is not moved: `setPosition` answers false at the call.
+- **Not taken.** A write still waiting after `GAME_ACTOR_WRITE_FRAMES` (3) frames is dropped with a compare-and-swap of
+  its ticket, so a site loading the table late cannot take it after. With nothing pending, nothing is published and the
+  site is one relaxed load.
 
 ## The sites
 
@@ -115,11 +157,13 @@ in the actor's own update, as Link's writes would need) is the open question, so
 |---|---|---|
 | `rules.lifeHit` | `f_804bd8c0`, before `+0x438` (the damage's compare-and-swap) | the inline table rule `life_rules_hit`: for a write that lowers the life while a table is published, `w12` (the life to write) is what `hos_rules_life` answers for the component `x19`, the address `x13`, the life `w11`, the game's new life `w12` and the hit `x9` |
 | `actors.update` | `f_82c3d740`, entry | a callback (off until watched): `x0`, the actor, added to a lock-free set |
+| `actors.write` | `f_82c3d740`, entry, after `actors.update` | the inline table rule `actor_writes`: while a table of writes is published, `hos_actor_writes` makes the actor's (`x0`) write, if it has one ([above](#writes-to-actors)) |
 
 `rules.lifeHit` uses the same signature as the hook conversions' `player.lifeHit` (the Debug tab's), at the same
 instruction: both run there, the mods' rule first (it comes first in the table, and several `before` sites at one
-instruction run in the table's order). Both are `worker` sites: the job threads reach them, so nothing
-there takes a lock or calls script.
+instruction run in the table's order). `actors.write` shares `actors.update`'s signature and entry the same way. All
+are `worker` sites: the job threads reach them, so nothing there takes a lock or calls script; the two that change the
+game's outcome are inline rules, as the [worker-outcome rule](hooks.md#who-may-change-the-outcome) asks.
 
 ### The rules and the Debug tab's Damage taken
 
@@ -203,6 +247,13 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
    their health, the count per frame is steady while standing still, a defeated enemy fires `died` once and later
    `removed`, walking away does not make the list churn (or, if the game freezes far actors, how far), and enemies that
    respawn in a room come back as new actors.
-5. **Parity (gates 2 and 5)**: with no script mod, the two sites cost what they say (a compare at each life write, a
-   load more at a lowering one; a flag byte at each actor's frame), the speed is inside the 2% band (both sites are
-   reached once per actor per frame: measured with the `measure` skill), and no table is published and no actor read.
+5. **Parity (gates 2 and 5)**: with no script mod, the three sites cost what they say (a compare at each life write, a
+   load more at a lowering one; a flag byte and a relaxed load at each actor's frame), the speed is inside the 2% band
+   (the sites are reached once per actor per frame: measured with the `measure` skill), and no table is published and
+   no actor read.
+6. **Writes**: the pack-heal example in Kokiri Forest (two Deku Babas or Octoroks): defeat one, and the other's health
+   (`actors.list()`) is back at its maximum the next frame and stays there (the game's own next life write does not undo
+   it), and a hit after takes from the new health. A `setLife` on an actor mid-hit (the same frame) gives the written
+   life minus the hit. `setPosition` on Link (`actors.list({ type: "Player" })`) moves him as the Debug tab's Mark and
+   Return do; on an Octorok, whether it has a character controller (`true` or `false`), and if moved, that it stays.
+   That a write to an actor frozen out of range is dropped after three frames (the log says so, once).

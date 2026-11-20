@@ -12,6 +12,7 @@
    copy it into the script's own objects at once). */
 #include "modrt_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -295,4 +296,106 @@ void modrt_actors_frame(void) {
     static const GameActorsSink sink = {on_spawned, on_removed, on_died};
     game_actors_poll(&sink, NULL, modrt_frame_no);
     polls++;   /* (list()'s snapshots are of this poll's list from now: snapshots) */
+}
+
+/* ---- writes (actors.write): setLife and setPosition ----
+
+   Checked at the call (in play, the actor listed and able to take the write, the value in range), queued for the frame,
+   and handed to the actor service after every update listener (modrt_actor_writes_flush, after the writes of
+   game.flags.set and player.set), which publishes them for the actors' next updates: the game's own thread for each
+   actor makes its write (host/game/actors.h). A later write of the same actor's field in the frame wins. A mod may queue
+   WRITES_PER_MOD a frame, all mods together GAME_ACTOR_WRITES_MAX / 2 (the rest stay for writes still pending). */
+#define WRITES_PER_MOD 64
+#define WRITES_FRAME (GAME_ACTOR_WRITES_MAX / 2)
+#define POSITION_LIMIT 1e6   /* metres: 1,000 km (the schema's doc) */
+
+typedef struct {
+    ModRt *mod;
+    GameActorWrite w;
+} QueuedWrite;
+static QueuedWrite queued[WRITES_FRAME];
+static int nqueued;
+
+static int in_play(lsapi_ctx *ctx) {
+    lsapi_game_state gs;
+    memset(&gs, 0, sizeof gs);
+    return lsapi_impl_game_state(ctx, &gs) == LSAPI_OK && gs.mode == LSAPI_GAME_MODE_PLAY;
+}
+
+/* the frame's write for this actor, merged into one queued before (the same mod's or another's), or a new one */
+static lsapi_status queue_write(lsapi_ctx *ctx, lsapi_handle actor, const GameActorWrite *w) {
+    int mine = 0;
+    for (int i = 0; i < nqueued; i++) {
+        mine += queued[i].mod == ctx->mod;
+        if (queued[i].w.id == actor.id && queued[i].w.generation == actor.generation && queued[i].mod == ctx->mod) {
+            GameActorWrite *q = &queued[i].w;
+            if (w->what & GAME_ACTOR_WRITE_LIFE) q->what |= GAME_ACTOR_WRITE_LIFE, q->life = w->life;
+            if (w->what & GAME_ACTOR_WRITE_POS) q->what |= GAME_ACTOR_WRITE_POS, memcpy(q->pos, w->pos, sizeof q->pos);
+            return LSAPI_OK;
+        }
+    }
+    if (mine >= WRITES_PER_MOD || nqueued >= WRITES_FRAME) {
+        modrt_message(ctx, "a mod may write to %d actors a frame, and the mods together to %d", WRITES_PER_MOD, WRITES_FRAME);
+        return LSAPI_E_LIMIT;
+    }
+    queued[nqueued].mod = ctx->mod;
+    queued[nqueued].w = *w;
+    nqueued++;
+    return LSAPI_OK;
+}
+
+lsapi_status lsapi_impl_actors_set_life(lsapi_ctx *ctx, lsapi_handle actor, int64_t life, bool *out) {
+    *out = false;
+    const GameActor *a = game_actors_find(actor.id, actor.generation);
+    if (a && (a->have & GAME_ACTOR_HAS_MAX_LIFE) && (life < 1 || life > a->max_life)) {
+        modrt_message(ctx, "an actor's life is 1 to its maxLife (%d), not %lld (0 is not set: a defeat is the game's)",
+                      (int)a->max_life, (long long)life);
+        return LSAPI_E_ARGUMENT;
+    }
+    if (!a || !in_play(ctx) || !game_actor_can_write(actor.id, actor.generation, GAME_ACTOR_WRITE_LIFE)) return LSAPI_OK;
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_LIFE, w.life = (int32_t)life;
+    const lsapi_status st = queue_write(ctx, actor, &w);
+    *out = st == LSAPI_OK;
+    return st;
+}
+
+lsapi_status lsapi_impl_actors_set_position(lsapi_ctx *ctx, lsapi_handle actor, const lsapi_vec3 *position, bool *out) {
+    *out = false;
+    const double v[3] = {position->x, position->y, position->z};
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(v[k]) || fabs(v[k]) > POSITION_LIMIT) {
+            modrt_message(ctx, "a position is finite and within %.0f m of the origin on each axis", POSITION_LIMIT);
+            return LSAPI_E_ARGUMENT;
+        }
+    if (!game_actors_find(actor.id, actor.generation) || !in_play(ctx) ||
+        !game_actor_can_write(actor.id, actor.generation, GAME_ACTOR_WRITE_POS))
+        return LSAPI_OK;
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_POS;
+    for (int k = 0; k < 3; k++) w.pos[k] = (float)v[k];
+    const lsapi_status st = queue_write(ctx, actor, &w);
+    *out = st == LSAPI_OK;
+    return st;
+}
+
+void modrt_actor_writes_flush(void) {
+    static GameActorWrite w[WRITES_FRAME];
+    int n = 0;
+    for (int i = 0; i < nqueued; i++)
+        if (!queued[i].mod->stopped && holds(queued[i].mod, LSAPI_PERM_ACTORS_WRITE)) w[n++] = queued[i].w;
+    nqueued = 0;
+    static int told;
+    if (n && !told++) hos_log_at(MODRT_LOG_INFO, "script runtime: a mod wrote to an actor (life or position): made at the "
+                                 "actor's next update");
+    game_actors_writes(w, n);   /* (n 0 with nothing pending: nothing done) */
+}
+
+void modrt_actor_writes_mod_gone(ModRt *m) {
+    int k = 0;
+    for (int i = 0; i < nqueued; i++)
+        if (queued[i].mod != m) queued[k++] = queued[i];
+    nqueued = k;
 }

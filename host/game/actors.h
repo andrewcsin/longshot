@@ -81,4 +81,62 @@ const GameActor *game_actors_find(uint32_t id, uint32_t generation);
 typedef struct GuestContext Ctx;
 int game_actors_site_update(Ctx *c);
 
+/* ---- writes: an actor's life and position, made on the actor's own thread ----
+
+   A write is never made from the main thread: the actor's own update runs on the game's job threads through the acquire
+   phase, so a store from there would race it. The main thread queues the frame's writes instead (game_actors_writes,
+   after every mod's update) and publishes them as one table, "actors.writes" (host/game/sites.def's HOS_TABLE line); the
+   inline site actors.write, at the entry of GameActor's per-frame method (the instruction actors.update records at),
+   looks the actor up in it and makes the write there, on the thread about to update it, before anything of that frame's
+   update (the frame's hits are applied on top: f_804bd8c0 runs later in the same method). With no table published the
+   site costs one relaxed load.
+
+     - life: the life component's life parameter, with a compare-and-swap (the game's own writes of it are
+       compare-and-swaps: docs/dev/reference/actors.md), held to the maximum read then;
+     - position: the actor's character controller moved by its own method (the vtable slot that
+       OneShotPhysicsCctChangePosition and the Debug tab's flight call, f_806d2530), with game_call on the actor's
+       thread. An actor without one (no controller, or a class with another method there) is not moved:
+       game_actor_can_write says so at the call.
+
+   A write the actor's update has not taken within GAME_ACTOR_WRITE_FRAMES frames (the actor frozen, or gone) is
+   dropped. Each is taken at most once, by one thread: a ticket per entry, compare-and-swapped. */
+#define GAME_CCT_CHANGE_POSITION 0x806d2530ULL   /* the character controller's method at vtable +0xe8 (build e0f3ccfa) */
+#define GAME_CCT_CHANGE_POSITION_SLOT 0xe8
+#define GAME_ACTOR_WRITES_MAX 256          /* writes pending at once, every mod's together */
+#define GAME_ACTOR_WRITE_FRAMES 3          /* frames a write waits for its actor's update before it is dropped */
+
+enum {
+    GAME_ACTORS_WRITE_LIFE = 1u << 2,   /* (game_actors_features) life writes: the life component and the site */
+    GAME_ACTORS_WRITE_POS = 1u << 3,    /* position writes: the character controller's method is in this build */
+};
+enum { GAME_ACTOR_WRITE_LIFE = 1u << 0, GAME_ACTOR_WRITE_POS = 1u << 1 };   /* GameActorWrite.what */
+
+typedef struct {
+    uint32_t id, generation;   /* the actor, by its handle in the list */
+    unsigned what;             /* GAME_ACTOR_WRITE_* */
+    int32_t life;              /* quarter hearts, 1 to its maximum */
+    float pos[3];              /* metres, finite */
+} GameActorWrite;
+
+/* The character controller of an actor whose class moves it with the game's method (GAME_CCT_CHANGE_POSITION at its
+   vtable's slot), or 0. Bounded reads: any thread */
+uint64_t game_actor_controller(uint64_t actor);
+
+/* Whether the listed actor can take that write now (main thread): it is in the list and a GameActor; for life it has a
+   life component with a life above 0 and a maximum (a defeated actor is the game's), and it is not Link (his life is
+   player.set's, the game's own flag); for
+   position a character controller (game_actor_controller). 1 or 0 */
+int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what);
+
+/* The frame's writes (main thread, the acquire phase, after the mods' update): each resolved to its actor now (one no
+   longer listed is left out), merged with the writes still pending (a later write of the same actor's field wins), and
+   published for the actors' next updates. n 0 with nothing pending: nothing is done (the site stays one load). Returns
+   how many of w were queued */
+int game_actors_writes(const GameActorWrite *w, int n);
+/* Writes made and dropped since the start (the tests', and the log's) */
+void game_actors_writes_counts(unsigned *made, unsigned *dropped);
+
+/* (the site's inline C, nx2/hooks.py actor_writes: the actor entering its frame, while a table is published) */
+void hos_actor_writes(Ctx *c, const void *table, uint64_t actor);
+
 #endif

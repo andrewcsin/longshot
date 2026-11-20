@@ -2897,6 +2897,21 @@ def check_system_always(exe, tmp, c):
     c.true("always: with no mod of the player's, an \"always\" system mod is found and runs, a with-mods one is not looked at",
            "sysscan 1" in lines and "sysadd system/alw 1 0" in lines and not any("sysadd system/insp" in l for l in lines)
            and "always here" in mod_lines(lines, "system/alw"), all_)
+    # the sandbox confines the game at its start only for a script mod of the player's (host/sandbox_linux.c and
+    # host/sandbox_windows.c script_mod_on read the mods folder alone): an "always" system mod with a script is not one. A
+    # player's script mod added while such a game runs unconfined waits for a restart; confined, it starts
+    n = write_mod(tmp / "mods-always" / "local" / "n", ALWAYS_MAIN, {"id": "local/n", "permissions": []}, imports=False)
+    live = ["found %s local/n 0" % n, "listed local/n 1 - -", "added local/n", "frames 3", "tab local/n"]
+    start = trust + ["sysscan %s/ 0" % game, "listed system/alw 1 - -", "resolve %s" % cache, "start", "frames 2"]
+    lines = drive(exe, start + ["confined 0"] + live)
+    all_ = "\n".join(lines)
+    c.true("always: a script mod of the player's added while an unconfined game runs (only system/alw on at its start) "
+           "does not start, and says to restart", "always here" in mod_lines(lines, "system/alw") and "added 0" in lines and
+           not mod_lines(lines, "local/n") and
+           any(l.startswith("tab ") and "restart the game to start it (it runs confined)" in l for l in lines), all_)
+    lines = drive(exe, start + ["confined 1"] + live)
+    c.true("always: ... and in a confined game it starts live", "added 2" in lines and
+           mod_lines(lines, "local/n") == ["always here"], "\n".join(lines))
     # Safe start (HOS_NO_MODS=1, host/mods.c): the "always" system mods alone, as a game with no mods; a folder no build
     # installed not even named
     lines = drive(exe, trust + ["sysscansafe %s/" % game, "listed system/alw 1 - -", "resolve %s" % cache, "start", "frames 2"])

@@ -81,8 +81,7 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
     }
     for (const w of compiler.warnings)
       print(`warning: ${w}`);
-    if (tsTests.length)
-      tsHooks();
+    tsHooks();   // (a TypeScript test, or a JavaScript one that imports the mod's TypeScript sources)
   }
   let passed = 0;
   let failed = 0;

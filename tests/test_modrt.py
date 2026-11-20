@@ -1240,10 +1240,10 @@ def check_world(exe, tmp, c):
     w = worlds(lines)
     c.true("world: a point's root and an actor's, both shown, the point in the middle across, the actor right of it",
            len(w) >= 2 and w[0].startswith("world %s 1 0.500 " % mid) and w[1].startswith("world %s 1 " % mid)
-           and float(w[1].split()[4]) > 0.5, "\n".join(lines))
+           and float(w[1].split()[3]) > 0.5, "\n".join(lines))
     ends = [l for l in lines if l.startswith("worlds end")]
     c.true("world: the camera moved, the points moved, the trees' layout the same",
-           len(w) >= 4 and w[2].split()[4] != "0.500" and len(ends) >= 2 and ends[0] == ends[1], "\n".join(lines))
+           len(w) >= 4 and w[2].split()[3] != "0.500" and len(ends) >= 2 and ends[0] == ends[1], "\n".join(lines))
     c.true("world: its actor gone, the actor's root hidden; the point's kept",
            len(w) >= 6 and w[4].startswith("world %s 1 " % mid) and w[5].startswith("world %s 0 " % mid), "\n".join(lines))
     c.true("world: no gameplay view, every root hidden", len(w) >= 8 and all(" 0 " in l for l in w[6:8]), "\n".join(lines))

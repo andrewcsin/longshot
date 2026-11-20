@@ -1316,7 +1316,7 @@ void modtogether_gone(ModRt *m) {
             *kt = q, kt = &q->next;
         }
     }
-    q_head = keep, q_tail = kt;
+    q_head = keep, q_tail = keep ? kt : &q_head;   /* (kt is &keep when nothing was kept: a local's address) */
     for (Queued *q = answers, *next; q; q = next) {
         next = q->next;
         answer_error(q->caller, q->callee, q->promise, "not-running", "%s stopped before it answered", q->callee);
@@ -1344,7 +1344,7 @@ void modtogether_gone(ModRt *m) {
             *et = e, et = &e->next;
         }
     }
-    e_head = ekeep, e_tail = et;
+    e_head = ekeep, e_tail = ekeep ? et : &e_head;   /* (the same: et is &ekeep when nothing was kept) */
     registry_drop_mod(m->id);
     modworker_gone(m);
     modnet_gone(m);

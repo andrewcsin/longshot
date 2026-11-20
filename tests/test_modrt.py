@@ -7,8 +7,8 @@ The API is reached by import only ("longshot", "longshot/game"...: host modules 
 global), so every script here imports what it uses (API_IMPORTS). The example mod modapi/examples/heart-log runs here in
 the real runtime, through the loader, with the scenarios of its own tests against the fake game
 (modapi/examples/heart-log/test/hearts.test.ts): the same mod passes the same checks in both. It is written in
-TypeScript; the game runs its committed build, dist/main.js (no compiler here: tests/test_modapi_schema.py checks dist/
-against a fresh build of src/ where one can be made).
+TypeScript, src/main.ts, which the game compiles itself (host/modapi/ts.c) when this runtime is built with the game's
+compiler, host/ts's library (python -I scripts/longshot_ts.py build); without it that check says so and is skipped.
 
     python -I tests/test_modrt.py [--cc gcc]
 """
@@ -28,6 +28,9 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 QJS = ROOT / "third_party/quickjs-ng"
 EXAMPLE = ROOT / "modapi/examples/heart-log"
+# (the game's TypeScript compiler, host/ts, when scripts/longshot_ts.py build made it: linked in as nx2/build.py links it)
+TS_LIB = ROOT / "host/ts/lib/linux/liblongshot_ts.a"
+TS_NATIVE = ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"]   # (scripts/longshot_ts.py NATIVE_LIBS)
 
 
 def build(cc, out):
@@ -55,9 +58,10 @@ def build(cc, out):
                       ("ui_images.o", "host/modapi/ui_images.c"),
                       ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c"),
                       ("content_read.o", "host/modapi/content_read.c"),
-                      ("audio_mix.o", "host/modapi/audio_mix.c")):
+                      ("audio_mix.o", "host/modapi/audio_mix.c"), ("ts.o", "host/modapi/ts.c")):
         obj = out / name
-        subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
+        subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall"] +
+                       (["-DLONGSHOT_TS"] if TS_LIB.is_file() and name == "ts.o" else []) + [
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
                         "-I", str(QJS), "-I", str(ROOT / "third_party" / "stb_vorbis"), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
@@ -77,6 +81,7 @@ def build(cc, out):
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-DMODRT_SYSTEM_TEST",
                     "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
+                   ([str(TS_LIB)] + TS_NATIVE if TS_LIB.is_file() else []) +
                    ["-lm", "-lpthread", "-ldl", "-Wl,--wrap=bnet_link_open", "-o", str(exe)], check=True)
     return exe
 
@@ -1563,10 +1568,14 @@ def check_actor_more(exe, tmp, c):
 
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
-    if not (EXAMPLE / "dist" / "main.js").is_file():
-        c.failures.append("heart-log: no dist/main.js: it is committed, built from src/main.ts (longshot-mod build)")
+    if not TS_LIB.is_file():
+        print("note: heart-log not run: it is TypeScript, and no %s (python -I scripts/longshot_ts.py build)"
+              % TS_LIB.relative_to(ROOT))
         return
-    shutil.copytree(EXAMPLE, mods / "local" / "heart-log", ignore=shutil.ignore_patterns("node_modules", "test", "src"))
+    if json.loads((EXAMPLE / "mod.json").read_text(encoding="utf-8")).get("entry") != "src/main.ts":
+        c.failures.append("heart-log: its entry is not src/main.ts, which the game compiles")
+        return
+    shutil.copytree(EXAMPLE, mods / "local" / "heart-log", ignore=shutil.ignore_patterns("node_modules", "test"))
     mid = "local/heart-log"
     base = ["found %s local/heart-log 0" % (mods / "local" / "heart-log"), "listed %s 1 - [\"state.read\"]" % mid,
             "resolve %s" % (tmp / "modcache"), "start"]
@@ -1587,7 +1596,7 @@ def check_example(exe, tmp, c):
                         "resolve %s" % (tmp / "modcache"), "start"])
     c.true("heart-log: cannot start without state.read", any("waits for the player to grant: state.read" in l for l in lines),
            "\n".join(lines))
-    lines = drive(exe, ["grant", "run %s %s dist/main.js" % (mid, mods / "local" / "heart-log")])
+    lines = drive(exe, ["grant", "run %s %s src/main.ts" % (mid, mods / "local" / "heart-log")])
     c.true("heart-log: cannot subscribe without state.read",
            any(l.startswith("run failed PermissionError: longshot/game update.on() needs the permission \"state.read\"")
                for l in lines), "\n".join(lines))
@@ -2682,6 +2691,109 @@ def check_source_maps(exe, tmp, c):
            any("at boom (/main.js:4:" in l for l in lines), "\n".join(lines))
 
 
+# ---- TypeScript: the game compiles a mod's .ts itself (host/modapi/ts.c, host/ts), caches it, maps its frames ----
+
+TS_UTIL = ('export enum Mood { Calm = 1, Angry = 4 }\n'
+           'export namespace Fmt { export const sep: string = " / "; }\n'
+           'export function pair<T extends number>(a: T, b: T): string { return `${a}${Fmt.sep}${b}`; }\n')
+TS_MAIN = ('import log from "longshot/log";\n'
+           'import game from "longshot/game";\n'
+           'import { Mood, pair } from "./util.js";\n'
+           'import type { Value } from "longshot";\n'
+           'interface Box { n: number }\n'
+           'const box: Box = { n: Mood.Angry };\n'
+           'log.info(`ts ${pair(box.n, Mood.Calm)} ${typeof (null as Value)}`);\n'
+           'function boom(x: number): never {\n'
+           '  throw new TypeError("boom " + x);\n'
+           '}\n'
+           'game.frame.on(() => { boom(box.n); });\n')
+
+
+def check_typescript(exe, tmp, c):
+    if not TS_LIB.is_file():
+        print("note: no %s (python -I scripts/longshot_ts.py build): only a game without the compiler is checked"
+              % TS_LIB.relative_to(ROOT))
+        root = tmp / "nots"
+        (root / "src").mkdir(parents=True)
+        (root / "mod.json").write_text(json.dumps({"id": "local/nots", "name": "T", "version": "1.0.0", "api": "0.1",
+                                                   "runtime": "js", "entry": "src/main.ts", "permissions": []}))
+        (root / "src/main.ts").write_text("const a: number = 1;\n", encoding="utf-8")
+        lines = drive(exe, ["run local/nots %s src/main.ts" % root])
+        c.true("typescript: a game built without the compiler says so", any(
+            l.startswith("run failed") and "built without its TypeScript compiler" in l for l in lines), "\n".join(lines))
+        return
+    cache = tmp / "game" / "modcache"
+    cache.mkdir(parents=True)
+
+    def mod(name, files, entry="src/main.ts"):
+        root = tmp / name
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        (root / "mod.json").write_text(json.dumps({"id": "local/" + name, "name": "T", "version": "1.0.0", "api": "0.1",
+                                                   "runtime": "js", "entry": entry, "permissions": ["state.read"]}))
+        return root
+
+    root = mod("tsok", {"src/main.ts": TS_MAIN, "src/util.ts": TS_UTIL})
+    cmds = ["modcache %s/" % cache, "grant state.read", "run local/tsok %s src/main.ts" % root, "frames 1"]
+    lines = drive(exe, cmds)
+    said = mod_lines(lines, "local/tsok")
+    c.true("typescript: src/main.ts runs, its import of ./util.js is util.ts (an enum and a namespace compiled)",
+           "run ok" in lines and "ts 4 / 1 object" in said, "\n".join(lines))
+    faults = [l for l in lines if "fault in" in l and "local/tsok" in l]
+    c.true("typescript: a fault's frame names the TypeScript source's line and column (the map from the compile)",
+           len(faults) == 1 and "at boom (src/main.ts:9:" in faults[0] and "/src/main.ts:" not in faults[0],
+           "\n".join(faults or lines))
+    made = sorted((cache / "js").iterdir()) if (cache / "js").is_dir() else []
+    c.eq("typescript: each module compiled once into modcache/js/", len(made), 2)
+    c.true("typescript: a record is LSTS1 <code> <map>, then the code and its map",
+           all(p.read_bytes().startswith(b"LSTS1 ") for p in made), str(made))
+    # (the build's pre-fill, nx2/mod_ts.py, names a record as ts.c does: a build's records are the game's)
+    sys.path.insert(0, str(ROOT / "nx2"))
+    import mod_ts
+    version = [l for l in (ROOT / "host/ts/src/lib.rs").read_text(encoding="utf-8").splitlines()
+               if l.startswith("pub const VERSION")][0].split('c"', 1)[1].rsplit('"', 1)[0]
+    keys = sorted(mod_ts.cache_key(version, rel, (root / rel).read_bytes()) for rel in ("src/main.ts", "src/util.ts"))
+    c.eq("typescript: nx2/mod_ts.py's keys are the game's", [p.name for p in made], keys)
+    # (a second start: from the cache; a record broken by hand is compiled again and written over)
+    stamps = {p.name: p.stat().st_mtime_ns for p in made}
+    made[0].write_bytes(b"LSTS1 99999 0\nshort")
+    lines = drive(exe, cmds)
+    c.true("typescript: a start again, from the cache (a broken record compiled again)",
+           "ts 4 / 1 object" in mod_lines(lines, "local/tsok"), "\n".join(lines))
+    again = sorted((cache / "js").iterdir())
+    c.eq("typescript: the same records, the broken one written again", [p.name for p in again], [p.name for p in made])
+    c.true("typescript: the record broken by hand is whole again", again[0].read_bytes().startswith(b"LSTS1 ")
+           and again[0].read_bytes() != b"LSTS1 99999 0\nshort", "")
+    c.eq("typescript: the other record is not written again", again[1].stat().st_mtime_ns, stamps[again[1].name])
+    # (a hot reload's edit: the changed file alone is compiled again)
+    (root / "src/util.ts").write_text(TS_UTIL.replace("Angry = 4", "Angry = 6"), encoding="utf-8")
+    lines = drive(exe, cmds)
+    c.true("typescript: a changed file is compiled again", "ts 6 / 1 object" in mod_lines(lines, "local/tsok"),
+           "\n".join(lines))
+    c.eq("typescript: only the changed file's record is new", len(list((cache / "js").iterdir())), 3)
+    # (a parse error: the mod's fault names the file, line and column)
+    bad = mod("tsbad", {"src/main.ts": "import log from \"longshot/log\";\nconst a: number = ;\nlog.info(a);\n"})
+    lines = drive(exe, ["grant state.read", "run local/tsbad %s src/main.ts" % bad])
+    c.true("typescript: a parse error is the mod's, naming src/main.ts:2:19", any(
+        l.startswith("run failed") and "src/main.ts:2:19:" in l for l in lines), "\n".join(lines))
+    # (TSX: JSX for longshot/ui's automatic runtime; .js imports stay JavaScript)
+    tsx = mod("tsx", {"src/main.tsx": 'import log from "longshot/log";\nimport { twice } from "./plain.js";\n'
+                                      'const Text = (p: object) => p;\nconst el = <Text>hi</Text>;\nlog.info("tsx " + typeof el + " " + twice(2));\n',
+                      "src/plain.js": "export const twice = (n) => n * 2;\n"}, entry="src/main.tsx")
+    lines = drive(exe, ["grant state.read", "run local/tsx %s src/main.tsx" % tsx])
+    said = mod_lines(lines, "local/tsx")
+    c.true("typescript: a .tsx's JSX compiles for longshot/ui/jsx-runtime", "run ok" in lines and
+           any(s.startswith("tsx object") and s.endswith(" 4") for s in said), "\n".join(lines))
+    # (`using`: oxc lowers it for ES2023 with its helper usingCtx, which the game provides, third_party/oxc-runtime)
+    helper = mod("tsusing", {"src/main.ts": 'import log from "longshot/log";\nconst said: string[] = [];\n'
+                                            'function f() {\n  using r = { [Symbol.dispose]() { said.push("disposed"); } };\n'
+                                            '  said.push("in");\n}\nf();\nlog.info("using " + said.join(","));\n'})
+    lines = drive(exe, ["grant state.read", "run local/tsusing %s src/main.ts" % helper])
+    c.true("typescript: `using` runs, with the game's usingCtx helper", "run ok" in lines and
+           "using in,disposed" in mod_lines(lines, "local/tsusing"), "\n".join(lines))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -2699,7 +2811,8 @@ def main():
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
-                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):
+                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
+                      check_typescript):
             if a.only and a.only not in check.__name__:
                 continue
             sub = tmp / check.__name__

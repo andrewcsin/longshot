@@ -338,6 +338,14 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
            content module's alone, ContextError elsewhere: the schema's contexts) */
         return modrt_api_normalize(cx, name);
     }
+    /* a runtime helper a compiled TypeScript module imports (ts.c: `using`'s): its name, which has no leading '/' */
+    size_t hl;
+    if (!strncmp(name, "@oxc-project/runtime/", 21) && modrt_ts_helper(name, &hl)) {
+        const size_t n = strlen(name);
+        char *copy = (char *)js_malloc(cx, n + 1);
+        if (copy) memcpy(copy, name, n + 1);
+        return copy;
+    }
     /* another mod's exports (spec 9.8): a dependency of this mod's manifest. "mod:<id>" has no leading '/' either */
     if (!strncmp(name, "mod:", 4) && m->api.where == LSAPI_CONTEXT_CONTENT) {
         JS_ThrowReferenceError(cx, "import \"%s\" in the content module: no other mod runs yet (spec 6.2)", name);
@@ -357,7 +365,7 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
         return NULL;
     }
     const size_t bl = strlen(base), nl = strlen(name);
-    char *path = (char *)js_malloc(cx, bl + nl + 2);
+    char *path = (char *)js_malloc(cx, bl + nl + 4);
     if (!path) return NULL;
     /* the base's folder ("/" at least: module names start with one), then the name's parts on it */
     size_t n = bl;
@@ -389,23 +397,55 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
         JS_ThrowReferenceError(cx, "import \"%s\" in %s: names a folder, not a file", name, base);
         return NULL;
     }
+    /* (spec 7.2) a TypeScript source imports a module by its JavaScript name, as tsc's resolution wants it: "./format.js" is
+       ./format.js when the mod has that file, else ./format.ts, else ./format.tsx (".mjs": ./format.mts). The longer name
+       fits: path has room for the name and two more bytes */
+    const int js = n > 3 && !strcmp(path + n - 3, ".js"), mjs = n > 4 && !strcmp(path + n - 4, ".mjs");
+    if ((js || mjs) && m->root && !modrt_file_is(m->root, path + 1)) {
+        char *stem = path + n - (js ? 3 : 4);
+        strcpy(stem, js ? ".ts" : ".mts");
+        if (!modrt_file_is(m->root, path + 1) && js) {
+            strcpy(stem, ".tsx");
+            if (!modrt_file_is(m->root, path + 1)) strcpy(stem, ".js");   /* (none: the read says the .js is not there) */
+        } else if (!modrt_file_is(m->root, path + 1))
+            strcpy(stem, ".mjs");
+    }
     return path;
 }
 
 /* A module of the mod's folder, compiled from its source (its imports read and compiled with it): the module's value, or
    JS_EXCEPTION. Never bytecode: the text must be UTF-8 and is parsed as JavaScript */
 static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
-    char why[256];
+    char why[512];
     size_t len = 0;
     const size_t nl = strlen(name);
-    if (nl < 4 || (strcmp(name + nl - 3, ".js") && (nl < 5 || strcmp(name + nl - 4, ".mjs"))))
-        return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js or .mjs file", name + 1);
+    const int ts = modrt_ts_is(name);
+    if (!ts && (nl < 4 || (strcmp(name + nl - 3, ".js") && (nl < 5 || strcmp(name + nl - 4, ".mjs")))))
+        return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js, .mjs, .ts, .tsx or .mts file", name + 1);
     char *src = modrt_read_file(m->root, name + 1, MODRT_MODULE_MAX, &len, why, sizeof why);
     if (!src) return JS_ThrowReferenceError(cx, "%s: %s", name + 1, why);
     if (!modrt_utf8(src, len) || memchr(src, 0, len)) {
         free(src);
-        return JS_ThrowSyntaxError(cx, "%s: not UTF-8 text (a module is JavaScript source; compiled bytecode is never "
-                                   "loaded)", name + 1);
+        return JS_ThrowSyntaxError(cx, "%s: not UTF-8 text (a module is JavaScript or TypeScript source; compiled bytecode "
+                                   "is never loaded)", name + 1);
+    }
+    if (ts) {   /* (spec 7.2: the game compiles a mod's TypeScript itself, ts.c; the time it takes counts in no budget) */
+        size_t cl = 0, ml = 0;
+        char *map = NULL;
+        int64_t took = 0;
+        const int64_t w0 = hos_now_ns();
+        char *code = modrt_ts_compile(name + 1, src, len, &cl, &map, &ml, &took, why, sizeof why);
+        free(src);
+        if (!code) return JS_ThrowSyntaxError(cx, "%s", why);
+        if (took > 0) {
+            m->ts_ns += took;
+            if (m->deadline) m->deadline += took, m->wall_deadline += hos_now_ns() - w0;
+        }
+        if (map && ml) modrt_srcmap_put(m, name + 1, map, ml);
+        free(map);
+        JSValue v = JS_Eval(cx, code, cl, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        free(code);
+        return v;
     }
     JSValue v = JS_Eval(cx, src, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     free(src);
@@ -414,6 +454,15 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
 
 static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
     if (!strncmp(name, "mod:", 4)) return modtogether_module(cx, (ModRt *)opaque, name);   /* (another mod's exports) */
+    size_t hl;
+    const char *helper = name[0] == '@' ? modrt_ts_helper(name, &hl) : NULL;
+    if (helper) {   /* (a runtime helper, ts.c: plain JavaScript of oxc's) */
+        JSValue h = JS_Eval(cx, helper, hl, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(h)) return NULL;
+        JSModuleDef *def = (JSModuleDef *)JS_VALUE_GET_PTR(h);
+        JS_FreeValue(cx, h);
+        return def;
+    }
     if (name[0] != '/') return modrt_api_module(cx, (ModRt *)opaque, name);   /* (the normalizer's API module) */
     JSValue v = compile_module(cx, (ModRt *)opaque, name);
     if (JS_IsException(v)) return NULL;
@@ -536,7 +585,7 @@ static int run_jobs(ModRt *m, char *what, size_t cap) {
 
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
     JS_UpdateStackTop(m->rt);
-    const int64_t t0 = modrt_cpu_ns(), w0 = hos_now_ns();
+    const int64_t t0 = modrt_cpu_ns(), w0 = hos_now_ns(), ts0 = m->ts_ns;
     modrt_deadline_in(m, MODRT_ENTRY_NS, NULL);
     m->budget_ns = MODRT_ENTRY_NS;
     m->interrupted = 0;
@@ -577,7 +626,7 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
         }
     }
     m->depth--;
-    const int64_t took = modrt_cpu_ns() - t0, wall = hos_now_ns() - w0;
+    const int64_t took = modrt_cpu_ns() - t0 - (m->ts_ns - ts0), wall = hos_now_ns() - w0;   /* (compiling aside) */
     m->deadline = 0;
     if (ok && took > MODRT_ENTRY_NS) ok = say(why, why_cap, "its entry module ran %.0f ms of CPU (%.0f ms on the wall clock), "
                                              "over the %lld ms it may", (double)took / 1e6, (double)wall / 1e6,

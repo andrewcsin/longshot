@@ -132,6 +132,38 @@ from a mod.
   `find_mods`), so it never asks for `accepted`, and an emulator mod has no manifest, so it is never asked for permissions.
   The Mods tab turns a code mod on only with its warning accepted (`hos_mod_edit` op 4) and a script mod only with its
   permissions granted (the prompt first); `HOS_NO_MODS` starts neither.
+- **A script mod's TypeScript is compiled by the game** (spec 7.2; the author's side:
+  [How TypeScript runs](../../modding/scripting.md#how-typescript-runs)). A module of the mod's that is a `.ts`, `.tsx`
+  or `.mts` file (its entry, an import, a worker's or the content module) is compiled to JavaScript as the runtime
+  loads it, by `longshot_ts`: [`host/ts`](../../../host/ts), a small Rust crate around oxc 0.157.0's parser,
+  transformer and code generator (its crates vendored in [`third_party/oxc`](../../../third_party/oxc), offline),
+  behind the C ABI of `host/ts/longshot_ts.h` (`lsts_transform`, `lsts_free`, `lsts_version`), linked statically into
+  the game. Types stripped, enums and namespaces compiled, JSX for `longshot/ui/jsx-runtime`'s automatic runtime,
+  target ES2023, a source map kept with the module for `host/modapi/sourcemap.c`. A module that does not compile is the
+  mod's fault at its start, `src/main.ts:3:7: <message>`. A `.js` or `.mjs` file is not compiled. oxc lowers `using`
+  with its runtime helper `usingCtx` (`import ... from "@oxc-project/runtime/helpers/usingCtx"`): the game serves that
+  module from [`third_party/oxc-runtime`](../../../third_party/oxc-runtime) (embedded in `host/modapi/ts.c`), the fake
+  game the same file of npm's `@oxc-project/runtime`; a module that needs another helper is refused by both
+  (`HELPERS` in `host/ts/src/lib.rs`, `OXC_HELPERS` in mod-tools' `lib/compile.js`).
+  - **The cache.** `modcache/js/<key>`, the key the SHA-256 of the compiler's version line (`lsts_version`, which names
+    oxc's version and the options), the module's path in the mod and its source: `LSTS1 <code bytes> <map bytes>`, then
+    the code and the map. A start with the same sources compiles nothing; a dev-mode reload compiles the changed file
+    again. A player's build fills it beforehand for the mods installed then (`nx2/mod_ts.py`, through the small
+    `host/ts/lsts_tool.c` linked with the same library), so a first start compiles nothing either.
+  - **How players' builds get the library.** `python -I scripts/longshot_ts.py build [--target windows|linux]` builds
+    `host/ts/lib/<target>/liblongshot_ts.a` with the Rust `scripts/renhdrum.py` pins (each part's SHA-256 checked) and
+    the vendored crates alone (`--locked --offline`): Windows as `x86_64-pc-windows-gnullvm`, the archive llvm-mingw's
+    lld links into `longshot.exe`, Linux as `x86_64-unknown-linux-gnu`. CI builds both (`build-windows.yml`,
+    `build-linux.yml`); the Builder's package carries the Windows one (`tools/host/ts/lib/windows/`) and the AppImage
+    the Linux one, so `nx2/build.py` links it into the game on the player's PC and nobody but CI needs Rust. A build
+    without it is a game whose TypeScript mods do not start, saying why; JavaScript mods run as before.
+  - **Its checks.** `scripts/check_third_party.py` checks `third_party/oxc` like every part (its tree hash; with
+    `--upstream oxc`, each vendored crate against its crates.io archive and `host/ts/Cargo.lock`'s checksum, and every
+    crate's licence in its `PROVENANCE.md`); `python -I scripts/longshot_ts.py vendor-check` that the vendored crates are
+    exactly the lock file's. `tests/test_modapi_ts.py` compiles every example's sources with the library and with
+    `oxc-transform` (the npm build of the same oxc release, the fake game's compiler) and wants the same bytes. A newer
+    oxc: change the versions in `host/ts/Cargo.toml` and mod-tools' `package.json` together, `cargo update`, vendor
+    again (`cargo vendor --versioned-dirs`), change `VERSION` in `host/ts/src/lib.rs`, and refresh the provenance.
 - **`exefs_patches.txt`'s names:** a line a file, its fields between tabs. The build leaves out the line of a file
   whose mod's name or own name is not UTF-8 text or holds a tab, a carriage return or a line feed (a comment line
   counts them and the build's log names them), so no name makes a line or a field that the game reads as another

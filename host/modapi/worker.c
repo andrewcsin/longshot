@@ -242,14 +242,15 @@ static JSValue n_start(JSContext *cx, JSValueConst this_val, int argc, JSValueCo
         return modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/worker start(): the module's path is a string");
     const char *path = JS_ToCString(cx, argv[0]);
     if (!path) return JS_EXCEPTION;
-    /* the module, by its path in the mod's folder ("./gen.js" or "dist/gen.js"); runtime.c reads it inside the folder */
+    /* the module, by its path in the mod's folder ("./gen.js" or "src/gen.ts"); runtime.c reads it inside the folder and
+       compiles a TypeScript one (ts.c) */
     const char *rel = !strncmp(path, "./", 2) ? path + 2 : path;
     const size_t n = strlen(rel);
     JSValue r = JS_UNDEFINED;
     if (!n || rel[0] == '/' || rel[0] == '\\' || strstr(rel, "..") || strchr(rel, '\\') || n > 512 ||
-        (!(n > 3 && !strcmp(rel + n - 3, ".js")) && !(n > 4 && !strcmp(rel + n - 4, ".mjs")))) {
-        r = modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/worker start(\"%s\"): a .js or .mjs file of the mod's "
-                        "own folder, by its path there", path);
+        (!(n > 3 && !strcmp(rel + n - 3, ".js")) && !(n > 4 && !strcmp(rel + n - 4, ".mjs")) && !modrt_ts_is(rel))) {
+        r = modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/worker start(\"%s\"): a .js, .mjs, .ts, .tsx or .mts "
+                        "file of the mod's own folder, by its path there", path);
         JS_FreeCString(cx, path);
         return r;
     }

@@ -131,9 +131,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #include "modapi/modrt.h"
 #include "modapi/modrt_internal.h"
+#include "modcache.h"
 #include "modapi/storage.h"
 #include "modapi/ui.h"
 #include "modapi/system_mods.h"   /* (ModRtSystemMod: the table type this test fills) */
@@ -894,6 +896,16 @@ static void print_setting(const char *id, const MkwVkModSetting *s) {
     printf("setting %s %s %d %d %s\n", id, s->id, s->editable, s->is_default, value);
 }
 
+/* (host/modcache.c's folder, as the test's own: ts.c caches compiled modules in <folder>js/. modcache.c itself needs the
+   game's headers; tests/test_modcache.py checks it) */
+static char cache_dir[1024];
+void modcache_open(const char *dir) { snprintf(cache_dir, sizeof cache_dir, "%s", dir); }
+int modcache_path(const char *name, char *path, size_t cap, int make) {
+    if (!cache_dir[0] || (size_t)snprintf(path, cap, "%s%s", cache_dir, name) + 8 >= cap) return 0;
+    if (make) mkdir(cache_dir, 0755);
+    return 1;
+}
+
 int main(void) {
     char line[4096];
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -924,6 +936,8 @@ int main(void) {
             for (int i = 0; i < n; i++) hos_log_at(1, "storm a %d", i);
             if (made) pthread_join(t, NULL);
             printf("logstorm done %d\n", made);
+        } else if (!strcmp(c, "modcache") && argc == 2) {   /* modcache <folder/>: the game folder's modcache/ (ts.c's cache) */
+            modcache_open(argv[1]);
         } else if (!strcmp(c, "heap") && argc == 2) {
             heap_limit = (size_t)strtoull(argv[1], NULL, 10);
         } else if (!strcmp(c, "run") && argc == 4) {

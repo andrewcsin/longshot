@@ -787,8 +787,10 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     if ((s = str_of(e, root, "content", 0, &ok))) {
         if (!m->runtime) return bad(e, "content", "a content module without a runtime (it is JavaScript: \"runtime\": \"js\")");
         const size_t n = strlen(s);
-        if (!path_ok(s) || !((n > 3 && !strcmp(s + n - 3, ".js")) || (n > 4 && !strcmp(s + n - 4, ".mjs"))))
-            return bad(e, "content", "\"%.80s\" is not a .js or .mjs file inside the mod", s);
+        /* (a TypeScript one the game compiles: host/modapi/ts.c) */
+        if (!path_ok(s) || !((n > 3 && (!strcmp(s + n - 3, ".js") || !strcmp(s + n - 3, ".ts"))) ||
+                             (n > 4 && (!strcmp(s + n - 4, ".mjs") || !strcmp(s + n - 4, ".tsx") || !strcmp(s + n - 4, ".mts")))))
+            return bad(e, "content", "\"%.80s\" is not a .js, .mjs, .ts, .tsx or .mts file inside the mod", s);
         if (!(m->content = dup(s))) return bad(e, "content", "out of memory");
     } else if (!ok) return 0;
 

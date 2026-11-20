@@ -194,7 +194,7 @@ static void take_kept(ModRt *m) {
 typedef struct {
     char id[136];
     char root[1024];
-    char entry_top[64];   /* the entry's top folder ("src" for "src/main.js"): watched even when it is src or test */
+    char entry_top[64];   /* the entry's top folder ("src" for "src/main.ts"): watched even when it is src or test */
     uint64_t sig;         /* the hash of its files the last walk found */
     int has_sig;
     int64_t changed_at;   /* the walk that found a change (hos_now_ns), 0 none waiting */

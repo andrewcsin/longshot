@@ -947,7 +947,7 @@ STOPPING_CAMERA = 'game.update.on((f) => { if (f.frame === 1) camera.override();
 CONSUMER = r"""
 import { action } from "longshot/input";
 import log from "longshot/log";
-const go = action("GO", { consume: true });
+const go = action("go", { consume: true });
 go.pressed.on((e) => log.info("pressed " + e.frame));
 """
 
@@ -1052,7 +1052,8 @@ def check_input(exe, tmp, c):
     write_mod(mods / "local" / "act", ACTION_MAIN, {"id": "local/act", "permissions": ["input.read"], "settings": settings},
               imports=False)
     write_mod(mods / "local" / "con", CONSUMER, {"id": "local/con", "permissions": ["input.read", "input.write"],
-                                                 "settings": [{"id": "GO", "type": "keybind", "default": "F7", "pad": "L+R"}]},
+                                                 "settings": [{"id": "go", "type": "keybind", "label": "Go", "default": "F7",
+                                                               "pad": "L+R"}]},
               imports=False)
     write_mod(mods / "local" / "ca", INPUT_IMPORT + CLAIM_A, {"id": "local/ca", "permissions": ["state.read", "camera.write"]})
     write_mod(mods / "local" / "cb", INPUT_IMPORT + CLAIM_B,

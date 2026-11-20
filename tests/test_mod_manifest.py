@@ -63,8 +63,10 @@ def check_files():
     taken = set(re.findall(r'"([^"]+)"', between(manifest_c, "static const char *const PERMISSIONS[] = {", "};")))
     with open(ROOT / "modapi/schema/api.toml", "rb") as f:
         schema = [p["name"] for p in tomllib.load(f)["permission"]]
+    # (and the two it takes by their pattern, permission_known: ui.<surface>, and net:<origin> for one origin)
+    patterned = {n for n in schema if re.fullmatch(r"ui\.[a-z][a-z0-9_]*", n)} | {"net:<origin>"}
     for name in schema:
-        if name not in taken:
+        if name not in taken and name not in patterned:
             failures.append("modapi/schema/api.toml's permission %s is not one host/mod_manifest.c takes in mod.json" % name)
     return failures
 

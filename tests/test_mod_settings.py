@@ -52,8 +52,9 @@ def source_checks():
                       "modrt_perms_fire();", "modui_update_end();", "modrt_writes_apply();", "modrt_dev_frame();",
                       "modrt_frame_end();", "modrt_reap(on_gone);"],
              "host/modapi/loader.c on_update: the mod's own events after items, before the UI's batch; reloads before the reap")
-    # (the schema's orders say the same: settings 5, permissions 6, dev 7, after items' 3 and 4)
-    for name, order in (("settings", 5), ("permissions", 6), ("dev", 7)):
+    # (the schema's orders say the same: settings 8, permissions 9 (after items' 3 and 4 and the actors' 5 to 7), dev 13
+    #  (after input's 10 to 12): docs/modding/api-schema.md's frame order)
+    for name, order in (("settings", 8), ("permissions", 9), ("dev", 13)):
         toml = read("modapi/schema/%s.toml" % name)
         check(re.search(r"order = %d\s*\nscope = \"mod\"" % order, toml),
               "modapi/schema/%s.toml: its event is not order %d, scope mod" % (name, order))

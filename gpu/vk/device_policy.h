@@ -476,8 +476,8 @@ struct DevicePolicy {
     // The preparation's workers in play (policy_rule::program_workers_in_play). No switch. Read (vk_draw.cpp prepare_run)
     unsigned program_workers_in_play = 2;
     // Threaded rendering's Auto by the cores the process may use, where the mode is safe on this run (threaded_rendering.h):
-    // the render thread from 4 cores. Site (vk_menu.cpp), step 7
-    bool threaded_auto_render = false;
+    // the render thread from 4 cores, the recorder thread too from 6. Site (vk_menu.cpp), step 7
+    bool threaded_auto_render = false, threaded_auto_recorder = false;
     // Linux with 20 GB of RAM or less: the shader modules are let go after the precompile (1.5-1.8 GB); a memory shortfall
     // then does the same on any PC, at the site. RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES. Site (vk_draw.cpp), step 2
     bool drop_modules_small_ram = false;
@@ -591,7 +591,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.program_workers_in_play = program_workers_in_play(f.cpus_all, f.cpus_usable);
     {
         const threaded::Choice cpu = threaded::auto_picks(f.cores_usable);
-        p.threaded_auto_render = cpu.render_thread;
+        p.threaded_auto_render = cpu.render_thread, p.threaded_auto_recorder = cpu.recorder_thread;
     }
     p.drop_modules_small_ram = !f.windows && f.ram > 0 && f.ram <= 20 * kGB;
     return p;
@@ -804,6 +804,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.add("; workers %u%s, capture helpers %u, texture threads %u (gather %u), program workers in play %u", p.workers,
               p.set(Sw::workers) ? "*" : "", p.capture_helpers, p.texture_threads, p.texture_gather_threads, p.program_workers_in_play);
         l.flag("threaded_auto_render", p.threaded_auto_render);
+        l.flag("threaded_auto_recorder", p.threaded_auto_recorder);
         l.flag("drop_modules_small_ram", p.drop_modules_small_ram);
         line(l.text);
     }

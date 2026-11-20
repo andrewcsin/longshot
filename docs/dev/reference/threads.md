@@ -2,7 +2,8 @@
 
 What each of the renderer's threads does, how work passes between them, the orders that hold across them, where they run,
 and how to see it in the log. The code is `gpu/vk/vk_replay.cpp` (the render thread and the presenter),
-`gpu/vk/threaded_rendering.h` (whether the render thread runs), and the Threaded rendering row (`gpu/vk/vk_menu.cpp`
+`gpu/vk/vk_recorder.h` (the recorder thread), `gpu/vk/threaded_rendering.h` (whether the render thread and the recorder
+thread run), and the Threaded rendering row (`gpu/vk/vk_menu.cpp`
 `threaded_choice`). The frame's waits, in time, are in [the frame pipeline](architecture.md#the-frame-pipeline); the switches' rows are
 in [switches.md](switches.md).
 
@@ -11,7 +12,7 @@ in [switches.md](switches.md).
 ```
  the game's threads ──jobs──▶ render thread: memory work, the replay of every command buffer, every submit
    (submits, presents,              │ each submission's parts submitted as they end (maybe_split)
-    captures at submit)             │
+    captures at submit)             ├─vkCmd* as packets (a ring)──▶ recorder thread ──▶ the driver's vkCmd* calls
                                     └─present (copy done by a fence)──▶ presenter thread ──▶ vkQueuePresentKHR
 ```
 
@@ -19,35 +20,44 @@ in [switches.md](switches.md).
 |---|---|---|
 | The game's threads | the game's own (main thread, Presentation Thread, job threads) | Record NVN command streams into guest memory. At each submit the host takes the capture of the pages written since the last one and hands the render thread a job (`submit_q`); a present is a job too, handed over after the main thread's CPU signal for its frame |
 | Render thread | `mkw_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit, the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores): the replay runs on the game's submitting thread instead |
+| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the render thread packed into its ring, in order, while the render thread goes on. The render thread waits for it to run everything at each command buffer end, submit, wait, readback and destruction. Threaded rendering On, or Auto from 6 cores (`RX_VK_RECORDER`) |
 | Presenter | `mkw_vk presenter` (`presenter_loop`) | Waits for the copy's fence, then makes the present. On every PC |
 
 Not covered here: frame interpolation's display thread (`gpu/vk/vk_framegen.cpp` `display_main`, which makes its own
 presents), the background workers that translate shaders and build pipelines (`vk_jobs.cpp`), the capture helpers and
 the texture threads.
 
-## One thread records
+## Who records
 
-Every command buffer is recorded by one thread. Two designs that split the recording were measured and removed:
+The render thread replays every command buffer; from 6 cores (`threaded::kAutoRecorderCores`) the recorder thread makes
+the driver's calls for it.
 
-- **The recorder thread** (`RX_VK_RECORDER=thread`, removed on 2026-11-19) took the replay's Vulkan calls one at a time
-  through a ring: it woke 20 to 25 times a frame, and on an i7-9700K those short sleeps let the CPU's clock control slow
-  every core (Kokiri Forest 15 fps against 48 with it kept spinning); kept spinning, it cost a Ryzen 9 7900X 3 to 11%.
+- **The recorder thread** (`RX_VK_RECORDER=thread`) takes the replay's Vulkan calls as packets through a ring and makes
+  them in order. It was removed on 2026-11-19 and brought back the same day: without it the render thread makes every one
+  of the driver's calls, and on AMD's drivers (about twice NVIDIA's CPU time a call) the market's densest view, ~2,500
+  draws a frame, fell 16 to 25% behind main on an RX 7900 XTX, RX 9070 XT and RX 9060 XT (the Test Farm on #1763). Its
+  known costs stand: it wakes 20 to 25 times a frame, and on an i7-9700K those short sleeps let the CPU's clock control
+  slow every core (Kokiri Forest 15 fps against 48 with it kept spinning); kept spinning, it cost a Ryzen 9 7900X 3 to
+  11%. `RX_VK_RECORDER=off` (or any value but `sync`, `defer` and `thread`) turns it off over the row, for an A/B.
 - **The segment workers** (`RX_VK_PARALLEL`, removed on 2026-11-19) recorded a big command buffer's segments in
   parallel, after a dry pass over it for each segment's start state, and the render thread submitted them in order.
   With every core's worth of them they lost on every PC tried: an RTX 3090 / Ryzen 9 7900X 10 to 25%, an RTX 3070 on
   Windows 10 to 35% with an access violation in both runs, an RX 7900 XTX on Linux 3 to 34% (the Test Farm on #1763). A
   Tracy capture on the 7900X showed why: the frame is the game's own draw building on its job threads, the main thread
   waiting for it; two workers made that 28% slower (they shared its cores) while the render thread, busy 22% of the time,
-  gained nothing. Where the replay is the slowest part of a frame, the way to shorten it is a cheaper replay on its one
-  thread, not more threads.
+  gained nothing.
 
-Every hand-off is a job or a present, never a single Vulkan call:
+Every hand-off is a job or a present, but for the recorder's packets:
 
 - **Game threads to the render thread:** a job per submit, present and CPU event signal, with the submit's capture taken
   first, on the game's thread. `RX_VK_PRESENTS_AHEAD` (1) bounds how far ahead the presents may run.
 - **Within a submission:** its parts end where the GPU needs the next one (`maybe_split`: with no render pass open when
   the GPU has a part or less left, at 512 draws and dispatches at the latest), each submitted as it ends, so the GPU
   starts on the first while the rest are recorded.
+- **Render thread to the recorder:** each `vkCmd*` call as a packet (its arguments and every array they point to copied),
+  run in order; the render thread waits for the ring to empty before any call that ends, submits, waits for or destroys
+  what a packet may name, and when it lets the replay's lock go (`DrainingMutex`). A thread without that lock makes its
+  calls directly, after the recorder has run what was published.
 - **Render thread to the presenter:** the image index and the copy's fence (`present_hand_off`); the render thread goes
   on at once.
 

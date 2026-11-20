@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "vk_gprof.h"
-#include "vk_work.h"   // (after the others)
+#include "vk_work.h"   // (after the others: its timestamps go through RX_VK_RECORDER with the commands around them)
 
 namespace mkwvk {
 namespace {
@@ -105,7 +105,9 @@ void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload
         st.base = (uint32_t)(slot * 2 + k) * kQ;
         st.spans.clear();
         st.outer = st.run = -1;
-        if (st.dirty) (::vkx::vkCmdResetQueryPool)(st.cmd, pool, st.base, st.dirty);   // (an upload command buffer that is not sent resets nothing: its dirty stands)
+        // (not the macro: its glue span would time itself; the recorder's packer, so it stays in order with the commands around
+        // it. An upload command buffer that is not sent resets nothing: its dirty stands)
+        if (st.dirty) ::mkwvk::rec::rx_vkCmdResetQueryPool(st.cmd, pool, st.base, st.dirty);
         st.nq = 0;
     }
 }

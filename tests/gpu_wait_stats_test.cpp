@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// vk_work.h's real wait macros and accounting helpers, with no Vulkan library or GPU.
+// Real boundary macros and accounting helpers, with no Vulkan library or GPU.
 #include "gpu_wait_stats.h"
 #include <cstdio>
 #include <thread>
 
 namespace gs = mkwvk::gpu_wait_stats;
-static int failures, checks, calls;
+static int failures, checks, boundaries, calls;
 static bool excluded;
 static void check(bool ok, const char* what) {
     ++checks;
@@ -34,6 +34,13 @@ using Device = uintptr_t;
 using Fence = uint64_t;
 struct WaitInfo { uint64_t value; };
 constexpr unsigned VK_QUERY_RESULT_WAIT_BIT = 2;
+namespace mkwvk::rec {
+enum Bound { B_vkWaitForFences, B_vkWaitSemaphores, B_vkQueueWaitIdle, B_vkDeviceWaitIdle, B_vkGetQueryPoolResults };
+inline void boundary(Bound) {
+    ++boundaries;
+    check(gs::depth == (excluded ? 1u : 0u), "recorder boundary precedes the GPU-wait timer");
+}
+}
 namespace vkx {
 static int vkWaitForFences(Device d, unsigned n, const Fence* f, unsigned all, uint64_t timeout) {
     check(d == 1 && n == 1 && *f == 77 && all == 1, "fence arguments forwarded unchanged");
@@ -126,7 +133,7 @@ int main() {
     }
     excluded = false;
     check(total(gs::counters.take()) == 0 && gs::depth == 0, "real Reflex-shaped timeline call is excluded");
-    check(calls == 9, "every native call occurs exactly once");
+    check(calls == 9 && boundaries == 9, "every native call and recorder boundary occurs exactly once");
     std::printf("GPU wait accounting: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -59,6 +59,7 @@ void note_other_work() {}   // (vk_work.h: NGX's own commands, counted as other 
 void temporal_later(std::function<void()> f) { f(); }
 void NVSDK_NGX_VULKAN_ReleaseFeature(NVSDK_NGX_Handle*) {}
 void NVSDK_NGX_Parameter_SetUI(void*, const char*, unsigned) {}
+namespace mkwvk::rec { enum { B_DIRECT }; void boundary(int) {} }
 struct Settings { unsigned w, h, min_w, min_h, max_w, max_h; bool fails = false; };
 Settings settings[6];
 unsigned queries = 0, creations = 0;

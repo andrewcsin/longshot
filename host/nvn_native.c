@@ -778,9 +778,14 @@ NV(nvnTextureInitialize) {
     /* (longshot, RX_VK_TEX_MOVE) packaged data that is the storage itself: the game's heap compaction makes a moved texture again
        over its copy so (f_807981f0: SetPackagedTextureData(builder, the new storage)). The bytes are there already: copying them
        onto themselves cost a memcpy of the whole texture on the game's thread and marked every page written for the memory sync */
-    static int same_skip = -1;
-    if (same_skip < 0) same_skip = getenv("RX_VK_TEX_MOVE") && atoi(getenv("RX_VK_TEX_MOVE")) > 0;
-    if (b->pkg_data && same_skip && o->gpu && o->gpu < VBASE && b->pkg_data == o->gpu) {
+    static int same_skip = -1;   /* (atomic: the first textures are made on several threads at once, the switch set or not) */
+    int skip = __atomic_load_n(&same_skip, __ATOMIC_RELAXED);
+    if (skip < 0) {
+        const char *e = getenv("RX_VK_TEX_MOVE");
+        skip = e && atoi(e) > 0;   /* (off unset, as the renderer's move_mode) */
+        __atomic_store_n(&same_skip, skip, __ATOMIC_RELAXED);
+    }
+    if (b->pkg_data && skip && o->gpu && o->gpu < VBASE && b->pkg_data == o->gpu) {
         static volatile LONG told;
         const LONG n = InterlockedIncrement(&told);
         if (n == 1 || n % 2000 == 0)

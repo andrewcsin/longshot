@@ -11,13 +11,18 @@
 // What has to hold, each checked, or the texture is made as before:
 //   the game's thread: Finalize then Initialize of one object (the same pointer), back to back on one thread; the description,
 //     layout and pool the same; both storages in the game's own memory (not a virtual pool), apart, of one size; and the bytes
-//     the same where sampled (the start, the end and 32 pieces between; RX_VK_TEX_MOVE=2 compares all of them);
+//     the same where sampled (the start, the end and 32 pieces between; RX_VK_TEX_MOVE=2 compares all of them). The samples
+//     only turn a pair away early: they prove nothing (a difference between them passes);
 //   the replay, at the registration (in order with the submits): the slot held the finalized texture before; the image at the
 //     old storage (or, a move not drawn in between, at the one before it) is noted, by its number and upload generation;
 //   the first draw: that image is still there, not uploaded since, not drawn into, not sparse, and nothing (the CPU or a GPU
-//     buffer write) wrote its old storage since its upload.
+//     buffer write) wrote its old storage since its upload; then every byte of the new storage, as an upload there would read
+//     it now, equals the old storage's (storages_equal), which is what the image holds. That last compare is the proof: a
+//     write into the new storage after the game's thread looked (between Initialize and the first draw) differs there, and
+//     the image's upload generation is the one read before the compare, so a write the compare did not see is uploaded after.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -129,6 +134,21 @@ inline Confirm confirm(Hints& hints, uint64_t serial, uint64_t prev_serial, cons
     return h->state = -1, Confirm::no_image;
 }
 
+/// Whether the storages at `a` and `b` hold the same n bytes, compared in pieces read through read(which, gpu, len): the bytes an
+/// upload would read there (which: 0 for a, 1 for b, two buffers, so a's piece stays valid while b's is read; null: unreadable,
+/// not the same). Every byte: a sampled match is no proof (samples_match turns pairs away early, on the game's thread)
+template <class Read>
+bool storages_equal(uint64_t a, uint64_t b, uint64_t n, Read read, uint64_t piece = 1ull << 20) {
+    if (!n || !piece) return false;
+    for (uint64_t at = 0; at < n; at += piece) {
+        const uint64_t len = std::min(piece, n - at);
+        const uint8_t* p = read(0, a + at, len);
+        const uint8_t* q = read(1, b + at, len);
+        if (!p || !q || std::memcmp(p, q, (size_t)len)) return false;
+    }
+    return true;
+}
+
 /// The image the confirmed move names, as the cache has it at the first draw
 struct Source {
     bool found = false;
@@ -136,17 +156,19 @@ struct Source {
     uint64_t upload_gen = 0;
     bool uploaded = false, gpu_written = false, sparse = false, retrying = false;
 };
-enum class Verdict { take, no_hint, not_confirmed, gone, changed, not_plain, written };
+enum class Verdict { take, no_hint, not_confirmed, gone, changed, not_plain, written, differs };
 /// Whether the new texture takes the image. `written()`: whether anything wrote the image's old storage since its upload, or
-/// a GPU buffer write reached either storage (asked last: it reads the page generations)
-template <class Written>
-Verdict judge(const Hint* h, const Source& s, Written written) {
+/// a GPU buffer write reached either storage (it reads the page generations); `differs()`: whether the new storage's bytes, as
+/// an upload would read them now, are not the old storage's (storages_equal; asked last, when all else holds: it reads both)
+template <class Written, class Differs>
+Verdict judge(const Hint* h, const Source& s, Written written, Differs differs) {
     if (!h) return Verdict::no_hint;
     if (h->state != 1) return Verdict::not_confirmed;
     if (!s.found || s.id != h->src_id) return Verdict::gone;
     if (s.upload_gen != h->src_gen) return Verdict::changed;
     if (!s.uploaded || s.gpu_written || s.sparse || s.retrying) return Verdict::not_plain;
     if (written()) return Verdict::written;
+    if (differs()) return Verdict::differs;
     return Verdict::take;
 }
 

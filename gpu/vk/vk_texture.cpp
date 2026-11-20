@@ -2876,8 +2876,9 @@ Key key_for(const nvn_tex* t, const VkFormatInfo& fi, int bpb) {
 }
 
 // ---- (longshot) A texture the game's heap compaction moved keeps its image: tex_move.h says what is checked where.
-// RX_VK_TEX_MOVE=1: on; 2: on, and the game's thread compares the whole storage (not samples), counting where the samples would
-// have been wrong; unset or 0: off, every move made and filled again as before ----
+// RX_VK_TEX_MOVE=1: on; 2: on, and the game's thread also compares the whole storage (not samples), counting where the samples
+// would have let a pair through; unset or 0: off, every move made and filled again as before. On, the first draw compares every
+// byte (tex_move::storages_equal) before an image is taken ----
 int move_mode() {
     static const int v = getenv("RX_VK_TEX_MOVE") ? atoi(getenv("RX_VK_TEX_MOVE")) : 0;
     return v;
@@ -2888,7 +2889,7 @@ std::atomic<bool> move_any{false};       // (a hint was ever added: nothing to l
 struct MoveCounts {
     std::atomic<int64_t> pairs{0}, late{0}, noted{0}, not_same{0}, bytes_differ{0}, unreadable{0}, verify_missed{0};
     std::atomic<int64_t> confirmed{0}, chained{0}, wrong_slot{0}, no_image{0};
-    std::atomic<int64_t> taken{0}, taken_bytes{0}, not_confirmed{0}, gone{0}, changed{0}, not_plain{0}, written{0};
+    std::atomic<int64_t> taken{0}, taken_bytes{0}, not_confirmed{0}, gone{0}, changed{0}, not_plain{0}, written{0}, differs{0};
 } mv;
 thread_local const nvn_tex* mv_fin_at = nullptr;   // (the game's thread: the object it last finalized, that texture, and when)
 thread_local nvn_tex mv_fin;
@@ -2918,10 +2919,28 @@ Texture* move_take(const Key& k, const nvn_tex* t) {
         s.found = true, s.id = src->id, s.upload_gen = src->upload_gen, s.uploaded = src->uploaded,
         s.gpu_written = src->gpu_written, s.sparse = src->sparse, s.retrying = src->retry_frame != 0;
     static thread_local Ranges written;
-    const tex_move::Verdict v = tex_move::judge(&h, s, [&] {
-        return texture_dirty(*src, src->upload_gen, written) || wrote_regions::any(src->gpu, src->gpu + src->guest_size) ||
-               wrote_regions::any(t->gpu, t->gpu + src->guest_size);
-    });
+    static thread_local std::vector<uint8_t> scratch[2];
+    // (read before the bytes are compared: the image's upload generation. A write the compare did not see is stamped after it,
+    // and uploaded at a later draw as for any texture; one stamped before it is in what the compare read)
+    const uint64_t gen = memory_generation();
+    const tex_move::Verdict v = tex_move::judge(
+        &h, s,
+        [&] {
+            return texture_dirty(*src, src->upload_gen, written) || wrote_regions::any(src->gpu, src->gpu + src->guest_size) ||
+                   wrote_regions::any(t->gpu, t->gpu + src->guest_size);
+        },
+        [&] {
+            // (every byte, as an upload would read each storage now (guest_bytes: guest memory, or the pages the capture kept
+            // as submitted): the old storage, nothing wrote since the image's upload, is what the image holds. A CPU write into
+            // the new storage after the game's thread compared (between Initialize and this draw), or a difference between the
+            // samples, is found here)
+            const uint64_t n = src->guest_size;
+            uint64_t a = 0, b = 0;
+            if (!host->gpu_ptr(src->gpu, &a) || !host->gpu_ptr(t->gpu, &b) || a < n || b < n) return true;
+            return !tex_move::storages_equal(src->gpu, t->gpu, n, [&](int which, uint64_t gpu, uint64_t len) {
+                return guest_bytes(gpu, len, scratch[which]);
+            });
+        });
     switch (v) {
     case tex_move::Verdict::take: break;
     case tex_move::Verdict::no_hint: return nullptr;
@@ -2930,6 +2949,7 @@ Texture* move_take(const Key& k, const nvn_tex* t) {
     case tex_move::Verdict::changed: mv.changed++; return nullptr;
     case tex_move::Verdict::not_plain: mv.not_plain++; return nullptr;
     case tex_move::Verdict::written: mv.written++; return nullptr;
+    case tex_move::Verdict::differs: mv.differs++; return nullptr;
     }
     const uint64_t was = src->gpu;
     auto node = textures.extract(it);
@@ -2945,9 +2965,9 @@ Texture* move_take(const Key& k, const nvn_tex* t) {
     }
     reuse_drop(*src);   // (live again: no longer a finalized one to copy from)
     src->gpu = t->gpu, src->guest = host->gpu_guest(t->gpu);
-    // (its contents are its new storage's as of now: the game's copy into it was written before this draw's submit, and is in the
-    // page generations; what the CPU writes there later is uploaded as for any texture)
-    src->upload_gen = memory_generation();
+    // (its contents are its new storage's as of gen: every byte compared above; what the CPU writes there later is uploaded as for
+    // any texture)
+    src->upload_gen = gen;
     src->checked_epoch = 0;
     textures.insert(std::move(node));
     by_gpu.emplace(src->gpu, src);
@@ -3048,11 +3068,12 @@ void move_log() {
     logf("vk: textures the game moved (RX_VK_TEX_MOVE=%d): %lld made again over another storage (%lld more not back to back), %lld "
          "noted (refused: %lld another description, %lld other bytes, %lld unreadable); at the registration %lld confirmed, %lld through the move before, %lld "
          "another slot, %lld no image; at the first draw %lld kept their image (%lld MB), made again as before: %lld not confirmed, "
-         "%lld image gone, %lld uploaded since, %lld drawn into or not plain, %lld written since; %zu waiting%s",
+         "%lld image gone, %lld uploaded since, %lld drawn into or not plain, %lld written since, %lld other bytes now; %zu waiting%s",
          move_mode(), (long long)mv.pairs, (long long)mv.late, (long long)mv.noted, (long long)mv.not_same, (long long)mv.bytes_differ,
          (long long)mv.unreadable, (long long)mv.confirmed, (long long)mv.chained, (long long)mv.wrong_slot,
          (long long)mv.no_image, (long long)mv.taken, (long long)(mv.taken_bytes >> 20), (long long)mv.not_confirmed,
-         (long long)mv.gone, (long long)mv.changed, (long long)mv.not_plain, (long long)mv.written, move_hints.size(),
+         (long long)mv.gone, (long long)mv.changed, (long long)mv.not_plain, (long long)mv.written, (long long)mv.differs,
+         move_hints.size(),
          mv.verify_missed ? "; THE SAMPLES MISSED A DIFFERENCE (RX_VK_TEX_MOVE=2)" : "");
 }
 } // namespace

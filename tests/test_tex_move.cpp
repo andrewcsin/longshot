@@ -1,5 +1,5 @@
 // tex_move (gpu/vk/tex_move.h): what makes a texture the game made again a move of one it finalized, the bytes' samples, the
-// moves noted, their confirmation at the registration and the first draw's verdict. tests/test_tex_move.py
+// moves noted, their confirmation at the registration, the first draw's whole compare and verdict. tests/test_tex_move.py
 #define _Static_assert static_assert   // (rx_nvn.h's C11 asserts, which g++ does not take in C++)
 #include "../gpu/vk/tex_move.h"
 
@@ -122,30 +122,106 @@ int main() {
     s.found = true, s.id = 42, s.upload_gen = 1000, s.uploaded = true;
     const auto clean = [] { return false; };
     const auto dirty = [] { return true; };
-    expect(tex_move::judge(nullptr, s, clean) == tex_move::Verdict::no_hint, "no move: as before");
-    expect(tex_move::judge(hints.find(11), s, clean) == tex_move::Verdict::not_confirmed, "refused at the registration");
+    const auto same = [] { return false; };   // (the whole compare at the first draw: no byte differs)
+    expect(tex_move::judge(nullptr, s, clean, same) == tex_move::Verdict::no_hint, "no move: as before");
+    expect(tex_move::judge(hints.find(11), s, clean, same) == tex_move::Verdict::not_confirmed, "refused at the registration");
     tex_move::Hint seen;
-    expect(tex_move::judge(&seen, s, clean) == tex_move::Verdict::not_confirmed, "not registered yet");
-    expect(tex_move::judge(h, s, clean) == tex_move::Verdict::take, "everything holds: the image is taken");
+    expect(tex_move::judge(&seen, s, clean, same) == tex_move::Verdict::not_confirmed, "not registered yet");
+    expect(tex_move::judge(h, s, clean, same) == tex_move::Verdict::take, "everything holds: the image is taken");
     tex_move::Source t = s;
     t.found = false;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::gone, "the image is gone");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::gone, "the image is gone");
     t = s, t.id = 43;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::gone, "another image at that storage");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::gone, "another image at that storage");
     t = s, t.upload_gen = 1001;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::changed, "uploaded again since (another texture's bytes)");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::changed, "uploaded again since (another texture's bytes)");
     t = s, t.gpu_written = true;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::not_plain, "the GPU drew into it");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::not_plain, "the GPU drew into it");
     t = s, t.sparse = true;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::not_plain, "a sparse image");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::not_plain, "a sparse image");
     t = s, t.uploaded = false;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::not_plain, "never filled");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::not_plain, "never filled");
     t = s, t.retrying = true;
-    expect(tex_move::judge(h, t, clean) == tex_move::Verdict::not_plain, "its upload failed");
-    expect(tex_move::judge(h, s, dirty) == tex_move::Verdict::written, "its old storage written since its upload");
-    bool asked = false;
-    tex_move::judge(h, t, [&] { return asked = true; });
-    expect(!asked, "the page generations are read only when everything else holds");
+    expect(tex_move::judge(h, t, clean, same) == tex_move::Verdict::not_plain, "its upload failed");
+    expect(tex_move::judge(h, s, dirty, same) == tex_move::Verdict::written, "its old storage written since its upload");
+    expect(tex_move::judge(h, s, clean, [] { return true; }) == tex_move::Verdict::differs,
+           "a byte of the new storage differs from the old one's: made as before");
+    bool asked = false, compared = false;
+    tex_move::judge(h, t, [&] { return asked = true; }, [&] { return compared = true; });
+    expect(!asked && !compared, "the page generations and the bytes are read only when everything else holds");
+    tex_move::judge(h, s, dirty, [&] { return compared = true; });
+    expect(!compared, "written since: the bytes are not compared");
+
+    // ---- the whole compare (storages_equal), in pieces ----
+    {
+        // (guest memory: two storages of 2.5 MB plus a bit, not a whole number of pieces)
+        const uint64_t n = (5ull << 19) + 777, A = 0x100000, B = 0x900000;
+        std::vector<uint8_t> mem(0x1000000);
+        for (uint64_t i = 0; i < n; i++) mem[A + i] = mem[B + i] = (uint8_t)(i * 2654435761u >> 11);
+        const auto read = [&](int, uint64_t gpu, uint64_t len) -> const uint8_t* {
+            return gpu + len <= mem.size() ? mem.data() + gpu : nullptr;
+        };
+        expect(tex_move::storages_equal(A, B, n, read), "the same bytes: equal");
+        mem[B + n - 1] ^= 1;
+        expect(!tex_move::storages_equal(A, B, n, read), "the last byte (in the last, short piece) differs");
+        mem[B + n - 1] ^= 1;
+        mem[B + (1ull << 20)] ^= 0x10;
+        expect(!tex_move::storages_equal(A, B, n, read), "the first byte of the second piece differs");
+        mem[B + (1ull << 20)] ^= 0x10;
+        expect(!tex_move::storages_equal(A, mem.size() - 100, n, read), "unreadable: not the same");
+        expect(!tex_move::storages_equal(A, B, 0, read), "no bytes: not the same");
+        // (two buffers: b's piece read into the other one leaves a's as it was)
+        std::vector<uint8_t> buf[2];
+        const auto copied = [&](int which, uint64_t gpu, uint64_t len) -> const uint8_t* {
+            buf[which].assign(mem.begin() + (ptrdiff_t)gpu, mem.begin() + (ptrdiff_t)(gpu + len));
+            return buf[which].data();
+        };
+        expect(tex_move::storages_equal(A, B, n, copied), "read into two buffers: equal");
+        mem[B + 3] ^= 1;
+        expect(!tex_move::storages_equal(A, B, n, copied), "read into two buffers: a difference found");
+        mem[B + 3] ^= 1;
+    }
+
+    // ---- a move's whole life, the game's memory simulated: the game's thread, the registration, the first draw ----
+    {
+        // (a texture of 1 MB at A, its image uploaded from there at generation 2000; the game copies it to B and makes it again)
+        const uint64_t n = 1 << 20, A = 0x200000, B = 0xa00000;
+        std::vector<uint8_t> mem(0x1000000);
+        for (uint64_t i = 0; i < n; i++) mem[A + i] = (uint8_t)(i * 40503u >> 7);
+        const auto read = [&](int, uint64_t gpu, uint64_t) -> const uint8_t* { return mem.data() + gpu; };
+        const auto life = [&](auto between) {
+            std::memcpy(mem.data() + B, mem.data() + A, n);                      // (the game's copy)
+            between(0);                                                           // (before Initialize)
+            tex_move::Hints hs;
+            if (tex_move::samples_match(mem.data() + A, mem.data() + B, n)) hs.add(31, A, 30);   // (Initialize: the filter)
+            between(1);                                                           // (between Initialize and the first draw)
+            tex_move::confirm(hs, 31, 30, tex_move::Image{true, 77, 2000});      // (the registration)
+            tex_move::Source src;
+            src.found = true, src.id = 77, src.upload_gen = 2000, src.uploaded = true;
+            // (the old storage is not written: the page generations say nothing; the bytes are compared as read now)
+            return tex_move::judge(hs.find(31), src, [] { return false; },
+                                   [&] { return !tex_move::storages_equal(A, B, n, read); });
+        };
+        expect(life([](int) {}) == tex_move::Verdict::take, "a move nothing wrote after: the image taken");
+        // (review of #1810: the CPU writes the NEW storage after Initialize compared it and before the first draw. Only the old
+        // storage's writes were asked: the image (the old bytes) was taken, under a generation that already had that write)
+        expect(life([&](int when) { if (when == 1) mem[B + 4096 + 3] ^= 0x5a; }) == tex_move::Verdict::differs,
+               "the new storage written between Initialize and the first draw: made as before");
+        expect(life([&](int when) { if (when == 1) std::memset(mem.data() + B + n / 2, 0, 64 << 10); }) ==
+                   tex_move::Verdict::differs,
+               "64 KB of the new storage cleared after Initialize: made as before");
+        // (review of #1810: a difference outside the sampled places, made before Initialize: the samples match, so the game's
+        // thread notes the move; the samples are a filter only, and the whole compare at the first draw refuses it)
+        const uint64_t step = (n - 8192) / 33, off = 4096 + 3 * step + step / 2;   // (half way between two pieces)
+        expect(off > 4096 + 3 * step + 128 && off + 128 < 4096 + 4 * step - 128, "the fixture's byte is outside the samples");
+        {
+            std::memcpy(mem.data() + B, mem.data() + A, n);
+            mem[B + off] ^= 1;
+            expect(tex_move::samples_match(mem.data() + A, mem.data() + B, n), "the samples miss a difference between them");
+        }
+        expect(life([&](int when) { if (when == 0) mem[B + off] ^= 1; }) == tex_move::Verdict::differs,
+               "a difference outside the samples: made as before");
+    }
 
     // ---- the oldest go past the cap ----
     tex_move::Hints few(2);

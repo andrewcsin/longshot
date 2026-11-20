@@ -1,7 +1,9 @@
 """Compile and run the rules of a texture the game's heap compaction moved (gpu/vk/tex_move.h: what makes a move, the bytes'
-samples, the moves noted, confirmed and judged; no game/GPU), and check that the renderer still notes moves on the game's thread,
-confirms them at the registration in the replay's order and lets the first draw take the image under the new storage."""
+samples, the moves noted, confirmed and judged, the whole compare at the first draw; no game/GPU), and check that the renderer
+still notes moves on the game's thread, confirms them at the registration in the replay's order and lets the first draw take the
+image under the new storage only after comparing every byte, and that the host reads the switch atomically."""
 import argparse
+import re
 import subprocess
 import tempfile
 import sys
@@ -28,7 +30,7 @@ def check_source():
                                  "if (it == textures.end() && !(tex = move_take(k, t))) {",
                                  "if (frame_no % 600 == 0) move_log();"])
     take = block(tex, "Texture* move_take(const Key& k, const nvn_tex* t) {")
-    need(take, "move_take", ["tex_move::judge(&h, s,",
+    need(take, "move_take", ["tex_move::judge(\n        &h, s,",
                              "texture_dirty(*src, src->upload_gen, written)",
                              "wrote_regions::any(src->gpu, src->gpu + src->guest_size)",
                              "wrote_regions::any(t->gpu, t->gpu + src->guest_size)",
@@ -40,9 +42,19 @@ def check_source():
                              "gpu_wrote.watch(src->id, src->gpu, src->gpu + src->guest_size);",
                              "reuse_drop(*src);",
                              "src->guest = host->gpu_guest(t->gpu);",
-                             "src->upload_gen = memory_generation();",
+                             "src->upload_gen = gen;",
                              "memory_note_texture_upload(src->gpu, src->guest_size);",
                              "move_hints.erase(t->serial);"])
+    # (review of #1810: every byte of the new storage, as an upload would read it at this draw, against the old storage's, and
+    # the image's generation read before that compare: a write into the new storage after Initialize is found, or uploaded later)
+    need(take, "move_take", ["tex_move::storages_equal(src->gpu, t->gpu, n,", "guest_bytes(gpu, len, scratch[which])",
+                             "case tex_move::Verdict::differs: mv.differs++; return nullptr;"])
+    gen_read = "const uint64_t gen = memory_generation();"
+    i_gen = take.index(gen_read)
+    if not (i_gen < take.index("tex_move::storages_equal(") < take.index("src->upload_gen = gen;")):
+        raise SystemExit("move_take no longer reads the generation before the whole compare and stamps the image with it")
+    if "memory_generation()" in take[i_gen + len(gen_read):]:
+        raise SystemExit("move_take reads the generation again after the compare: a write it did not see would go unuploaded")
     if "destroy_gen++" in take:
         raise SystemExit("move_take bumps destroy_gen: every binding would be looked up again at each move")
     init = block(tex, "void texture_move_initialized(const nvn_tex* t) {")
@@ -70,10 +82,21 @@ def check_source():
     # (the host: a moved texture's packaged data is its own storage, not copied onto itself, with the switch only)
     nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
     init_host = block(nvn, "NV(nvnTextureInitialize) {")
+    # (off unset, in the renderer and the host alike: =1 turns both on)
+    need(tex, "vk_texture.cpp", ['static const int v = getenv("RX_VK_TEX_MOVE") ? atoi(getenv("RX_VK_TEX_MOVE")) : 0;'])
+    need(init_host, "nvnTextureInitialize", ["skip = e && atoi(e) > 0;"])
     need(init_host, "nvnTextureInitialize", ['getenv("RX_VK_TEX_MOVE")',
-                                             "b->pkg_data && same_skip && o->gpu && o->gpu < VBASE && b->pkg_data == o->gpu",
+                                             "__atomic_load_n(&same_skip, __ATOMIC_RELAXED)",
+                                             "__atomic_store_n(&same_skip, skip, __ATOMIC_RELAXED)",
+                                             "b->pkg_data && skip && o->gpu && o->gpu < VBASE && b->pkg_data == o->gpu",
                                              "} else if (b->pkg_data) {",
                                              "nvn_gpu_write(o->gpu, gw(b->pkg_data, o->L.size), o->L.size)"])
+    # (review of #1810: the static the switch is read into is written by whichever thread makes the first textures, several at
+    # once, the switch set or not: only through atomics)
+    for m in re.finditer(r"\bsame_skip\b", init_host):
+        line = init_host[init_host.rfind("\n", 0, m.start()) + 1:init_host.find("\n", m.end())]
+        if "__atomic_" not in line and "static int same_skip = -1;" not in line:
+            raise SystemExit("nvnTextureInitialize reads or writes same_skip without an atomic: " + line.strip())
 
     sw = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     need(sw, "switches.def", ["SW(RX_VK_TEX_MOVE,"])

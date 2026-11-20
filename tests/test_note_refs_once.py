@@ -94,8 +94,10 @@ FILE* walk_fopen(const char* path, const char* mode) {
     FILE* f = fopen(path, mode);
 #ifndef _WIN32
     // (a stream that is to fail part way keeps a 4 KB buffer, whatever the C library or the file system would choose: a buffer
-    // holding the whole file from the head's read would serve every note before the descriptor is swapped)
-    if (f && read_fails_from >= 0) setvbuf(f, nullptr, _IOFBF, 4096);
+    // holding the whole file from the head's read would serve every note before the descriptor is swapped; a buffer of the
+    // fixture's own, as glibc takes the size only with one. The streams opened here are closed before the next one opens)
+    static char buffer[4096];
+    if (f && read_fails_from >= 0) setvbuf(f, buffer, _IOFBF, sizeof buffer);
 #endif
     return f;
 }

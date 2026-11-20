@@ -204,7 +204,8 @@ static struct {
     int64_t frame;            /* (the frame it was read at; -1 never) */
     int have;
     double rows[3][4], tan_half, aspect;
-} pv = {-1, 0, {{0}}, 0, 0};
+    const char *why;          /* (what the view was made from, or why there is none: modrt_camera_view_said) */
+} pv = {-1, 0, {{0}}, 0, 0, "not looked at yet"};
 
 /* The rows right, up and back of a view from eye to target with the world's up (oot_write_view's): 0 looking straight up
    or down, or with the eye on the target */
@@ -237,12 +238,17 @@ static int frame_view(void) {
     const int r = modrt_game_camera_view(&v);
     if (r < 0) return pv.have;   /* (torn: the last one kept, as camera.state()'s) */
     pv.frame = modrt_frame_no, pv.have = 0;
-    if (r == 0 || !(v.fov > 0.01 && v.fov < 3.1) || !(v.aspect > 0.1 && v.aspect < 10)) return 0;
-    if (v.has_matrix && orthonormal(v.rows)) memcpy(pv.rows, v.rows, sizeof pv.rows);
-    else if (!rows_of(v.eye, v.target, pv.rows)) return 0;
+    if (r == 0) return pv.why = "no gameplay view recorded in the last 250 ms", 0;
+    if (!(v.fov > 0.01 && v.fov < 3.1)) return pv.why = "no field of view recorded", 0;
+    if (!(v.aspect > 0.1 && v.aspect < 10)) return pv.why = "no picture ratio", 0;
+    if (v.has_matrix && orthonormal(v.rows)) memcpy(pv.rows, v.rows, sizeof pv.rows), pv.why = "the game's matrix";
+    else if (!rows_of(v.eye, v.target, pv.rows)) return pv.why = "the eye straight over its target", 0;
+    else pv.why = v.has_matrix ? "the eye and target (the matrix recorded is no rotation)" : "the eye and target (no matrix recorded)";
     pv.tan_half = tan(v.fov * 0.5), pv.aspect = v.aspect, pv.have = 1;
     return 1;
 }
+
+const char *modrt_camera_view_said(void) { return pv.why; }
 
 int modrt_camera_project(const double world[3], ModRtProjected *out) {
     memset(out, 0, sizeof *out);

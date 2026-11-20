@@ -1683,10 +1683,17 @@ static void surfaces_of(Build *bd, int kind) {
    actor's position as the actor service read it this frame, plus its offset) through the view the game recorded
    (camera.c modrt_camera_project), never anything the renderer reads from the game. Hidden behind the camera, off the
    picture (with a margin: the root is drawn above its point), beyond maxDistance, its actor gone, or with no gameplay
-   view. 1 when any of them is shown otherwise than in the last snapshot */
+   view. 1 when any of them is shown otherwise than in the last snapshot.
+
+   While any World root exists, a line once a second says how many there are, how many are shown, and why the others are
+   not (the first reason of each: its actor gone, no gameplay view, behind the camera, off the picture, too far or faded
+   out): what a run where labels do not appear needs to say where they went */
+#define WORLD_LOG_NS 1000000000LL
 static int world_resolve(void) {
     static const double zero[3] = {0, 0, 0};
+    static int64_t log_next;
     int changed = 0;
+    int roots = 0, shown = 0, behind = 0, off = 0, distant = 0, gone = 0, no_view = 0;
     for (int r = 0; r < modrt_nrunning; r++) {
         ModRt *m = modrt_running[r];
         ModUi *u = m->ui;
@@ -1708,13 +1715,20 @@ static int world_resolve(void) {
             float fx = 0, fy = 0, depth = 0, alpha = 0;
             uint8_t vis = 0;
             ModRtProjected pr;
-            if (have) {
+            roots++;
+            if (!have) gone++;
+            else {
                 for (int k = 0; k < 3; k++) w[k] += off[k];
-                if (modrt_camera_project(w, &pr) && pr.in_front && pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 &&
-                    pr.fy <= 1.2 && pr.distance <= far) {
+                if (!modrt_camera_project(w, &pr)) no_view++;
+                else if (!pr.in_front) behind++;
+                else if (!(pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 && pr.fy <= 1.2)) off++;
+                else if (!(pr.distance <= far)) distant++;
+                else {
                     fx = (float)pr.fx, fy = (float)pr.fy, depth = (float)pr.depth;
                     alpha = fade > 0 ? (float)fmin(1.0, (far - pr.distance) / fade) : 1.0f;
                     vis = alpha > 0.004f;
+                    if (vis) shown++;
+                    else distant++;   /* (faded out: at its maxDistance) */
                 }
             }
             if (!vis) fx = fy = depth = alpha = 0;
@@ -1724,6 +1738,16 @@ static int world_resolve(void) {
             mt->fx = fx, mt->fy = fy, mt->depth = depth, mt->alpha = alpha, mt->visible = vis;
         }
     }
+    if (roots) {
+        const int64_t now = hos_now_ns();
+        if (!log_next || now >= log_next) {
+            log_next = now + WORLD_LOG_NS;
+            if (!log_next) log_next = 1;   /* (0 is "never said") */
+            hos_log_at(MODRT_LOG_INFO, "mods: world: %d roots, %d visible; hidden: %d behind, %d off screen, %d far, %d gone, "
+                       "%d no view (the view: %s)", roots, shown, behind, off, distant, gone, no_view,
+                       roots > gone ? modrt_camera_view_said() : "not needed: every actor is gone");
+        }
+    } else log_next = 0;   /* (the next World root is said at once) */
     return changed;
 }
 

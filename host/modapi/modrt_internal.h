@@ -654,6 +654,9 @@ typedef struct {
 } ModRtProjected;
 #define MODRT_PROJECT_NEAR 0.05
 int modrt_camera_project(const double world[3], ModRtProjected *out);
+/* (camera.c) What the last view modrt_camera_project used was made from ("the game's matrix", "the eye and target ..."),
+   or why there was none: for the World roots' line once a second (ui.c world_resolve) */
+const char *modrt_camera_view_said(void);
 /* (actors.c) Where the actor of a handle is now (its slot and generation): 1 with its position, 0 when it is gone or its
    position unknown */
 int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]);

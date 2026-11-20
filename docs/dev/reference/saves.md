@@ -9,6 +9,7 @@ files, where they live, how the save script works and how a save gets into the r
 | Tool | What it does |
 |---|---|
 | [`scripts/longshot_saves.py`](../../../scripts/longshot_saves.py) | `list`, `import`, `export` between Longshot, Hookshot and the emulators; `scrub` and `check-repo-saves` for the repository's saves. Standard library only |
+| [`scripts/longshot_save_editor.py`](../../../scripts/longshot_save_editor.py) | What each slot has and is missing, by name and area, and edits (flags, items, hearts, rupees, where Link starts, a slot copied to another) outside the game: [its guide](save-editor.md). Standard library only |
 
 ## The files
 

@@ -1313,9 +1313,9 @@ class BadValues(Case):
 class Listings(Case):
     def test_the_switch_the_tool_reads_is_in_the_development_guide(self):
         source = (ROOT / "scripts" / "longshot_save_editor.py").read_text(encoding="utf-8")
-        docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
         for name in sorted(set(re.findall(r'environ\.get\("(LONGSHOT_[A-Z_]+)"', source))):
-            self.assertIn("| `%s=" % name, docs, "%s has no row in docs/development.md's switch table" % name)
+            self.assertIn("| `%s=" % name, docs, "%s has no row in docs/dev/reference/switches.md's switch tables" % name)
 
     def test_targets_items_and_places(self):
         make_save_folder(self.save, self.game)
@@ -1483,7 +1483,7 @@ class JsonOutput(Case):
 
     def test_a_reason_code_is_given_where_a_command_refuses_and_never_read_from_the_words(self):
         import ast
-        docs = (ROOT / "docs" / "save-editor.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "dev" / "reference" / "save-editor.md").read_text(encoding="utf-8")
         documented = set(re.findall(r"`([a-z0-9_]+)`", docs[docs.index("## For programs"):]))
         used = set()
         for name in ("oot_savefile.py", "longshot_save_editor.py"):

@@ -1,6 +1,6 @@
 """The game's save files and the game data that explains them, read and written without the game. Standard library only,
 except for zstd: the game's data files are zstd frames, read with the `zstandard` package or Python 3.14's own
-`compression.zstd`. This is the layer under scripts/longshot_save_editor.py (docs/save-editor.md); nothing of the game is in
+`compression.zstd`. This is the layer under scripts/longshot_save_editor.py (docs/dev/reference/save-editor.md); nothing of the game is in
 this file: its tables are read from the player's own game folder.
 
 A save file (account.sav, option.sav, slot_NN/progress.sav, slot_NN/caption.sav), all little-endian:
@@ -34,7 +34,7 @@ MAX_FILE = 4 << 20   # (a save file is a few hundred kilobytes: anything larger 
 
 
 class Fail(Exception):
-    """What went wrong, in a sentence for the person running the tool, and a `code` for a program (docs/save-editor.md lists
+    """What went wrong, in a sentence for the person running the tool, and a `code` for a program (docs/dev/reference/save-editor.md lists
     them): given at every place that raises it, so rewording the sentence never changes the code. `extra` is more data for
     the --json error."""
 

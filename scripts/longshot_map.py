@@ -1,5 +1,5 @@
 """A live map of the game on this PC: Link's place, facing and trail on the map he is in, drawn in a browser page served
-on 127.0.0.1 from the control bridge's oot samples (docs/control.md, subscribe). A prototype: no map pictures (they would
+on 127.0.0.1 from the control bridge's oot samples (docs/dev/reference/control-bridge.md, subscribe). A prototype: no map pictures (they would
 be made from the game; none are shipped), only the ground Link has walked, seen from above.
 
     HOS_CONTROL=<socket> python -I scripts/longshot_map.py [--port 8765] [--every 6] [--trail 4000]
@@ -8,7 +8,7 @@ be made from the game; none are shipped), only the ground Link has walked, seen 
 
 With --game (or LONGSHOT_GAME) the map also marks the area's chests, Gold Skulltulas, heart pieces and heart containers,
 collected or not, and shows how near the save is to 100%, from scripts/longshot_save_editor.py's catalogue of your own game
-files and save (docs/save-editor.md; it needs zstd: Python 3.14, or `pip install zstandard`). A chest's or a heart piece's
+files and save (docs/dev/reference/save-editor.md; it needs zstd: Python 3.14, or `pip install zstandard`). A chest's or a heart piece's
 flag is read live from the bridge; Gold Skulltulas and the other heart pieces are 64-bit keys the bridge does not read, so
 they and the 100% come from the slot's progress.sav as the game last wrote it (the newest slot unless --slot), read again
 whenever the file changes. Without --game: standard library only.
@@ -16,7 +16,7 @@ whenever the file changes. Without --game: standard library only.
 Then open http://127.0.0.1:8765/ . The page reads /state (the latest sample, the map's trail, every map visited, the
 collectibles) and /events (the same, pushed as server-sent events). The server listens on the loopback address only: the
 samples carry the whole save's state the bridge can read and the markers come from the game's files, so both stay on this
-PC (docs/control.md#security).
+PC (docs/dev/reference/control-bridge.md#security).
 
 Exit status: 0 stopped (Ctrl+C), 2 no game or bad usage. When the game goes away the page keeps the last sample and the
 script tries the socket again every two seconds.

@@ -1,6 +1,6 @@
 """Look into an Ocarina of Time save and change it, outside the game: what each slot has and what it is missing, by name and
 area, and the same edits the in-game Debug tools make (flags and whole groups, items, hearts, rupees, where Link starts,
-copying a slot). The guide is docs/save-editor.md.
+copying a slot). The guide is docs/dev/reference/save-editor.md.
 
     python -I scripts/longshot_save_editor.py --game GAME report [SLOT] [--json] [--missing]
     python -I scripts/longshot_save_editor.py --game GAME set SLOT TARGET...      (make it done / owned / found)
@@ -37,7 +37,7 @@ import oot_savefile as osf       # noqa: E402
 Fail = osf.Fail
 murmur3 = osf.murmur3
 
-# the ways the game's data is cut up that these rules rest on (docs/save-editor.md says where each comes from)
+# the ways the game's data is cut up that these rules rest on (docs/dev/reference/save-editor.md says where each comes from)
 KEY_BOOL = "Bool64bitKey"
 DEFAULT_LANGUAGE = "USen"
 PICTURE_AGES = ("child", "adult")
@@ -187,7 +187,7 @@ class KeyEntry(Entry):
 
 class CountEntry(Entry):
     """An Int the game counts up (a boss's kills): 1 or more is having it. companions go with it: a boss's heart container and
-    boss key (the rest of what the boss fight sets is the game's to write: see docs/save-editor.md)."""
+    boss key (the rest of what the boss fight sets is the game's to write: see docs/dev/reference/save-editor.md)."""
 
     def __init__(self, cat, area, ident, label, flag, companions=()):
         super().__init__(cat, area, ident, label)

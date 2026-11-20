@@ -14,6 +14,7 @@ the `busy` sent to a client over the limit).
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
 | [`scripts/pipeline_tour.py`](../../../scripts/pipeline_tour.py) | The pipeline tour, another client (its parts in `scripts/tours/`); see [pipeline states](pipeline-states.md#the-pipeline-tour) |
+| [`scripts/longshot_map.py`](../../../scripts/longshot_map.py) | The live map, another client: Link, the area's collectibles and the 100% on a page at `127.0.0.1` ([below](#the-live-map)) |
 | `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
@@ -458,6 +459,22 @@ Import `scripts/longshot_bridge.py`: `start_session(...)`, `list_runs(root)`, `S
 `Session.stop(timeout=10, terminate=False)`, `Session.finish()`, and `Session.connect()` for a separate `Bridge`
 connection (keep subscriptions on their own connection). Errors raise `Failed` with `code` 1 (an error reply),
 2 (usage, files) or 3 (timeout).
+
+### The live map
+
+`python -I scripts/longshot_map.py` (with `$HOS_CONTROL`, `--sock` or `--run` as above) follows the `oot` samples and
+serves a page at `http://127.0.0.1:8765/`: Link's place and facing on the map he is in, seen from above (x to the right,
+z down), and the ground he has walked there. It is a prototype: no map pictures, which would be made from the game. The
+page listens on the loopback address only and refuses any other, since the samples are what the bridge shows a same-user
+client (see [Security](#security)). It keeps the last sample when the game goes away and follows the next one.
+
+With `--game <your game folder>` (or `LONGSHOT_GAME`) it also marks the area's chests, Gold Skulltulas, heart pieces and
+heart containers, filled while missing and outlined once collected, with the area's counts and how near the save is to
+100%. The places and the list come from the [save editor](save-editor.md)'s catalogue of your own game files, at run time;
+nothing of the game is in the repository. A chest's flag (and a heart piece kept as a flag) is read live, with the
+subscription's `flags` for the area Link is in; Gold Skulltulas and the other heart pieces are 64-bit keys the bridge does
+not read, so they and the 100% follow the slot's `progress.sav` as the game last wrote it (`--slot`, or the newest), read
+again when it changes. `--save`, `--longshot` and `--profile` find the save as the editor's do.
 
 ## Known limits
 

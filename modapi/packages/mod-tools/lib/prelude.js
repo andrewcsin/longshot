@@ -511,6 +511,8 @@
           for (const k of Object.keys(options))
             if (options[k] !== undefined)
               filter[k] = options[k];
+        } else if (e.filterRequired) {   // (a watched event: what the listener is to be told of, named)
+          throw makeError("ArgumentError", name + " needs its filter (" + e.filter + ") as its second argument");
         } else if (options !== undefined) {
           if (options === null || typeof options !== "object")
             throw makeError("ArgumentError", name + ": its options are an object (SubscribeOptions)");
@@ -519,7 +521,11 @@
             throw makeError("ArgumentError", name + ": its options have no field " + JSON.stringify(keys[0])
               + " in API " + schema.version);
         }
-        ask("subscribe", e.path, "");
+        if (e.filterRequired && !Object.keys(filter).length)
+          throw makeError("ArgumentError", name + ": its filter (" + e.filter + ") names nothing: give one of its fields");
+        // (a watched event's filter goes to the game, which watches what it names and may refuse it, as the host does)
+        const watch = e.filterRequired ? JSON.stringify(filter) : "";
+        ask("subscribe", e.path, watch);
         const entry = { listener, active: true, filter };
         if (!listeners.has(e.path))
           listeners.set(e.path, []);
@@ -530,7 +536,7 @@
           entry.active = false;
           const list = listeners.get(e.path);
           list.splice(list.indexOf(entry), 1);
-          ask("unsubscribe", e.path, "");
+          ask("unsubscribe", e.path, watch);
         } }.off;
         return Object.freeze({ off, [Symbol.dispose]: off });
       },

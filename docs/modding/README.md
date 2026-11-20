@@ -45,6 +45,8 @@ For script mod authors:
 - The world (`longshot/world`): `ray(from, to)` against the game's own collision. No game build answers it yet
   (`has("world.ray")` is false and a call throws `NotAvailableError`); the [reference](reference.md) has its record, and
   the fake game casts against a world a test gives it (`game.allowRay`).
+- [The game's moments](game-events.md): `mapLoading` and `mapLoaded`, `saveWriting`, `flagChanged` for the flags a
+  listener names, and the `textShown` filter (not in the game yet), of `longshot/game`.
 - [Mods working together](mods-together.md): a library's exports (`import ... from "mod:owner/name"`), mods' events,
   registries several mods add to, and claims.
 - [System mods](system-mods.md): the mods that ship with Longshot (`system/<id>`), how the game trusts them (the

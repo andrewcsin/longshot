@@ -56,6 +56,14 @@
    <x,y,z|->", after the frame's update listeners), and the rewards' table when it changes ("rewards <n>", then
    "reward <id> <item>" each).
 
+   The game's moments (host/modapi/game_events.c, over this file's scripted game in place of host/game/watch.c, whose own
+   checks are tests/test_game_watch.py): what the runtime asks is printed ("watch maps <0|1>", "watch saves <0|1>",
+   "watch flags <n>" each time it changes), and the flags are the `flag` command's (a flag set again takes the new value):
+
+     mapload <from|->             the next poll tells a load begun, leaving that map
+     maploaded <map> <from|->     the next poll tells a load ended in that map
+     savereq                      the game asks for a save (counted while the saves are watched)
+
    Storage (host/modapi/storage.c, tests/test_modstore.py):
 
      user <dir>                   the user folder: <dir>/save/<USER_ID> is the game's save folder, <dir>/modstore the mods'
@@ -124,6 +132,7 @@ int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 #include "game/modsites.h"
+#include "game/watch.h"
 
 /* ---- the host's ---- */
 
@@ -614,6 +623,69 @@ int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value) {
     return 1;
 }
 
+/* (the game's moments: host/game/watch.c's place. The map polls tell what the commands queued; the flags are the scripted
+   ones, by the writes' hash, read and compared as watch.c does) */
+static int w_maps, w_saves, w_requests, w_nq, w_nflags = -1;
+static struct { int loaded; char map[64], from[64]; } w_q[16];
+static uint32_t w_hash[GAME_WATCH_FLAGS_MAX];
+static int64_t w_last[GAME_WATCH_FLAGS_MAX];
+static unsigned char w_known[GAME_WATCH_FLAGS_MAX];
+void game_watch_maps(int on) {
+    if (on != w_maps) printf("watch maps %d\n", on);
+    w_maps = on;
+}
+int game_watch_maps_on(void) { return w_maps; }
+void game_watch_maps_poll(const GameMapSink *sink, void *user) {
+    for (int i = 0; i < w_nq; i++) {
+        if (w_q[i].loaded) sink->loaded(user, w_q[i].map, w_q[i].from);
+        else sink->loading(user, w_q[i].from);
+    }
+    w_nq = 0;
+}
+void game_watch_saves(int on) {
+    if (on != w_saves) printf("watch saves %d\n", on);
+    w_saves = on;
+    if (!on) w_requests = 0;
+}
+int game_watch_saves_on(void) { return w_saves; }
+void game_watch_note_save(void) {
+    if (w_saves) w_requests++;
+}
+int game_watch_saves_take(void) {
+    const int n = w_requests;
+    w_requests = 0;
+    return n;
+}
+int game_watch_flag_value(uint32_t hash, int64_t *v) {
+    const int i = flag_by_hash(hash);
+    if (i < 0) return 0;
+    *v = flags[i].value;
+    return 1;
+}
+void game_watch_flags_set(const uint32_t *hashes, int n) {
+    uint32_t h[GAME_WATCH_FLAGS_MAX];
+    int64_t v[GAME_WATCH_FLAGS_MAX];
+    unsigned char k[GAME_WATCH_FLAGS_MAX];
+    if (n > GAME_WATCH_FLAGS_MAX) n = GAME_WATCH_FLAGS_MAX;
+    for (int i = 0; i < n; i++) {
+        h[i] = hashes[i], v[i] = 0, k[i] = 0;
+        for (int j = 0; j < (w_nflags > 0 ? w_nflags : 0); j++)
+            if (w_hash[j] == hashes[i]) v[i] = w_last[j], k[i] = w_known[j];
+    }
+    memcpy(w_hash, h, sizeof *h * (size_t)n), memcpy(w_last, v, sizeof *v * (size_t)n), memcpy(w_known, k, (size_t)n);
+    if (n != w_nflags) printf("watch flags %d\n", n);
+    w_nflags = n;
+}
+int game_watch_flags_count(void) { return w_nflags > 0 ? w_nflags : 0; }
+void game_watch_flags_poll(void (*changed)(void *user, uint32_t hash, int64_t value, int64_t previous), void *user) {
+    for (int i = 0; i < w_nflags; i++) {
+        int64_t v;
+        if (!game_watch_flag_value(w_hash[i], &v)) continue;
+        if (w_known[i] && v != w_last[i]) changed(user, w_hash[i], v, w_last[i]);
+        w_known[i] = 1, w_last[i] = v;
+    }
+}
+
 /* ---- test natives on a directly run mod's global ---- */
 
 static JSValue t_roundtrip(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -687,6 +759,7 @@ static void step(void) {
     modrt_memory_apply();
     modrt_rules_frame();
     modrt_dev_frame();
+    modrt_game_events_frame();
     modrt_frame_end();
     modrt_reap(gone);
     modrt_input_settle();
@@ -801,10 +874,24 @@ int main(void) {
             player_present = atoi(argv[1]) != 0;
             player.life = atoll(argv[2]), player.max_life = atoll(argv[3]), player.rupees = atoll(argv[4]);
             player.position = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
-        } else if (!strcmp(c, "flag") && (argc == 3 || argc == 4) && nflags < 64) {
-            snprintf(flags[nflags].name, sizeof flags[nflags].name, "%s", argv[1]);
-            snprintf(flags[nflags].kind, sizeof flags[nflags].kind, "%s", argc == 4 ? argv[3] : "int");
-            flags[nflags++].value = atoll(argv[2]);
+        } else if (!strcmp(c, "flag") && (argc == 3 || argc == 4)) {
+            int i = 0;   /* (a flag set again: its new value, as the game changes it) */
+            while (i < nflags && strcmp(flags[i].name, argv[1])) i++;
+            if (i == nflags && nflags < 64) nflags++;
+            if (i < nflags) {
+                snprintf(flags[i].name, sizeof flags[i].name, "%s", argv[1]);
+                snprintf(flags[i].kind, sizeof flags[i].kind, "%s", argc == 4 ? argv[3] : "int");
+                flags[i].value = atoll(argv[2]);
+            }
+        } else if (!strcmp(c, "mapload") && argc == 2 && w_nq < 16) {
+            w_q[w_nq].loaded = 0, w_q[w_nq].map[0] = 0;
+            snprintf(w_q[w_nq++].from, sizeof w_q[0].from, "%s", dash(argv[1]) ? argv[1] : "");
+        } else if (!strcmp(c, "maploaded") && argc == 3 && w_nq < 16) {
+            w_q[w_nq].loaded = 1;
+            snprintf(w_q[w_nq].map, sizeof w_q[0].map, "%s", argv[1]);
+            snprintf(w_q[w_nq++].from, sizeof w_q[0].from, "%s", dash(argv[2]) ? argv[2] : "");
+        } else if (!strcmp(c, "savereq")) {
+            game_watch_note_save();
         } else if (!strcmp(c, "pad") && argc == 6) {   /* pad <buttons by lsapi_pad_button, hex> lx ly rx ry */
             pad.connected = 1, pad_read_yet = 1;
             pad.buttons = (uint32_t)strtoul(argv[1], NULL, 16);

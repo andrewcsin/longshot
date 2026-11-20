@@ -23,6 +23,7 @@
 #include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
 #include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
 #include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
+#include "game/watch.h"   /* (the save requests told to the mods' saveWriting: host/game/watch.c) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "sandbox.h"   /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
@@ -646,6 +647,7 @@ int hos_oot_trace_save(Ctx *c) {
        the game has written the slot (host/modapi/storage.c; nothing when no script mod started) */
     modstore_note(MODSTORE_REQUEST, -1);
     game_items_note_save();   /* (the item service's grants given before it are in this save: host/game/items.h) */
+    game_watch_note_save();   /* (longshot/game saveWriting, at the next frame: host/game/watch.h) */
     return 0;
 }
 

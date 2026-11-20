@@ -1097,6 +1097,7 @@ static void on_update(void *user, uint64_t frame) {
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
         modrt_actor_writes_flush();   /* (its writes still pending dropped as they age: nothing when none) */
         modrt_rules_frame();
+        modrt_game_events_frame();   /* (and the map, save and flag watches off: host/modapi/game_events.c) */
         return;
     }
     if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX)) {   /* (frame's ran first this frame) */
@@ -1121,6 +1122,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
     switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod
                                turned on starts at the next frame) */
+    modrt_game_events_frame();   /* (game.mapLoading, mapLoaded, saveWriting, flagChanged, orders 20 to 23: game_events.c) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);

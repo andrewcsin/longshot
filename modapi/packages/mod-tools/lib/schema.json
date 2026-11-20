@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "f016e8f95b9331b757815460239aa63e6cac757057cf01bb7fc4624bced34680",
+ "schemaSha256": "142938556be73ce6c2122b6a382e33d4d722d090c47c31a9f0e09ff2f3cf658c",
  "version": "0.1",
  "modules": [
   {
@@ -648,6 +648,10 @@
    "kind": "function"
   },
   {
+   "name": "game.flagChanged",
+   "kind": "event"
+  },
+  {
    "name": "game.flags",
    "kind": "namespace"
   },
@@ -668,8 +672,20 @@
    "kind": "event"
   },
   {
+   "name": "game.mapLoaded",
+   "kind": "event"
+  },
+  {
+   "name": "game.mapLoading",
+   "kind": "event"
+  },
+  {
    "name": "game.pause",
    "kind": "function"
+  },
+  {
+   "name": "game.saveWriting",
+   "kind": "event"
   },
   {
    "name": "game.state",
@@ -678,6 +694,10 @@
   {
    "name": "game.state.timeOfDay",
    "kind": "field"
+  },
+  {
+   "name": "game.textShown",
+   "kind": "filter"
   },
   {
    "name": "game.update",
@@ -2045,6 +2065,139 @@
      "name": "rupees",
      "type": {
       "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "MapLoading",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "from",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "MapLoaded",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "map",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "from",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "SaveWriting",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "FlagChange",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "flag",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "value",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "previous",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "FlagFilter",
+   "options": true,
+   "fields": [
+    {
+     "name": "flag",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "TextShown",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "text",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -3675,7 +3828,21 @@
      "dispose": false
     }
    ],
-   "filters": [],
+   "filters": [
+    {
+     "name": "textShown",
+     "path": "game.textShown",
+     "permission": "state.write",
+     "phase": "acquire",
+     "order": 1,
+     "draft": "TextShown",
+     "readonly": [
+      "frame"
+     ],
+     "claim": "text",
+     "feature": "game.textShown"
+    }
+   ],
    "events": [
     {
      "name": "frame",
@@ -3686,7 +3853,8 @@
      "payload": "Frame",
      "feature": "game.frame",
      "scope": "all",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     },
     {
      "name": "update",
@@ -3697,7 +3865,56 @@
      "payload": "Frame",
      "feature": "game.update",
      "scope": "all",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
+    },
+    {
+     "name": "mapLoading",
+     "path": "game.mapLoading",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 20,
+     "payload": "MapLoading",
+     "feature": "game.mapLoading",
+     "scope": "all",
+     "filter": null,
+     "filterRequired": false
+    },
+    {
+     "name": "mapLoaded",
+     "path": "game.mapLoaded",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 21,
+     "payload": "MapLoaded",
+     "feature": "game.mapLoaded",
+     "scope": "all",
+     "filter": null,
+     "filterRequired": false
+    },
+    {
+     "name": "saveWriting",
+     "path": "game.saveWriting",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 22,
+     "payload": "SaveWriting",
+     "feature": "game.saveWriting",
+     "scope": "all",
+     "filter": null,
+     "filterRequired": false
+    },
+    {
+     "name": "flagChanged",
+     "path": "game.flagChanged",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 23,
+     "payload": "FlagChange",
+     "feature": "game.flagChanged",
+     "scope": "all",
+     "filter": "FlagFilter",
+     "filterRequired": true
     }
    ]
   },
@@ -4905,7 +5122,8 @@
      "payload": "SaveLoaded",
      "feature": "storage.save.loaded",
      "scope": "all",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },
@@ -5059,7 +5277,8 @@
      "payload": "ItemCheckedEvent",
      "feature": "items.checked",
      "scope": "all",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     },
     {
      "name": "granted",
@@ -5070,7 +5289,8 @@
      "payload": "ItemGrantedEvent",
      "feature": "items.granted",
      "scope": "all",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },
@@ -5188,7 +5408,8 @@
      "payload": "SettingChanged",
      "feature": "settings.changed",
      "scope": "mod",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },
@@ -5289,7 +5510,8 @@
      "payload": "PermissionChanged",
      "feature": "permissions.changed",
      "scope": "mod",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },
@@ -5389,7 +5611,8 @@
      "payload": "Reloading",
      "feature": "dev.reloading",
      "scope": "mod",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },
@@ -6475,7 +6698,8 @@
      "payload": "ActorEvent",
      "feature": "actors.removed",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     },
     {
      "name": "spawned",
@@ -6486,7 +6710,8 @@
      "payload": "ActorEvent",
      "feature": "actors.spawned",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     },
     {
      "name": "died",
@@ -6497,7 +6722,8 @@
      "payload": "ActorEvent",
      "feature": "actors.died",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     },
     {
      "name": "lifted",
@@ -6508,7 +6734,8 @@
      "payload": "ActorLiftEvent",
      "feature": "actors.lifted",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     },
     {
      "name": "thrown",
@@ -6519,7 +6746,8 @@
      "payload": "ActorLiftEvent",
      "feature": "actors.thrown",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     },
     {
      "name": "dropped",
@@ -6530,7 +6758,8 @@
      "payload": "ActorLiftEvent",
      "feature": "actors.dropped",
      "scope": "all",
-     "filter": "ActorFilter"
+     "filter": "ActorFilter",
+     "filterRequired": false
     }
    ]
   },
@@ -7343,7 +7572,8 @@
      "payload": "Stopping",
      "feature": "lifecycle.stopping",
      "scope": "mod",
-     "filter": null
+     "filter": null,
+     "filterRequired": false
     }
    ]
   }

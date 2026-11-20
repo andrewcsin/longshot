@@ -77,6 +77,15 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_STATE_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_MAX_RUPEES: return (player & GAME_PLAYER_WALLET) != 0;
     case LSAPI_FEATURE_GAME_FLAGS_SET: return game_has(GAME_FLAG_SETTER_BOOL) != 0;
+    /* the game's moments (host/modapi/game_events.c over host/game/watch.h): the map loads need the load flag and the map
+       state.c reads, the save requests the site save.request (an engine site of OoT's table: on from the start), a
+       watched flag the flags service. textShown (a filter) is not: its place in the game is not found
+       (docs/dev/reference/game-events.md), so it is absent (the default below) */
+    case LSAPI_FEATURE_GAME_MAP_LOADING:
+    case LSAPI_FEATURE_GAME_MAP_LOADED:
+        return (state & (GAME_STATE_LOADING | GAME_STATE_MAP)) == (GAME_STATE_LOADING | GAME_STATE_MAP);
+    case LSAPI_FEATURE_GAME_SAVE_WRITING: return (state & GAME_STATE_MODE) != 0;
+    case LSAPI_FEATURE_GAME_FLAG_CHANGED: return true;
     case LSAPI_FEATURE_PLAYER_SET:
         return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
                (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);

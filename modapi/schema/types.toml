@@ -155,6 +155,68 @@ fields = [
   { name = "rupees", type = "int", doc = "The rupees he carries, 0 to 999 (his wallet's size once the host reads it)." },
 ]
 
+# ---- the game's moments (docs/modding/game-events.md; where each comes from in the game: docs/dev/reference/game-events.md) ----
+
+[[record]]
+name = "MapLoading"
+since = "0.1"
+doc = "What `mapLoading` carries: a map began to load."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`)." },
+  { name = "from", type = "string?", doc = """The map being left, by the game's own name; null when there was none (the \
+title screen, the first load of a run, or a load already under way when the mod started listening).""" },
+]
+
+[[record]]
+name = "MapLoaded"
+since = "0.1"
+doc = "What `mapLoaded` carries: a map finished loading."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`)." },
+  { name = "map", type = "string", doc = "The map now loaded, by the game's own name (as `state().map` gives it)." },
+  { name = "from", type = "string?", doc = "The map left for it, as `mapLoading` said; null when there was none." },
+]
+
+[[record]]
+name = "SaveWriting"
+since = "0.1"
+doc = "What `saveWriting` carries: the game asked for a save."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`): the first serial point after the request." },
+]
+
+[[record]]
+name = "FlagChange"
+since = "0.1"
+doc = "What `flagChanged` carries: one watched flag's value changed."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`)." },
+  { name = "flag", type = "string", doc = "The flag's name, as the listener's filter gave it." },
+  { name = "value", type = "int", doc = "Its value now (a switch: 0 or 1), as `flags.get` reads it." },
+  { name = "previous", type = "int", doc = "Its value when it was last read, the frame before." },
+]
+
+[[record]]
+name = "FlagFilter"
+since = "0.1"
+options = true
+doc = """Which flag `flagChanged` tells a listener of. Its one field must be given; to watch several flags, subscribe \
+once for each."""
+fields = [
+  { name = "flag", type = "string", doc = "The flag's name, as `flags.get` takes it, such as `PlayerStatus.Life`." },
+]
+
+[[record]]
+name = "TextShown"
+since = "0.1"
+doc = """A text the game is about to show in a message box (dialogue, a sign, Navi), as `textShown`'s filters get it: \
+the draft's `text` is writable, its `frame` fixed."""
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`)." },
+  { name = "text", type = "string", doc = """The text as the game would show it, UTF-8, with the game's own codes (button \
+icons, colours) in it as they are. What the filters leave here is shown in its place.""" },
+]
+
 [[record]]
 name = "SaveLoaded"
 since = "0.1"

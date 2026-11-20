@@ -21,7 +21,8 @@ HOS_SITE_ENGINE(opening_request, "opening.request", hos_site_opening_request)
 HOS_SITE_ENGINE(opening_timeline, "opening.timeline", hos_site_opening_timeline)
 HOS_SITE_ENGINE(opening_skipQuery, "opening.skipQuery", hos_site_opening_skip_query)
 
-/* The save requests' trace and Transition autosave: host/oot_sites.c over host/hos_main.c's hos_oot_trace_save */
+/* The save requests' trace and Transition autosave, and the mods' saveWriting (host/game/watch.c): host/oot_sites.c over
+   host/hos_main.c's hos_oot_trace_save */
 HOS_SITE_ENGINE(save_request, "save.request", hos_site_save_request)
 
 /* Camera speed: host/oot_sites.c, hos_camera_scale (host/nn_vi.c) at each turn-speed function's return */

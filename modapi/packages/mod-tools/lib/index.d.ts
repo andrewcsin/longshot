@@ -279,6 +279,8 @@ export interface FakeGameOptions {
   pausable?: boolean;
   /** The game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that build; false for one without it. */
   hudHidable?: boolean;
+  /** The game runs game.textShown's filters (showText); false, as in the game today. */
+  textShown?: boolean;
   /** Dev mode (HOS_MODS_DEV=1): what `dev.enabled()` says. Default false. */
   dev?: boolean;
 }
@@ -405,6 +407,12 @@ export declare class FakeGame {
   /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
   allowPause(on?: boolean): this;
   allowHideHud(on?: boolean): this;
+  /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
+  allowTextShown(): this;
+  /** The game shows a text in a message box: at the next frame game.textShown's filters get it, in load order. */
+  showText(text: string): this;
+  /** Every text showText gave the game, and what the filters made of it ("" when one cancelled). */
+  readonly texts: readonly { readonly frame: number; readonly text: string; readonly shown: string }[];
   /** Another mod holds a claim (null: no one). */
   claimHeldBy(claim: string, modId: string | null): this;
   /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over
@@ -425,6 +433,8 @@ export declare class FakeGame {
   /** Link's fields (he is there from then on); null takes him away, as on the title screen. */
   setPlayer(partial: null | (Partial<{ [K in Exclude<keyof PlayerState, "frame" | "position" | "velocity">]: number }>
     & { position?: Partial<Vec3>; velocity?: Partial<Vec3> })): this;
+  /** Link in a map, in play: after setState({ mode: "loading" }) the load's end (game.mapLoaded at the next frame), else a
+   *  map change no load was seen for (mapLoading and mapLoaded together). */
   enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
   toTitle(): this;
   setFlag(name: string, value: number, options?: { kind?: FlagKind }): this;
@@ -462,7 +472,8 @@ export declare class FakeGame {
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;
-  /** The game saves into a slot (default: the playthrough's own, else 0): storage.save's data is committed to it. */
+  /** The game saves into a slot (default: the playthrough's own, else 0): storage.save's data is committed to it, and
+   *  game.saveWriting fires at the next frame. */
   saveGame(slot?: number): this;
   /** The game loads a slot: storage.save holds that slot's committed data. */
   loadSlot(slot: number): this;

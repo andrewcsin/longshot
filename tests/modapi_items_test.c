@@ -87,7 +87,7 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
         c.id = 0x00a1b2c3d4e5f607ULL, c.resets = 1;
         sink->checked(user, &c);
     }
-    if (tell_reload) sink->reloaded(user);
+    if (tell_reload) sink->reloaded(user, tell_reload == 1);   /* (1: save.load reached; 2: only the flags said so) */
     if (tell_save) sink->saved(user);
     if (tell_grant) sink->granted(user, &tell);
     tell_check = tell_reload = tell_save = tell_grant = 0;
@@ -211,6 +211,20 @@ int main(int argc, char **argv) {
     tell_reload = 1;
     frame();
     CHECK(pending() == 5 && strstr(said, "2 grant(s)"));
+    ready = 1;
+    for (int i = 0; i < 5; i++) frame();
+    CHECK(pending() == 0);
+    /* only the flags say a load, just after the gives (a give can replace the flags' container): they stay given, not
+       given again and again; past GIVEN_GRACE_FRAMES the same is taken as a load */
+    said[0] = 0;
+    tell_reload = 2;
+    frame();
+    CHECK(pending() == 0 && strstr(said, "stay given"));
+    ready = 0;
+    for (int i = 0; i < 600; i++) frame();
+    tell_reload = 2;
+    frame();
+    CHECK(pending() == 5);
     ready = 1;
     for (int i = 0; i < 5; i++) frame();
     CHECK(pending() == 0);

@@ -64,7 +64,10 @@ typedef struct {
 typedef struct {
     void (*checked)(void *user, const GameItemCheck *e);
     void (*granted)(void *user, const GameItemGrant *e);
-    void (*reloaded)(void *user);   /* a save was loaded: the flags went back; checks were taken anew, none reported */
+    /* a save was loaded: the flags went back; checks were taken anew, none reported. certain: the game's save.load was
+       reached; 0 when only the flags said so (a lasting flag back to 0, the container replaced, a song forgotten), which
+       the game's own give of an item can do too */
+    void (*reloaded)(void *user, int certain);
     void (*saved)(void *user);      /* the game was asked to save since the last poll (and did not drop the request) */
 } GameItemsSink;
 

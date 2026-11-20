@@ -36,6 +36,10 @@
 /* the grants with a key a mod keeps (each kept for ever, so its key stays known): past it a grant with a key is
    LimitError, said in the log, rather than the file growing without end */
 #define KEYED_PER_MOD 16384
+/* frames after a grant was given in which a reload only the flags tell of (no save.load) leaves it given: giving an item
+   can replace the flags' container, which reads as a load, and the grant was given again every frame (the feature
+   suite's first game run, 2026-11-20: a bomb bag 428 times) */
+#define GIVEN_GRACE_FRAMES 600
 /* frames a grant waits after the game took nothing of it (a full pouch) before it is tried again */
 #define FULL_RETRY_FRAMES 300
 #define JOURNAL_NAME "longshot_mod_items.txt"
@@ -49,6 +53,7 @@ typedef struct {
     int count, state;
     uint32_t tag;    /* this session's number for the add the game reports back (0: not given this session) */
     int64_t retry;   /* the frame (frames_seen) from which it is tried again (a full pouch took nothing of it); 0 now */
+    int64_t given_at; /* the frame it was given (frames_seen), for GIVEN_GRACE_FRAMES */
     int told_full;   /* (a full pouch said once in the log for it) */
 } Grant;
 
@@ -351,11 +356,23 @@ static void on_granted(void *user, const GameItemGrant *e) {
     lsapi_fire_items_granted(&ev);
 }
 
-static void on_reloaded(void *user) {
+static int64_t frames_seen;   /* (modrt_items_frame's calls: the clock of a full pouch's retry and of a give's grace) */
+
+static void on_reloaded(void *user, int certain) {
     (void)user;
-    int back = 0;
-    for (int i = 0; i < ngrants; i++)
-        if (grants[i].state == G_GIVEN) grants[i].state = G_QUEUED, back++;
+    int back = 0, kept = 0;
+    for (int i = 0; i < ngrants; i++) {
+        if (grants[i].state != G_GIVEN) continue;
+        if (!certain && frames_seen - grants[i].given_at < GIVEN_GRACE_FRAMES) {   /* (its own give, most likely) */
+            kept++;
+            continue;
+        }
+        grants[i].state = G_QUEUED, back++;
+    }
+    static int told;
+    if (kept && !told++)
+        hos_log_at(MODRT_LOG_INFO, "items: the flags changed as a load changes them, with no save loaded, just after a grant "
+                   "was given: the grants given since stay given");
     if (back) {
         hos_log_at(MODRT_LOG_INFO, "items: a save was loaded: %d grant(s) of the mods given since the last save will be "
                    "given again", back);
@@ -392,8 +409,6 @@ static int grant_runs(const char *mod) {
     return 0;
 }
 
-static int64_t frames_seen;   /* (modrt_items_frame's calls: the clock of a full pouch's retry) */
-
 static void give_one(void) {
     int i = 0;
     for (; i < ngrants; i++)
@@ -412,7 +427,7 @@ static void give_one(void) {
         return;
     }
     if (r > 0) {
-        g->state = G_GIVEN;
+        g->state = G_GIVEN, g->given_at = frames_seen;
     } else {
         hos_log_at(MODRT_LOG_WARN, "items: the game would not take %d %s from %s: the grant is dropped", g->count, g->item,
                    g->mod);

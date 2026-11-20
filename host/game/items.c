@@ -268,10 +268,10 @@ static void relay_checked(void *user, const GameItemCheck *e) {
 void game_items_poll(const GameItemsSink *sink, void *user) {
     if (!__atomic_load_n(&watching, __ATOMIC_ACQUIRE) || !sink) return;
     const uint64_t mgr = game_flags_mgr();
-    int reloaded = 0;
+    int reloaded = 0, certain = 0;
 
     const uint32_t l = __atomic_load_n(&loads, __ATOMIC_ACQUIRE);
-    if (l != loads_seen) loads_seen = l, reloaded = 1;
+    if (l != loads_seen) loads_seen = l, reloaded = certain = 1;
     const uint32_t sv = __atomic_load_n(&saves, __ATOMIC_ACQUIRE);
     if (sv != saves_seen) {
         saves_seen = sv;
@@ -313,7 +313,7 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
         if (song_now[i] >= 0) song_was[i] = (signed char)song_now[i];
     }
 
-    if (reloaded && sink->reloaded) sink->reloaded(user);
+    if (reloaded && sink->reloaded) sink->reloaded(user, certain);
 
     /* the adds, in their order */
     static GameItemGrant taken[GAME_ITEMS_RECORDED];

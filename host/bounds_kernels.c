@@ -35,7 +35,8 @@
    (__FMA__, or AArch64), or binary64 (the product of two floats is exact there) with one rounding to binary32, which
    equals the fused result unless the binary64 value is a binary32 midpoint: then declined (the lift's own method).
    Memory: the kernel only reads; a read that overlaps the output box or the routine's frame is declined (the game
-   would read what it wrote there); so is any access not wholly below 4 GB (A64_PTR keeps 32 bits). */
+   would read what it wrote there); so is any access not wholly inside the guest window [0, b->end) (Longshot's
+   window is 39 bits wide, A64_ADDR64: the heap starts at 64 GB). */
 #include "bounds_kernels.h"
 #include <float.h>
 #include <string.h>
@@ -239,12 +240,13 @@ int bounds_box_xf(const uint8_t *box24, const uint8_t *mat64, int fz, uint32_t m
 typedef struct Walk {
     uint8_t *mem;
     uint64_t out, lo;   /* the output box; the frame's lowest address (frame = [lo, lo + FRAME)) */
+    uint64_t end;       /* the guest window's end */
     int why;
 } Walk;
 
 /* host pointer of n guest bytes at a that the routine reads, or NULL (w->why set) */
 BI const uint8_t *rd(Walk *w, uint64_t a, uint64_t n) {
-    if (a > UINT64_C(0x100000000) - n) return w->why = BOUNDS_RANGE, (const uint8_t *)0;
+    if (n > w->end || a > w->end - n) return w->why = BOUNDS_RANGE, (const uint8_t *)0;
     if ((a < w->out + 24 && w->out < a + n) || (a < w->lo + FRAME && w->lo < a + n)) return w->why = BOUNDS_ALIAS, (const uint8_t *)0;
     return w->mem + a;
 }
@@ -259,10 +261,10 @@ BI uint32_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 BI int model_box(BoundsBox *b, int vec) {
     Walk w;
     (void)vec;   /* (no SSE: the plain C path alone) */
-    w.mem = b->mem, w.out = b->out, w.why = BOUNDS_OK;
+    w.mem = b->mem, w.out = b->out, w.end = b->end, w.why = BOUNDS_OK;
     b->meshes = b->bones = 0;
     const int fz = b->fz;
-    if (b->sp < FRAME || b->sp > UINT64_C(0x100000000) || b->out > UINT64_C(0x100000000) - 24) return b->why = BOUNDS_RANGE, 0;
+    if (b->sp < FRAME || b->sp > b->end || b->end < 24 || b->out > b->end - 24) return b->why = BOUNDS_RANGE, 0;
     w.lo = b->sp - FRAME;
     if (b->out < w.lo + FRAME && w.lo < b->out + 24) return b->why = BOUNDS_ALIAS, 0;
     uint64_t x0 = b->model;

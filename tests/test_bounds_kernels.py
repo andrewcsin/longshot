@@ -9,7 +9,7 @@
   bones, the shape selector, the offset at +0x2d0, flags bit 0 with every shape's bit 4 set) against a model of the
   routine written here: the same six words. Declines, with nothing returned: a NaN, an infinity or a subnormal under FZ
   in a matrix; a product below FLT_MIN; another function in either virtual slot; a per-vertex mesh; the output box over
-  the model's fields or inside the routine's frame below SP; an address past 4 GB.
+  the model's fields or inside the routine's frame below SP; an address past the 39-bit guest window.
 - Built four ways: for this CPU, x86-64-v2 (no FMA: the fused multiply-add in binary64, declining at a binary32
   midpoint), baseline x86-64, and with -ffp-contract=on (the file's pragma must keep products out of sums). Every build
   must print the same digest of the boxes taken (the no-FMA builds may decline a box the FMA build takes: those are
@@ -206,7 +206,7 @@ static void model_box(uint32_t out[6]) {
 
 static int run(int scalar, uint64_t out, uint64_t sp, uint32_t flags, int fz, BoundsBox *b) {
     memset(b, 0, sizeof *b);
-    b->mem = win, b->model = M, b->out = out, b->sp = sp, b->flags = flags, b->fz = fz;
+    b->mem = win, b->end = UINT64_C(1) << 39, b->model = M, b->out = out, b->sp = sp, b->flags = flags, b->fz = fz;
     return scalar ? bounds_model_box_80ba37a0_scalar(b) : bounds_model_box_80ba37a0(b);
 }
 
@@ -266,10 +266,10 @@ static void test_declines(void) {
     base(), expect_decline("the box over the model", BOUNDS_ALIAS, M + 0x2c8, SP, 0, 0);
     base(), expect_decline("the box in the frame", BOUNDS_ALIAS, SP - 0x100, SP, 0, 0);
     base(), p64(PH + 0x20, SP - 0x200), expect_decline("the palette in the frame", BOUNDS_ALIAS, OUT, SP, 0, 0);
-    base(), p64(M + 0x30, 0x100000010ull), expect_decline("an index array past 4 GB", BOUNDS_RANGE, OUT, SP, 0, 0);
-    base(), expect_decline("an output box past 4 GB", BOUNDS_RANGE, 0x1fffffff0ull, SP, 0, 0);
+    base(), p64(M + 0x30, 0x8000000000ull), expect_decline("an index array past the window", BOUNDS_RANGE, OUT, SP, 0, 0);
+    base(), expect_decline("an output box past the window", BOUNDS_RANGE, 0x8000000000ull, SP, 0, 0);
     printf("PASS: declines: NaN, infinity, subnormal under FZ, a tiny product, either virtual slot, a per-vertex mesh, the "
-           "box over the model or in the frame, a read in the frame, past 4 GB\n");
+           "box over the model or in the frame, a read in the frame, past the guest window\n");
 }
 
 /* ---- the transform history's rotation step (bounds_rot.c): what can be said without the game's code ---- */

@@ -66,8 +66,9 @@ static int bounds_mode(void) {
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
 enum { S_CALLS, S_NATIVE, S_GATE, S_DECLINED, S_MESHES, S_BONES, S_CHECKED, S_MISMATCH, S_WHY0,
        R_CALLS = S_WHY0 + BOUNDS_NREASONS, R_NATIVE, R_GATE, R_DECLINED, R_CHECKED, R_FLAGS, R_MISMATCH, R_WHY0,
-       P_CALLS = R_WHY0 + BOUNDS_NREASONS, P_NATIVE, P_GATE, P_DECLINED, P_CHECKED, P_MISMATCH,
-       S_COUNT };
+       P_CALLS = R_WHY0 + BOUNDS_NREASONS, P_NATIVE, P_GATE, P_DECLINED, P_CHECKED, P_MISMATCH, P_WHY0,
+       S_COUNT = P_WHY0 + BOUNDS_NREASONS };
+#define P_WHY(w) (P_WHY0 + (w))   /* (the sphere merge) */
 #define S_WHY(w) (S_WHY0 + (w))   /* (the model box) */
 #define R_WHY(w) (R_WHY0 + (w))   /* (the rotation step) */
 static long bounds_total[S_COUNT];
@@ -102,7 +103,8 @@ static void bounds_log_line(void) {
                                s[R_FLAGS], s[R_MISMATCH]);
     if (at < sizeof line)
         at += (size_t)snprintf(line + at, sizeof line - at, "; sphere merge f_800a8000: calls %ld (native %ld, lifted %ld: "
-                               "FPCR/FPSR %ld)", s[P_CALLS], s[P_NATIVE], s[P_DECLINED], s[P_GATE]);
+                               "FPCR/FPSR %ld, float %ld, range %ld, apart %ld)", s[P_CALLS], s[P_NATIVE], s[P_DECLINED], s[P_GATE],
+                               s[P_WHY(BOUNDS_CLASS)], s[P_WHY(BOUNDS_RANGE)], s[P_WHY(BOUNDS_ALIAS)]);
     if (bounds_mode() == BOUNDS_MODE_CHECK && at < sizeof line)
         snprintf(line + at, sizeof line - at, ", compared %ld, MISMATCHES %ld", s[P_CHECKED], s[P_MISMATCH]);
     hos_log("%s", line);
@@ -132,7 +134,7 @@ static _Thread_local int bounds_inside;   /* (the lifted routine called from the
 /* the kernel's answer for the call in c (nothing written): 1 done (b->box), 0 declined (counted) */
 static int box_answer(const Ctx *c, BoundsBox *b) {
     if (!RECOMP_FPX_OPEN(c)) return bounds_local[S_GATE]++, bounds_local[S_DECLINED]++, 0;
-    b->mem = A64_MEM, b->model = c->x[0], b->out = c->x[1], b->sp = c->x[31], b->flags = (uint32_t)c->x[2];
+    b->mem = A64_MEM, b->end = HOS_SPACE_END, b->model = c->x[0], b->out = c->x[1], b->sp = c->x[31], b->flags = (uint32_t)c->x[2];
     b->fz = (int)((c->fpcr >> 24) & 1);
     if (!bounds_model_box_80ba37a0(b)) return bounds_local[S_WHY(b->why)]++, bounds_local[S_DECLINED]++, 0;
     bounds_local[S_NATIVE]++, bounds_local[S_MESHES] += b->meshes, bounds_local[S_BONES] += b->bones;
@@ -213,7 +215,7 @@ static _Thread_local struct {
 
 static int rot_rd32(uint64_t a, uint32_t *v) {
     const void *p = hos_guest_range(a, 4);
-    if (!p || a > 0xfffffffcull) return 0;
+    if (!p) return 0;
     memcpy(v, p, 4);
     return 1;
 }
@@ -225,7 +227,7 @@ static int rot_answer(const Ctx *c, BoundsRot *b) {
     uint32_t e0, e1, t0, t1;
     /* (the stores at sp+0x104 / 0xe8 / 0xec must not reach the constants the stretch reads after them; [x24+0xdc] is
        read before them, [sp+0x10c] is apart) */
-    if (sp > 0xfffff000ull || !rot_rd32(c->x[24] + 0xdc, &b->x24_dc) || !rot_rd32(sp + 0x10c, &b->sp_10c) ||
+    if (!rot_rd32(c->x[24] + 0xdc, &b->x24_dc) || !rot_rd32(sp + 0x10c, &b->sp_10c) ||
         !rot_rd32(0x83ca3340, &e0) || !rot_rd32(0x83ca3344, &e1) || !rot_rd32(0x83ca35b8, &t0) || !rot_rd32(0x83ca35bc, &t1) ||
         !hos_guest_range(sp + 0xe8, 0x24) || (sp + 0xe8 < 0x83ca35c0 && 0x83ca3340 < sp + 0x108))
         return bounds_local[R_WHY(BOUNDS_RANGE)]++, bounds_local[R_DECLINED]++, 0;
@@ -325,19 +327,20 @@ int hos_bounds_800a8000(Ctx *c, A64Fn lifted) {
     bounds_local[P_CALLS]++;
     if (!RECOMP_FPX_OPEN(c)) return bounds_local[P_GATE]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
     for (int k = 0; k < 3; k++)
-        if (c->x[k] > 0xffffffe0ull || !hos_guest_range(c->x[k], 32))
-            return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+        if (!hos_guest_range(c->x[k], 32))
+            return bounds_local[P_WHY(BOUNDS_RANGE)]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
     BoundsSphere b;
     b.fz = (int)((c->fpcr >> 24) & 1);
     if (mode == BOUNDS_MODE_CHECK) {
         uint64_t lo = c->x[0], hi = c->x[0] + 32;
         for (int k = 1; k < 3; k++) lo = c->x[k] < lo ? c->x[k] : lo, hi = c->x[k] + 32 > hi ? c->x[k] + 32 : hi;
-        if (hi - lo > sizeof sphere_shadow || !hos_guest_range(lo, hi - lo)) return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+        if (hi - lo > sizeof sphere_shadow || !hos_guest_range(lo, hi - lo))   /* (spheres too far apart to copy: not compared) */
+            return bounds_local[P_WHY(BOUNDS_ALIAS)]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
         memcpy(sphere_shadow, GP(lo), (size_t)(hi - lo));
         b.mem = sphere_shadow, b.x0 = c->x[0] - lo, b.x1 = c->x[1] - lo, b.x2 = c->x[2] - lo;
         const int done = bounds_sphere_800a8000(&b);
         if (!done) {
-            bounds_local[P_DECLINED]++, bounds_call_done();
+            bounds_local[P_WHY(b.why)]++, bounds_local[P_DECLINED]++, bounds_call_done();
             return 0;
         }
         bounds_local[P_NATIVE]++;
@@ -364,7 +367,7 @@ int hos_bounds_800a8000(Ctx *c, A64Fn lifted) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     b.mem = A64_MEM, b.x0 = c->x[0], b.x1 = c->x[1], b.x2 = c->x[2];
-    if (!bounds_sphere_800a8000(&b)) return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+    if (!bounds_sphere_800a8000(&b)) return bounds_local[P_WHY(b.why)]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
     HOS_WRITTEN(GP(c->x[0]), 32);
     sphere_registers(c, &b);
     bounds_local[P_NATIVE]++;

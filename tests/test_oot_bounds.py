@@ -100,11 +100,15 @@ typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x200000ull
 extern uint8_t *window, const_page[0x1000];   /* (const_page: the image's page at 0x83ca3000) */
 extern uint8_t marks[WINDOW >> 12];
-#define A64_MEM window
-#define GP(a) ((void *)(window + (uint32_t)(a)))
+#ifndef GBASE
+#define GBASE 0ull   /* (the window's first guest address: the test runs again with the game's heap and stack bases) */
+#endif
+#define A64_MEM ((uint8_t *)((uintptr_t)window - (uintptr_t)GBASE))
+#define GP(a) ((void *)(A64_MEM + (uint64_t)(a)))
+#define HOS_SPACE_END (1ull << 39)
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a >= 0x83ca3000ull && a < 0x83ca4000ull) return n <= 0x83ca4000ull - a ? const_page + (a - 0x83ca3000ull) : (void *)0;
-    return a < WINDOW && n <= WINDOW - a ? (void *)(window + a) : (void *)0;
+    return a >= GBASE && a - GBASE < WINDOW && n <= WINDOW - (a - GBASE) ? (void *)(window + (a - GBASE)) : (void *)0;
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
@@ -139,11 +143,24 @@ void hos_log(const char *fmt, ...) {
     printf("  log: %.300s\n", line);
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
-static void p64(uint64_t a, uint64_t v) { memcpy(window + a, &v, 8); }
-static void p32(uint64_t a, uint32_t v) { memcpy(window + a, &v, 4); }
-static void p16(uint64_t a, uint16_t v) { memcpy(window + a, &v, 2); }
-enum { M = 0x1000, VT = 0x2000, IDX = 0x3000, TBL = 0x3100, SHP = 0x3400, ENT = 0x4000, SREC = 0x6000, BIDX = 0x8000,
-       BOX = 0xa000, PH = 0xb000, PAL = 0x10000, SP = 0x1f0000, OUT = SP + 0x18 };
+#define W(a) (window + ((a) - GBASE))   /* (host pointer of a guest address in the window) */
+#define MK(a) marks[((a) - GBASE) >> 12]
+static void p64(uint64_t a, uint64_t v) { memcpy(W(a), &v, 8); }
+static void p32(uint64_t a, uint32_t v) { memcpy(W(a), &v, 4); }
+static void p16(uint64_t a, uint16_t v) { memcpy(W(a), &v, 2); }
+#define M (GBASE + 0x1000)
+#define VT (GBASE + 0x2000)
+#define IDX (GBASE + 0x3000)
+#define TBL (GBASE + 0x3100)
+#define SHP (GBASE + 0x3400)
+#define ENT (GBASE + 0x4000)
+#define SREC (GBASE + 0x6000)
+#define BIDX (GBASE + 0x8000)
+#define BOX (GBASE + 0xa000)
+#define PH (GBASE + 0xb000)
+#define PAL (GBASE + 0x10000)
+#define SP (GBASE + 0x1f0000)
+#define OUT (SP + 0x18)
 
 static void model(int meshes) {   /* meshes of 3 bones and of one bone, rotated and moved boxes */
     memset(window, 0, WINDOW), memset(marks, 0, sizeof marks);
@@ -153,15 +170,15 @@ static void model(int meshes) {   /* meshes of 3 bones and of one bone, rotated 
         const uint64_t s = SREC + 0x60 * i;
         p16(IDX + 2 * i, (uint16_t)i), p64(TBL + 8 * i, SHP + 0x20 * i), p16(SHP + 0x20 * i + 0x18, (uint16_t)i);
         p64(ENT + 0x70 * i, s), p32(s + 4, 0x10), p64(s + 0x20, BIDX + 0x80 * i), p64(s + 0x38, BOX + 0x18 * i);
-        window[s + 0x5a] = (uint8_t)(i & 1 ? 0 : 1), p16(s + 0x54, (uint16_t)i), p16(s + 0x58, 3);
+        *W(s + 0x5a) = (uint8_t)(i & 1 ? 0 : 1), p16(s + 0x54, (uint16_t)i), p16(s + 0x58, 3);
         for (int j = 0; j < 3; j++) p16(BIDX + 0x80 * i + 2 * j, (uint16_t)(i + j));
         const float b[6] = {1.5f * (float)i, -2.0f, 0.25f, 3.0f, 4.5f + (float)i, 0.75f};
-        memcpy(window + BOX + 0x18 * i, b, 24);
+        memcpy(W(BOX) + 0x18 * i, b, 24);
     }
     for (int j = 0; j < 16; j++) {
         const float c = 0.6f + 0.01f * (float)j, s = 0.8f;
         const float m[16] = {c, s, 0, 0, -s, c, 0, 0, 0, 0, 1.25f, 0, 100.0f + (float)j, -35.5f, 7.0f * (float)j, 1};
-        memcpy(window + PAL + 64 * j, m, 64);
+        memcpy(W(PAL) + 64 * j, m, 64);
     }
     for (int k = 0; k < 6; k++) p32(OUT + 4 * k, 0xdeadbeefu);
 }
@@ -178,7 +195,7 @@ static uint64_t want_x0;
 static int want_of(void) {   /* the plain C kernel's answer (nothing written) */
     BoundsBox b;
     memset(&b, 0, sizeof b);
-    b.mem = window, b.model = M, b.out = OUT, b.sp = SP;
+    b.mem = A64_MEM, b.end = HOS_SPACE_END, b.model = M, b.out = OUT, b.sp = SP;
     const int ok = bounds_model_box_80ba37a0_scalar(&b);
     memcpy(want, b.box, 24);
     want_x0 = b.x0;
@@ -193,7 +210,7 @@ static void lifted(Ctx *c) {
     uint32_t w[6];
     memcpy(w, want, 24);
     if (lifted_bad) w[4] ^= 1;
-    memcpy(window + c->x[1], w, 24);
+    memcpy(W(c->x[1]), w, 24);
     c->n = 0, c->z = 1, c->c = 1, c->v = 0;
     for (int r = 1; r < 19; r++) c->x[r] = 0x5555;   /* (the caller-saved registers: dead after the call) */
     c->x[0] = want_x0;
@@ -210,8 +227,8 @@ static void test_off(void) {
     Ctx c = ctx0(), c0 = c;
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 0);
     same_regs(&c, &c0);
-    CHECK(c.n == 1 && c.v == 1 && lifted_calls == 0 && !marks[OUT >> 12]);
-    for (int k = 0; k < 6; k++) CHECK(*(uint32_t *)(window + OUT + 4 * k) == 0xdeadbeefu);
+    CHECK(c.n == 1 && c.v == 1 && lifted_calls == 0 && !MK(OUT));
+    for (int k = 0; k < 6; k++) CHECK(*(uint32_t *)(W(OUT) + 4 * k) == 0xdeadbeefu);
     printf("PASS: off: the hook answers 0 and writes nothing\n");
 }
 
@@ -220,7 +237,7 @@ static void test_on(void) {
     CHECK(want_of());
     Ctx c = ctx0(), c0 = c;
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 1);
-    CHECK(!memcmp(window + OUT, want, 24) && marks[OUT >> 12] && lifted_calls == 0);
+    CHECK(!memcmp(W(OUT), want, 24) && MK(OUT) && lifted_calls == 0);
     CHECK(c.x[0] == want_x0 && want_x0 == SP - 0x180);   /* (mesh 3, the last, transformed a box) */
     c.x[0] = c0.x[0];
     same_regs(&c, &c0);
@@ -231,7 +248,7 @@ static void test_on(void) {
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 1);
     CHECK(c.n == 1 && c.z == 0 && c.c == 0 && c.v == 1 && c.x[0] == M);   /* (no mesh: NZCV and x0 as at entry) */
     const uint32_t empty[6] = {0x7f7fffffu, 0x7f7fffffu, 0x7f7fffffu, 0xff7fffffu, 0xff7fffffu, 0xff7fffffu};
-    CHECK(!memcmp(window + OUT, empty, 24));
+    CHECK(!memcmp(W(OUT), empty, 24));
     /* declines: nothing written, every register as it was */
     for (int k = 0; k < 5; k++) {
         model(4);
@@ -244,8 +261,8 @@ static void test_on(void) {
         c0 = c;
         CHECK(hos_bounds_80ba37a0(&c, lifted) == 0);
         same_regs(&c, &c0);
-        CHECK(c.n == 1 && c.v == 1 && !marks[OUT >> 12]);
-        if (k != 4) for (int w = 0; w < 6; w++) CHECK(*(uint32_t *)(window + OUT + 4 * w) == 0xdeadbeefu);
+        CHECK(c.n == 1 && c.v == 1 && !MK(OUT));
+        if (k != 4) for (int w = 0; w < 6; w++) CHECK(*(uint32_t *)(W(OUT) + 4 * w) == 0xdeadbeefu);
     }
     printf("PASS: on: the kernel's six words at x1, marked, NZCV as the routine leaves it; declines write nothing\n");
 }
@@ -255,7 +272,7 @@ static void test_check(void) {
     Ctx c = ctx0();
     lifted_bad = 0;
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 1 && lifted_calls == 1);
-    CHECK(!memcmp(window + OUT, want, 24));
+    CHECK(!memcmp(W(OUT), want, 24));
     model(4);
     c = ctx0();
     lifted_bad = 1;
@@ -282,7 +299,8 @@ static void test_log(void) {
 }
 
 /* ---- the rotation step: the state at L_800232c0 (A = the identity, B = a quarter turn about z) ---- */
-enum { RSP = 0x1e0000, RX24 = 0x1d0000 };
+#define RSP (GBASE + 0x1e0000)
+#define RX24 (GBASE + 0x1d0000)
 static Ctx rot_ctx(void) {
     Ctx c = ctx0();
     static const int ra[9] = {0, 1, 2, 3, 4, 5, 6, 7, 16}, rb[9] = {19, 20, 21, 22, 23, 15, 13, 14, 12};
@@ -315,8 +333,8 @@ static void rot_expect(void) {   /* the kernel's own answer applied to a copy: w
 }
 static int rot_stored(void) {   /* (the registers' words, without rot_ctx's writes) */
     Ctx c = ctx0();
-    return *(uint32_t *)(window + RSP + 0x104) == (uint32_t)c.vreg[8][0] &&
-           *(uint32_t *)(window + RSP + 0xe8) == (uint32_t)c.vreg[11][0] && *(uint32_t *)(window + RSP + 0xec) == (uint32_t)c.vreg[10][0];
+    return *(uint32_t *)(W(RSP) + 0x104) == (uint32_t)c.vreg[8][0] &&
+           *(uint32_t *)(W(RSP) + 0xe8) == (uint32_t)c.vreg[11][0] && *(uint32_t *)(W(RSP) + 0xec) == (uint32_t)c.vreg[10][0];
 }
 static void test_rot_on(void) {
     rot_consts(), rot_expect();
@@ -333,11 +351,12 @@ static void test_rot_on(void) {
     printf("PASS: on: the rotation step answered with every register and the three stored words; declines write nothing\n");
 }
 /* ---- the sphere merge f_800a8000 ---- */
-enum { SA = 0x5000, SB = 0x5100 };
+#define SA (GBASE + 0x5000)
+#define SB (GBASE + 0x5100)
 static void sphere_setup(float rb) {
     const float a[5] = {10, 20, 30, 0, 5}, b[5] = {14, 20, 33, 0, 0};
-    memcpy(window + SA, a, 20), memcpy(window + SB, b, 20);
-    memcpy(window + SB + 16, &rb, 4);
+    memcpy(W(SA), a, 20), memcpy(W(SB), b, 20);
+    memcpy(W(SB) + 16, &rb, 4);
 }
 static Ctx sphere_ctx(void) { Ctx c = ctx0(); c.x[0] = SA, c.x[1] = SA, c.x[2] = SB; return c; }
 static uint8_t sphere_want[0x200];
@@ -348,16 +367,16 @@ static void sphere_expect(void) {   /* the kernel on a copy of the window's sphe
     memcpy(copy, window, WINDOW);
     BoundsSphere b;
     memset(&b, 0, sizeof b);
-    b.mem = copy, b.x0 = SA, b.x1 = SA, b.x2 = SB;
+    b.mem = (uint8_t *)((uintptr_t)copy - (uintptr_t)GBASE), b.x0 = SA, b.x1 = SA, b.x2 = SB;
     CHECK(bounds_sphere_800a8000(&b) == 1);
-    memcpy(sphere_want, copy + SA, sizeof sphere_want);
+    memcpy(sphere_want, copy + (SA - GBASE), sizeof sphere_want);
     sphere_want_ctx = sphere_ctx();
     sphere_registers(&sphere_want_ctx, &b);
 }
 static void sphere_lifted(Ctx *c) {   /* the stand-in for the lifted routine: the game's result, or a byte off */
     sphere_lifted_calls++;
-    memcpy(window + SA, sphere_want, sizeof sphere_want);
-    if (sphere_lifted_bad) window[SA + 3] ^= 1;
+    memcpy(W(SA), sphere_want, sizeof sphere_want);
+    if (sphere_lifted_bad) *W(SA + 3) ^= 1;
     for (int k = 0; k < 32; k++) c->vreg[k][0] = sphere_want_ctx.vreg[k][0], c->vreg[k][1] = sphere_want_ctx.vreg[k][1];
     c->x[8] = sphere_want_ctx.x[8], c->x[9] = sphere_want_ctx.x[9], c->x[10] = sphere_want_ctx.x[10];
 }
@@ -366,16 +385,16 @@ static void test_sphere_on(void) {
         sphere_setup(k ? 20.0f : 2.0f), sphere_expect();
         Ctx c = sphere_ctx();
         CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 1 && sphere_lifted_calls == 0);
-        CHECK(!memcmp(window + SA, sphere_want, sizeof sphere_want) && !memcmp(c.vreg, sphere_want_ctx.vreg, sizeof c.vreg));
-        CHECK(c.x[8] == sphere_want_ctx.x[8] && c.x[9] == sphere_want_ctx.x[9] && c.x[10] == sphere_want_ctx.x[10] && marks[SA >> 12]);
+        CHECK(!memcmp(W(SA), sphere_want, sizeof sphere_want) && !memcmp(c.vreg, sphere_want_ctx.vreg, sizeof c.vreg));
+        CHECK(c.x[8] == sphere_want_ctx.x[8] && c.x[9] == sphere_want_ctx.x[9] && c.x[10] == sphere_want_ctx.x[10] && MK(SA));
     }
     sphere_setup(2.0f);
     Ctx c = sphere_ctx();
     c.fpsr = 0;
     const Ctx c0 = c;
     uint8_t before[0x200];
-    memcpy(before, window + SA, sizeof before);
-    CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(before, window + SA, sizeof before));
+    memcpy(before, W(SA), sizeof before);
+    CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(before, W(SA), sizeof before));
     printf("PASS: on: the sphere merge, both paths (merged, the larger copied), memory and registers; a decline writes nothing\n");
 }
 static void test_sphere_check(void) {
@@ -417,7 +436,10 @@ int main(int argc, char **argv) {
         test_log();
         CHECK(strstr(last_line, "native 2") && strstr(last_line, "FPCR/FPSR 2") && strstr(last_line, "virtual 1") &&
               strstr(last_line, "float 1") && strstr(last_line, "alias 1"));
-        CHECK(strstr(last_line, "rotation step f_80021ca0: calls 3 (native 1, lifted 2: FPCR/FPSR 1, float 0, path 1"));
+        CHECK(strstr(last_line, "rotation step f_80021ca0: calls 3 (native 1, lifted 2: FPCR/FPSR 1, float 0, path 1, range 0)"));
+        /* (no call declined for range, wherever the guest window's addresses are: the game's heap is above 4 GB) */
+        CHECK(strstr(last_line, "(native 2, lifted 5: FPCR/FPSR 2, range 0,") &&
+              strstr(last_line, "sphere merge f_800a8000: calls 3 (native 2, lifted 1: FPCR/FPSR 1, float 0, range 0, apart 0)"));
     } else {
         test_check();
         test_rot_check();
@@ -425,7 +447,7 @@ int main(int argc, char **argv) {
         test_log();
         CHECK(strstr(last_line, "compared 3, MISMATCHES 1"));
         CHECK(strstr(last_line, "compared 2, lift's flags 0, MISMATCHES 1"));
-        CHECK(strstr(last_line, "sphere merge f_800a8000: calls 2 (native 2, lifted 0: FPCR/FPSR 0), compared 2, MISMATCHES 1"));
+        CHECK(strstr(last_line, "sphere merge f_800a8000: calls 2 (native 2, lifted 0: FPCR/FPSR 0, float 0, range 0, apart 0), compared 2, MISMATCHES 1"));
     }
     return 0;
 }
@@ -459,19 +481,24 @@ def main():
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []
-        exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        # (oot_bounds.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
-        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
-                        "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
-                       [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"),
-                        str(tmp / "bounds_sphere.c"), "-o", str(exe)], check=True)
-        env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_BOUNDS"}
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
-            run_env = dict(env) if value is None else dict(env, HOS_NATIVE_BOUNDS=value)
-            r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
-            print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
-            if r.returncode:
-                raise SystemExit("FAIL (HOS_NATIVE_BOUNDS=%s):\n%s%s" % (value, r.stdout, r.stderr))
+        # the guest window at 0, at the game's heap base (HOS_HEAP_BASE, 64 GB) and just below the top of the 39-bit window
+        # where the threads' stacks are (regions are handed out top-down from HOS_SPACE_END): every hook must answer the
+        # same calls at each (the on and check lines name every decline: a call declined for "range" fails them)
+        for base in ("0ull", "0x1000000000ull", "0x7ffe000000ull"):
+            exe = tmp / ("fixture_%s%s" % (base[:-3], ".exe" if os.name == "nt" else ""))
+            # (oot_bounds.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
+            subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+                            "-DGBASE=" + base, "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"),
+                            "-I", str(tmp)] + native +
+                           [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"),
+                            str(tmp / "bounds_sphere.c"), "-o", str(exe)], check=True)
+            env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_BOUNDS"}
+            for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+                run_env = dict(env) if value is None else dict(env, HOS_NATIVE_BOUNDS=value)
+                r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
+                print("\n".join("[guest base %s] %s" % (base[:-3], line) for line in r.stdout.splitlines() if line.startswith("PASS")))
+                if r.returncode:
+                    raise SystemExit("FAIL (guest base %s, HOS_NATIVE_BOUNDS=%s):\n%s%s" % (base[:-3], value, r.stdout, r.stderr))
 
 
 if __name__ == "__main__":

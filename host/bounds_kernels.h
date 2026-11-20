@@ -15,7 +15,7 @@ extern "C" {
 
 enum {   /* why a call was declined (BOUNDS_OK: done) */
     BOUNDS_OK,
-    BOUNDS_RANGE,    /* an address the call reads or writes is not wholly below 4 GB */
+    BOUNDS_RANGE,    /* an address the call reads or writes is not wholly inside the guest window */
     BOUNDS_ALIAS,    /* the output box or the routine's own stack frame overlaps something the routine reads */
     BOUNDS_VIRT,     /* a virtual slot the routine asks (0x1f8, 0x2f8) is not the game's own function there */
     BOUNDS_VERTEX,   /* a mesh takes the per-vertex path (argument bit 0 and the shape's bit 4 clear) */
@@ -27,6 +27,7 @@ enum {   /* why a call was declined (BOUNDS_OK: done) */
 
 typedef struct BoundsBox {   /* in: the call; out: the result */
     uint8_t *mem;      /* host address of guest address 0 (A64_MEM) */
+    uint64_t end;      /* the guest window's end: guest address a is at mem + a for a < end (Longshot: HOS_SPACE_END) */
     uint64_t model;    /* x0 */
     uint64_t out;      /* x1: six floats (min x, y, z, max x, y, z) */
     uint64_t sp;       /* SP at entry: the routine's frame is the 0x300 bytes below it */

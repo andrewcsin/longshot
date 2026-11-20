@@ -829,7 +829,8 @@ def _function(s, head_text):
 BOUNDS_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_BOUNDS, host/oot_bounds.c) */\n"
 BOUNDS_NATIVE_HEAD = "void f_80ba37a0(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_NATIVE_CALL = "    if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;"
-BOUNDS_NATIVE_DECL = "extern int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted);\n"
+BOUNDS_NATIVE_DECL = ("extern int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted);\n"
+                      "void f_80ba37a0(Ctx *__restrict A64_NOESC c);\n")   # (split_giants.py cuts it into pieces)
 
 
 def patch_bounds_native(s, head_text=BOUNDS_NATIVE_HEAD, call=BOUNDS_NATIVE_CALL, decl=BOUNDS_NATIVE_DECL):
@@ -852,7 +853,8 @@ def patch_bounds_native(s, head_text=BOUNDS_NATIVE_HEAD, call=BOUNDS_NATIVE_CALL
 # HOS_NATIVE_BOUNDS: the sphere merge f_800a8000, a hook first in the lifted function
 BOUNDS_SPHERE_HEAD = "void f_800a8000(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_SPHERE_CALL = "    if (hos_bounds_800a8000(c, f_800a8000)) return;"
-BOUNDS_SPHERE_DECL = "extern int hos_bounds_800a8000(Ctx *c, A64Fn lifted);\n"
+BOUNDS_SPHERE_DECL = ("extern int hos_bounds_800a8000(Ctx *c, A64Fn lifted);\n"
+                      "void f_800a8000(Ctx *__restrict A64_NOESC c);\n")
 
 
 # HOS_NATIVE_BOUNDS: the transform history's rotation step, a hook at the label L_800232c0 of f_80021ca0 (it answers

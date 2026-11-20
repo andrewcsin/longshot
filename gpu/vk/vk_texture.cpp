@@ -305,6 +305,31 @@ std::deque<Dead> dead;
 // RX_VK_POOL_IDLE presents (target_pool::idle_presents: 8, or 64 on an integrated GPU while the take by size is on) is destroyed, at
 // most 16 a present. A target of a create info not in the pool takes the memory of a pooled image it fits in instead
 // (pool_take_memory, RX_VK_TARGET_REUSE_MEMORY) ----
+// (longshot, RX_VK_IMAGE_REUSE; =0: as before) The bound was by what the pool holds at one moment, and the dead targets do not
+// come to it one by one: a pass lets go of several presents' at once (6-14 new targets a present while the camera turns),
+// which can be more than the bound holds; then the trim destroyed what was over it, 16 a present, and the targets of the next
+// presents, which would have taken those images, were made new. Measured on the branch, whatever part of it this is:
+// BindImageMemory 3.2 % of a core and destroy_image 2.6 % on the presenting thread (i7-9700, Kokiri Forest, the camera
+// turning). An image put in the pool in the last RX_VK_TARGET_POOL_GRACE presents (4: the dead targets are found at every
+// present, RX_VK_DEAD_EVERY and RX_VK_DEAD_MIN_UNUSED 1, one present's, the one a dead target waits, and two to spare; it must
+// stay under RX_VK_POOL_IDLE (8, 64 on an integrated GPU): an image still in its grace is never counted out by the bound, so a
+// grace as long as the idle limit leaves the bound nothing to give back) is now not counted out by the bound: until then its
+// dead texture held it, so the VRAM the game holds at that moment is no more than it was a present before, and the targets of
+// the next presents take it. Past that, and while VRAM is short (pool_pressure), the bound and the idle limit are as before.
+// What this saves is not measured yet
+bool image_reuse_on() {
+    static const bool v = env_on_or("RX_VK_IMAGE_REUSE", 1);
+    return v;
+}
+uint64_t pool_grace() {
+    static const uint64_t v = [] {   // (RX_VK_TARGET_POOL_GRACE=<presents>, 0 to 1024; unset or not a number: 4)
+        const char* e = getenv("RX_VK_TARGET_POOL_GRACE");
+        char* end = nullptr;
+        const long long n = e ? std::strtoll(e, &end, 10) : 0;
+        return !e || end == e ? uint64_t{4} : (uint64_t)std::clamp<long long>(n, 0, 1024);
+    }();
+    return v;
+}
 struct Pooled {
     VkImage image;
     VmaAllocation allocation;
@@ -572,10 +597,13 @@ size_t pool_trim() {
     const uint64_t full_cap = pool_cap();
     const uint64_t cap = (pool_pressure >= 2) ? 0 : (pool_pressure == 1) ? (full_cap / 2) : full_cap;
     const size_t most = (pool_pressure > 0) ? 64 : 16;
+    // (longshot, RX_VK_IMAGE_REUSE: what came in the last presents is not counted out by the bound, above. Not while VRAM is short)
+    const uint64_t grace = image_reuse_on() && !pool_pressure ? pool_grace() : 0;
     size_t n = 0;
-    while (!pool_by_age.empty() && n < most) {
+    while (!pool_by_age.empty() && n < most) {   // (the oldest first, whatever their shape: a newer one is kept if this one is)
         Pooled& oldest = pool_by_age.front();
-        if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, idle)) break;
+        if (!target_pool::idle_out(frame_no, oldest.since, idle) &&
+            (pool_bytes <= cap || (grace && frame_no - oldest.since <= grace))) break;
         if (pool_bytes <= cap) st_pool_idle_out++;   // (TEST, local)
         ++(pool_bytes > cap ? st_pool_trim_cap : st_pool_trim_idle);
         pool_unindex(pool_by_age.begin());

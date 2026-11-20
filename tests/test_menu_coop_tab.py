@@ -1631,7 +1631,7 @@ def main():
          "menu_init: a Room rules row is not read by its key")
     need(block(menu, "bool coop_option_line("), r'if \(!strcmp\(key, row_key\(r, ""\)\)\) \*r\.value = std::min\(std::max\(atoi\(text\), r\.lo\), r\.hi\);',
          "coop_option_line: a Room rules row's value is not taken from its key's line")
-    # (the control bridge, docs/control.md, finds and names a setting by its key in the options file: a Room rules row's too)
+    # (the control bridge, docs/dev/reference/control-bridge.md, finds and names a setting by its key in the options file: a Room rules row's too)
     if 'snprintf(out->key, sizeof out->key, "%s", row_key(r, ini_key(r)));' not in block(menu, "void bridge_fill(") or \
             "!strcmp(row_key(menu_row(i), ini_key(menu_row(i))), key)" not in block(menu, "int menu_setting_set("):
         raise SystemExit("FAIL: the control bridge does not name and find a Room rules row by its key (coop_keys, ...)")

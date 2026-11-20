@@ -280,7 +280,7 @@ def source_checks():
     private = (ROOT / "gpu" / "vk" / "switches.h").read_text(encoding="utf-8")
     if not re.search(r'"HOS_COOP_INVITE",\s*"HOS_COOP_PROFILE_TICKET"', private) or private.count("HOS_COOP_INVITE") != 1:
         raise SystemExit("FAIL: gpu/vk/switches.h names the invite code's variable other than in its list of private switches")
-    for name in ("coop.md", "development.md"):
+    for name in ("coop.md", "dev/reference/switches.md"):
         if "HOS_COOP_INVITE" not in (ROOT / "docs" / name).read_text(encoding="utf-8"):
             raise SystemExit("FAIL: docs/%s does not document HOS_COOP_INVITE" % name)
     print("source: no log, print or file call in coop_invite.c; the alphabet and the default port are the session's; hos_main.c reads the variable once")

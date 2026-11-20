@@ -99,7 +99,7 @@ def check_wiring():
     calls = [i for i in range(len(main_c)) if main_c.startswith("coop_init();", i)]
     if len(calls) != 1 or not main_c.index("if (!coop_profile_init(") < calls[0] < main_c.index("if (!reserve_guest())"):
         raise SystemExit("FAIL: co-op must start once in the common Windows/Linux entry, after profile selection and before guest startup")
-    # (the game's own ways out all end in hos_close_finish: the window's close, the control bridge's quit, docs/control.md, and
+    # (the game's own ways out all end in hos_close_finish: the window's close, the control bridge's quit, docs/dev/reference/control-bridge.md, and
     # the Windows stop worker's close work; the goodbye is said there once, before the marker and the log's flush)
     relaunch = (ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8")
     finish = block(relaunch, "void hos_close_finish(void) {")

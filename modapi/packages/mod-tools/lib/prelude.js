@@ -368,7 +368,9 @@
         },
       });
     }
-    if (!h.release)   // (a game object's: no release, its methods say when it is gone)
+    // (a game object's has no release, its methods say when it is gone; one whose release is its module's method
+    //  (a Rule's remove) has it, and its [Symbol.dispose], on its prototype)
+    if (!h.release || !h.functions.some((f) => f.name === h.release))
       return Object.freeze(obj);
     // (released, its events' subscriptions go with it, as the host drops them: they would never fire again)
     const release = obj[h.release];

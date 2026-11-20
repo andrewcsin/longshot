@@ -251,8 +251,11 @@ fields = [
   { name = "key", type = "string?", doc = "The key that mod gave the grant, when it gave one." },
 ]
 
-# ---- handles: a game object or a mod's resource the script holds by reference (an id and a generation in the host,
-# never an address). A handle's methods are its module's functions that take it first (method = true there) ----
+# ---- handles (docs/modding/api-schema.md#handles): what a script holds by reference (an id, a generation and a type in
+# the host, never an address). A game object's has no `release`: once the game no longer has it, its methods answer
+# null or false. A mod's resource names its `release` (also its [Symbol.dispose]): released, its other members throw
+# StaleHandleError. Methods are its own ([[handle.function]]) or its module's functions that take it first
+# (method = true there) ----
 
 [[handle]]
 name = "Actor"
@@ -264,6 +267,7 @@ null, `alive()` false), and a handle never reaches another actor that takes its 
 [[handle]]
 name = "Rule"
 since = "0.1"
+release = "remove"
 doc = """A data rule a mod set (`rules.damageTaken.add(...)`): it applies until it is removed, with `remove()`, at the \
 end of a `using` block, or when the mod stops."""
 
@@ -611,7 +615,7 @@ fields = [
   { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
 ]
 
-# ---- handles (docs/modding/api-schema.md#handles): objects a call gives that the mod releases ----
+# ---- handles a call gives that the mod releases (the grammar: the handles above) ----
 
 [[handle]]
 name = "Action"

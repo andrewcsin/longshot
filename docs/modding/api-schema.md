@@ -340,17 +340,11 @@ from its manifest's `requires`) narrows to the plain type. Records may contain r
 
 ### Handles, records inside records, and filtered events
 
-Three parts of the grammar arrived with `rules` and `actors` (M7):
+Three parts of the grammar arrived with `rules` and `actors` (M7); handles came with `input` and `camera` as well,
+and are one grammar ([below](#handles)):
 
-- **Handles.** A `[[handle]]` in types.toml (`name`, `since`, `doc`) is a type a script holds by reference: in C an
-  `lsapi_handle` (an id, a generation and its `lsapi_handle_type`), in the script an object with no data and no
-  prototype but its type's, whose members are its **methods**. A function with `method = true` takes the handle first
-  and is also a method of it (`actors.info(actor)` is `actor.info()`); one with `dispose = true` (a method that takes
-  only its handle) is also the handle's `[Symbol.dispose]` (`rules.remove(rule)` is `rule.remove()`, and `using`
-  ends a rule). The thunk refuses a handle of another type, a plain object that looks like one, and anything else; a
-  result's type is set by the thunk, a record field's by its descriptor (`lsapi_field_desc.handle_type`), so a service
-  only fills id and generation. The bindings make one frozen prototype a type (`ModRt.handle_proto`); the fake game's
-  prelude does the same, keeping each handle's id where the script cannot reach it.
+- **Handles of the game's.** `Actor` and `Rule` are [handles](#handles): a type a script holds by reference, whose
+  methods are its module's functions with `method = true` (`actors.info(actor)` is `actor.info()`).
 - **Records inside options records.** An options record's field may be another options record declared before it (a
   rule's `where`, and its `damage`): the C struct holds it with its `has_`, the thunk's `lsapi_arg_rec_<record>` checks
   it with the inner record's own, and the adapter hands a plain object inside a record over as `LSAPI_V_FIELDS` too,
@@ -401,15 +395,35 @@ The interface's name is a type name (UpperCamelCase, not taken); an interface no
 
 ### Handles
 
-A `[[handle]]` in types.toml is an object a call gives the mod, which the mod ends: an `Action`, a `CameraOverride`.
-It has methods (`[[handle.function]]`, a function as a namespace's, mod context only, not cached) and may have events
-(`[[handle.event]]`, an event as a namespace's, whose listeners hear only that one handle). `release` names the method
-that ends it: it takes nothing, returns nothing, needs no permission, and is also the object's `[Symbol.dispose]`, so
-`using view = camera.override()` releases at the block's end.
+A `[[handle]]` in types.toml is a type a script holds **by reference**: in C an `lsapi_handle` (an id, a generation and
+its `lsapi_handle_type`, never an address), in the script an object with no data of its own whose members are its
+methods and events. One grammar covers both kinds, and the one key that tells them apart is `release`:
+
+| | A **mod's resource** (`Action`, `PointerCapture`, `CameraOverride`, `GamePause`, `Rule`) | A **game object** (`Actor`) |
+|---|---|---|
+| `release` | names the method that ends it (also its `[Symbol.dispose]`, so `using` ends it) | absent |
+| After it ends | its other members throw `StaleHandleError` (released, or the mod stopped); `release` again does nothing | the game no longer has it: its methods **answer** `null` or `false` (`info()` is `null`, `alive()` `false`), never throw |
+| TypeScript | `extends Handle` when its release is its own `release()`; else `[Symbol.dispose]` beside the method | its methods only |
+
+Both behaviours are deliberate: a mod ends its own resource, so touching it after is the mod's bug and throws; a game
+object goes when the game says (an actor despawns between two frames), so asking about one is normal and answers.
+
+The keys:
+
+- `name`, `since`, `doc`: as any type. `release` (optional): a method of its own, or a method of its module.
+- `[[handle.function]]` (optional): a method of its own, a function as a namespace's (mod context only, not cached).
+  Its service gets the handle first: `lsapi_impl_camera_override_set_position(ctx, lsapi_handle self, ...)`. The
+  release named among these takes nothing, returns nothing and needs no permission.
+- `[[handle.event]]` (optional): an event of each handle, whose listeners hear only that handle
+  (`lsapi_fire_<handle>_<event>(h, &payload)`, `lsapi_host_fire_handle`); a released handle's listeners go with it.
+- **A namespace's** `[[function]]` with `method = true` takes the handle as its first parameter and is also its method
+  (`actors.info(actor)` is `actor.info()`, `rules.remove(rule)` is `rule.remove()`). When the handle's `release` names
+  it, it takes only the handle and is also the handle's `[Symbol.dispose]` (`lsapi_function.dispose`); on a handle
+  with a `release`, the generator adds `StaleHandleError` to every other member.
 
 ```toml
 [[handle]]
-name = "CameraOverride"
+name = "CameraOverride"            # a mod's resource, with methods of its own
 since = "0.1"
 release = "release"
 doc = "..."
@@ -419,27 +433,38 @@ name = "setPosition"
 permission = "camera.write"
 contexts = ["mod"]
 params = [{ name = "position", type = "Vec3", doc = "..." }]
-...
+
+[[handle]]
+name = "Rule"                      # a mod's resource whose release is its module's function
+since = "0.1"
+release = "remove"                 # rules.toml: remove(rule), method = true
+doc = "..."
+
+[[handle]]
+name = "Actor"                     # a game object: no release
+since = "0.1"
+doc = "..."
 ```
 
-A function returns one by naming its type (`returns = { type = "CameraOverride" }`). What each output makes of it:
+A function returns one by naming its type (`returns = { type = "CameraOverride" }`); a parameter or a record field may
+be one too. What each output makes of it:
 
-- **C**: the service writes an `lsapi_handle` (an id and a generation it chose; `id` 0 is refused as a host bug), and a
-  method's service gets it first: `lsapi_impl_camera_override_set_position(ctx, lsapi_handle self, ...)`. Methods are rows
-  of `lsapi_functions` with `ns` -1 and `handle` their type (`lsapi_handle_types`, with each type's release); their thunk
-  takes the handle as its first argument (the adapter puts it there) and counts the script's arguments after it. A
-  handle's events are rows of `lsapi_events` with `handle` set, fired with `lsapi_fire_<handle>_<event>(h, &payload)`
-  (`lsapi_host_fire_handle`). A method whose handle is no longer live answers `StaleHandleError` (the service's check:
-  the generator adds it to every method but `release`); `release` of a released handle does nothing.
+- **C**: the service fills id and generation (`id` 0 is refused as a host bug); the thunk sets a result's type and a
+  record field's descriptor does (`lsapi_field_desc.handle_type`), and a parameter's thunk refuses a handle of another
+  type, a forged one and anything else (`lsapi_arg_handle`). Own methods are rows of `lsapi_functions` with `ns` -1 and
+  `handle` their type; module methods have `method` their type. `lsapi_handle_types` gives each type's name and its
+  release (-1 for a game object's). Staleness is the service's: a mod's resource answers `LSAPI_E_STALE_HANDLE`, a game
+  object's answers null or false.
 - **The adapter** (`bindings.c` `handle_object`): a frozen object of the handle class (so it crosses back as
-  `LSAPI_V_HANDLE`), each method a function bound to the handle, each event an object with `on`.
-- **TypeScript**: `export interface CameraOverride extends Handle` in `"longshot"`, its methods and events as members.
-- **The fake game**: a handle crosses the bridge as its id; `lib/prelude.js` `makeHandle` makes the object, and each
-  method's fake in `services.js` (by its path, `cameraOverride.setPosition`) gets the id first.
+  `LSAPI_V_HANDLE`) whose prototype is its type's (`ModRt.handle_proto`: the module methods, and the dispose of a release
+  that is one), with its own methods bound to it and each event an object with `on`.
+- **The fake game**: `lib/prelude.js` `makeHandle` makes the same object; a handle crosses the bridge as its id (own
+  methods' fakes in `services.js` get it first, by their path, `cameraOverride.setPosition`) or as `{ $handle, id,
+  generation }` (the module methods' fakes, `actors.info`).
 
-Handles have no features of their own: a handle exists only where the function that made it does. The service gives a
-handle back when the mod stops (`runtime.c` `modrt_destroy` calls `modrt_input_gone`, `modrt_camera_gone`,
-`modrt_claims_gone`).
+Handles have no features of their own: a handle exists only where the function that made it does. A mod's resources
+are given back when the mod stops (`runtime.c` `modrt_destroy` calls `modrt_input_gone`, `modrt_camera_gone`,
+`modrt_claims_gone`, `modrt_rules_mod_gone`).
 
 ### Filters
 

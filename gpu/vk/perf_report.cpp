@@ -241,7 +241,7 @@ pr::SendResult send_summary(const std::string& name) {
     // -1 when no broker serves the game, and the renderer's curl does)
     int status = -1;
 #ifndef _WIN32
-    if (host && host->version >= 41 && host->broker_perf_send) status = host->broker_perf_send(path.string().c_str());
+    if (host && host->version >= 36 && host->broker_perf_send) status = host->broker_perf_send(path.string().c_str());
 #endif
     if (status < 0) status = perf_curl::post(path, headers, answer, send_url);
     const pr::SendResult result = pr::send_result(status);

@@ -1781,12 +1781,12 @@ void pack_decode_thread() {
 }
 
 // doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rule 6: no pack, nothing runs)
-/// Whether a pack is on: asked of the host once (MkwVkHost version 40). False with none, and nothing else here runs then;
+/// Whether a pack is on: asked of the host once (MkwVkHost version 36). False with none, and nothing else here runs then;
 /// with one, the decode thread starts here, holding no lock
 bool pack_on() {
     static const bool on = [] {
         MkwVkTextureReplacement r{};
-        if (host->version < 40 || !host->texture_replacement || !host->texture_replacement_image ||
+        if (host->version < 36 || !host->texture_replacement || !host->texture_replacement_image ||
             !host->texture_replacement_free || !host->texture_replacement(0, &r))
             return false;
         if (const char* e = getenv("RX_VK_TEX_PACKS"); e && env_value_off(e)) {

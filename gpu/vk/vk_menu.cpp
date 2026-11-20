@@ -790,12 +790,12 @@ bool can_mods();      // (the Mods tab, below: whether the host has mods' functi
 // frame is drawn or the control bridge sets a row; only read after that, as restart_state.start is)
 std::vector<mr::Mod> mods_start;
 bool mods_start_known = false;
-/// (a version 37 host) Whether mod i, as it is switched now, has code a restart does not switch: its ExeFS patches or code
+/// (a version 36 host) Whether mod i, as it is switched now, has code a restart does not switch: its ExeFS patches or code
 /// modules go in or out at the next build of the game, not at the restart. An older host: never said
-bool mod_needs_build(int i) { return host && host->version >= 37 && host->mod_build && host->mod_build(i); }
-/// (a version 41 host) Whether mod i's switch takes effect at once: a script mod with nothing a start makes, started or
+bool mod_needs_build(int i) { return host && host->version >= 36 && host->mod_build && host->mod_build(i); }
+/// (a version 36 host) Whether mod i's switch takes effect at once: a script mod with nothing a start makes, started or
 /// stopped while the game runs. An older host, and every other mod: at the next start
-bool mod_live(int i) { return host && host->version >= 41 && host->mod_live && host->mod_live(i); }
+bool mod_live(int i) { return host && host->version >= 36 && host->mod_live && host->mod_live(i); }
 /// The mods as the Mods tab has them now, in the list's order
 std::vector<mr::Mod> mods_now() {
     std::vector<mr::Mod> out;
@@ -2204,7 +2204,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
 // that were on at the start (host/cheats.c). Shown only when there are mods. Left and Right (or a click on a half) switch the
 // selected one; Enter picks a mod up, Up and Down move it, Enter or Esc puts it down. The order and the mods' switches apply at the
 // next start (the restart question names them, and Restart now under the mods offers it); a cheat's switch at once, and
-// (version 41) a script mod's switch at once too: started or stopped while the game runs (mod_live), Off for one that running
+// (version 36) a script mod's switch at once too: started or stopped while the game runs (mod_live), Off for one that running
 // mods need asked again first (they stop with it), and one stopped by its faults started again from its Start again line.
 bool can_mods() {
     return host && host->version >= 35 && host->mod_info && host->mod_edit && host->mods_changed && host->cheat_info && host->cheat_set;
@@ -2215,24 +2215,24 @@ bool mods_present() {
     return can_mods() && host->mod_info(0, &n, &d, &o, &e);
 }
 bool tab_shown(int t) { return t != TAB_MODS || mods_present(); }
-// (longshot, version 41) script mods switched while the game runs: a library's dependents named before it is turned off,
+// (longshot, version 36) script mods switched while the game runs: a library's dependents named before it is turned off,
 // and a mod stopped by its faults started again from its page
 bool can_mod_live() {
-    return can_mods() && host->version >= 41 && host->mod_live && host->mod_dependents && host->mod_restart;
+    return can_mods() && host->version >= 36 && host->mod_live && host->mod_dependents && host->mod_restart;
 }
 bool mods_restart_offer();   // (below the tab's keys: a switch that waits for a restart, and a window the game can restart)
 void mods_restart_now();     // (below: the restart question's Restart now, menu_restart_game)
-// (longshot, version 39) a script mod's page: its declared settings and its permissions under headings of their own, after
+// (longshot, version 36) a script mod's page: its declared settings and its permissions under headings of their own, after
 // the mods (gpu/vk/modpage.h: the host's loader of script mods), and the line that opens its own settings page when it
 // mounted one (vk_modui.h modui_draw_settings)
 bool can_mod_pages() {
-    return can_mods() && host->version >= 39 && host->mod_page && host->mod_setting && host->mod_setting_set &&
+    return can_mods() && host->version >= 36 && host->mod_page && host->mod_setting && host->mod_setting_set &&
            host->mod_permission && host->mod_permission_set;
 }
 struct ModLine {
     char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat;
-                 // (version 39) 'g' the heading over a mod's settings, 'v' a setting (sub: its k), 'P' its own settings page,
-                 // 'r' the heading over its permissions, 'q' a permission (sub: its k); (version 41) 'R' Restart now, under
+                 // (version 36) 'g' the heading over a mod's settings, 'v' a setting (sub: its k), 'P' its own settings page,
+                 // 'r' the heading over its permissions, 'q' a permission (sub: its k); (version 36) 'R' Restart now, under
                  // the mods while a switch waits for a restart, 'x' Start again, for a script mod stopped by its faults;
                  // (longshot) 'b' the heading over the system mods ("Built in"), 'u' the one over the player's own after them
     int index;   // (the cheat's, for 'h', 's' and 'c'; the mod's for the page's lines)
@@ -2295,7 +2295,7 @@ bool mod_line_chosen(const ModLine& l) {
 }
 int mods_sel = 0;     // (the selected line: a mod or a cheat)
 int mods_grab = -1;   // (the mod picked up to move: its place; -1 none)
-// (version 41) Off for a mod that running mods need: its help names them, and Off (Left) again within 5 s turns it
+// (version 36) Off for a mod that running mods need: its help names them, and Off (Left) again within 5 s turns it
 // off, and them with it. Anything else, or the time, leaves it on
 int mods_off_confirm = -1;
 int64_t mods_off_until = 0;
@@ -2390,7 +2390,7 @@ void mods_tick(const bool* press, bool& changed) {
     }
 }
 /// The Mods tab's rows and help, under the tab strip (draw_options)
-// (version 41: the tab's Restart now, under the mods while the switch of one that is not live waits for a restart, and only
+// (version 36: the tab's Restart now, under the mods while the switch of one that is not live waits for a restart, and only
 // where closing the menu could ask the restart question: a window the game restarts in)
 bool mods_restart_offer() { return can_mod_live() && mods_slot >= 0 && app_window() && ((restart_pending() >> mods_slot) & 1u); }
 void mods_restart_now() { menu_restart_game(); }
@@ -2439,7 +2439,7 @@ PromptAnswer prompt_keys(PromptState& st, const PromptKeys& k) {
 }
 // ---- (end of the permission prompt's keys) ----
 
-// ---- (longshot, version 39) a script mod's page: its settings' and its permissions' lines (mod_lines), their keys, its own
+// ---- (longshot, version 36) a script mod's page: its settings' and its permissions' lines (mod_lines), their keys, its own
 // settings page, the permission prompt and the dev overlay (gpu/vk/modpage.h) ----
 
 constexpr ImU32 kModDanger = ui::rgba(226, 104, 80);   // (an unsafe permission, a fault, a slow frame)
@@ -2681,7 +2681,7 @@ bool prompt_opened_menu = false;
 PromptState prompt_state;
 void draw_prompt(ui::Ctx& c) {
     MkwVkModPrompt pr{};
-    if (!host || host->version < 39 || !host->mod_prompt || !host->mod_prompt(&pr)) return;
+    if (!host || host->version < 36 || !host->mod_prompt || !host->mod_prompt(&pr)) return;
     const float s = c.s, W = 640 * s;
     const float line = 26 * s, H = (196 + 22) * s + std::max(1, pr.count) * line * 1.6f;
     const ImVec2 p((c.w - W) * 0.5f, std::max(20 * s, (c.h - H) * 0.5f)), q = p + ImVec2(W, H);
@@ -2727,7 +2727,7 @@ std::atomic<bool> dev_overlay{false};
 bool dev_shown() { return dev_overlay.load(std::memory_order_relaxed); }
 void dev_overlay_tick() {
     MkwVkModDev d{};
-    if (!host || host->version < 39 || !host->mod_dev || !host->take_key_press || host->mod_dev(0, &d) < 0) {
+    if (!host || host->version < 36 || !host->mod_dev || !host->take_key_press || host->mod_dev(0, &d) < 0) {
         dev_overlay = false;
         return;
     }
@@ -2796,7 +2796,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
                 help += t;
             }
         }
-        // (version 41: a script mod's switch applies at once; every other mod's, and every mod's place, at the next start, or
+        // (version 36: a script mod's switch applies at once; every other mod's, and every mod's place, at the next start, or
         // its code at the next build. Off for a mod that running mods need names them first)
         const bool live = mod_live(at);
         if (mods_off_confirm == at && prof_now() < mods_off_until)
@@ -2923,7 +2923,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
             continue;
         }
-        if (l.kind == 'R' || l.kind == 'x') {   // (version 41: Restart now; a stopped script mod's Start again)
+        if (l.kind == 'R' || l.kind == 'x') {   // (version 36: Restart now; a stopped script mod's Start again)
             const bool selected = i == mods_sel;
             const ImVec2 va(split, y), vb(rx1, y + rh);
             std::string label = "Restart the game now";
@@ -4655,11 +4655,11 @@ int menu_memory_tier() {
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
-/// (longshot) A mod's render-target recipe (host/modapi/recipes.c, MkwVkHost version 41) stands in for Auto: the row the
+/// (longshot) A mod's render-target recipe (host/modapi/recipes.c, MkwVkHost version 36) stands in for Auto: the row the
 /// player set wins, and Auto with a recipe takes the recipe's size (docs/dev/reference/architecture.md#render-target-recipes)
 int menu_shadow_res() {
     if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
-    if (host && host->version >= 41 && host->gfx_recipe) {
+    if (host && host->version >= 36 && host->gfx_recipe) {
         const int recipe = host->gfx_recipe(MKWVK_TARGET_SUN_SHADOW, nullptr);
         if (recipe >= 0) return std::min(recipe, 2);
     }
@@ -5309,10 +5309,10 @@ void menu_tick() {
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
     }
     if (mods_present()) dev_overlay_tick();   // (longshot: the dev overlay's key, F8, with HOS_MODS_DEV=1)
-    {   // (longshot) the permission prompt (host/modapi/perms.c, MkwVkHost version 39): a script mod asks, and the menu opens on
+    {   // (longshot) the permission prompt (host/modapi/perms.c, MkwVkHost version 36): a script mod asks, and the menu opens on
         // it, over everything; Not now (the default) or Allow, by the player's own keys, mouse and controller, nothing else
         MkwVkModPrompt pr{};
-        const bool asking = mods_present() && host->version >= 39 && host->mod_prompt && host->mod_prompt_answer &&
+        const bool asking = mods_present() && host->version >= 36 && host->mod_prompt && host->mod_prompt_answer &&
                             host->mod_prompt(&pr);
         if (asking && page != 6) {
             if (editing) edit_end(false);

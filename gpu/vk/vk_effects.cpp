@@ -420,7 +420,7 @@ const char* not_drawable(const Texture* t, VkFormat view_format) {
 bool fx_any() { return any_on.load(std::memory_order_relaxed); }
 
 void fx_poll() {
-    if (!host || host->version < 41 || !host->fx_generation) return;
+    if (!host || host->version < 36 || !host->fx_generation) return;
     const uint64_t gen = host->fx_generation();
     if (!gen) return;   // (no mod ever made an effect: nothing at all)
     State& s = st();

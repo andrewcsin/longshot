@@ -530,7 +530,7 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
    texture with those bytes; while held its bytes count in the texture cache's (`total_bytes`), and the ones no texture uses
    are kept up to `kPackKeep` (512 MB), then let go oldest first, once the GPU is done with them. In a parallel replay an
    image is sampled only by the segment whose uploads filled it and later ones.
-6. **No pack, nothing runs.** `pack_on()` asks the host once (`MkwVkHost` version 40); with no replacement nothing is hashed
+6. **No pack, nothing runs.** `pack_on()` asks the host once (`MkwVkHost` version 36); with no replacement nothing is hashed
    beyond what the ASTC reuse does, no thread is made, and the host reads neither the index nor a game file.
 7. **Unverified (S5): the uploaded storage is the BRTI's data byte for byte**, including the padding of its levels
    (`host/nvn_layout.c`'s L.size equals the BRTI's image size for the five textures checked by hand). The check is one game
@@ -545,7 +545,7 @@ Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding 
 [docs/modding/gfx.md](../../modding/gfx.md)). The template is `gpu/vk/fx_spirv.h` (plain C, no Vulkan), the host's list
 `host/modapi/gfx.c`, the renderer's passes `gpu/vk/vk_effects.cpp`; `tests/test_gfx_effects.py` checks them.
 
-1. **No effect, nothing runs.** The host's `fx_generation` (MkwVkHost version 41) is 0 until a mod makes an effect, and
+1. **No effect, nothing runs.** The host's `fx_generation` (MkwVkHost version 36) is 0 until a mod makes an effect, and
    `fx_poll` (once a present, beside `temporal_idle`) returns on it. The dispatch path asks `fx_any()`, one relaxed load,
    before it looks for the upscale's picture or input; `upscale_picture` is looked for only with FSR 3.1 interpolation or an
    effect on. `RX_VK_FX=0` keeps every effect off for an A/B.
@@ -578,7 +578,7 @@ Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding 
 
 A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`
 ([docs/modding/textures.md](../../modding/textures.md#recipes)); `host/modapi/recipes.c` reads it at the mods' start, the
-renderer asks `gfx_recipe` (MkwVkHost version 41).
+renderer asks `gfx_recipe` (MkwVkHost version 36).
 
 1. **Only the renderer's own list.** `gpu/vk/mod_gfx.h` lists the scalable targets and their sizes; each is a target the
    renderer or the host already sizes for a setting, and a recipe picks one of those sizes (the largest not over the scale

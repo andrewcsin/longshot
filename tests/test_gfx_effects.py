@@ -14,7 +14,7 @@ docs/modding/textures.md#recipes), game-free:
   - recipes (host/modapi/recipes.c): a scale taken as the largest size not above it, an unknown target and a bad scale
     left out, the later mod winning;
   - the renderer's wiring, from the source: nothing runs with no effect (fx_poll stops at generation 0; the dispatch asks
-    fx_any first), the effects after the upscale run before frame generation's HUD-less copy, MkwVkHost version 41's
+    fx_any first), the effects after the upscale run before frame generation's HUD-less copy, MkwVkHost version 36's
     functions in order in host/rx_backend.c, the shaders' headers made from their sources, menu_shadow_res taking a recipe
     only for Auto, and the switches' rows.
 
@@ -360,11 +360,11 @@ def check_wiring(c):
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     c.true("renderer: fx_poll once a present, beside temporal_idle", re.search(r"temporal_idle\(\);[^\n]*\n\s*fx_poll\(\);", replay))
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
-    c.true("vk_api.h: MKWVK_API_VERSION is 41 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 41)
+    c.true("vk_api.h: MKWVK_API_VERSION is 36 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36)
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
     at = fns.index("texture_replacement_free") if "texture_replacement_free" in fns else -1
-    c.eq("vk_api.h: version 41's functions after version 40's", fns[at + 1:at + 6],
+    c.eq("vk_api.h: the screen effects' functions after the live switch's", fns[at + 1:at + 6],
          ["fx_generation", "fx_list", "fx_code", "fx_note", "gfx_recipe"])
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)

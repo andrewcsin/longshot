@@ -12,8 +12,10 @@
 // return uploads is what the cache's budget let go.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -74,9 +76,30 @@ inline int64_t allowance_ns(int64_t last_draws, int64_t budget_ns) { return last
 
 /// What stays free under the texture cache's budget
 constexpr uint64_t kReserveBytes = 256ull << 20;
-/// Whether the texture cache has room for one more: kReserveBytes under its budget stay free, so that a texture prepared
-/// never pushes another out (a budget of 0: not known yet, no room)
-inline bool room(uint64_t cache_bytes, uint64_t budget_bytes) { return cache_bytes + kReserveBytes <= budget_bytes; }
+/// Whether the texture cache has room for one more: kReserveBytes under its budget stay free once it is made (cost: its
+/// image's bytes, cost_bound), so that a texture prepared never pushes another out (a budget of 0: not known yet, no room).
+/// The cache's count is charged when the image is made: a check of the cache alone let the last one prepared go past the
+/// reserve by its own size
+inline bool room(uint64_t cache_bytes, uint64_t budget_bytes, uint64_t cost = 0) {
+    return cache_bytes + cost + kReserveBytes <= budget_bytes;
+}
+/// The most bytes a texture's image can take, from what the game made it as (layers: its array layers, faces or depth;
+/// block_w x block_h texels a block of bytes_per_block). decoded: ASTC the GPU cannot sample, made as RGBA8 (4 bytes a
+/// texel) or re-encoded as BC (16 bytes a 4 x 4 block), whichever is more at each level. The renderer may make it smaller
+/// (top levels left out, a sparse array); the allocator's rounding of the one image is not in it
+inline uint64_t cost_bound(uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, int block_w, int block_h,
+                           int bytes_per_block, bool decoded) {
+    const auto units = [](uint32_t n, uint32_t per) { return (uint64_t)((n + per - 1) / per); };
+    const uint32_t bw = (uint32_t)(block_w > 0 ? block_w : 1), bh = (uint32_t)(block_h > 0 ? block_h : 1);
+    uint64_t bytes = 0;
+    for (uint32_t l = 0; l < (levels ? levels : 1) && l < 32; l++) {
+        const uint32_t w = width >> l ? width >> l : 1, h = height >> l ? height >> l : 1;
+        const uint64_t level = decoded ? std::max<uint64_t>((uint64_t)w * h * 4, units(w, 4) * units(h, 4) * 16)
+                                       : units(w, bw) * units(h, bh) * (uint64_t)(bytes_per_block > 0 ? bytes_per_block : 16);
+        bytes += level;
+    }
+    return bytes * (layers ? layers : 1);
+}
 
 /// The textures the game has made and that wait to be looked at, oldest first, by where their storage starts
 template <class Item>
@@ -172,6 +195,17 @@ inline bool load_drawn(const char* path, std::unordered_set<uint64_t>* set) {
     if (!ok) return false;
     set->insert(all.begin(), all.end());
     return true;
+}
+
+/// RX_VK_TEX_AHEAD's value: 0 (not set) off; 2 every block-compressed texture the game makes is prepared; any other, those
+/// an earlier load drew (the list)
+inline int mode(const char* value) { return value ? std::atoi(value) : 0; }
+/// Whether a mode prepares from the list of textures drawn, reads it and grows it: =2 does none of it
+inline bool uses_list(int mode) { return mode != 0 && mode != 2; }
+/// The list's file read into `set` for a mode that uses it; false, and the file not opened, for one that does not (=2: a run
+/// with it paid the file's read and the list's set for nothing)
+inline bool load_list(int mode, const char* path, std::unordered_set<uint64_t>* set) {
+    return uses_list(mode) && load_drawn(path, set);
 }
 
 /// `set` written to the file, whole, through a file beside it: a run cut off while it writes leaves the old one

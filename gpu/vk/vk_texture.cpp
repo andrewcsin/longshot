@@ -2945,12 +2945,12 @@ bool upload_defer(const Texture& tex) {
 // the game makes, drawn before or not (ahead_all). RX_VK_TEX_AHEAD_MS=<n>: what a
 // light frame may spend preparing (12 ms). The list of textures drawn before: the game folder's cache/longshot_textures_drawn.bin
 namespace {
+int ahead_mode() {
+    static const int mode = texture_ahead::mode(getenv("RX_VK_TEX_AHEAD"));
+    return mode;
+}
 bool ahead_on() {
-    static const bool on = [] {
-        const char* e = getenv("RX_VK_TEX_AHEAD");
-        return e && atoi(e) != 0;
-    }();
-    return on;
+    return ahead_mode() != 0;
 }
 /// (RX_VK_TEX_AHEAD=2) every block-compressed texture the game makes is prepared, not only those an earlier load drew. The
 /// textures an area change in play draws were mostly made seconds before it, at addresses no earlier load had them at, so
@@ -2960,11 +2960,7 @@ bool ahead_on() {
 /// It prepares many the game never draws (8000-9500 in those walks, 6.3-6.9 GB of images over a walk): texture_ahead::room
 /// keeps it under the cache's budget, so a card with less video memory prepares fewer. The list is not kept with it
 bool ahead_all() {
-    static const bool all = [] {
-        const char* e = getenv("RX_VK_TEX_AHEAD");
-        return e && atoi(e) == 2;
-    }();
-    return all;
+    return ahead_mode() == 2;
 }
 std::mutex ahead_mu;   // (the host's threads announce textures, the replay's prepare them: the queue, the list, the counts)
 texture_ahead::Queue<nvn_tex> ahead_queue;
@@ -2997,9 +2993,21 @@ uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t 
 void ahead_load() {   // (ahead_mu held)
     if (ahead_loaded) return;
     ahead_loaded = true;
-    const bool ok = texture_ahead::load_drawn(cache_path("longshot_textures_drawn.bin").c_str(), &ahead_drawn);
+    // (=2 keeps no list: the file is not read, texture_ahead_run does not ask for it)
+    const bool ok = texture_ahead::load_list(ahead_mode(), cache_path("longshot_textures_drawn.bin").c_str(), &ahead_drawn);
     logf("vk: textures ahead: %zu textures drawn before are known%s (RX_VK_TEX_AHEAD)", ahead_drawn.size(),
          ok ? "" : " (no list yet: this run starts it)");
+}
+/// The most bytes the texture's image takes once made (texture_ahead::cost_bound): what texture_ahead::room keeps the
+/// reserve after
+uint64_t ahead_cost(const nvn_tex& t) {
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t.d.format, &bw, &bh);
+    const uint32_t depth = std::max(1u, t.d.depth);
+    const uint32_t layers = t.d.target == NVN_TEXTURE_TARGET_CUBEMAP         ? 6
+                          : t.d.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY ? std::max(6u, depth)
+                                                                            : depth;
+    return texture_ahead::cost_bound(t.d.width, t.d.height, layers, t.d.levels, bw, bh, bpb, vk_format(t.d.format).astc);
 }
 /// A first upload a draw asked for: the texture is remembered, for the next time the game makes it
 void ahead_learn(const Texture& tex) {
@@ -3073,14 +3081,17 @@ void texture_ahead_run() {
         bool known = false;
         {
             std::lock_guard lk(ahead_mu);
-            ahead_load();
             if (!texture_ahead::room(total_bytes, ahead_budget_bytes)) {
                 ahead_n.no_room++;
                 break;
             }
             if (!ahead_queue.take(now, &t)) break;
+            if (!ahead_all()) ahead_load();   // (=2 neither reads the list nor asks it)
             known = ahead_all() || ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
             if (!known) ahead_n.not_drawn_before++;
+            // (and the reserve still free once its image is made: one that would take it is made at its first draw, as
+            // without this)
+            else if (!texture_ahead::room(total_bytes, ahead_budget_bytes, ahead_cost(t))) known = false, ahead_n.no_room++;
         }
         if (!known) continue;
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)

@@ -49,6 +49,28 @@ int main(int argc, char** argv) {
     CHECK(!room(2145 * MB, 2400 * MB));
     CHECK(!room(3000 * MB, 2400 * MB));
     CHECK(!room(0, 0));                                         // (the budget not known yet)
+    // (and once the one looked at is made: the cache is charged when its image is, so a check of the cache alone let the
+    // last one prepared take the reserve by its own size)
+    CHECK(room(2000 * MB, 2400 * MB, 144 * MB));
+    CHECK(!room(2000 * MB, 2400 * MB, 145 * MB));
+    CHECK(room(2144 * MB, 2400 * MB, 0) && !room(2144 * MB, 2400 * MB, 1));
+    CHECK(!room(0, 0, 0));
+
+    // ---- what a texture's image can take, at most ----
+    // (BC1 256 x 256, 9 levels: 8-byte 4 x 4 blocks, the smallest levels a whole block)
+    CHECK(cost_bound(256, 256, 1, 9, 4, 4, 8, false) == 8 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1));
+    // (BC3 2D array of 6 layers, one level)
+    CHECK(cost_bound(64, 64, 6, 1, 4, 4, 16, false) == 6 * 16 * 16 * 16);
+    // (ASTC 8 x 8 decoded: RGBA8 for 1024 x 1024, never below the BC re-encode's 16 bytes a 4 x 4 block at 1 x 1)
+    CHECK(cost_bound(1024, 1024, 1, 1, 8, 8, 16, true) == 4ull * MB);
+    CHECK(cost_bound(1, 1, 1, 1, 8, 8, 16, true) == 16);
+    // (and well above the ASTC's own 0.25 bytes a texel in the game's memory: what made the cache's check too low)
+    CHECK(cost_bound(2048, 2048, 1, 12, 8, 8, 16, true) > 4 * 2048ull * 2048);
+    CHECK(cost_bound(16, 16, 0, 0, 4, 4, 16, false) == 16 * 16);   // (no layers, no levels told: one of each)
+
+    // ---- the mode: 0 off, 2 every block-compressed texture the game makes, any other the list ----
+    CHECK(mode(nullptr) == 0 && mode("0") == 0 && mode("1") == 1 && mode("2") == 2);
+    CHECK(!uses_list(0) && uses_list(1) && !uses_list(2) && uses_list(3));
 
     // ---- the queue: oldest first, a second after it was made ----
     Queue<int> q;
@@ -172,6 +194,15 @@ int main(int argc, char** argv) {
         std::fwrite(many.data(), sizeof(uint64_t), many.size(), f);
         std::fclose(f);
         CHECK(!load_drawn(path.c_str(), &back) && back.empty());
+        // (a list seeded on disk: =1 reads it, =2 and off leave the file alone and the list empty)
+        const std::unordered_set<uint64_t> seeded{11, 22, 33};
+        CHECK(save_drawn(path.c_str(), seeded));
+        back.clear();
+        CHECK(load_list(1, path.c_str(), &back) && back == seeded);
+        back.clear();
+        CHECK(!load_list(2, path.c_str(), &back) && back.empty());
+        CHECK(!load_list(0, path.c_str(), &back) && back.empty());
+        CHECK(load_list(mode("1"), path.c_str(), &back) && back == seeded);
     }
     std::printf("PASS: textures prepared ahead\n");
     return 0;

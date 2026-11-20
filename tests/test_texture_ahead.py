@@ -55,8 +55,10 @@ def check_source():
     elif "draw_stats(" not in tick[:tick.index("texture_ahead_frame(")]:
         fail.append("vk_replay.cpp: status_tick does not give texture_ahead_frame the frame's draws (draw_stats)")
     # off unless asked for, block formats in the game's own memory only, and through the same path as a draw's first use
-    on = block(tex, "bool ahead_on()")
-    if 'getenv("RX_VK_TEX_AHEAD")' not in on or "atoi(e) != 0" not in on:
+    mode = block(tex, "int ahead_mode()")
+    if 'texture_ahead::mode(getenv("RX_VK_TEX_AHEAD"))' not in mode:
+        fail.append("ahead_mode: RX_VK_TEX_AHEAD no longer read through texture_ahead::mode")
+    if "return ahead_mode() != 0;" not in block(tex, "bool ahead_on()"):
         fail.append("ahead_on: RX_VK_TEX_AHEAD no longer turns it on, or it is no longer off without it")
     wanted = block(tex, "bool ahead_wanted(const nvn_texdesc& d, uint64_t gpu, uint64_t size)")
     for needle in ("nvn_block_size(", "1ull << 39", "bw > 1 || bh > 1"):
@@ -80,10 +82,29 @@ def check_source():
     for needle in ("ahead_on()", "texture_ahead::room(", "ahead_drawn.count(", "texture_get(&t, true)", "ahead_allow_ns"):
         if needle not in run:
             fail.append("texture_ahead_run no longer has: " + needle)
+    # (the list read only by a mode that uses it, and only once a texture is to be looked up in it: with =2, or with no
+    # room, it was read for nothing)
+    load = block(tex, "void ahead_load()")
+    if "texture_ahead::load_list(ahead_mode(), " not in load or "load_drawn(" in load:
+        fail.append("ahead_load: the list's file is read whatever the mode (texture_ahead::load_list)")
+    if "if (!ahead_all()) ahead_load();" not in run:
+        fail.append("texture_ahead_run: the list is asked for with RX_VK_TEX_AHEAD=2")
+    elif not run.index("ahead_queue.take(now, &t)") < run.index("if (!ahead_all()) ahead_load();"):
+        fail.append("texture_ahead_run: the list is read before a texture is taken to look it up")
+    if run.count("ahead_load()") != 1:
+        fail.append("texture_ahead_run: ahead_load is called somewhere besides the lookup")
+    # (room for the texture taken as well as the cache now: the cache is charged when its image is made)
+    if "texture_ahead::room(total_bytes, ahead_budget_bytes, ahead_cost(t))" not in run:
+        fail.append("texture_ahead_run: the room checked leaves out the cost of the texture about to be made (ahead_cost)")
+    elif not run.index("ahead_cost(t)") < run.index("texture_get(&t, true)"):
+        fail.append("texture_ahead_run: the texture's cost is checked after it is made")
+    cost = block(tex, "uint64_t ahead_cost(const nvn_tex& t)")
+    for needle in ("texture_ahead::cost_bound(", "nvn_block_size(", "vk_format(t.d.format).astc", "NVN_TEXTURE_TARGET_CUBEMAP"):
+        if needle not in cost:
+            fail.append("ahead_cost no longer has: " + needle)
     # (RX_VK_TEX_AHEAD=2: every block-compressed texture the game makes, the list neither asked nor grown; the same room
     # and allowance)
-    every = block(tex, "bool ahead_all()")
-    if 'getenv("RX_VK_TEX_AHEAD")' not in every or "atoi(e) == 2" not in every:
+    if "return ahead_mode() == 2;" not in block(tex, "bool ahead_all()"):
         fail.append("ahead_all: RX_VK_TEX_AHEAD=2 no longer chooses every texture, or another value does")
     if "if (!ahead_on() || ahead_all() || !ahead_wanted(tex.d, tex.gpu, tex.L.size)) return;" not in learn:
         fail.append("ahead_learn: with RX_VK_TEX_AHEAD=2 the list of textures drawn still grows")

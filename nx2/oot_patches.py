@@ -44,6 +44,12 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
+- Pieces of the rigid-body physics on host code with HOS_NATIVE_SOLVER (host/oot_solver.c): the mesh triangle walk
+  f_81a012e0 gets a hook at its loop's head label (one triangle's body; the callback's call stays lifted) and one at the
+  label the body ends at (check mode's comparison); the triangle set-up f_80171a90 and the quaternion's rotation matrix
+  f_80168130 get a hook first. Each answers only where the host gives the game's bits; off by default, and anything the
+  host does not take runs as lifted. The supported build only; a function whose places are not all found once is left
+  as it is, with a warning.
 """
 import collections
 import glob
@@ -809,6 +815,65 @@ CLOTH_SOLVE_OLD = ("    { uint64_t _b=c->x[31]; int64_t _o=-128; { uint64_t _v=0
 CLOTH_SOLVE_NEW = ("    if (!hos_oot_cloth_solve((uint32_t)recomp_load32(c,g_module_base + 0x84d61fc8ULL))) { c->x[0] = 0; return; }"
                    "   /* (nx2/oot_patches.py: the cloth's solves above 60 fps) */\n")
 CLOTH_SOLVE_DECL = "extern int hos_oot_cloth_solve(uint32_t step_bits);\n"
+
+
+# HOS_NATIVE_SOLVER (host/oot_solver.c): pieces of the rigid-body physics (Havok Physics) on host code. Per function: the
+# text put first (or None), and (label, text put after the label's line) pairs. A function is patched whole or not at
+# all: its head once, each label once, and every label its new text jumps to present. hos_solver_live is 1 until the
+# first call has read the switch and 0 from then on while it is off: a load and a branch not taken at each place.
+SOLVER_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_SOLVER, host/oot_solver.c) */\n"
+SOLVER_NATIVE = {
+    # the mesh triangle walk: one triangle's body from the loop's head to the callback's call
+    "81a012e0": (None, (("L_81a013a0", "    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a012e0(c)) goto L_81a015b0;"),
+                        ("L_81a015b0", "    if (__builtin_expect(hos_solver_live, 0)) hos_solver_81a012e0_exit(c);"))),
+    # the triangle set-up and the quaternion's rotation matrix, leaves
+    "80171a90": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80171a90(c, f_80171a90)) return;", ()),
+    "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
+}
+SOLVER_NATIVE_DECLS = {
+    "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
+                "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
+    "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *c, A64Fn lifted);\n",
+    "80168130": "extern volatile int hos_solver_live;\nextern int hos_solver_80168130(Ctx *c, A64Fn lifted);\n",
+}
+SOLVER_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
+
+
+def _solver_label_line(body, label):
+    """(start, end) of the line that defines label in body (the label and what the lift put after it on its line), or
+    None unless there is exactly one"""
+    found = [m for m in re.finditer(r"^" + label + r":;[^\n]*\n", body, re.M)]
+    return (found[0].start(), found[0].end()) if len(found) == 1 else None
+
+
+def patch_solver_native(s):
+    """The physics pieces' hooks (SOLVER_NATIVE): (s, the functions of SOLVER_NATIVE in s with their hooks, made now or
+    before, and the functions of SOLVER_NATIVE in s whose places were not all found, left as they are)"""
+    done, missed = [], []
+    for addr, (head_call, labels) in SOLVER_NATIVE.items():
+        at = _function(s, SOLVER_NATIVE_HEAD % addr)
+        if at is None:
+            continue
+        head, end = at
+        body = s[head:end]
+        if SOLVER_NATIVE_TAG in body:   # (made before: a lift patched again)
+            done.append(addr)
+            continue
+        places = [_solver_label_line(body, label) for label, _ in labels]
+        targets = set(re.findall(r"goto (L_[0-9a-f]+);", (head_call or "") + "".join(text for _, text in labels)))
+        if None in places or any(_solver_label_line(body, label) is None for label in targets):
+            missed.append(addr)
+            continue
+        for (label, text), (_, line_end) in sorted(zip(labels, places), key=lambda p: -p[1][1]):   # (from the end: offsets hold)
+            body = body[:line_end] + text + SOLVER_NATIVE_TAG + body[line_end:]
+        if head_call:
+            first = len(SOLVER_NATIVE_HEAD % addr)
+            body = body[:first] + head_call + SOLVER_NATIVE_TAG + body[first:]
+        s = s[:head] + body + s[end:]
+        if SOLVER_NATIVE_DECLS[addr] not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOLVER_NATIVE_DECLS[addr], 1)
+        done.append(addr)
+    return s, done, missed
 
 
 def _function(s, head_text):
@@ -1806,6 +1871,15 @@ def patch_file(s, name, protect_hearts=False):
     if floor != out:
         lines.append("oot_patches: a moving floor's carry above 60 fps in " + name)
     out = floor
+    if protect_hearts:   # (HOS_NATIVE_SOLVER: the supported build's functions)
+        native, done, missed = patch_solver_native(out)
+        for addr in done:
+            counts["solver native " + addr] += 1
+        for addr in missed:
+            counts["solver native missed " + addr] += 1
+        if native != out:
+            lines.append("oot_patches: the physics pieces' host hooks (HOS_NATIVE_SOLVER) in %s: %s" % (name, " ".join("f_" + a for a in done)))
+        out = native
     drive, found = patch_drive_target(out)
     counts["driven target"] += found
     if drive != out:
@@ -1891,6 +1965,12 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
+    if protect_hearts:   # (HOS_NATIVE_SOLVER: a piece not found once, or with a place missing, runs as lifted whatever the switch)
+        for addr in SOLVER_NATIVE:
+            if total["solver native " + addr] != 1:
+                why = "a label it needs is not there" if total["solver native missed " + addr] else "the function is not there"
+                print("oot_patches: WARNING: the physics piece f_%s was hooked %d times, not once (%s): it runs as lifted with "
+                      "HOS_NATIVE_SOLVER" % (addr, total["solver native " + addr], why))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

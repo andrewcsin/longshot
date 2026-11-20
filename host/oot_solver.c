@@ -1,0 +1,672 @@
+/* (longshot) HOS_NATIVE_SOLVER: pieces of the game's rigid-body physics (Havok Physics) on host code, bit for bit.
+   Off by default.
+
+   The pieces (nx2/oot_patches.py, patch_solver_native, makes the splices; this file answers them):
+     walk  f_81a012e0  the mesh triangle walk: for each triangle key of a compressed collision mesh the routine decodes
+                       the key's quad (four vertices, 16-bit packed or plain floats, scaled), writes the triangle, its
+                       flags and its material into the collide work buffer and calls the collide callback. The hook sits
+                       at the loop's head label and does one triangle's body, the material lookup f_818a0d60 included;
+                       the callback's call and the loop's control stay lifted.
+     tri   f_80171a90  the triangle set-up: the work buffer's triangle made into a triangle shape (its vertices, its
+                       plane and the plane's copies, the counts), a leaf: a hook first in the function.
+     quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf: a hook first.
+
+     HOS_NATIVE_SOLVER unset / 0  every call runs as lifted (the splices read hos_solver_live, 0 after the first call)
+     HOS_NATIVE_SOLVER=1          a call the host can prove runs on the host; any other runs lifted, untouched
+     HOS_NATIVE_SOLVER=check      the host's answer is computed and kept aside, the lifted code runs for real, then both
+                                  are compared: every register the piece leaves changed, the flags the lift keeps, and
+                                  every byte it writes. The lifted result is the one kept. Slow: for a look in the game
+
+   What the host proves before it answers (else the call is left to the lifted code with nothing written):
+   - the float state is the lift's own gate for native float (RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC
+     already set), wherever the piece does float arithmetic;
+   - every operand of every float operation (all lanes, the unused ones too) is zero or of magnitude in [2^-63, 2^63).
+     Then no result is tiny, infinite or NaN, IEEE arithmetic gives the Arm bits, FZ changes nothing, and the only FPSR
+     flag the Arm code would raise is IXC (set already). The operations are FSUB, FADD, FMUL, FDIV, FSQRT and SCVTF:
+     all correctly rounded on both sides; no estimate instruction (FRECPE, FRSQRTE) and no fused multiply-add;
+   - every address is inside the guest window, and nothing the piece writes overlaps what it reads after that write
+     (the host reads first and writes last: with no overlap that is the game's order);
+   - walk: the material table has at most 2^20 entries and its search ends within 40 steps without leaving them; x28
+     holds the 6 the routine put there before its loop.
+   Then the hook writes the bytes the game's instructions write and leaves every register and flag as they leave them
+   (walk: at the label the splice jumps to; tri and quat: at their return). The pages written are marked for the GPU
+   mirror (HOS_WRITTEN) as the lifted stores mark theirs; the guest stack is not (the lift marks no stack store).
+
+   The log: an "oot: solver" line at most every 10 s while calls come (per piece: calls answered, calls left to the
+   lifted code by reason, and in check mode calls compared and MISMATCHES), and the first mismatch's detail. */
+#include "hos.h"
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if (defined(__SSE2__) || defined(_M_X64)) && !defined(SOLVER_NO_HOST)
+#include <emmintrin.h>
+#define SOLVER_HOST 1
+#else
+#define SOLVER_HOST 0   /* (no SSE2: every call runs lifted, whatever the switch) */
+#endif
+
+enum { SOLVER_OFF, SOLVER_ON, SOLVER_CHECK };
+/* (the splices' gate, read by the lifted code before it calls in here: 1 until the first call has read the switch, since
+   a constructor would run before longshot_env.txt is read; then 1 only while the switch is set) */
+volatile int hos_solver_live = 1;
+static int solver_mode_now = -1;
+
+static int solver_mode(void) {
+    int m = __atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED);
+    if (m < 0) {
+        const char *v = getenv("HOS_NATIVE_SOLVER");
+        int unset = -1;
+        m = !SOLVER_HOST || !env_on("HOS_NATIVE_SOLVER") ? SOLVER_OFF : (v[0] | 0x20) == 'c' ? SOLVER_CHECK : SOLVER_ON;
+        if (__atomic_compare_exchange_n(&solver_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
+            hos_log("oot: solver: pieces of the rigid-body physics on the host (HOS_NATIVE_SOLVER%s)",
+                    m == SOLVER_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
+        m = __atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED);
+        if (!m) hos_solver_live = 0;
+    }
+    return m;
+}
+
+/* ---- counts and the log ------------------------------------------------------------------------------------------- */
+enum { K_WALK, K_TRI, K_QUAT, K_COUNT };
+static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130"};
+/* (S_NATIVE: answered; S_GATE..S_OTHER: left to the lifted code and why; check mode: compared, MISMATCHES) */
+enum { S_NATIVE, S_GATE, S_RANGE, S_ALIAS, S_CLASS, S_OTHER, S_CHECKED, S_MISMATCH, S_COUNT };
+static long solver_total[K_COUNT][S_COUNT];
+static _Thread_local long solver_local[K_COUNT][S_COUNT];
+static _Thread_local unsigned solver_local_calls;
+static int64_t solver_last_log;
+#define SOLVER_LOG_NS 10000000000LL
+#define SOLVER_FLUSH_CALLS 1024
+
+static void solver_log_line(void) {
+    char line[1024];
+    size_t at = 0;
+    const int check = solver_mode() == SOLVER_CHECK;
+    long mism = 0;
+    at += (size_t)snprintf(line + at, sizeof line - at, "oot: solver (HOS_NATIVE_SOLVER=%s)", check ? "check" : "1");
+    for (int k = 0; k < K_COUNT && at < sizeof line; k++) {
+        long s[S_COUNT];
+        for (int i = 0; i < S_COUNT; i++) s[i] = __atomic_load_n(&solver_total[k][i], __ATOMIC_RELAXED);
+        mism += s[S_MISMATCH];
+        at += (size_t)snprintf(line + at, sizeof line - at,
+                               "%s %s: %s %ld, lifted for FPCR/FPSR %ld, addresses %ld, overlap %ld, values %ld, other %ld",
+                               k ? ";" : "", solver_name[k], check ? "host answers" : "on the host", s[S_NATIVE], s[S_GATE],
+                               s[S_RANGE], s[S_ALIAS], s[S_CLASS], s[S_OTHER]);
+        if (check && at < sizeof line)
+            at += (size_t)snprintf(line + at, sizeof line - at, ", compared %ld, MISMATCHES %ld", s[S_CHECKED], s[S_MISMATCH]);
+    }
+    if (check && at < sizeof line) snprintf(line + at, sizeof line - at, "; MISMATCHES in all %ld", mism);
+    hos_log("%s", line);
+}
+
+/* the thread's counts into the totals, and the line when 10 s have passed since the last */
+static void solver_flush(void) {
+    for (int k = 0; k < K_COUNT; k++)
+        for (int i = 0; i < S_COUNT; i++)
+            if (solver_local[k][i]) __atomic_fetch_add(&solver_total[k][i], solver_local[k][i], __ATOMIC_RELAXED), solver_local[k][i] = 0;
+    solver_local_calls = 0;
+    const int64_t now = hos_now_ns();
+    int64_t last = __atomic_load_n(&solver_last_log, __ATOMIC_RELAXED);
+    if (!last) {   /* (the first flush starts the clock) */
+        __atomic_compare_exchange_n(&solver_last_log, &last, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return;
+    }
+    if (now - last >= SOLVER_LOG_NS && __atomic_compare_exchange_n(&solver_last_log, &last, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        solver_log_line();
+}
+
+static inline void solver_count(int k, int s) {
+    solver_local[k][s]++;
+    if (++solver_local_calls >= SOLVER_FLUSH_CALLS) solver_flush();
+}
+
+/* (the totals so far, the calling thread's included: tests, and the last line of a run) */
+void hos_solver_end(void) {
+    if (__atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED) <= 0) return;
+    solver_flush();
+    solver_log_line();
+}
+
+static int solver_reported;   /* (the first mismatch's detail is logged; the count says the rest) */
+static void solver_mismatch(int k, const char *what) {
+    solver_local[k][S_MISMATCH]++;
+    if (!__atomic_exchange_n(&solver_reported, 1, __ATOMIC_RELAXED))
+        hos_log("oot: solver: MISMATCH (the first) in %s: %s differs from the lifted code's", solver_name[k], what);
+}
+
+#if SOLVER_HOST
+/* ---- shared ---------------------------------------------------------------------------------------------------------- */
+static inline uint16_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline void st16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static inline void st32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static inline void st64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static inline uint64_t sx32(uint32_t v) { return (uint64_t)(int64_t)(int32_t)v; }
+static inline const uint8_t *rd(uint64_t a, uint64_t n) { return (const uint8_t *)hos_guest_range(a, n); }
+/* (two address ranges inside the guest window, so their ends do not wrap) */
+static inline int apart(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a + an <= b || b + bn <= a; }
+static inline void setv(uint64_t *r, __m128i v) { _mm_storeu_si128((__m128i *)r, v); }
+static inline __m128 ldps(const uint8_t *p) { return _mm_loadu_ps((const float *)p); }
+/* (x, y, z, z) of a vertex of three floats */
+static inline __m128 xyzz(const uint8_t *p) {
+    const __m128 z = _mm_load_ss((const float *)(p + 8));
+    return _mm_movelh_ps(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)), _mm_unpacklo_ps(z, z));
+}
+/* (the low two lanes, the upper two zero: what a .2s result leaves in the register) */
+static inline __m128 lo2(__m128 v) { return _mm_castsi128_ps(_mm_move_epi64(_mm_castps_si128(v))); }
+/* the lanes of v that are neither zero nor of magnitude in [2^-63, 2^63): all ones in such a lane */
+static inline __m128i cls_bad(__m128 v) {
+    const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
+    const __m128i in = _mm_cmplt_epi32(_mm_xor_si128(_mm_sub_epi32(a, _mm_set1_epi32(0x20000000)), _mm_set1_epi32((int)0x80000000u)),
+                                       _mm_set1_epi32((int)(0x3f000000u ^ 0x80000000u)));
+    return _mm_andnot_si128(_mm_or_si128(in, _mm_cmpeq_epi32(a, _mm_setzero_si128())), _mm_set1_epi32(-1));
+}
+
+/* ---- walk: one triangle of the mesh triangle walk f_81a012e0, from its loop head 0x81a013a0 to the callback's call
+   at 0x81a015b0 -------------------------------------------------------------------------------------------------------
+   State at the head (read from the instructions): x19 the callback object, x20 the walk's state ([x20] the collide work
+   buffer, +0x28 the triangle key shifted up), x21 the mesh shape (+0x1c the key's bit count, +0x50 the vertices' quantum,
+   +0x60 / +0x64 the material table and its count, +0x88 the sections), x22 the quad's flags, x24 its section, x25 its
+   index in the section, x26 whether it is a real quad, x27 the key the frame's vertices belong to, and the frame:
+   [sp+8] = x21 + 0x88, [sp+0x10] the mesh's scale, [sp+0x2c] whether the scale mirrors, [sp+0x30..0x90) the quad's
+   vertices (v0 at +0x30, v3 at +0x40 and +0x80, v1 at +0x60, v2 at +0x70).
+   The body: unless the frame's vertices are this key's quad, decode it (section = sections + 64 * (key >> 9), the
+   primitive word = four vertex indices, each vertex (section's int base + its u16s) as float * quantum, or three plain
+   floats, all times the scale) into the frame; the triangle (v0, v1, v2) or (v0, v2, v3) by the key's low bit, with the
+   fourth vertex v3 for a quad and v0 else, into the buffer at +0x950, mirrored if the scale is; the flags at +0x98c
+   (0x2c3, 0x6c3 for a quad, | 0x20 by the section's bit array); the material (f_818a0d60: the last entry of the shape's
+   table whose key is not above the triangle's, by binary search; the table's second u16 when it has two entries) at
+   +0x118. */
+typedef struct {
+    uint64_t x[32];        /* the registers the body leaves changed: bit r of xm says x[r] is one */
+    uint64_t v[6][2];      /* v0-v5: bit r of vm */
+    uint32_t xm, vm;
+    uint8_t z, decode;     /* NZCV = 0 Z 0 0 (the TST of the quad bit); decode: the frame's vertices were written */
+    uint16_t flags, material;
+    uint64_t buf, sp;
+    uint8_t cache[5][16];  /* sp+0x30 (v0), sp+0x40 (v3), sp+0x60 (v1), sp+0x70 (v2), sp+0x80 (v3) */
+    uint8_t tri[4][16];    /* buf+0x950, +0x95c, +0x968, +0x974: each vertex's first 12 bytes */
+} SolverWalk;
+#define WALK_SEARCH_MAX 40
+#define WALK_TABLE_MAX 0x100000u   /* (a material table of more entries than this is left to the lifted code) */
+
+/* 1: w holds what the body does to this state; -reason (S_*): not proven, nothing to be written */
+static int walk_answer(const Ctx *c, SolverWalk *w) {
+    const uint64_t x20 = c->x[20], x21 = c->x[21], sp = c->x[31];
+    const uint8_t *const p20 = rd(x20, 0x38), *const p21 = rd(x21, 0x90), *const fr = rd(sp, 0x90);
+    if (!p20 || !p21 || !fr) return -S_RANGE;
+    const uint64_t x1 = (uint64_t)ld32(p20 + 0x28) >> ((32u - p21[0x1c]) & 63);
+    const uint32_t key = (uint32_t)x1 & 0xfffffffeu, w23 = (uint32_t)x1 & 1;
+    uint64_t x24 = c->x[24];
+    uint32_t w25 = (uint32_t)c->x[25], quad = (uint32_t)c->x[26] & 1, w22 = (uint32_t)c->x[22];
+    __m128i q30, q40, qb, qc;   /* [sp+0x30], [sp+0x40] and the triangle's second and third vertex's slots */
+    w->xm = 1u << 0 | 1u << 1 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 12 | 1u << 23 | 1u << 30;
+    w->vm = 0xf, w->decode = 0;
+    if ((uint32_t)c->x[27] != key) {   /* ---- the quad's vertices into the frame */
+        if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+        if ((uint32_t)c->x[28] != 6) return -S_OTHER;   /* (the 16-bit vertices' stride, set once before the loop) */
+        const uint64_t tab = ld64(fr + 8);
+        const uint8_t *const tp = rd(tab, 4);
+        if (!tp) return -S_RANGE;
+        w25 = ((uint32_t)x1 >> 1) & 0xff;
+        x24 = sx32(ld32(tp)) + tab + ((x1 >> 3) & 0x1fffffc0);
+        const uint8_t *const s = rd(x24, 0x40);
+        if (!s) return -S_RANGE;
+        const uint32_t base_x = ld32(s + 0x20), vo = ld32(s + 0x10);
+        const uint64_t verts = vo ? x24 + 0x10 + sx32(vo) : 0;
+        const uint8_t *const pp = rd(x24 + 8 + sx32(ld32(s + 8)) + (uint64_t)w25 * 4, 4);
+        if (!pp) return -S_RANGE;
+        const uint32_t pw = ld32(pp), b0 = pw & 0xff, b1 = (pw >> 8) & 0xff, b2 = (pw >> 16) & 0xff, b3 = pw >> 24;
+        const __m128 scale = ldps(fr + 0x10);
+        __m128i bad = cls_bad(scale);
+        __m128 f0, f1, f2, f3;
+        if (base_x != 0x7fffffffu) {   /* 16-bit vertices: (the section's int base + the u16s) as float, times the quantum */
+            const uint8_t *const a0 = rd(verts + b0 * 6, 8), *const a1 = rd(verts + b1 * 6, 8), *const a2 = rd(verts + b2 * 6, 8),
+                          *const a3 = rd(verts + b3 * 6, 8);
+            if (!a0 || !a1 || !a2 || !a3) return -S_RANGE;
+            const __m128i base = _mm_loadu_si128((const __m128i *)(s + 0x20)), zero = _mm_setzero_si128();
+            const __m128 quantum = ldps(p21 + 0x50);
+#define WALK_UNPACK(p) _mm_mul_ps(quantum, _mm_cvtepi32_ps(_mm_add_epi32(base, _mm_unpacklo_epi16(_mm_loadl_epi64((const __m128i *)(p)), zero))))
+            f0 = WALK_UNPACK(a0), f1 = WALK_UNPACK(a1), f2 = WALK_UNPACK(a2), f3 = WALK_UNPACK(a3);
+#undef WALK_UNPACK
+            bad = _mm_or_si128(bad, cls_bad(quantum));
+            w->x[13] = (uint64_t)b0 * 6, w->x[14] = base_x;
+            setv(w->v[5], _mm_loadl_epi64((const __m128i *)a3));
+            w->vm |= 1u << 5;
+        } else {                       /* plain float vertices, 12 bytes each */
+            const uint8_t *const a0 = rd(verts + b0 * 12, 12), *const a1 = rd(verts + b1 * 12, 12), *const a2 = rd(verts + b2 * 12, 12),
+                          *const a3 = rd(verts + b3 * 12, 12);
+            if (!a0 || !a1 || !a2 || !a3) return -S_RANGE;
+            f0 = xyzz(a0), f1 = xyzz(a1), f2 = xyzz(a2), f3 = xyzz(a3);
+            w->x[13] = verts + (uint64_t)b1 * 12 + 8, w->x[14] = 0xc;
+        }
+        bad = _mm_or_si128(_mm_or_si128(bad, _mm_or_si128(cls_bad(f0), cls_bad(f1))), _mm_or_si128(cls_bad(f2), cls_bad(f3)));
+        if (_mm_movemask_epi8(bad)) return -S_CLASS;
+        f0 = _mm_mul_ps(scale, f0), f1 = _mm_mul_ps(scale, f1), f2 = _mm_mul_ps(scale, f2), f3 = _mm_mul_ps(scale, f3);
+        quad = ((b2 - b3) & (uint32_t)((int32_t)(b3 - b1) >> 16)) != 0;
+        w22 = quad ? 0x6c3 : 0x2c3;
+        w->decode = 1;
+        _mm_storeu_ps((float *)w->cache[0], f0), _mm_storeu_ps((float *)w->cache[1], f3), _mm_storeu_ps((float *)w->cache[2], f1);
+        _mm_storeu_ps((float *)w->cache[3], f2), _mm_storeu_ps((float *)w->cache[4], f3);
+        q30 = _mm_castps_si128(f0), q40 = _mm_castps_si128(f3);
+        qb = _mm_castps_si128(w23 ? f2 : f1), qc = _mm_castps_si128(w23 ? f3 : f2);
+        w->x[15] = 0x7fffffff, w->x[22] = w22, w->x[24] = x24, w->x[25] = w25, w->x[26] = quad, w->x[27] = key;
+        setv(w->v[4], _mm_castps_si128(scale));
+        w->xm |= 1u << 13 | 1u << 14 | 1u << 15 | 1u << 22 | 1u << 24 | 1u << 25 | 1u << 26 | 1u << 27;
+        w->vm |= 1u << 4;
+    } else {
+        q30 = _mm_loadu_si128((const __m128i *)(fr + 0x30)), q40 = _mm_loadu_si128((const __m128i *)(fr + 0x40));
+        qb = _mm_loadu_si128((const __m128i *)(fr + 0x50 + 16 * (w23 + 1)));
+        qc = _mm_loadu_si128((const __m128i *)(fr + 0x50 + 16 * (w23 | 2)));
+    }
+    /* ---- the flags: the quad's, and bit 5 by the section's bit array */
+    const uint8_t *const p18 = rd(x24 + 0x18, 8);
+    if (!p18) return -S_RANGE;
+    uint16_t flags = (uint16_t)w22;
+    uint64_t bit_at = 0;
+    if (ld32(p18 + 4)) {
+        bit_at = x24 + 0x18 + sx32(ld32(p18)) + (w25 >> 2);
+        const uint8_t *const bp = rd(bit_at, 1);
+        if (!bp) return -S_RANGE;
+        if ((*bp >> (w23 | (w25 & 3) << 1)) & 1) flags |= 0x20;
+    }
+    /* ---- the material (f_818a0d60, x0 = the shape, w1 = the key) */
+    const uint32_t count = ld32(p21 + 0x64), k1 = (uint32_t)x1;
+    const uint64_t table = x21 + 0x60 + sx32(ld32(p21 + 0x60));
+    uint64_t t_lo, t_hi;   /* the table bytes read: [t_lo, t_hi) */
+    if (count == 2) {
+        const uint8_t *const mp = rd(table + 4, 2);
+        if (!mp) return -S_RANGE;
+        w->material = ld16(mp), t_lo = table + 4, t_hi = table + 6;
+    } else {
+        /* the search reads entries 0 .. count (the one past the table's last is read as the next key): all of them taken
+           as read, and a step that would leave them is left to the lifted code */
+        if (count - 1 >= WALK_TABLE_MAX) return -S_OTHER;
+        const uint8_t *const tp = rd(table, 8 * ((uint64_t)count + 1));
+        if (!tp) return -S_RANGE;
+        t_lo = table, t_hi = table + 8 * ((uint64_t)count + 1);
+        uint32_t lo = 0, hi = count - 1, key0, key1 = 0;
+        int64_t mid;
+        for (int step = 0;; step++) {
+            if (step == WALK_SEARCH_MAX) return -S_OTHER;
+            const uint32_t sum = hi + lo;
+            const uint32_t lt = (sum >> 31) ^ ((~(hi ^ lo) & (hi ^ sum)) >> 31);   /* ADDS, then LT: N != V */
+            mid = (int64_t)((int32_t)(sum + lt) >> 1);
+            if ((uint64_t)mid >= count) return -S_OTHER;
+            key0 = ld32(tp + 8 * mid);
+            if (key0 <= k1) {
+                key1 = ld32(tp + 8 * mid + 8);
+                if (key1 > k1) break;
+            }
+            if (key0 < k1) lo = (uint32_t)(mid + 1);
+            else hi = (uint32_t)mid - 1;
+        }
+        w->material = ld16(tp + 8 * mid + 4);
+        w->x[13] = key0, w->x[14] = key1;
+        w->xm |= 1u << 13 | 1u << 14;
+    }
+    /* ---- where it all goes, and that none of it is read again after it is written */
+    const uint64_t buf = ld64(p20);
+    if (!rd(buf + 0x118, 2) || !rd(buf + 0x950, 0x3e)) return -S_RANGE;
+#define WALK_CLEAR(a, n) (apart((a), (n), buf + 0x118, 2) && apart((a), (n), buf + 0x950, 0x3e))
+#define WALK_CLEAR_FRAME(a, n) (WALK_CLEAR(a, n) && (!w->decode || apart((a), (n), sp + 0x30, 0x60)))
+    if (!WALK_CLEAR(sp + 0x2c, 0x64) || !WALK_CLEAR_FRAME(x24 + 0x18, 8) || (bit_at && !WALK_CLEAR_FRAME(bit_at, 1)) ||
+        !WALK_CLEAR_FRAME(x20, 8) || !WALK_CLEAR_FRAME(x21 + 0x60, 8) || !WALK_CLEAR_FRAME(t_lo, t_hi - t_lo))
+        return -S_ALIAS;
+#undef WALK_CLEAR
+#undef WALK_CLEAR_FRAME
+    /* ---- the triangle: v0, the two by the key's low bit, and v3 (a quad) or v0 again; the second swapped with the
+       third (or, for a quad, the fourth) when the scale mirrors */
+    const uint32_t flip = ld32(fr + 0x2c);
+    const __m128i qd = quad ? q40 : q30;
+    __m128i tb = qb, tc = qc, td = qd;
+    w->x[0] = w->material, w->x[1] = x1, w->x[8] = buf + 0x95c, w->x[9] = buf + 0x974, w->x[10] = buf, w->x[11] = 0;
+    w->x[12] = sp + 0x50, w->x[23] = w23, w->x[30] = 0x81a01514ull;
+    if (flip) {
+        const __m128i other = quad ? qd : qc;
+        w->x[9] = buf + (quad ? 0x974 : 0x968), w->x[10] = (uint32_t)_mm_cvtsi128_si32(_mm_shuffle_epi32(qb, 2));
+        w->x[11] = (uint64_t)_mm_cvtsi128_si64(qb), w->x[12] = (uint32_t)_mm_cvtsi128_si32(_mm_shuffle_epi32(other, 2));
+        tb = other;
+        if (quad) td = qb;
+        else tc = qb;
+    }
+    _mm_storeu_si128((__m128i *)w->tri[0], q30), _mm_storeu_si128((__m128i *)w->tri[1], tb);
+    _mm_storeu_si128((__m128i *)w->tri[2], tc), _mm_storeu_si128((__m128i *)w->tri[3], td);
+    setv(w->v[0], qd), setv(w->v[1], qb), setv(w->v[2], qc), setv(w->v[3], q30);
+    w->z = !quad, w->flags = flags, w->buf = buf, w->sp = sp;
+    return 1;
+}
+
+static void walk_apply(Ctx *c, const SolverWalk *w) {
+    if (w->decode) {
+        uint8_t *const fr = (uint8_t *)GP(w->sp);
+        memcpy(fr + 0x30, w->cache[0], 16), memcpy(fr + 0x40, w->cache[1], 16), memcpy(fr + 0x60, w->cache[2], 16);
+        memcpy(fr + 0x70, w->cache[3], 16), memcpy(fr + 0x80, w->cache[4], 16);
+    }
+    uint8_t *const b = (uint8_t *)GP(w->buf);
+    /* (the triangle: 16 bytes a vertex, each next vertex over the one before's fourth float; the last one its 12 bytes) */
+    memcpy(b + 0x950, w->tri[0], 16), memcpy(b + 0x95c, w->tri[1], 16), memcpy(b + 0x968, w->tri[2], 16);
+    memcpy(b + 0x974, w->tri[3], 12);
+    st16(b + 0x98c, w->flags), st16(b + 0x118, w->material);
+    HOS_WRITTEN(b + 0x118, 2);
+    HOS_WRITTEN(b + 0x950, 0x3e);
+    c->x[0] = w->x[0], c->x[1] = w->x[1], c->x[8] = w->x[8], c->x[9] = w->x[9], c->x[10] = w->x[10], c->x[11] = w->x[11];
+    c->x[12] = w->x[12], c->x[23] = w->x[23], c->x[30] = w->x[30];
+    if (w->xm & 1u << 13) c->x[13] = w->x[13], c->x[14] = w->x[14];
+    if (w->decode) {
+        c->x[15] = w->x[15], c->x[22] = w->x[22], c->x[24] = w->x[24], c->x[25] = w->x[25], c->x[26] = w->x[26], c->x[27] = w->x[27];
+        memcpy(c->vreg[4], w->v[4], 16);
+        if (w->vm & 1u << 5) memcpy(c->vreg[5], w->v[5], 16);
+    }
+    memcpy(c->vreg[0], w->v[0], 16), memcpy(c->vreg[1], w->v[1], 16), memcpy(c->vreg[2], w->v[2], 16), memcpy(c->vreg[3], w->v[3], 16);
+    c->n = 0, c->z = w->z, c->c = 0, c->v = 0;
+}
+
+/* check mode, at the label the body ends at: the lifted body's result against the answer made at its head */
+static void walk_compare(const Ctx *c, const SolverWalk *w) {
+    char what[96] = "";
+    const uint8_t *const fr = (const uint8_t *)GP(w->sp), *const b = (const uint8_t *)GP(w->buf);
+    for (uint32_t m = w->xm; m && !what[0]; m &= m - 1)
+        if (c->x[__builtin_ctz(m)] != w->x[__builtin_ctz(m)]) snprintf(what, sizeof what, "x%d", __builtin_ctz(m));
+    for (uint32_t m = w->vm; m && !what[0]; m &= m - 1)
+        if (memcmp(c->vreg[__builtin_ctz(m)], w->v[__builtin_ctz(m)], 16)) snprintf(what, sizeof what, "v%d", __builtin_ctz(m));
+    if (!what[0] && c->z != w->z) snprintf(what, sizeof what, "the Z flag");
+    if (!what[0] && w->decode && (memcmp(fr + 0x30, w->cache[0], 16) || memcmp(fr + 0x40, w->cache[1], 16) ||
+                                  memcmp(fr + 0x60, w->cache[2], 16) || memcmp(fr + 0x70, w->cache[3], 16) ||
+                                  memcmp(fr + 0x80, w->cache[4], 16)))
+        snprintf(what, sizeof what, "the quad's vertices in the frame");
+    if (!what[0] && ld16(b + 0x98c) != w->flags) snprintf(what, sizeof what, "the flags (%#x, host %#x)", ld16(b + 0x98c), w->flags);
+    if (!what[0] && ld16(b + 0x118) != w->material) snprintf(what, sizeof what, "the material (%#x, host %#x)", ld16(b + 0x118), w->material);
+    if (!what[0] && (memcmp(b + 0x950, w->tri[0], 12) || memcmp(b + 0x95c, w->tri[1], 12) || memcmp(b + 0x968, w->tri[2], 12) ||
+                     memcmp(b + 0x974, w->tri[3], 12)))
+        snprintf(what, sizeof what, "the triangle's vertices");
+    solver_local[K_WALK][S_CHECKED]++;
+    if (what[0]) solver_mismatch(K_WALK, what);
+}
+
+static _Thread_local struct { int has; SolverWalk w; } walk_kept;   /* (check mode: the head's answer, for the exit) */
+
+/* ---- tri: the triangle set-up f_80171a90(x0 = the collide work buffer, x1 = the triangle shape), a leaf --------------
+   Reads the triangle at x0+0x950 (A, B, C, D: 12 bytes each) and x0+0x980 (a u64), +0x988 (a float), +0x98c (the flags);
+   writes the shape's vertex array (at x1+0x38 + its offset: the four vertices, D = C when the flags' bit 10 is clear),
+   its vertex count [x1+0x3c] (4, or 3), two bytes 3 of the array at x1+0x50, the plane array (at x1+0x40 + its offset):
+   the plane, its negative, the plane, the plane; and [x1+0x1a] the flags, [x1+0x30] the u64, [x1+0x68] the float.
+   The plane: N = (B - A) x (C - A), d = -(A . N), both times 1 / sqrt(N . N) (times 0 when N . N has a zero exponent:
+   no division then); the 1 is the pair at 0x83eb0a30. Returns x1. */
+#define TRI_ONE 0x83eb0a30ull
+typedef struct {
+    uint64_t x0, x1, vert, plane, marks;
+    uint64_t x8, x10, x12;
+    uint64_t v[13][2];           /* v0-v7, v16-v20 */
+    uint64_t f980;
+    uint32_t f988;
+    uint16_t flags;
+    uint8_t n, quad;             /* NZCV = n 0 1 0 (a CMP with 0 of a nonzero offset) */
+    uint8_t verts[48], pl[16], npl[16];
+} SolverTri;
+
+static int tri_answer(const Ctx *c, SolverTri *t) {
+    if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+    const uint64_t x0 = c->x[0], x1 = c->x[1];
+    const uint8_t *const b = rd(x0 + 0x950, 0x3e), *const h = rd(x1 + 0x18, 0x54), *const one = rd(TRI_ONE, 8);
+    if (!b || !h || !one) return -S_RANGE;
+    const uint32_t ov = ld32(h + 0x20), op = ld32(h + 0x28), om = ld32(h + 0x38);
+    if (!ov || !op || !om) return -S_OTHER;   /* (an array at offset 0 is taken as address 0 by the game: left to it) */
+    const uint64_t vert = x1 + 0x38 + sx32(ov), plane = x1 + 0x40 + sx32(op), marks = x1 + 0x50 + sx32(om);
+    if (!rd(vert, 0x30) || !rd(plane, 0x40) || !rd(marks, 8)) return -S_RANGE;
+    /* nothing written is read after it: the three arrays apart from each other, from the buffer's words read late
+       (+0x980..0x98e) and from the shape's fields read late (+0x38, +0x50) or written (+0x1a, +0x30, +0x3c, +0x68) */
+    if (!apart(vert, 0x30, plane, 0x40) || !apart(vert, 0x30, marks, 8) || !apart(plane, 0x40, marks, 8) ||
+        !apart(vert, 0x30, x0 + 0x980, 0xe) || !apart(plane, 0x40, x0 + 0x980, 0xe) || !apart(marks, 8, x0 + 0x980, 0xe) ||
+        !apart(x1 + 0x18, 0x54, x0 + 0x980, 0xe))
+        return -S_ALIAS;
+    if (!apart(vert, 0x30, x1 + 0x18, 0x54) || !apart(plane, 0x40, x1 + 0x18, 0x54) || !apart(marks, 8, x1 + 0x18, 0x54)) {
+        static const uint8_t field[6][2] = {{0x1a, 2}, {0x30, 8}, {0x38, 4}, {0x3c, 4}, {0x50, 4}, {0x68, 4}};
+        for (int i = 0; i < 6; i++)
+            if (!apart(vert, 0x30, x1 + field[i][0], field[i][1]) || !apart(plane, 0x40, x1 + field[i][0], field[i][1]) ||
+                !apart(marks, 8, x1 + field[i][0], field[i][1]))
+                return -S_ALIAS;
+    }
+    const __m128 A = xyzz(b), B = xyzz(b + 12), C = xyzz(b + 24);
+    const __m128 E1 = _mm_sub_ps(B, A), E2 = _mm_sub_ps(C, A);
+    __m128i bad = _mm_or_si128(_mm_or_si128(cls_bad(A), cls_bad(B)), _mm_or_si128(cls_bad(C), _mm_or_si128(cls_bad(E1), cls_bad(E2))));
+    const __m128 m16 = _mm_mul_ps(E2, _mm_shuffle_ps(E1, E1, _MM_SHUFFLE(1, 0, 2, 1)));   /* E2 * E1.yzxy */
+    const __m128 m17 = _mm_mul_ps(E1, _mm_shuffle_ps(E2, E2, _MM_SHUFFLE(1, 0, 2, 1)));   /* E1 * E2.yzxy */
+    const __m128 Np = _mm_sub_ps(m17, m16);                                               /* (Nz, Nx, Ny, unused) */
+    const __m128 Nr = _mm_shuffle_ps(Np, Np, _MM_SHUFFLE(0, 3, 2, 1));                    /* (Nx, Ny, unused, Nz) */
+    bad = _mm_or_si128(bad, _mm_or_si128(cls_bad(m16), cls_bad(m17)));
+    bad = _mm_or_si128(bad, _mm_and_si128(cls_bad(Np), _mm_setr_epi32(-1, -1, -1, 0)));
+    const __m128 sq18 = lo2(_mm_mul_ps(Np, Np)), sq20 = lo2(_mm_mul_ps(Nr, Nr));          /* (Nz2, Nx2), (Nx2, Ny2) */
+    const __m128 sxy = _mm_add_ss(sq20, _mm_shuffle_ps(sq20, sq20, 1));                   /* Nx2 + Ny2 */
+    const __m128 len2 = _mm_add_ss(sxy, sq18);                                            /* (Nx2 + Ny2) + Nz2 */
+    bad = _mm_or_si128(bad, _mm_or_si128(_mm_or_si128(cls_bad(sq18), cls_bad(sq20)), _mm_or_si128(cls_bad(lo2(sxy)), cls_bad(lo2(len2)))));
+    __m128 inv = _mm_setzero_ps();
+    if (_mm_cvtsi128_si32(_mm_castps_si128(len2)) & 0x7f800000) {
+        const __m128 k = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)one));
+        const __m128 len = _mm_sqrt_ss(len2);
+        inv = _mm_div_ps(_mm_movelh_ps(k, k), _mm_shuffle_ps(len, len, 0));               /* (k0, k1, k0, k1) / len */
+        bad = _mm_or_si128(bad, _mm_or_si128(cls_bad(k), cls_bad(inv)));
+    }
+    __m128 v16 = _mm_movelh_ps(Nr, _mm_and_ps(Np, _mm_castsi128_ps(_mm_setr_epi32(-1, 0, 0, 0))));   /* (Nx, Ny, Nz, 0) */
+    const __m128 an = _mm_mul_ps(A, v16);                                                 /* (AxNx, AyNy, AzNz, Az * 0) */
+    const __m128 v19 = _mm_shuffle_ps(an, an, _MM_SHUFFLE(1, 0, 3, 2));
+    const __m128 dxy = _mm_add_ss(an, _mm_shuffle_ps(an, an, 1));                         /* AxNx + AyNy */
+    const __m128 dot = lo2(_mm_add_ps(v19, _mm_shuffle_ps(dxy, dxy, 0)));                 /* (AzNz + dxy, Az * 0 + dxy) */
+    bad = _mm_or_si128(bad, _mm_or_si128(cls_bad(an), _mm_or_si128(cls_bad(lo2(dxy)), cls_bad(dot))));
+    if (_mm_movemask_epi8(bad)) return -S_CLASS;
+    const __m128 sign = _mm_castsi128_ps(_mm_set1_epi32((int)0x80000000u));
+    const __m128 v6 = _mm_xor_ps(dot, sign);                                              /* FNEG, four lanes */
+    v16 = _mm_shuffle_ps(v16, _mm_shuffle_ps(v16, v6, _MM_SHUFFLE(0, 0, 2, 2)), _MM_SHUFFLE(2, 0, 1, 0));   /* lane 3 = -dot */
+    const __m128 pl = _mm_mul_ps(inv, v16), npl = _mm_xor_ps(pl, sign);
+    t->x0 = x0, t->x1 = x1, t->vert = vert, t->plane = plane, t->marks = marks;
+    t->flags = ld16(b + 0x3c), t->f980 = ld64(b + 0x30), t->f988 = ld32(b + 0x38);
+    t->quad = (t->flags >> 10) & 1;
+    memcpy(t->verts, b, 48);
+    if (!t->quad) memcpy(t->verts + 36, t->verts + 24, 12);
+    _mm_storeu_ps((float *)t->pl, pl), _mm_storeu_ps((float *)t->npl, npl);
+    t->x8 = t->quad ? x1 + 0x38 : vert, t->x10 = t->quad ? t->flags : ld32(b + 32), t->x12 = t->f980;
+    t->n = (t->quad ? om : ov) >> 31;
+    setv(t->v[0], _mm_cvtsi32_si128((int)t->f988)), setv(t->v[1], _mm_castps_si128(npl));
+    setv(t->v[2], _mm_cvtsi32_si128((int)ld32(b + 20))), setv(t->v[3], _mm_loadl_epi64((const __m128i *)(b + 12)));
+    setv(t->v[4], _mm_cvtsi32_si128((int)ld32(b + 32))), setv(t->v[5], _mm_loadl_epi64((const __m128i *)(b + 24)));
+    setv(t->v[6], _mm_castps_si128(v6)), setv(t->v[7], _mm_loadl_epi64((const __m128i *)(b + 36)));
+    setv(t->v[8], _mm_castps_si128(v16)), setv(t->v[9], _mm_cvtsi32_si128((int)ld32(b + 44)));
+    setv(t->v[10], _mm_castps_si128(inv)), setv(t->v[11], _mm_castps_si128(v19)), setv(t->v[12], _mm_castps_si128(sq20));
+    return 1;
+}
+
+static const uint8_t tri_vreg[13] = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20};
+
+static void tri_apply(Ctx *c, const SolverTri *t) {
+    uint8_t *const v = (uint8_t *)GP(t->vert), *const p = (uint8_t *)GP(t->plane), *const m = (uint8_t *)GP(t->marks),
+            *const s = (uint8_t *)GP(t->x1);
+    memcpy(v, t->verts, 48);
+    m[3] = 3, m[7] = 3;
+    memcpy(p, t->pl, 16), memcpy(p + 16, t->npl, 16), memcpy(p + 32, t->pl, 16), memcpy(p + 48, t->pl, 16);
+    st16(s + 0x1a, t->flags), st64(s + 0x30, t->f980), st32(s + 0x68, t->f988), st32(s + 0x3c, t->quad ? 4 : 3);
+    HOS_WRITTEN(v, 48);
+    HOS_WRITTEN(m + 3, 5);
+    HOS_WRITTEN(p, 64);
+    HOS_WRITTEN(s + 0x1a, 0x52);
+    c->x[0] = t->x1, c->x[8] = t->x8, c->x[9] = 3, c->x[10] = t->x10, c->x[11] = t->x1 + 0x50, c->x[12] = t->x12;
+    for (int i = 0; i < 13; i++) memcpy(c->vreg[tri_vreg[i]], t->v[i], 16);
+    c->n = t->n, c->z = 0, c->c = 1, c->v = 0;
+}
+
+/* check mode: the lifted routine's result against the answer made before it ran (NZCV left out: the lift keeps only the
+   flags a later instruction reads, and none is read after this leaf's last compare) */
+static void tri_compare(const Ctx *c, const SolverTri *t) {
+    char what[96] = "";
+    const uint8_t *const v = (const uint8_t *)GP(t->vert), *const p = (const uint8_t *)GP(t->plane),
+                  *const m = (const uint8_t *)GP(t->marks), *const s = (const uint8_t *)GP(t->x1);
+    if (c->x[0] != t->x1 || c->x[8] != t->x8 || c->x[9] != 3 || c->x[10] != t->x10 || c->x[11] != t->x1 + 0x50 || c->x[12] != t->x12)
+        snprintf(what, sizeof what, "an x register");
+    for (int i = 0; i < 13 && !what[0]; i++)
+        if (memcmp(c->vreg[tri_vreg[i]], t->v[i], 16)) snprintf(what, sizeof what, "v%d", tri_vreg[i]);
+    if (!what[0] && memcmp(v, t->verts, 48)) snprintf(what, sizeof what, "the shape's vertices");
+    if (!what[0] && (memcmp(p, t->pl, 16) || memcmp(p + 16, t->npl, 16) || memcmp(p + 32, t->pl, 16) || memcmp(p + 48, t->pl, 16)))
+        snprintf(what, sizeof what, "the shape's planes");
+    if (!what[0] && (m[3] != 3 || m[7] != 3 || ld16(s + 0x1a) != t->flags || ld64(s + 0x30) != t->f980 ||
+                     ld32(s + 0x68) != t->f988 || ld32(s + 0x3c) != (t->quad ? 4u : 3u)))
+        snprintf(what, sizeof what, "the shape's fields");
+    solver_local[K_TRI][S_CHECKED]++;
+    if (what[0]) solver_mismatch(K_TRI, what);
+}
+
+/* ---- quat: f_80168130(x0 = out, x1 = a quaternion x y z w), a leaf: the rotation matrix's three columns, four floats
+   each, at x0, x0+0x10, x0+0x20 --------------------------------------------------------------------------------------
+   With d = q + q, p = q * d, a = d * q.x, b = d * q.y, e = d * q.w (four lanes each, all computed):
+     [x0]      = ((1 - p.z) - b.y, a.y + e.z, a.z - e.y, b.z - e.x)
+     [x0+0x10] = (a.y - e.z, (1 - p.z) - a.x, b.z + e.x, a.z + e.y)
+     [x0+0x20] = (a.z + e.y, b.z - e.x, (1 - a.x) - b.y, 0)
+   (the game's own association and lanes, the fourth lanes included). It leaves v0-v7 and v16-v20 changed, no x
+   register and no flag. */
+typedef struct {
+    uint64_t out;
+    uint64_t v[13][2];           /* v0-v7, v16-v20 */
+    uint8_t m[48];
+} SolverQuat;
+static const uint8_t quat_vreg[13] = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20};
+
+static int quat_answer(const Ctx *c, SolverQuat *t) {
+    if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+    const uint64_t out = c->x[0];
+    const uint8_t *const qp = rd(c->x[1], 16);
+    if (!qp || !rd(out, 48)) return -S_RANGE;
+#define LANE(v, i) _mm_shuffle_ps((v), (v), (i))                 /* lane i in lane 0 */
+#define ALONE(v) _mm_move_ss(_mm_setzero_ps(), (v))              /* (lane 0, 0, 0, 0): what a scalar result leaves */
+    const __m128 q = ldps(qp), one = _mm_set_ss(1.0f), d = _mm_add_ps(q, q), p = _mm_mul_ps(q, d);
+    const __m128 a = _mm_mul_ps(d, LANE(q, 0x00)), b = _mm_mul_ps(d, LANE(q, 0x55)), e = _mm_mul_ps(d, LANE(q, 0xff));
+    const __m128 by = LANE(b, 1), ay = LANE(a, 1), ez = LANE(e, 2), az = LANE(a, 2), ey = LANE(e, 1), bz = LANE(b, 2);
+    const __m128 t1 = _mm_sub_ss(one, LANE(p, 2));                                    /* 1 - p.z */
+    const __m128 s20 = _mm_add_ss(ay, ez), s7 = _mm_sub_ss(ay, ez), s19 = _mm_add_ss(az, ey), s2 = _mm_sub_ss(az, ey);
+    const __m128 s17 = _mm_sub_ss(t1, by), t2 = _mm_sub_ss(t1, a);                    /* (1 - p.z) - b.y, (1 - p.z) - a.x */
+    const __m128 s1 = _mm_sub_ss(bz, e), s0 = _mm_add_ss(bz, e);                      /* b.z - e.x, b.z + e.x */
+    const __m128 t3 = _mm_sub_ss(one, a), s0b = _mm_sub_ss(t3, by);                   /* 1 - a.x, (1 - a.x) - b.y */
+    /* the operands: q, d whole; of the products the lanes a later operation reads; the two partial sums */
+    __m128i bad = _mm_or_si128(cls_bad(q), cls_bad(d));
+    bad = _mm_or_si128(bad, _mm_and_si128(cls_bad(p), _mm_setr_epi32(0, 0, -1, 0)));
+    bad = _mm_or_si128(bad, _mm_and_si128(_mm_or_si128(cls_bad(a), cls_bad(e)), _mm_setr_epi32(-1, -1, -1, 0)));
+    bad = _mm_or_si128(bad, _mm_and_si128(cls_bad(b), _mm_setr_epi32(0, -1, -1, 0)));
+    bad = _mm_or_si128(bad, _mm_or_si128(cls_bad(ALONE(t1)), cls_bad(ALONE(t3))));
+    if (_mm_movemask_epi8(bad)) return -S_CLASS;
+    const __m128 c0 = _mm_movelh_ps(_mm_unpacklo_ps(s17, s20), _mm_unpacklo_ps(s2, s1));
+    const __m128 c1 = _mm_movelh_ps(_mm_unpacklo_ps(s7, t2), _mm_unpacklo_ps(s0, s19));
+    const __m128 c2 = _mm_movelh_ps(_mm_unpacklo_ps(s19, s1), ALONE(s0b));
+    t->out = out;
+    _mm_storeu_ps((float *)t->m, c0), _mm_storeu_ps((float *)(t->m + 16), c1), _mm_storeu_ps((float *)(t->m + 32), c2);
+    setv(t->v[0], _mm_castps_si128(ALONE(s0b))), setv(t->v[1], _mm_castps_si128(ALONE(s1)));
+    setv(t->v[2], _mm_castps_si128(ALONE(s2))), setv(t->v[3], _mm_castps_si128(a));
+    setv(t->v[4], _mm_castps_si128(ALONE(bz))), setv(t->v[5], _mm_castps_si128(ALONE(ey)));
+    setv(t->v[6], _mm_castps_si128(ALONE(by))), setv(t->v[7], _mm_castps_si128(c1));
+    setv(t->v[8], _mm_castps_si128(one)), setv(t->v[9], _mm_castps_si128(c0)), setv(t->v[10], _mm_castps_si128(c2));
+    setv(t->v[11], _mm_castps_si128(ALONE(s19))), setv(t->v[12], _mm_castps_si128(ALONE(s20)));
+#undef LANE
+#undef ALONE
+    return 1;
+}
+#endif   /* SOLVER_HOST */
+
+/* ---- the splices' entries --------------------------------------------------------------------------------------------
+   walk, at f_81a012e0's label L_81a013a0: 1 = the body is done, go to L_81a015b0; 0 = run the lifted body.
+   walk's exit, at L_81a015b0: check mode's comparison.
+   tri, quat, first in their function: 1 = done, return; 0 = run the lifted function. */
+int hos_solver_81a012e0(Ctx *c) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode) return 0;
+    if (mode == SOLVER_CHECK) {
+        const int r = walk_answer(c, &walk_kept.w);
+        walk_kept.has = r > 0;
+        solver_count(K_WALK, r > 0 ? S_NATIVE : -r);
+        return 0;
+    }
+    SolverWalk w;
+    const int r = walk_answer(c, &w);
+    if (r <= 0) return solver_count(K_WALK, -r), 0;
+    walk_apply(c, &w);
+    solver_count(K_WALK, S_NATIVE);
+    return 1;
+#else
+    (void)c;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}
+
+void hos_solver_81a012e0_exit(Ctx *c) {
+#if SOLVER_HOST
+    if (__atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED) != SOLVER_CHECK || !walk_kept.has) return;
+    walk_kept.has = 0;
+    walk_compare(c, &walk_kept.w);
+#else
+    (void)c;
+#endif
+}
+
+#if SOLVER_HOST
+static _Thread_local int solver_inside;   /* (check mode: the lifted routine called from its own hook must not answer again) */
+#endif
+
+int hos_solver_80171a90(Ctx *c, A64Fn lifted) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode || solver_inside) return 0;
+    SolverTri t;
+    const int r = tri_answer(c, &t);
+    solver_count(K_TRI, r > 0 ? S_NATIVE : -r);
+    if (mode == SOLVER_CHECK) {
+        solver_inside = 1;
+        lifted(c);
+        solver_inside = 0;
+        if (r > 0) tri_compare(c, &t);
+        return 1;
+    }
+    if (r <= 0) return 0;
+    tri_apply(c, &t);
+    return 1;
+#else
+    (void)c, (void)lifted;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}
+
+int hos_solver_80168130(Ctx *c, A64Fn lifted) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode || solver_inside) return 0;
+    SolverQuat t;
+    const int r = quat_answer(c, &t);
+    solver_count(K_QUAT, r > 0 ? S_NATIVE : -r);
+    if (mode == SOLVER_CHECK) {
+        solver_inside = 1;
+        lifted(c);
+        solver_inside = 0;
+        if (r > 0) {
+            char what[32] = "";
+            for (int i = 0; i < 13 && !what[0]; i++)
+                if (memcmp(c->vreg[quat_vreg[i]], t.v[i], 16)) snprintf(what, sizeof what, "v%d", quat_vreg[i]);
+            if (!what[0] && memcmp(GP(t.out), t.m, 48)) snprintf(what, sizeof what, "the matrix");
+            solver_local[K_QUAT][S_CHECKED]++;
+            if (what[0]) solver_mismatch(K_QUAT, what);
+        }
+        return 1;
+    }
+    if (r <= 0) return 0;
+    memcpy(GP(t.out), t.m, 48);
+    HOS_WRITTEN(GP(t.out), 48);
+    for (int i = 0; i < 13; i++) memcpy(c->vreg[quat_vreg[i]], t.v[i], 16);
+    return 1;
+#else
+    (void)c, (void)lifted;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}

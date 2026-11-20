@@ -69,7 +69,7 @@ def build(cc, out):
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
-            "host/modapi/sourcemap.c",
+            "host/modapi/sourcemap.c", "host/modapi/watch.c", "host/mod_watch.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
             "third_party/miniz/miniz.c"]
@@ -2037,6 +2037,85 @@ def check_perms(exe, tmp, c):
     c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
 
 
+# ---- hot reload, every player's (host/modapi/watch.c over host/mod_watch.c): a real folder watched by the system's notices ----
+
+WATCHED = r"""
+import log from "longshot/log";
+log.info("start");
+"""
+
+
+def check_watch(exe, tmp, c):
+    """the watch over a temp folder, through the loader: a script mod's files changed reload it once (three writes, one
+    reload), a src/ edit and a mod.json edit do not (mod.json is the rescan's), a folder staged under a '.' name is told only
+    when it is moved into place, mods.json's edit is told, the co-op room's hold keeps a change until it lets go, nothing
+    wakes the thread while nothing changes; the walk (=poll) where no notices are, and =0 none; a mod added while the game
+    runs starts, and one removed stops"""
+    if os.name == "nt":
+        print("SKIP: check_watch drives the posix build (tests/modrt_test.c's commands)")
+        return
+    cache = tmp / "wgame" / "modcache"
+    cache.mkdir(parents=True)
+    mods = tmp / "wmods"
+    w = write_mod(mods / "local" / "w", WATCHED, {"id": "local/w", "permissions": []}, files={"src/x.ts": "x"}, imports=False)
+    lst = tmp / "wuser" / "mods.json"
+    lst.parent.mkdir()
+    lst.write_text('{"mods": []}\n')
+    boot = ["found %s local/w 0" % w, "listed local/w 1 - -", "resolve %s" % cache, "start", "watchstart %s %s" % (mods, lst),
+            "frames 2"]
+    q = ["sleep 800", "frames 3"]
+    lines = drive(exe, boot + ["watchstats", "sleep 1500", "watchstats",
+                               "append %s" % (w / "main.js"), "append %s" % (w / "main.js"), "append %s" % (w / "main.js")] + q +
+                  ["append %s" % (w / "src/x.ts")] + q + ["append %s" % (w / "mod.json")] + q +
+                  ["mkdirs %s" % (mods / ".adding-1" / "x"), "append %s" % (mods / ".adding-1" / "x" / "a.js")] + q +
+                  ["echo changes-staged", "rename %s %s" % (mods / ".adding-1", mods / "local" / "n")] + q +
+                  ["echo changes-moved", "append %s" % lst] + q +
+                  ["echo changes-list", "hothold 1", "append %s" % (w / "main.js")] + q + ["echo held", "hothold 0", "frames 3"],
+                  timeout=120)
+    text = "\n".join(lines)
+    stats = [l.split() for l in lines if l.startswith("watchstats ")]
+    c.true("watch: the mods folder and the list are watched by notices", stats and stats[0][1:3] == ["1", "1"], text)
+    c.true("watch: nothing wakes the thread while nothing changes (1.5 s)", len(stats) == 2 and stats[0][5] == stats[1][5],
+           "\n".join(" ".join(s) for s in stats))
+    reloads = [l for l in lines if "local/w: reloading (its files changed)" in l]
+    starts = mod_lines(lines, "local/w")
+    c.eq("watch: three writes reload once, src/ and mod.json none, the held change once let go", len(reloads), 2)
+    c.eq("watch: the mod started three times (the start, then two reloads)", starts, ["start", "start", "start"])
+
+    def between(a, b):
+        i = lines.index(a) if a else 0
+        return [l for l in lines[i:lines.index(b)] if l.startswith("changed ")]
+    c.eq("watch: mod.json's edit is the rescan's", [l for l in between(None, "changes-staged")], ["changed 0 1"])
+    c.eq("watch: a staged '.' folder is not told; moved into place, once", between("changes-staged", "changes-moved"),
+         ["changed 0 1"])
+    c.eq("watch: mods.json's edit is told", between("changes-moved", "changes-list"), ["changed 1 0"])
+    held = lines.index("held")
+    c.true("watch: while held, the change waits; let go, it applies",
+           not any("reloading" in l for l in lines[lines.index("changes-list"):held]) and
+           any("reloading (its files changed)" in l for l in lines[held:]), text)
+
+    # the walk where no notices are (=poll): two walks alike, then the reload; the list's change told
+    write_mod(mods / "local" / "w", WATCHED, {"id": "local/w", "permissions": []}, files={"src/x.ts": "x"}, imports=False)
+    lines = drive(exe, boot + ["watchstats", "append %s" % (w / "main.js"), "append %s" % lst, "sleep 4600", "frames 3"],
+                  env={"HOS_MODS_WATCH": "poll"}, timeout=60)
+    text = "\n".join(lines)
+    c.true("watch: =poll walks (no notices)", any(l.startswith("watchstats 0 0 ") for l in lines), text)
+    c.true("watch: =poll reloads a changed mod", any("local/w: reloading (its files changed)" in l for l in lines), text)
+    c.true("watch: =poll tells the list's change", "changed 1 0" in lines, text)
+    lines = drive(exe, boot, env={"HOS_MODS_WATCH": "0"})
+    c.true("watch: =0 watches nothing", "watchstart 0" in lines, "\n".join(lines))
+
+    # a mod found while the game runs: listed, started (its switch takes effect at once); removed: stopped
+    n = write_mod(mods / "local" / "n2", WATCHED, {"id": "local/n2", "permissions": []}, imports=False)
+    lines = drive(exe, boot + ["found %s local/n2 0" % n, "listed local/n2 1 - -", "added local/n2", "frames 3",
+                               "gone local/n2", "frames 3"])
+    text = "\n".join(lines)
+    c.true("watch: a script mod added while the game runs starts at once", "added 2" in lines and
+           mod_lines(lines, "local/n2") == ["start"], text)
+    c.true("watch: a mod removed while the game runs is stopped",
+           any("local/n2 its files were removed from the mods folder" in l for l in lines), text)
+
+
 # ---- a function with no result gives null (host/modapi/bindings.c from_value), as the fake game's does (lib/prelude.js) ----
 
 VOID_MAIN = 'log.info("void " + String(log.info("x")) + " " + typeof log.warn("y"));\n'
@@ -2699,7 +2778,8 @@ def main():
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
-                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):
+                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
+                      check_watch):
             if a.only and a.only not in check.__name__:
                 continue
             sub = tmp / check.__name__

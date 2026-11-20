@@ -568,22 +568,32 @@ int modinspect_define(ModRt *m, JSValueConst native);
 void modinspect_log(const char *id, int level, const char *line);
 #define MODINSPECT_LOG_LINES 50
 
-/* ---- dev mode (dev.c): dev.keep, the watched folders, the reloads ---- */
+/* ---- dev mode (dev.c): dev.keep and the overlay; hot reload (watch.c): the watched folders, the reloads ---- */
 
 /* HOS_MODS_DEV=1: dev mode (read once) */
 int modrt_dev_mode(void);
 /* What dev.keep returns: the value this instance holds under key when it has one (out freed and replaced), else out kept
    as this instance's (a new reference either way) */
 JSValue modrt_dev_kept(ModRt *m, JSValue out);
-/* At the acquire phase after the frame's events: each mod due for a reload (its folder changed, or asked) gets
-   dev.reloading, its kept values are taken, and it is stopped for a reload (m->reloading); the loader starts it again */
+/* The values a mod gave dev.keep taken as JSON for its next instance, as it is stopped for a reload (watch.c) */
+void modrt_dev_take_kept(ModRt *m);
+/* At the acquire phase after the frame's events: the reloads due (modrt_watch_reloads), and dev mode's own look */
 void modrt_dev_frame(void);
-/* A mod's folder to watch (dev mode, a folder mod), from its first start, and its entry (a top-level src/ or test/ that
-   holds the entry is watched too); NULL root stops watching it. In dev mode a mod stays watched after it stops or faults,
-   so its next change starts it again (modrt_rows_restart) */
-void modrt_dev_watch(const char *id, const char *root, const char *entry);
-/* A reload asked for (the dev overlay): 1 when the mod is watched */
+/* A reload asked for (the dev overlay, the inspector's Reload; dev mode only): 1 when the mod is watched */
 int modrt_dev_request(const char *id);
+/* (watch.c) Each mod due for a reload (its folder changed, or asked) gets dev.reloading, its kept values are taken, and it
+   is stopped for a reload (m->reloading); the loader starts it again. One that does not run (it failed or stopped) is
+   started again (modrt_rows_restart) */
+void modrt_watch_reloads(void);
+/* (watch.c) A script mod's folder watched (a folder mod, from its first start), and its entry (a top-level src/ or test/
+   that holds the entry is watched too); NULL root: no longer. A mod stays watched after it stops or faults, so its next
+   change starts it again. Registered in dev mode too with the watching off (HOS_MODS_WATCH=0: Shift+F8 still reloads) */
+void modrt_watch_script(const char *id, const char *root, const char *entry);
+/* (watch.c) A reload of this mod at the next frame (a package that changed, the dev overlay's key) */
+void modrt_watch_request(const char *id);
+/* (watch.c) 1 when the mod's folder is watched; every watched script mod's reload asked (Shift+F8) */
+int modrt_watch_has(const char *id);
+void modrt_watch_all(void);
 /* ---- the loader's side of a reload: a watched mod that does not run (it failed or stopped) set to start again at the next
    frame, its row back to pending: 1 when it was one (loader.c) */
 int modrt_rows_restart(const char *id);

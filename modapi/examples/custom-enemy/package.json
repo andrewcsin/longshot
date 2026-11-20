@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "longshot-mod build",
     "check": "longshot-mod check",
     "test": "longshot-mod test",
     "pack": "longshot-mod pack"
@@ -11,6 +10,6 @@
   "devDependencies": {
     "@longshot/api": "file:../../packages/api",
     "@longshot/mod-tools": "file:../../packages/mod-tools",
-    "typescript": "6.0.3"
+    "typescript": "7.0.2"
   }
 }

@@ -14,4 +14,4 @@ An example of a new item with a behaviour of its own ([docs/modding/content.md](
 behaves as a bomb (its fuse, its blast): what the game does with the copy is for a game run to show
 ([docs/dev/reference/actor-components.md](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm)).
 
-After changing `src/`, run `npm run build` here and commit `dist/` with it.
+There is nothing to build: the game compiles `src/` as it loads it, as the fake game does in the tests.

@@ -1149,7 +1149,7 @@ def check_rules_actors(exe, tmp, c):
          rules, ["rules 1", "rule dealt 2 - - - %d player 1 8" % fnv1a("Enemy_Octorok")])
     c.eq("actors: spawned (filtered by type), the list a frame's snapshots (frozen), died, removed (stale after)",
          [l for l in said[1:] if not l.startswith("filter")],
-         ["list 1 0 true - 0",
+         ["list 1 0 true -  0",   # (an empty list joins to "", between its two spaces)
           "spawned Enemy_Octorok 1.1 true", "octorok 1.1", "pair 1.1", "spawned Npc_Mido 2.1 true",
           "list 2 2 true true Enemy_Octorok:8/8:8:1.1,Npc_Mido:null/null:null:2.1 1",
           "died Enemy_Octorok",

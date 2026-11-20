@@ -36,6 +36,8 @@
 #define ANSWER_ACTORS 32        /* actors a hook is asked about a frame */
 #define ANSWER_CALL_NS 1000000LL   /* a hook's call: 1 ms */
 #define TEXT_CAP 64
+#define BONE_FRAMES 10          /* frames after a bind is made that its bone's resolution is logged */
+#define SITE_LOG_FRAMES 120     /* frames between the answer sites' counts in the log, while a table is up */
 
 static int holds(const ModRt *m, lsapi_permission p) { return m && !m->stopped && (m->granted >> p & 1u); }
 
@@ -46,6 +48,8 @@ typedef struct {
     int slot;                    /* host/game/attach.c's */
     uint32_t child_id, child_gen, parent_id, parent_gen;
     int ending;                  /* undone or asked to be: not this mod's any longer */
+    int made;                    /* frames since the game made it (the log's: made, then its bone) */
+    char what[GAME_ATTACH_BONE + 2 * GAME_ACTOR_TYPE + 8];   /* "<child> to <parent>'s <bone>", for the log */
 } Attachment;
 
 static Attachment att[GAME_ATTACH_SLOTS];
@@ -68,6 +72,15 @@ static void undo(Attachment *a) {
     if (a->ending) return;
     game_attach_unbind(a->slot);
     a->ending = 1;
+}
+
+#define TOLD_MAX 32   /* attach lines the log is given in a session (a mod asking each frame: not a line a frame) */
+static int told;
+/* Why an attach is false, in the log (a false says nothing more to the mod): the first TOLD_MAX */
+static void refused(const ModRt *m, const char *type, const char *why) {
+    if (told >= TOLD_MAX) return;
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: actors.attach of %s: false (%s)%s", m->id, type && type[0] ? type : "an actor",
+               why, ++told == TOLD_MAX ? "; later attach lines not logged" : "");
 }
 
 static int finite_within(double v, double limit) { return isfinite(v) && fabs(v) <= limit; }
@@ -135,11 +148,24 @@ lsapi_status lsapi_impl_actors_attach(lsapi_ctx *ctx, lsapi_handle child, lsapi_
         return LSAPI_E_NOT_AVAILABLE;
     }
     /* (now: in play, both listed and live, the child free of the game's own binds) */
-    if (!c || !pa || !in_play(ctx)) return LSAPI_OK;
-    Attachment *again = mine(m, child);   /* (attached by this mod already: its old bind cleared first, the same update) */
-    if (!again && (((c->have & GAME_ACTOR_LIFT) && GAME_LIFT_BOUND(c->lift)) || !game_attach_free(c->address)))
+    if (!c || !pa || !in_play(ctx)) {
+        refused(m, c ? c->type : NULL, !c ? "the child is not listed now" : !pa ? "the parent is not listed now" : "not in play");
         return LSAPI_OK;
-    if (!game_attach_parent_ok(pa->address)) return LSAPI_OK;
+    }
+    Attachment *again = mine(m, child);   /* (attached by this mod already: its old bind cleared first, the same update) */
+    char why[120];
+    if (!again && (c->have & GAME_ACTOR_LIFT) && GAME_LIFT_BOUND(c->lift)) {
+        refused(m, c->type, "its lifter holds it");
+        return LSAPI_OK;
+    }
+    if (!again && game_attach_why_not(c->address, why, sizeof why)) {
+        refused(m, c->type, why);
+        return LSAPI_OK;
+    }
+    if (!game_attach_parent_ok(pa->address)) {
+        refused(m, c->type, "the parent is not a live GameActor now");
+        return LSAPI_OK;
+    }
     int count = 0;
     for (int i = 0; i < natt; i++) count += att[i].mod == m && !att[i].ending;
     if (!again && count >= ATTACH_PER_MOD) {
@@ -161,8 +187,14 @@ lsapi_status lsapi_impl_actors_attach(lsapi_ctx *ctx, lsapi_handle child, lsapi_
     for (int row = 0; row < 3; row++) memcpy(ask.offset + 4 * row, rot + 3 * row, 12), ask.offset[4 * row + 3] = t[row];
     if (again) undo(again);
     const int slot = game_attach_bind(&ask);
-    if (!slot) return LSAPI_OK;   /* (no model bind on it now, or the request's cells could not be had) */
-    att[natt++] = (Attachment){m, slot, child.id, child.generation, parent.id, parent.generation, 0};
+    if (!slot) {   /* (no model bind on it now, or the request's cells could not be had) */
+        refused(m, c->type, "the game's side took no slot (no model bind now, or no memory for the request)");
+        return LSAPI_OK;
+    }
+    Attachment *a = &att[natt++];
+    *a = (Attachment){m, slot, child.id, child.generation, parent.id, parent.generation, 0, 0, {0}};
+    snprintf(a->what, sizeof a->what, "%s to %s's %s", c->type[0] ? c->type : "an actor", pa->type[0] ? pa->type : "actor",
+             ask.bone);
     *out = true;
     return LSAPI_OK;
 }
@@ -212,7 +244,8 @@ typedef struct {
 } Hook;
 
 static Hook hooks[HOOKS_MAX];
-static int nhooks, answering;   /* (answering: a table is published, or was last frame) */
+static int nhooks, answering;
+static const char *const game_query_names[GAME_QUERY_COUNT] = {"isDead", "isThrown", "isPutAway"};   /* (answering: a table is published, or was last frame) */
 
 static int query_of(lsapi_behaviour_query q) {
     return q == LSAPI_BEHAVIOUR_QUERY_IS_THROWN ? GAME_QUERY_THROWN : q == LSAPI_BEHAVIOUR_QUERY_IS_PUT_AWAY ? GAME_QUERY_PUT
@@ -319,6 +352,35 @@ static int ask(Hook *h, const GameActor *a, uint32_t *v) {
     return answered;
 }
 
+/* The log's view of the answers, so that a game run that saw no effect says where it stopped: each change of what the
+   hooks answered (hooks, actors asked about, answers, true ones, published), and, every SITE_LOG_FRAMES frames while a
+   table is up, what the query's site met (host/game/queries.c game_queries_counts: whether a tree asked it at all, and
+   of an answered actor) */
+static void answers_told(int q, int hooked, int asked, const GameQueryAnswer *got, int n, int published) {
+    static int last[GAME_QUERY_COUNT][5], lines, frames[GAME_QUERY_COUNT];
+    static GameQueryCounts sites[GAME_QUERY_COUNT];
+    int trues = 0;
+    for (int i = 0; i < n; i++) trues += got[i].value != 0;
+    const int now[5] = {hooked, asked, n, trues, published};
+    if (memcmp(now, last[q], sizeof now) && lines < TOLD_MAX) {
+        memcpy(last[q], now, sizeof now);
+        lines++;
+        hos_log_at(MODRT_LOG_INFO, "mods: answers: %s: %d hook(s) asked about %d actor(s): %d answered (%d true), %d "
+                   "published for the game's threads", game_query_names[q], hooked, asked, n, trues, published);
+    }
+    if (!n) return;
+    if (++frames[q] % SITE_LOG_FRAMES) return;
+    GameQueryCounts k;
+    game_queries_counts(q, &k);
+    if (!memcmp(&k, &sites[q], sizeof k) || lines >= TOLD_MAX) return;
+    sites[q] = k;
+    lines++;
+    hos_log_at(MODRT_LOG_INFO, "mods: answers: %s's site with a table up, since the start: reached %u times, its node's "
+               "actor unreadable %u, an answered actor %u (the mod's answer not the game's %u)%s", game_query_names[q],
+               k.reached, k.no_actor, k.found, k.changed,
+               !k.reached ? ": no tree asked this query" : !k.found ? ": no tree asked it of an answered actor" : "");
+}
+
 static void answers_frame(void) {
     if (!nhooks && !answering) return;   /* (no hook: one load) */
     /* (hooks whose subscription ended, or whose mod stopped or lost actors.write: gone) */
@@ -330,12 +392,13 @@ static void answers_frame(void) {
     static GameQueryAnswer got[GAME_QUERY_ANSWERS_MAX];
     int any = 0;
     for (int q = 0; q < GAME_QUERY_COUNT; q++) {
-        int n = 0;
+        int n = 0, hooked = 0, asked_all = 0;
         /* (the mods in load order, each one's hooks in the order it made them: the first answer for an actor stands) */
         for (int r = 0; r < modrt_nrunning; r++)
             for (int i = 0; i < nhooks; i++) {
                 Hook *h = &hooks[i];
                 if (h->mod != modrt_running[r] || h->query != q || h->mod->stopped) continue;
+                hooked++;
                 int asked = 0;
                 for (int j = 0, na = game_actors_count(); j < na && asked < ANSWER_ACTORS && n < GAME_QUERY_ANSWERS_MAX; j++) {
                     const GameActor *a = game_actors_at(j);
@@ -348,9 +411,11 @@ static void answers_frame(void) {
                     if (ask(h, a, &v)) got[n++] = (GameQueryAnswer){a->address, v};
                     if (h->mod->stopped) break;
                 }
+                asked_all += asked;
             }
-        game_queries_set(q, got, n);
+        const int published = game_queries_set(q, got, n);
         any |= n > 0;
+        answers_told(q, hooked, asked_all, got, n, published);
     }
     answering = any;
 }
@@ -373,6 +438,23 @@ void modrt_attach_frame(void) {
         if (a->mod && (a->mod->stopped || !holds(a->mod, LSAPI_PERM_ACTORS_WRITE))) undo(a), a->mod = NULL;
         GameAttachWhy why = GAME_ATTACH_WHY_NONE;
         const GameAttachState st = game_attach_poll(a->slot, &why);
+        if (st == GAME_ATTACH_MADE && a->mod && !a->ending) {
+            /* (made; then, BONE_FRAMES later, whether the parent's model found the bone: a name not one of its bones
+               leaves the child where it was, and only this line says so) */
+            if (!a->made++ && told < TOLD_MAX)
+                told++, hos_log_at(MODRT_LOG_INFO, "mods: %s: attached %s: the game's bind made", a->mod->id, a->what);
+            if (a->made == BONE_FRAMES && told < TOLD_MAX) {
+                const int bone = game_attach_bone_index(a->slot);
+                told++;
+                if (bone >= 0)
+                    hos_log_at(MODRT_LOG_INFO, "mods: %s: attached %s: the bone was found (index %d)", a->mod->id, a->what,
+                               bone);
+                else
+                    hos_log_at(MODRT_LOG_INFO, "mods: %s: attached %s: %s after %d frames", a->mod->id, a->what,
+                               bone == -1 ? "the bone is not resolved (0xffff: not a bone of the parent's model, or its calc "
+                                            "does not run)" : "the bind could not be read", BONE_FRAMES);
+            }
+        }
         if (st != GAME_ATTACH_ENDED && st != GAME_ATTACH_NONE) continue;
         if (a->mod && !a->ending && why != GAME_ATTACH_WHY_GONE)
             hos_log_at(MODRT_LOG_INFO, "mods: %s: an attachment ended (%s)", a->mod->id,

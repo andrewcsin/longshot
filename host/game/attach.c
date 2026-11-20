@@ -15,6 +15,7 @@
 #include "sites.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -118,6 +119,30 @@ int game_attach_free(uint64_t child) {
 }
 
 int game_attach_parent_ok(uint64_t parent) { return game_attach_features() && alive(parent, NULL, NULL); }
+
+const char *game_attach_why_not(uint64_t child, char *buf, size_t cap) {
+    if (!buf || !cap) return NULL;
+    uint64_t comps = 0, mb = 0, vtable = 0;
+    if (!game_attach_features()) snprintf(buf, cap, "this build has no model bind to make");
+    else if (!alive(child, NULL, NULL)) snprintf(buf, cap, "it is not a live GameActor now");
+    else if (!(comps = ptr_at(child, GAME_ACTOR_COMPONENTS_AT))) snprintf(buf, cap, "it has no components");
+    else if (!(mb = ptr_at(comps, GAME_MODELBIND_AT))) snprintf(buf, cap, "it has no ModelBind component (its components' +0x18 is 0)");
+    else if (!game_peek(mb, &vtable, 8) || vtable != GAME_MODELBIND_VTABLE)
+        snprintf(buf, cap, "its components' +0x18 is not a ModelBind (class %#llx)", (unsigned long long)vtable);
+    else if (u32_at(mb, GAME_MODELBIND_ID_AT, 0) != 0xffffffffu)
+        snprintf(buf, cap, "its ModelBind is bound already (to the actor of id %u)", u32_at(mb, GAME_MODELBIND_ID_AT, 0));
+    else return NULL;
+    return buf;
+}
+
+int game_attach_bone_index(int slot) {
+    const Slot *s = slot >= 1 && slot <= GAME_ATTACH_SLOTS ? &bind_slots[slot - 1] : NULL;
+    if (!s || __atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != S_MADE) return -2;
+    const uint64_t mb = model_bind(s->ask.child, NULL);
+    uint16_t bone = 0;
+    if (!mb || !game_peek_at(mb, GAME_MODELBIND_BONE_AT, &bone, 2)) return -2;
+    return bone == 0xffff ? -1 : bone;
+}
 
 /* ---- the child's update ---- */
 

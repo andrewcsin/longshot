@@ -782,6 +782,12 @@ int game_attach_free(uint64_t child) {
         if (attach_busy_at[i] == child) return 0;
     return 1;
 }
+const char *game_attach_why_not(uint64_t child, char *buf, size_t cap) {
+    if (game_attach_free(child)) return NULL;
+    snprintf(buf, cap, "its ModelBind is bound already (the script's attachbusy)");
+    return buf;
+}
+int game_attach_bone_index(int slot) { return slot >= 1 && slot <= GAME_ATTACH_SLOTS && aslots[slot].state == GAME_ATTACH_MADE ? 7 : -2; }
 int game_attach_parent_ok(uint64_t parent) { return parent != 0; }
 int game_attach_bind(const GameAttachAsk *a) {
     for (int i = 1; i <= GAME_ATTACH_SLOTS; i++)
@@ -830,6 +836,11 @@ int game_attach_busy(void) { return attach_used; }
 #include "game/queries.h"
 static char answers_last[GAME_QUERY_COUNT][512];
 unsigned game_queries_features(void) { return (1u << GAME_QUERY_COUNT) - 1; }
+void game_queries_counts(int query, GameQueryCounts *out) {
+    (void)query;
+    memset(out, 0, sizeof *out);
+    out->reached = 5, out->found = 2, out->changed = 1;
+}
 int game_queries_set(int query, const GameQueryAnswer *a, int n) {
     char line[512];
     int at = snprintf(line, sizeof line, "answers %d %d", query, n);

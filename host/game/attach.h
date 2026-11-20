@@ -37,6 +37,7 @@
    (docs/dev/reference/actors.md#attaching). */
 #ifndef LONGSHOT_GAME_ATTACH_H
 #define LONGSHOT_GAME_ATTACH_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define GAME_ATTACH_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
@@ -45,6 +46,7 @@
 #define GAME_MODELBIND_LINK_AT 0x70           /* its link to the parent ... */
 #define GAME_MODELBIND_HANDLE_AT 0x78         /* ... the parent's handle object */
 #define GAME_MODELBIND_ID_AT 0x80             /* ... the parent's id; 0xffffffff while nothing is bound */
+#define GAME_MODELBIND_BONE_AT 0x38           /* u16: the bone's index once the calc resolved its name; 0xffff not yet */
 #define GAME_MODELBIND_SET_FN 0x808b01e0ULL   /* (component, request): the bind, after a clear */
 #define GAME_MODELBIND_CLEAR_FN 0x80980340ULL /* (component): the clear */
 #define GAME_LINK_SET_FN 0x802dc440ULL        /* (link, actor, 0): an empty actor link pointed at an actor */
@@ -105,6 +107,11 @@ typedef struct {
 int game_attach_free(uint64_t child);
 /* Whether the actor can be a parent now: a GameActor whose handle object names it, not torn down. 1 or 0 */
 int game_attach_parent_ok(uint64_t parent);
+/* Why the actor cannot be bound now, in words (into buf), or NULL when it can (game_attach_free): for the log */
+const char *game_attach_why_not(uint64_t child, char *buf, size_t cap);
+/* A made bind's bone as the parent's model resolved it (the component's +0x38): its index, -1 while not resolved
+   (0xffff: the calc has not found a bone of that name, or not run yet), -2 when the slot is not made or unreadable */
+int game_attach_bone_index(int slot);
 /* Asks for a bind: the slot (1 to GAME_ATTACH_SLOTS), or 0 (no spawner build, a bad ask, no slot free) */
 int game_attach_bind(const GameAttachAsk *a);
 /* The slot's bind undone at the child's next update: cancelled when not made yet, cleared when it is (only if the

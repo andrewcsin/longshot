@@ -172,6 +172,19 @@ static void attach_cases(void) {
 
     Actor link = actor_new(0), pot = actor_new(1), oct = actor_new(1), rock = actor_new(1), bare = actor_new(0);
     CHECK(game_attach_free(pot.actor) && !game_attach_free(bare.actor) && game_attach_parent_ok(link.actor));
+    /* why one cannot be bound, for the log: NULL when it can */
+    char why_buf[120];
+    CHECK(!game_attach_why_not(pot.actor, why_buf, sizeof why_buf));
+    CHECK(game_attach_why_not(bare.actor, why_buf, sizeof why_buf) && strstr(why_buf, "no ModelBind component"));
+    w64(rock.components + GAME_MODELBIND_AT, rock.components + 0x100);   /* (another class there) */
+    CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "not a ModelBind"));
+    w64(rock.components + GAME_MODELBIND_AT, rock.mb);
+    w32(rock.mb + GAME_MODELBIND_ID_AT, 9);
+    CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "bound already"));
+    w32(rock.mb + GAME_MODELBIND_ID_AT, 0xffffffffu);
+    w32(rock.actor + GAME_ACTOR_STATE_AT, 8);
+    CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "not a live GameActor"));
+    w32(rock.actor + GAME_ACTOR_STATE_AT, 4);
     /* bad asks */
     GameAttachAsk q = ask_of(&pot, &link, "Head Bone", GAME_BIND_TRANS);
     CHECK(!game_attach_bind(&q));
@@ -199,6 +212,11 @@ static void attach_cases(void) {
     CHECK(req_type == GAME_BIND_TRANS && !strcmp(req_bone, "Weapon_R") && req_offset[3] == 0.5f && req_offset[7] == 0.25f &&
           req_offset[2] == 1 && req_offset[8] == -1);
     CHECK(state(s1, NULL) == GAME_ATTACH_MADE && r32(pot.mb + GAME_MODELBIND_ID_AT) == link.id);
+    /* its bone as the parent's model resolves it (the component's +0x38): 0xffff not yet, then its index */
+    memset(at(pot.mb + GAME_MODELBIND_BONE_AT, 2), 0xff, 2);
+    CHECK(game_attach_bone_index(s1) == -1 && game_attach_bone_index(s1 + 1) == -2 && game_attach_bone_index(0) == -2);
+    memset(at(pot.mb + GAME_MODELBIND_BONE_AT, 2), 0, 2), *(uint8_t *)at(pot.mb + GAME_MODELBIND_BONE_AT, 1) = 12;
+    CHECK(game_attach_bone_index(s1) == 12);
     update(&pot);   /* (taken once) */
     order("");
     game_attach_frame();
@@ -361,6 +379,12 @@ static void query_cases(void) {
     CHECK(hos_query_answer(&ctx, t, no, 1) == 1 && hos_query_answer(&ctx, t, no, 0) == 0);   /* (the game's own) */
     CHECK(hos_query_answer(&ctx, t, 0, 1) == 1 && hos_query_answer(&ctx, t, alloc(0x40), 0) == 0);   /* (no actor) */
     CHECK(hos_query_answer(&ctx, NULL, nk, 0) == 0);
+    /* what the site met, for the log: 6 calls with the table (2 without an actor), 2 of an answered actor, both changed */
+    GameQueryCounts k;
+    game_queries_counts(GAME_QUERY_DEAD, &k);
+    CHECK(k.reached == 6 && k.no_actor == 2 && k.found == 2 && k.changed == 2);
+    game_queries_counts(GAME_QUERY_THROWN, &k);
+    CHECK(k.reached == 0 && k.found == 0);
     CHECK(game_query_node_actor(nk) == keese.actor && game_query_node_actor(0) == 0);
     /* the same answers again: nothing published; another actor in the keese's memory: the game's answer */
     CHECK(game_queries_set(GAME_QUERY_DEAD, a, 4) == 2 && publishes == p0 + 1 && hos_query_dead_table == t);

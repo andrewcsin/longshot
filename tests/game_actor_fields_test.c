@@ -149,8 +149,9 @@ static void rotation_round_trips(void) {
 
 int main(void) {
     rotation_round_trips();
-    CHECK(game_actor_ptr_ok(HEAP) && !game_actor_ptr_ok(HEAP + 4) && !game_actor_ptr_ok(0xffffffffffffffffull) &&
-          !game_actor_ptr_ok(0xfffffffffffffff8ull) && !game_actor_ptr_ok(0x1000) && !game_actor_ptr_ok(0));
+    /* (the one check of a pointer plus an offset, flags.c's: a torn pointer's field wraps to no address) */
+    CHECK(game_guest_at(HEAP, 8, 8) && !game_guest_at(0xffffffffffffffffull, 8, 4) &&
+          !game_guest_at(0xfffffffffffffff8ull, 0x10, 4) && !game_guest_at(0x1000, 0, 8) && !game_guest_at(0, 8, 4));
     game_actors_watch(1);
 
     /* the fields: a character (controller, model), a physics object (rigid body, model, liftable), and one with none */

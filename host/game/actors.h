@@ -20,8 +20,8 @@
        below); the liftable's changes are the poll's lifted, thrown and dropped. docs/dev/reference/actors.md#the-actors-other-fields.
 
    Reads are bounded (game_peek) and checked (a name a word, a position finite and within 1e6 m, a rotation a rotation,
-   every pointer followed game_actor_ptr_ok's), as a deleted or half-built actor's memory may be read: never a crash, at
-   worst a value one frame late. Nothing runs with nothing watching: the site is
+   every pointer 8-aligned and offset with game_peek_at, game_guest_at for a write: flags.h), as a deleted or half-built
+   actor's memory may be read: never a crash, at worst a value one frame late. Nothing runs with nothing watching: the site is
    off and nothing is read until game_actors_watch(1) (parity gate 5). tests/test_game_actors.py checks the record and
    the poll over made-up guest memory (tests/game_actors_test.c). */
 #ifndef LONGSHOT_GAME_ACTORS_H
@@ -197,10 +197,6 @@ uint64_t game_actor_controller(uint64_t actor);
 uint64_t game_actor_body(uint64_t actor);
 /* Its model controller (GAME_ACTOR_MODEL_AT), or 0 */
 uint64_t game_actor_model(uint64_t actor);
-/* A guest pointer read from the game's memory that host code may follow: inside the guest window, above its first
-   megabyte (game_peek's floor) and 8-aligned. A half-built or torn actor's pointers are anything (0xffffffffffffffff
-   among them): every pointer the service follows is checked with this first, so no offset added to it can wrap */
-int game_actor_ptr_ok(uint64_t p);
 /* A rotation by yaw, pitch and roll (degrees) as the game's 3x3 (by rows): yaw about +y from +z toward +x, pitch up
    from level, roll about the forward axis; and back (0 when m is not a rotation). The convention:
    docs/modding/actors.md#rotation */

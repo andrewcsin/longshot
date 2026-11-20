@@ -26,6 +26,10 @@ int game_peek(uint64_t a, void *dst, size_t n);
    past 2^64 (a half-built or torn record's pointer, such as 0xFFFFFFFFFFFFFFFF, whose field would wrap to a low address),
    never read. Every pointer a walk of the game's records takes from guest memory is offset with this */
 int game_peek_at(uint64_t base, uint64_t off, void *dst, size_t n);
+/* The host pointer of the n guest bytes at base + off, for a write there (host/game/actors.c's): NULL when the sum would
+   wrap, lies in the null pointer's page (below 1 MB) or leaves the guest window, as game_peek_at refuses them. The one
+   check every pointer-plus-offset of the game services goes through (game_peek_at copies from it) */
+void *game_guest_at(uint64_t base, uint64_t off, size_t n);
 
 /* the hash a flag is named by, of the n bytes at name */
 uint32_t game_flag_hash(const char *name, size_t n);

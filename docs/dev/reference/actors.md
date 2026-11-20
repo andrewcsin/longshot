@@ -235,9 +235,10 @@ and a fuse read are left for a spike on that query.
 ### Torn and half-built actors
 
 The notes' only crash was a scan meeting an actor mid-construction or teardown, with garbage names and component
-pointers of `0xffffffffffffffff`. The service follows no pointer it has not checked with `game_actor_ptr_ok` (inside the
-guest window, above its first megabyte, 8-aligned: the pointer alone is compared, never a pointer plus a size, so no
-field offset can wrap past the end), and every read is `game_peek` (bounded the same way). An earlier write path checked
+pointers of `0xffffffffffffffff`. The service follows only 8-aligned pointers, and every field of one is read with `game_peek_at`
+(or written through `game_guest_at`, both `host/game/flags.c`'s): the pointer plus the offset is refused when the sum
+would wrap past 2^64, lies below the guest's first megabyte or leaves the guest window, so a torn pointer's field is
+never read at a low address. An earlier write path checked
 only that the life parameter's pointer was not 0 before writing at it plus 8: a torn `0xffff...` pointer would have
 written near guest address 0; it is checked now. Names stay a word of letters, digits and `_`, or unread.
 `tests/game_actor_fields_test.c` lists such actors and queues a write to one.

@@ -21,14 +21,17 @@ const GameFlagLayout game_flag_layout[GAME_FLAG_KINDS] = {
 
 /* (flags.h) */
 int game_peek(uint64_t a, void *dst, size_t n) {
-    const void *p = a >= 0x100000 ? hos_guest_range(a, n) : NULL;
+    return game_peek_at(a, 0, dst, n);
+}
+void *game_guest_at(uint64_t base, uint64_t off, size_t n) {
+    if (off > UINT64_MAX - base) return NULL;   /* (base + off would wrap: never p + off <= end, which wraps too) */
+    return base + off >= 0x100000 ? hos_guest_range(base + off, n) : NULL;
+}
+int game_peek_at(uint64_t base, uint64_t off, void *dst, size_t n) {
+    const void *p = game_guest_at(base, off, n);
     if (!p) return 0;
     memcpy(dst, p, n);
     return 1;
-}
-int game_peek_at(uint64_t base, uint64_t off, void *dst, size_t n) {
-    if (off > UINT64_MAX - base) return 0;   /* (base + off would wrap: never p + off <= end, which wraps too) */
-    return game_peek(base + off, dst, n);
 }
 static uint64_t flag_u64(uint64_t a) {
     uint64_t v = 0;

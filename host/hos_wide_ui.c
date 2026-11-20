@@ -73,7 +73,7 @@ static volatile float ui_ex, ui_ey, ui_wx = 1.0f, ui_fit = 1.0f;
 /* The menus on a wider screen with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS): their layouts are placed as the
    HUD's, ui_mex canvas units a side pane moves out (the screen's whole extra half width), ui_mwx a spanning pane's width factor */
 static volatile float ui_mex, ui_mwx = 1.0f;
-static volatile int ui_menus;
+static volatile int ui_menus, ui_overlay;   /* (ui_overlay: the system overlay's layout planned as a menu's) */
 static volatile int ui_world;   /* (the frames draw the world: not a menu's, the map page's, a loading screen's or a movie's; HOS_OPT_WORLD_DRAWN) */
 /* (the loading fade's pane that spans its canvas, drawn the whole picture: ui_fill_x wider (a wider screen, its layout in the
    middle 16:9), ui_fill_y taller (a narrower one, its layout at the HUD's size). Longshot #82,
@@ -300,7 +300,7 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
     /* (the system overlay: its screen is kept whole, but with the menus placed (Extended) it is squeezed and its layout, the system
        menus' header and buttons and the item quick select's background, is planned as a menu's) */
     n->whole = (uint8_t)(n->lkind == LK_WHOLE || guest_in(lname, FULL_LAYOUTS, COUNT(FULL_LAYOUTS)) ||
-                         (!ui_menus && guest_is(lname, "SystemOverlay_00")));
+                         (!ui_overlay && guest_is(lname, "SystemOverlay_00")));
     n->fade = (uint8_t)guest_is(lname, "LoadingFade_00");
     for (int i = 0; i < COUNT(RULES) && pname; i++)
         if (guest_is(lname, RULES[i].layout) && guest_is(pname, RULES[i].pane)) n->rule = RULES[i].rule;
@@ -680,14 +680,14 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 void hos_wide_ui_tick(void) {
     static const char *env;
-    static int looked;
-    static float hud_max, hud_full, last[10];
+    static int looked, keep_forced;
+    static float hud_max, hud_full, last[11];
     if (!looked) {
-        looked = 1, env = getenv("HOS_WIDE_UI");
+        looked = 1, env = getenv("HOS_WIDE_UI"), keep_forced = getenv("HOS_WIDE_KEEP") != NULL;
         const char *e = getenv("HOS_WIDE_UI_LOG");
         log_each = e ? atoi(e) : 0;
         hud_max = env_ratio("HOS_HUD_MAX_RATIO", HUD_MAX), hud_full = env_ratio("HOS_HUD_FULL_RATIO", HUD_FULL);
-        for (int i = 0; i < 10; i++) last[i] = NAN;
+        for (int i = 0; i < 11; i++) last[i] = NAN;
     }
     const float r = hos_wide_ratio;
     /* (the HUD's moves: HOS_WIDE_UI when set, else the Insert menu's HUD layout, read at each present so a change shows at
@@ -704,21 +704,23 @@ void hos_wide_ui_tick(void) {
         qx = k * GAME / r, qy = k, fit = r / GAME / k;
         if (hud) ex = CANVAS_HALF * (r / (k * GAME) - 1.0f), ey = CANVAS_HALF_Y * (1.0f / k - 1.0f);
     }
-    /* (the Ultrawide menus row at Extended, on a wider screen: the menus placed as the HUD is, by the whole extra width) */
-    ui_world = rx_option(HOS_OPT_WORLD_DRAWN, 0);   /* (unanswered: not drawn, the map page as before) */
-    const int menus = r > GAME * 1.001f && rx_option(HOS_OPT_WIDE_MENUS, 0) == HOS_WIDE_MENUS_EXTENDED && !(env && *env && env_value_off(env));
+    /* (the Ultrawide menus row at Extended, on a wider screen: the menus placed as the HUD is, by the whole extra width;
+       HOS_WIDE_UI is about the HUD's moves only) */
+    const int menus = r > GAME * 1.001f && rx_option(HOS_OPT_WIDE_MENUS, 0) == HOS_WIDE_MENUS_EXTENDED;
     const float mex = menus ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f;
-    /* (bit 4, the system overlay's screen, is squeezed with the others where the menus are placed) */
+    /* (bit 4, the system overlay's screen, is squeezed with the others where the menus are placed; a mask forced by
+       HOS_WIDE_KEEP stands, and the overlay's layout is planned as its bit 4 says) */
     extern volatile uint32_t hos_wide_keep_mask;
-    if (menus) hos_wide_keep_mask &= ~0x10u;
+    if (menus && !keep_forced) hos_wide_keep_mask &= ~0x10u;
+    const int overlay = menus && !(hos_wide_keep_mask & 0x10u);
     hos_ui_qx = qx, hos_ui_qy = qy;
     const float fill_x = qx > 0.0f && qx < 1.0f ? 1.0f / qx : 1.0f, fill_y = qy > 0.0f && qy < 1.0f ? 1.0f / qy : 1.0f;
     /* (bit 3: the loading fade's screen kept whole, the Full width row) */
     const int fade_free = !(hos_wide_keep_mask & 8u);
     const int on = ex != 0.0f || ey != 0.0f || fit != 1.0f || fill_x != 1.0f || fill_y != 1.0f || menus;
-    const float now[10] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)menus, mex};
+    const float now[11] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)menus, mex, (float)overlay};
     if (memcmp(now, last, sizeof now)) {
-        ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_mex = mex, ui_mwx = 1.0f + mex / CANVAS_HALF, ui_menus = menus, ui_on = on;
+        ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_mex = mex, ui_mwx = 1.0f + mex / CANVAS_HALF, ui_menus = menus, ui_overlay = overlay, ui_on = on;
         fade_planned = fade_free, fade_icon_planned = fade_free && r > 0.0f && r < GAME * 0.999f;   /* (narrower only) */
         for (int i = 0; i < NODES; i++) {   /* (the lists' own widths back to the game's) */
             const Node *n = &nodes[i];

@@ -12,6 +12,7 @@ marks every pane to remake its transform.
 python -I -B tests/test_wide_ui.py [--cc gcc]
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -101,7 +102,37 @@ static float drawn_width(uint64_t p) {
     memcpy(&out, c.vreg[0], 4);
     return out;
 }
-int main(void) {
+/* a run with a switch set (the planner reads them once): Extended on 3440x1440, the row's Centred mask handed in.
+   "hud-off", HOS_WIDE_UI=0: the HUD stays, the menus are placed all the same. "keep", HOS_WIDE_KEEP set: the mask stands,
+   and the system overlay, kept whole by its bit 4, is the game's */
+static int switch_case(const char *which) {
+    const int keep = !strcmp(which, "keep");
+    layout_named(STATUS, "PlayerStatus_00"), layout_named(BASE + 0x4400, "Test_Menu_00"), layout_named(BASE + 0x4a00, "SystemOverlay_00");
+    hos_wide_squeeze = (16.0f / 9.0f) / (3440.0f / 1440.0f), hos_wide_ratio = 3440.0f / 1440.0f;
+    const float extra = 1920.0f * (1.0f / hos_wide_squeeze - 1.0f);
+    const uint64_t sroot = pane_in(STATUS, 20, "RootPane", 0, 0, 1, 0), gauge = pane_in(STATUS, 22, "Pa_HeartGauge_00", -1140, 1300, 1, 6),
+                   mroot = pane_in(BASE + 0x4400, 30, "RootPane", 0, 0, 1, 0), mleft = pane_in(BASE + 0x4400, 31, "P_Column_00", -1920, 400, 0, 1),
+                   oroot = pane_in(BASE + 0x4a00, 44, "RootPane", 0, 0, 1, 0), oback = pane_in(BASE + 0x4a00, 45, "N_Back_00", 1626, 240, 1, 1);
+    fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;
+    for (int i = 0; i < 4; i++) {
+        hos_wide_keep_mask = 0x15;
+        hos_wide_ui_tick();
+        place(sroot, 0, 0); place(gauge, sroot, -1140); place(mroot, 0, 0); place(mleft, mroot, -1920);
+        place(oroot, 0, 0); place(oback, oroot, 1626);
+    }
+    CHECK(near(getf(mleft + 0x4c), -1920 - extra));
+    if (keep) {
+        CHECK(hos_wide_keep_mask == 0x15 && getf(oback + 0x4c) == 1626);
+        CHECK(near(getf(gauge + 0x4c), -1140 - extra));
+    } else {
+        CHECK(getf(gauge + 0x4c) == -1140);
+        CHECK(!(hos_wide_keep_mask & 0x10u) && near(getf(oback + 0x4c), 1626 + extra));
+    }
+    printf("ok: %s\n", which);
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc > 1) return switch_case(argv[1]);
     /* (Talk_00, one of the HUD's layouts, for the planner's general cases; Test_Menu_00 a menu's, never moved) */
     layout_named(LAYOUT, "Talk_00"), layout_named(WORLD, "Pointer_00"), layout_named(STATUS, "PlayerStatus_00");
     hos_wide_squeeze = (16.0f / 9.0f) / (3440.0f / 1440.0f);   /* (3440x1440) */
@@ -339,9 +370,11 @@ def main():
         cc = subprocess.run([a.cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c), "-lm"],
                             capture_output=True, text=True)
         check(cc.returncode == 0, "fixture did not compile:\n" + cc.stdout + cc.stderr)
-        run = subprocess.run([str(exe)], capture_output=True, text=True)
-        check(run.returncode == 0, "fixture failed:\n" + run.stdout + run.stderr)
-        print(run.stdout.strip())
+        env = {k: v for k, v in os.environ.items() if k not in ("HOS_WIDE_UI", "HOS_WIDE_KEEP")}
+        for case, extra in (((), {}), (("hud-off",), {"HOS_WIDE_UI": "0"}), (("keep",), {"HOS_WIDE_KEEP": "15"})):
+            run = subprocess.run([str(exe), *case], capture_output=True, text=True, env={**env, **extra})
+            check(run.returncode == 0, "fixture %s failed:\n" % " ".join(case) + run.stdout + run.stderr)
+            print(run.stdout.strip())
 
 
 if __name__ == "__main__":

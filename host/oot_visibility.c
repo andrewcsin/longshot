@@ -149,7 +149,15 @@ int hos_vis_80029240(Ctx *c, A64Fn lifted) {
 
 /* ---- f_808226e0 ---- */
 static void *occ_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
-static void occ_mark(void *p, uint64_t n, void *ctx) { (void)ctx, HOS_WRITTEN(p, (size_t)n); }
+static void occ_mark(void *p, uint64_t n, void *ctx) {
+    uint64_t a = (uint64_t)((uint8_t *)p - A64_MEM);
+    (void)ctx;
+    while (n) {
+        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
+        A64_MARK(a, k);
+        a += k, n -= k;
+    }
+}
 
 /* (check mode: the regions the host wrote, kept to compare with the lifted routine's) */
 typedef struct OccRegion { uint8_t *p; uint64_t len; uint8_t *mine; } OccRegion;

@@ -623,6 +623,10 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
     for (int a = 0; a < k; a++) snap_n += reg[a].w ? reg[a].n : 0;
     uint8_t *snap = (uint8_t *)malloc((size_t)snap_n);
     if (!snap) return VIS_OCC_RANGE;
+    const uint64_t tbytes = i_t >= 0 ? reg[i_t].n : 0;
+    const size_t ntpages = (size_t)((tbytes + 0xfff) >> 12);
+    uint8_t *tpages = ntpages ? (uint8_t *)calloc(ntpages, 1) : 0;
+    if (ntpages && !tpages) { free(snap); return VIS_OCC_RANGE; }
     for (uint64_t a = 0, at = 0; a < (uint64_t)k; a++)
         if (reg[a].w) memcpy(snap + at, reg[a].p, (size_t)reg[a].n), at += reg[a].n;
     unsigned bad = 0;
@@ -644,6 +648,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
         const uint32_t cnt = (uint32_t)ld16(L) * (uint32_t)ld16(L + 2);
         for (uint64_t i = 0; i < cnt; i++) {
             uint8_t *t = T + 12 * (i < tcap ? i : 0);
+            tpages[(size_t)(t - T) >> 12] = 1;
             t[8] = 0;
             st64(t, 0xbf800000bf800000ull);
         }
@@ -862,6 +867,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
                         uint32_t ti = ((uint32_t)r >> 1) * ld16(L) + ((uint32_t)c >> 1);
                         ti = ti < tc ? ti : 0;
                         uint8_t *t = T + 12 * (uint64_t)ti;
+                        tpages[(size_t)(t - T) >> 12] = 1;
                         const float t0 = ldf(t), t1 = ldf(t + 4);
                         f_cmp(&bad, t0, 0.0f), f_cmp(&bad, t1, 0.0f), f_cmp(&bad, t0, d), f_cmp(&bad, t1, d);
                         if (bad) goto decline;
@@ -900,6 +906,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
                             uint32_t di = dbase + ((uint32_t)x >> 1);
                             di = di < tc ? di : 0;
                             uint8_t *dt = T + 12 * (uint64_t)di;
+                            tpages[(size_t)(dt - T) >> 12] = 1;
                             if (!((y | (uint32_t)x) & 1)) dt[8] = 0, st64(dt, 0xbf800000bf800000ull);
                             const uint8_t *st = T + 12 * (si < tc ? si : 0);
                             const float s0 = ldf(st);
@@ -928,16 +935,37 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
         O[0x6da] = (uint8_t)((top < lv ? top : lv) - 1);
         if (O[1] & 1) goto decline;   /* (the cycle counter's path at the end: left to the game) */
     }
-    for (int a = 0; a < k; a++)
-        if (reg[a].w && written) written(reg[a].p, reg[a].n, wctx);
+    if (written) {
+        /* Exactly the successful path's stores. The old code reported every writable allocation at capacity, including
+           unused plane records, tiles and bounds. */
+        written(O + 0x288, 0x262, wctx);
+        written(O + 0x518, 0x5c, wctx), written(O + 0x58c, 0x10, wctx);
+        written(O + 0x5c8, 0x5c, wctx), written(O + 0x63c, 0x10, wctx);
+        written(O + 0x690, 0x19, wctx), written(O + 0x6da, 1, wctx);
+        const int32_t pn[4] = {(int32_t)ld32(O + 0x510), (int32_t)ld32(O + 0x514),
+                               (int32_t)ld32(O + 0x5c0), (int32_t)ld32(O + 0x5c4)};
+        const uint32_t pc[4] = {c1cap, r1cap, c2cap, r2cap};
+        for (int a = 0; a < 4; a++)
+            if (pn[a] > 0) {
+                const uint64_t used = pc[a] ? ((uint64_t)pn[a] < pc[a] ? (uint64_t)pn[a] : pc[a]) : 1;
+                written(reg[I_C1 + a].p, 0x30 * used, wctx);
+            }
+        if (ncells >= 1) written(G, 8 * (uint64_t)(uint32_t)ncells, wctx);
+        for (size_t a = 0; a < ntpages; a++)
+            if (tpages[a]) written(T + (a << 12), tbytes - (a << 12) < 0x1000 ? tbytes - (a << 12) : 0x1000, wctx);
+        if ((bounds_fill || bounds_store) && nocc >= 1) {
+            const uint64_t used = bcap ? ((uint64_t)(uint32_t)nocc < bcap ? (uint64_t)(uint32_t)nocc : bcap) : 1;
+            written(B, 32 * used, wctx);
+        }
+    }
     if (restore)
         for (uint64_t a = 0, at = 0; a < (uint64_t)k; a++)
             if (reg[a].w) memcpy(reg[a].p, snap + at, (size_t)reg[a].n), at += reg[a].n;
-    free(snap);
+    free(tpages), free(snap);
     return VIS_OCC_OK;
 decline:
     for (uint64_t a = 0, at = 0; a < (uint64_t)k; a++)
         if (reg[a].w) memcpy(reg[a].p, snap + at, (size_t)reg[a].n), at += reg[a].n;
-    free(snap);
+    free(tpages), free(snap);
     return VIS_OCC_CLASS;
 }

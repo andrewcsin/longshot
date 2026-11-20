@@ -72,6 +72,8 @@ extern char hos_main_build_id[];
 void hos_log(const char *fmt, ...);
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
+#define A64_MEM window
+#define A64_MARK(a, n) test_written(window + (uint64_t)(a), (size_t)(n))
 @GATE@
 '''
 
@@ -482,6 +484,7 @@ static void empty_scene_on(void) {
     for (int i = 8; i <= 15; i++) CHECK(c.vreg[i][0] == keep.vreg[i][0] && c.vreg[i][1] == 0);
     for (int i = 0; i < 32; i++) CHECK(c.x[i] == keep.x[i]);
     CHECK(marks[G >> 12] && marks[O >> 12] && marks[T >> 12]);
+    CHECK(!marks[C1 >> 12] && !marks[B >> 12]);   /* no stores to the zero-count plane array or bounds capacity */
     puts("PASS: on: an empty scene gives the game's result worked out by hand (cells, counts, bounds, tiles, top level), "
          "v8..v15's upper halves cleared, the pages marked");
     scene(0x21), c = ctx();

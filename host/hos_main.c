@@ -2006,9 +2006,11 @@ static DWORD WINAPI mod_tests_quit_thread(LPVOID unused) {
     (void)unused;
     void rx_close_asked(void);     /* (rx_backend.c) */
     void hos_close_finish(void);   /* (hos_relaunch.c) */
+    void hos_crash_clean_end(void);   /* (a test run's end is a normal exit, not a crash: host/hos_crash_record.c) */
     rx_close_asked();
     hos_log("mod tests: the run is over: exiting with %d", mod_tests_exit);
     hos_close_finish();
+    hos_crash_clean_end();
     ExitProcess((UINT)mod_tests_exit);
     return 0;
 }
@@ -2016,7 +2018,11 @@ static void mod_tests_quit(int code) {
     mod_tests_exit = code;
     HANDLE t = CreateThread(NULL, 0, mod_tests_quit_thread, NULL, 0, NULL);
     if (t) CloseHandle(t);
-    else ExitProcess((UINT)code);
+    else {
+        void hos_crash_clean_end(void);
+        hos_crash_clean_end();
+        ExitProcess((UINT)code);
+    }
 }
 static void mod_tests_args(int argc, char **argv) {
     static int done;

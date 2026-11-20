@@ -88,7 +88,8 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);"],
-        "hos_main.c": ["ExitProcess(result);"],
+        "hos_main.c": ["ExitProcess((UINT)mod_tests_exit);", "ExitProcess((UINT)code);",   # the game's test mode's end
+                       "ExitProcess(result);"],
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end

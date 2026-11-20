@@ -52,7 +52,9 @@ For script mod authors:
 - [Workers](workers.md): heavy work on a thread of its own, by messages.
 - [Screen effects](gfx.md): a mod's own GLSL fragment shader over the picture (`longshot/gfx`), before or after the
   upscaler: the template, `longshot-mod shaders`, the points, the GPU time budget and the permission `gfx.shader`.
-- [The example mods](examples.md): nineteen examples with their tests, eight in TypeScript, from
+- [Unsafe mods](unsafe.md): the game's memory by address (`longshot/memory`), its files (`longshot/romfs`) and a mod's
+  own hook sites (`sites.toml`, `longshot/hooks`), marked Unsafe, for players and authors.
+- [The example mods](examples.md): twenty examples with their tests, eight in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that calls it, a
   WebSocket client, a worker, a TSX HUD, and test mods that break every rule.
 

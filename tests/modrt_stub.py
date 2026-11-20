@@ -14,6 +14,13 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     (void)id; (void)enabled; (void)version_json; (void)granted_json;
 }
 void modrt_resolve(const char *cache_dir) { (void)cache_dir; }
+void modrt_hold(const char *id, const char *why) { (void)id; (void)why; }
+int modrt_sites_read(const char *path) { (void)path; return 0; }
+int modrt_sites_built(const char *id, const char *hash, char *why, size_t cap) {
+    (void)id; (void)hash;
+    if (cap) why[0] = 0;
+    return 1;
+}
 int modrt_loads(const char *id) { (void)id; return 0; }
 void modrt_start(void) {}
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {

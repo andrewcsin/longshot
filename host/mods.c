@@ -149,6 +149,10 @@ typedef struct {
     int package;                            /* (longshot) a manifest mod that is a .lsmod or .zip file */
     int system, required;                   /* (longshot) a system mod (system_mods/, host/modapi/system.c): first in the
                                                list, never moved; required: never off (docs/modding/system-mods.md) */
+    /* (longshot, the unsafe tier: nx2/mod_sites.py) a manifest mod folder with its own hook sites (sites.toml): its code, hashed
+       and accepted as an ExeFS patch is, and built into the game; held back whole while the game is not built with it */
+    int sites;
+    int sites_waiting;                      /* on and accepted, and the game is not built with its sites as they are now */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -420,6 +424,11 @@ static void find_mods(const char *dir, const char *name, int depth) {
         m->exefs = (has_exefs && !mod_json) || is_set, m->cheats = has_cheats && !mod_json;
         m->id = manifest_id;
         m->enabled = !manifest_id;
+        if (manifest_id) {   /* (longshot, the unsafe tier: its own sites, nx2/mod_sites.py) */
+            snprintf(probe, sizeof probe, "%s\\sites.toml", dir);
+            const DWORD at = GetFileAttributesA(probe);
+            m->sites = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+        }
         return;
     }
     if (depth >= 4) return;
@@ -710,6 +719,32 @@ static int code_hashed(const Mod *m) { return !strncmp(m->code, "fnv1a64:", 8); 
    can change the mod's files can change mods.json too. It says only that the code is the one the player accepted */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
+    if (m->sites) {   /* (longshot) a manifest mod's own sites: its sites.toml is its code (nx2/mod_sites.py code_hash) */
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, "%s/sites.toml", m->path);
+        for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+        FILE *in = fopen(path, "rb");
+        long long size = -1;
+        if (in && !_fseeki64(in, 0, SEEK_END)) size = _ftelli64(in), _fseeki64(in, 0, SEEK_SET);
+        uint64_t h = 0xcbf29ce484222325ull;
+        int ok = in && size >= 0 && size < (1ll << 20);
+        for (const char *c = "sites.toml";; c++) {
+            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+            if (!*c) break;
+        }
+        for (int b = 0; ok && b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
+        long long seen = 0;
+        uint8_t buf[1 << 14];
+        size_t got;
+        while (ok && (got = fread(buf, 1, sizeof buf, in)) > 0) {
+            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
+            seen += (long long)got;
+        }
+        if (in) fclose(in);
+        if (ok && seen == size) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+        else snprintf(m->code, sizeof m->code, "unreadable");
+        return;
+    }
     if (!m->exefs) return;
     char pat[MAX_PATH], path[MAX_PATH];
     /* (a patch set, atmosphere/exefs_patches/<name>/: its patch files are in the folder itself, and it has no modules) */
@@ -852,8 +887,9 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
             continue;
         }
         m->asks = 1, m->code_changed = has >= 0;
-        hos_log("mods: %s: off: it changes the game's code (%d patch file%s, %d code module%s) and %s: the Mods tab asks first",
-                m->name, m->code_patches, m->code_patches == 1 ? "" : "s", m->code_modules, m->code_modules == 1 ? "" : "s",
+        hos_log("mods: %s: off: it changes the game's code (%s%d patch file%s, %d code module%s) and %s: the Mods tab asks first",
+                m->name, m->sites ? "its own hook sites, sites.toml; " : "", m->code_patches, m->code_patches == 1 ? "" : "s",
+                m->code_modules, m->code_modules == 1 ? "" : "s",
                 !strcmp(m->code, "unnamed") ? "its folder's name or a code file's name is not UTF-8 text or holds a tab or a line "
                                               "break, so it cannot be accepted"
                 : !hashed ? "a code file cannot be read or is over 64 MB, so it cannot be accepted"
@@ -2039,6 +2075,28 @@ static void find_sizes(void) {
 
 static void mod_text(Mod *m);
 
+/* (longshot, the unsafe tier: nx2/mod_sites.py, host/modapi/hooks.c) the game folder's mod_sites.txt read when a manifest mod has
+   a sites.toml (nothing read otherwise: parity gate 5), and each such mod that is on and accepted, whose sites the game was
+   not built with as they are now, held back whole (modrt_hold): a mod with its script and without its hooks is a broken mod,
+   as one with its files and without its ExeFS patches is (spec 8.4). The Mods tab says why, and that a build takes it */
+static void sites_status(const char *game_dir) {
+    int any = 0;
+    for (int i = 0; i < nmods; i++) any |= mods[i].sites && mods[i].id;
+    if (!any) return;
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%smod_sites.txt", game_dir);
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    modrt_sites_read(path);
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        if (!m->sites || !m->id || m->asks || !m->enabled) continue;
+        char why[320];
+        if (modrt_sites_built(m->id, m->code, why, sizeof why)) continue;
+        m->sites_waiting = !strncmp(why, "waits", 5);
+        modrt_hold(m->id, why);
+    }
+}
+
 /* (longshot) the manifest mods, in the list's order, with their entries' pinned version and grants, to the loader, which
    decides what loads and what starts (host/modapi/modrt.h). Nothing when there are none */
 /* (longshot) The system mods (docs/modding/system-mods.md): those the loader found in the game folder's system_mods/ and the
@@ -2149,6 +2207,7 @@ void hos_mods_init(const char *image_path) {
     modrt_control_hook(control_set);
     read_state();
     put_systems();
+    sites_status(game_dir);   /* (longshot, the unsafe tier: a mod whose sites are not what the game was built with is held back) */
     resolve_manifests();
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
@@ -2223,6 +2282,20 @@ static void mod_text(Mod *m) {
         if (m->romfs && m->start_enabled && modrt_loads(m->id)) {
             const size_t n = strlen(m->detail);
             snprintf(m->detail + n, sizeof m->detail - n, " RomFS: %d file%s.", m->files, m->files == 1 ? "" : "s");
+        }
+        if (m->sites) {   /* (the unsafe tier: its own sites, in the same words everywhere) */
+            size_t n = strlen(m->detail);
+            if (strncmp(m->detail, "Unsafe", 6)) {   /* (the loader says it for a manifest with unsafe permissions) */
+                char rest[sizeof m->detail];
+                snprintf(rest, sizeof rest, "%s", m->detail);
+                snprintf(m->detail, sizeof m->detail, "Unsafe: full access to the running game, only for mods you trust. %s", rest);
+                n = strlen(m->detail);
+            }
+            snprintf(m->detail + n, sizeof m->detail - n, " Its own hook sites (sites.toml), built into the game.");
+            n = strlen(m->note);
+            if (m->asks)
+                snprintf(m->note + n, sizeof m->note - n, "%s%s Off until you accept its warning: turn it on to read it.",
+                         n ? " " : "", m->code_changed ? "Its sites have changed since you accepted them." : "It hooks the game's code.");
         }
         return;
     }
@@ -2444,6 +2517,19 @@ int hos_mod_code(int i, const char **warning) {
     if (i < 0 || i >= nmods || !mods[i].asks) return 0;
     const Mod *m = &mods[i];
     char what[160];
+    if (m->sites) {   /* (longshot, the unsafe tier: its own hook sites) */
+        snprintf(text, sizeof text,
+                 "%sThis mod hooks the game's own code at places Longshot never named (its sites.toml), and its script runs "
+                 "there. Longshot cannot check or limit what it does: it has full access to the running game. It can crash the "
+                 "game or damage a save. Turn it on only if you trust where it came from. Accept turns it on; its sites go into "
+                 "the game at the next build (Rebuild for mods), which takes a few minutes. You are asked again if its sites "
+                 "change.", m->code_changed ? "Its sites have changed since you accepted them. " : "");
+        if (strncmp(m->code, "fnv1a64:", 8))
+            snprintf(text, sizeof text, "This mod hooks the game's own code (its sites.toml), and that file cannot be read now, "
+                     "or is over 1 MB, so it cannot be accepted. Check the file, then start the game again.");
+        *warning = text;
+        return 1;
+    }
     if (m->code_patches && m->code_modules)
         snprintf(what, sizeof what, "%d patch file%s and %d code module%s", m->code_patches, m->code_patches == 1 ? "" : "s",
                  m->code_modules, m->code_modules == 1 ? "" : "s");
@@ -2483,6 +2569,7 @@ int hos_mod_code(int i, const char **warning) {
 int hos_mod_build(int i) {
     if (i < 0 || i >= nmods) return 0;
     const Mod *m = &mods[i];
+    if (m->enabled && m->sites) return m->sites_waiting || m->accept_save;   /* (longshot: its own sites, accepted since) */
     if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
     return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
 }

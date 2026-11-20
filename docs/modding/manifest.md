@@ -107,7 +107,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
-| `sites` | array | no | none | Unsafe build-time hooks. Their contents are checked by the hook reader |
+| `sites` | array | no | none | Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its `sites.toml` beside `mod.json`, with the permission `hooks.unsafe` ([Unsafe mods](unsafe.md)) |
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
 
 Every list (`permissions`, `optionalPermissions`, `requires`, `claims`, `replaces`, `game.builds`) is refused if it holds
@@ -224,8 +224,8 @@ named and used. With a `recipe.json` beside `mod.json` it sizes some of the game
 
 **A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
 and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or
-off: a manifest mod changes the game's code only through the unsafe tier (`exefs`, `hooks.unsafe`), behind the player's
-grant, which is a later piece of work. Its `romfs/` is served as an emulator mod's when the mod loads. A folder whose
+off: a manifest mod changes the game's code only through the unsafe tier, its own hook sites (`sites.toml` and
+`hooks.unsafe`, [Unsafe mods](unsafe.md)), behind the player's acceptance of its warning. Its `romfs/` is served as an emulator mod's when the mod loads. A folder whose
 `mod.json` cannot be read is not loaded, but if it has a `romfs/` folder that folder is still served, as an emulator
 mod's would be. An emulator mod that should keep its patches must not carry a `mod.json`.
 

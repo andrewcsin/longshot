@@ -151,7 +151,7 @@ static void startup(const char* output, int follow = 0) {
 // The real focused branch, with only the outside world stubbed. No keyboard event is used in the pad tests.
 uint32_t raw = 0, pad_press = 0, typed[64] = {};
 int typed_n = 0, pad_confirm = HOS_PAD_EAST, pad_back = HOS_PAD_SOUTH;
-bool press[13] = {}, changed = false, mouse = false;
+bool press[13] = {}, keyboard_enabled[13] = {}, changed = false, mouse = false;
 int64_t edit_keys_until = 0;
 std::vector<uint32_t> scripted;
 int cur_tab = 0, tab_selected[1] = {}, wheel_rows[1] = {}, mx = 0, my = 0;
@@ -162,6 +162,9 @@ bool pad(int button) { return (pad_press >> button & 1) != 0; }
 int held_key = 0;
 int GetAsyncKeyState(int vk) { return vk == held_key ? 0x8000 : 0; }
 int rx_option(int id, int otherwise) { return id == 1 ? open_now.load() : otherwise; }
+/* (#1563: gameplay's key() now asks the shared keyboard policy first. No keyboard event is used in these pad
+   tests, so here the keyboard always counts, exactly as the walk-keys fixture answers it) */
+static int keyboard_counts(int vk) { (void)vk; return 1; }
 @@GAME_KEY@@
 int64_t now = 100000000LL;
 int64_t prof_now() { return now; }

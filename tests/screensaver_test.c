@@ -107,6 +107,8 @@ enum { WM_CHAR = 0x102, VK_BACK = 8, VK_END = 0x23, VK_HOME = 0x24, VK_LEFT = 0x
        VK_DELETE = 0x2e, HOS_TEXT_KEY = 0x40000000 };
 typedef unsigned char BYTE;
 static int hos_text_focus(void) { return 0; }
+/* (#1563: the focused-key paste branch asks the keyboard policy first; no field has focus here, but the call must link) */
+static int hos_keyboard_counts(int vk) { (void)vk; return 1; }
 static void hos_text_put(uint32_t c) { (void)c; unexpected(); }
 static void paste_clipboard(HWND w) { (void)w; unexpected(); }
 static BOOL IsDBCSLeadByte(BYTE c) { (void)c; unexpected(); return FALSE; }

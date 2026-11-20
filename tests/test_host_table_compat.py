@@ -7,11 +7,14 @@ proves a version-34 host leaves keyboard_counts null while a version-35 host kee
 
 The header needs the Vulkan headers for a few NVN mirror types: point LONGSHOT_VULKAN_HEADERS at
 them, or the run_all harness skips this when they are missing (same rule as the other vk fixtures)."""
+import argparse
 import os
 import re
 import subprocess
 import sys
 import tempfile
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VK = os.path.join(ROOT, 'gpu', 'vk')
@@ -22,7 +25,9 @@ def read(p):
         return f.read()
 
 
-def vk_headers():
+def vk_headers(given=None):
+    if given and os.path.exists(os.path.join(given, 'vulkan', 'vulkan.h')):
+        return given
     env = os.environ.get('LONGSHOT_VULKAN_HEADERS')
     if env and os.path.exists(os.path.join(env, 'vulkan', 'vulkan.h')):
         return env
@@ -48,17 +53,19 @@ def switch_block(main):
     raise AssertionError('unbalanced switch in vk_main.cpp')
 
 
-def check():
+def check(given_headers=None, given_cxx=None):
     main = read(os.path.join(VK, 'vk_main.cpp'))
     api = read(os.path.join(VK, 'vk_api.h'))
 
     block = switch_block(main)
     assert 'case 34:' in block and 'ab_frame' in block, \
         'the ladder does not bound a version-34 host at ab_frame'
+    assert 'case 35:' in block and 'cheat_set' in block, \
+        'the ladder does not bound a version-35 host at cheat_set'
     assert 'keyboard_counts' not in block, \
-        "the ladder must not name version 35's field (version 35 is the whole-struct default)"
+        "the ladder must not name version 36's field (version 36 is the whole-struct default)"
 
-    hdr = vk_headers()
+    hdr = vk_headers(given_headers)
     assert hdr, 'not found here: vulkan_headers'
 
     src = f'''
@@ -73,23 +80,24 @@ static int real_policy_one(int) {{ return 1; }}
 static int real_policy_ab(int64_t, int64_t) {{ return 1; }}
 
 static int probe(unsigned v) {{
-    /* a host that stops at ab_frame, with the bytes past its table poisoned */
-    size_t upto = (v >= 34) ? (offsetof(MkwVkHost, ab_frame) + sizeof(int (*)(int64_t, int64_t)))
-                            : (offsetof(MkwVkHost, rumble_test) + sizeof(void (*)(void)));
+    /* a host whose table ends at its version's last field, with the bytes past it poisoned */
     unsigned char *raw = new unsigned char[sizeof(MkwVkHost)];
     memset(raw, 0, sizeof(MkwVkHost));
     MkwVkHost *h = (MkwVkHost *)raw;
+    size_t upto = (v >= 35) ? (offsetof(MkwVkHost, cheat_set) + sizeof(h->cheat_set))
+                : (v == 34) ? (offsetof(MkwVkHost, ab_frame) + sizeof(h->ab_frame))
+                            : (offsetof(MkwVkHost, rumble_test) + sizeof(h->rumble_test));
     h->version = v;
     memset(raw + upto, 0xA5, sizeof(MkwVkHost) - upto);   /* what a shorter host never wrote */
     if (v >= 34) h->ab_frame = real_policy_ab;
-    if (v >= 35) h->keyboard_counts = real_policy_one;
+    if (v >= 36) h->keyboard_counts = real_policy_one;
 
     MkwVkHost copy;
     memset(&copy, 0, sizeof copy);
     {block}
     copy_size = std::min(sizeof(MkwVkHost), copy_size);
     memcpy(&copy, h, copy_size);
-    if (v < 35 && copy.keyboard_counts) {{
+    if (v < 36 && copy.keyboard_counts) {{
         std::printf("VERSION %u: keyboard_counts is NOT null after the copy\\n", v);
         return 1;
     }}
@@ -97,7 +105,7 @@ static int probe(unsigned v) {{
         std::printf("VERSION %u: the copy lost a callback the host has\\n", v);
         return 1;
     }}
-    if (v >= 35 && copy.keyboard_counts != real_policy_one) {{
+    if (v >= 36 && copy.keyboard_counts != real_policy_one) {{
         std::printf("VERSION %u: its own callback did not survive the copy\\n", v);
         return 1;
     }}
@@ -106,7 +114,7 @@ static int probe(unsigned v) {{
 }}
 
 int main() {{
-    for (unsigned v = 14; v <= 35; v++)
+    for (unsigned v = 14; v <= 36; v++)
         if (probe(v)) return 1;
     std::printf("ok\\n");
     return 0;
@@ -116,7 +124,7 @@ int main() {{
         c = os.path.join(td, 't.cpp')
         with open(c, 'w', encoding='utf-8') as f:
             f.write(src)
-        cxx = os.environ.get('CXX', 'g++')
+        cxx = given_cxx or os.environ.get('CXX', 'g++')
         args = [cxx, '-std=c++17', '-I', VK, '-I', hdr, '-o', os.path.join(td, 't')]
         if 'clang' not in cxx:   # (g++'s C++ front end has no _Static_assert; rx_nvn.h is shared C/C++)
             args += ['-D_Static_assert(...)=static_assert(__VA_ARGS__)']
@@ -128,5 +136,9 @@ int main() {{
 
 
 if __name__ == '__main__':
-    check()
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--headers', default=None, help='the Vulkan headers folder (run_all passes {vulkan_headers})')
+    ap.add_argument('--cxx', default=None, help='the C++ compiler (run_all passes {cxx})')
+    a = ap.parse_args()
+    check(a.headers, a.cxx)
     print('PASS: the host table copy stops where the host ends; older hosts never gain a made-up callback')

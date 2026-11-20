@@ -1192,7 +1192,7 @@ RUNS = (("kernels", {}), ("off", {}), ("on", {"HOS_MATH": "1"}), ("units", {"HOS
 BROKEN_RELXF_SUM = ("hos_math_kernels.c", "r.row[row][k] = hm_add32(&g, p2, hm_add32(&g, p0, p1));",
                     "r.row[row][k] = hm_add32(&g, hm_add32(&g, p2, p0), p1);")
 BROKEN_RELXF_ZERO = ("hos_math.c", "zero_at < c->x[i] + 76) return 0;", "zero_at < c->x[i] + 76) (void)0;")
-BROKEN_RELXF_MARK = ("hos_math.c", "    HOS_WRITTEN(GP(out), len);\n", "")
+BROKEN_RELXF_MARK = ("hos_math.c", "    A64_MARK(out, len);\n", "")
 RUNS += (("relxf-kernel", {}), ("relxf-on", {"HOS_MATH": "1"}), ("relxf-off", {}),
          ("relxf-units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "relxf"}),
          ("relxf-check", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "relxf"}))

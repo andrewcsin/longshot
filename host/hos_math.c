@@ -748,7 +748,7 @@ static int run_n(Unit *u, Ctx *c, int len) {
         return 1;
     }
     memcpy(GP(out), mine, len);
-    HOS_WRITTEN(GP(out), len);
+    A64_MARK(out, len);
     COUNT(&u->answered);
     return 1;
 }

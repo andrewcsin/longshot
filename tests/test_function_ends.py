@@ -7,14 +7,15 @@ and a fast float region's check copy (A64_FASTFP=check) put its else's there. Wi
   - split_giants took a function with one of vecfp's forms to end at that block and left it whole (unbalanced), so 221 of the
     game's 368 giant functions were compiled whole: the build with the vector float paths of 2026-11-17 compiled in 13 min, the
     same lift without them in 5;
-  - oot_patches looked for its places in the part of a function before that block: the free camera's (f_804e48c0, an FCVT at
+  - oot_patches (then: its text edits) looked for its places in the part of a function before that block: the free camera's (f_804e48c0, an FCVT at
     +39 KB of its 210 KB, its place at +96 KB) and the camera centering's (f_80644c80, an FMAX at +277 KB of 642 KB, its place
     at +321 KB) were "found 0 times", and the game was built without them.
 Checked here, with the blocks the emitters write (vecfp.wrap, fastfp.ff_region in both modes):
   1. none puts a "}" at the start of a line;
   2. split_text cuts a giant function with wrapped instructions in it (piece size 1 KB, every function a giant);
-  3. each oot_patches edit that looks for its place inside one function finds it after a wrapped instruction, a region of
-     wrapped instructions, and a region's check copy, before its place; and leaves a place in the next function alone.
+  3. each oot_patches edit that looks for its place inside one function (the preload manager's choice: the others are hook
+     sites now) finds it after a wrapped instruction, a region of wrapped instructions, and a region's check copy, before its
+     place; and leaves a place in the next function alone.
 
     python -I -B tests/test_function_ends.py
 """
@@ -93,23 +94,13 @@ def check_split():
 
 
 def edits():
-    """(what, the function's head, its place, the rest of the function, the edit, the text it must make)"""
-    whole_head, whole_old, whole_key = P.WHOLE_SITES[0]
-    speed_head, speed_anchor, per_second = P.SPEED_PLACES[0]
+    """(what, the function's head, its place, the rest of the function, the edit, the text it must make). The other edits
+    oot_patches made by text are hook sites now, placed by the lift at their instructions' addresses (docs/dev/reference/
+    hooks.md), not by a search of the lifted C: only the preload manager's choice is still found in its function's text"""
+    place = "L_832b9dc8:;\nif (((c->x[21] >> 31) & 1)) { goto L_832b9e0c; }\n"
     return (
-        ("free camera", P.VIEW_HEAD, P.VIEW_ANCHORS[0], "    c->x[8]=c->x[20];\nreturn;\n", P.patch_view,
-         P.VIEW_ANCHORS[0] + "    hos_oot_free_view(c, c->x[20]);\n"),
-        ("camera centering", P.CAM_HEAD, P.CAM_FOLLOW_ANCHOR, "    c->x[25] = c->x[26];\n" + P.CAM_FOLLOW_JOIN + "\nreturn;\n",
-         P.patch_camera_centering, P.CAM_FOLLOW_ANCHOR + P.CAM_FOLLOW_HOOK),
-        ("heart protection", P.LIFE_HEAD, P.LIFE_CAS + "\n", "    c->x[9]=1;\n" + P.LIFE_CAS + "\nreturn;\n", P.patch_life,
-         "hos_oot_damage((uint32_t)c->x[11], (uint32_t)c->x[12], (uint32_t)c->x[9])"),
-        ("flight", P.MOVE_HEAD, P.MOVE_ANCHOR, P.MOVE_MATRIX + "return;\n", P.patch_movement,
-         "    hos_oot_lift_player(c, c->x[19]);\n" + P.MOVE_ANCHOR),
-        ("flight rotation", P.WARP_HEAD, P.WARP_ANCHOR, "return;\n", P.patch_flight_rotation,
-         "    hos_oot_flight_rotation(c, c->x[0], c->x[1]);\n" + P.WARP_ANCHOR),
-        ("movement speed", speed_head, speed_anchor, "return;\n", lambda s: P.patch_cct_speed(s)[0],
-         speed_anchor + P.SPEED_HOOK % (per_second, "second" if per_second else "frame")),
-        ("whole frames", whole_head, whole_old, "return;\n", lambda s: P.patch_whole_frames(s)[0], P.whole_new(whole_old, whole_key)),
+        ("preload choice", P.OCBH_HEAD, place, "return;\n", lambda s: P.patch_ocb_hold(s)[0],
+         "    c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]);   " + P.OCBH_MARK + "\n"),
     )
 
 

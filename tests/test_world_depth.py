@@ -14,6 +14,7 @@ python -I -B tests/test_world_depth.py [--cxx c++]
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -84,7 +85,8 @@ def check_sources():
     check("MKWVK_UI_OCCLUDE_NONE" in occ and "MKWVK_UI_EVENT_OCCLUDED" in occ,
           "occlusion_tick tests roots that asked for none, or never tells the host")
     snapshot = read("gpu/vk/modui_snapshot.h")
-    check("#define MKWVK_UI_SNAPSHOT_VERSION 3" in snapshot and "uint8_t occlude;" in snapshot,
+    sv = re.search(r"#define MKWVK_UI_SNAPSHOT_VERSION (\d+)", snapshot)   # (3 brought occlude; a later field moves it on)
+    check(sv is not None and int(sv.group(1)) >= 3 and "uint8_t occlude;" in snapshot,
           "gpu/vk/modui_snapshot.h: the occlude field without a new snapshot version")
     ui = read("host/modapi/ui.c")
     begin = block(ui, "void modui_frame_begin(void) {")

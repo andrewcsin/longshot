@@ -1171,6 +1171,20 @@ static void wait_note(int kind, int64_t t0) {
         InterlockedCompareExchange64(&last, now, 0);
     }
 }
+/* (longshot) HOS_NVN_NO_IDLE_AWAY=1 (experiment, off): the virtual core is kept across NVN calls that do not wait, an
+   nvnSyncWait poll of a fence the GPU has not reached (nvnSyncWait) and an nvnWindowAcquireTexture with no pacing to
+   sleep for (the pacing's sleep gives the core up itself: nn_vi.c hos_vi_native_acquire, hos_thread.c sleep_away).
+   Given up and taken again around a wait of no time, the core can go to a waiter and this thread then waits for one
+   (vc_acquire: up to a time slice when the holder is as good). Read once, said once in the log */
+static int no_idle_away(void) {
+    static volatile LONG v = -1;
+    const LONG s = v;
+    if (s >= 0) return (int)s;
+    const LONG on = env_on("HOS_NVN_NO_IDLE_AWAY");
+    if (InterlockedCompareExchange(&v, on, -1) == -1 && on)
+        hos_log("nvn: the virtual core is kept across NVN calls that do not wait (HOS_NVN_NO_IDLE_AWAY)");
+    return (int)on;
+}
 /* never fenced: times out, as on the console; fenced: released once the GPU reached the fence */
 NV(nvnSyncWait) {
     const nvn_sync *s = (const nvn_sync *)P(0);
@@ -1182,6 +1196,11 @@ NV(nvnSyncWait) {
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
+    if (!block && !U64(1) && no_idle_away()) {   /* (a poll: timed out already, the core kept; counted as before) */
+        wait_note(1, hos_now_ns());
+        RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+        return;
+    }
 #ifdef TRACY_ENABLE
     HT_WAIT(tz, "nvnSyncWait");
     HT_ZONE_TEXTF(tz, "fence %llu, timeout %.3f ms, lr %#llx", (unsigned long long)s->fence, U64(1) / 1e6,
@@ -2644,9 +2663,13 @@ NV(nvnWindowAcquireTexture) {
 #ifdef TRACY_ENABLE
         HT_WAIT(tz, "nvnWindowAcquireTexture");   /* (the frame's pacing: host/nn_vi.c) */
 #endif
-        const int away = hos_vcore_away();
-        hos_vi_native_acquire(o->active ? o->active : o->ntex);
-        if (away) hos_vcore_back();
+        if (no_idle_away()) {   /* (the pacing's sleep gives the core up when there is something to sleep for) */
+            hos_vi_native_acquire(o->active ? o->active : o->ntex);
+        } else {
+            const int away = hos_vcore_away();
+            hos_vi_native_acquire(o->active ? o->active : o->ntex);
+            if (away) hos_vcore_back();
+        }
     }
     /* the acquire sync: this texture is no longer read by the display path (presents copy it in GPU order) */
     if (s) s->fenced = 3, s->fence = 0;

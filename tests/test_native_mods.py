@@ -7,12 +7,21 @@ docs/modding/native.md), game-free:
     first error line, a mod not accepted or without the permission native is "left", and a second build with nothing changed
     compiles nothing;
   - the code hash: nx2/mod_sites.py code_hash over native/ and sites.toml is host/mods.c's (manifest_code_hash, cut from the
-    source and compiled over host/posix), so what the player accepts in the game is what the build takes;
+    source and compiled over host/posix), so what the player accepts in the game is what the build takes; a package's
+    (host/mods.c package_code_hash over host/mod_archive.c) is the same as its folder's, so acceptance carries over;
+  - a packed native mod (.lsmod): its code extracted by the build into its work folder and built, accepted by its folder's
+    hash, and its library loaded by the driver below; a package with a name the game refuses, two packages of one id, and a
+    package beside a folder of its id (the folder wins) left out, each said why;
   - the loader (tests/native_mods_test.c over host/modapi/native_core.c, the real one, with a fake table for the game's
-    members): a library built for a newer major version is refused before its entry sees the table; the example's entry,
+    members): native API 1.1, and LSN_HAS over a 1.0 table; a library built for a newer major version, or a newer minor, is
+    refused before its entry sees the table, and one built for an older minor loads; the example's entry,
     log, frame callback, the switch that stops and resumes its callbacks; the script's calls with their values both ways
     (JSON text to LsnValue and back) and the results refused (not UTF-8, too deep, not finite); a registration after the
-    entry; the guest memory calls' range checks, a range whose end wraps past 2^64 included; the shutdown callbacks, once;
+    entry; its time published at each frame point (frames, the most, the sites' time and calls); storage_get and
+    storage_set (1.1) over a fake store: refused without the permission, their arguments checked (a scope, a key of 1 to 256
+    bytes, one JSON value), a value both ways, a buffer too small and the bytes it needs, null taking the key out, the store's
+    LSN_E_NEWER and LSN_E_LIMIT passed on; the guest memory calls' range checks, a range whose end wraps past 2^64 included;
+    the shutdown callbacks, once;
   - Windows, when llvm-mingw is on this PC (LONGSHOT_MINGW, or ~/.cache/llvm-mingw/<release>): the loader and the driver
     compiled and linked for x86_64-w64-mingw32 (LoadLibraryExW, a UTF-8 path made wide), and the example built as a DLL by
     the build's commands, exporting lsn_mod_main alone. Nothing is run there.
@@ -53,15 +62,42 @@ def exported(lib, nm="llvm-nm"):
     return sorted({l.split()[-1] for l in out.splitlines() if len(l.split()) >= 3 and l.split()[1] in "TtDdBbRrVvWw"})
 
 
-def fixture_mod(folder, newer=False, ident="local/fixture"):
-    """A mod folder whose native/ includes the fixture (with FIXTURE_NEWER: the entry of the next major)"""
+def fixture_mod(folder, newer=False, ident="local/fixture", answer=None):
+    """A mod folder whose native/ includes the fixture (with FIXTURE_NEWER: the entry of the next major; answer: an entry that
+    answers that version, major << 16 | minor)"""
     (folder / "native").mkdir(parents=True, exist_ok=True)
-    (folder / "native" / "main.c").write_text(("#define FIXTURE_NEWER\n" if newer else "") + '#include "%s"\n' %
-                                              FIXTURE.as_posix(), encoding="utf-8")
+    (folder / "native" / "main.c").write_text(("#define FIXTURE_NEWER\n" if newer else "") +
+                                              ("#define FIXTURE_ANSWER %d\n" % answer if answer is not None else "") +
+                                              '#include "%s"\n' % FIXTURE.as_posix(), encoding="utf-8")
     (folder / "mod.json").write_text(json.dumps({"id": ident, "name": "F", "version": "1.0.0", "api": "0.1",
                                                  "permissions": ["native"], "native": {"entry": "main.c", "std": "c17"}}),
                                      encoding="utf-8")
     return folder
+
+
+def pack(folder, out, extra=None):
+    """The folder as a package (a zip, its names '/'-separated, UTF-8), and extra {name: bytes} entries"""
+    import zipfile
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(Path(folder).rglob("*")):
+            rel = f.relative_to(folder).as_posix()
+            if f.is_dir():
+                z.writestr(rel + "/", b"")
+            else:
+                z.write(f, rel)
+        for name, data in (extra or {}).items():
+            z.writestr(zipfile.ZipInfo(name), data)
+    return out
+
+
+def driver(cc, tmp):
+    exe = str(tmp / "native_mods_test")
+    if not os.path.exists(exe):
+        subprocess.run([cc["cc"], "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration",
+                        "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"), str(ROOT / "tests" / "native_mods_test.c"),
+                        str(ROOT / "host" / "modapi" / "native_core.c"), str(ROOT / "host" / "mod_json.c"), "-o", exe, "-ldl",
+                        "-lm"], check=True)
+    return exe
 
 
 def mod_entry(path):
@@ -95,20 +131,71 @@ class Build(unittest.TestCase):
         lib = self.build(fixture_mod(self.tmp / "fx_exports"), "fx_exports")
         self.assertEqual(exported(lib), ["lsn_mod_main"])
 
-    def test_loader(self):
-        hello = self.build(EXAMPLE, "hello2")
-        fx = self.build(fixture_mod(self.tmp / "fx"), "fx")
-        newer = self.build(fixture_mod(self.tmp / "newer", newer=True, ident="local/newer"), "newer")
-        exe = str(self.tmp / "native_mods_test")
-        subprocess.run([self.cc["cc"], "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration",
-                        "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"), str(ROOT / "tests" / "native_mods_test.c"),
-                        str(ROOT / "host" / "modapi" / "native_core.c"), str(ROOT / "host" / "mod_json.c"), "-o", exe, "-ldl",
-                        "-lm"], check=True)
-        r = subprocess.run([exe, hello, fx, newer], capture_output=True, text=True, timeout=60)
+    def fixtures(self):
+        """The driver's other four libraries: the fixture, the next major's, and 1.0's and 1.2's"""
+        return [self.build(fixture_mod(self.tmp / "fx"), "fx"),
+                self.build(fixture_mod(self.tmp / "newer", newer=True, ident="local/newer"), "newer"),
+                self.build(fixture_mod(self.tmp / "v10", ident="local/v10", answer=1 << 16), "v10"),
+                self.build(fixture_mod(self.tmp / "v12", ident="local/v12", answer=1 << 16 | 2), "v12")]
+
+    def run_driver(self, hello):
+        r = subprocess.run([driver(self.cc, self.tmp), hello] + self.fixtures(), capture_output=True, text=True, timeout=60)
         print(r.stdout, end="")
         bad = [l for l in r.stdout.splitlines() if not l.startswith("ok - ")]
         self.assertEqual((r.returncode, bad), (0, []), r.stderr)
-        self.assertGreaterEqual(sum(l.startswith("ok - ") for l in r.stdout.splitlines()), 40)
+        self.assertGreaterEqual(sum(l.startswith("ok - ") for l in r.stdout.splitlines()), 65)
+
+    def test_loader(self):
+        self.run_driver(self.build(EXAMPLE, "hello2"))
+
+    def test_packed(self):
+        """native-hello as a .lsmod: accepted by its folder's hash, extracted into the work folder, built, and loaded"""
+        game = self.tmp / "pgame"
+        mods = game / "mods"
+        mods.mkdir(parents=True)
+        src = self.tmp / "psrc"
+        shutil.copytree(EXAMPLE, src, ignore=shutil.ignore_patterns("node_modules", "build"))
+        (src / "native" / ".hello.c.swp").write_text("an editor's", encoding="utf-8")
+        pack(src, mods / "local.native-hello_0.1.0.lsmod")
+        # (a name the game refuses; two packages of one id; a package beside a folder of its id)
+        bad = fixture_mod(self.tmp / "pbad", ident="local/pbad")
+        pack(bad, mods / "pbad.lsmod", {"native/../escape.c": b"int x;"})
+        for n in ("twice-a", "twice-b"):
+            pack(fixture_mod(self.tmp / n, ident="local/twice"), mods / (n + ".lsmod"))
+        pack(fixture_mod(self.tmp / "pshadow", ident="local/shadow"), mods / "shadow.zip")
+        fixture_mod(mods / "local" / "shadow", ident="local/shadow")
+        want = mod_sites.code_hash(str(EXAMPLE))
+        listed = [{"id": "local/native-hello", "enabled": True, "accepted": want},
+                  {"id": "local/twice", "enabled": True, "accepted": mod_sites.code_hash(str(self.tmp / "twice-a"))},
+                  {"id": "local/shadow", "enabled": True, "accepted": mod_sites.code_hash(str(mods / "local" / "shadow"))}]
+        (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+        work = self.tmp / "pwork"
+        logs = []
+        rows = native_mods.build(str(game), str(game / "bin"), str(work), mods=str(game / "mods.json"), log=logs.append,
+                                 cc=self.cc)
+        by = {r[0]: r for r in rows}
+        self.assertEqual(by["local/native-hello"][1:3], (want, "built"), "\n".join(logs))
+        ext = work / "native" / "packages" / "local__native-hello"
+        self.assertTrue((ext / "native" / "hello.c").is_file() and not (ext / "native" / ".hello.c.swp").exists())
+        self.assertEqual(mod_sites.code_hash(str(ext)), want, "the extracted code's hash is the folder's")
+        self.assertEqual(by["local/twice"][2], "left")
+        self.assertIn("two packages of this id", by["local/twice"][4])
+        self.assertEqual(by["local/shadow"][1], mod_sites.code_hash(str(mods / "local" / "shadow")),
+                         "the folder of the id is the mod, not its package")
+        self.assertNotIn("local/pbad", by)
+        self.assertTrue(any("pbad.lsmod: left out" in l and "refuses" in l for l in logs), "\n".join(logs))
+        self.run_driver(str(game / by["local/native-hello"][3]))
+        # (nothing changed: extracted again, compiled nothing)
+        again = native_mods.build(str(game), str(game / "bin"), str(work), mods=str(game / "mods.json"), log=logs.append,
+                                  cc=self.cc)
+        self.assertEqual({r[0]: r[4] for r in again}["local/native-hello"], "built before from the same code")
+        # (the code changed in the package: not accepted any more)
+        (src / "native" / "hello.c").write_text((src / "native" / "hello.c").read_text(encoding="utf-8") + "\n",
+                                                encoding="utf-8")
+        pack(src, mods / "local.native-hello_0.1.0.lsmod")
+        rows = native_mods.build(str(game), str(game / "bin"), str(work), mods=str(game / "mods.json"), log=logs.append,
+                                 cc=self.cc)
+        self.assertEqual({r[0]: r[2] for r in rows}["local/native-hello"], "left")
 
     def test_one_failure_leaves_out_that_mod_alone(self):
         game = self.tmp / "game"
@@ -160,7 +247,8 @@ class Build(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-typedef struct { char path[MAX_PATH]; int native, sites; char code[32]; } Mod;
+#include "mod_archive.h"
+typedef struct { char path[MAX_PATH]; int native, sites, package; char code[32]; } Mod;
 #define CODE_FILE_MAX (64ll << 20)
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static int listable(const char *name) { return !strpbrk(name, "\\t\\r\\n"); }
@@ -170,7 +258,8 @@ int main(int argc, char **argv) {
     memset(&m, 0, sizeof m);
     snprintf(m.path, sizeof m.path, "%s", argv[1]);
     m.native = atoi(argv[2]), m.sites = atoi(argv[3]);
-    manifest_code_hash(&m);
+    if (m.sites < 0) package_code_hash(&m);   /* (argv[1] a package) */
+    else manifest_code_hash(&m);
     puts(m.code);
     return 0;
 }
@@ -179,8 +268,18 @@ int main(int argc, char **argv) {
         posix = self.tmp / "win32_posix.o"
         subprocess.run([self.cc["cc"], "-c", "-std=gnu11", "-O1", "-w", "-D_GNU_SOURCE", "-I", str(ROOT / "host" / "posix"),
                         "-I", str(ROOT / "host"), str(ROOT / "host" / "posix" / "win32_posix.c"), "-o", str(posix)], check=True)
+        # (the package's reader, as tests/test_modrt.py builds it: host/mod_archive.c over miniz, without host/posix)
+        archive = []
+        miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
+                 "-DMINIZ_NO_TIME"]
+        for name in ("host/mod_archive.c", "third_party/miniz/miniz.c"):
+            obj = self.tmp / (Path(name).stem + ".o")
+            subprocess.run([self.cc["cc"], "-c", "-std=gnu11", "-O1", "-w", "-D_GNU_SOURCE", "-I", str(ROOT / "host"), "-I",
+                            str(ROOT / "third_party" / "miniz")] + miniz + [str(ROOT / name), "-o", str(obj)], check=True)
+            archive.append(str(obj))
         subprocess.run([self.cc["cc"], "-std=gnu11", "-O1", "-w", "-D_GNU_SOURCE", "-I", str(ROOT / "host" / "posix"),
-                        "-I", str(ROOT / "host"), str(src), str(posix), "-o", exe, "-lpthread", "-ldl", "-lm"], check=True)
+                        "-I", str(ROOT / "host"), str(src), str(posix)] + archive + ["-o", exe, "-lpthread", "-ldl", "-lm"],
+                       check=True)
         mod = self.tmp / "hashed"
         shutil.copytree(EXAMPLE, mod)
         (mod / "native" / "sub").mkdir()
@@ -188,8 +287,8 @@ int main(int argc, char **argv) {
         (mod / "native" / ".hello.c.swp").write_text("an editor's", encoding="utf-8")
         (mod / "sites.toml").write_text("format = 1\n", encoding="utf-8")
 
-        def game(native, sites):
-            return subprocess.run([exe, str(mod), str(native), str(sites)], capture_output=True, text=True,
+        def game(native, sites, path=None):
+            return subprocess.run([exe, str(path or mod), str(native), str(sites)], capture_output=True, text=True,
                                   check=True).stdout.strip()
 
         want = mod_sites.code_hash(str(mod))
@@ -201,6 +300,13 @@ int main(int argc, char **argv) {
         (mod / "native" / "sub" / "util.h").write_text("#define UTIL 2\n", encoding="utf-8")
         self.assertNotEqual(mod_sites.code_hash(str(mod)), want, "a header is the mod's code")
         self.assertEqual(game(1, 1), mod_sites.code_hash(str(mod)))
+        # (packed: the archive's entries hash as the folder's files; its editor's file and a file outside native/ are not code)
+        pkg = pack(mod, self.tmp / "hashed.lsmod", {"README.md": b"not code", "native/sub/.x/inside.c": b"hidden"})
+        self.assertEqual(game(1, -1, pkg), mod_sites.code_hash(str(mod)), "a package's code hash is its folder's")
+        ext = native_mods.extract(str(pkg), str(self.tmp / "hashed_ext"))
+        self.assertEqual(mod_sites.code_hash(ext), mod_sites.code_hash(str(mod)), "and the build's extracted copy's")
+        deep = pack(mod, self.tmp / "deep.lsmod", {"native/" + "d/" * 8 + "x.c": b"x"})
+        self.assertEqual(game(1, -1, deep), "unreadable", "folders deeper than NATIVE_DEPTH: no hash, as for a folder")
         (mod / "sites.toml").unlink()
         shutil.rmtree(mod / "native")
         (mod / "sites.toml").write_text("format = 1\n", encoding="utf-8")

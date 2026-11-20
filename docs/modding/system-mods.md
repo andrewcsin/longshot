@@ -98,7 +98,7 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 
 | Member | Permission | Gives |
 |---|---|---|
-| `inspect()` | `mods.inspect` | A frozen `ModsSnapshot`: every mod the game has a row of (system mods first), each with its state, its script's time (the last frame, over a second, the most, the budget used, its last 120 frames), faults and warnings, the last fault and where its time went, heap and collector, subscriptions, its UI's nodes and ops, and its claims. There is one snapshot per frame: the same object for the rest of that frame |
+| `inspect()` | `mods.inspect` | A frozen `ModsSnapshot`: every mod the game has a row of (system mods first), each with its state, its script's time (the last frame, over a second, the most, the budget used, its last 120 frames), faults and warnings, the last fault and where its time went, heap and collector, subscriptions, its UI's nodes and ops, and its claims; and `native`, a native mod's time (its main-thread callbacks' CPU time in the last frame, over a second and the most, its hook sites' time and count, all of it since the start; `null` without native code), with the snapshot's `nativeMs`, every native mod's last frame together. There is one snapshot per frame: the same object for the rest of that frame |
 | `logs(id)` | `mods.inspect` | That mod's last 50 lines: its log, its faults, its stop (`{ frame, level, text }`) |
 | `restart(id)` | `mods.control` | Starts again a mod that was stopped by its faults, or whose entry failed (true), at the next frame |
 | `setEnabled(id, on)` | `mods.control` | The Mods tab's switch, kept in `mods.json`. It returns false for a required system mod switched off, and for a mod whose code waits for the player's acceptance. A mod that lacks a grant gets the prompt first, as from the tab |
@@ -109,7 +109,8 @@ An id that is no mod's is `ArgumentError`. A call without the permission is `Per
 
 **What it costs.** The numbers are counters the runtime keeps anyway at each frame's end (`host/modapi/runtime.c`):
 a ring of the last 120 frames' times, the frames over the warning, the collector's time, and the last fault's breakdown.
-Nothing more is measured. `inspect()` builds its snapshot only when it is called, at most once per frame. The log lines
+A native mod's time is what its loader measures anyway to warn about slow callbacks (`host/modapi/native_core.c`),
+summed at each frame point. Nothing more is measured. `inspect()` builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
 
 ## The mod inspector

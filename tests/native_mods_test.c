@@ -1,9 +1,11 @@
 /* tests/test_native_mods.py's driver: host/modapi/native_core.c, the real loader, over a fake host (the log, the clock and
    a made-up guest memory map) and a fake table for the game's members (sites, settings), against libraries the build's own
-   commands made (nx2/native_mods.py): modapi/examples/native-hello, the fixture (tests/native_mods_fixture.c) and the
-   fixture built for the next major version.
+   commands made (nx2/native_mods.py): modapi/examples/native-hello (from its folder, or from a package of it), the fixture
+   (tests/native_mods_fixture.c), the fixture built for the next major version, and two that answer native API 1.0 (an
+   older minor: it loads) and 1.2 (a newer one: refused). The storage calls (LSN 1.1) go to a fake store here, as the
+   game's go to host/modapi/storage.c (tests/test_modstore.py checks that one).
 
-     native_mods_test <native-hello library> <fixture library> <newer fixture library>
+     native_mods_test <native-hello> <fixture> <newer fixture> <1.0 fixture> <1.2 fixture>
 
    Prints "ok - <check>" or "FAIL - <check>: ..." a line, and exits 1 when one failed. */
 #include "native_core.h"
@@ -34,6 +36,57 @@ int64_t hos_now_ns(void) {
     struct timespec t;
     timespec_get(&t, TIME_UTC);
     return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+int64_t modrt_cpu_ns(void) {   /* (host/modapi/runtime.c's: the thread's CPU time) */
+#ifdef _WIN32
+    return hos_now_ns();
+#else
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return hos_now_ns();
+    return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+#endif
+}
+
+/* ---- the fake store (host/modapi/native.c over storage.c in the game): a few keys; "newer" a scope a newer version wrote,
+   a value of "full" past a quota ---- */
+
+static struct { char mod[64], key[64], json[256]; int scope, used; } kept[16];
+
+static LsnStatus fake_get(const char *mod, int scope, const char *key, char **json) {
+    if (!strcmp(key, "newer")) return LSN_E_NEWER;
+    for (int i = 0; i < 16; i++)
+        if (kept[i].used && kept[i].scope == scope && !strcmp(kept[i].mod, mod) && !strcmp(kept[i].key, key)) {
+            *json = (char *)malloc(strlen(kept[i].json) + 1);
+            strcpy(*json, kept[i].json);
+            return LSN_OK;
+        }
+    return LSN_E_UNKNOWN;
+}
+
+static LsnStatus fake_set(const char *mod, int scope, const char *key, const char *json) {
+    if (!strcmp(key, "newer")) return LSN_E_NEWER;
+    if (json && !strcmp(json, "\"full\"")) return LSN_E_LIMIT;
+    int at = -1;
+    for (int i = 0; i < 16 && at < 0; i++)
+        if (kept[i].used && kept[i].scope == scope && !strcmp(kept[i].mod, mod) && !strcmp(kept[i].key, key)) at = i;
+    if (!json) {
+        if (at >= 0) kept[at].used = 0;
+        return LSN_OK;
+    }
+    for (int i = 0; i < 16 && at < 0; i++)
+        if (!kept[i].used) at = i;
+    if (at < 0 || strlen(json) >= sizeof kept[0].json) return LSN_E_LIMIT;
+    snprintf(kept[at].mod, sizeof kept[at].mod, "%s", mod);
+    snprintf(kept[at].key, sizeof kept[at].key, "%s", key);
+    snprintf(kept[at].json, sizeof kept[at].json, "%s", json);
+    kept[at].scope = scope, kept[at].used = 1;
+    return LSN_OK;
+}
+static int stored(const char *key) {
+    for (int i = 0; i < 16; i++)
+        if (kept[i].used && !strcmp(kept[i].key, key)) return 1;
+    return 0;
 }
 
 /* Guest memory: data at 0x10000, code at 0x20000, Longshot's own at 0x30000, 4 KB each. The part's check is naive on
@@ -89,8 +142,8 @@ static LsnStatus call(const char *mod, const char *fn, const char *args, char *o
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: native_mods_test <native-hello> <fixture> <newer fixture>\n");
+    if (argc != 6) {
+        fprintf(stderr, "usage: native_mods_test <native-hello> <fixture> <newer fixture> <1.0 fixture> <1.2 fixture>\n");
         return 2;
     }
     LsnApi table;
@@ -98,13 +151,28 @@ int main(int argc, char **argv) {
     lsn_core_api_base(&table);
     table.listen_site = fake_listen_site;
     table.listen_own_site = fake_listen_own;
+    static const LsnCoreStorage fake_store = {fake_get, fake_set};
+    lsn_core_storage(&fake_store);
     char why[512], out[512];
+
+    /* the table's version: 1.1, its size the whole table's; LSN_HAS over an older game's table */
+    check(table.version == (1u << 16 | 1u) && table.size == sizeof(LsnApi), "the table is native API 1.1, whole", NULL);
+    LsnApi old = table;
+    old.size = (uint32_t)offsetof(LsnApi, storage_get);
+    check(LSN_HAS(&table, storage_get) && LSN_HAS(&table, storage_set) && !LSN_HAS(&old, storage_get) &&
+          LSN_HAS(&old, setting_json), "LSN_HAS: a 1.0 table has no storage members", NULL);
 
     /* the version: a library built for the next major is refused before its entry sees the table */
     LsnMod *newer = lsn_core_open("local/newer", "", argv[3], why, sizeof why);
     check(!newer && strstr(why, "built for native API 2.0"), "a mod built for a newer major version is refused", why);
     check(!logged("the newer fixture's entry ran"), "the refused mod's entry never got the table", logbuf);
     check(!lsn_core_find("local/newer"), "a refused mod is not kept", NULL);
+    LsnMod *minor_new = lsn_core_open("local/v12", "", argv[5], why, sizeof why);
+    check(!minor_new && strstr(why, "built for native API 1.2") && strstr(why, "needs a newer Longshot"),
+          "a mod built for a newer minor (1.2) is refused before its entry sees the table", why);
+    LsnMod *minor_old = lsn_core_open("local/v10", "", argv[4], why, sizeof why);
+    check(minor_old && lsn_core_start(minor_old, &table, why, sizeof why) && logged("the 1.0 fixture's entry ran"),
+          "a mod built for an older minor (1.0) loads and starts on 1.1", why);
 
     /* the example: its entry, its frames, its switch */
     LsnMod *hello = lsn_core_open("local/native-hello", "/mods/native-hello", argv[1], why, sizeof why);
@@ -126,6 +194,21 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 600; i++) lsn_core_tick(LSN_POINT_FRAME, 1800 + i, 1.0 / 60);
     check(logged("1200 frames, 0 actor updates") && count("frames, 0 actor updates") == 2,
           "turned on again, it is called again (its count went on from where it stopped)", logbuf);
+
+    /* its time: published at each frame point, for the mod inspector and the dev overlay */
+    LsnCoreStats ts;
+    check(lsn_core_stats(hello, &ts) && ts.frames == 2400 && ts.max_ns >= ts.frame_ns && ts.total_ns >= ts.max_ns,
+          "its time is published at each frame point (2400 frames, the most, the total)", NULL);
+    lsn_core_site_timed(hello, 1000, "a site"), lsn_core_site_timed(hello, 2500, "a site"), lsn_core_site_timed(hello, 500, "a site");
+    lsn_core_stats(hello, &ts);
+    check(ts.sites_ns == 0 && ts.site_calls == 0, "a site's time waits for the frame's end", NULL);
+    lsn_core_tick(LSN_POINT_FRAME, 2400, 1.0 / 60);
+    lsn_core_stats(hello, &ts);
+    check(ts.sites_ns == 4000 && ts.site_calls == 3, "the frame's site time and calls, every thread's together", NULL);
+    lsn_core_tick(LSN_POINT_FRAME, 2401, 1.0 / 60);
+    lsn_core_stats(hello, &ts);
+    check(ts.sites_ns == 0 && ts.site_calls == 0 && ts.frames == 2402, "and the next frame's own (none)", NULL);
+    check(!lsn_core_stats(NULL, &ts), "no stats for no mod", NULL);
 
     /* the script's calls: JSON text to values and back */
     st = call("local/native-hello", "add", "[2,3]", out, sizeof out, why, sizeof why);
@@ -161,6 +244,42 @@ int main(int argc, char **argv) {
     check(st == LSN_E_ARGUMENT && strstr(why, "deep"), "arguments more than 8 arrays deep are refused", why);
     st = call("local/fixture", "late", "[]", out, sizeof out, why, sizeof why);
     check(st == LSN_OK && !strcmp(out, "-5"), "a registration after the entry is LSN_E_STATE", out);
+
+    /* storage (1.1): the permission, the arguments, the values both ways */
+    st = call("local/fixture", "store", "[0,\"a\",\"{\\\"x\\\":1}\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-9") && !stored("a"), "storage without the permission in mod.json: LSN_E_DENIED", out);
+    lsn_core_allow_storage(fx, 1);
+    st = call("local/fixture", "store", "[0,\"a\",\"{\\\"x\\\":[1,\\\"two\\\"]}\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "0") && stored("a"), "storage_set keeps a value (an object)", out);
+    st = call("local/fixture", "load", "[0,\"a\",256]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "[0,\"{\\\"x\\\":[1,\\\"two\\\"]}\",16]"), "storage_get gives it back, and the bytes it took",
+          out);
+    st = call("local/fixture", "load", "[0,\"a\",8]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "[-4,null,16]"), "a buffer too small: LSN_E_LIMIT, and the bytes it needs", out);
+    st = call("local/fixture", "load", "[1,\"a\",256]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "[-3,null,0]"), "another scope's key: LSN_E_UNKNOWN", out);
+    st = call("local/fixture", "store", "[0,\"b\",\"{not json\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-1") && !stored("b"), "text that is not JSON: LSN_E_ARGUMENT, nothing kept", out);
+    st = call("local/fixture", "store", "[0,\"b\",\"1 2\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-1"), "two values are not one", out);
+    st = call("local/fixture", "store", "[3,\"b\",\"1\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-1"), "a scope out of range: LSN_E_ARGUMENT", out);
+    st = call("local/fixture", "store", "[0,\"\",\"1\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-1"), "an empty key: LSN_E_ARGUMENT", out);
+    char longkey[300 + 64];
+    memset(out, 0, sizeof out);
+    snprintf(longkey, sizeof longkey, "[0,\"%0257d\",\"1\"]", 0);
+    st = call("local/fixture", "store", longkey, out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-1"), "a key of 257 bytes: LSN_E_ARGUMENT", out);
+    st = call("local/fixture", "store", "[2,\"newer\",\"1\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-10"), "a scope a newer version wrote: LSN_E_NEWER", out);
+    st = call("local/fixture", "store", "[2,\"q\",\"\\\"full\\\"\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "-4"), "past a quota: LSN_E_LIMIT", out);
+    st = call("local/fixture", "store", "[0,\"a\",\"null\"]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "0") && !stored("a"), "\"null\" takes the key out", out);
+    st = call("local/fixture", "store", "[0,\"c\",\"true\"]", out, sizeof out, why, sizeof why);
+    st = call("local/fixture", "store", "[0,\"c\",null]", out, sizeof out, why, sizeof why);
+    check(st == LSN_OK && !strcmp(out, "0") && !stored("c"), "NULL takes the key out too", out);
 
     /* guest memory: the ranges */
     check(lsn_core_mem_check(0x10010, 16, 0) == LSN_OK, "a range inside data reads", NULL);

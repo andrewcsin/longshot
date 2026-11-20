@@ -374,22 +374,53 @@ static void inspector_look(void) {
     __atomic_store_n(&inspector_f8, has, __ATOMIC_RELAXED);
 }
 
+/* (longshot) a native mod's time on its row (native.c's, through inspect.c's modrt_native_stats): 1 when it has native code */
+static int dev_native(const char *id, MkwVkModDev *out) {
+    int (*const nstats)(const char *, ModRtNativeStats *) = __atomic_load_n(&modrt_native_stats, __ATOMIC_ACQUIRE);
+    ModRtNativeStats ns;
+    if (!nstats || !nstats(id, &ns)) return 0;
+    out->native = 1;
+    out->native_ms = (double)ns.frame_ns / 1e6, out->native_avg_ms = (double)ns.average_ns / 1e6;
+    out->native_max_ms = (double)ns.max_ns / 1e6, out->native_sites_ms = (double)ns.sites_ns / 1e6;
+    return 1;
+}
+
 int modrt_dev(int k, MkwVkModDev *out) {
     if (!modrt_dev_mode()) return -1;
     if (k < 0) return __atomic_load_n(&inspector_f8, __ATOMIC_RELAXED) ? 1 : 0;   /* (plain F8 is the inspector's) */
     static char id[136], err[200];
     ModRtStats st;
     int folder = 0;
-    if (!modrt_stats(k, id, sizeof id, &st, &folder)) return 0;
+    if (!modrt_stats(k, id, sizeof id, &st, &folder)) {
+        /* (past the running scripts: the native mods that run no script, in their order; their time alone) */
+        int scripts = 0;
+        while (modrt_stats(scripts, id, sizeof id, &st, &folder)) scripts++;
+        const char *(*const at)(int) = __atomic_load_n(&modrt_native_at, __ATOMIC_ACQUIRE);
+        for (int i = 0, seen = scripts; at && at(i); i++) {
+            const char *nid = at(i);
+            int has_script = 0;
+            for (int j = 0; nid[0] && j < scripts && !has_script; j++)
+                has_script = modrt_stats(j, id, sizeof id, &st, &folder) && !strcmp(id, nid);
+            if (!nid[0] || has_script || seen++ != k) continue;
+            memset(out, 0, sizeof *out);
+            snprintf(id, sizeof id, "%s", nid);
+            err[0] = 0;
+            out->id = id, out->last_error = err;
+            return dev_native(id, out);
+        }
+        return 0;
+    }
     snprintf(err, sizeof err, "%s", st.last_error);
     memset(out, 0, sizeof *out);
     out->id = id;
+    out->script = 1;
     out->frame_ms = (double)st.frame_ns / 1e6, out->frame_avg_ms = (double)st.frame_avg_ns / 1e6;
     out->frame_max_ms = (double)st.frame_max_ns / 1e6;
     out->heap_kb = (double)st.heap / 1024.0;
     out->subs = st.subs, out->faults = st.faults;
     out->last_error = err;
     out->folder = folder;
+    dev_native(id, out);
     return 1;
 }
 

@@ -104,6 +104,11 @@ typedef struct MkwVkModDev {
     int subs, faults;             /* live subscriptions and callbacks; faults since it started */
     const char *last_error;       /* its last fault, "" none */
     int folder;                   /* it is a folder: it reloads when its files change */
+    /* (version 36, longshot: native source mods) the rows after the running scripts are the native mods that run no script */
+    int script;                   /* a script runs (the fields above are its): 0 for a native mod alone */
+    int native;                   /* it has native code that started: the four below are its time */
+    double native_ms, native_avg_ms, native_max_ms;   /* its main-thread callbacks (CPU time): the last frame, a second, the most */
+    double native_sites_ms;       /* its site callbacks in the last frame, every thread (wall clock) */
 } MkwVkModDev;
 
 #ifdef __cplusplus

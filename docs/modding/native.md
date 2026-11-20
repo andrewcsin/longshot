@@ -1,6 +1,6 @@
 # Native source mods
 
-> **Preview (API 0.1, native API 1.0, milestone M11 of the
+> **Preview (API 0.1, native API 1.1, milestone M11 of the
 > [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)).** Built and checked without the game;
 > not yet played. The design is the [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec),
 > section 8.6.
@@ -24,6 +24,14 @@ Accepting it keeps a hash of its code in `mods.json`; a changed source asks agai
 out alone, and the Mods tab shows the compiler's first error lines; the other mods are built. Turning a native mod off in
 the game stops its code from being called at once.
 
+A native mod may come as a folder or packed (a `.lsmod`, or a `.zip` with `mod.json` at its root). Its code's hash is the
+same either way, so one you accepted as a folder stays accepted when you install it packed. A packed native mod's code
+starts once its package is unpacked for the game, after its script's permissions are granted.
+
+Its time shows in the mod inspector (F8): each native mod's main-thread time in the last frame, over a second and the
+most, and its hook sites' time and count. With dev mode on (`HOS_MODS_DEV=1`) the dev overlay shows the same, on the
+mod's row, or on a row of its own for a mod with no script.
+
 ## For authors
 
 ```
@@ -42,6 +50,9 @@ my-mod/
 - `native.entry`: the source that holds `LSN_MOD_MAIN`. Every C and C++ source of `native/` is compiled.
 - `native.std`: `c11`, `c17`, `c23`, `c++17`, `c++20` or `c++23`, the entry's language (the other language's files get
   `c17` or `c++20`).
+- A package (`.lsmod`) holds the same files at its root. The build extracts `native/`, `sites.toml` and `mod.json` from it
+  into its work folder and compiles them there; names starting with `.` (an editor's files) are left out of the code, as in
+  a folder. A folder of the same id wins over a package; two packages of one id with native code are both left out.
 - The only include path is [`longshot_native.h`](../../modapi/native/longshot_native.h) and your own `native/` folder.
   Nothing else of Longshot is linked: everything you call is in the table the game hands your entry. The library exports
   `lsn_mod_main` alone (`-fvisibility=hidden`); an undefined symbol fails the link.
@@ -66,10 +77,11 @@ import { call } from "longshot/native";
 call("add", [2, 3]);   // 5
 ```
 
-The table (`LsnApi`, version 1.0): `mod_id`, `mod_dir`, `log`; `on_frame`, `on_update`, `on_shutdown`; `export_fn` (the
+The table (`LsnApi`, version 1.1): `mod_id`, `mod_dir`, `log`; `on_frame`, `on_update`, `on_shutdown`; `export_fn` (the
 script's `call`); `listen_site` (a named site of the game's table), `listen_own_site` (a site of your `sites.toml`,
 [the unsafe tier](unsafe.md)), with `site_name`, `site_reg`, `site_nargs`, `site_arg`, `site_writable`, `site_set_arg`,
-`site_answer`; `mem_read`, `mem_write`; `setting_json`. The header says each one's rules. The ones that matter most:
+`site_answer`; `mem_read`, `mem_write`; `setting_json`; and, since 1.1, `storage_get` and `storage_set`. The header says
+each one's rules. The ones that matter most:
 
 - Register everything inside the entry. Frame, update and exported functions run on the game's main thread.
 - A site callback runs inline, on whatever thread reached the site: be quick and thread-safe. Only at a serial site
@@ -85,7 +97,26 @@ script's `call`); `listen_site` (a named site of the game's table), `listen_own_
 - Values to and from the script are JSON's plain data without objects: null, booleans, numbers, strings and arrays (16
   arguments, 8 arrays deep, 256 KB of result).
 - A mod that depends on yours calls your functions as `call("me/my-mod:add", [...])`.
+- Storage (1.1): `storage_get(self, scope, key, out, cap, &need)` and `storage_set(self, scope, key, json)` read and write
+  your mod's [storage](scripting.md) as JSON text, in the scope `LSN_STORAGE_GLOBAL`, `LSN_STORAGE_PROFILE` or
+  `LSN_STORAGE_SAVE`. It is the same data your script's `longshot/storage` has, with the same quotas, and it needs
+  `"storage"` in your permissions (`LSN_E_DENIED` without). A key is 1 to 256 bytes; a value any JSON of at most 1 MiB;
+  `NULL` or `"null"` takes the key out. `LSN_E_LIMIT` past a quota (nothing changed) or for a buffer too small (`need`
+  says how large), `LSN_E_NEWER` when a newer version of your mod wrote that scope.
+
+```c
+char buf[256];
+size_t need = 0;
+if (api->storage_get(self, LSN_STORAGE_GLOBAL, "runs", buf, sizeof buf, &need) != LSN_OK) strcpy(buf, "0");
+snprintf(buf, sizeof buf, "%d", atoi(buf) + 1);
+api->storage_set(self, LSN_STORAGE_GLOBAL, "runs", buf);
+```
+
+**Versions.** The game loads a mod built for its major version and its minor or an older one, and refuses one built for a
+newer minor ("it needs a newer Longshot") before your code sees the table. A minor only adds members at the table's end:
+`LSN_HAS(api, storage_get)` says whether the game you run in has one. A mod built with the 1.1 header needs a 1.1 game;
+build against an older header to run on older games.
 
 Test your script without the game: the fake game's `game.native.register("add", (a, b) => a + b)` stands in for the C.
-Compile your C as the build does: `python -I nx2/native_mods.py <your mod folder> --out <folder>`. The example is
+Compile your C as the build does: `python -I nx2/native_mods.py <your mod folder or .lsmod> --out <folder>`. The example is
 [native-hello](../../modapi/examples/native-hello).

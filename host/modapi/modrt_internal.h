@@ -753,6 +753,17 @@ int modrt_sites_take_native(const char *id, const char *name, int *slot, int *wo
 int modrt_setting_value(const char *mod, const char *setting, char **json);
 /* (services.c) longshot/native's call, native.c's when a native mod loads (NULL: none does, every call is a ModCallError) */
 extern lsapi_status (*modrt_native_call)(lsapi_ctx *ctx, lsapi_str name, lsapi_json args, lsapi_json *out);
+/* (inspect.c) a native mod's time, native.c's once a native mod starts (NULL: none did), for longshot/mods inspect() and the
+   dev overlay (dev.c): the last frame's main-thread callbacks (CPU time), their average over a second, the most, the last
+   frame's site callbacks on every thread (wall clock) and how many, all of it since the start; on: its switch. Any thread */
+typedef struct {
+    int64_t frame_ns, average_ns, max_ns, sites_ns, total_ns;
+    uint32_t site_calls;
+    int on;
+} ModRtNativeStats;
+extern int (*modrt_native_stats)(const char *id, ModRtNativeStats *out);
+/* (inspect.c) the k-th native mod loaded: its id ("" when its entry failed), NULL past the last; native.c's, as above */
+extern const char *(*modrt_native_at)(int k);
 
 /* ---- actors (actors.c) ---- */
 

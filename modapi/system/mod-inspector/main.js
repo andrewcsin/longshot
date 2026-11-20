@@ -1,8 +1,8 @@
 // The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its window
 // (its key: F8 until the player binds another in its page of the Mods tab) lists every mod: its state, its script's time
 // this frame and over a second, the budget it used, its last frames as a small graph, its faults and warnings with the
-// last fault and where its time went, its heap and the collector, its subscriptions, its UI and its claims; and the
-// selected mod's last log lines, with Restart, Turn off or on, and Reload (dev mode). Its setting "overlay" shows a line in
+// last fault and where its time went, its heap and the collector, its subscriptions, its UI and its claims, its native
+// code's time when it is a native mod; and the selected mod's last log lines, with Restart, Turn off or on, and Reload (dev mode). Its setting "overlay" shows a line in
 // the screen's corner instead, always: "mods: 1.2 ms, 0 faults".
 //
 // Cheap when closed: nothing runs but its key's action. The numbers are the C counters the game keeps anyway, read through
@@ -27,9 +27,16 @@ const STATE_WORDS = {
 };
 const stateColor = (m) => (m.state === "running" ? (m.faults ? "danger" : "accent") : m.state === "off" ? "muted" : "danger");
 
-/** The corner line's words for a snapshot: "mods: 1.2 ms, 0 faults" */
+/** The corner line's words for a snapshot: "mods: 1.2 ms, 0 faults" ("mods: 1.2 ms, native 0.3 ms, 0 faults" with native code) */
 export function summary(snap) {
-  return `mods: ${ms(snap.totalMs)}, ${snap.faults} fault${snap.faults === 1 ? "" : "s"}`;
+  const native = snap.mods.some((m) => m.native) ? `, native ${ms(snap.nativeMs ?? 0)}` : "";
+  return `mods: ${ms(snap.totalMs)}${native}, ${snap.faults} fault${snap.faults === 1 ? "" : "s"}`;
+}
+
+/** A native mod's line: "native code: this frame 0.40 ms, over a second 0.38 ms, at most 1.20 ms; sites 0.10 ms (312 calls)" */
+export function nativeLine(n) {
+  return `native code${n.on ? "" : " (off)"}: this frame ${ms(n.frameMs)}, over a second ${ms(n.averageMs)}, at most ${ms(n.maxMs)}`
+    + `; sites ${ms(n.sitesMs)} (${n.siteCalls} call${n.siteCalls === 1 ? "" : "s"})`;
 }
 
 /** A mod's last frames as BARS heights in px (the most of each share), for the graph */
@@ -69,7 +76,8 @@ function ModRow({ mod, budget }) {
   return h(Row, { gap: 8, align: "center" },
     h(Text, { grow: true, weight: mod.system ? "bold" : "regular" }, mod.name),
     h(Badge, { color: stateColor(mod) }, STATE_WORDS[mod.state] ?? mod.state),
-    h(Text, { width: 80, color: mod.frameMs > budget.frameWarnMs ? "danger" : "ink" }, mod.state === "running" ? ms(mod.frameMs) : ""),
+    h(Text, { width: 80, color: mod.frameMs > budget.frameWarnMs ? "danger" : "ink" }, mod.state === "running" ? ms(mod.frameMs)
+      : mod.native ? ms(mod.native.frameMs + mod.native.sitesMs) : ""),
     h(BudgetBar, { mod }),
     h(Text, { width: 70, color: mod.faults ? "danger" : "muted", size: "small" }, `${mod.faults} fault${mod.faults === 1 ? "" : "s"}`));
 }
@@ -95,6 +103,8 @@ function Details({ mod, budget, lines }) {
     h(Graph, { mod, budget }),
     h(Text, { size: "small" }, `this frame ${ms(mod.frameMs)}, over a second ${ms(mod.averageMs)}, at most ${ms(mod.maxMs)}`
       + ` (${Math.round(mod.budgetUsed * 100)}% of ${budget.frameFaultMs} ms)`),
+    mod.native ? h(Text, { size: "small", color: mod.native.frameMs > budget.frameWarnMs ? "danger" : "ink" },
+      nativeLine(mod.native)) : null,
     h(Text, { size: "small" }, `heap ${kb(mod.heapBytes)} of ${kb(mod.heapLimit)}, collector ${ms(mod.gcMs)} (${mod.gcRuns} runs),`
       + ` ${mod.subscriptions} subscriptions, UI ${mod.ui.nodes} nodes and ${mod.ui.ops} ops`),
     h(Text, { size: "small", color: mod.faults || mod.warnings ? "danger" : "muted" },

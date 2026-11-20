@@ -4,7 +4,8 @@ with the stub host of tests/modrt_test.c, game-free: the adapter's structured va
 lsapi_json_scan), the quotas, the files under the user folder and their format, storage.save through the game's save
 moments (a request, a slot written, read, made, deleted; the title screen) and the storage.save.loaded event they fire, a
 newer version's data refused (NewerDataError, with its fields), the quotas (QuotaError), a broken file
-kept aside, the profile's folder from HOS_MODS_LIST, and the example mod modapi/examples/save-tally through the loader with
+kept aside, a native mod's storage_get and storage_set (LSN 1.1: modstore_mod_get, modstore_mod_put) on the same store as its
+script's, with its quotas and its refusals, the profile's folder from HOS_MODS_LIST, and the example mod modapi/examples/save-tally through the loader with
 the scenarios of its fake-game tests. Its limits are checked against the fake game's (modapi/packages/mod-tools/lib/storage.js).
 
     python -I tests/test_modstore.py [--cc gcc]
@@ -537,6 +538,55 @@ def check_example(exe, tmp, c):
            "\n".join(lines))
 
 
+# ---- a native mod's storage (LSN 1.1, host/modapi/native.c over modstore_mod_get and modstore_mod_put) ----
+
+NATIVE_READ = STORAGE + r"""
+log.info("script sees " + JSON.stringify(storage.global.get("a")) + " and " + JSON.stringify(storage.profile.get("p")));
+storage.global.set("fromScript", [true]);
+"""
+
+
+def check_native(exe, tmp, c):
+    user = tmp / "user"
+    root = modrt.write_mod(tmp / "n", NATIVE_READ, {"permissions": ["storage"]})
+    lines = drive(exe, ["user %s" % user, "attach local/t 1.4.0", 'nset local/t 0 a {"x":[1,"two"],"y":null}',
+                        'nset local/t 1 p "per profile"', "nget local/t 0 a", "nget local/t 0 none", "nget local/t 2 s",
+                        "grant storage", "run local/t %s main.js" % root, "nget local/t 0 fromScript",
+                        "nset local/t 0 gone 1", "nset local/t 0 gone -", "nget local/t 0 gone", "nset local/t 3 a 1",
+                        "nset local/t 0 %s 1" % ("k" * 257), "nget local/t 0 %s" % ("k" * 256), "flush"])
+    c.eq("native storage: set answers 1", [l for l in lines if l.startswith("nset")][:2], ["nset 1", "nset 1"])
+    c.true("native storage: get gives the JSON text back", 'nget 1 {"x":[1,"two"],"y":null}' in lines, "\n".join(lines))
+    c.true("native storage: a key with no value", lines.count("nget 0 -") >= 2, "\n".join(lines))
+    c.true("native storage: the script reads what native code wrote (one store)",
+           'script sees {"x":[1,"two"],"y":null} and "per profile"' in modrt.mod_lines(lines, "local/t"), "\n".join(lines))
+    c.true("native storage: native code reads what the script wrote", "nget 1 [true]" in lines, "\n".join(lines))
+    c.eq("native storage: null takes the key out; a scope out of range and a key of 257 bytes are refused",
+         [l for l in lines if l.startswith("nset")][2:], ["nset 1", "nset 1", "nset 0", "nset 0"])
+    g = mod_file(user, "global")
+    doc = json.loads(g.read_text(encoding="utf-8")) if g.exists() else {}
+    c.eq("native storage: written with the mod's version, in the script's file",
+         (doc.get("modVersion"), doc.get("data")), ("1.4.0", {"a": {"x": [1, "two"], "y": None}, "fromScript": [True]}))
+    p = mod_file(user, "profile")
+    c.eq("native storage: the profile scope", json.loads(p.read_text(encoding="utf-8")).get("data") if p.exists() else None,
+         {"p": "per profile"})
+    # the quota: storage.save's 4 MB, in values of 3,000 bytes (one command line each), refused with nothing changed
+    big = '"%s"' % ("v" * 2998)
+    cmds = ["user %s" % (tmp / "user2"), "attach local/q 1.0.0"] + ["nset local/q 2 k%d %s" % (i, big) for i in range(1400)]
+    got = [l for l in drive(exe, cmds) if l.startswith("nset")]
+    refused = got.index("nset 0") if "nset 0" in got else -1
+    c.true("native storage: the save scope's quota refuses a value past 4 MB", 1300 < refused < 1400 and
+           all(l == "nset 0" for l in got[refused:]), "first refused at %d" % refused)
+    # a newer version's data: refused both ways (-1), and never written over
+    g2 = mod_file(tmp / "user3", "global", mod="local~old.json")
+    g2.parent.mkdir(parents=True)
+    newer = '{"format":1,"mod":"local/old","modVersion":"9.0.0","scope":"global","dataVersion":0,"data":{"a":1}}\n'
+    g2.write_text(newer, encoding="utf-8")
+    got = drive(exe, ["user %s" % (tmp / "user3"), "attach local/old 1.0.0", "nget local/old 0 a", "nset local/old 0 a 2",
+                      "flush"])
+    c.eq("native storage: a newer version's scope is refused", [l for l in got if l.startswith("n")], ["nget -1 -", "nset -1"])
+    c.eq("native storage: and kept as it was", g2.read_text(encoding="utf-8"), newer)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -549,7 +599,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-modstore-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_values, check_quota, check_files, check_refused, check_save, check_flags, check_example):
+            for check in (check_values, check_quota, check_files, check_refused, check_save, check_flags, check_example,
+                          check_native):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:
@@ -560,7 +611,7 @@ def main():
         print("FAIL:", f)
     if c.failures:
         return 1
-    print("storage: values, quotas, files, refusals, the save moments and the example pass")
+    print("storage: values, quotas, files, refusals, the save moments, the example and native code's storage pass")
     return 0
 
 

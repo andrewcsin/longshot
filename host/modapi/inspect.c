@@ -5,7 +5,9 @@
      inspect()            (mods.inspect) every mod the loader has a row of, in the rows' order (the system mods first): its
                           state, its script's time (the last frame, its average over a second, the most, the budget used, the
                           last MODRT_HISTORY frames), faults and warnings with the last fault and where its time went, its
-                          heap and the collector, its subscriptions, its UI's nodes and ops, the claims it holds. One
+                          heap and the collector, its subscriptions, its UI's nodes and ops, the claims it holds, and
+                          its native code's time when it is a native mod (native.c: its main-thread callbacks' CPU time
+                          in the last frame, over a second and the most, its site callbacks' time and count). One
                           snapshot a frame: made at the first call of a frame (from the counters the frame's end keeps
                           anyway: runtime.c modrt_frame_end, ModRt.hist_*), then the same frozen object for the rest of it.
      logs(id)             (mods.inspect) the mod's last MODINSPECT_LOG_LINES lines: its own log, its faults and its stop
@@ -27,6 +29,9 @@
 #include <string.h>
 
 #define LINE_BYTES 240   /* a kept line, cut at a character's start */
+
+int (*modrt_native_stats)(const char *id, ModRtNativeStats *out);
+const char *(*modrt_native_at)(int k);
 #define RINGS 64         /* mods whose lines are kept */
 
 /* ---- the mods' last lines (any thread: a worker's lines are its mod's) ---- */
@@ -150,7 +155,8 @@ static const char *level_name(int level) {
 
 /* The snapshot's text: every row, its runtime's counters as the last frame's end left them */
 static int snapshot(Buf *b) {
-    int64_t total = 0, average = 0;
+    int64_t total = 0, average = 0, native_total = 0;
+    int (*const nstats)(const char *, ModRtNativeStats *) = __atomic_load_n(&modrt_native_stats, __ATOMIC_ACQUIRE);
     int faults = 0, running = 0;
     put(b, "{\"frame\":%lld,\"budget\":{\"callbackMs\":%g,\"frameWarnMs\":%g,\"frameFaultMs\":%g,\"allWarnMs\":%g,"
         "\"heapBytes\":%zu},\"mods\":[", (long long)modrt_frame_no, MODRT_CALLBACK_NS / 1e6, MODRT_MOD_FRAME_WARN_NS / 1e6,
@@ -212,7 +218,24 @@ static int snapshot(Buf *b) {
             if (i) put(b, ",");
             put_str(b, held[i]);
         }
-        put(b, "]}");
+        /* (its native code's time: null for a mod without native code, or whose library did not start) */
+        ModRtNativeStats ns;
+        if (nstats && nstats(r.id, &ns)) {
+            put(b, "],\"native\":{\"frameMs\":");
+            put_ms(b, ns.frame_ns);
+            put(b, ",\"averageMs\":");
+            put_ms(b, ns.average_ns);
+            put(b, ",\"maxMs\":");
+            put_ms(b, ns.max_ns);
+            put(b, ",\"sitesMs\":");
+            put_ms(b, ns.sites_ns);
+            put(b, ",\"siteCalls\":%u,\"totalMs\":", ns.site_calls);
+            put_ms(b, ns.total_ns);
+            put(b, ",\"on\":%s}}", ns.on ? "true" : "false");
+            native_total += ns.frame_ns + ns.sites_ns;
+        } else {
+            put(b, "],\"native\":null}");
+        }
         if (m) total += last, average += avg, running++;
         faults += r.faults;
     }
@@ -220,6 +243,8 @@ static int snapshot(Buf *b) {
     put_ms(b, total);
     put(b, ",\"averageMs\":");
     put_ms(b, average);
+    put(b, ",\"nativeMs\":");
+    put_ms(b, native_total);
     put(b, ",\"faults\":%d,\"running\":%d}", faults, running);
     return !b->bad;
 }

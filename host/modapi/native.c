@@ -17,12 +17,18 @@
        one answerer the order picks: the engine's callback where there is one, else the first native mod in load order
        that asks; a native mod outranked there reads, and the clash is in the log and its Mods tab note;
      the settings (host/modapi/settings.c), and longshot/native's call for the scripts (host/modapi/services.c's thunk calls
-       native_call here once one loads).
+       native_call here once one loads);
+     storage (LSN 1.1): storage_get and storage_set over host/modapi/storage.c's store of the mod (the same data as its
+       script's), for a mod whose manifest asks for storage: its store attached at its start, and the store's frame work done
+       at the native frame point while no script runs (the script runtime's frame does it otherwise);
+     its time, for the mod inspector (longshot/mods inspect(): host/modapi/inspect.c's modrt_native_stats) and the dev
+       overlay (host/modapi/dev.c): what the core measured, by the mod's id.
 
    Nothing here runs without a native mod: no list read, no library, no phase, no tap. */
 #include "modrt_internal.h"
 #include "modrt.h"
 #include "native_core.h"
+#include "storage.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,7 +223,7 @@ static int named_visit(Ctx *A64_NOESC c, void *user, int site, int answers) {
     LsnSite s = {t->name, c, &v, writable, writable && t->reads_answer, 0, 0};
     const int64_t t0 = hos_now_ns();
     t->fn(t->user, &s);
-    lsn_core_timed(t->mod, hos_now_ns() - t0, t->name);
+    lsn_core_site_timed(t->mod, hos_now_ns() - t0, t->name);
     for (int i = 0; s.wrote && writable && i < t->nargs; i++) {
         const HosModsiteArg *a = &t->args[i];
         const uint64_t w = hos_modsite_arg_write(a->type, v.v[i]);
@@ -268,7 +274,7 @@ static int own_visit(HosModsiteVisit *v, int *write_back) {
                  0, 0};
     const int64_t t0 = hos_now_ns();
     o->fn(o->user, &s);
-    lsn_core_timed(o->mod, hos_now_ns() - t0, o->name);
+    lsn_core_site_timed(o->mod, hos_now_ns() - t0, o->name);
     if (s.wrote) *write_back = 1;
     return s.answer;
 }
@@ -367,6 +373,49 @@ static LsnStatus api_setting_json(LsnMod *self, const char *id, char *out, size_
     return LSN_OK;
 }
 
+/* ---- storage (LSN 1.1): host/modapi/storage.c's store of the mod ---- */
+
+static int storage_used;   /* a native mod with storage started: the store's frame work is done here while no script runs */
+
+static LsnStatus store_get(const char *mod, int scope, const char *key, char **json) {
+    const int r = modstore_mod_get(mod, scope, key, json);
+    return r > 0 ? LSN_OK : r < 0 ? LSN_E_NEWER : LSN_E_UNKNOWN;
+}
+
+static LsnStatus store_set(const char *mod, int scope, const char *key, const char *json) {
+    const int r = modstore_mod_put(mod, scope, key, json);
+    return r > 0 ? LSN_OK : r < 0 ? LSN_E_NEWER : LSN_E_LIMIT;
+}
+
+/* Whether the manifest asks for storage: then its store is opened now, with its version (as the loader does for a script) */
+static int storage_asked(const char *id) {
+    const ModManifest *man = modrt_manifest(id);
+    int asks = 0;
+    for (int i = 0; man && i < man->npermissions && !asks; i++) asks = !strcmp(man->permissions[i], "storage");
+    if (asks) {
+        modstore_attach(id, man->version.major, man->version.minor, man->version.patch);
+        storage_used = 1;
+    }
+    return asks;
+}
+
+/* ---- its time, for longshot/mods inspect() and the dev overlay (any thread: the core's stats are published under a lock) ---- */
+
+static int native_stats(const char *id, ModRtNativeStats *out) {
+    LsnCoreStats st;
+    const LsnMod *m = lsn_core_find(id);
+    if (!m || !lsn_core_started(m) || !lsn_core_stats(m, &st)) return 0;
+    out->frame_ns = st.frame_ns, out->average_ns = st.average_ns, out->max_ns = st.max_ns;
+    out->sites_ns = st.sites_ns, out->site_calls = st.site_calls, out->total_ns = st.total_ns;
+    out->on = lsn_core_enabled(m);
+    return 1;
+}
+
+static const char *native_at(int k) {
+    const LsnMod *m = lsn_core_at(k);
+    return m && lsn_core_started(m) ? lsn_core_id(m) : (m ? "" : NULL);
+}
+
 static LsnApi table;
 
 /* ---- longshot/native: the scripts' calls ---- */
@@ -427,6 +476,7 @@ static void on_frame(void *user, uint64_t frame) {
     const int64_t now = hos_now_ns();
     const double dt = last_frame_ns ? (double)(now - last_frame_ns) / 1e9 : 0.0;
     last_frame_ns = now;
+    if (storage_used && !modrt_nrunning) modstore_frame();   /* (no script runs: the store's save moments and writes are ours) */
     lsn_core_tick(LSN_POINT_FRAME, (int64_t)(frame & (uint64_t)LSAPI_INT_MAX), dt);
 }
 
@@ -453,18 +503,23 @@ int modrt_native_load(const char *id, const char *dir) {
         table.site_set_arg = api_site_set_arg;
         table.site_answer = api_site_answer;
         table.setting_json = api_setting_json;
+        static const LsnCoreStorage store = {store_get, store_set};
+        lsn_core_storage(&store);
     }
     char lib[1600], why[400];
     snprintf(lib, sizeof lib, "%s%s", game_root, r->lib);
     for (char *p = lib; *p; p++) if (*p == '\\') *p = '/';
     const int64_t t0 = hos_now_ns();
     LsnMod *m = lsn_core_open(id, dir, lib, why, sizeof why);
+    if (m) lsn_core_allow_storage(m, storage_asked(id));   /* (before its entry: it may read its data at once) */
     if (!m || !lsn_core_start(m, &table, why, sizeof why)) {
         hos_log_at(MODRT_LOG_WARN, "mods: %s: its native code is not started: %s", id, why);
         modrt_refuse(id, why);
         return 0;
     }
     modrt_native_call = native_call;
+    __atomic_store_n(&modrt_native_stats, native_stats, __ATOMIC_RELEASE);
+    __atomic_store_n(&modrt_native_at, native_at, __ATOMIC_RELEASE);
     hos_log_at(MODRT_LOG_INFO, "mods: %s: its native code started (%s, %.1f ms)", id, r->lib, (double)(hos_now_ns() - t0) / 1e6);
     return 1;
 }

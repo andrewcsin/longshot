@@ -2753,20 +2753,26 @@ void draw_dev_overlay(ui::Ctx& c) {
     const ImVec2 a(x0, 16 * s + c.safe), b = a + ImVec2(w, h);
     c.d->AddRectFilled(a, b, ui::rgba(20, 15, 9, 220));
     c.d->AddRect(a, b, ui::rgba(122, 98, 64, 230), 0, std::max(1.0f, s));
-    ui::text_mid(c, c.f.heading, 17 * s, a.x + 12 * s, a.y + 18 * s, ui::kGoldHi, "Script mods (dev mode)");
+    ui::text_mid(c, c.f.heading, 17 * s, a.x + 12 * s, a.y + 18 * s, ui::kGoldHi, "Mods (dev mode)");
     ui::text_mid(c, c.f.body, 13 * s, b.x - 200 * s, a.y + 18 * s, ui::kSoft, "F8 hides, Shift+F8 reloads");
     if (!n) ui::text_mid(c, c.f.body, 15 * s, a.x + 12 * s, a.y + 44 * s + rowh * 0.4f, ui::kSoft, "None runs.");
     for (int k = 0; k < n && host->mod_dev(k, &d) > 0; k++) {
         const float y = a.y + 36 * s + k * rowh;
-        char line[200];
+        char line[200], native[160] = "";
         snprintf(line, sizeof line, "%.2f ms (avg %.2f, max %.2f)   %.0f KB   %d subs   %d faults", d.frame_ms, d.frame_avg_ms,
                  d.frame_max_ms, d.heap_kb, d.subs, d.faults);
-        const ImU32 ink = d.frame_ms > 2.0 ? kModDanger : ui::kInk;
+        // (a native mod's time: its main thread's CPU time, and its sites' on every thread; on its own row with no script)
+        if (d.native)
+            snprintf(native, sizeof native, "native %.2f ms (avg %.2f, max %.2f), sites %.2f ms", d.native_ms, d.native_avg_ms,
+                     d.native_max_ms, d.native_sites_ms);
+        const ImU32 ink = (d.script ? d.frame_ms : d.native_ms) > 2.0 ? kModDanger : ui::kInk;
         ui::text_mid(c, c.f.strong, 15 * s, a.x + 12 * s, y + 9 * s, ui::kInkBright, d.id);
-        ui::text_mid(c, c.f.body, 14 * s, a.x + 200 * s, y + 9 * s, ink, line);
-        if (*d.last_error)
+        ui::text_mid(c, c.f.body, 14 * s, a.x + 200 * s, y + 9 * s, ink, d.script ? line : native);
+        if (*d.last_error)   // (a fault first; else a script's native time under it)
             ui::text_mid(c, c.f.body, 12.5f * s, a.x + 24 * s, y + 27 * s, kModDanger,
                          fit(c, c.f.body, 12.5f * s, w - 36 * s, d.last_error, false).c_str());
+        else if (d.script && d.native)
+            ui::text_mid(c, c.f.body, 12.5f * s, a.x + 24 * s, y + 27 * s, d.native_ms > 2.0 ? kModDanger : ui::kSoft, native);
     }
 }
 

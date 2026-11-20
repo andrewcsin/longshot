@@ -56,6 +56,21 @@ export default {
     assert.ok(game.ui.findAll({ type: "Divider" }).length >= 3, "the graph's bars");
   },
 
+  "a native mod's time: its line in the details, and native in the corner's words": async (game, assert) => {
+    game.fakeMod("mooki/native-hud", {});
+    game.modStats("mooki/native-hud", { frameMs: 0.5, native: { frameMs: 0.4, averageMs: 0.375, maxMs: 1.2, sitesMs: 0.1,
+      siteCalls: 312 } });
+    await pressKey(game);
+    const list = game.ui.find({ type: "List" });
+    game.ui.click("inspector");
+    game.ui.press(list, 1);
+    await game.frames(2);
+    const text = windowText(game);
+    assert.ok(text.includes("native code: this frame 0.40 ms, over a second 0.38 ms, at most 1.20 ms; sites 0.10 ms (312 calls)"),
+      text);
+    assert.ok(text.includes("mods: 0.50 ms, native 0.50 ms, 0 faults"), text);
+  },
+
   "Turn off asks the game to switch the mod, as the Mods tab would": async (game, assert) => {
     game.fakeMod("mooki/heart-hud", {});
     await pressKey(game);

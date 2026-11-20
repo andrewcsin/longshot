@@ -1648,6 +1648,69 @@ int modstore_setting_put(const char *mod, int scope, const char *key, const char
     return r;
 }
 
+/* ---- (longshot) a mod's own data from C: a native mod's storage_get and storage_set (LSN 1.1, host/modapi/native.c), the
+   same store and the same rules as its script's do_get and do_set: the key's bytes, the quotas, the key count, a scope a
+   newer version wrote refused. The store is the one its start attached (modstore_attach), else made as a test's run makes
+   it (enter) ---- */
+
+int modstore_mod_get(const char *mod, int scope, const char *key, char **json) {
+    *json = NULL;
+    const size_t kl = key ? strlen(key) : 0;
+    if (!mod || scope < SC_GLOBAL || scope > SC_SAVE || kl < 1 || kl > MODSTORE_KEY_BYTES) return 0;
+    AcquireSRWLockExclusive(&lock);
+    Store *s = store_find(mod);
+    if (!s) s = store_make(mod, (const uint32_t[3]){0, 0, 0}, 0);
+    int r = 0;
+    if (s && s->sc[scope].refused) {
+        r = -1;
+    } else if (s) {
+        const Data *d = &s->sc[scope].d;
+        const int at = data_find(d, key, kl);
+        if (at >= 0 && (*json = (char *)malloc(d->v[at]->vlen + 1))) {
+            memcpy(*json, EVAL(d->v[at]), d->v[at]->vlen);
+            (*json)[d->v[at]->vlen] = 0;
+            r = 1;
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
+int modstore_mod_put(const char *mod, int scope, const char *key, const char *json) {
+    const size_t kl = key ? strlen(key) : 0;
+    if (!mod || scope < SC_GLOBAL || scope > SC_SAVE || kl < 1 || kl > MODSTORE_KEY_BYTES) return 0;
+    AcquireSRWLockExclusive(&lock);
+    Store *s = store_find(mod);
+    if (!s) s = store_make(mod, (const uint32_t[3]){0, 0, 0}, 0);
+    Scope *c = s ? &s->sc[scope] : NULL;
+    int r = 0;
+    if (c && c->refused) {
+        r = -1;
+    } else if (c && !json) {
+        if (data_remove(&c->d, key, kl)) changed(c);
+        r = 1;
+    } else if (c) {
+        const size_t vl = strlen(json);
+        const int at = data_find(&c->d, key, kl);
+        const size_t before = c->d.bytes, after = before - (at >= 0 ? ESIZE(c->d.v[at]) : 0) + kl + vl;
+        if ((at < 0 && c->d.n >= MODSTORE_KEYS) || (after > quotas[scope] && after > before)) {
+            hos_log_at(MODRT_LOG_WARN, "mod storage: %s: native code's storage.%s change refused: %s; nothing was changed", mod,
+                       scope_names[scope], at < 0 && c->d.n >= MODSTORE_KEYS ? "it holds the most keys a scope may"
+                                                                              : "it would pass the scope's quota");
+        } else {
+            Ent *e = ent_new(key, kl, json, vl);
+            if (e && data_put(&c->d, e)) {
+                changed(c);
+                r = 1;
+            } else {
+                free(e);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
 unsigned modstore_save_serial(void) {
     AcquireSRWLockExclusive(&lock);
     const unsigned n = save_serial;

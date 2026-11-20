@@ -136,6 +136,8 @@ class SprintTests(unittest.TestCase):
         control = (ROOT / "host" / "control.c").read_text(encoding="utf-8")
         self.assertIn('{"SPRINT", 48, 0, 0}', control, "the control bridge has no SPRINT")
         self.assertIn("enum { B_SPRINT = 48 };", hid, "the bridge's SPRINT bit is not nn_hid.c's")
+        self.assertIn("& ~hud_pad_mask();", test_bound_keys.block(hid, "static int pad_sprint_down("),
+                      "Sprint's gamepad input fires with the HUD shortcut's, which owns its inputs")
         took = npad.index("if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;")
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), took)
         self.assertLess(took, npad.index("buttons &= ~(1ULL << B_SPRINT);"))
@@ -162,9 +164,10 @@ class SprintTests(unittest.TestCase):
                          "the menu writes other names than host/nn_hid.c reads")
         self.assertEqual(re.findall(r'"(\w+)"', names)[-1], "sprint", "Sprint's lines are not pad_sprint and key_sprint")
         self.assertIn('{HOS_KEY_SPRINT, "Sprint"}', menu, "the Controls page has no Sprint row")
-        self.assertIn("|| i == HOS_KEY_SPRINT) {\n                const int alternate", menu, "the menu does not write pad_sprint")
+        self.assertIn("i == HOS_KEY_SPRINT) {\n                const int alternate", menu, "the menu does not write pad_sprint")
         api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-        self.assertIn("HOS_KEY_WALK, HOS_KEY_SPRINT, HOS_KEY_N };", api, "Sprint is not the control after Walk")
+        self.assertIn("HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };", api,
+                      "Sprint is not the control after the HUD shortcut")
 
     def test_bindings(self):
         cc = shutil.which("gcc") or shutil.which("clang")

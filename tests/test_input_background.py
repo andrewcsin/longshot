@@ -84,7 +84,8 @@ def main():
     end = hid.index(script) + len(script)
     cheat_state = re.search(r"^static uint64_t flight_input;\nstatic uint64_t free_camera_axes;\nstatic int free_camera_height;\n"
                             r"static int move_stick_held;[^\n]*\nstatic int sprint_now;", hid, re.M).group(0)
-    cheat_state += "\n" + block(hid, "enum { SPRINT_KEY") + ";\n" + block(hid, "static int pad_sprint_down(")   # (Sprint)
+    cheat_state += "\n" + block(hid, "enum { SPRINT_KEY") + ";\n"   # (Sprint; its gamepad input leaves the HUD shortcut's out)
+    cheat_state += "static uint64_t hud_pad_mask(void);\n" + block(hid, "static int pad_sprint_down(")
     cheat_state += "\nvolatile uint32_t hos_sprint_press_mask;\n"
     cheat_state += re.search(r"^#define SPRINT_ROLL_GAP_MS [^\n]*", hid, re.M).group(0) + "\n"
     cheat_state += block(hid, "static void sprint_step(")   # (npad_states': A held, without the roll)

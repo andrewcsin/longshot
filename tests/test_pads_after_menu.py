@@ -72,6 +72,9 @@ static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static int pad_bind[HOS_KEY_N][2] = {[HOS_KEY_TOGGLE_HUD] = {-1, -1}};
 static LONG hud_bind_generation;
 static uint64_t oc_consumed_pads;
+static int sprint_now;   /* (Sprint's gamepad input, read with the pads: tests/test_sprint.py) */
+static int pad_sprint_down(void) { return 0; }
+static int sprint_read(void) { return sprint_now; }
 """
 
 MAIN = r"""

@@ -3624,9 +3624,10 @@ bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,..
     return false;
 }
 
-VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, VkFormat storage_as = VK_FORMAT_UNDEFINED,
-                            Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
-    const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));
+/// (version: texture_slot_version of the handle's slot, read by the caller: build_descriptors reads it once for the
+/// descriptors' fingerprint (desc_fp_note) and for this, where it was a second call into vk_bank.cpp for every binding)
+VkImageView texture_view_of(uint32_t handle, uint32_t version, VkImageViewType want, ViewUse use,
+                            VkFormat storage_as = VK_FORMAT_UNDEFINED, Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
     const uint64_t dgen = texture_destroy_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool log_hits = env_on("RX_VK_LOG_HITS");
@@ -3679,6 +3680,10 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;
+}
+VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, VkFormat storage_as = VK_FORMAT_UNDEFINED,
+                            Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
+    return texture_view_of(handle, texture_slot_version((int)(handle & 0xFFFFF)), want, use, storage_as, tex_out, level_out);
 }
 
 /// A uniform buffer's descriptor range: the bank uploaded (driver banks, c1) or the user buffer in its pool
@@ -4109,11 +4114,13 @@ thread_local bool desc_fp_dummy = false;      // (some handle read 0)
 thread_local bool desc_fp_on = false;         // (the build being made records its handles: Descriptor reuse on when it began)
 thread_local uint64_t desc_samp_seen = 0;     // (the samplers' generation when the build began)
 thread_local uint64_t desc_destroy_seen = 0;  // (the eviction generation: destroy_later retires a view without touching any slot or sampler generation)
-void desc_fp_note(uint32_t handle) {
+void desc_fp_note(uint32_t handle, uint32_t version) {   // (version: the slot's, as texture_view_of is given it)
     if (!desc_fp_on) return;
-    const uint32_t slot = handle & 0xFFFFF;
-    desc_fp().push_back((uint64_t)texture_slot_version((int)slot) << 20 | slot);
+    desc_fp().push_back((uint64_t)version << 20 | (handle & 0xFFFFF));
     desc_fp_dummy |= handle == 0;
+}
+void desc_fp_note(uint32_t handle) {
+    if (desc_fp_on) desc_fp_note(handle, texture_slot_version((int)(handle & 0xFFFFF)));
 }
 
 /// (a descriptor that took over 2 ms to resolve: logged, 40 of them)
@@ -4533,14 +4540,15 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const uint32_t handle = is_table ? table[k]
                                         : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
                                             ? 0u : handle_of(s, st, d, k);
-                desc_fp_note(handle);   // (Descriptor reuse)
+                const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));   // (one read: the fingerprint's and the view's)
+                desc_fp_note(handle, version);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
                 if (is_table && have_prev && handle == prev_handle) {   // (a table repeats entries: unused ones are 0)
                     view = prev_view, tex = prev_tex;
                 } else {
                     upload_defer_ok = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;   // (a draw's: its new ASTC textures may wait a frame)
-                    view = handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex) : VK_NULL_HANDLE;
+                    view = handle ? texture_view_of(handle, version, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex) : VK_NULL_HANDLE;
                     upload_defer_ok = false;
                     // (Lichii bd0171f7) A depth-compare sample of a colour texture is undefined and differs between vendors: a
                     // handle read from memory (an unused or stale table entry) that names one binds nothing
@@ -4601,10 +4609,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
             const VkImageViewType vt = view_type(d.type);
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t handle = handle_of(s, st, d, k);
-                desc_fp_note(handle);   // (Descriptor reuse)
+                const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));   // (one read: the fingerprint's and the view's)
+                desc_fp_note(handle, version);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 uint32_t level = 0;
-                VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
+                VkImageView view = handle ? texture_view_of(handle, version, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);

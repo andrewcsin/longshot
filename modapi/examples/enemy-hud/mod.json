@@ -7,6 +7,6 @@
   "runtime": "js",
   "entry": "main.js",
   "game": { "builds": ["*"] },
-  "permissions": ["actors.read"],
+  "permissions": ["actors.read", "state.read"],
   "requires": ["actors.list", "actors.died"]
 }

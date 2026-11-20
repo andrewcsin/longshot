@@ -468,6 +468,20 @@ void modrt_settings_fire(void);
 /* A keybind setting's value now (the player's, the mod's own, else its default): 1 with its key and its one button ("" for
    null), 0 when the mod declares no such setting, -1 when it is of another type. Main thread */
 int modrt_setting_keybind(const char *mod, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap);
+/* The rows of the mod's page in the Mods tab: its declared settings, and the host's Sound volume after them when its
+   manifest asks for `audio` (modrt_setting's k past its declared ones). Any thread */
+int modrt_setting_rows(const char *id);
+/* The mod's Sound volume (that row) as a gain, 0 to 1, on the Audio tab's Volume curve: 1 until the player moves it */
+double modrt_sound_volume(const char *id);
+
+/* ---- audio (audio.c over audio_mix.c): longshot/audio, the mod's own sounds (docs/dev/reference/mods-audio.md) ---- */
+
+/* After update (loader.c on_update): each placed voice's volume and side from the camera, and where its actor is now */
+void modrt_audio_frame(void);
+/* A runtime goes (runtime.c modrt_destroy): its voices stop at once, its sounds' memory is given back */
+void modrt_audio_gone(ModRt *m);
+/* The player moved the mod's Sound volume (the menu's thread): its voices follow from the next audio frame */
+void modrt_audio_volume(const char *id);
 
 /* ---- permissions (perms.c): permissions.has and request, the prompt, permissions.changed ---- */
 
@@ -583,8 +597,8 @@ const char *modrt_claim_declarer(const char *claim, const char *except_id);
    the game reads until the next frame handed to it */
 void modrt_input_frame(void);
 /* What the game's hooks watch and what it reads, settled to the running mods: the pad watched while a running mod holds
-   input.read or input.write, the camera while one holds state.read, camera.write or ui.hud (World roots are placed through
-   it); the game's own read back, and the
+   input.read or input.write, the camera while one holds state.read, camera.write, ui.hud (World roots are placed through
+   it) or audio (placed sounds are heard from it); the game's own read back, and the
    mouse back to its mouse look, when nothing of a mod is left. Called when a mod starts (runtime.c modrt_run_add), after
    the reap (loader.c on_update, also when no mod is left), and by modrt_input_frame */
 void modrt_input_settle(void);

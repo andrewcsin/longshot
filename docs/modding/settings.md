@@ -133,7 +133,9 @@ The mod's page in the Mods tab has its header (name, version, author, the switch
 then its settings under "Settings:", one row each, drawn as the menu's own: a toggle's two halves, a choice's arrows,
 a slider, a number changed a step with Left and Right (Enter types one), a text field, a color typed as `#rrggbb`, a
 keybind that waits for a key after Enter (Backspace: none; Esc: no change). Delete puts back a setting's default, and a
-row changed from its default is marked. Its help box shows `help`, the scope and `restart`. Then its
+row changed from its default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
+has one more row after its own, the game's: **Sound volume** (0 to 100%), how loud its sounds are
+([Audio](audio.md#options)); the mod does not declare it and cannot read it. Then its
 "Permissions:" ([Permissions](scripting.md#permissions)).
 
 In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field), a secret's as stars; a

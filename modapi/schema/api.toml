@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "lifecycle"]
+              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "audio", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -140,6 +140,11 @@ doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports
 name = "longshot/content"
 doc = """The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts), declared \
 once by its `content` module while the game starts. Imported only there."""
+
+[[module]]
+name = "longshot/audio"
+doc = """The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or \
+placed in the world (at a point, or on an actor) and heard from the camera."""
 
 [[module]]
 name = "longshot/mods"
@@ -409,6 +414,15 @@ name = "items.grant"
 risk = "medium"
 told = "Can give you items, and keeps a list of what it gave"
 since = "0.1"
+
+[[permission]]
+name = "audio"
+risk = "low"
+told = "Can play its own sounds"
+since = "0.1"
+# (spec 12.4.) Its own files only, decoded by the host off the game's thread and mixed after the game's sound on the
+# mods' bus, under the mod's Sound volume and the player's Volume. Never the game's audio, never the microphone
+# (docs/modding/audio.md).
 
 # The surfaces of longshot/ui (spec 11.6), checked by the host when a mod mounts a tree there (host/modapi/ui.c, mount):
 # JavaScript the host ships, so no schema member names them.

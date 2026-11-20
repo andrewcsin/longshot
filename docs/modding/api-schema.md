@@ -18,7 +18,9 @@ fake game with `longshot-mod test`.
 > and `claims.c`, over the game's halves in `services_input.c` (host/game/pad.h, camera.h); they brought the schema's
 > [handles](#handles) and [filters](#filters). `longshot/rules` and `longshot/actors` (M7 pieces 2 and 4) are
 > `host/modapi/rules.c` and `actors.c` over `host/game/rules.h` and `actors.h`; `longshot/settings`, `longshot/permissions`,
-> `longshot/time` and `longshot/dev` (M4) are `settings.c`, `perms.c`, `timers.c` and `dev.c`.
+> `longshot/time` and `longshot/dev` (M4) are `settings.c`, `perms.c`, `timers.c` and `dev.c`. `longshot/audio` is
+> `host/modapi/audio.c` over `audio_mix.c` (decoding on a thread of its own, the mods' bus mixed by `host/nn_audio.c`:
+> [docs/dev/reference/mods-audio.md](../dev/reference/mods-audio.md)).
 >
 > Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/worker`) are modules the host ships as
 > JavaScript, `modapi/together/runtime.js`, over `host/modapi/together.c`, `net.c` and `worker.c`
@@ -37,6 +39,7 @@ modapi/                                  the modding API, apart from the game's 
     lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
     lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
     lib/fake-input.js                    the fake game's controller and camera (game.input, game.camera)
+    lib/fake-audio.js                    the fake game's longshot/audio: plays recorded, files' headers read (game.audio)
     lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
     lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
     lib/build.js, check.js, pack.js      longshot-mod build, check and pack
@@ -59,6 +62,8 @@ host/modapi/content.c                    the content stage: a mod's content modu
                                          its plan and outputs cached, longshot/content's services (docs/dev/reference/content.md)
 host/modapi/input.c, camera.c            longshot/input and longshot/camera, game.pause: actions, filters, presses, rumble,
                                          the pointer, the camera override (docs/dev/reference/mods-input.md, docs/dev/reference/camera.md)
+host/modapi/audio.c, audio_mix.c         longshot/audio: the services and placed voices; decoding (stb_vorbis), the voices, the
+                                         mods' bus and its limiter (docs/dev/reference/mods-audio.md)
 host/modapi/claims.c                     claims at run time (spec 9.8): camera, input.pad; the Mods tab's note
 host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
@@ -609,7 +614,8 @@ list.
 7. Mods together (`modtogether_frame`): calls between mods and their answers, mods' events, registries, the network and
    workers.
 8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`), the memory writes
-   (`modrt_memory_apply`) and the data rules' table for the game (`modrt_rules_frame`).
+   (`modrt_memory_apply`), the placed sounds heard from this frame's camera (`modrt_audio_frame`) and the data rules'
+   table for the game (`modrt_rules_frame`).
 9. `dev.reloading` (13) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (14) and the Mods tab's switches
    (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)).
 10. The game's moments (`modrt_game_events_frame`, [game-events.md](game-events.md)): `game.mapLoading` and
@@ -703,6 +709,7 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
 | 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../dev/reference/broker-net.md)) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
+| 9 | `audio` | `audio` | M7 | **In** ([audio.md](audio.md)): `Sound`, a mod's resource; `Voice`, a handle that ends rather than being released (its methods answer `false`, as a game object's); `playAt`/`playOn` as module methods, since a handle's own method makes no handle yet and an options record holds no handle or `Vec3`; setters (`setVolume`) rather than properties |
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer and models later |
 | 8.3, 12.4 | `memory`, `romfs`, `hooks` | `memory.read`, `memory.write`, `romfs.read`, `hooks.unsafe` | M11 | **In** ([unsafe.md](unsafe.md)): `bytes` results and parameters; `hooks.listen` by the site's name in the mod's own `sites.toml` (not a namespace a site: a mod's sites are its own, and are known at the build, not to the schema) |

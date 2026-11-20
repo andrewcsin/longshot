@@ -240,6 +240,23 @@ export const services = {
   "rules.damageDealt.add": (game, rule) => game._ruleAdd("dealt", rule),
   "rules.rewards.add": (game, rule) => game._rewardAdd(rule),
 
+  // audio (lib/fake-audio.js, as host/modapi/audio.c and audio_mix.c): a Sound's and a Voice's methods get its id first;
+  // the module's methods (play, playAt, playOn) get the sound as { $handle, id }
+  "audio.load": (game, p) => game.audio._load(p),
+  "audio.play": (game, sound, options = {}) => game.audio._play(sound, options, null),
+  "audio.playAt": (game, sound, position, options = {}) => game.audio._play(sound, options, { at: position }),
+  "audio.playOn": (game, sound, actor, options = {}) => game.audio._play(sound, options, { at: null, actor }),
+  "sound.state": (game, id) => game.audio._state(id),
+  "sound.failure": (game, id) => game.audio._failure(id),
+  "sound.duration": (game, id) => game.audio._duration(id),
+  "sound.release": (game, id) => game.audio._release(id),
+  "voice.playing": (game, id) => game.audio._playing(id),
+  "voice.stop": (game, id) => game.audio._stop(id),
+  "voice.setVolume": (game, id, volume) => game.audio._set(id, "volume", volume, 0, 2),
+  "voice.setPan": (game, id, pan) => game.audio._set(id, "pan", pan, -1, 1),
+  "voice.setPitch": (game, id, pitch) => game.audio._set(id, "pitch", pitch, 0.25, 4),
+  "voice.moveTo": (game, id, position) => game.audio._moveTo(id, position),
+
   // actors (host/modapi/actors.c over the actors a test placed: game.setActor)
   // the unsafe tier (lib/fake-unsafe.js, as host/modapi/memory.c and hooks.c)
   "memory.read": (game, address, length) => memoryRead(game, address, length),

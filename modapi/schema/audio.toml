@@ -1,0 +1,75 @@
+# The module "longshot/audio": a mod's own sounds. Where each piece is in the host: host/modapi/audio.c (the API's half:
+# the services, the voices' places from the camera each frame) and host/modapi/audio_mix.c (the decoding thread, the
+# voices and the mods' bus, mixed after the game's own mix by host/nn_audio.c's mixer thread); docs/modding/audio.md is the
+# guide.
+
+[namespace]
+name = "audio"
+since = "0.1"
+doc = """The mod's own sounds: WAV and Ogg Vorbis files of its folder, decoded off the game's thread and played over the \
+game's sound, on a bus of the mods' own with a limiter, after the mod's Sound volume (its row in the Mods tab) and the \
+player's Volume. A sound may be placed in the world, at a point or on an actor: it is then heard from the camera, panned \
+and quieter with distance. Limits: 64 sounds and 32 voices at once a mod, 32 MB of decoded sound a mod, a file of at \
+most 16 MB."""
+
+[[function]]
+name = "load"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+doc = """A sound file of the mod's folder: `.wav` (PCM of 8, 16, 24 or 32 bits, or 32-bit float) or `.ogg` (Ogg Vorbis), \
+mono or stereo (more channels are mixed down to two), at any rate from 8,000 to 192,000 Hz. It is read and decoded on \
+Longshot's audio thread, so it is `loading` at first: play it at once and it starts when it is ready, or ask its \
+`state()`. A file that is missing or cannot be decoded is not an error here: the sound is `failed`, with its \
+`failure()`, and the log says so. Loading one file twice gives two sounds (each counted)."""
+params = [{ name = "path", type = "string", doc = "The file, relative to the mod's folder with `/` between folders, ending in `.wav` or `.ogg`: `sounds/chime.ogg`." }]
+returns = { type = "Sound", doc = "The sound, live until it is released or the mod stops." }
+throws = ["LimitError"]
+
+[[function]]
+name = "play"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+method = true
+doc = """Plays the sound, heard as it is (not placed in the world). A sound still loading starts when it is ready; a \
+failed one gives a voice that has ended."""
+params = [
+  { name = "sound", type = "Sound", doc = "The sound." },
+  { name = "options", type = "PlayOptions", optional = true, doc = "Its volume, pan, pitch and loop; left out, the file as it is, once." },
+]
+returns = { type = "Voice", doc = "This playing of it." }
+throws = ["LimitError"]
+
+[[function]]
+name = "playAt"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+method = true
+doc = """Plays the sound at a point of the world: heard from the camera each frame, to the left or the right of the view \
+and quieter with distance (full up to `near`, silent from `far` on). With no camera (the title screen, a load) it keeps \
+the volume and the side it was last heard at (one started then is heard at its full volume, in the middle)."""
+params = [
+  { name = "sound", type = "Sound", doc = "The sound." },
+  { name = "position", type = "Vec3", doc = "Where, in metres." },
+  { name = "options", type = "PlayOptions", optional = true, doc = "Its volume, pitch, loop and distances; left out, the file as it is, once." },
+]
+returns = { type = "Voice", doc = "This playing of it." }
+throws = ["LimitError"]
+
+[[function]]
+name = "playOn"
+since = "0.1"
+permission = "audio"
+contexts = ["mod"]
+method = true
+doc = """Plays the sound on an actor: heard from where the actor is, each frame, as `playAt`. Once the actor is gone the \
+sound stays where it was last."""
+params = [
+  { name = "sound", type = "Sound", doc = "The sound." },
+  { name = "actor", type = "Actor", doc = "The actor it follows (from `longshot/actors`)." },
+  { name = "options", type = "PlayOptions", optional = true, doc = "Its volume, pitch, loop and distances; left out, the file as it is, once." },
+]
+returns = { type = "Voice", doc = "This playing of it." }
+throws = ["LimitError"]

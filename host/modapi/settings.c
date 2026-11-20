@@ -11,7 +11,12 @@
    the items' events (modrt_settings_fire, host/modapi/loader.c), once a setting a frame, to the mod alone (scope "mod").
 
    longshot/ui's useSetting reads and sets them through the same functions (host/modapi/ui_module.c: native.settings). The
-   fake game's twin is modapi/packages/mod-tools/lib/fake-game.js (setSetting, the services' settings.*). */
+   fake game's twin is modapi/packages/mod-tools/lib/fake-game.js (setSetting, the services' settings.*).
+
+   A mod whose manifest asks for `audio` (required or optional) has one row more on its page, after its own: the host's
+   Sound volume (0 to 100%, in steps of 5), a slider no mod declares and no script reads, kept in its settings store as
+   "$soundVolume" (a key no declared id can be: ids begin with a letter) and applied to its voices by host/modapi/audio.c
+   (modrt_sound_volume). */
 #include "modrt_internal.h"
 #include "modrt.h"
 #include "storage.h"
@@ -115,9 +120,51 @@ static int put(const char *mod, const ModSetting *s, const char *json, size_t le
     return r == 1 ? 1 : r < 0 ? -1 : 0;
 }
 
+
+/* ---- the host's Sound volume row (a mod that asks for `audio`) ---- */
+
+static const ModSetting sound_volume = {
+    .id = "$soundVolume", .label = "Sound volume",
+    .help = "How loud this mod's own sounds are, over the game's (after the Audio tab's Volume).",
+    .type = MOD_SETTING_SLIDER, .scope = MOD_SCOPE_GLOBAL, .min = 0, .max = 100, .step = 5, .has_min = 1, .has_max = 1,
+    .unit = "%", .def_num = 100,
+};
+
+/* Whether the mod's manifest asks for `audio` */
+static int asks_audio(const ModManifest *man) {
+    for (int i = 0; man && i < man->npermissions; i++)
+        if (!strcmp(man->permissions[i], "audio")) return 1;
+    for (int i = 0; man && i < man->noptional_permissions; i++)
+        if (!strcmp(man->optional_permissions[i], "audio")) return 1;
+    return 0;
+}
+
 void modrt_settings_attach(const char *id, const ModManifest *man) {
-    if (man && man->nsettings)
+    if (man && (man->nsettings || asks_audio(man)))
         modstore_settings_attach(id, man->version.major, man->version.minor, man->version.patch);
+}
+
+int modrt_setting_rows(const char *id) {
+    const ModManifest *man = modrt_manifest(id);
+    return man ? man->nsettings + asks_audio(man) : 0;
+}
+
+/* Setting k of the page: a declared one, or past them the Sound volume row (NULL: none) */
+static const ModSetting *row_setting(const ModManifest *man, int k) {
+    if (!man || k < 0) return NULL;
+    if (k < man->nsettings) return &man->settings[k];
+    return k == man->nsettings && asks_audio(man) ? &sound_volume : NULL;
+}
+
+double modrt_sound_volume(const char *id) {
+    char *json = value_of(id, &sound_volume, NULL), why[64];
+    ModJson *v = json ? mod_json_parse(json, strlen(json), why, sizeof why) : NULL;
+    double percent = v && v->type == MOD_JSON_NUMBER ? v->num : 100;
+    mod_json_free(v);
+    free(json);
+    if (!(percent >= 0)) percent = 0;
+    if (percent > 100) percent = 100;
+    return percent / 100.0 * (percent / 100.0);   /* (the Audio tab's Volume's curve: 50% is a quarter, -12 dB) */
 }
 
 /* ---- the API (main thread, at the acquire phase) ---- */
@@ -222,8 +269,8 @@ int modrt_setting(const char *id, int k, MkwVkModSetting *out) {
     static char *text;   /* (the value's strings: valid until the next call) */
     static char key[MOD_SETTING_KEY + 1], pad[MOD_SETTING_KEY + 1], str[MOD_SETTING_TEXT_MAX + 1];
     const ModManifest *man = modrt_manifest(id);
-    if (!man || k < 0 || k >= man->nsettings) return 0;
-    const ModSetting *s = &man->settings[k];
+    const ModSetting *s = row_setting(man, k);
+    if (!s) return 0;
     memset(out, 0, sizeof *out);
     out->id = s->id, out->label = s->label, out->help = s->help ? s->help : "";
     out->type = s->type, out->scope = s->scope, out->restart = s->restart, out->secret = s->secret;
@@ -266,10 +313,10 @@ int modrt_setting(const char *id, int k, MkwVkModSetting *out) {
 
 int modrt_setting_set(const char *id, int k, const char *json) {
     const ModManifest *man = modrt_manifest(id);
-    if (!man || k < 0 || k >= man->nsettings) return 0;
+    const ModSetting *s = row_setting(man, k);
+    if (!s) return 0;
     MkwVkModSetting row;
     if (!modrt_setting(id, k, &row) || !row.editable) return 0;
-    const ModSetting *s = &man->settings[k];
     char why[200] = "";
     int was_new = 0;
     lsapi_status st;
@@ -277,6 +324,11 @@ int modrt_setting_set(const char *id, int k, const char *json) {
     if (r != 1) {
         hos_log_at(MODRT_LOG_WARN, "mods: %s: the setting %s was not changed: %s", id, s->id, why);
         return 0;
+    }
+    if (s == &sound_volume) {   /* (the host's row: no settings.changed, the mod's voices follow it at once) */
+        if (was_new) hos_log_at(MODRT_LOG_INFO, "mods: %s: the player set its Sound volume to %s", id, json ? json : "100");
+        modrt_audio_volume(id);
+        return 1;
     }
     if (was_new) {
         /* (a secret's value never reaches the log) */

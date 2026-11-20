@@ -42,6 +42,8 @@ For script mod authors:
   the pause and HUD a photo mode asks for.
 - [Rules](rules.md): data rules (`longshot/rules`), values the game applies on its own threads: the damage Link takes
   and deals, how several mods' rules combine, and testing them.
+- [Audio](audio.md): the mod's own sounds (`longshot/audio`): WAV and Ogg Vorbis files of its folder, played as they
+  are or placed in the world and heard from the camera, its Sound volume in the Mods tab, and its limits.
 - [Actors](actors.md): the game's live actors (`longshot/actors`): a frozen list each frame, handles, and their
   spawned, removed and died events with filters.
 - The world (`longshot/world`): `ray(from, to)` against the game's own collision. No game build answers it yet

@@ -35,6 +35,7 @@ import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeNative } from "./fake-native.js";
+import { FakeAudio } from "./fake-audio.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
 
@@ -320,6 +321,8 @@ export class FakeGame {
     this.sites = new FakeSites(this);
     /** Native source mods (lib/fake-native.js): the functions of the mod's C a test stands in for. */
     this.native = new FakeNative(this);
+    /** The mod's sounds (lib/fake-audio.js): every play recorded (game.audio.plays), the voices playing, its Sound volume. */
+    this.audio = new FakeAudio(this);
 
     /** Game frames so far. */
     this.frame = 0;
@@ -1248,6 +1251,9 @@ export class FakeGame {
         m._applyActorWrites();   // (then the writes to actors: made at each actor's next update, seen the next frame)
       for (const m of mods)
         applyMemory(m);     // (the memory writes after the flags', host/modapi/memory.c)
+      for (const m of mods)
+        if (!m.stopped)
+          m.audio._frame();   // (the voices' time and places, and the files decoded: after the writes, host/modapi/audio.c)
       for (const m of mods) {
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
         m._publishRewards();
@@ -1323,6 +1329,7 @@ export class FakeGame {
     this.gfx._gone();
     this.sites._gone();
     this._memoryQueue = [];
+    this.audio._gone();
     for (const [claim, holder] of Object.entries(this.claims))
       if (holder === this.manifest.id)
         delete this.claims[claim];

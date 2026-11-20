@@ -1118,6 +1118,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_actor_writes_flush();   /* (the frame's writes to actors, to the game's table: host/modapi/actors.c) */
     modrt_memory_apply();   /* (the frame's memory writes, after the flags': host/modapi/memory.c) */
+    modrt_audio_frame();    /* (the placed voices heard from this frame's camera, after every update listener: audio.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
     modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
     switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod
@@ -1703,7 +1704,7 @@ static int page_of(const char *id, MkwVkModPage *out, char *version, size_t vers
     case ROW_CONTENT: out->status = MKWVK_MOD_STATUS_FILES; break;
     default: out->status = on && r->live ? MKWVK_MOD_STATUS_STARTING : MKWVK_MOD_STATUS_OFF; break;
     }
-    out->settings = m->nsettings;
+    out->settings = modrt_setting_rows(id);   /* (its declared settings, and the Sound volume row: settings.c) */
     out->permissions = m->npermissions + m->noptional_permissions;
     if (r && out->running) {
         while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}

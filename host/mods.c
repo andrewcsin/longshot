@@ -2047,9 +2047,8 @@ static void mod_text(Mod *m) {
     if (m->merged) ADD("%d of its archives %s served as one with other mods' copies. ", m->merged, m->merged == 1 ? "is" : "are");
     if (m->inner_lost) ADD("%d file%s inside them %s taken by a mod lower in the list. ", m->inner_lost, m->inner_lost == 1 ? "" : "s",
                            m->inner_lost == 1 ? "is" : "are");
-    if (mc->taken) ADD("%d of its pack member%s %s taken by a mod lower in the list. ", mc->taken, mc->taken == 1 ? "" : "s",
-                       mc->taken == 1 ? "is" : "are");
-    if (mc->unused) ADD("%d of its pack member%s %s not used. ", mc->unused, mc->unused == 1 ? "" : "s", mc->unused == 1 ? "is" : "are");
+    if (mc->taken) ADD("%d of its pack members %s taken by a mod lower in the list. ", mc->taken, mc->taken == 1 ? "is" : "are");
+    if (mc->unused) ADD("%d of its pack members %s not used. ", mc->unused, mc->unused == 1 ? "is" : "are");
     if ((mc->taken || mc->unused) && mc->note[0]) ADD("%s. ", mc->note);
     if (mc->conflict[0]) ADD("%s. ", mc->conflict);   /* (a key two mods set: named for both) */
     if (mc->patch_lost && mc->patch_lost > (mc->conflict[0] != 0))

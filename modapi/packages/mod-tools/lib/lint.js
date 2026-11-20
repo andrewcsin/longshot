@@ -132,6 +132,7 @@ export function lintMod(modDir) {
   }
   const files = manifest.runtime === "js" ? sourceFiles(modDir, listFiles, isTypeScriptMod) : [];
   const used = new Map();   // permission -> [where]
+  const handleUsed = new Set();   // (a handle's method called: scan.js handleUses)
   const deps = new Map((Array.isArray(manifest.dependencies) ? manifest.dependencies : [])
     .map(parseDependency).filter(Boolean).map((d) => [d.id, d.kind]));
   let frameUses = 0;
@@ -167,6 +168,8 @@ export function lintMod(modDir) {
             + `start without it. load("${id}") of longshot/mods takes an optional one`);
       }
     }
+    for (const p of scan.handleUses ?? [])
+      handleUsed.add(p);
     frameUses += scan.frameUses;
     for (const line of scan.unfilteredLists)
       hints.push(`${rel}:${line}: actors.list() with no filter makes an object of every actor: a query `
@@ -199,7 +202,7 @@ export function lintMod(modDir) {
   }
   if (files.length)
     for (const perm of declared) {
-      if (UNSEEN.has(perm) || perm.startsWith("net:") || perm.startsWith("memory.") || used.has(perm))
+      if (UNSEEN.has(perm) || perm.startsWith("net:") || perm.startsWith("memory.") || used.has(perm) || handleUsed.has(perm))
         continue;
       if (Array.isArray(manifest.optionalPermissions) && manifest.optionalPermissions.includes(perm))
         continue;

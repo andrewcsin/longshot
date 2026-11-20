@@ -3,6 +3,9 @@
    Vulkan device leaves the wgr_* stand-ins in place (host/rx_nowgpu.c, host/posix/linux_stubs.c: once the WebGPU
    renderer's functions, gpu/render, which is built no more), and nothing is drawn (logged). */
 #include "hos.h"
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
@@ -95,12 +98,14 @@ static inline int marks_clear_256(const uint8_t *m) {
     return !any;
 }
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
-    /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way) */
-    static int wide = -1;
-    if (wide < 0) {
+    /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way, so HOS_AB may flip it
+       between two walks: host/hos_ab.c) */
+    static int wide_set = -1;
+    if (wide_set < 0) {
         const char *e = getenv("HOS_COLLECT_WIDE");
-        wide = !(e && e[0] == '0');
+        wide_set = !(e && e[0] == '0');
     }
+    const int wide = hos_ab_value("HOS_COLLECT_WIDE", wide_set);
     size_t n = 0, cap = 4096;
     uint32_t *out = malloc(cap * sizeof *out);
     for (int r = 0; r < nranges; r++) {
@@ -167,7 +172,9 @@ static void host_mark_written(const void *p, uint64_t n) {
    zeroed; the region allocator never hands it to the game) */
 static uint64_t host_guest_alloc(uint64_t size) {
     const uint64_t a = hos_region_alloc(size, 0x10000);
-    if (a) memset(hos_guest_base() + a, 0, size);
+    /* (marked written after the zeros: the region may lie where a freed one did, under an import the renderer still
+       holds with its copies of the old bytes) */
+    if (a) memset(hos_guest_base() + a, 0, size), host_mark_written(hos_guest_base() + a, size);
     return a;
 }
 
@@ -231,7 +238,7 @@ extern volatile int hos_fps_timing;
 static void host_fps_timing(int on) { __atomic_store_n(&hos_fps_timing, on != 0, __ATOMIC_RELAXED); }
 int hos_thread_times_of(const char *name, int64_t out[3]);   /* (hos_thread.c) */
 static int host_main_thread_times(int64_t out[3]) { return hos_thread_times_of("sead::MainThread", out); }
-/* (version 28, issue 1280) the renderer's C++ allocations that its new_handler gave up on: the size is not known there */
+/* (version 28) the renderer's C++ allocations that its new_handler gave up on: the size is not known there */
 static void host_out_of_memory(const char *what) { hos_alloc_gave_up(0, what); }
 static void host_slept_ns(int64_t out[2]) {
     out[0] = __atomic_load_n(&hos_poll_slept_ns, __ATOMIC_RELAXED);
@@ -283,6 +290,13 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     return n;
 }
 
+/* (hookshot) the Mods tab: host/mods.c, host/cheats.c */
+int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
+void hos_mod_edit(int i, int op);
+uint64_t hos_mods_changed(void);
+int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
+void hos_cheat_set(int i, int on);
+
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
     nvn_gpu_write, host_collect, host_free_pages, host_mark_written, hos_ticks, hos_now_ns, nvn_tex_layout,
@@ -297,6 +311,8 @@ static const MkwVkHost vk_host = {
     hos_monitor_count, hos_monitor_info, hos_monitor_select, hos_perf_tracking,
     hos_sdl_rumble_test,
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
+    hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
+    hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -407,10 +423,12 @@ int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = load_vulkan(dll);
+    /* (the crash report's renderer: host/hos_crash_dialog.h. Before start(), which prepares the shaders: a crash in there
+       is a crash of this renderer too) */
+    if (r) hos_log("report: renderer Vulkan");
     if (r && r->start(hwnd)) {
         vk = r;
         hos_log("rx: renderer: Vulkan (%s)", dll);
-        hos_log("report: renderer Vulkan");   /* (the crash report's renderer: host/hos_crash_dialog.h) */
         flush_early();
         return 1;
     }
@@ -462,6 +480,7 @@ static volatile LONG presents;   /* (the frames shown, for the camera jitter bel
 void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
     InterlockedIncrement(&presents);
     hos_slow_frame_present();   /* (HOS_SLOW_FRAMES: a late frame's samples written out, host/slow_frames.c) */
+    hos_ab_present();   /* (longshot) HOS_AB: the frame counted for its side (host/hos_ab.c) */
     vk ? vk->nvn_present(t, crop) : wgr_nvn_present(t, crop);
 }
 /* (longshot, nx2/oot_jitter.py) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
@@ -552,9 +571,24 @@ void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(
 void rx_nvn_program_created(const nvn_prog *p) {
     if (vk && vk->nvn_program_created) vk->nvn_program_created(p);
 }
+/* (longshot) A texture's texels read or written by the CPU (nvnTextureReadTexels / WriteTexels) wait in the Vulkan back end
+   for the GPU to finish everything submitted before (vk_replay.cpp finish), and that work can itself wait for a signal the
+   game's main thread makes later (seen with the next frame's work held at OoT's frame limiter). The calling thread held its
+   virtual core through that wait, and the main thread's frame needed a worker allowed on that core only: SceneLowPriority's
+   WriteTexels at an area change (and BootupBackgroundWorkThread's at the boot) held core 2 for ~1 s (until the present gave
+   up waiting for the signal, RX_VK_FRAME_GATE_MS), ModuleSystemWorker2 waited for it and the game stood still for that
+   second. The core is given up for the call, as for an invalidate or a remap (below). HOS_TEXELS_KEEP_CORE=1: kept, as
+   before (the switches' one rule: 1, true, yes or on) */
+static int texels_keep_core(void) {
+    static int keep = -1;
+    if (keep < 0) keep = env_on("HOS_TEXELS_KEEP_CORE");
+    return keep;
+}
 void rx_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
                         size_t row, size_t img) {
+    const int away = texels_keep_core() ? 0 : hos_vcore_away();
     vk ? vk->nvn_read_texels(t, level, layer0, r, dst, row, img) : wgr_nvn_read_texels(t, level, layer0, r, dst, row, img);
+    if (away) hos_vcore_back();
 }
 void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
                          size_t row, size_t img) {
@@ -576,8 +610,10 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
             }
         }
     }
+    const int away = texels_keep_core() ? 0 : hos_vcore_away();   /* (the wait for the GPU: texels_keep_core above) */
     vk ? vk->nvn_write_texels(t, level, layer0, r, src, row, img)
        : wgr_nvn_write_texels(t, level, layer0, r, src, row, img);
+    if (away) hos_vcore_back();
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* (longshot) nothing there it can wait for (the back end's lock-free look: nothing ever written back, no texture the GPU

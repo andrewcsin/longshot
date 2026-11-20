@@ -1,4 +1,4 @@
-/* LongshotBuilder.exe in LongshotBuilder-<version>-windows-x64.zip (docs/releases.md): installs the Longshot Builder the zip
+/* LongshotBuilder.exe in LongshotBuilder-<version>-windows-x64.zip (docs/dev/reference/releases.md): installs the Longshot Builder the zip
    carries, with the build tools tools.lock names, and starts it. It looks for no release itself: the Longshot Launcher
    (MagicBeanDev/LongshotLauncher) installs and updates the builder from Longshot's releases, and RecompLauncher runs this.
    The builder has no window: only --cli installs and starts it, --play starts a built game, and this file as a game folder's
@@ -366,7 +366,7 @@ static void write_small(const wchar_t *path, const char *text) {
     CloseHandle(f);
 }
 
-/* The folder a tool of tools.lock unpacks into (the tools the builder ships: Python, emsdk, the CPM packages, third_party,
+/* The folder a tool of tools.lock unpacks into (the tools the builder ships: Python, the CPM packages, third_party,
    llvm-mingw), relative to a version's folder, in rel: its dest */
 static int part_folder(const Part *p, wchar_t *rel, int n) {
     swprintf(rel, n, L"%hs", p->dest);

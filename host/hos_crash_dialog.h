@@ -165,6 +165,8 @@ typedef struct HosCrashLog {
     /* (what Report automatically's card says too, from the same lines as build_report (hos_crash_dialog.c): the report: lines, the
        place (the last map, else the shaders' preparation or the title and intro) and the crash in one line) */
     char os[200], cpu[200], renderer[120], place[120], crash[200];
+    /* (the renderer's own `report: gpu` line, the card and its driver (gpu/vk/vk_main.cpp); room for gpu ", " driver too) */
+    char gpu_report[328];
 } HosCrashLog;
 static inline void hos_crash_take(char *dst, size_t cap, const char *from) {
     size_t n = 0;
@@ -317,6 +319,7 @@ static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
             strncat(f->devices, name + 2, (size_t)(end - name - 2));
         }
     }
+    if ((at = strstr(line, "] report: gpu "))) hos_crash_take(f->gpu_report, sizeof f->gpu_report, at + 14);
     if ((at = strstr(line, "] report: os "))) hos_crash_take(f->os, sizeof f->os, at + 13);
     if ((at = strstr(line, "] report: cpu "))) hos_crash_take(f->cpu, sizeof f->cpu, at + 14);
     if ((at = strstr(line, "] report: renderer "))) hos_crash_take(f->renderer, sizeof f->renderer, at + 19);
@@ -341,6 +344,14 @@ static inline int hos_crash_stage(const HosCrashLog *f) {
 /* (a start that stopped before play for a reason the log names) */
 static inline int hos_crash_start_failed(const HosCrashLog *f) {
     return !f->map && (f->files || f->vulkan || f->window || f->reserve);
+}
+/* The graphics card with its driver, as Report automatically sends it ("NVIDIA GeForce RTX 3090, NVIDIA 580.95.05"): the
+   renderer's own `report: gpu` line, else the device chosen and its `vk: driver:` line joined the same way, else the
+   device's name alone; "" when the log names no device in use */
+static inline void hos_crash_gpu(char *out, size_t cap, const HosCrashLog *f) {
+    if (f->gpu_report[0]) snprintf(out, cap, "%s", f->gpu_report);
+    else if (f->gpu[0] && f->driver[0]) snprintf(out, cap, "%s, %s", f->gpu, f->driver);
+    else snprintf(out, cap, "%s", f->gpu);
 }
 
 /* ---- a pending record (hos_crash_record.c format_record): its "key: value" lines ---- */
@@ -420,11 +431,11 @@ static inline int hos_crash_driver_module(const char *module) {
 /* ---- was it a crash ---- */
 enum { HOS_CRASH_QUIET, HOS_CRASH_SHOW_CRASH, HOS_CRASH_SHOW_UNCLEAN, HOS_CRASH_SHOW_START };
 /* What the helper says once the game has ended. A crash record of the run: it crashed, whatever came before it, a quit
-   included (as the renderer's crash markers count a crash after a quit: PR 498). A start the log says could not go on (its
+   included (as the renderer's crash markers count a crash after a quit). A start the log says could not go on (its
    files, Vulkan, the window, memory) before a save was loaded: that, a quit included (the black window closed). An unclean
    end, the run's marker left with no crash record (killed, out of memory, a handler that could not run): only when the
    player had not asked to quit (a quit never counts, however the process ends after it: a second close of a window that
-   stopped answering while it closes, PR 498) and, on Windows, the exit code is not 0. Anything else (the marker removed:
+   stopped answering while it closes) and, on Windows, the exit code is not 0. Anything else (the marker removed:
    a quit, a return, a restart) says nothing; nor does a run another took the place of (Linux's restart: the same process). */
 static inline int hos_crash_verdict(const HosCrashRecord *r, const HosCrashLog *f, int have_exit, unsigned long exit_code,
                                     int replaced) {
@@ -655,7 +666,7 @@ static inline int hos_crash_show_at_start(const char *name, const char *shown, i
     return t <= now + 300 && now - t <= 86400;
 }
 
-/* ---- Report automatically: the report built and sent here (docs/crash-report-window.md) ---- */
+/* ---- Report automatically: the report built and sent here (docs/dev/reference/crash-window.md) ---- */
 /* Where it goes: crash_reports= (Longshot-api's POST /telemetry/crash) and crash_issue= (the issue the reports are posted on,
    the only place the Sent page's link may go) in the folder's longshot_version.txt, which nx2/make_game.py writes from
    nx2/addresses.ini. A key's value, "" when the stamp has none; 0 then, or when it is not an https:// address on one line */

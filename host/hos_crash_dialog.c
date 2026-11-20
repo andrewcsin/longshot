@@ -1142,7 +1142,7 @@ static void report(const Shown *s) {
     free(m), free(made->text), free(made);
 }
 /* ---- Report automatically: the report as Longshot-api's /telemetry/crash takes it, built here from the run's log, shown in
-   full, and posted with the system's curl only when the player presses Send (docs/crash-report-window.md) ---- */
+   full, and posted with the system's curl only when the player presses Send (docs/dev/reference/crash-window.md) ---- */
 static int spawn_exe(const char *exe_path, const char *const *args, int n, int wait_ms, int *code);
 /* (bug-reports/pending/sending-<record><ext>: the report, curl's answer and its headers, removed once the window is done) */
 static int sending_path(const Shown *s, const char *ext, char *out, size_t cap) {
@@ -1225,7 +1225,7 @@ static void put_settings(Buf *b, const Shown *s, char *mic, size_t mic_cap) {
    report): the 150 lines before the crash's first and its own (at most 80). 0 when the log has no crash */
 typedef struct Lines { char **at; int n, cap; } Lines;
 /* (a line's copy, by the name each C runtime links it by: the Windows build for the MSVC target links without oldnames.lib,
-   issue 439, so plain strdup stopped it at "undefined symbol: strdup" after the whole game had been compiled) */
+   so plain strdup would stop it at "undefined symbol: strdup" after the whole game had been compiled) */
 #ifdef _WIN32
 #define line_copy _strdup
 #else
@@ -1293,11 +1293,13 @@ static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why)
     char os[sizeof in.system];
     snprintf(os, sizeof os, "%s", f->os[0] ? f->os : in.system);
     const char *place = f->place[0] ? f->place : HOS_CRASH_TITLE_AND_INTRO;
+    char gpu[sizeof f->gpu_report];   /* (the card and its driver: one value for a card, whatever the stage) */
+    hos_crash_gpu(gpu, sizeof gpu, f);
     putf(json, "{\n  \"client\": \"Longshot\",\n  \"version\": \"%s\",\n  \"release\": %s", version,
          in.release ? "true" : "false");
     put_field(json, ",\n  ", "os", os, HOS_CRASH_MAX_OS, s, devices, nd);
     put_field(json, ",\n  ", "renderer", f->renderer, HOS_CRASH_MAX_RENDERER, s, devices, nd);
-    put_field(json, ",\n  ", "gpu", f->gpu, HOS_CRASH_MAX_GPU, s, devices, nd);
+    put_field(json, ",\n  ", "gpu", gpu, HOS_CRASH_MAX_GPU, s, devices, nd);
     put_field(json, ",\n  ", "cpu", f->cpu, HOS_CRASH_MAX_CPU, s, devices, nd);
     put_field(json, ",\n  ", "map", place, HOS_CRASH_MAX_MAP, s, devices, nd);
     put(json, ",\n  \"crash\": [");
@@ -1311,7 +1313,7 @@ static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why)
     putf(shown, "Client: Longshot\nVersion: %s\nRelease build: %s\nOperating system: %s\nRenderer: %s\nGraphics card: %s\nCPU and RAM: %s\nMap: %s\n"
                 "Settings: %d (%d changed from the defaults)\n\nThe crash:\n",
          version, in.release ? "Yes" : "No (a local or modified build)", os, f->renderer[0] ? f->renderer : "not known",
-         f->gpu[0] ? f->gpu : "not known", f->cpu[0] ? f->cpu : "not known", place, in.settings, in.changed);
+         gpu[0] ? gpu : "not known", f->cpu[0] ? f->cpu : "not known", place, in.settings, in.changed);
     for (int i = 0; i < crash.n && i < 12; i++) {
         char line[HOS_CRASH_LINE_LIMIT * 4 + 8];
         snprintf(line, sizeof line, "%s", crash.at[i]);

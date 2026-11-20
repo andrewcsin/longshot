@@ -39,6 +39,8 @@ bool frames_wanted() { return enabled; }
 }
 // (the mods' screen effects, none here: vk_effects.h fx_any; and what upscale_picture asks of the scene's input for them)
 bool fx_any() { return false; }
+// (the mods' world layer, none here: vk_world_layer.h world_layer_any, which upscale_picture's gate takes beside fx_any)
+bool world_layer_any() { return false; }
 struct nvn_tex {};
 struct nvn_view {};
 bool texture_of(int, nvn_tex*, nvn_view*, bool*) { return false; }

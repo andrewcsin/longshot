@@ -38,6 +38,9 @@ uint8_t *hos_zs_read(const char *p, size_t *n, size_t l) { (void)p, (void)n, (vo
 uint8_t *hos_zs_read_prefix(const char *p, size_t w, size_t *n, uint64_t *t) { (void)p, (void)w, (void)n, (void)t; return NULL; }
 int hos_romfs_resolve(const char *r, char *o, size_t c) { (void)r, (void)o, (void)c; return 0; }
 int modrt_content_root(const char *i, const char *p, char *o, size_t c) { (void)i, (void)p, (void)o, (void)c; return 0; }
+struct ModRtUpscale;   /* (host/modapi/recipes.c's upscale recipes: none here) */
+int modrt_upscale_recipe(const char *i, struct ModRtUpscale *o) { (void)i, (void)o; return 0; }
+int modrt_upscale_match(const struct ModRtUpscale *u, const char *f, const char *n) { (void)u, (void)f, (void)n; return 0; }
 const char *hos_romfs_dir;
 int main(int argc, char **argv) {
     if (argc != 2) return 2;

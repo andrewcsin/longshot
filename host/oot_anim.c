@@ -1,0 +1,123 @@
+/* (longshot) HOS_NATIVE_ANIM: the game's skeletal animation maths on host code (host/anim_kernels.c). Off by default.
+
+   nx2/oot_patches.py (patch_anim) puts "if (hos_anim_<address>(c, f_<address>)) return;" first in the lifted routines:
+   - f_814f6c60 (main+0x14d6c60; NintendoWare g3d's additive blend of one bone, its rotation as three angles; called by
+     f_814f59a0 and f_814f63a0 for each bone of an animation: x0 the blender, whose byte +0xc bit 0 is its multiplicative
+     scale mode; x1 the blended records, 80 bytes a bone; x2 the bone's animation result, 48 bytes; w3 the bone; s0 the
+     weight). It writes the 0x48 bytes of the record x1 + 0x50 * w3 and calls powf only in the multiplicative mode.
+
+     HOS_NATIVE_ANIM=1      each on the host when it can be bit for bit the game's; anything else runs as lifted (a decline
+                            writes nothing first)
+     HOS_NATIVE_ANIM=check  both: the host kernel into a copy, then the lifted routine, then the two compared (the lifted
+                            result is the one kept); a difference is logged. For a look in the game, slow
+
+   What the host may take is anim_kernels.h's subset, under the lift's own gate for native float (a64_suyu.h FPX1,
+   RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set): then the Arm routine raises no flag the guest has not
+   seen, and the host leaves FPSR as it is. The routines return nothing: x0-x3 are as on entry (the game's do not write
+   them), the other scratch registers and NZCV are the caller's to lose under the AArch64 calling convention (both direct
+   callers read none of them after the call: they add, compare and branch on their own registers first). Every page a
+   kernel wrote is marked for the GPU mirror (HOS_WRITTEN), as the lifted stores mark theirs. */
+#include "hos.h"
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
+#include "anim_kernels.h"
+#include <stdlib.h>
+#include <string.h>
+
+enum { ANIM_OFF, ANIM_ON, ANIM_CHECK };
+
+static int anim_mode(void) {
+    static int mode = -1;
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (m < 0) {
+        const char *v = getenv("HOS_NATIVE_ANIM");
+        int unset = -1;
+        m = !env_on("HOS_NATIVE_ANIM") ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
+        if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
+            hos_log("anim: the skeletal animation maths (f_814f6c60) on the host%s (HOS_NATIVE_ANIM)",
+                    m == ANIM_CHECK ? ", each call checked against the lifted routine" : "");
+    }
+    return m;
+}
+
+/* the calls counted, and a line every ANIM_LOG_EVERY calls of a routine: how many the host took, and why the others ran
+   lifted */
+#define ANIM_LOG_EVERY 65536
+enum { WHY_TAKEN, WHY_PATH, WHY_FLOAT_MODE, WHY_RANGE, WHY_OVERLAP, WHY_INPUT, WHY_DIFF, WHY_COUNT };
+static const char *const why_name[WHY_COUNT] = {"taken", "the other path", "FPCR/FPSR", "memory", "overlap", "inputs", "DIFFERENT"};
+typedef struct AnimStats { const char *name; long counts[WHY_COUNT], calls; } AnimStats;
+static AnimStats stats_blend = {.name = "f_814f6c60"};
+
+static void anim_count(AnimStats *s, int why) {
+    __atomic_fetch_add(&s->counts[why], 1, __ATOMIC_RELAXED);
+    const long calls = __atomic_add_fetch(&s->calls, 1, __ATOMIC_RELAXED);
+    if ((calls & (ANIM_LOG_EVERY - 1)) == 0) {
+        long k[WHY_COUNT];
+        for (int i = 0; i < WHY_COUNT; i++) k[i] = __atomic_load_n(&s->counts[i], __ATOMIC_RELAXED);
+        const int check = anim_mode() == ANIM_CHECK;
+        hos_log("anim: %s %ld calls: %s %ld, lifted for %s %ld, %s %ld, %s %ld, %s %ld, %s %ld%s%s %ld", s->name, calls,
+                why_name[WHY_TAKEN], k[WHY_TAKEN], why_name[WHY_PATH], k[WHY_PATH], why_name[WHY_FLOAT_MODE], k[WHY_FLOAT_MODE],
+                why_name[WHY_RANGE], k[WHY_RANGE], why_name[WHY_OVERLAP], k[WHY_OVERLAP], why_name[WHY_INPUT], k[WHY_INPUT],
+                check ? ", checked: " : "", check ? why_name[WHY_DIFF] : "", check ? k[WHY_DIFF] : 0);
+    }
+}
+
+static _Thread_local int anim_inside;   /* (check mode: the lifted routine called from here skips the hooks) */
+
+/* (check mode: n bytes the host made against the lifted routine's, logged when they differ) */
+static void anim_compare(AnimStats *s, int took, const uint8_t *mine, const uint8_t *game, size_t n) {
+    if (took && memcmp(mine, game, n)) {
+        size_t k = 0;
+        while (mine[k] == game[k]) k++;
+        hos_log("anim: %s DIFFERENT from the lifted routine: byte %#zx (host %02x, lifted %02x)", s->name, k, mine[k], game[k]);
+        anim_count(s, WHY_DIFF);
+    } else {
+        anim_count(s, took ? WHY_TAKEN : WHY_INPUT);
+    }
+}
+
+static int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
+
+#define SINCOS_PTR 0x84cb4dc8ULL   /* (main's pointer to g3d's sine table) */
+
+int hos_anim_814f6c60(Ctx *c, A64Fn lifted) {
+    AnimStats *const s = &stats_blend;
+    const int mode = anim_mode();
+    if (!mode || anim_inside) return 0;
+    const uint64_t blender = c->x[0], res = c->x[2];
+    const uint64_t rec = c->x[1] + (uint64_t)((int64_t)(int32_t)c->x[3] * ANIM_RECORD);   /* (SMADDL) */
+    const uint8_t *bl = (const uint8_t *)hos_guest_range(blender + 0xc, 1);
+    if (!bl) return anim_count(s, WHY_RANGE), 0;
+    if (bl[0] & 1) return anim_count(s, WHY_PATH), 0;   /* (the multiplicative scale mode, powf: lifted) */
+    if (!RECOMP_FPX_OPEN(c)) return anim_count(s, WHY_FLOAT_MODE), 0;
+    const uint8_t *tp = (const uint8_t *)hos_guest_range(SINCOS_PTR, 8);
+    if (!tp) return anim_count(s, WHY_RANGE), 0;
+    uint64_t table;
+    memcpy(&table, tp, 8);
+    const uint8_t *t = (const uint8_t *)hos_guest_range(table, ANIM_SINCOS_BYTES);
+    const uint8_t *r = (const uint8_t *)hos_guest_range(res, ANIM_BLEND_RESULT);
+    uint8_t *d = (uint8_t *)hos_guest_range(rec, ANIM_RECORD);
+    if (!t || !r || !d) return anim_count(s, WHY_RANGE), 0;
+    /* (the game reads the result and the blender's byte after it wrote the record's rows; the table and its pointer before
+       any write: a record over any of them is left to it) */
+    if (overlaps(rec, ANIM_RECORD, res, ANIM_BLEND_RESULT) || overlaps(rec, ANIM_RECORD, blender + 0xc, 1) ||
+        overlaps(rec, ANIM_RECORD, table, ANIM_SINCOS_BYTES) || overlaps(rec, ANIM_RECORD, SINCOS_PTR, 8))
+        return anim_count(s, WHY_OVERLAP), 0;
+    float w;
+    memcpy(&w, &c->vreg[0][0], 4);
+    if (mode == ANIM_CHECK) {
+        uint8_t mine[ANIM_RECORD];
+        memcpy(mine, d, ANIM_RECORD);
+        const int took = anim_blend_euler(r, mine, t, w);
+        anim_inside = 1;
+        lifted(c);
+        anim_inside = 0;
+        anim_compare(s, took, mine, d, ANIM_RECORD);
+        return 1;   /* (the lifted routine ran: its result stays) */
+    }
+    if (!anim_blend_euler(r, d, t, w)) return anim_count(s, WHY_INPUT), 0;
+    HOS_WRITTEN(d, 0x48);
+    anim_count(s, WHY_TAKEN);
+    return 1;
+}

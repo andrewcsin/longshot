@@ -44,6 +44,9 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
+- The skeletal animation maths on host code with HOS_NATIVE_ANIM (host/oot_anim.c, host/anim_kernels.c): the additive blend of
+  one bone (f_814f6c60), only where it gives the game's bits; off by default, and anything the host does not take runs as
+  lifted. The supported build only; a function not found once is left as it is, with a warning.
 """
 import collections
 import glob
@@ -1577,6 +1580,32 @@ def patch_sprint_press(s):
     return out, found
 
 
+# HOS_NATIVE_ANIM (host/oot_anim.c): the skeletal animation routines answered on the host, each by a hook put first
+ANIM_FUNCS = ("814f6c60",)   # (the additive blend of one bone)
+ANIM_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
+ANIM_CALL = "    if (hos_anim_%s(c, f_%s)) return;   /* (nx2/oot_patches.py: HOS_NATIVE_ANIM, host/oot_anim.c) */\n"
+ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *c, A64Fn lifted);\n"}   # (literal: test_patch_hooks_defined reads them)
+
+
+def patch_anim(source):
+    """The skeletal animation routines of ANIM_FUNCS each return at once when their hos_anim_<address> did the call: with
+    HOS_NATIVE_ANIM on, where the host gives the game's bits (host/oot_anim.c); off, or for anything it does not take, the
+    function runs as lifted. (the text, the functions of ANIM_FUNCS found in it, hooked now or before)"""
+    found = []
+    for a in ANIM_FUNCS:
+        head = ANIM_HEAD % a
+        start = source.find(head)
+        if start < 0:
+            continue
+        found.append(a)
+        call = ANIM_CALL % (a, a)
+        if call in source:   # (made before: a lift patched again)
+            continue
+        at = start + len(head)
+        source = (source[:at] + call + source[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + ANIM_DECLS[a], 1)
+    return source, found
+
+
 def patch_file(s, name, protect_hearts=False):
     """One lifted file's patches (apply(), and nx2/chunks.py edit_c, a process per file): (its text, the places counted in it, the
     lines to print). The counts add up over the files; report() decides from the sums"""
@@ -1816,6 +1845,14 @@ def patch_file(s, name, protect_hearts=False):
     if cue != out:
         lines.append("oot_patches: the song playbacks' note flag once a note above 60 fps in " + name)
     out = cue
+    if protect_hearts:   # (the supported build's functions)
+        anim, found = patch_anim(out)
+        for a in found:
+            counts["anim hook " + a] += 1
+        if anim != out:
+            lines.append("oot_patches: the animation maths' host hooks (HOS_NATIVE_ANIM) in %s: %s"
+                         % (name, " ".join("f_" + a for a in found)))
+        out = anim
     return out, counts, lines
 
 
@@ -1891,6 +1928,11 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
+    if protect_hearts:   # (HOS_NATIVE_ANIM: a routine not hooked once runs as lifted whatever the switch)
+        for a in ANIM_FUNCS:
+            if total["anim hook " + a] != 1:
+                print("oot_patches: WARNING: the animation routine f_%s was hooked %d times, not once: it runs as lifted with "
+                      "HOS_NATIVE_ANIM" % (a, total["anim hook " + a]))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

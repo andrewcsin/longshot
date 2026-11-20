@@ -49,6 +49,18 @@ extern "C" {
    its time is not counted in the frame's (MODRT_MOD_FRAME_FAULT_NS). docs/modding/ui.md "Budgets" */
 #define MODUI_FIRST_FLUSH_NS 50000000LL
 #define MODUI_EVENTS 256          /* events waiting for the next frame, all mods together; more are dropped (and counted) */
+/* A Canvas's draw list (the "draw" op, spec 11.2), and a mod's canvases together (the images' caps: ui_images.h) */
+#define MODUI_CANVAS_CMDS 10000   /* commands of one canvas (spec 11.6) */
+#define MODUI_DRAW_CMDS 20000     /* commands of a mod's canvases together */
+#define MODUI_PATH_POINTS 1024    /* points of one path */
+#define MODUI_CANVAS_POINTS 40000 /* points of one canvas's paths together */
+#define MODUI_DRAW_TEXT 1024      /* bytes of one text command */
+#define MODUI_CANVAS_TEXT 65536   /* bytes of one canvas's texts together */
+#define MODUI_CLIP_DEPTH 16       /* clips inside each other */
+#define MODUI_DRAW_COORD 16384.0  /* a coordinate's most (and least, negated), virtual px */
+/* the values one array or object of a batch may hold (mod_json_parse_members): twice the ops or a canvas's commands, so that
+   one over its cap is refused by name (the batch's 1 MiB bounds what is read) */
+#define MODUI_MEMBERS (2 * (MODUI_OPS > MODUI_CANVAS_CMDS ? MODUI_OPS : MODUI_CANVAS_CMDS))
 
 typedef struct ModRt ModRt;
 typedef struct ModUi ModUi;

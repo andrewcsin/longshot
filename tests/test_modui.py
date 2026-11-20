@@ -9,6 +9,12 @@ a fault that changes nothing, ops applied before it in the batch included; set m
 in load order; the HUD's regions; events to the owning mod's sink, a closed window hidden at once; a gone mod's roots out
 of other mods' slots.
 
+Then the images, icons and canvases, with host/modapi/ui_images.c, host/png_decode.c and the decoding thread (host/posix's
+windows.h on Linux), on PNGs made here: an Image's file decoded once for every node naming it, loading then ready; the caps
+(a side, 4 MiB an image, 16 MiB a mod, 64 files) and a missing file failing, a src outside the folder refused; icons by
+name; a Canvas's draw list and each refusal of one, its caps (10,000 commands a canvas, 20,000 a mod's), and lists and
+pixels a snapshot holds outliving a newer list and the mod.
+
 Then, in the source (tests/srccut.py): the runtime gives a mod's UI back before its context (modrt_destroy), the loader
 delivers the events at the frame event, calls the mods' requestFlush functions after the update event's listeners and
 builds the snapshot after the reap, the host table gives the renderer
@@ -25,9 +31,11 @@ python -I -B tests/test_modui.py [--cc gcc]
 import argparse
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
@@ -163,8 +171,79 @@ def source_checks():
     replay = read("gpu/vk/vk_replay.cpp")
     check("id == 1 ? menu_is_open() || modui_captures_input() :" in replay,
           "gpu/vk/vk_replay.cpp: option 1 does not hold the game's input back while a mod window has the focus")
+    # the images, icons and canvases: the fake game keeps the host's names and caps; the renderer gives back what it made
+    snap_h = read("gpu/vk/modui_snapshot.h")
+    icons_c = re.findall(r'"([a-z-]+)"', re.search(r"#define MKWVK_UI_ICON_NAMES(.*?)\n\s*enum", snap_h, re.S).group(1))
+    fake = read("modapi/packages/mod-tools/lib/fake-ui.js")
+    icons_js = re.findall(r'"([a-z-]+)"', re.search(r"export const ICONS = Object.freeze\(\[(.*?)\]\)", fake, re.S).group(1))
+    check(icons_c == icons_js and len(icons_c) == 30,
+          "modapi/packages/mod-tools/lib/fake-ui.js: ICONS is not gpu/vk/modui_snapshot.h's MKWVK_UI_ICON_NAMES")
+    caps = {}
+    for f in ("host/modapi/ui.h", "host/modapi/ui_images.h"):
+        for name, value, shift in re.findall(r"#define (MODUI_\w+) \(?(\d+)u?(?: << (\d+)\))?", read(f)):
+            caps[name] = int(value) << int(shift or 0)
+    js_caps = {k: int(eval(v, {})) for k, v in re.findall(r"(\w+): (\d+(?: << \d+)?)", fake[fake.index("export const CAPS"):
+                                                                                       fake.index("const OPTIONS_MAX")])}
+    for c_name, js_name in (("MODUI_CANVAS_CMDS", "canvasCommands"), ("MODUI_DRAW_CMDS", "drawCommands"),
+                            ("MODUI_PATH_POINTS", "pathPoints"), ("MODUI_CANVAS_POINTS", "canvasPoints"),
+                            ("MODUI_DRAW_TEXT", "drawText"), ("MODUI_CANVAS_TEXT", "canvasText"),
+                            ("MODUI_CLIP_DEPTH", "clipDepth"), ("MODUI_IMAGES", "images"),
+                            ("MODUI_IMAGE_FILE_BYTES", "imageFileBytes"), ("MODUI_IMAGE_SIDE", "imageSide"),
+                            ("MODUI_IMAGE_BYTES", "imageBytes"), ("MODUI_IMAGES_BYTES", "imagesBytes"),
+                            ("MODUI_IMAGE_PATH", "imagePath")):
+        check(caps.get(c_name) is not None and caps.get(c_name) == js_caps.get(js_name),
+              "fake-ui.js CAPS.%s (%r) is not the host's %s (%r)" % (js_name, js_caps.get(js_name), c_name, caps.get(c_name)))
+    runtime_js = read("modapi/ui/runtime.js")
+    check("const CANVAS_CMDS = %d, PATH_POINTS = %d, DRAW_TEXT = %d, CLIP_DEPTH = %d, COORD = 16384;" % (
+          caps["MODUI_CANVAS_CMDS"], caps["MODUI_PATH_POINTS"], caps["MODUI_DRAW_TEXT"], caps["MODUI_CLIP_DEPTH"]) in runtime_js,
+          "modapi/ui/runtime.js: the Canvas's caps are not the host's")
+    gone_branch = block(modui, "void modui_tick() {")
+    gone_branch = gone_branch[gone_branch.index("if (!snap) {"):gone_branch.index("if (snap->serial != snap_serial)")]
+    check("textures_keep(nullptr)" in gone_branch,
+          "gpu/vk/vk_modui.cpp: the mods' images' textures are kept when the mods' UI is gone")
+    check("textures_keep(snap);" in block(modui, "void adopt() {"),
+          "gpu/vk/vk_modui.cpp: a texture of an image no snapshot names is not given back")
+    canvas = block(modui, "void draw_canvas(")
+    check("while (clips--) dl->PopClipRect();" in canvas and canvas.count("PushClipRect") == 2,
+          "gpu/vk/vk_modui.cpp: draw_canvas does not pop each clip it pushed")
+    imgui = read("gpu/vk/vk_imgui.cpp")
+    check("ii.DescriptorPoolSize = 16 + kUserTextures;" in imgui and "users.size() + releasing.size() >= (size_t)kUserTextures"
+          in imgui, "gpu/vk/vk_imgui.cpp: the backend's pool has no room for the mods' images' textures, or they are not capped")
+    check("WantDestroyNextFrame = true" in block(imgui, "void user_texture_release(ImTextureData* tex) {"),
+          "gpu/vk/vk_imgui.cpp: a mod's texture is not destroyed through ImGui's own path")
+    images_c = read("host/modapi/ui_images.c")
+    check(images_c.index("int modui_images_frame(void) {") < images_c.index("if (!live) return 0;", images_c.index("int modui_images_frame(void) {")),
+          "host/modapi/ui_images.c: modui_images_frame does work with no image (gate 5)")
+    check(re.search(r"if \(modui_images_frame\(\)\) dirty = 1;.*\n\s*if \(!dirty\) return;", end),
+          "host/modapi/ui.c: modui_frame_end does not take the decoded images before it decides on a snapshot")
+
     build = read("nx2/build.py")
     check(re.search(r'imgui_users = \([^)]*"vk_modui.cpp"', build), "nx2/build.py: vk_modui.cpp is not built with Dear ImGui")
+
+
+def png(w, h, pixel):
+    """A PNG of w x h RGBA8 pixels, pixel(x, y) -> (r, g, b, a): made here, no game art"""
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            raw += bytes(pixel(x, y))
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 1)) + chunk(b"IEND", b""))
+
+
+def write_pngs(folder):
+    """modui_test.c's images: ok.png (3 x 2: red first, blue last), wide.png (a side past 2048), big.png (past 4 MiB
+    decoded), m0..m4.png (4 MiB each decoded: three fit beside ok.png in a mod's 16 MiB)"""
+    img = Path(folder) / "img"
+    img.mkdir()
+    colours = [(255, 0, 0, 255), (0, 255, 0, 255), (255, 255, 255, 255), (0, 0, 0, 255), (9, 9, 9, 255), (0, 0, 255, 255)]
+    (img / "ok.png").write_bytes(png(3, 2, lambda x, y: colours[y * 3 + x]))
+    (img / "wide.png").write_bytes(png(2049, 1, lambda x, y: (1, 2, 3, 255)))
+    (img / "big.png").write_bytes(png(1100, 1000, lambda x, y: (0, 0, 0, 0)))
+    for k in range(5):
+        (img / ("m%d.png" % k)).write_bytes(png(1024, 1024, lambda x, y: (0, 0, 0, 0)))
 
 
 def main():
@@ -174,9 +253,16 @@ def main():
     source_checks()
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, "modui_test" + (".exe" if os.name == "nt" else ""))
+        # (the images' thread takes host/posix's windows.h on Linux, as worker.c's; png_decode.c inflates with miniz)
+        miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
+                 "-DMINIZ_NO_TIME"]
+        posix = ([] if os.name == "nt" else ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"])
         build = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Werror=implicit-function-declaration", "-DMODUI_NO_JS",
                  "-I", str(ROOT / "host"), "-I", str(ROOT / "host/modapi"), "-I", str(ROOT / "third_party/quickjs-ng"),
-                 str(ROOT / "tests/modui_test.c"), str(ROOT / "host/modapi/ui.c"), str(ROOT / "host/mod_json.c"), "-lm", "-o", exe]
+                 "-I", str(ROOT / "third_party/miniz")] + posix + miniz + [
+                 str(ROOT / "tests/modui_test.c"), str(ROOT / "host/modapi/ui.c"), str(ROOT / "host/modapi/ui_images.c"),
+                 str(ROOT / "host/png_decode.c"), str(ROOT / "third_party/miniz/miniz.c"), str(ROOT / "host/mod_json.c")] + (
+                 [] if os.name == "nt" else [str(ROOT / "host/posix/win32_posix.c"), "-lpthread", "-ldl"]) + ["-lm", "-o", exe]
         # with AddressSanitizer where the compiler has it (a snapshot freed while the renderer holds it, a rollback that
         # writes past a node, are crashes then, not luck); without it elsewhere (llvm-mingw has none), said so
         sanitized = subprocess.run(build[:1] + ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] + build[1:],
@@ -185,7 +271,8 @@ def main():
             print("note: this compiler builds no AddressSanitizer: modui_test runs without it")
             subprocess.run(build, check=True)
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:abort_on_error=0", UBSAN_OPTIONS="halt_on_error=1")
-        out = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=env)
+        write_pngs(tmp)
+        out = subprocess.run([exe, tmp], capture_output=True, text=True, timeout=300, env=env)
         sys.stdout.write(out.stdout)
         if out.returncode:
             raise SystemExit("FAIL: modui_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))

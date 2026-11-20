@@ -154,4 +154,46 @@ export default {
     await assert.rejects(game.frames(1), /Refused: op 0 \(set\): Text's "size" is "small", "body", "large", "title"/);
     assert.equal(game.ui.find("x").props.size, undefined);
   },
+
+  "a Canvas draws when it renders, and sends its list only when it changed": async (game, assert) => {
+    await start(game, "canvas");
+    assert.deepEqual(game.ui.canvas().map((c) => c.op), ["rect", "clip", "circle", "unclip", "text"]);
+    assert.deepEqual(game.ui.canvas()[0], { op: "rect", x: 0, y: 0, w: 100, h: 60, fill: null, stroke: "muted",
+      lineWidth: 2, radius: 0 });
+    assert.deepEqual(game.ui.canvas()[4], { op: "text", x: 50, y: 4, text: "n 1", color: "ink", size: 21,
+      align: "center", bold: false });
+    game.ui.press("More");
+    await game.frames(1);
+    assert.equal(game.ui.canvas().filter((c) => c.op === "circle").length, 2);
+    assert.ok(ops(game).includes("draw"));
+    game.ui.press("Other");   // (the Canvas renders again with a new onDraw: the same list, so none is sent)
+    await game.frames(1);
+    assert.ok(!ops(game).includes("draw"));
+    const commits = game.ui.commits;
+    await game.frames(10);
+    assert.equal(game.ui.commits, commits, "an idle canvas costs nothing");
+  },
+
+  "an onDraw that throws is a fault of the component that holds the Canvas": async (game, assert) => {
+    await start(game, "canvas");
+    game.ui.press("Boom");
+    await assert.rejects(game.frames(1), /<Drawing> threw while it rendered: RangeError: drawn wrong/);
+    assert.equal(game.ui.window("canvas"), null);
+  },
+
+  "past a canvas's 10,000 commands, the draw call throws": async (game, assert) => {
+    game.setSetting("case", "many");
+    await assert.rejects(game.frames(1), /a Canvas draws at most 10000 commands/);
+  },
+
+  "an image that is not there fails and keeps its place; a name that is no icon is refused": async (game, assert) => {
+    await start(game, "pictures");
+    const im = game.ui.image({ type: "Image" });
+    assert.equal(im.state, "failed");
+    assert.match(im.why, /no such file/);
+    assert.deepEqual(game.ui.find({ type: "Image" }).props, { src: "images/missing.png", fit: "cover", tint: "accent" });
+    game.ui.press("Bad icon");
+    await assert.rejects(game.frames(1), /Icon's "name" is one of the built-in icons .*not "smiley"/);
+    assert.equal(game.ui.find({ type: "Icon" }).props.name, "heart");
+  },
 };

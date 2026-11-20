@@ -232,7 +232,36 @@ export interface FakeUi {
   clickOutside(): this;
   /** The id of the window with the focus, or null (the game has the input). */
   focused(): string | null;
+  /** A Canvas's draw list as the game draws it, its commands as objects in order ([] when it draws nothing). target: the
+   *  node or a query (default: the one Canvas shown). */
+  canvas(target?: UiQuery | UiNode): DrawCommand[];
+  /** An image as the game shows it (read from the mod's folder with the game's caps). target: an Image node, a query or a
+   *  src (default: the one Image shown). */
+  image(target?: UiQuery | UiNode | string): UiImage;
+  /** Every image the mod's tree shows. */
+  images(): UiImage[];
 }
+
+/** An image of the mod's as the game's host has it: ready (its size), or failed (why: no file, not a PNG, a cap). */
+export interface UiImage {
+  readonly src: string;
+  readonly state: "ready" | "failed";
+  readonly width?: number;
+  readonly height?: number;
+  readonly bytes?: number;
+  readonly why?: string;
+}
+
+/** One command of a Canvas's draw list (docs/modding/ui-channel.md, Canvas); colours as the mod gave them, null none. */
+export type DrawCommand =
+  | { op: "rect"; x: number; y: number; w: number; h: number; fill: string | null; stroke: string | null; lineWidth: number; radius: number }
+  | { op: "line"; x1: number; y1: number; x2: number; y2: number; color: string | null; lineWidth: number }
+  | { op: "circle"; x: number; y: number; r: number; fill: string | null; stroke: string | null; lineWidth: number }
+  | { op: "path"; points: [number, number][]; fill: string | null; stroke: string | null; lineWidth: number; closed: boolean }
+  | { op: "text"; x: number; y: number; text: string; color: string | null; size: number; align: "start" | "center" | "end"; bold: boolean }
+  | { op: "image"; src: string; x: number; y: number; w: number; h: number; tint: string | null; fit: "contain" | "cover" | "fill" | "none" }
+  | { op: "clip"; x: number; y: number; w: number; h: number }
+  | { op: "unclip" };
 
 export interface FakeGameOptions {
   modDir?: string;

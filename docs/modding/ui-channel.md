@@ -38,6 +38,7 @@ like a thrown error: three in a minute stop the mod.
 | `["mount", id, surface, opts]` | a root on a surface: `"hud"`, `"world"`, `"window"`, `"settings"` or `"slot"` (below) |
 | `["unmount", id]` | off its surface (the node stays: the reconciler removes it) |
 | `["slot", id, name \| null]` | the node is an extension point other mods may fill, by name (null: no longer) |
+| `["draw", id, commands]` | a Canvas's draw list, whole (`[]`: nothing): [Canvas](#canvas) below |
 
 Node ids are integers from 1 to 2^31 - 1, the reconciler's, unique in the mod. An id removed in a batch can be used again
 only in a later batch: the commit that removed it returning is the host's ack.
@@ -112,6 +113,14 @@ Checked by the host before anything is kept; a batch over one is refused whole (
 | the settings page | 1 a mod |
 | roots a mod has in slots | 16 |
 | slots a mod declares | 64 |
+| a Canvas's commands | 10,000 (the spec's 11.6) |
+| a mod's canvases' commands together | 20,000 (its live canvases: a reset that sends them again counts them once) |
+| a path's points; a canvas's paths' points | 1,024; 40,000 |
+| a text command's bytes; a canvas's texts' | 1 KiB; 64 KiB |
+| clips inside each other | 16 |
+| image files a mod shows at once | 64 (refused past it) |
+| an image: its file, a side, decoded | 4 MiB, 2,048 px, 4 MiB (failed past them: not refused) |
+| a mod's images decoded together | 16 MiB (the spec's 11.6; the image that would pass it fails) |
 
 The nodes are the spec's 12.6, 2,000 elements a mod (the Text nodes of strings count). A whole tree still has to fit
 the batch's 1 MiB of JSON: 2,000 nodes with long texts may not, and that batch is refused (the reconciler does not split
@@ -138,12 +147,12 @@ along its parent's axis) and `onLayout`.
 | `Tab` | `title`, `gap`, `padding`, `align`, `justify` | any (inside `Tabs`) | a column |
 | `Section` | `title`, `color`, `gap`, `padding`, `align`, `justify`, `outline` | any | a titled column (the title in the accent colour, a line under it) |
 | `Text` | `color`, `size`, `weight`, `outline`, `wrap` (default true); its text by the `text` op | none | the menu's font |
-| `Image` | `src` (a file of the mod's) | none | **not yet**: its place, empty |
-| `Icon` | `name`, `color`, `size` | none | **not yet**: a mark in its place |
+| `Image` | `src` (a PNG of the mod's folder), `fit` (`"contain"`, `"cover"`, `"fill"`, `"none"`), `tint` (a colour) | none | its picture ([Images](#images)); its place, a dark cell, while it loads or when it failed |
+| `Icon` | `name` (a built-in icon), `color`, `size` | none | the icon's shapes (`gpu/vk/modui_icons.cpp`) in a square |
 | `Badge` | `color`, `padding`, `outline` | its label | a pill, its text small |
 | `Progress` | `value`, `max` (default 1), `color` | none | a track and its fill |
 | `ButtonPrompt` | `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`), `key` | none | the player's own controller's glyph, or a key cap |
-| `Canvas` | (its size) | none | **not yet**: its draw list (spec 11.2) is a later piece; it keeps its place |
+| `Canvas` | (its size); its list by the `draw` op | none | its draw list, cut to its box ([Canvas](#canvas)) |
 | `Button` | `padding`, `disabled`, `help`, `focusKey`, `autoFocus`, `onPress`, `onFocus`, `onBlur` | its label | the menu's button, gold when focused |
 | `Toggle` | `label`, `value` (bool), `disabled`, `help`, `focusKey`, `autoFocus`, `onChange`, `onFocus`, `onBlur` | none | the menu's row: name cell, Off / On halves |
 | `Choice` | `label`, `options` (at most 64 texts of 128 bytes), `value` (index), and the input props | none | the menu's row with arrows |
@@ -164,6 +173,51 @@ Values: `align` is `"start"`, `"center"`, `"end"` or `"stretch"` (the children a
 horizontal]` or `[top, right, bottom, left]`, 0 to 512; `gap` 0 to 512; `color` is `"accent"`, `"muted"`, `"danger"`,
 `"ink"` or `"#rrggbb"`; a Text's `size` is `"small"`, `"body"`, `"large"`, `"title"` or 8 to 96; `weight` is
 `"regular"` or `"bold"`.
+
+### Images
+
+An Image's `src`, or a draw list's image command, names a PNG of the mod's folder (`host/modapi/ui_images.c`). Its path is
+checked when the op is applied (1 to 256 bytes of `a-z A-Z 0-9 . _ -` parts split by `/`, no `.` or `..` part, ending
+`.png`; else the batch is refused); its file is read later, as a module is (`modrt_read_file`: inside the folder, no link).
+Every node and draw list of the mod naming one file shares one image, decoded once and let go when the last lets go.
+
+- **Off the main thread.** An image made in a frame is queued at that frame's end (`modui_frame_end`), read and decoded
+  by `host/png_decode.c` (the texture packs' decoder, for untrusted files) on one thread of the host's, made at the first
+  image, below normal priority. The main thread takes the results at a later frame's end and makes each image ready or
+  failed there, so a snapshot's view of an image never changes; a change publishes a new snapshot.
+- **Caps.** A file past 4 MiB, a side past 2,048 or an image past 4 MiB decoded fails, as do a missing file and one that
+  is not a PNG: it is not refused (the batch is kept), its place is shown, and the log says why once. Decoded images count
+  against the mod's 16 MiB while its tree shows them; the one that would pass it fails. A 65th file in use is refused.
+- **To the renderer.** A snapshot lists the images its nodes and draw lists name (`MkwVkUiSnapshot.images`, by id), and
+  holds their pixels until it is freed; an Image node gives its index there (`MkwVkUiNode.image`). The renderer copies a
+  ready image into a texture once, by id (`ui::user_texture`, Dear ImGui's own texture path in `gpu/vk/vk_imgui.cpp`,
+  uploaded on the present's command buffer as the logo is, its copy of the pixels let go once it is up), and gives it
+  back when no snapshot names the image or the mods' UI is gone (`ui::user_texture_release`: destroyed once no present in
+  flight samples it). At most 256 such textures at once; past them an image shows its place.
+
+### Canvas
+
+`["draw", id, commands]` gives a Canvas its draw list, whole: the reconciler sends it when the canvas renders and its list
+differs from the last (`modapi/ui/runtime.js` `record`). Each command is an array, its name first, every part given:
+
+| Command | Parts |
+|---|---|
+| `rect` | `x, y, w, h, fill, stroke, lineWidth, radius` |
+| `line` | `x1, y1, x2, y2, color, lineWidth` |
+| `circle` | `x, y, r, fill, stroke, lineWidth` |
+| `path` | `[x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed` |
+| `text` | `x, y, text, color, size (8 to 96), align ("start", "center", "end"), bold` |
+| `image` | `src, x, y, w, h, tint, fit` |
+| `clip` | `x, y, w, h` (inside the clips open) |
+| `unclip` | (the last clip open closed) |
+
+A colour is `null` (none), a token, `"#rrggbb"` or `"#rrggbbaa"`; coordinates are -16,384 to 16,384 virtual px from the
+canvas's top-left; widths, heights and radii 0 up; a line's width 0 to 64. The host checks every command and refuses the
+batch at the first that breaks a rule (`command 3 (circle): r is a number from 0 to 8192`), then makes the list one block
+(`MkwVkUiDrawList`: its commands, points and texts) that never changes: the node holds it and each snapshot that lists it,
+so a snapshot the renderer holds keeps the list it was built with after a newer one replaced it. The renderer draws it in
+order into ImGui's draw list inside the canvas's box (`vk_modui.cpp` `draw_canvas`), each clip inside the box and the clips
+before it, the clips left open closed at the end; a colour token is the menu's, an image its texture as an Image's.
 
 ### Layout
 
@@ -271,9 +325,11 @@ composed tree is held to 64.
 
 At the end of each acquire phase (`host/modapi/loader.c` on_update, after the reap), when anything changed, the host
 builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tree, the slots filled, the mods in load
-order, every string. It never changes after that. It is published with an atomic exchange; the renderer takes it with
+order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
+copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 2 since the images and
+draw lists). It is published with an atomic exchange; the renderer takes it with
 `MkwVkHost.ui_snapshot` (version 38) once a present and reads it until its next call; the older one goes back on a
-lock-free stack and is freed at the next build. With no mod UI there is no snapshot and the call is one relaxed load
+lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.
 
 Events come back through `MkwVkHost.ui_post`: copied into a queue of 256 under a short spin lock, delivered at the next
@@ -295,10 +351,10 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
 
 ## Not yet
 
-- `Image`, `Icon`: their places are kept and drawn empty; decoding the mod's PNGs (host-side, size capped) and the icon
-  set come later.
-- `Canvas`: its place is kept; its draw list (`text`, `rect`, `line`, `circle`, `path`, `image`, `clip`, `measure`, spec
-  11.2) is a later piece.
+- `ui.project(worldPos)` (spec 11.2: a world position's place on the HUD) comes with the world layer; a Canvas draws in
+  its own box only.
+- `d.measure` is an estimate in JavaScript (the renderer's fonts are not the mod's to read); a text's `align` places it
+  exactly.
 - `World` is depth-tested at its point only (`occlude`), not drawn inside the scene, and has no `billboard` choice or
   size in metres: it is drawn over the picture at a size of its own. Both wait for the world layer.
 - The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.

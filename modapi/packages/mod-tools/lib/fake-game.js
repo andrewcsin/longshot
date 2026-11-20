@@ -1819,7 +1819,7 @@ export class FakeGame {
   // The mod's UI host (lib/fake-ui.js), its World roots placed through the camera (lib/fake-input.js FakeCamera.project)
   // and the actors' list, as host/modapi/ui.c world_resolve places them
   _newUi() {
-    const ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
+    const ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p), { modDir: this.modDir });
     ui._world = {
       project: (p) => this.camera.project(p),
       actorPosition: (id, generation) => {

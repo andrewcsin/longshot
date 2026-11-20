@@ -10,6 +10,9 @@ the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to
 them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
 height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
 title bar or its body, none outside every window or in the gap between two, and the frames scaled to pixels as drawn.
+And an Image's size: its picture's own, one side given and the other in proportion, no wider than its room, 64 while it
+loads; and every built-in icon (gpu/vk/modui_icons.cpp) drawn inside its 24 x 24 box, strokes included, with something
+to show.
 
 python -I -B tests/test_modui_layout.py [--cxx g++]
 """
@@ -28,7 +31,27 @@ FIXTURE = r'''#include <cmath>
 #include <cstring>
 #include <vector>
 #include "modui_layout.h"
+#include "modui_icons.h"
 using namespace mkwvk::modui;
+
+/* (the icons' stand-in sink: every point and circle's reach, and how many shapes) */
+struct Bounds final : IconSink {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    int shapes = 0;
+    void at(float x, float y, float r) {
+        x0 = std::fmin(x0, x - r), y0 = std::fmin(y0, y - r), x1 = std::fmax(x1, x + r), y1 = std::fmax(y1, y + r);
+    }
+    void fill(const float* xy, int n) override {
+        shapes++;
+        for (int i = 0; i < n; i++) at(xy[2 * i], xy[2 * i + 1], 0);
+    }
+    void stroke(const float* xy, int n, bool, float w) override {
+        shapes++;
+        for (int i = 0; i < n; i++) at(xy[2 * i], xy[2 * i + 1], w / 2);
+    }
+    void disc(float cx, float cy, float r) override { shapes++, at(cx, cy, r); }
+    void ring(float cx, float cy, float r, float w) override { shapes++, at(cx, cy, r + w / 2); }
+};
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
 static bool near(float a, float b) { return std::fabs(a - b) < 0.01f; }
@@ -354,8 +377,46 @@ int main() {
         CHECK(near(p.frame.x, 400) && near(p.frame.w, 480) && near(p.close.w, kTitleBar * 2 / 3));
         CHECK(window_at({p}, p.close.x + 2, p.close.y + 2, &part) == 0 && part == kClose);
     }
+    {   /* an Image: its picture's own size; a side given, the other in proportion; no wider than its room; 64 loading */
+        static const unsigned char px[4] = {0, 0, 0, 255};
+        MkwVkUiImage ims[2] = {{7, MKWVK_UI_IMAGE_READY, 48, 24, px}, {8, MKWVK_UI_IMAGE_LOADING, 0, 0, nullptr}};
+        Tree t;
+        const int col = t.add(MKWVK_UI_COLUMN, -1);
+        const int a = t.add(MKWVK_UI_IMAGE, col), b = t.add(MKWVK_UI_IMAGE, col), c = t.add(MKWVK_UI_IMAGE, col);
+        const int d = t.add(MKWVK_UI_IMAGE, col), e = t.add(MKWVK_UI_IMAGE, col);
+        t.n[(size_t)a].image = t.n[(size_t)b].image = t.n[(size_t)c].image = t.n[(size_t)d].image = 0;
+        t.n[(size_t)e].image = 1;
+        t.width(b, 96);
+        t.height(c, 12);
+        t.snap();
+        t.s.nimages = 2, t.s.images = ims;
+        Layout l(t.s, tm, Inputs{});
+        float w = 0, h = 0;
+        l.measure(a, -1, -1, &w, &h);
+        CHECK(near(w, 48) && near(h, 24));
+        l.measure(b, -1, -1, &w, &h);
+        CHECK(near(w, 96) && near(h, 48));
+        l.measure(c, -1, -1, &w, &h);
+        CHECK(near(w, 24) && near(h, 12));
+        l.measure(d, 30, -1, &w, &h);
+        CHECK(near(w, 30) && near(h, 15));
+        l.measure(e, -1, -1, &w, &h);
+        CHECK(near(w, kImagePlace) && near(h, kImagePlace));
+    }
+    {   /* the icons: each draws something, inside its 24 x 24 box; past the last, nothing */
+        for (int i = 0; i < MKWVK_UI_ICON_COUNT; i++) {
+            Bounds b;
+            CHECK(icon_shapes(i, b) && b.shapes > 0);
+            if (!(b.x0 >= -0.01f && b.y0 >= -0.01f && b.x1 <= kIconBox + 0.01f && b.y1 <= kIconBox + 0.01f))
+                fprintf(stderr, "  icon %d reaches %.2f %.2f %.2f %.2f\n", i, b.x0, b.y0, b.x1, b.y1);
+            CHECK(b.x0 >= -0.01f && b.y0 >= -0.01f && b.x1 <= kIconBox + 0.01f && b.y1 <= kIconBox + 0.01f);
+        }
+        Bounds none;
+        CHECK(!icon_shapes(MKWVK_UI_ICON_COUNT, none) && none.shapes == 0);
+    }
     printf("PASS: the mods' UI layout: columns, rows, grow, justify, shrink, align, wrap, text, scroll, grid, tabs, sizes, "
-           "the HUD's regions, the virtual screen, navigation, its cost on deep trees, the windows' frames and hits\n");
+           "the HUD's regions, the virtual screen, navigation, its cost on deep trees, the windows' frames and hits, images; "
+           "the icons\n");
     return 0;
 }
 '''
@@ -370,7 +431,7 @@ def main():
         exe = os.path.join(tmp, "modui_layout_test" + (".exe" if os.name == "nt" else ""))
         Path(src).write_text(FIXTURE, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-I", str(ROOT / "gpu/vk"), src,
-                        str(ROOT / "gpu/vk/modui_layout.cpp"), "-o", exe], check=True)
+                        str(ROOT / "gpu/vk/modui_layout.cpp"), str(ROOT / "gpu/vk/modui_icons.cpp"), "-o", exe], check=True)
         out = subprocess.run([exe], capture_output=True, text=True, timeout=60)
         sys.stdout.write(out.stdout)
         if out.returncode:

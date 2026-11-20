@@ -12,6 +12,7 @@
    (modrt_running's), and published with an atomic exchange; the renderer takes it with another (modui_host_snapshot). A
    block the renderer has let go comes back on a lock-free stack and is freed at the next build, on the main thread. */
 #include "ui.h"
+#include "ui_images.h"
 #include "modrt_internal.h"
 #include "mod_json.h"
 
@@ -42,13 +43,14 @@ static const char *const type_names[MKWVK_UI_TYPE_COUNT] = {
 /* the strings a node's props hold */
 enum { S_LABEL, S_TITLE, S_PLACEHOLDER, S_HELP, S_UNIT, S_FOCUS_KEY, S_KEY, S_SRC, S_VALUE, S_ID, S_COUNT };
 
-typedef enum { K_NUM, K_INT, K_BOOL, K_STR, K_ENUM, K_COLOR, K_PAD, K_GROW, K_EVENT, K_OPTIONS, K_VALUE, K_SIZE, K_AT, K_VEC } Kind;
+typedef enum { K_NUM, K_INT, K_BOOL, K_STR, K_ENUM, K_COLOR, K_PAD, K_GROW, K_EVENT, K_OPTIONS, K_VALUE, K_SIZE, K_AT, K_VEC,
+               K_ICON } Kind;
 
 enum {
     P_WIDTH, P_HEIGHT, P_GROW, P_GAP, P_PADDING, P_ALIGN, P_JUSTIFY, P_WRAP, P_COLUMNS, P_COLOR, P_SIZE, P_WEIGHT, P_OUTLINE,
     P_TITLE, P_LABEL, P_HELP, P_PLACEHOLDER, P_VALUE, P_MIN, P_MAX, P_STEP, P_UNIT, P_OPTIONS, P_SELECTED, P_MAX_LENGTH,
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
-    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE,
+    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
     P_COUNT
 };
@@ -62,6 +64,9 @@ static const char *const region_names[] = {"top-left", "top", "top-right", "left
 static const char *const anchor_names[] = {"start", "center", "end", NULL};   /* (+1: MKWVK_UI_ALIGN_START..END) */
 /* (MKWVK_UI_OCCLUDE_*; true is "hide" and false "none", as the spec's 10.2 writes it: occlude) */
 static const char *const occlude_names[] = {"hide", "fade", "none", NULL};
+static const char *const fit_names[] = {"contain", "cover", "fill", "none", NULL};   /* (MKWVK_UI_FIT_*) */
+static const char *const icon_names[] = {MKWVK_UI_ICON_NAMES, NULL};               /* (MKWVK_UI_ICON_*) */
+_Static_assert(sizeof icon_names / sizeof *icon_names == MKWVK_UI_ICON_COUNT + 1, "an icon's name for each MKWVK_UI_ICON_*");
 
 typedef struct {
     const char *name;
@@ -104,8 +109,8 @@ static const Prop props_table[P_COUNT] = {
     [P_DISABLED] = {"disabled", K_BOOL, -1, 0, 0, NULL, E_INPUTS},
     [P_FOCUS_KEY] = {"focusKey", K_STR, S_FOCUS_KEY, 0, 64, NULL, E_INPUTS},
     [P_AUTO_FOCUS] = {"autoFocus", K_BOOL, -1, 0, 0, NULL, E_INPUTS},
-    [P_SRC] = {"src", K_STR, S_SRC, 0, 256, NULL, E(IMAGE)},
-    [P_NAME] = {"name", K_STR, S_SRC, 0, 64, NULL, E(ICON)},
+    [P_SRC] = {"src", K_STR, S_SRC, 1, MODUI_IMAGE_PATH, NULL, E(IMAGE)},
+    [P_NAME] = {"name", K_ICON, S_SRC, 0, 64, icon_names, E(ICON)},
     [P_ACTION] = {"action", K_ENUM, -1, 0, 0, action_names, E(BUTTON_PROMPT)},
     [P_KEY] = {"key", K_STR, S_KEY, 0, 32, NULL, E(BUTTON_PROMPT)},
     [P_REGION] = {"region", K_ENUM, -1, 0, 0, region_names, E(HUD)},
@@ -117,6 +122,8 @@ static const Prop props_table[P_COUNT] = {
     [P_MAX_DISTANCE] = {"maxDistance", K_NUM, -1, 0.5, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_FADE] = {"fade", K_NUM, -1, 0, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_OCCLUDE] = {"occlude", K_ENUM, -1, 0, 0, occlude_names, E(WORLD)},
+    [P_FIT] = {"fit", K_ENUM, -1, 0, 0, fit_names, E(IMAGE)},
+    [P_TINT] = {"tint", K_COLOR, -1, 0, 0, NULL, E(IMAGE)},
     [P_ON_PRESS] = {"onPress", K_EVENT, -1, MKWVK_UI_WANT_PRESS, 0, NULL, E(BUTTON) | E(LIST)},
     [P_ON_CHANGE] = {"onChange", K_EVENT, -1, MKWVK_UI_WANT_CHANGE, 0, NULL,
                      E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST) | E(TABS)},
@@ -157,6 +164,7 @@ typedef struct UiProps {
     double offset[3];         /* World (P_OFFSET): metres added to at */
     float max_distance, fade; /* World (P_MAX_DISTANCE, P_FADE): metres */
     uint8_t occlude;          /* World (P_OCCLUDE): MKWVK_UI_OCCLUDE_* */
+    ModUiImage *image;        /* Image (P_SRC): one of the tree's references to its image (ui_images.h) */
 } UiProps;
 
 /* ---- a mod's arena ---- */
@@ -171,6 +179,7 @@ typedef struct UiNode {
     char *text;               /* Text's (NULL: "") */
     uint32_t text_len;
     char *slot;               /* the slot it declares, or NULL */
+    struct UiDraw *draw;      /* Canvas: its draw list (the "draw" op), NULL none */
     int32_t snap;             /* (the snapshot being built: its index there) */
 } UiNode;
 
@@ -223,6 +232,7 @@ struct ModUi {
     size_t commit_bytes;
     ModUiCost cost;           /* (every commit's since it was made: modui_cost) */
     int snap_mod;             /* (the snapshot being built: its index in mods; -1 not in it) */
+    ModUiImages images;       /* the image files its tree shows (ui_images.h) */
 };
 
 static ModUi **uis;           /* every mod's UI, in no order (the snapshot takes modrt_running's) */
@@ -266,6 +276,7 @@ static void hash_del(ModUi *u, uint32_t id) {
 
 static void props_free(UiProps *p) {
     if (!p) return;
+    modui_image_drop(p->image);
     for (int i = 0; i < S_COUNT; i++) free(p->s[i]);
     for (int i = 0; i < p->noptions; i++) free(p->options[i]);
     free(p->options);
@@ -279,6 +290,7 @@ static UiProps *props_copy(const UiProps *p) {
     *c = *p;
     memset(c->s, 0, sizeof c->s);
     c->options = NULL, c->noptions = 0;
+    modui_image_hold(c->image);   /* (a reference of its own: props_free drops it) */
     for (int i = 0; i < S_COUNT; i++)
         if (p->s[i] && !(c->s[i] = (char *)malloc(p->slen[i] + 1))) return props_free(c), NULL;
         else if (p->s[i]) memcpy(c->s[i], p->s[i], p->slen[i] + 1);
@@ -299,11 +311,14 @@ static size_t props_bytes(const UiProps *p) {
     return n;
 }
 
+static void draw_let_go(struct UiDraw *d);
+
 static void node_free_contents(UiNode *n) {
     props_free(n->props);
     free(n->text);
     free(n->slot);
-    n->props = NULL, n->text = NULL, n->slot = NULL;
+    draw_let_go(n->draw);
+    n->props = NULL, n->text = NULL, n->slot = NULL, n->draw = NULL;
 }
 
 static void mount_free(UiMount *mt) {
@@ -336,6 +351,7 @@ static ModUi *ui_new(ModRt *m) {
         return NULL;
     }
     u->m = m;
+    u->images.root = m->root, u->images.mod_id = m->id;
     u->serial = ++next_serial;
     u->free_head = -1;
     u->snap_mod = -1;
@@ -349,6 +365,7 @@ static ModUi *ui_new(ModRt *m) {
 static void ui_free(ModUi *u) {
     for (int32_t i = 0; i < u->nnodes; i++)
         if (u->nodes[i].id) node_free_contents(&u->nodes[i]);
+    modui_images_gone(&u->images);   /* (none is left by now; a snapshot may still hold some, which outlive the mod) */
     for (int i = 0; i < MOUNTS; i++) mount_free(&u->mounts[i]);
     free(u->nodes);
     free(u->hkeys);
@@ -368,6 +385,7 @@ typedef struct {
     struct Undo *undo;
     int nundo, capundo;
     int linked;               /* an op linked a node somewhere: the depth is checked before the batch is kept */
+    int drew;                 /* an op gave a canvas a draw list: the mod's commands are counted before it is kept */
 } Batch;
 
 static int refuse(Batch *b, const char *fmt, ...) {
@@ -408,6 +426,8 @@ static void clear_prop(UiProps *p, int k) {
     MkwVkUiNode *n = &p->n;
     const Prop *d = &props_table[k];
     p->has &= ~((uint64_t)1 << k);
+    if (k == P_SRC) modui_image_drop(p->image), p->image = NULL;
+    if (k == P_NAME) n->icon = 0;
     if (d->str >= 0 && k != P_VALUE) {
         free(p->s[d->str]), p->s[d->str] = NULL, p->slen[d->str] = 0;
         return;
@@ -450,6 +470,8 @@ static void clear_prop(UiProps *p, int k) {
     case P_MAX_DISTANCE: p->max_distance = 0; break;
     case P_FADE: p->fade = 0; break;
     case P_OCCLUDE: p->occlude = 0; break;
+    case P_FIT: n->fit = MKWVK_UI_FIT_CONTAIN; break;
+    case P_TINT: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
     default:
         if (d->kind == K_EVENT) n->events &= ~(uint32_t)d->lo;
         break;
@@ -563,7 +585,23 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         if (d->str == S_ID && !name_ok(v->str))   /* (a window's id is its key, as mount's opts.id is: the same names) */
             return refuse(b, "%s's \"id\" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'", type_names[t]);
         if (!set_str(p, d->str, v->str, strlen(v->str))) return refuse(b, "out of memory");
+        if (k == P_SRC) {   /* (the mod's image of that file: shared with its other nodes that show it, decoded once) */
+            char why[200];
+            ModUiImage *img = modui_image_get(&b->u->images, v->str, why, sizeof why);
+            if (!img) return refuse(b, "Image's \"src\": %s", why);
+            modui_image_drop(p->image);
+            p->image = img;
+        }
         break;
+    case K_ICON: {
+        const int e = v->type == MOD_JSON_STRING ? enum_of(v, d->names) : -1;
+        if (e < 0)
+            return refuse(b, "Icon's \"name\" is one of the built-in icons (\"heart\", \"rupee\", \"star\"...: "
+                          "docs/modding/ui.md lists them), not \"%.40s\"", v->type == MOD_JSON_STRING ? v->str : "?");
+        if (!set_str(p, d->str, v->str, strlen(v->str))) return refuse(b, "out of memory");
+        n->icon = (uint8_t)e;
+        break;
+    }
     case K_ENUM: {
         if (k == P_OCCLUDE && (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE)) {   /* (occlude, occlude={false}) */
             p->occlude = v->type == MOD_JSON_TRUE ? MKWVK_UI_OCCLUDE_HIDE : MKWVK_UI_OCCLUDE_NONE;
@@ -585,6 +623,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_REGION: p->region = (uint8_t)e; break;
         case P_ANCHOR: p->anchor = (uint8_t)(e + 1); break;
         case P_OCCLUDE: p->occlude = (uint8_t)e; break;
+        case P_FIT: n->fit = (uint8_t)e; break;
         }
         break;
     }
@@ -598,8 +637,8 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
                  sscanf(v->str + 1, "%6x%n", &rgb, &used) == 1 && used == 6)
             n->color = MKWVK_UI_COLOR_RGB, n->rgb = rgb;
         else
-            return refuse(b, "%s's \"color\" is \"accent\", \"muted\", \"danger\", \"ink\" or \"#rrggbb\" (style is tokens, "
-                          "not CSS)", type_names[t]);
+            return refuse(b, "%s's \"%s\" is \"accent\", \"muted\", \"danger\", \"ink\" or \"#rrggbb\" (style is tokens, "
+                          "not CSS)", type_names[t], d->name);
         break;
     }
     case K_PAD: {
@@ -705,12 +744,12 @@ static UiProps *props_from(Batch *b, int t, const UiProps *base, const ModJson *
 
 /* ---- the journal ---- */
 
-enum { U_CREATE, U_PROPS, U_TEXT, U_LINK, U_REMOVE, U_MOUNT, U_SLOT };
+enum { U_CREATE, U_PROPS, U_TEXT, U_LINK, U_REMOVE, U_MOUNT, U_SLOT, U_DRAW };
 typedef struct Undo {
     int kind;
     int32_t node;
     int32_t parent, before;   /* U_LINK: where it was (parent -1: nowhere), before the sibling it was before (-1: last) */
-    void *ptr;                /* U_PROPS, U_TEXT, U_SLOT: what it had */
+    void *ptr;                /* U_PROPS, U_TEXT, U_SLOT, U_DRAW: what it had */
     uint32_t len;
     int count;                /* U_REMOVE: the nodes it took off the live count */
     int mount;                /* U_MOUNT: the mount's index */
@@ -807,6 +846,10 @@ static void rollback(Batch *b) {
             free(n->text);
             n->text = (char *)e->ptr, n->text_len = e->len;
             break;
+        case U_DRAW:
+            draw_let_go(n->draw);
+            n->draw = (struct UiDraw *)e->ptr;
+            break;
         case U_SLOT:
             if (n->slot && !e->ptr) u->nslots--;
             if (!n->slot && e->ptr) u->nslots++;
@@ -842,6 +885,7 @@ static void keep(Batch *b) {
         case U_PROPS: props_free((UiProps *)e->ptr); break;
         case U_TEXT:
         case U_SLOT: free(e->ptr); break;
+        case U_DRAW: draw_let_go((struct UiDraw *)e->ptr); break;
         case U_MOUNT: free(e->was.key), free(e->was.title), free(e->was.owner), free(e->was.slot); break;
         case U_REMOVE: free_subtree(u, e->node); break;
         }
@@ -1248,11 +1292,270 @@ static int depth_ok(Batch *b) {
     return 1;
 }
 
+/* ---- a Canvas's draw list: ["draw", id, commands] (spec 11.2) ---- */
+
+/* One block: this, then its commands, points, images and text. Never changed once made: the node holds it, and each
+   snapshot that lists it (refs, the main thread's). While its node has it, its images' tree references are held */
+typedef struct UiDraw {
+    int refs;
+    int held;
+    MkwVkUiDrawList list;
+    ModUiImage **images;      /* the images its commands name, each once */
+    int nimages;
+} UiDraw;
+
+static void draw_unref(UiDraw *d) {
+    if (d && !--d->refs) free(d);
+}
+
+/* Its node lets go of it (a new list, the node freed, the batch that gave it refused): its images with it */
+static void draw_let_go(UiDraw *d) {
+    if (!d) return;
+    if (d->held)
+        for (int i = 0; i < d->nimages; i++) modui_image_drop(d->images[i]);
+    d->held = 0;
+    draw_unref(d);
+}
+
+typedef struct {
+    MkwVkUiDrawCmd *cmds;
+    float *points;
+    char *text;
+    ModUiImage **images;
+    int ncmds, nimages;
+    size_t npoints, ntext;
+} DrawParts;
+
+static void parts_free(DrawParts *p) {
+    for (int i = 0; i < p->nimages; i++) modui_image_drop(p->images[i]);
+    free(p->cmds), free(p->points), free(p->text), free(p->images);
+}
+
+static int draw_num(const ModJson *v, double lo, double hi, float *out) {
+    if (!v || v->type != MOD_JSON_NUMBER || !(v->num >= lo && v->num <= hi)) return 0;
+    *out = (float)v->num;
+    return 1;
+}
+
+/* A command's colour: null (none), a token, "#rrggbb" or "#rrggbbaa" */
+static int draw_color(const ModJson *v, uint8_t *kind, uint32_t *rgba) {
+    static const char *const tokens[] = {"accent", "muted", "danger", "ink", NULL};
+    *rgba = 0;
+    if (v->type == MOD_JSON_NULL) return *kind = MKWVK_UI_DRAW_NONE, 1;
+    if (v->type != MOD_JSON_STRING) return 0;
+    const int e = enum_of(v, tokens);
+    if (e >= 0) return *kind = (uint8_t)(MKWVK_UI_COLOR_ACCENT + e), 1;
+    const size_t n = strlen(v->str);
+    unsigned x = 0;
+    int used = 0;
+    if ((n != 7 && n != 9) || v->str[0] != '#') return 0;
+    for (size_t i = 1; i < n; i++)
+        if (!strchr("0123456789abcdefABCDEF", v->str[i])) return 0;
+    if (sscanf(v->str + 1, "%x%n", &x, &used) != 1 || used != (int)n - 1) return 0;
+    *kind = MKWVK_UI_COLOR_RGB;
+    *rgba = n == 7 ? (uint32_t)x << 8 | 0xFFu : (uint32_t)x;
+    return 1;
+}
+
+static const char *const draw_names[] = {"", "rect", "line", "circle", "path", "text", "image", "clip", "unclip"};
+static const int draw_parts[] = {0, 9, 7, 7, 6, 8, 8, 5, 1};   /* (each command's length, its name included) */
+static const char *const draw_forms[] = {"",
+    "[\"rect\", x, y, w, h, fill, stroke, lineWidth, radius]", "[\"line\", x1, y1, x2, y2, color, lineWidth]",
+    "[\"circle\", x, y, r, fill, stroke, lineWidth]", "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed]",
+    "[\"text\", x, y, text, color, size, align, bold]", "[\"image\", src, x, y, w, h, tint, fit]", "[\"clip\", x, y, w, h]",
+    "[\"unclip\"]"};
+
+/* One command into parts: 1, or 0 with the refusal said (k: its index, depth: the clips open) */
+static int draw_one(Batch *b, DrawParts *dp, const ModJson *c, int k, int *depth) {
+    if (c->type != MOD_JSON_ARRAY || !c->child || c->child->type != MOD_JSON_STRING)
+        return refuse(b, "command %d: a command is an array that starts with its name (rect, line, circle, path, text, image, "
+                      "clip, unclip)", k);
+    int op = 1;
+    while (op <= MKWVK_UI_DRAW_UNCLIP && strcmp(draw_names[op], c->child->str)) op++;
+    if (op > MKWVK_UI_DRAW_UNCLIP)
+        return refuse(b, "command %d: \"%.20s\" is no command (rect, line, circle, path, text, image, clip, unclip)", k,
+                      c->child->str);
+    if (c->count != draw_parts[op]) return refuse(b, "command %d (%s) is %s", k, draw_names[op], draw_forms[op]);
+    const ModJson *a[9];
+    int n = 0;
+    for (const ModJson *v = c->child; v && n < 9; v = v->next) a[n++] = v;
+    MkwVkUiDrawCmd *d = &dp->cmds[dp->ncmds];
+    memset(d, 0, sizeof *d);
+    d->op = (uint8_t)op;
+    d->fill = d->stroke = MKWVK_UI_DRAW_NONE;
+    const double C = MODUI_DRAW_COORD;
+#define NUM(i, lo, hi, field, what)                                                                                         \
+    if (!draw_num(a[i], lo, hi, &d->field))                                                                                 \
+        return refuse(b, "command %d (%s): %s is a number from %g to %g", k, draw_names[op], what, (double)(lo), (double)(hi));
+#define COLOR(i, kind, rgba, what)                                                                                          \
+    if (!draw_color(a[i], &d->kind, &d->rgba))                                                                              \
+        return refuse(b, "command %d (%s): %s is null, \"accent\", \"muted\", \"danger\", \"ink\", \"#rrggbb\" or \"#rrggbbaa\"", \
+                      k, draw_names[op], what);
+    switch (op) {
+    case MKWVK_UI_DRAW_RECT:
+        NUM(1, -C, C, x, "x") NUM(2, -C, C, y, "y") NUM(3, 0, C, w, "w") NUM(4, 0, C, h, "h")
+        COLOR(5, fill, fill_rgba, "fill") COLOR(6, stroke, stroke_rgba, "stroke")
+        NUM(7, 0, 64, line, "lineWidth") NUM(8, 0, C / 2, radius, "radius")
+        break;
+    case MKWVK_UI_DRAW_LINE:
+        NUM(1, -C, C, x, "x1") NUM(2, -C, C, y, "y1") NUM(3, -C, C, w, "x2") NUM(4, -C, C, h, "y2")
+        COLOR(5, fill, fill_rgba, "color") NUM(6, 0, 64, line, "lineWidth")
+        break;
+    case MKWVK_UI_DRAW_CIRCLE:
+        NUM(1, -C, C, x, "x") NUM(2, -C, C, y, "y") NUM(3, 0, C / 2, w, "r")
+        COLOR(4, fill, fill_rgba, "fill") COLOR(5, stroke, stroke_rgba, "stroke") NUM(6, 0, 64, line, "lineWidth")
+        break;
+    case MKWVK_UI_DRAW_PATH: {
+        const ModJson *pts = a[1];
+        if (pts->type != MOD_JSON_ARRAY || pts->count % 2 || pts->count < 4 || pts->count > 2 * MODUI_PATH_POINTS)
+            return refuse(b, "command %d (path): its points are [x0, y0, x1, y1, ...], 2 to %d points", k, MODUI_PATH_POINTS);
+        if (dp->npoints + (size_t)pts->count / 2 > MODUI_CANVAS_POINTS)
+            return refuse(b, "command %d (path): a canvas's paths have at most %d points together", k, MODUI_CANVAS_POINTS);
+        float *grown = (float *)realloc(dp->points, sizeof *grown * (dp->npoints * 2 + (size_t)pts->count));
+        if (!grown) return refuse(b, "out of memory");
+        dp->points = grown;
+        d->first = (uint32_t)dp->npoints, d->count = (uint32_t)pts->count / 2;
+        size_t at = dp->npoints * 2;
+        for (const ModJson *v = pts->child; v; v = v->next, at++)
+            if (!draw_num(v, -C, C, &dp->points[at]))
+                return refuse(b, "command %d (path): a point's x and y are numbers from %g to %g", k, -C, C);
+        dp->npoints += d->count;
+        COLOR(2, fill, fill_rgba, "fill") COLOR(3, stroke, stroke_rgba, "stroke") NUM(4, 0, 64, line, "lineWidth")
+        if (a[5]->type != MOD_JSON_TRUE && a[5]->type != MOD_JSON_FALSE)
+            return refuse(b, "command %d (path): closed is true or false", k);
+        d->closed = a[5]->type == MOD_JSON_TRUE;
+        break;
+    }
+    case MKWVK_UI_DRAW_TEXT: {
+        NUM(1, -C, C, x, "x") NUM(2, -C, C, y, "y")
+        if (a[3]->type != MOD_JSON_STRING || strlen(a[3]->str) > MODUI_DRAW_TEXT)
+            return refuse(b, "command %d (text): its text is a string of at most %d bytes", k, MODUI_DRAW_TEXT);
+        const size_t len = strlen(a[3]->str);
+        if (dp->ntext + len > MODUI_CANVAS_TEXT)
+            return refuse(b, "command %d (text): a canvas's texts are at most %d bytes together", k, MODUI_CANVAS_TEXT);
+        char *grown = (char *)realloc(dp->text, dp->ntext + len + 1);
+        if (!grown) return refuse(b, "out of memory");
+        dp->text = grown;
+        memcpy(dp->text + dp->ntext, a[3]->str, len);
+        d->first = (uint32_t)dp->ntext, d->count = (uint32_t)len;
+        dp->ntext += len;
+        COLOR(4, fill, fill_rgba, "color") NUM(5, 8, 96, line, "size")
+        static const char *const aligns[] = {"start", "center", "end", NULL};
+        const int al = enum_of(a[6], aligns);
+        if (al < 0) return refuse(b, "command %d (text): align is \"start\", \"center\" or \"end\"", k);
+        d->align = (uint8_t)al;
+        if (a[7]->type != MOD_JSON_TRUE && a[7]->type != MOD_JSON_FALSE) return refuse(b, "command %d (text): bold is true or false", k);
+        d->bold = a[7]->type == MOD_JSON_TRUE;
+        break;
+    }
+    case MKWVK_UI_DRAW_IMAGE: {
+        if (a[1]->type != MOD_JSON_STRING) return refuse(b, "command %d (image): its src is a path of the mod's folder", k);
+        NUM(2, -C, C, x, "x") NUM(3, -C, C, y, "y") NUM(4, 0, C, w, "w") NUM(5, 0, C, h, "h")
+        COLOR(6, fill, fill_rgba, "tint")
+        const int fit = enum_of(a[7], fit_names);
+        if (fit < 0) return refuse(b, "command %d (image): fit is \"contain\", \"cover\", \"fill\" or \"none\"", k);
+        d->align = (uint8_t)fit;
+        char why[200];
+        ModUiImage *img = modui_image_get(&b->u->images, a[1]->str, why, sizeof why);
+        if (!img) return refuse(b, "command %d (image): %s", k, why);
+        d->image = modui_image_id(img);
+        int seen = 0;
+        for (int i = 0; i < dp->nimages && !seen; i++) seen = dp->images[i] == img;
+        if (seen) {
+            modui_image_drop(img);   /* (one reference a list, whatever its commands) */
+        } else {
+            ModUiImage **grown = (ModUiImage **)realloc(dp->images, sizeof *grown * (size_t)(dp->nimages + 1));
+            if (!grown) return modui_image_drop(img), refuse(b, "out of memory");
+            dp->images = grown;
+            dp->images[dp->nimages++] = img;
+        }
+        break;
+    }
+    case MKWVK_UI_DRAW_CLIP:
+        NUM(1, -C, C, x, "x") NUM(2, -C, C, y, "y") NUM(3, 0, C, w, "w") NUM(4, 0, C, h, "h")
+        if (++*depth > MODUI_CLIP_DEPTH) return refuse(b, "command %d (clip): clips go %d deep at most", k, MODUI_CLIP_DEPTH);
+        break;
+    case MKWVK_UI_DRAW_UNCLIP:
+        if (!*depth) return refuse(b, "command %d (unclip): no clip is open", k);
+        --*depth;
+        break;
+    }
+#undef NUM
+#undef COLOR
+    dp->ncmds++;
+    return 1;
+}
+
+/* The list of a "draw" op into one block (its images' tree references held), or NULL with the refusal said; an empty list
+   is NULL too, with *empty set */
+static UiDraw *draw_make(Batch *b, const ModJson *list, int *empty) {
+    *empty = 0;
+    if (!list->count) return *empty = 1, NULL;
+    DrawParts dp;
+    memset(&dp, 0, sizeof dp);
+    if (!(dp.cmds = (MkwVkUiDrawCmd *)malloc(sizeof *dp.cmds * (size_t)list->count))) return refuse(b, "out of memory"), NULL;
+    int k = 0, depth = 0;
+    for (const ModJson *c = list->child; c; c = c->next, k++)
+        if (!draw_one(b, &dp, c, k, &depth)) return parts_free(&dp), NULL;
+    const size_t cmds = sizeof(MkwVkUiDrawCmd) * (size_t)dp.ncmds, pts = sizeof(float) * 2 * dp.npoints,
+                 imgs = sizeof(ModUiImage *) * (size_t)dp.nimages;
+    UiDraw *d = (UiDraw *)malloc(sizeof *d + cmds + pts + imgs + dp.ntext);
+    if (!d) return parts_free(&dp), refuse(b, "out of memory"), NULL;
+    char *at = (char *)(d + 1);
+    MkwVkUiDrawCmd *c = (MkwVkUiDrawCmd *)at;
+    memcpy(c, dp.cmds, cmds), at += cmds;
+    float *p = (float *)at;
+    if (pts) memcpy(p, dp.points, pts);
+    at += pts;
+    ModUiImage **im = (ModUiImage **)at;
+    if (imgs) memcpy(im, dp.images, imgs);
+    at += imgs;
+    if (dp.ntext) memcpy(at, dp.text, dp.ntext);
+    d->refs = 1, d->held = 1;
+    d->list.ncmds = (uint32_t)dp.ncmds, d->list.npoints = (uint32_t)dp.npoints, d->list.ntext = (uint32_t)dp.ntext;
+    d->list.cmds = c, d->list.points = p, d->list.text = at;
+    d->images = im, d->nimages = dp.nimages;
+    dp.nimages = 0;   /* (the references are the block's now) */
+    parts_free(&dp);
+    return d;
+}
+
+static int op_draw(Batch *b, const ModJson *const *a, int n) {
+    if (n != 3) return refuse(b, "[\"draw\", id, commands]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &b->u->nodes[i];
+    if (nd->type != MKWVK_UI_CANVAS) return refuse(b, "node %u is a %s: only a Canvas draws", nd->id, type_names[nd->type]);
+    if (a[2]->type != MOD_JSON_ARRAY) return refuse(b, "a draw list is an array of commands");
+    if (a[2]->count > MODUI_CANVAS_CMDS)
+        return refuse(b, "a Canvas draws at most %d commands (it has %d)", MODUI_CANVAS_CMDS, a[2]->count);
+    int empty = 0;
+    UiDraw *d = draw_make(b, a[2], &empty);
+    if (!d && !empty) return 0;
+    const Undo e = {U_DRAW, i, -1, -1, nd->draw, 0, 0, 0, {0}, 0};
+    if (!journal(b, &e)) return draw_let_go(d), 0;
+    nd->draw = d;
+    b->drew = 1;
+    return 1;
+}
+
+/* The mod's live canvases draw at most MODUI_DRAW_CMDS commands together: 1, or 0 with the refusal said */
+static int draws_ok(Batch *b) {
+    const ModUi *u = b->u;
+    long total = 0;
+    for (int32_t i = 0; i < u->nnodes; i++)
+        if (u->nodes[i].id && !u->nodes[i].dead && u->nodes[i].draw) total += u->nodes[i].draw->list.ncmds;
+    if (total > MODUI_DRAW_CMDS)
+        return refuse(b, "the mod's canvases would draw %ld commands together, over the %d a mod's may", total, MODUI_DRAW_CMDS);
+    return 1;
+}
+
 static const struct {
     const char *name;
     int (*fn)(Batch *, const ModJson *const *, int);
 } ops[] = {{"create", op_create}, {"set", op_set},         {"text", op_text},   {"insert", op_insert},
-           {"remove", op_remove}, {"reset", op_reset}, {"mount", op_mount},     {"unmount", op_unmount}, {"slot", op_slot}};
+           {"remove", op_remove}, {"reset", op_reset}, {"mount", op_mount},     {"unmount", op_unmount}, {"slot", op_slot},
+           {"draw", op_draw}};
 
 static int fault(ModRt *m, const char *why) {
     modrt_fault(m, "longshot/ui commit", why);
@@ -1299,7 +1602,7 @@ static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t
     }
     char jwhy[200];
     const int64_t p0 = hos_now_ns();
-    ModJson *root = mod_json_parse_members(text, len, MODUI_OPS, jwhy, sizeof jwhy);
+    ModJson *root = mod_json_parse_members(text, len, MODUI_MEMBERS, jwhy, sizeof jwhy);
     parse_ns = hos_now_ns() - p0;
     if (!root) {
         snprintf(why, why_cap, "the batch is not JSON the host takes: %s", jwhy);
@@ -1323,7 +1626,7 @@ static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t
     }
     u->commit_ops += root->count;
     u->cost.ops += root->count;
-    Batch b = {u, why, why_cap, -1, NULL, NULL, 0, 0, 0};
+    Batch b = {u, why, why_cap, -1, NULL, NULL, 0, 0, 0, 0};
     int ok = 1, index = 0;
     for (const ModJson *op = root->child; ok && op; op = op->next, index++) {
         b.op = index, b.opname = NULL;
@@ -1343,13 +1646,14 @@ static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t
         while (k < sizeof ops / sizeof *ops && strcmp(ops[k].name, a[0]->str)) k++;
         if (k == sizeof ops / sizeof *ops) {
             b.opname = NULL;
-            ok = refuse(&b, "\"%.20s\" is no op: create, set, text, insert, remove, reset, mount, unmount, slot", a[0]->str);
+            ok = refuse(&b, "\"%.20s\" is no op: create, set, text, insert, remove, reset, mount, unmount, slot, draw", a[0]->str);
             break;
         }
         ok = ops[k].fn(&b, a, n);
     }
     b.op = -1;
     if (ok && b.linked) ok = depth_ok(&b);
+    if (ok && b.drew) ok = draws_ok(&b);
     if (ok) {
         keep(&b);
         dirty = 1;
@@ -1496,8 +1800,19 @@ void modui_frame_begin(void) {
 /* A snapshot's block: the header the host needs, then the snapshot and everything it points at */
 typedef struct SnapBlock {
     struct SnapBlock *next;   /* (on the stack of the ones the renderer let go) */
+    ModUiImage **images;      /* its images' pixels and its canvases' draw lists, held for it (snap_free lets them go) */
+    UiDraw **draws;
+    int nimages, ndraws;
     MkwVkUiSnapshot s;
 } SnapBlock;
+
+/* A snapshot's block freed (the main thread's): what it held let go */
+static void snap_free(SnapBlock *blk) {
+    if (!blk) return;
+    for (int i = 0; i < blk->nimages; i++) modui_image_snap_drop(blk->images[i]);
+    for (int i = 0; i < blk->ndraws; i++) draw_unref(blk->draws[i]);
+    free(blk);
+}
 
 static SnapBlock *latest;     /* published, not taken yet (atomic) */
 static SnapBlock *held;       /* the renderer's (its thread only) */
@@ -1516,6 +1831,10 @@ typedef struct {
     size_t nstrs, capstrs;
     size_t *ptrs;             /* the options' arrays: string offsets + 1 */
     int nptrs, capptrs;
+    ModUiImage **images;      /* the images its nodes name, each once (modui_image_snap_slot: its index) */
+    int nimages, capimages;
+    UiDraw **draws;           /* the canvases' draw lists */
+    int ndraws, capdraws;
     int failed;
 } Build;
 
@@ -1558,6 +1877,16 @@ static void told_deep(void) {
                             "deeper part is not shown", MODUI_DEPTH);
 }
 
+/* An image into the snapshot's list, once: its index there, or -1 */
+static int snap_image(Build *bd, ModUiImage *img) {
+    int *at = modui_image_snap_slot(img, snap_serial);
+    if (*at >= 0) return *at;
+    bd->images = (ModUiImage **)grow(bd->images, &bd->capimages, bd->nimages + 1, sizeof *bd->images, &bd->failed);
+    if (bd->failed) return -1;
+    bd->images[bd->nimages] = img;
+    return *at = bd->nimages++;
+}
+
 /* Node i of u's tree, and its subtree, into the snapshot under parent: its index, or -1 when it is not shown */
 static int mount_permitted(const ModUi *u, const UiMount *mt);
 static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
@@ -1577,6 +1906,16 @@ static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
     out.text = NULL, out.text_len = 0;
     out.label = out.title = out.placeholder = out.help = out.unit = out.focus_key = out.key = out.src = NULL;
     out.options = NULL, out.noptions = 0;
+    out.image = -1, out.draw = NULL;
+    if (p && p->image) out.image = snap_image(bd, p->image);
+    if (nd->draw) {   /* (the list itself, and every image it names in the snapshot's list) */
+        bd->draws = (UiDraw **)grow(bd->draws, &bd->capdraws, bd->ndraws + 1, sizeof *bd->draws, &bd->failed);
+        if (bd->failed) return -1;
+        bd->draws[bd->ndraws++] = nd->draw;
+        out.draw = &nd->draw->list;
+        for (int k = 0; k < nd->draw->nimages; k++) snap_image(bd, nd->draw->images[k]);
+    }
+    if (bd->failed) return -1;
     if (nd->type == MKWVK_UI_TEXT) out.text = pool(bd, nd->text ? nd->text : "", nd->text_len), out.text_len = nd->text_len;
     if (p) {
         if (nd->type == MKWVK_UI_TEXT_INPUT || nd->type == MKWVK_UI_KEYBIND)
@@ -1782,7 +2121,7 @@ static void free_retired(void) {
     SnapBlock *r = __atomic_exchange_n(&retired, NULL, __ATOMIC_ACQUIRE);
     while (r) {
         SnapBlock *next = r->next;
-        free(r);
+        snap_free(r);
         r = next;
     }
 }
@@ -1791,10 +2130,26 @@ static void free_retired(void) {
    real. NULL when out of memory */
 static SnapBlock *finish(Build *bd) {
     const size_t nodes = sizeof(MkwVkUiNode) * (size_t)bd->nnodes, surfaces = sizeof(MkwVkUiSurface) * (size_t)bd->nsurfaces,
-                 mods = sizeof(MkwVkUiMod) * (size_t)bd->nmods, ptrs = sizeof(const char *) * (size_t)bd->nptrs;
-    SnapBlock *blk = (SnapBlock *)malloc(sizeof *blk + nodes + surfaces + mods + ptrs + bd->nstrs);
+                 mods = sizeof(MkwVkUiMod) * (size_t)bd->nmods, ptrs = sizeof(const char *) * (size_t)bd->nptrs,
+                 images = sizeof(MkwVkUiImage) * (size_t)bd->nimages, held = sizeof(ModUiImage *) * (size_t)bd->nimages,
+                 draws = sizeof(UiDraw *) * (size_t)bd->ndraws;
+    SnapBlock *blk = (SnapBlock *)malloc(sizeof *blk + images + held + draws + nodes + surfaces + mods + ptrs + bd->nstrs);
     if (!blk) return NULL;
     char *at = (char *)(blk + 1);
+    /* (the images and draw lists first, where their alignment is the block's) */
+    MkwVkUiImage *im = (MkwVkUiImage *)at;
+    at += images;
+    blk->images = (ModUiImage **)at;
+    at += held;
+    blk->draws = (UiDraw **)at;
+    at += draws;
+    blk->nimages = bd->nimages, blk->ndraws = bd->ndraws;
+    for (int i = 0; i < bd->nimages; i++) {
+        modui_image_view(bd->images[i], &im[i]);
+        modui_image_snap_hold(bd->images[i]);
+        blk->images[i] = bd->images[i];
+    }
+    for (int i = 0; i < bd->ndraws; i++) bd->draws[i]->refs++, blk->draws[i] = bd->draws[i];
     MkwVkUiNode *n = (MkwVkUiNode *)at;
     at += nodes;
     MkwVkUiSurface *s = (MkwVkUiSurface *)at;
@@ -1826,11 +2181,13 @@ static SnapBlock *finish(Build *bd) {
     blk->s.serial = snap_serial;
     blk->s.layout = layout_serial;
     blk->s.nodes = n, blk->s.surfaces = s, blk->s.mods = md;
+    blk->s.nimages = (uint32_t)bd->nimages, blk->s.images = im;
     return blk;
 }
 
 void modui_frame_end(void) {
     free_retired();
+    if (modui_images_frame()) dirty = 1;   /* (an image decoded or failed: shown from the next snapshot) */
     /* (World roots move with the camera and their actors: a snapshot each frame one is shown otherwise, its trees as the
        last one's when nothing else changed, MkwVkUiSnapshot.layout the same) */
     const int moved = world_resolve();
@@ -1858,7 +2215,7 @@ void modui_frame_end(void) {
     if (!bd.failed) surfaces_of(&bd, SURF_WINDOW);
     if (!bd.failed) surfaces_of(&bd, SURF_SETTINGS);
     SnapBlock *blk = bd.failed ? NULL : finish(&bd);
-    free(bd.nodes), free(bd.surfaces), free(bd.mods), free(bd.strs), free(bd.ptrs);
+    free(bd.nodes), free(bd.surfaces), free(bd.mods), free(bd.strs), free(bd.ptrs), free(bd.images), free(bd.draws);
     if (!blk) {
         dirty = 1;   /* (tried again next frame) */
         static int told;
@@ -1866,7 +2223,7 @@ void modui_frame_end(void) {
         return;
     }
     SnapBlock *old = __atomic_exchange_n(&latest, blk, __ATOMIC_ACQ_REL);
-    free(old);   /* (published and never taken: the renderer never saw it) */
+    snap_free(old);   /* (published and never taken: the renderer never saw it) */
     snap_cost.snapshots++, snap_cost.snapshot_nodes += blk->s.nnodes, snap_cost.snapshot_ns += hos_now_ns() - t0;
 }
 

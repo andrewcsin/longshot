@@ -145,10 +145,25 @@ declare module "longshot/ui" {
     children?: TextNode;
   }
   export function Text(props: TextProps): UiNode;
-  /** A PNG of the mod's own folder (not drawn yet: its place is kept). */
-  export function Image(props: LayoutProps & { src: string }): UiNode;
-  /** An icon by name (not drawn yet: its place is kept). */
-  export function Icon(props: LayoutProps & { name: string; color?: Color; size?: TextSize }): UiNode;
+  /** How a picture fills its box: all of it inside (contain, the default), the box all covered (cover), stretched (fill),
+   *  or at its own size (none), each centred and cut to the box. */
+  export type Fit = "contain" | "cover" | "fill" | "none";
+  export interface ImageProps extends LayoutProps {
+    /** A PNG of the mod's own folder, as "images/badge.png" (at most 2048 px a side and 4 MiB decoded; a mod's images
+     *  16 MiB together). With neither width nor height it is its own size (a pixel a virtual px); with one, in proportion. */
+    src: string;
+    fit?: Fit;
+    /** Its pixels multiplied by this colour ("#ffffff": as it is). */
+    tint?: Color;
+  }
+  /** A PNG of the mod's own folder, decoded by the game (its place is shown while it loads). */
+  export function Image(props: ImageProps): UiNode;
+  /** The built-in icons: vector shapes drawn by the game in one colour. */
+  export type IconName = "heart" | "heart-empty" | "rupee" | "arrow-up" | "arrow-down" | "arrow-left" | "arrow-right" |
+    "check" | "cross" | "plus" | "minus" | "gear" | "star" | "map-pin" | "info" | "warning" | "clock" | "eye" | "lock" |
+    "bell" | "home" | "search" | "person" | "flag" | "sword" | "shield" | "key" | "dot" | "circle" | "square";
+  /** A built-in icon, size a text's (default "body", 27 virtual px), in color (default the text's). */
+  export function Icon(props: LayoutProps & { name: IconName; color?: Color; size?: TextSize }): UiNode;
   export interface BadgeProps extends LayoutProps, ChildrenProps {
     color?: Color;
     padding?: Padding;
@@ -165,8 +180,40 @@ declare module "longshot/ui" {
   }
   /** The glyph of an action on the player's own controller, or a key cap. */
   export function ButtonPrompt(props: ButtonPromptProps): UiNode;
-  /** Free drawing (spec 11.2): its place only, for now; onDraw is not called yet. */
-  export function Canvas(props: LayoutProps & { onDraw?: (draw: never) => void }): UiNode;
+  /** A draw command's colour: a token, "#rrggbb" or "#rrggbbaa" (with alpha). */
+  export type DrawColor = Color | `#${string}`;
+  export interface Paint {
+    /** Neither fill nor stroke: filled with the ink. */
+    fill?: DrawColor | null;
+    stroke?: DrawColor | null;
+    /** The stroke's width, 0 to 64 (default 2). */
+    lineWidth?: number;
+  }
+  /** What a Canvas's onDraw draws with: coordinates are the canvas's own virtual px from its top-left, and what passes
+   *  its box is cut. Each call is one command (10,000 a canvas at most, 20,000 a mod's canvases together). */
+  export interface Draw {
+    /** The canvas's width and height props (null when not given). */
+    readonly width: number | null;
+    readonly height: number | null;
+    rect(o: { x: number; y: number; w: number; h: number; radius?: number } & Paint): void;
+    line(o: { x1: number; y1: number; x2: number; y2: number; color?: DrawColor; lineWidth?: number }): void;
+    circle(o: { x: number; y: number; r: number } & Paint): void;
+    /** Points as [x, y] pairs or x0, y0, x1, y1... (2 to 1,024); neither fill nor stroke: stroked with the ink. */
+    path(o: { points: readonly (readonly [number, number])[] | readonly number[]; closed?: boolean } & Paint): void;
+    /** y is the text's top; x its start, middle or end (align). */
+    text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight;
+      align?: "start" | "center" | "end" }): void;
+    /** A PNG of the mod's folder: in the box x, y, w, h, or of `size` with (x, y) its middle (a marker's). */
+    image(src: string, o: { x: number; y: number; w?: number; h?: number; size?: number; fit?: Fit; tint?: DrawColor }): void;
+    /** What fn draws cut to the rectangle (16 deep at most). */
+    clip(o: { x: number; y: number; w: number; h: number }, fn: (d: Draw) => void): void;
+    /** An estimate of a text's size (the game's font is not the mod's to read): to place things beside a text, or use
+     *  text's align to centre it exactly. */
+    measure(text: string | number, o?: { size?: TextSize; weight?: Weight }): Size;
+  }
+  /** Free drawing (spec 11.2): onDraw(d) is called when the Canvas renders (its props changed, or what holds it rendered
+   *  it again), and what it draws is sent when it changed. Give it a width and a height (or grow). */
+  export function Canvas(props: LayoutProps & { onDraw?: (d: Draw) => void }): UiNode;
 
   // ---- elements: input (controlled: the value shown is the mod's, onChange says what the player wants) ----
 

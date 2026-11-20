@@ -35,6 +35,7 @@
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
 #include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
 #include "modui_layout.h"
+#include "modui_icons.h"
 #include "vk_world_depth.h"   // (World roots tested against the scene's depth)
 #include "world_depth.h"
 
@@ -49,6 +50,27 @@ using modui::Rect;
 const MkwVkUiSnapshot* snap = nullptr;   // (the host's until the next ui_snapshot call: never kept past it)
 uint64_t snap_serial = 0;   // (the snapshot's layout adopted: MkwVkUiSnapshot.layout, 1 or more; 0 none)
 std::unordered_map<uint64_t, int> by_key;   // (a node's key: its mod's serial and its id; to its index in snap)
+
+// ---- the mods' images: a texture each, made at its first drawing, given back when no snapshot names it ----
+
+std::unordered_map<uint32_t, ImTextureData*> textures;   // (by the image's id: one upload a file, whatever shows it)
+std::unordered_map<uint32_t, int> image_at;              // (this snapshot's: an image's id to its index in snap->images)
+
+/// The texture of a ready image, made the first time (inside an ImGui frame: drawing): null while it loads, when it failed,
+/// or when ImGui has no room for more (drawn as its place, as one loading)
+ImTextureData* texture_of(const MkwVkUiImage& im) {
+    if (im.state != MKWVK_UI_IMAGE_READY || !im.rgba || !im.w || !im.h) return nullptr;
+    if (const auto it = textures.find(im.id); it != textures.end()) return it->second;
+    ImTextureData* t = ui::user_texture((int)im.w, (int)im.h, im.rgba);   // (the pixels copied: never kept past this call)
+    if (t) textures[im.id] = t;
+    return t;
+}
+/// The textures of the images this snapshot no longer names (all of them with none) given back
+void textures_keep(const MkwVkUiSnapshot* s) {
+    for (auto it = textures.begin(); it != textures.end();)
+        if (!s || !image_at.count(it->first)) ui::user_texture_release(it->second), it = textures.erase(it);
+        else ++it;
+}
 
 uint64_t key_of(int node) { return (uint64_t)snap->mods[snap->nodes[node].mod].serial << 32 | snap->nodes[node].id; }
 int node_of(uint64_t key) {
@@ -192,6 +214,9 @@ void set_focus(uint64_t key, int item, const std::string& fkey) {
 void adopt() {
     by_key.clear();
     for (uint32_t i = 0; i < snap->nnodes; i++) by_key[key_of((int)i)] = (int)i;
+    image_at.clear();
+    for (uint32_t i = 0; i < snap->nimages; i++) image_at[snap->images[i].id] = (int)i;
+    textures_keep(snap);
     // the windows: a new opening brings one to the front, with the focus only when its mod asked (mount's focus: true)
     std::vector<std::string> present;
     for (uint32_t i = 0; i < snap->nsurfaces; i++) {
@@ -382,6 +407,139 @@ std::string number_text(double v, const char* unit) {
     return b;
 }
 
+/// An image's picture in the box (pixels), fit as an Image's fit says, tinted (white: as it is); cut to the box
+void picture(ImDrawList* dl, ImTextureData* t, const MkwVkUiImage& im, Rect box, int fit, float scale, ImU32 tint) {
+    if (box.w <= 0 || box.h <= 0) return;
+    const float iw = (float)im.w, ih = (float)im.h;
+    ImVec2 a(box.x, box.y), b(box.x + box.w, box.y + box.h), uv0(0, 0), uv1(1, 1);
+    if (fit == MKWVK_UI_FIT_CONTAIN || fit == MKWVK_UI_FIT_NONE) {   // (all of it in the box, centred: none at its own size)
+        const float k = fit == MKWVK_UI_FIT_NONE ? scale : std::min(box.w / iw, box.h / ih), w = iw * k, h = ih * k;
+        a = ImVec2(box.x + (box.w - w) * 0.5f, box.y + (box.h - h) * 0.5f), b = ImVec2(a.x + w, a.y + h);
+    } else if (fit == MKWVK_UI_FIT_COVER) {   // (the box all covered, the picture's middle: what passes it cut)
+        const float k = std::max(box.w / iw, box.h / ih), cw = box.w / k / iw, ch = box.h / k / ih;
+        uv0 = ImVec2((1 - cw) * 0.5f, (1 - ch) * 0.5f), uv1 = ImVec2(uv0.x + cw, uv0.y + ch);
+    }   // (fill: stretched to the box)
+    dl->PushClipRect(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h), true);
+    dl->AddImage(t->GetTexRef(), a, b, uv0, uv1, tint);
+    dl->PopClipRect();
+}
+
+/// An image's place while it has no picture (loading, failed, or past ImGui's textures): a dark cell, a cross when it failed
+void picture_place(ImDrawList* dl, Rect r, float s, bool failed) {
+    const ImVec2 a(r.x, r.y), b(r.x + r.w, r.y + r.h);
+    dl->AddRectFilled(a, b, ui::alpha(ui::kCellDark, 0.7f));
+    dl->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+    if (failed) {
+        const float m = std::min(r.w, r.h) * 0.25f, cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+        dl->AddLine(ImVec2(cx - m, cy - m), ImVec2(cx + m, cy + m), ui::kDim, std::max(1.0f, s));
+        dl->AddLine(ImVec2(cx + m, cy - m), ImVec2(cx - m, cy + m), ui::kDim, std::max(1.0f, s));
+    }
+}
+
+const MkwVkUiImage* image_by_id(uint32_t id) {
+    const auto it = image_at.find(id);
+    return it == image_at.end() ? nullptr : &snap->images[it->second];
+}
+
+/// An icon's shapes (modui_icons.cpp) into the draw list, in a square of side px at (x, y)
+struct IconDraw final : modui::IconSink {
+    ImDrawList* dl;
+    float x, y, k;   // (pixels per icon unit)
+    ImU32 col;
+    std::vector<ImVec2> pts;
+    IconDraw(ImDrawList* d, float x0, float y0, float side, ImU32 c) : dl(d), x(x0), y(y0), k(side / modui::kIconBox), col(c) {}
+    const ImVec2* at(const float* xy, int n) {
+        pts.resize((size_t)n);
+        for (int i = 0; i < n; i++) pts[(size_t)i] = ImVec2(x + xy[2 * i] * k, y + xy[2 * i + 1] * k);
+        return pts.data();
+    }
+    void fill(const float* xy, int n) override { dl->AddConcavePolyFilled(at(xy, n), n, col); }
+    void stroke(const float* xy, int n, bool closed, float w) override {
+        dl->AddPolyline(at(xy, n), n, col, closed ? ImDrawFlags_Closed : 0, std::max(1.0f, w * k));
+    }
+    void disc(float cx, float cy, float r) override { dl->AddCircleFilled(ImVec2(x + cx * k, y + cy * k), r * k, col); }
+    void ring(float cx, float cy, float r, float w) override {
+        dl->AddCircle(ImVec2(x + cx * k, y + cy * k), r * k, col, 0, std::max(1.0f, w * k));
+    }
+};
+
+/// A draw command's colour: none (0), the canvas's ink, a token's or its own
+ImU32 draw_color(uint8_t kind, uint32_t rgba, ImU32 ink) {
+    switch (kind) {
+    case MKWVK_UI_DRAW_NONE: return 0;
+    case MKWVK_UI_COLOR_DEFAULT: return ink;
+    case MKWVK_UI_COLOR_RGB: return ui::rgba((int)(rgba >> 24), (int)(rgba >> 16 & 255), (int)(rgba >> 8 & 255), (int)(rgba & 255));
+    default: {
+        MkwVkUiNode t{};
+        t.color = kind;
+        return color_of(t, ink);
+    }
+    }
+}
+
+// doc: docs/modding/ui-channel.md#canvas (a draw list in the canvas's own virtual px, cut to its box)
+/// A Canvas's draw list in its box r (pixels), at the screen's scale: its commands in order, each clip inside the last
+void draw_canvas(const Draw& d, const MkwVkUiDrawList& L, Rect r, ImU32 ink) {
+    ImDrawList* dl = d.k.d;
+    const float k = d.scr.scale;
+    const auto P = [&](float x, float y) { return ImVec2(r.x + x * k, r.y + y * k); };
+    dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), true);
+    int clips = 0;
+    std::vector<ImVec2> pts;
+    for (uint32_t i = 0; i < L.ncmds; i++) {
+        const MkwVkUiDrawCmd& c = L.cmds[i];
+        const ImU32 fill = draw_color(c.fill, c.fill_rgba, ink), stroke = draw_color(c.stroke, c.stroke_rgba, ink);
+        const float lw = std::max(1.0f, (c.line > 0 ? c.line : 1) * k);
+        switch (c.op) {
+        case MKWVK_UI_DRAW_RECT:
+            if (fill) dl->AddRectFilled(P(c.x, c.y), P(c.x + c.w, c.y + c.h), fill, c.radius * k);
+            if (stroke) dl->AddRect(P(c.x, c.y), P(c.x + c.w, c.y + c.h), stroke, c.radius * k, 0, lw);
+            break;
+        case MKWVK_UI_DRAW_LINE:
+            if (fill) dl->AddLine(P(c.x, c.y), P(c.w, c.h), fill, lw);
+            break;
+        case MKWVK_UI_DRAW_CIRCLE:
+            if (fill) dl->AddCircleFilled(P(c.x, c.y), c.w * k, fill);
+            if (stroke) dl->AddCircle(P(c.x, c.y), c.w * k, stroke, 0, lw);
+            break;
+        case MKWVK_UI_DRAW_PATH: {
+            if (c.first + c.count > L.npoints || c.count < 2) break;
+            pts.resize(c.count);
+            for (uint32_t j = 0; j < c.count; j++) pts[j] = P(L.points[2 * (c.first + j)], L.points[2 * (c.first + j) + 1]);
+            if (fill && c.count >= 3) dl->AddConcavePolyFilled(pts.data(), (int)c.count, fill);
+            if (stroke) dl->AddPolyline(pts.data(), (int)c.count, stroke, c.closed ? ImDrawFlags_Closed : 0, lw);
+            break;
+        }
+        case MKWVK_UI_DRAW_TEXT: {
+            if (!fill || c.first + c.count > L.ntext) break;
+            ImFont* f = c.bold ? d.k.f.strong : d.k.f.body;
+            const char *t0 = L.text + c.first, *t1 = t0 + c.count;
+            const float px = c.line * k, w = f->CalcTextSizeA(px, FLT_MAX, 0, t0, t1).x;
+            const ImVec2 at = P(c.x, c.y);
+            dl->AddText(f, px, ImVec2(at.x - (c.align == 1 ? w * 0.5f : c.align == 2 ? w : 0), at.y), fill, t0, t1);
+            break;
+        }
+        case MKWVK_UI_DRAW_IMAGE: {
+            const MkwVkUiImage* im = image_by_id(c.image);
+            ImTextureData* t = im ? texture_of(*im) : nullptr;
+            const ImVec2 a = P(c.x, c.y);
+            const Rect box{a.x, a.y, c.w * k, c.h * k};
+            if (t) picture(dl, t, *im, box, c.align, k, c.fill == MKWVK_UI_DRAW_NONE ? IM_COL32_WHITE : fill);
+            break;
+        }
+        case MKWVK_UI_DRAW_CLIP:
+            dl->PushClipRect(P(c.x, c.y), P(c.x + c.w, c.y + c.h), true);
+            clips++;
+            break;
+        case MKWVK_UI_DRAW_UNCLIP:
+            if (clips) dl->PopClipRect(), clips--;
+            break;
+        }
+    }
+    while (clips--) dl->PopClipRect();
+    dl->PopClipRect();
+}
+
 void draw_node(Draw& d, int node, ImU32 ink, bool bare);
 
 void draw_children(Draw& d, int node, ImU32 ink, bool bare) {
@@ -443,13 +601,19 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         else dl->AddLine(ImVec2(a.x, (a.y + b.y) * 0.5f), ImVec2(b.x, (a.y + b.y) * 0.5f), col, std::max(1.0f, 2 * d.scr.scale));
         break;
     }
-    case MKWVK_UI_IMAGE:   // (not yet: the host's decoding of the mod's PNGs is a later piece; its place is kept)
-        dl->AddRectFilled(a, b, ui::kCellDark);
-        dl->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+    case MKWVK_UI_IMAGE: {   // (the mod's PNG, decoded by the host: its texture made once; its place while it loads)
+        const MkwVkUiImage* im = n.image >= 0 && (uint32_t)n.image < snap->nimages ? &snap->images[n.image] : nullptr;
+        ImTextureData* t = im ? texture_of(*im) : nullptr;
+        if (t) picture(dl, t, *im, r, n.fit, d.scr.scale, n.color == MKWVK_UI_COLOR_DEFAULT ? IM_COL32_WHITE : color_of(n, ink));
+        else picture_place(dl, r, s, im && im->state == MKWVK_UI_IMAGE_FAILED);
         break;
-    case MKWVK_UI_ICON:    // (not yet: the icon set is a later piece; a mark in its place)
-        ui::diamond(d.k, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), std::min(r.w, r.h) * 0.3f, color_of(n, ink));
+    }
+    case MKWVK_UI_ICON: {    // (a built-in icon's shapes, in a square centred in its box)
+        const float side = std::min(r.w, r.h);
+        IconDraw icon(dl, a.x + (r.w - side) * 0.5f, a.y + (r.h - side) * 0.5f, side, color_of(n, ink));
+        modui::icon_shapes(n.icon, icon);
         break;
+    }
     case MKWVK_UI_BUTTON_PROMPT: {
         static const ui::Glyph glyphs[] = {ui::kConfirm, ui::kBack, ui::kUpDown, ui::kLeftRight, ui::kTabs, ui::kKey};
         const ui::Prompt pr{glyphs[std::min<int>(n.prompt, 5)], "", n.key ? n.key : "?"};
@@ -457,7 +621,9 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         ui::glyph(d.k, p, ImVec2(a.x, a.y + (r.h - (p + 10 * s)) * 0.5f), pr, true);
         break;
     }
-    case MKWVK_UI_CANVAS:   // (not yet: its draw list is a later piece; it keeps its place)
+    case MKWVK_UI_CANVAS:   // (its draw list, the mod's commands: cut to its box)
+        if (n.draw) draw_canvas(d, *n.draw, r, ink);
+        break;
     case MKWVK_UI_SPACER:
         break;
     case MKWVK_UI_BUTTON: {
@@ -910,6 +1076,7 @@ void modui_tick() {
         if (snap_serial) {   // (the mods' UI gone, after one: nothing of it kept, so the next snapshot is adopted afresh)
             snap_serial = 0;
             by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
+            image_at.clear(), textures_keep(nullptr);
             window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear();
             focus_win.clear(), focus_node = 0, focus_item = -1, focus_fkey.clear();
         }

@@ -10529,6 +10529,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             precompile_at_create(progress ? start_steps::create : nullptr);
             return start_steps::end();
         }
+        // (no load at create this start: what start_note_refs kept for it is let go here, as each walk's were before)
+        start_note_refs_kept = StartNoteRefs{};
         // (the window was closed in it; or this is the preparation's own process, which leaves no marker: its warm filled
         // the driver's cache, the first start of the game warms again and loads at create calls from then on)
         if (prepare_stopped() || env_on("LONGSHOT_PREPARE_ONLY")) return;

@@ -482,6 +482,16 @@ def source_checks(draw):
             raise SystemExit("FAIL: %s does not take the notes' references once through %s" % (marker.split("(")[0], call))
     if draw.count("pipe_notes_refs(") != 2:   # (start_note_refs' walk and the definition)
         raise SystemExit("FAIL: pipe_notes_refs() is called somewhere other than start_note_refs: a second walk a start")
+    # (a start that leaves the load-at-create pass without taking them, the warm pass's marker unwritten, lets them go before the
+    # precompile and play: kept, they were held for the session)
+    run = block(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {", where="gpu/vk/vk_draw.cpp")
+    took, drop, leave = "return start_steps::end();", "start_note_refs_kept = StartNoteRefs{};", "if (prepare_stopped() ||"
+    for anchor in (took, drop, leave):
+        if run.count(anchor) != 1:
+            raise SystemExit("FAIL: precompile_run does not have %r once (the check of the kept references' release cuts it)"
+                             % anchor)
+    if not run.index(took) < run.index(drop) < run.index(leave):
+        raise SystemExit("FAIL: precompile_run does not let the kept references go where it leaves the load at create untaken")
 
 
 def main():

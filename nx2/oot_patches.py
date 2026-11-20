@@ -14,9 +14,9 @@ calls), a song's notes once a note above 60 fps (song.noteCue*), the ocarina's n
 sites), the saved steering rate above 60 fps (steer.rate*), the job barriers waiting for their work (barrier.*) and dynamic resolution (dynres.*, with the fixed path's scale reaching the 3D:
 render.fixedScale*), with host/oot_sites.c's callbacks; the frame's real time at the
 step divides (frame.*StepDivide, frame.stepProbe), inline data rules over host/nn_vi.c's values; and the neighbouring map the
-OptimizeChangeBank thread preloads, kept while the game's choice only flickers (preload.choice, host/oot_ocb_hold.c). No edit
-that looks for its place inside one function is left here: patch_file() is the per-file pass the lift still runs, and it
-changes nothing.)
+OptimizeChangeBank thread preloads, kept while the game's choice only flickers (preload.choice, host/oot_ocb_hold.c). One edit
+that looks for its place inside one function is left here: patch_file()'s gameplay HUD wrapper (a site that runs around a
+function's body is not a form yet).)
 
 What is left is the output size (OUT_EDITS, apply_output_size): eight exact texts looked for in each whole file, places the
 supported build's lift requires, which the site table has no form for yet (docs/dev/reference/hooks.md, "Not yet").
@@ -30,6 +30,10 @@ import whole_write   # (rewrites written beside and moved over)
 
 LIFE_BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 
+# The one edit inside a function left here: the gameplay HUD's placement (#1855) wraps a menu screen's update, f_802f1380, so
+# the shared map's projection is scoped to the whole update, every way out of it included. The site table has no form that
+# runs code around a function's body (docs/dev/reference/hooks.md, "Not yet"). The menu.update entry site's hook is spliced
+# into the body at the emit, before this pass, so it runs inside the scope.
 MENU_TICK_HEAD = "void f_802f1380(Ctx *__restrict A64_NOESC c) {\n"   # (a menu screen's update; its mouse is the menu.update site)
 
 
@@ -44,33 +48,38 @@ def patch_gameplay_hud_screen(source):
     if end < 0:
         return None
     end += 2
-    # Keep the game's body beside its original entry for the generated-code splitter and guest local checks.
-    body = source[start:end].replace(MENU_TICK_HEAD, "void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
-    wrapper = (MENU_TICK_HEAD +
-               "    void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c);\n"
+    # Keep the game's body beside its original entry for the generated-code splitter and guest local checks. Static, so
+    # each copy of the function a mod's ExeFS patch switch writes (nx2/exefs_switch: f_802f1380__s<n> in a64_switch_<n>.c)
+    # has its own body and they do not clash at the link.
+    body = source[start:end].replace(MENU_TICK_HEAD, "static void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
+    wrapper = ("static void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c);\n" + MENU_TICK_HEAD +
                "    hos_gameplay_hud_screen(c, gameplay_hud_update_game);\n}\n\n")
     return (source[:start] + wrapper + body + source[end:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_gameplay_hud_screen(Ctx *c, A64Fn update);\n', 1)
 
 
-
 def patch_file(s, name, protect_hearts=False):
     """One lifted file's patches (apply(), and nx2/chunks.py edit_c, a process per file): (its text, the places counted in it, the
+    lines to print). The counts add up over the files; report() decides from the sums. Every other per-function patch is a
+    hook site now (docs/dev/reference/hooks.md); the output size's edits are their own pass (apply_output_size)"""
+    counts = collections.Counter()
+    lines = []
+    out = s
     hud = patch_gameplay_hud_screen(out) if protect_hearts else None
     if hud is not None:
         out = hud
         counts["gameplay HUD map hook"] += 1
         lines.append("oot_patches: the shared map's scoped gameplay HUD placement in " + name)
-    lines to print). The counts add up over the files; report() decides from the sums. Every per-function patch is a hook site
-    now (docs/dev/reference/hooks.md), so the text comes back as it went in; the output size's edits are their own pass
-    (apply_output_size)"""
-    return s, collections.Counter(), []
+    return out, counts, lines
 
 
 def report(paths, counts, protect_hearts=False):
-        done["gameplay HUD map hook"] = 0
-    """The warnings from the files' counts (each file's patch_file counts, in the order of paths): none is counted now"""
-    return None
+    """The warnings from the files' counts (each file's patch_file counts, in the order of paths): the gameplay HUD's wrapper
+    once in the supported build"""
+    if protect_hearts:   # (the supported build's: f_802f1380 is its function)
+        n = sum(c["gameplay HUD map hook"] for c in counts)
+        if n != 1:
+            print("oot_patches: WARNING: the gameplay HUD map hook was found %d times" % n)
 
 
 def apply(gen, *, protect_hearts=False, required=False):

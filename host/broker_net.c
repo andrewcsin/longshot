@@ -1260,8 +1260,10 @@ static int engine_probe(void) {
     return ok;
 }
 
-/* libcurl ready for connections: it speaks https and wss, and is initialised (once, at the first link) */
-static int engine_ready(void) {
+/* libcurl there and speaking https and wss: what the link's hello says. Nothing initialised: a game whose mods only use
+   longshot/ipc (a system mod's local socket, in every game) never starts the TLS library, and so never races the
+   process's exit with OpenSSL's start on this thread */
+static int engine_usable(void) {
     static int done, ok;
     if (!engine_probe()) return 0;
     pthread_mutex_lock(&curl_once);
@@ -1270,8 +1272,19 @@ static int engine_ready(void) {
         const CurlVersion *v = C.version_info(0);
         int wss = 0, https = 0;
         for (const char *const *p = v ? v->protocols : NULL; p && *p; p++) wss |= !strcmp(*p, "wss"), https |= !strcmp(*p, "https");
-        ok = wss && https && C.global_init(CURL_GLOBAL_ALL) == E_OK;
+        ok = wss && https;
     }
+    pthread_mutex_unlock(&curl_once);
+    return ok;
+}
+
+/* libcurl ready for connections: usable, and initialised (once, at the first connection to a server: an ipc one needs
+   none of it) */
+static int engine_ready(void) {
+    static int done, ok;
+    if (!engine_usable()) return 0;
+    pthread_mutex_lock(&curl_once);
+    if (!done) done = 1, ok = C.global_init(CURL_GLOBAL_ALL) == E_OK;
     pthread_mutex_unlock(&curl_once);
     return ok;
 }
@@ -1648,6 +1661,7 @@ static int engine_probe(void) {
     return ok;
 }
 static int engine_ready(void) { return engine_probe() && sockets_ready(); }
+static int engine_usable(void) { return engine_ready(); }   /* (WinHTTP's start is cheap and races nothing at the exit) */
 
 static wchar_t *wide(const char *s, size_t n) {
     const int k = n ? MultiByteToWideChar(CP_UTF8, 0, s, (int)n, NULL, 0) : 0;
@@ -2289,7 +2303,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
     case BNET_M_HELLO: {
         BNetWriter w = {0};
         bnet_wr32(&w, BNET_VERSION);
-        bnet_wr8(&w, (uint8_t)engine_ready());
+        bnet_wr8(&w, (uint8_t)engine_usable());   /* (said, not started: engine_ready at a server's first connection) */
         send_message(e->pipe, 0, BNET_M_HELLO_R, 0, &w);
         return 1;
     }

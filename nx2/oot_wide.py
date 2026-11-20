@@ -60,15 +60,6 @@ HUD = ("{ extern volatile float hos_wide_squeeze; if (hos_wide_squeeze > 0.0f) {
        % (UI_M00, UI_M11, " : ".join(["_vt == 0x%xULL ? %du" % (v, 1 << k) for k, v in enumerate(KEEP_VTABLES)] +
                                      ["_vt == 0x%xULL ? %du" % (v, 1 << k) for v, k in KEEP_ALSO]) + " : 0u"))
 
-# The live shortcut changes only these gameplay canvases' projection rows as they go to the draw. The minimap shares
-# a screen with the full map and is handled separately at its update. Screen IDs and projection check from #774.
-HIDE_GAMEPLAY_HUD = ("{ extern uint32_t hos_gameplay_hud_hidden; if (__atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED)) { float _x, _y; "
-                     "memcpy(&_x, c->vreg[1], 4); memcpy(&_y, (const uint8_t *)c->vreg[4] + 4, 4); "
-                     "if (_x == %s && _y == %s) { const uint64_t _vt = recomp_load64(c, c->x[0] - 0x1b8); "
-                     "if (_vt == 0x84c0b710ULL || _vt == 0x84c05a50ULL) { "
-                     "memset(c->vreg[1], 0, 16); memset(c->vreg[4], 0, 16); } } } } " % (UI_M00, UI_M11))
-HUD = HIDE_GAMEPLAY_HUD + HUD
-
 # The speech bubble over a talking NPC (BalloonMessage_00): the game anchors it at the speaker's place on the screen times the
 # canvas's half size (x * 1920 in s0, y * 1080 in s1, then stp s0, s1 to the bubble), but its screen draws through the HUD's
 # scaled projection: divided by hos_ui_qx and hos_ui_qy, the bubble lands over its speaker. (The site is the ultrawide IPS

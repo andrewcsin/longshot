@@ -344,7 +344,6 @@ int main(void) {
 SITE_MAIN = r'''
 volatile float hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_keep_mask;
-uint32_t hos_gameplay_hud_hidden;
 static void run(uint64_t vt, float *row0, float *row1) {
     Ctx k;
     memset(&k, 0, sizeof k);
@@ -374,12 +373,6 @@ int main(void) {
     hos_wide_keep_mask = 0xf;   /* (Full width: kept whole, the game's) */
     run(LOADING, a, b);
     CHECK(a[0] == m00 && b[1] == m11);
-    hos_wide_keep_mask = 0x5;
-    hos_gameplay_hud_hidden = 1;
-    run(0x84c0b710ULL, a, b); CHECK(a[0] == 0.0f && b[1] == 0.0f);
-    run(0x84c05a50ULL, a, b); CHECK(a[0] == 0.0f && b[1] == 0.0f);
-    run(0x84c08300ULL, a, b); CHECK(a[0] == m00 * 1.2f && b[1] == m11 * 0.8f);
-    run(FADES, a, b); CHECK(a[0] == m00 && b[1] == m11);
     printf("PASS: the UI projection's site scales every screen not kept whole across and up, and 16:9 not at all\n");
     return 0;
 }

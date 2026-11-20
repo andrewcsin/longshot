@@ -292,7 +292,8 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
     n->custom_group = 0;
     n->action_layout = (uint8_t)guest_is(lname, "DoCommand_00");
     /* (the visible map, markers and frame, including the visible map's scissor. The capture roots are its siblings.) */
-    n->minimap_group = (uint8_t)(guest_is(lname, "MapMenu_00") && guest_is(pname, "N_InOut_00"));
+    n->minimap_group = (uint8_t)(guest_is(lname, "MapMenu_00") &&
+                                 (guest_is(pname, "N_InOut_00") || guest_is(pname, "Pa_KeySmall_00")));
     if (guest_is(lname, "PlayerStatus_00")) {
         if (guest_is(pname, "Pa_HeartGauge_00") || guest_is(pname, "Pa_MpGauge_00")) n->custom_group = HUD_HEALTH + 1;
         else if (guest_is(pname, "Pa_SelectItem_00")) n->custom_group = HUD_ITEMS + 1;
@@ -841,9 +842,9 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     }
 }
 
-/* The minimap update also draws. Collapse the canvas's two stored projections for that call while hidden (#774).
-   The second matrix flips Y. Restore the game's values after its update, regardless of which path the game took. */
-static void draw_hidden_minimap(Ctx *c, A64Fn update, uint64_t screen) {
+/* The update also draws. Collapse the two canvas projections for this draw. The second matrix flips Y.
+   Restore the game's values after the update so animation and input keep working and the next draw can show the HUD. */
+static void draw_hidden_hud(Ctx *c, A64Fn update, uint64_t screen) {
     const uint64_t projection = screen + 0x1b8 + 8;
     const float mx = load_f(c, projection), my = load_f(c, projection + 20);
     if (!(mx > 0.0f && isfinite(mx) && my > 0.0f && isfinite(my) &&
@@ -862,14 +863,34 @@ static void draw_hidden_minimap(Ctx *c, A64Fn update, uint64_t screen) {
     for (unsigned i = 0; i < 4; i++) recomp_store32(c, projection + 4 * indices[i], saved[i]);
 }
 
-/* UIMapMenuScreen runs both maps. IsMiniMap is set before either form opens. The minimap's visible panes and clip must move
-   together, so scope placement to the screen update and put the affine transform on their common pane (N_InOut_00). */
+static int gameplay_hud_screen(uint64_t vtable) {
+    switch (vtable) {
+    case 0x84c0b710ULL:   /* UIPlayerStatusScreen: hearts, magic, and items */
+    case 0x84c0afe0ULL:   /* PlayerStatus3D_00: dive gauge */
+    case 0x84c05a50ULL:   /* UIDoCommandScreen: action prompts */
+    case 0x84c02d48ULL:   /* UIActionGuideScreen */
+    case 0x84c05318ULL:   /* UICtrlGuideScreen */
+    case 0x84c07400ULL:   /* UIHorseGaugeScreen */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* UIMapMenuScreen runs both maps. IsMiniMap scopes the live minimap's clip, contents and small-key counter to their
+   shared transform. The full map's Boss Key and small-key badges stay in its equipment strip. */
 void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
     const int packed = __atomic_load_n(&hud_minimap_placement, __ATOMIC_RELAXED);
     const uint64_t screen = c->x[0];
-    if ((!hidden && packed == HOS_HUD_DEFAULT_PLACEMENT) || !screen || recomp_load64(c, screen) != 0x84c08300ULL) {
+    if ((!hidden && packed == HOS_HUD_DEFAULT_PLACEMENT) || !screen) {
         update(c);
+        return;
+    }
+    const uint64_t vtable = recomp_load64(c, screen);
+    if (vtable != 0x84c08300ULL) {
+        if (hidden && gameplay_hud_screen(vtable)) draw_hidden_hud(c, update, screen);
+        else update(c);
         return;
     }
     const int mini = recomp_load8(c, screen + 0x2350) == 1;
@@ -886,7 +907,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     } else {
         minimap_transform = identity;
     }
-    if (mini && hidden) draw_hidden_minimap(c, update, screen);
+    if (mini && hidden) draw_hidden_hud(c, update, screen);
     else update(c);
     minimap_transform = previous;
 }

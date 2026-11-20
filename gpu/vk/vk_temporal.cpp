@@ -1254,15 +1254,17 @@ VkImageView temporal_reshade_depth(uint32_t width, uint32_t height) {
     // As in temporal_upscale, a present between replay batches can advance the frame counter here.
     if (!scene.texture || texture_frame_no() - scene.frame > 1) return missing("no current camera");
     if (scene.generation != texture_destroy_generation()) return missing("texture generation changed");
-    const auto* depth = scene.texture;
+    auto* depth = scene.texture;
     if (!depth->image || !(depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
         !(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || depth->samples != VK_SAMPLE_COUNT_1_BIT ||
         depth->width != scene.width || depth->height != scene.height) return missing("depth attachment not sampleable");
     if (!dlss_checks::scene_size_fits(scene.width, scene.height, width, height) ||
         std::abs(double(scene.width) / width - double(scene.height) / height) > 0.02)
         return missing("depth does not cover the output");
-    const auto view = depth_view(scene.texture);
+    const auto view = depth_view(depth);
     if (!view) return missing("cannot make a depth-only view");
+    depth->last_frame = texture_frame_no();
+    depth->last_value = std::max(depth->last_value, vk_retirement_value());
     return view;
 }
 

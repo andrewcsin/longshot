@@ -614,20 +614,20 @@ list.
 `on_update` (110):
 
 4. `game.update` (2), `items.checked` and `items.granted` (3, 4), the actors' poll and `actors.removed`, `spawned`,
-   `died`, `lifted`, `thrown`, `dropped` (5 to 10), then what the mods' worker sites recorded since the last frame, to their listeners (`modrt_hooks_frame`,
+   `died`, `lifted`, `thrown`, `dropped` (5 to 10), then `actors.damaged` (11), then what the mods' worker sites recorded since the last frame, to their listeners (`modrt_hooks_frame`,
    [unsafe.md](unsafe.md)).
-5. `settings.changed` (11) and `permissions.changed` (12), for each mod on its own.
-6. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (13 to 15), then the
+5. `settings.changed` (12) and `permissions.changed` (13), for each mod on its own.
+6. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (14 to 16), then the
    pad's filters, and what the game reads until the next frame (`modrt_input_frame`).
 7. Mods together (`modtogether_frame`): calls between mods and their answers, mods' events, registries, the network and
    workers.
 8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`), the memory writes
    (`modrt_memory_apply`), the placed sounds heard from this frame's camera (`modrt_audio_frame`) and the data rules'
    table for the game (`modrt_rules_frame`).
-9. `dev.reloading` (16) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (17) and the Mods tab's switches
+9. `dev.reloading` (17) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (18) and the Mods tab's switches
    (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)).
 10. The game's moments (`modrt_game_events_frame`, [game-events.md](game-events.md)): `game.mapLoading` and
-    `game.mapLoaded` (18, 19), `game.saveWriting` (20) and `game.flagChanged` (21). Last, so what their listeners write
+    `game.mapLoaded` (19, 20), `game.saveWriting` (21), `game.flagChanged` (22) and `game.paused` (23). Last, so what their listeners write
     is made at the next frame's writes, and a UI change drawn from the next frame.
 11. The frame's end and the Mods tab's numbers, the reap of the mods that stopped, input settled again without them
     (`modrt_input_settle`), and the UI's snapshot (`modui_frame_end`).

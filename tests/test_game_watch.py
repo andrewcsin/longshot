@@ -87,13 +87,13 @@ def source_checks():
     # the pause after them)
     game = tomllib.loads((ROOT / "modapi/schema/game.toml").read_text(encoding="utf-8"))
     orders = {e["name"]: e["order"] for e in game["event"]}
-    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused")] == [18, 19, 20, 21, 22],
-          "game.toml's moments are not orders 18 to 22")
+    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused")] == [19, 20, 21, 22, 23],
+          "game.toml's moments are not orders 19 to 23")
     moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused"}
     others = [e["order"] for f in (ROOT / "modapi/schema").glob("*.toml")
               for e in tomllib.loads(f.read_text(encoding="utf-8")).get("event", [])
               if e.get("phase") == "acquire" and not (f.name == "game.toml" and e["name"] in moments)]
-    check(max(others) < 18, "an event is ordered after the game's moments but fired before them")
+    check(max(others) < 19, "an event is ordered after the game's moments but fired before them")
     check(next(e for e in game["event"] if e["name"] == "flagChanged").get("filter_required") is True,
           "flagChanged watches flags nobody named: its filter is not required")
 

@@ -2,11 +2,11 @@
    game's watch service (host/game/watch.h) and its pause manager (host/game/pause.h game_pause_types). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
    for authors, docs/modding/game-events.md.
 
-   paused (order 22) is the game's own pause, the pause manager holding one of the pause menu's types or the game over
+   paused (order 23) is the game's own pause, the pause manager holding one of the pause menu's types or the game over
    screen's (GAME_PAUSE_MENU_TYPES), and the mods' (camera.c modrt_pause_held), compared with the last frame's: read only
    while a running mod granted state.read listens, the first read a baseline that tells nothing.
 
-   Each frame, after dev.reloading and lifecycle.stopping (orders 18 to 22: host/modapi/loader.c on_update), the running mods' subscriptions are
+   Each frame, after dev.reloading and lifecycle.stopping (orders 19 to 23: host/modapi/loader.c on_update), the running mods' subscriptions are
    looked at: the maps are watched while some running mod granted state.read listens to mapLoading or mapLoaded, the save
    requests while one listens to saveWriting, and the flags the flagChanged listeners name (their filters, which on()
    requires: the event's filter_required) are the service's watched set, each name hashed once (the game's name hash,

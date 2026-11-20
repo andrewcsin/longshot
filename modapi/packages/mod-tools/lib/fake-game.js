@@ -123,7 +123,7 @@ const WATCHED_FLAGS = 256;   // (flags flagChanged watches at once, all mods tog
 const FLAG_NAME = 256;       // (a watched flag's name, at most: host/modapi/game_events.c)
 // (events from this order on are the game's moments, which host/modapi/loader.c fires at the end of the frame, after
 // the writes, the rules and dev.reloading: modrt_game_events_frame)
-const LATE_ORDER = 18;
+const LATE_ORDER = 19;
 const TIMER_MAX_S = 31536000;
 const PROMPTS = 4;   // (a mod's requests waiting at once: host/modapi/perms.c PROMPTS_PER_MOD; 32 for all mods together)
 const KEEP_KEY_BYTES = 256;
@@ -1973,7 +1973,7 @@ export class FakeGame {
   // The watched flags that changed since their last read (the first read of one tells nothing), one payload each
   // game.paused's events this frame (host/modapi/game_events.c pause_poll): the game's pause and every mod's, compared with
   // the last frame's poll; a frame with no poll before it (nothing listened) is a baseline, telling nothing. Polled once a
-  // frame for every mod, at the end of the frame (order 22: a pause taken in update is seen in the same frame)
+  // frame for every mod, at the end of the frame (order 23: a pause taken in update is seen in the same frame)
   _pausedEvents() {
     const p = this._pausePoll;
     if (p && p.frame === this.frame)

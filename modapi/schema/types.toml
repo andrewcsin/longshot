@@ -909,7 +909,7 @@ name = "pressed"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 13
+order = 14
 payload = "ActionEvent"
 doc = "The action went down this frame (its key or its buttons, whichever came first)."
 
@@ -918,7 +918,7 @@ name = "released"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 14
+order = 15
 payload = "ActionEvent"
 doc = "The action went up this frame."
 
@@ -941,7 +941,7 @@ name = "moved"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 15
+order = 16
 payload = "PointerMoved"
 doc = "The mouse moved since the last frame, while the capture applies (not while the Insert menu is open)."
 

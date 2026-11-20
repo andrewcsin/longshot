@@ -399,7 +399,6 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
     }
     case MKWVK_UI_CANVAS:   // (not yet: its draw list is a later piece; it keeps its place)
     case MKWVK_UI_SPACER:
-    case MKWVK_UI_WORLD:
         break;
     case MKWVK_UI_BUTTON: {
         const bool sel = is_focused(d, key, -1);
@@ -555,7 +554,8 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         }
         if (d.collect) scrollables.push_back(Scrollable{key, r, std::max(0.0f, L.content_h - L.box.h)});
         break;
-    default:   // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
+    case MKWVK_UI_WORLD:   // (a container: its children are the label drawn over its point, never nothing)
+    default:               // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
         if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
         draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
         break;

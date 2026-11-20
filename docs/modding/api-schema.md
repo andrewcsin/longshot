@@ -563,7 +563,7 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | First handle type: `handle<Actor>` in the type grammar, `StaleHandle` error |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
-| 9.10 | `camera` | `state.read`, `camera.control` | M7 piece 6 | |
+| 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
 | 9.4 | `net` | `net:<origin>` | M7 piece 7 | A parameterised permission: the permission grammar grows an origin |
 | 9.8 | `mods` | none | M7 piece 8 | Exports and events between mods cross as values: the value model is already the contract |
 | 7.4 | `worker` (`longshot/worker`, reserved) | none | with M4 piece 3 | The `worker` context exists already; only `longshot` and `log` allow it. A worker's runtime imports only `longshot/worker` |

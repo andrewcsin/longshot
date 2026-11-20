@@ -200,7 +200,7 @@ Permission names are the API's, listed with what the player is told in the permi
 | `state.read`, `actors.read`, `items.read`, `input.read`, `content.read` | read what happens in the game |
 | `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
 | `session` | messages with players in your room |
-| `state.write`, `actors.write`, `items.grant`, `input.write`, `camera.control`, `gfx.shader` | change the game |
+| `state.write`, `actors.write`, `items.grant`, `input.write`, `camera.write`, `gfx.shader` | change the game |
 | `net:<scheme>://<host>[:<port>]` | talk to one server. Scheme `http`, `https`, `ws` or `wss`; a lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |

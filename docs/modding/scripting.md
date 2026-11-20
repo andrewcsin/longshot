@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `a70bfc80f29c1e51`).
+This guide describes API **0.1** (schema sha256 `8ae5dfd60b5d9b0d`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -352,7 +352,7 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `WriteRefusedError`, `StaleHandleError`, `ClaimError`, `LimitError`, `ModCallError`, `NetError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `ClaimError`, `StaleHandleError`, `ModCallError`, `NetError`, `NewerDataError`, `QuotaError`, `WriteRefusedError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `pause`, `frame`, `update`, `flags` | `camera.write`, `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
@@ -680,14 +680,14 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `PermissionError` | The mod does not hold the permission the call needs. The message names the permission. | `permission` |
 | `NotAvailableError` | The feature does not exist in this game build (`has()` says false). The message names the feature. | `feature` |
 | `UnknownNameError` | A name (a flag, a map, an item) is not in this game build's name list. | `list`, `value` |
-| `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
-| `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
-| `WriteRefusedError` | Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the call returns false. The message says why. | `flag`, `reason` |
-| `StaleHandleError` | The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod stopped (spec 9.2). Releasing it again is no error; anything else it is asked is. |  |
 | `ClaimError` | Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`), or names it in its manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or the mod stops. | `claim`, `holder` |
-| `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
+| `StaleHandleError` | The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod stopped (spec 9.2). Releasing it again is no error; anything else it is asked is. |  |
 | `ModCallError` | A call to another mod's export failed (spec 9.8): the mod is not running or stopped during the call, the export is not one it has, a value could not cross, or the export threw (the message says what it threw). | `mod`, `reason` |
 | `NetError` | A connection or a request failed or was refused by the network's rules (spec 9.4): an address on your own network without `net.lan`, a redirect to an origin not granted, a failed handshake, an unreachable server. | `url`, `reason` |
+| `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
+| `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
+| `WriteRefusedError` | Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the call returns false. The message says why. | `flag`, `reason` |
+| `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
 <!-- /generated:errors -->
 

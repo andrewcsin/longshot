@@ -38,7 +38,7 @@ def main():
     end = source.index("\n}", begin)
     tail = source[begin:end]
     assert "present_image_with_trial(src, sw, sh, crop, direct_view, source_srgb, direct_scale, trial);" in tail
-    png = block(source, "uint32_t crc32(") + "\n" + block(source, "bool write_png(")
+    png = block(source, "bool write_png(")
     template = (ROOT / "tests/capture_dimensions_test.cpp").read_text(encoding="utf-8")
     fixture = template.replace("/* SETUP */", globals_and_setup).replace("/* GATE */", gate)
     fixture = fixture.replace("/* PRESENT_TAIL */", tail).replace("/* PNG */", png)
@@ -55,10 +55,11 @@ def main():
         ("2863303432", "2147489722", 4294967295, False), ("0003440", "1440", 16384, True),
     ]
     with tempfile.TemporaryDirectory(prefix="capture-dimensions-") as temp:
-        cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
+        cpp, exe, kernels = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe", Path(temp) / "crc32.o"
         cpp.write_text(fixture, encoding="utf-8")
+        subprocess.run([a.cxx, "-x", "assembler-with-cpp", "-c", str(a.source / "gpu/asm/crc32.S"), "-o", str(kernels)], check=True)
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-I" + str(a.headers), str(cpp), "-o", str(exe)], check=True)
+                        "-I" + str(a.headers), "-I" + str(a.source), str(cpp), str(kernels), "-o", str(exe)], check=True)
         if a.case != "png":
             for width, height, limit, valid in cases:
                 if a.case == "valid" and not valid or a.case == "invalid" and valid:

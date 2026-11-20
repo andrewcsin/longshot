@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../asm/crc32.h"
 #include "vk_temporal.h"
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
@@ -4419,21 +4420,6 @@ void blit_crop(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const
                VkImageLayout dst_layout, uint32_t dw, uint32_t dh) {
     blit_crop_to_rect(cmd, src, sw, sh, crop, dst, dst_layout, {0, 0, dw, dh});
 }
-
-// ---- PNG (stored deflate blocks: no compression library needed) ----
-uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
-    static const std::array<uint32_t, 256> table = [] {
-        std::array<uint32_t, 256> out{};
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t k = i;
-            for (int j = 0; j < 8; j++) k = k & 1 ? 0xEDB88320u ^ (k >> 1) : k >> 1;
-            out[i] = k;
-        }
-        return out;
-    }();
-    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-    return c;
-}
 } // namespace
 /// Whether the storage of a texture the game made reaches [gpu, gpu + size) (tex_pages_any: true where it is not
 /// tracked), for vk_memory.cpp's late pages left to their reads (RX_VK_LATE_DEFER)
@@ -4527,6 +4513,7 @@ void gpu_hang_watch_start() {
     }).detach();
 }
 
+// ---- PNG (stored deflate blocks: no compression library needed) ----
 bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
     auto failed = [path](const char* phase, unsigned error = 0) {
         static std::atomic<unsigned> reported{0};
@@ -4593,7 +4580,7 @@ bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
             be32((uint32_t)n);
             put(type, 4);
             put(d, n);
-            be32(crc32(d, n, crc32((const uint8_t*)type, 4)) ^ 0xFFFFFFFFu);
+            be32(lsasm_crc32(d, n, lsasm_crc32(type, 4, 0xFFFFFFFFu)) ^ 0xFFFFFFFFu);
         };
         static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
         put(sig, sizeof sig);

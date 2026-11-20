@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "gpu/asm/crc32.h"   // (the PNG chunks' lsasm_crc32)
 static void need(bool ok,const char* why){if(!ok){std::fprintf(stderr,"FAIL: %s\n",why);std::exit(1);}}
 std::mutex mu;
 std::map<std::string,std::vector<uint8_t>> files;

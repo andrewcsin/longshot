@@ -234,9 +234,12 @@ def check_python(tmp):
 
 def check_cxx(cxx, tmp):
     t = Path(tmp)
-    src, exe = t / "fixture.cpp", t / ("fixture.exe" if os.name == "nt" else "fixture")
+    src, exe, kernels = t / "fixture.cpp", t / ("fixture.exe" if os.name == "nt" else "fixture"), t / "crc32.o"
     src.write_text(FIXTURE, encoding="utf-8")
-    r = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu" / "vk"), str(src), "-o", str(exe)],
+    # (the zip's CRC-32: gpu/asm/crc32.S's lsasm_crc32)
+    subprocess.run([cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/crc32.S"), "-o", str(kernels)], check=True)
+    r = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu" / "vk"), str(src),
+                        str(kernels), "-o", str(exe)],
                        capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("pipeline_share.h does not compile:\n" + r.stderr[-3000:])

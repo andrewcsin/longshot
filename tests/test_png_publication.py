@@ -52,7 +52,7 @@ def main():
     args = p.parse_args()
     source = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     code = (ROOT / "tests/png_publication_test.cpp").read_text(encoding="utf-8")
-    actual = block(source, "uint32_t crc32(") + "\n" + block(source, "bool write_png(")
+    actual = block(source, "bool write_png(")
     start = source.index("std::thread([px, path, at_present] {")
     body = block(source[start:], "std::thread(")
     body = body[body.index("{")+1:-1]
@@ -60,9 +60,11 @@ def main():
     code = code.replace("/* PNG */", actual).replace("/* ANNOUNCE */", announce)
     cases = ["healthy", "invalid", "bounded-report", "open-failure", "close-failure", "publish-failure", "cleanup-failure", "collisions", "collision-limit", "parallel", "same-target", "announce-success", "announce-failure"] + ["write-" + str(i) for i in range(1, 13)]
     with tempfile.TemporaryDirectory(prefix="png-publication-") as temp:
-        cpp, exe = Path(temp)/"fixture.cpp", Path(temp)/"fixture.exe"
+        cpp, exe, kernels = Path(temp)/"fixture.cpp", Path(temp)/"fixture.exe", Path(temp)/"crc32.o"
         cpp.write_text(code, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-O1", "-pthread", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-x", "assembler-with-cpp", "-c", str(ROOT / "gpu/asm/crc32.S"), "-o", str(kernels)], check=True)
+        subprocess.run([args.cxx, "-std=c++20", "-O1", "-pthread", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(cpp),
+                        str(kernels), "-o", str(exe)], check=True)
         for case in cases:
             output = Path(temp)/case
             output.mkdir()

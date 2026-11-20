@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "gpu/asm/crc32.h"   // (the PNG chunks' lsasm_crc32)
 
 using VmaAllocation = void*;
 struct { VkExtent2D swap_extent{1720,720}; VkPhysicalDeviceProperties props{}; VkDevice device{}; bool offscreen=false; } dev;

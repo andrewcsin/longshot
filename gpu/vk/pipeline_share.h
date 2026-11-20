@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "../asm/crc32.h"
+
 namespace mkwvk::pipeline_share {
 
 constexpr const char* kIssueUrl = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/14";
@@ -99,21 +101,6 @@ inline std::string zip_name(int year, int month, int day) {
     return b;
 }
 
-inline uint32_t crc32(const void* data, size_t n) {
-    static uint32_t table[256];
-    static bool made = false;
-    if (!made) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-        made = true;
-    }
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; i++) c = table[(c ^ ((const uint8_t*)data)[i]) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
 struct Entry {
     std::string name, data;
 };
@@ -123,7 +110,8 @@ inline std::string zip(const std::vector<Entry>& entries, uint16_t dos_date, uin
     auto u16 = [](std::string& s, uint32_t v) { s += (char)(v & 0xFF), s += (char)(v >> 8 & 0xFF); };
     auto u32 = [&](std::string& s, uint32_t v) { u16(s, v & 0xFFFF), u16(s, v >> 16); };
     for (const Entry& e : entries) {
-        const uint32_t crc = crc32(e.data.data(), e.data.size()), size = (uint32_t)e.data.size(), at = (uint32_t)out.size();
+        const uint32_t crc = lsasm_crc32(e.data.data(), e.data.size(), 0xFFFFFFFFu) ^ 0xFFFFFFFFu, size = (uint32_t)e.data.size(),
+                       at = (uint32_t)out.size();
         auto header = [&](std::string& s, bool central) {
             u32(s, central ? 0x02014B50u : 0x04034B50u);
             if (central) u16(s, 20);   // (made by: 2.0)

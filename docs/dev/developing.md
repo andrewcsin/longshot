@@ -114,7 +114,9 @@ commit:
 ```
 python -I scripts/dev.py update --game <folder>     # once: names the folder (remembered), and builds it
 python -I scripts/dev.py update                     # later: builds again only when main moved
-python -I scripts/dev.py update --gui               # the same in a small window
+python -I scripts/dev.py update --pick 1874,1880    # your folder's commit plus only those merged pull requests
+python -I scripts/dev.py update --logs              # its logs, crash records and settings in one zip, for a report
+python -I scripts/dev.py update --gui               # all of it in a window: the merged PRs to tick, the build log
 ```
 
 - **What it builds:** main's newest commit, from a worktree of its own (`update/tree` in your development folder): your
@@ -128,6 +130,12 @@ python -I scripts/dev.py update --gui               # the same in a small window
 - **What it keeps:** saves, mods, `longshot_options.ini` and `longshot_env.txt`, as a launcher update does. Before each
   build it backs up the folder's build files into `update/backups/` (the last three); a failed or stopped build is put
   back. `--rollback` puts the last backup back.
+- **Picking:** `--pick` (or unticking pull requests in the window) builds the folder's commit with only the picked
+  pull requests merged since, cherry-picked in their order. One that needs a pull request you left out is refused and
+  named; pick that too, or update to everything.
+- **Logs:** `--logs` zips `logs/`, `bug-reports/` (never `bug-reports/local-only/`: its minidumps hold game and private
+  data), the settings files and the last build's log into `update/logs/`. Logs can name your user folder: read them
+  before you share them.
 - **Other options:** `--check` says what's new since the folder's build and builds nothing; `--force` builds even when
   the folder is on the newest commit; `--remote` and `--branch` follow another remote or branch (remembered). Each
   update's new commits go into `update/history.md`. It refuses while the game in that folder is running.

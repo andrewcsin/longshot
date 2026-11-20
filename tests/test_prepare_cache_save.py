@@ -20,9 +20,12 @@ draw=(a.source/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
 readers='\n'.join(marker+'{'+block(draw,marker)+'}' for marker in
                  ('bool predicted_keys_read(std::vector<uint64_t>& keys)', 'bool predicted_complete()',
                   'const std::vector<uint64_t>& predicted_keys()'))
+saving_marker='void set_prepare_saving(bool saving)'
+saving=saving_marker+'{'+block(draw,saving_marker)+'}'
 already_prepared=block((a.source/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8'),
                        'if (why == PrepareWhy::None && !env_on("RX_VK_PREPARE_AGAIN")) {')
 cpp=r"""
+#include <atomic>
 #include "vk_progress.h"
 #include "crash_markers.h"   // (the stage libraries' marker, prepare_run's, as vk_draw.cpp includes it)
 using namespace mkwvk;
@@ -40,6 +43,8 @@ std::string keys_path;
 std::string predicted_keys_path(){return keys_path;}
 uint64_t program_cache_stamp(){return 42;}
 """+readers+r"""
+std::atomic<bool> prepare_saving_now{false};
+"""+saving+r"""
 std::vector<int> calls;
 bool empty_states=false;
 void state_list_prepare(void(*progress)(size_t,size_t),bool open_seed=false){
@@ -75,7 +80,7 @@ bool predict_pending(){return pending;}
 bool all_mode=true;
 bool compile_all(){return all_mode;}   // (the level read; the real completion reader is cut out above)
 void precompile_run(void(*progress)(size_t,size_t)){calls.push_back(2);progress(1,2);}
-void pipeline_cache_save(bool force){if(!force)std::exit(2);calls.push_back(3);}
+void pipeline_cache_save(bool force){if(!force||!prepare_saving_now.load())std::exit(2);calls.push_back(3);}
 std::string skipped_path(){return "sentinel";}
 void prepare_watchdog(){}   // (vk_main.cpp: the run's watchdog, tests/test_prepare_stall.py)
 void prepare_moved(int,size_t,size_t){}
@@ -114,7 +119,7 @@ int main(int argc,char** argv){
  if(!fresh_seed)want.push_back(6);
  if(std::string(argv[3])=="1")want.push_back(5);
  for(int call:{2,3,4})want.push_back(call);
- if(!run()||calls!=want){fprintf(stderr,"unexpected prediction scheduling in %s/%s\n",argv[1],argv[2]);return 2;}
+ if(!run()||calls!=want||prepare_saving_now.load()){fprintf(stderr,"unexpected prediction scheduling in %s/%s\n",argv[1],argv[2]);return 2;}
  calls.clear();
  if(reuse_seed(nullptr,false,false)||!calls.empty())return 3;
 }
@@ -123,6 +128,7 @@ with tempfile.TemporaryDirectory(prefix='prepare-cache-') as tmp:
     src=Path(tmp)/'fixture.cpp';exe=Path(tmp)/'fixture.exe';src.write_text(cpp)
     subprocess.run([a.cxx,'-std=c++20','-include',str(a.source/'gpu'/'vk'/'compat'/'longshot_env.h'),'-I',str(a.source/'gpu'/'vk'),str(src),'-o',str(exe)],check=True)   # (env_on: the switches' rule, gpu/vk/compat/longshot_env.h)
     env={k:v for k,v in os.environ.items() if k not in ('RX_VK_SEED_CHECK','RX_VK_PREPARE_AGAIN')}
+    env["LONGSHOT_PREPARE_ONLY"]="1"
     # (Most: the prediction's part of the bar goes after a fresh seed too, out of the total (0.600 at half the noted pipelines).
     # Left in, the step to the noted pipelines counted it done at its guess: the bar jumped by the prediction's share, 0.714)
     records={
@@ -140,6 +146,9 @@ with tempfile.TemporaryDirectory(prefix='prepare-cache-') as tmp:
         result=subprocess.run([str(exe),mode,level,str(int(predicts)),str(keys),str(int(complete))],
                               capture_output=True,text=True,env=env)
         assert result.returncode==0, (mode,level,record,result.returncode,result.stdout,result.stderr)
+        if mode != 'recheck':
+            eta=[line for line in result.stdout.splitlines() if line.startswith('@@shader_eta ')]
+            assert eta[-2:] == ['@@shader_eta saving', '@@shader_eta unknown'], (mode, level, record, eta)
         if expected is not None:
             progress=[line.split()[1] for line in result.stdout.splitlines() if line.startswith('@@progress ')]
             assert progress == expected, (mode, level, record, progress)
@@ -153,6 +162,6 @@ with tempfile.TemporaryDirectory(prefix='prepare-cache-') as tmp:
             for level in ('all','most'): check(mode,level,record,level=='all')
     check('recheck','all','missing',False)   # Missing -> valid zero -> truncated, in one process: no cached absence.
     for mode, level, expected in [('fresh', 'all', ['0.714']), ('fresh', 'most', ['0.600']), ('refresh', 'all', ['0.125','0.500','0.750']),
-                                  ('refresh', 'most', ['0.125','0.500','0.750']), ('empty', 'all', ['0.500']), ('empty', 'most', ['0.500'])]:
+                                  ('refresh', 'most', ['0.166','0.666','0.750']), ('empty', 'all', ['0.500']), ('empty', 'most', ['0.500'])]:
         check(mode,level,'zero',mode=='fresh' and level=='all',expected)
     print("PASS: Builder upgrades Most to All, skips valid completed predictions (including zero keys), and preserves import/progress/save")

@@ -44,6 +44,17 @@ int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, 
     (void)id; (void)romfs_dir; (void)cache_dir; (void)out; (void)cap;
     return 0;
 }
+int modrt_content_again(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
+    (void)id; (void)romfs_dir; (void)cache_dir; (void)out; (void)cap;
+    return 0;
+}
+/* (dev mode, host/modapi/dev.c: HOS_MODS_DEV=1 read as it does; no folder is watched here: tests/test_mods_hot.py calls
+   host/mods.c hos_mods_hot itself) */
+char *getenv(const char *name);
+int strcmp(const char *a, const char *b);
+int modrt_dev_mode(void) { const char *v = getenv("HOS_MODS_DEV"); return v && !strcmp(v, "1"); }
+typedef void ModRtFilesChanged(const char *const *roots, int n);
+void modrt_dev_content(const char *root, ModRtFilesChanged *changed) { (void)root; (void)changed; }
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {
     (void)id;
     if (detail_cap) detail[0] = 0;

@@ -531,13 +531,14 @@ HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(c
          "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n")
 
 
-def build_mods(cc, tmp, exe):
+def build_mods(cc, tmp, exe, main=MODS_MAIN, extra=()):
+    """host/mods.c over folders, with main (C: MODS_MAIN, or a check's own: tests/test_mods_hot.py) and extra flags"""
     src = tmp / "src"
     src.mkdir()
     for f in ("mods.c", "zs.c"):
         (src / f).write_bytes((ROOT / "host" / f).read_bytes())
     (src / "hos.h").write_text(HOS_H, encoding="utf-8")
-    (tmp / "main.c").write_text(MODS_MAIN, encoding="utf-8")
+    (tmp / "main.c").write_text(main, encoding="utf-8")
     sources = [str(src / "mods.c"), str(src / "zs.c"), *mods_build.copy_host(ROOT / "host", src), *mods_build.pure(ROOT / "host"), str(ROOT / "host/restbl.c"),
                str(ROOT / "host/mods_list.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-comment",
@@ -560,7 +561,7 @@ def build_mods(cc, tmp, exe):
                                      encoding="utf-8")
         sources.append(str(tmp / "posix.c"))
         flags[1:1] = ["-D_GNU_SOURCE", "-I", str(ROOT / "host/posix")]
-    subprocess.run([cc] + flags + sources + [str(ZSTD / f) for f in ZSTD_SOURCES] + ["-o", str(exe)], check=True)
+    subprocess.run([cc] + flags + list(extra) + sources + [str(ZSTD / f) for f in ZSTD_SOURCES] + ["-o", str(exe)], check=True)
 
 
 def put(path, data):

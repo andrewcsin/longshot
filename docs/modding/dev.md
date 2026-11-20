@@ -38,6 +38,34 @@ A mod whose entry failed, or that stopped (its faults, or a reload's new code th
 change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
 `log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
 
+## Files, content and patches
+
+In dev mode a **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
+[typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). The game
+walks such a mod's folder every half second; once a change has been still for 0.3 s it builds the file layers again,
+on the main thread at the next frame. What is the same as before is found made in `modcache/` and made again for nothing,
+so only what the change touches is made: the patched file of that path, the pack a member goes into, the content
+module's outputs when its scripts changed (it runs again). The log says each path served anew:
+
+```text
+mods: dev mode: Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml changed: served anew from its next load
+mods: dev mode: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
+```
+
+The game reads a file when it loads it, so a change **applies on next load**, as the Mods tab says: re-enter the area,
+or do what makes the game load that file again. A file the game has already loaded keeps its old bytes until then, and
+a file it has open keeps reading the old one.
+
+What it does not do while the game runs, each said in the log and on the Mods tab:
+
+- **A file that needs a larger entry in the resource size table** than the table the game read at the start (it reads
+  it once): one that grew past what the game sized it for, or a new file. It keeps its old bytes until the next start,
+  which makes the table again. Changing a value without growing the file (a number, a name of the same length) applies
+  on next load; adding keys, rows or text does not until the restart.
+- **The Mods tab's order or a mod's switch changed since the start**: the layers are the start's, so changes wait for
+  the next start until the list is as it was.
+- A packed mod (`.lsmod`), a mod's `mod.json`, and the texture packs (`gfx.textures`) are as at the start.
+
 ## Source maps
 
 A mod built from TypeScript (or bundled) runs JavaScript that is not what you wrote. When the mod ships a source map,

@@ -937,6 +937,21 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
     return 1;
 }
 
+void romfs_merge_reset(void) {
+    for (int i = 0; i < nparts; i++)
+        free(parts[i].archive_key), free(parts[i].archive_rel), free(parts[i].member), free(parts[i].host);
+    for (int i = 0; i < npatches; i++) {
+        Patch *pt = &patches[i];
+        if (pt->ok) mod_patch_free(&pt->patch);
+        free(pt->file), free(pt->host), free(pt->target_key), free(pt->op_failed);
+    }
+    for (int i = 0; i < nnew_packs; i++) free(new_packs[i].spec), free(new_packs[i].dir);
+    for (int i = 0; i < nconflicts; i++) free(conflicts[i].path);
+    free(parts), free(patches), free(new_packs), free(layer_counts), free(conflicts);
+    parts = NULL, patches = NULL, new_packs = NULL, layer_counts = NULL, conflicts = NULL;
+    nparts = cap_parts = npatches = cap_patches = nnew_packs = nlayer_counts = nconflicts = cap_conflicts = 0;
+}
+
 void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, int (*game_file)(const char *rel, char *out, size_t cap)) {
     layer_names = names, nlayer_names = nlayers;
     if (!nparts && !npatches && !nnew_packs) return;

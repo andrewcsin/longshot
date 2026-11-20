@@ -142,7 +142,26 @@ from a mod.
   the mods does not check for links: a mod folder, or a folder above it, that is a link is followed.
 - **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
 - **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start, but for the switch
-  of a live script mod (below).
+  of a live script mod (below), and, in dev mode, a folder mod's files (next).
+- **Dev mode rebuilds the layers while the game runs** (`HOS_MODS_DEV=1`; spec 7.6; the author's side:
+  [dev mode](../../modding/dev.md#files-content-and-patches)). `index_layers` marks each folder mod the start serves
+  files of (`hot_watch`: a `romfs`, a `patches` folder, a content module's outputs), and `host/modapi/dev.c`
+  (`modrt_dev_content`) walks those folders on its `lsmod-dev` thread; one changed and quiet is handed to `hos_mods_hot`
+  at the acquire phase (order 30), on the main thread. It refuses while `layers_as_started` is false (a mod moved, or a
+  layer's switch changed, since the start); else it walks every layer again into a new table (`romfs_build_begin`,
+  `index_layers(1)`: counts reset, `romfs_merge_reset`, the content stage run again by `modrt_content_again`), compares
+  it with the live one path by path (`romfs_build_changes`: a made file by its name, which is its content's, a mod's own
+  copy also by its size and last write), and checks each changed path against the size table the game was served at
+  the start (`hot_fits`: `size_entry`, fit_sizes's per-file step, into a copy of that table; the game reads the table
+  once, so it is not served again). One that needs more keeps the live entry (`romfs_build_keep`); then the table is
+  published (`romfs_build_publish`). Readers never lock: in dev mode (`romfs_counted`, before the first open) each
+  `hos_romfs_resolve`, `hos_romfs_file` and `hos_romfs_dir_extras` counts itself in and out of the live table, and a
+  replaced table is freed once that count is seen at 0 (`romfs_reclaim`), the argument of the hook tables'
+  `hos_table_publish` ([hooks](hooks.md)). An archive several mods have that is made again goes to
+  `modcache/archives/<path hash>-<key>-<name>` (`merge_one` under `hot_rebuild`), never over the start's file the game
+  may have open; the other made files are in `modcache/files/` by content already. The Mods tab's counts are rebuilt
+  under `edit_lock`, which `hos_mod_info` takes too. Without dev mode no folder is watched, `romfs_build_begin` refuses
+  and a reader counts nothing (gate 5). `tests/test_mods_hot.py` checks it.
 - **Script mods switched while the game runs** (MkwVkHost version 36; spec 7.6). A manifest mod is **live** when it is a
   script mod and nothing else: `"runtime": "js"` and an entry, no `romfs` or `patches` folder (`modrt_files`, from
   `resolve_manifests`), no `gfx.textures` permission, and no mod that is not live needs it (a required dependency,

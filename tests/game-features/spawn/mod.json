@@ -14,7 +14,9 @@
   "permissions": [
     "state.read",
     "actors.read",
-    "actors.spawn"
+    "actors.spawn",
+    "content.add"
   ],
+  "content": "src/content.ts",
   "multiplayer": "all"
 }

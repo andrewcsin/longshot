@@ -15,7 +15,9 @@
     "state.read",
     "actors.read",
     "actors.write",
-    "actors.spawn"
+    "actors.spawn",
+    "content.add"
   ],
+  "content": "src/content.ts",
   "multiplayer": "all"
 }

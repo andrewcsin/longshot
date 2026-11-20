@@ -7,6 +7,10 @@
   "runtime": "js",
   "entry": "main.js",
   "game": { "builds": ["*"] },
-  "permissions": ["state.read", "ui.hud", "ui.window"],
-  "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"]
+  "permissions": ["state.read", "ui.hud", "ui.window", "input.read"],
+  "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees", "input.action"],
+  "settings": [
+    { "id": "rupee_log", "type": "keybind", "label": "Show the rupee log", "default": "F7",
+      "help": "Shows the window of rupee changes, or hides it. Click the window to use it; click outside it to play." }
+  ]
 }

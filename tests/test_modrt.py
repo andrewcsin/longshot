@@ -1267,12 +1267,18 @@ def check_world(exe, tmp, c):
 
 
 def check_first_flush(exe, tmp, c):
-    """link-hud, the example of the UI guide, as the game runs it: its first render (a HUD and a window, 26 ops) is the
-    mod's start, under MODUI_FIRST_FLUSH_NS, not a callback's 5 ms (in the game it took 11.5 ms, a fault)"""
+    """link-hud, the example of the UI guide, as the game runs it (through the loader: its keybind setting declared from
+    mod.json, for its action): its first render (a HUD and its window's tree, closed until its key) is the mod's start,
+    under MODUI_FIRST_FLUSH_NS, not a callback's 5 ms (in the game it took 11.5 ms, a fault)"""
     root = ROOT / "modapi/examples/link-hud"
-    lines = drive(exe, ["grant state.read ui.hud ui.window", "state play test-field child 12", "player 1 12 12 0 0 0 0",
-                        "run local/link-hud %s main.js" % root, "frames 3", "faults"])
-    c.true("link-hud: runs", any(l.startswith("run ok") for l in lines), "\n".join(lines))
+    game = tmp / "link-hud-game"
+    game.mkdir(exist_ok=True)
+    lines = drive(exe, ["found %s local/link-hud 0" % root,
+                        'listed local/link-hud 1 - ["state.read","ui.hud","ui.window","input.read"]',
+                        "state play test-field child 12", "player 1 12 12 0 0 0 0", "resolve %s" % (game / "modcache"),
+                        "start", "frames 3", "faults"])
+    c.true("link-hud: runs", "found local/link-hud" in lines and not any("failed" in l or "fault in" in l for l in lines),
+           "\n".join(lines))
     c.eq("link-hud: its first render costs no fault", [l for l in lines if l.startswith("faults")],
          ["faults local/link-hud 0 0"])
     for l in lines:

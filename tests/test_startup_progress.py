@@ -5,6 +5,7 @@ start prepares the shaders behind the screen while a headless one does not, and 
 python -I -B tests/test_startup_progress.py [--cxx g++]
 """
 import argparse
+import ast
 import subprocess
 import tempfile
 from pathlib import Path
@@ -176,7 +177,23 @@ int main() {
 '''
 
 
+def check_builder_output():
+    source = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")
+    fn = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == "show_prepared")
+    scope = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "make_game.py", "exec"), scope)
+    relay = scope["show_prepared"]
+    for event in ("@@stage shaders Preparing shaders", "@@progress 0.785", "@@shader_eta unknown",
+                  "@@shader_eta 18.5", "@@shader_eta saving"):
+        if relay(event) != event:
+            raise SystemExit(f"builder dropped shader progress event: {event}")
+    for event in ("@@done /runtime", "@@error renderer failed", "@@eta 40", "@@shader_eta_unrelated 9"):
+        if relay(event) != event[2:]:
+            raise SystemExit(f"renderer event escaped its builder stage: {event}")
+
+
 def main():
+    check_builder_output()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()

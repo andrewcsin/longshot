@@ -49,11 +49,12 @@ import, it cannot reach.
 | `longshot/worker` | Heavy work on a thread of its own, by messages | [Workers](workers.md) |
 | `longshot/gfx` | Screen effects (GLSL shaders) and shapes drawn inside the 3D scene | [Screen effects](gfx.md), [World drawing](world.md) |
 | `longshot/content` | What a mod adds to the game (items, actors, models, placements, texts, flags), declared once at the start | [Content](content.md) |
+| `longshot/behaviour` | Scripted components: a behaviour of your own for each actor of a type, with its own state | [Behaviour](behaviour.md) |
 | `longshot/audio` | The mod's own sounds, played as they are or placed in the world | [Audio](audio.md) |
 | `longshot/world` | A ray against the game's own collision (not in any game build yet: `has("world.ray")` is false) | [Reference](reference.md#longshotworld) |
 | `longshot/memory`, `longshot/romfs`, `longshot/hooks` | The unsafe tier: the game's memory by address, its files, and a mod's own hook sites | [Unsafe mods](unsafe.md) |
 | `longshot/native` | Calling a native mod's own C or C++ | [Native source mods](native.md) |
-| `longshot/presence` | The Discord status's activity, for the built-in Discord mod only | [System mods](system-mods.md) |
+| `longshot/ipc` | Another program's local socket or named pipe, ones `mod.json` declares (system mods only for now: the Discord status) | [Local IPC](ipc.md) |
 
 The table generated from the API's schema, with every module's exports and permissions, is in
 [the author's guide](scripting.md#the-api).

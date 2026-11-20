@@ -56,7 +56,7 @@ const USAGE = `usage: longshot-mod <command> [options]
 
   dev [folder] [--game DIR | --mods DIR] [--once] [--no-types] [--reload] [--no-log]
       Watch the mod, and at each change check that it compiles, check its types and copy it into the game's mods folder as
-      mods/<owner>/<name>/: a game started with HOS_MODS_DEV=1 reloads it by itself (docs/modding/dev.md). The game:
+      mods/<owner>/<name>/: the game reloads it by itself, dev mode or not (docs/modding/dev.md). The game:
       --game (its folder), else LONGSHOT_GAME, else "game" in .longshot-mod.json. --mods: the mods folder itself
       (when the game runs with HOS_MODS). --once: one round, no watching. --reload: touch the copy when nothing
       changed, so the game reloads it anyway. --no-log: do not print the game's log lines that name the mod.

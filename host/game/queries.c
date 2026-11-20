@@ -21,9 +21,12 @@ static const uint64_t query_fns[GAME_QUERY_COUNT] = {GAME_QUERY_DEAD_FN, GAME_QU
 
 typedef struct { uint64_t actor, components; uint32_t value, pad; } AnswerEntry;
 typedef struct {
-    uint32_t n, pad;
+    uint32_t n, query;   /* (query: GAME_QUERY_*, for the sites' counts) */
     AnswerEntry e[];
 } AnswerTable;
+
+/* what the sites met while a table was up (on the game's threads, relaxed): for the log, game_queries_counts */
+static GameQueryCounts site_counts[GAME_QUERY_COUNT];
 
 /* what each table holds now (main thread), to publish nothing when a frame answers as the last did */
 static AnswerEntry last[GAME_QUERY_COUNT][GAME_QUERY_ANSWERS_MAX];
@@ -79,7 +82,7 @@ int game_queries_set(int query, const GameQueryAnswer *a, int n) {
     }
     AnswerTable *t = (AnswerTable *)malloc(sizeof *t + sizeof(AnswerEntry) * (size_t)m);
     if (!t) return 0;   /* (out of memory: the table before stays, tried again next frame) */
-    t->n = (uint32_t)m, t->pad = 0;
+    t->n = (uint32_t)m, t->query = (uint32_t)query;
     memcpy(t->e, made, sizeof made[0] * (size_t)m);
     if (!hos_table_publish(table_names[query], t)) {
         free(t);
@@ -90,12 +93,28 @@ int game_queries_set(int query, const GameQueryAnswer *a, int n) {
     return m;
 }
 
+void game_queries_counts(int query, GameQueryCounts *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (query < 0 || query >= GAME_QUERY_COUNT) return;
+    GameQueryCounts *k = &site_counts[query];
+    out->reached = __atomic_load_n(&k->reached, __ATOMIC_RELAXED);
+    out->no_actor = __atomic_load_n(&k->no_actor, __ATOMIC_RELAXED);
+    out->found = __atomic_load_n(&k->found, __ATOMIC_RELAXED);
+    out->changed = __atomic_load_n(&k->changed, __ATOMIC_RELAXED);
+}
+
 uint32_t hos_query_answer(Ctx *c, const void *table, uint64_t node, uint32_t answer) {
     (void)c;
     const AnswerTable *t = (const AnswerTable *)table;
     if (!t || !t->n) return answer;
+    GameQueryCounts *k = t->query < GAME_QUERY_COUNT ? &site_counts[t->query] : NULL;
+    if (k) __atomic_add_fetch(&k->reached, 1, __ATOMIC_RELAXED);
     const uint64_t actor = game_query_node_actor(node);
-    if (!actor) return answer;
+    if (!actor) {
+        if (k) __atomic_add_fetch(&k->no_actor, 1, __ATOMIC_RELAXED);
+        return answer;
+    }
     uint32_t lo = 0, hi = t->n;
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2;
@@ -105,5 +124,9 @@ uint32_t hos_query_answer(Ctx *c, const void *table, uint64_t node, uint32_t ans
     /* (still the actor it was answered for: its components where they were) */
     if (lo >= t->n || t->e[lo].actor != actor || ptr_at(actor, GAME_ACTOR_COMPONENTS_AT) != t->e[lo].components)
         return answer;
+    if (k) {
+        __atomic_add_fetch(&k->found, 1, __ATOMIC_RELAXED);
+        if (t->e[lo].value != answer) __atomic_add_fetch(&k->changed, 1, __ATOMIC_RELAXED);
+    }
     return t->e[lo].value;
 }

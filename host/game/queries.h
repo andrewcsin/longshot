@@ -56,6 +56,12 @@ typedef struct {
    Nothing published or changed when the answers are the ones published already. Returns how many were published */
 int game_queries_set(int query, const GameQueryAnswer *a, int n);
 
+/* What a query's site met while a table of it was up, since the start (the log's, to say whether a tree asked it of
+   an answered actor at all): reached, the site run with a table; no_actor, its node's actor unreadable; found, the
+   actor one answered for (its components where they were); changed, of those, the mod's answer not the game's */
+typedef struct { unsigned reached, no_actor, found, changed; } GameQueryCounts;
+void game_queries_counts(int query, GameQueryCounts *out);
+
 /* The node's actor, as the queries read it (node +8 -> +8 -> +0x1f0), with bounded reads; 0 when not one */
 uint64_t game_query_node_actor(uint64_t node);
 

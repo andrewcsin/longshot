@@ -12,9 +12,11 @@ Cut from the source and run on files the test makes (no game data):
   notes, duplicate keys, notes whose targets or formats are refused, a tail cut inside a note's front, inside its middle and
   one byte short, a file of whole notes only, an empty file, a cut header, no file, a wrong stamp and a wrong record size;
 - start_note_refs walks once over the three start shapes (a warm start; a start whose driver lost the notes, the warm pass
-  between; a --prepare-shaders run), walks again for a file that grew, was rewritten at the same size, or appeared, and after
+  between; a --prepare-shaders run), walks again for a file that grew (also with its time put back), was rewritten at the
+  same size, or appeared, and after
   the last use took them;
-- a broken variant that must fail: the kept references used without the file's size and time compared.
+- broken variants that must fail: the kept references used without the file's size and time compared, without its size
+  (a file grown with its time put back, as on FAT or exFAT), and without its time (rewritten at the same size).
 And from the source: the three uses call start_note_refs, only precompile_at_create takes, and nothing else walks.
 
 python -I -B tests/test_note_refs_once.py [--cxx g++]
@@ -232,6 +234,16 @@ int main(int argc, char** argv) {
         // (taken by the last use: the next use walks again)
         CHECK(same(start_note_refs(true), rewritten) && k.walks == 3);
         CHECK(same(start_note_refs(false), rewritten) && k.walks == 4);
+        // (grown with its time put back, as a file system whose times are coarse (FAT 2 s, exFAT 10 ms) can show an append:
+        // walked again by its size alone)
+        k = StartNoteRefs{};
+        write(some(3));
+        const auto when = std::filesystem::last_write_time(pipe_notes_path());
+        CHECK(start_note_refs(false).size() == 3 && k.walks == 1);
+        append(make(88));
+        std::filesystem::last_write_time(pipe_notes_path(), when);
+        const std::vector<NoteRef> coarse = start_note_refs(false);
+        CHECK(k.walks == 2 && coarse.size() == 4 && same(coarse, base_notes_refs()));
         // (no file, then one: walked again)
         k = StartNoteRefs{};
         std::filesystem::remove(pipe_notes_path());
@@ -301,7 +313,9 @@ def main():
         if rc:
             raise SystemExit("FAIL: the notes' references:\n" + out)
         # (broken variants: each must fail)
-        broken = (("kept-unchecked", code.replace(KEPT_TEST, "if (!k.kept) {"), "once"),)
+        broken = (("kept-unchecked", code.replace(KEPT_TEST, "if (!k.kept) {"), "once"),
+                  ("size-unchecked", code.replace(KEPT_TEST, "if (!k.kept || k.time != time) {"), "once"),
+                  ("time-unchecked", code.replace(KEPT_TEST, "if (!k.kept || k.size != size) {"), "once"))
         for name, variant, part in broken:
             if variant == code:
                 raise SystemExit("FAIL: the broken variant %s changed nothing" % name)

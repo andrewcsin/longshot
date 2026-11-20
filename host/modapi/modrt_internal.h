@@ -355,11 +355,12 @@ int modrt_ts_is(const char *name);
 const char *modrt_ts_helper(const char *name, size_t *len);
 /* the compiler's version line, NULL in a game built without it */
 const char *modrt_ts_version(void);
-/* The module rel (its path in the mod's folder) compiled from src[0..len), from modcache/js/ when it was before: the
+/* The module rel (its path in the mod's folder) compiled from src[0..len), from modcache/js/ when it was before (never
+   for trusted, a system mod's: compiled from its hashed source each time): the
    JavaScript (malloc'd, NUL after it, *code_len bytes) and its source map's JSON in *map (malloc'd); *compile_ns the CPU
    time a compile took (0 from the cache). NULL with why ("src/main.ts:3:7: <message>") */
-char *modrt_ts_compile(const char *rel, const char *src, size_t len, size_t *code_len, char **map, size_t *map_len,
-                       int64_t *compile_ns, char *why, size_t why_cap);
+char *modrt_ts_compile(const char *rel, const char *src, size_t len, int trusted, size_t *code_len, char **map,
+                       size_t *map_len, int64_t *compile_ns, char *why, size_t why_cap);
 
 /* The running mods, in load order: lsapi_host_fire calls them in this order */
 extern ModRt **modrt_running;

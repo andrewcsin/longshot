@@ -151,7 +151,8 @@ transformer, built into the game. It compiles one file at a time and checks no t
   import for what it does when it loads);
 - it keeps a source map of the module, so a fault names your source's line and column: `at tick (src/main.ts:12:5)`.
 
-The compiled module is kept in the game folder's `modcache/js/`, by its source's hash and the compiler's version: the
+The compiled module is kept in the game folder's `modcache/js/` (a system mod's never is: it is compiled from its
+trusted files at each start), by its source's hash and the compiler's version: the
 next start loads it from there, and a changed file (a [dev mode](dev.md) reload) is compiled again. A file that does not
 parse is the mod's fault, named by its place: `src/main.ts:3:7: Expected a semicolon or an implicit semicolon after a
 statement, but found none`. A `.js` file is loaded as you wrote it.

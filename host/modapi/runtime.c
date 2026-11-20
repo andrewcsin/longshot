@@ -434,7 +434,9 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
         char *map = NULL;
         int64_t took = 0;
         const int64_t w0 = hos_now_ns();
-        char *code = modrt_ts_compile(name + 1, src, len, &cl, &map, &ml, &took, why, sizeof why);
+        /* (a system mod's, its worker's or its content module's: compiled from its hashed files, never the cache) */
+        const int trusted = m->system || (m->parent && m->parent->system) || (m->id && !strncmp(m->id, "system/", 7));
+        char *code = modrt_ts_compile(name + 1, src, len, trusted, &cl, &map, &ml, &took, why, sizeof why);
         free(src);
         if (!code) return JS_ThrowSyntaxError(cx, "%s", why);
         if (took > 0) {

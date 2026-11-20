@@ -1,8 +1,8 @@
-"""The game's cache of compiled TypeScript modules filled at the build (Modding API spec 7.2): each .ts, .tsx and .mts of the
-system mods the build installs (system_mods/) and of the mods in the game folder's mods/ compiled now, so the game's first
-start with them compiles nothing. The game compiles a module itself when its record is not there (host/modapi/ts.c): this
-step only saves that time, and a build without it, or one that cannot make the tool, is a game that compiles at its first
-start. Standard library only.
+"""The game's cache of compiled TypeScript modules filled at the build (Modding API spec 7.2): each .ts, .tsx and .mts of
+the mods in the game folder's mods/ compiled now, so the game's first start with them compiles nothing. The game compiles
+a module itself when its record is not there (host/modapi/ts.c): this step only saves that time, and a build without it,
+or one that cannot make the tool, is a game that compiles at its first start. System mods are left out: the game never
+runs one from the cache, it compiles them from their hashed files at each start (host/modapi/ts.c). Standard library only.
 
 The compiler is the game's own: host/ts/lsts_tool.c, linked with the liblongshot_ts.a of this PC's system
 (host/ts/lib/<linux|windows>/: scripts/longshot_ts.py build, or what the Builder or the AppImage carries) into
@@ -37,14 +37,17 @@ def cache_key(version, rel, source):
     return hashlib.sha256(b"longshot-ts\0" + version.encode() + b"\0" + rel.encode() + b"\0" + tsx + b"\0" + source).hexdigest()
 
 
-def record(code, smap):
-    return b"LSTS1 %d %d\n" % (len(code), len(smap)) + code + smap
+def record(key, code, smap):
+    """host/modapi/ts.c's record: "LSTS2 <key> <code bytes> <map bytes> <sha256 of code and map>\n", code, map"""
+    return b"LSTS2 %s %d %d %s\n" % (key.encode(), len(code), len(smap),
+                                     hashlib.sha256(code + smap).hexdigest().encode()) + code + smap
 
 
 def mod_folders(game):
-    """The installed mods' folders (with a mod.json): system_mods/<name>/ and mods/ (two folders deep: <owner>/<name>/)"""
+    """The installed mods' folders (with a mod.json): mods/, two folders deep (<owner>/<name>/). Not system_mods/: the game
+    compiles a system mod from its hashed files at each start"""
     out = []
-    for base, depth in ((os.path.join(game, "system_mods"), 1), (os.path.join(game, "mods"), 3)):
+    for base, depth in ((os.path.join(game, "mods"), 3),):
         def walk(d, left):
             if os.path.isfile(os.path.join(d, "mod.json")):
                 out.append(d)
@@ -176,7 +179,7 @@ def prefill(game, work):
                 continue
             tmp = want[rel] + ".%d.new" % os.getpid()
             with open(tmp, "wb") as f:
-                f.write(record(text, smap))
+                f.write(record(os.path.basename(want[rel]), text, smap))
             os.replace(tmp, want[rel])
             made += 1
     return made, there, failed

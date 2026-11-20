@@ -146,10 +146,15 @@ from a mod.
   game the same file of npm's `@oxc-project/runtime`; a module that needs another helper is refused by both
   (`HELPERS` in `host/ts/src/lib.rs`, `OXC_HELPERS` in mod-tools' `lib/compile.js`).
   - **The cache.** `modcache/js/<key>`, the key the SHA-256 of the compiler's version line (`lsts_version`, which names
-    oxc's version and the options), the module's path in the mod and its source: `LSTS1 <code bytes> <map bytes>`, then
-    the code and the map. A start with the same sources compiles nothing; a dev-mode reload compiles the changed file
-    again. A player's build fills it beforehand for the mods installed then (`nx2/mod_ts.py`, through the small
-    `host/ts/lsts_tool.c` linked with the same library), so a first start compiles nothing either.
+    oxc's version and the options), the module's path in the mod and its source: `LSTS2 <key> <code bytes> <map bytes> <sha256 of code and map>`, then
+    the code and the map; a record that names another key or whose bytes do not hash to its line is compiled again. A
+    start with the same sources compiles nothing; a dev-mode reload compiles the changed file again. A player's build
+    fills it beforehand for the player's mods installed then (`nx2/mod_ts.py`, through the small `host/ts/lsts_tool.c`
+    linked with the same library), so a first start compiles nothing either. **A system mod never uses it**: trusted by
+    the hash of its shipped files, `src/` among them, it is compiled from those files at each start (about 1 ms for
+    mod-inspector), so nothing in `modcache/js/`, which anything writing the game folder can change, runs with its
+    trust. A player's mod's record changed by hand into other code that passes the checks runs as that mod, with its
+    own grants, as an edit of its source would.
   - **How players' builds get the library.** `python -I scripts/longshot_ts.py build [--target windows|linux]` builds
     `host/ts/lib/<target>/liblongshot_ts.a` with the Rust `scripts/renhdrum.py` pins (each part's SHA-256 checked) and
     the vendored crates alone (`--locked --offline`): Windows as `x86_64-pc-windows-gnullvm`, the archive llvm-mingw's

@@ -22,6 +22,10 @@ extern const GameFlagLayout game_flag_layout[GAME_FLAG_KINDS];
    outside the guest window. The bounded read every game service reads guest memory with (flags.c, state.c, player.c)
    and the control bridge's samples too (host/oot_state_tap.c) */
 int game_peek(uint64_t a, void *dst, size_t n);
+/* The same for the n bytes at base + off, a pointer read from the game and a field's offset: 0 when the sum would wrap
+   past 2^64 (a half-built or torn record's pointer, such as 0xFFFFFFFFFFFFFFFF, whose field would wrap to a low address),
+   never read. Every pointer a walk of the game's records takes from guest memory is offset with this */
+int game_peek_at(uint64_t base, uint64_t off, void *dst, size_t n);
 
 /* the hash a flag is named by, of the n bytes at name */
 uint32_t game_flag_hash(const char *name, size_t n);

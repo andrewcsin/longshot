@@ -38,6 +38,7 @@
 #include "fallback_loaded.h"
 #include "start_steps.h"
 #include "fallback_size_policy.h"
+#include "fallback_lanes.h"
 #include "vk_paths.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
@@ -373,6 +374,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
         for (size_t k = 0; k < p.stages.size(); k++) {
             p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
             p.stages[k].calls = fallback_size::spirv_calls(spirv[k].data(), spirv[k].size());
+            p.stages[k].lane_free = fallback_lanes::spirv_lane_free(spirv[k].data(), spirv[k].size());
         }
     descriptor_arrays_note(p);   // (its indexed descriptor arrays counted: every translated program passes here, vk_programs.cpp)
     disk_init();
@@ -515,6 +517,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             st.module = make_module(spirv, key, nullptr);
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
+            st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)
@@ -641,6 +644,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     }
     st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
     st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
+    st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
     module_id_learned(p.key, p.variant, st.module);   // (the next run's load makes its pipeline without this read: vk_programs.h)
     return true;
 }
@@ -909,7 +913,8 @@ struct Dropped {
 std::mutex mu;
 std::unordered_set<KeyVariant, KeyVariantHash> built;   // (precompile_run built their noted graphics pipelines)
 std::unordered_map<KeyVariant, Dropped, KeyVariantHash> dropped;
-std::atomic<bool> any{false};   // (set by program_cache_drop_modules: until then, and on Windows, nothing here is looked up)
+std::atomic<bool> any{false};   // (set by program_cache_drop_modules or _drop_loaded: until then nothing here is looked up)
+std::atomic<int64_t> remade{0};   // (programs whose modules program_cache_complete_graphics made again)
 }   // namespace module_remake
 
 void program_cache_note_built(const Program& p) {
@@ -996,7 +1001,36 @@ bool program_cache_complete_graphics(const Program& prog) {
         else vkDestroyShaderModule(dev.device, made[i], nullptr);
     }
     module_remake::dropped.erase(it);
+    module_remake::remade.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+bool drop_loaded_modules_on() {
+    static const bool on = env_on_or("RX_VK_DROP_LOADED_MODULES", 1);   // (longshot_env.h: 0/off/false/no keeps them)
+    return on;
+}
+
+int64_t program_cache_remade() { return module_remake::remade.load(std::memory_order_relaxed); }
+
+size_t program_cache_drop_loaded(Program& p) {
+    if (p.compute || p.failed || p.fallback || p.stages.empty()) return 0;
+    for (const Stage& st : p.stages)
+        if (st.module && (!st.code_words || !st.record_size || !st.code_at)) return 0;   // (not remade from the file: kept)
+    const module_remake::KeyVariant kv{p.key, p.variant};
+    std::lock_guard rk(module_remake::mu);
+    if (const auto it = module_remake::dropped.find(kv); it != module_remake::dropped.end() && it->second.program != &p)
+        return 0;   // (one program let go by key and variant: another of the same ones keeps its modules)
+    // (before the first module goes: a pipeline build asks the table from here on)
+    module_remake::any.store(true, std::memory_order_release);
+    size_t n = 0;
+    for (Stage& st : p.stages) {
+        if (!st.module) continue;
+        vkDestroyShaderModule(dev.device, st.module, nullptr);
+        st.module = VK_NULL_HANDLE;
+        n++;
+    }
+    if (n) module_remake::dropped[kv] = module_remake::Dropped{&p, false};
+    return n;
 }
 
 size_t program_cache_drop_modules() {
@@ -1160,11 +1194,12 @@ unsigned usable_cpus() {
     return n < 64 ? std::clamp(n, 1u, all) : all;
 }
 /// (longshot) The physical cores among the logical processors the process may run on: Threaded rendering's Auto count
-/// (threaded_rendering.h, whose tiers were measured by cores: on 4 cores the recorder thread made a third of the frames long,
-/// 18 Nov). GetLogicalProcessorInformation's cores, one mask each of its logical processors (on Linux host/posix's, from sysfs
-/// core_id and physical_package_id), each counted once when any of its logical processors is in the affinity mask
-/// (threaded::cores_of), so a Steam Deck's 4 cores and 8 threads count 4. The affinity mask not read: every core. The cores
-/// not read (the call fails, or no core is in the mask): usable_cpus, the logical count, as before. Never more than that
+/// (threaded_rendering.h, whose Auto was measured by cores: on 4 cores the old recorder thread made a third of the frames
+/// long, 18 Nov). GetLogicalProcessorInformation's cores, one mask each of its logical processors (on Linux host/posix's,
+/// from sysfs core_id and physical_package_id), each counted once when any of its logical processors is in the affinity
+/// mask (threaded::cores_of), so a Steam Deck's 4 cores and 8 threads count 4. The affinity mask not read: every core. The
+/// cores not read (the call fails, or no core is in the mask): usable_cpus, the logical count, as before. Never more than
+/// that
 unsigned usable_cores() {
     DWORD_PTR proc = 0, sys = 0;
     if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) || !proc) proc = ~(DWORD_PTR)0;

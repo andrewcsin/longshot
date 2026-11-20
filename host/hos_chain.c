@@ -3,10 +3,10 @@
    While <path>.go exists, every wait that blocks (events, semaphores, message queues, mutexes, condition variables,
    multi-waits), every signal that can end one, every guest sleep and every present is recorded with the time, the
    thread, the object's guest address and the guest caller (lr). When <path>.go goes away (or the buffer is full), the
-   records go to <path>. scripts/chain.py walks each frame back from its present: the thread that ran, the wait that
-   stopped it, the signal that ended that wait and the thread that sent it, and so on to the frame before; it prints
-   how much of the frame each thread's running time, the wake-ups and the sleeps take, and with HOS_SAMPLE_ALL samples
-   of the same run, the functions on that path.
+   records go to <path>. scripts/perf.py chain walks each frame back from its present: the thread that ran, the wait
+   that stopped it, the signal that ended that wait and the thread that sent it, and so on to the frame before; it
+   prints how much of the frame each thread's running time, the wake-ups and the sleeps take, and with HOS_SAMPLE_ALL
+   samples of the same run, the functions on that path.
 
    The buffer holds 2,097,152 records (64 MB: about 6 s of Hyrule Field with the camera turning), or what
    HOS_CHAIN_RECORDS=<n> asks for, from 1,048,576 to 33,554,432 records (32 MB to 1 GB of memory while it records, and
@@ -24,7 +24,7 @@
 
 volatile int hos_chain_on;
 
-typedef struct {   /* (32 bytes; scripts/chain.py reads them as "<qQQHB5x") */
+typedef struct {   /* (32 bytes; scripts/profiling/chain.py reads them as "<qQQHB5x") */
     int64_t t;          /* hos_now_ns */
     uint64_t key, lr;   /* the object's guest address (a sleep: its length in ns), the guest caller */
     uint16_t thread;    /* index into names */

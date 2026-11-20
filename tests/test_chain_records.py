@@ -33,7 +33,7 @@ RUN_ALL_ARGS = ["--cc", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import chain  # noqa: E402
+from profiling import chain  # noqa: E402
 
 DEFAULT, FLOOR, CEILING = 2 << 20, 1 << 20, 32 << 20
 
@@ -226,13 +226,13 @@ def cases(exe, folder):
     full(exe, folder, None, DEFAULT, "HOS_CHAIN_RECORDS unset")
     full(exe, folder, str(FLOOR), FLOOR, "HOS_CHAIN_RECORDS=%d" % FLOOR)
 
-    # a window that ends first: every note kept, read back by scripts/chain.py
+    # a window that ends first: every note kept, read back by scripts/perf.py chain
     out, path = run(exe, folder, "fill", 1000, "2500000")
     expect("STOPPED: -1\n" in out and "FILE: records 1000, 1000 in the file, first out of order -1\n" in out,
            "a window that ends before the buffer is full did not keep its 1,000 notes", out)
     names, recs = chain.load(str(path))
     expect(names == {0: "Main_Thread"} and len(recs) == 1000 and recs[-1][:3] == (1000, 999, 0x10),
-           "scripts/chain.py does not read the recording back", out)
+           "scripts/perf.py chain does not read the recording back", out)
     path.unlink()
 
     # values that fall back to the default, each logged (empty: silently)

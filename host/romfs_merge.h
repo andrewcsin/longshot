@@ -73,5 +73,8 @@ typedef struct {
    layers' (mods') names for the log; is_game_file(rel, out, cap): the game's file for a RomFS path in any case, 1 with it */
 void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers,
                  int (*game_file)(const char *rel, char *out, size_t cap));
+/* (longshot) Everything the index walk gave and the step counted forgotten, for a dev-mode rebuild that walks the mods'
+   folders again (host/mods.c hos_mods_hot). The files made stay in modcache/: what is the same is found made */
+void romfs_merge_reset(void);
 /* layer's counts (zeros for one with nothing) */
 const RomfsMergeCount *romfs_merge_count(int layer);

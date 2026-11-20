@@ -10,7 +10,13 @@
    A file made in modcache/ is served in the copies' place (romfs_made): an archive of several mods' copies. A path can also
    be served a host file whatever the layers have (romfs_serve): the resource size table.
 
-   Everything here is built at the start (hos_mods_init), before the game's first open, and only read afterwards. */
+   Everything here is built at the start (hos_mods_init), before the game's first open, and only read afterwards, but in
+   dev mode (HOS_MODS_DEV=1), where a changed mod file rebuilds the layers while the game runs (host/mods.c hos_mods_hot):
+   the rebuild fills a new table (romfs_build_begin; romfs_add and the rest write it, romfs_find reads it) and publishes it
+   whole in the old one's place (romfs_build_publish), so an open sees either table, never one half made. The old one is
+   freed once no open that loaded it is still inside hos_romfs_resolve (romfs_layers.c says how). What an open already
+   resolved keeps its host path, and the file there: a made file's name is its content's (modcache.h), so the next open
+   of the path gets the new file and one already open keeps the old. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -66,3 +72,31 @@ int hos_romfs_file(const char *rel, char *out, size_t cap);
 /* nn_fs.c, listing a RomFS folder: fn(arg, name, is_dir, size) for each entry directly in it that the layers have and the
    game's own folder (base_dir, a host path; may not exist) does not. Returns how many */
 int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
+
+/* ---- (longshot) dev mode's rebuild (host/mods.c hos_mods_hot), on the thread that built the start's table */
+
+/* Readers count themselves in and out from now on: called once, in dev mode, before the game's first open. Without it no
+   table is ever replaced (romfs_build_begin refuses) */
+void romfs_counted(void);
+/* A new, empty table for the builder's calls (romfs_add, romfs_member's, romfs_find...), the live one left as it is: 0 when
+   readers do not count (not dev mode), a rebuild is under way, or out of memory */
+int romfs_build_begin(void);
+/* The new table dropped: the builder's calls are the live table's again */
+void romfs_build_abort(void);
+/* Each path whose served file differs between the live table and the new one: fn(key, rel, was, now, is_dir, ctx) with the
+   host files (NULL: the game's own). A mod's own copy edited in place (the same host path) counts by its size or last
+   write. Returns how many */
+typedef void RomfsChange(const char *key, const char *rel, const char *was, const char *now, int is_dir, void *ctx);
+int romfs_build_changes(RomfsChange *fn, void *ctx);
+/* key in the new table as the live table has it (a change held back until the next start: host/mods.c's size check) */
+void romfs_build_keep(const char *key);
+/* The new table live, the old one retired (freed by romfs_reclaim once no reader holds it) */
+void romfs_build_publish(void);
+/* The retired tables no reader can hold freed; how many are still kept */
+void romfs_reclaim(void);
+int romfs_retired(void);
+/* A reader's hold of the live table, as hos_romfs_resolve takes it for the length of one call (for the checks:
+   tests/test_mods_hot.py): resolve in the table held, then release it. One hold at a time per thread */
+const void *romfs_hold(void);
+int romfs_hold_resolve(const void *held, const char *rel, char *out, size_t cap);
+void romfs_release(void);

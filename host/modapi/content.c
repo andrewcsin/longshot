@@ -29,7 +29,7 @@
 #endif
 #include <windows.h>   /* (host/posix's on Linux: the folder walk, the folders made and moved) */
 
-int modrt_content_ready(const char *id, char *root, size_t cap, const ModManifest **man, uint32_t *grants);   /* loader.c */
+int modrt_content_ready(const char *id, char *root, size_t cap, const ModManifest **man, uint32_t *grants, int again);   /* loader.c */
 
 #define PLAN_FILES 512                 /* script files a mod's plan key reads */
 #define SCRIPT_MAX ((size_t)8 << 20)   /* (MODRT_MODULE_MAX) */
@@ -265,11 +265,11 @@ static int put_out(const char *rel, const uint8_t *data, size_t n, const char *f
 /* The stage for one mod (host/mods.c, in the list's order, before it indexes the mods' files): 1 with the folder of its
    outputs in out (its patches/, packs/ and romfs/ are the mod's own: mods.c indexes them with the mod's files), 0 when it
    has no content module, may not run it, or the module failed (the log says why) */
-int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
+static int content_stage(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap, int again) {
     char root[1024];
     const ModManifest *man = NULL;
     uint32_t grants = 0;
-    if (!modrt_content_ready(id, root, sizeof root, &man, &grants) || !cache_dir || !*cache_dir) return 0;
+    if (!modrt_content_ready(id, root, sizeof root, &man, &grants, again) || !cache_dir || !*cache_dir) return 0;
     const int64_t t0 = hos_now_ns();
     char base[1100], plan_path[1200], dir[1200], tmp[1300], why[320];
     const size_t cl = strlen(cache_dir);
@@ -348,6 +348,12 @@ int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, 
     hos_log_at(MODRT_LOG_INFO, "mods: %s: content: %d items, %d actors, %d models, %d placements, %d texts (%s%s), %.1f ms", id,
                counts[0], counts[1], counts[2], counts[3], counts[4], ran ? "its module run" : "the plan kept",
                made ? (files ? ", made now" : ", nothing to make") : ", made before", (double)(hos_now_ns() - t0) / 1e6);
+    for (int a = 0; a < nadded; a++)   /* (dev mode's rebuild: the new declarations in the start's place) */
+        if (!strcmp(added[a].mod, id)) {
+            mod_content_free(added[a].c);
+            added[a].c = c;
+            return snprintf(out, cap, "%s", dir) < (int)cap;
+        }
     Added *g = (Added *)realloc(added, sizeof *g * (size_t)(nadded + 1));
     if (g) {
         added = g;
@@ -356,4 +362,11 @@ int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, 
     }
     mod_content_free(c);
     return snprintf(out, cap, "%s", dir) < (int)cap;
+}
+
+int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
+    return content_stage(id, romfs_dir, cache_dir, out, cap, 0);
+}
+int modrt_content_again(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
+    return content_stage(id, romfs_dir, cache_dir, out, cap, 1);
 }

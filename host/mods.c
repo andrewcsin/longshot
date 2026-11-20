@@ -99,6 +99,12 @@ static const char *last_sep(const char *s) {   /* (a host path: '\' on Windows, 
 typedef struct {
     char path[MAX_PATH], name[MAX_PATH];
     int enabled, start_enabled;
+    int start_index;                        /* (longshot) its place in the list at the start: dev mode's rebuild (hos_mods_hot)
+                                               keeps the start's layers, so it runs only while the list is in that order */
+    int hot_watch;                          /* (longshot) dev mode: its folder is watched, as the start serves files of it */
+    int hot_served, hot_held, hot_later;    /* (longshot) dev mode's last rebuild for it: paths served anew from their next
+                                               load; paths held back (they outgrow the size table the game read); the list
+                                               changed since the start, so it waits for the next one. Under edit_lock */
     int romfs, exefs, cheats;               /* what it has */
     int patch_set;                          /* its patch files are in the folder itself (exefs_patches/<name>), not in exefs */
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
@@ -1805,6 +1811,7 @@ static int file_hash(const char *path, long long want_bytes, long long *bytes, u
 }
 
 typedef struct { int merged, cached, kept, unreadable; } MergeCount;
+static int hot_rebuild;   /* (longshot) dev mode's rebuild runs (hos_mods_hot): merge_one names what it makes anew by content */
 
 /* the archive at e, which several mods have (its layers' copies, romfs_layers.h: those above the one served, in the list's
    order, then the served one): one archive of all the copies in modcache/archives, served for it (romfs_made). Left as it is (e's mod's whole file) when the game has no such
@@ -1851,6 +1858,16 @@ static void merge_one(RomfsPath *e, MergeCount *count) {
             break;
         }
         key = modcache_mix64(modcache_mix64(key, size), h);
+    }
+    /* (dev mode's rebuild, hos_mods_hot: an archive made again goes beside the start's, named by what it is made of, so a
+       file the game has open keeps its bytes and the next open gets the new one; the start's is the next start's again) */
+    if (bad == -2 && hot_rebuild && !(record_read(record, key, &bytes, &hash, &members, copies, nc, clashes) &&
+                                      (!bytes || (file_hash(path, bytes, &has_bytes, &has_hash) && has_hash == hash)))) {
+        clashes->n = 0, clashes->count = 0;
+        if (snprintf(path, sizeof path, "%sarchives/%016llx-%016llx-%s", cache_dir, (unsigned long long)hash_str(e->key),
+                     (unsigned long long)key, name) >= (int)sizeof path - 8)
+            goto done;
+        snprintf(record, sizeof record, "%s.txt", path);
     }
     if (bad == -2 && record_read(record, key, &bytes, &hash, &members, copies, nc, clashes) &&
         (!bytes || (file_hash(path, bytes, &has_bytes, &has_hash) && has_hash == hash))) {
@@ -2071,6 +2088,51 @@ static void sizes_record_write(const char *path, uint64_t key, uint64_t bytes, u
     if (n > 0 && (size_t)n < sizeof text && !write_file(path, text, (size_t)n)) remove(path);
 }
 
+/* (one file the layers serve, e: the entries it needs raised in out, against the game's table base. 1 when its own entry was
+   raised; its members' (a pack's) are counted in the tally. fit_sizes, and hos_mods_hot's check of a changed file) */
+typedef struct { int *lines, *estimated, *members, *packs, *bad_packs; int64_t *pack_ns; } SizeTally;
+static int size_entry(const RomfsPath *e, const Restbl *base, Restbl *out, SizeTally *t) {
+    char key[MAX_PATH], game[MAX_PATH], host[MAX_PATH];
+    restbl_key(e->rel, key, sizeof key);
+    snprintf(host, sizeof host, "%s", e->made ? e->made : romfs_top(e)->host);   /* (what is served: a file made of the copies) */
+    for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
+    const int zs = ends_ci(e->rel, ".zs");
+    if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
+        const int64_t p0 = hos_now_ns();
+        const char *why = "";
+        const int r = pack_members(e, host, base, out, t->lines, &why);
+        *t->pack_ns += hos_now_ns() - p0;
+        if (r < 0 && (*t->bad_packs)++ < 4)
+            hos_log("mods: %s (%s) cannot be read as a pack (%s): its members keep the game's entries", e->rel,
+                    e->made ? "merged" : mods[romfs_top(e)->layer].name, why);
+        *t->members += r > 0 ? r : 0;
+        *t->packs += r > 0;
+    }
+    const uint64_t now = zs ? hos_zs_content_size(host) : e->made ? (uint64_t)file_size(host) : romfs_top(e)->size;
+    uint32_t entry, want;
+    if (game_file(e->rel, game, sizeof game)) {
+        if (!restbl_get(base, key, &entry)) {   /* (the mod's path in another case than the game's, or no entry at all) */
+            char cased[MAX_PATH];
+            game_case(e->rel, cased, sizeof cased);
+            if (!strcmp(cased, e->rel) || !restbl_get(base, restbl_key(cased, key, sizeof key), &entry))
+                return 0;   /* (the game sizes it without the table: streamed) */
+        }
+        uint64_t was = 0;
+        if (zs) was = hos_zs_content_size(game);
+        else {
+            FILE *g = fopen(game, "rb");
+            if (g) fseek(g, 0, SEEK_END), was = (uint64_t)_ftelli64(g), fclose(g);
+        }
+        want = restbl_grow(key, entry, was, now);
+    } else {   /* (a file the game has not: an estimate, unless a mod's own table gives it) */
+        uint32_t have;
+        if (restbl_get(out, key, &have)) return 0;
+        want = restbl_estimate(key, now);
+        *t->estimated += want != 0;
+    }
+    return want && restbl_raise(out, key, want);
+}
+
 static int fit_sizes(const char *game_dir) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
@@ -2148,45 +2210,8 @@ static int fit_sizes(const char *game_dir) {
     for (size_t i = 0; i < romfs_slots(); i++) {   /* (each file a mod serves: the entry its size needs) */
         const RomfsPath *e = romfs_slot(i);
         if (!e || e->is_dir || (!romfs_top(e) && !e->made)) continue;
-        char key[MAX_PATH], game[MAX_PATH], host[MAX_PATH];
-        restbl_key(e->rel, key, sizeof key);
-        snprintf(host, sizeof host, "%s", e->made ? e->made : romfs_top(e)->host);   /* (what is served: a file made of the copies) */
-        for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
-        const int zs = ends_ci(e->rel, ".zs");
-        if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
-            const int64_t p0 = hos_now_ns();
-            const char *why = "";
-            const int r = pack_members(e, host, base, out, &lines, &why);
-            pack_ns += hos_now_ns() - p0;
-            if (r < 0 && bad_packs++ < 4)
-                hos_log("mods: %s (%s) cannot be read as a pack (%s): its members keep the game's entries", e->rel,
-                        e->made ? "merged" : mods[romfs_top(e)->layer].name, why);
-            members += r > 0 ? r : 0;
-            packs += r > 0;
-        }
-        const uint64_t now = zs ? hos_zs_content_size(host) : e->made ? (uint64_t)file_size(host) : romfs_top(e)->size;
-        uint32_t entry, want;
-        if (game_file(e->rel, game, sizeof game)) {
-            if (!restbl_get(base, key, &entry)) {   /* (the mod's path in another case than the game's, or no entry at all) */
-                char cased[MAX_PATH];
-                game_case(e->rel, cased, sizeof cased);
-                if (!strcmp(cased, e->rel) || !restbl_get(base, restbl_key(cased, key, sizeof key), &entry))
-                    continue;   /* (the game sizes it without the table: streamed) */
-            }
-            uint64_t was = 0;
-            if (zs) was = hos_zs_content_size(game);
-            else {
-                FILE *g = fopen(game, "rb");
-                if (g) fseek(g, 0, SEEK_END), was = (uint64_t)_ftelli64(g), fclose(g);
-            }
-            want = restbl_grow(key, entry, was, now);
-        } else {   /* (a file the game has not: an estimate, unless a mod's own table gives it) */
-            uint32_t have;
-            if (restbl_get(out, key, &have)) continue;
-            want = restbl_estimate(key, now);
-            estimated += want != 0;
-        }
-        raised += want && restbl_raise(out, key, want);
+        SizeTally st = {&lines, &estimated, &members, &packs, &bad_packs, &pack_ns};
+        raised += size_entry(e, base, out, &st);
     }
     restbl_free(base);
     const int64_t t_files = hos_now_ns();
@@ -2365,6 +2390,62 @@ static void resolve_manifests(void) {
 static void grants_save(const char *id, const char *json);   /* (the Mods tab's, below) */
 static void grants_enable(const char *id);
 
+/* every mod that is on at this start, in the list's order, as a layer of the RomFS: its content stage's outputs, its romfs
+   folder, its typed patches; then the archives several mods have made one, and the members and patches put in. again: dev
+   mode's rebuild while the game runs (hos_mods_hot), into the table romfs_build_begin made, with every count of the start
+   counted afresh */
+static void index_layers(int again) {
+    if (again) {
+        for (int i = 0; i < nmods; i++) {
+            Mod *m = &mods[i];
+            m->files = m->replaced = m->added = m->overridden = m->merged = m->inner_lost = m->members = m->patch_files = 0;
+            memset(&m->parts, 0, sizeof m->parts);
+        }
+        for (int s = 0; s < nshipped; s++) free(shipped[s].host), free(shipped[s].key);
+        free(shipped);
+        shipped = NULL, nshipped = 0;
+        romfs_merge_reset();
+    }
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        if (!m->start_enabled) {
+            if (!again) hos_log("mods: %s: off (the Mods tab)", m->name);
+            continue;
+        }
+        if (m->held) continue;   /* (hold_back said why) */
+        /* (longshot) its content module (host/modapi/content.c): run, or its plan kept, and its outputs served as its files */
+        char content[MAX_PATH];
+        const int has_content = m->id && modrt_loads(m->id) && (again ? modrt_content_again : modrt_content)(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
+        if (has_content) index_content(content, i);
+        if (!again && !m->package && has_content && modrt_dev_mode()) m->hot_watch = 1;
+        if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
+        if (m->romfs) {
+            char dir[MAX_PATH];
+            snprintf(dir, sizeof dir, "%s\\romfs", m->path);
+            m->files += index_romfs(dir, "", 0, i);   /* (+=: its content's files are counted already) */
+        }
+        {   /* (longshot) its typed patches, beside its romfs (a mod is still a folder with romfs, exefs or cheats) */
+            char dir[MAX_PATH];
+            snprintf(dir, sizeof dir, "%s\\patches", m->path);
+            if (dir_exists(dir)) m->patch_files += index_patches(dir, "patches", 0, i);
+            if (!again && !m->package && (m->romfs || dir_exists(dir)) && modrt_dev_mode()) m->hot_watch = 1;
+        }
+        if (!again) hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s%s", m->name, m->files, m->replaced, m->added,
+                m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "", m->patch_files ? ", typed patches" : "");
+    }
+    merge_archives();   /* (before the size table: the archives made are what it sizes) */
+    {   /* (longshot) the members the mods put into archives by their path, into the archives the layers serve (romfs_merge.h) */
+        const char **names = (const char **)malloc(sizeof *names * (size_t)nmods);
+        for (int i = 0; names && i < nmods; i++) names[i] = mods[i].name;
+        if (names) romfs_merge(hos_romfs_dir, names, nmods, merge_base_file);
+        free(names);
+        for (int i = 0; i < nmods; i++) mods[i].parts = *romfs_merge_count(i);   /* (kept with the mod: the tab moves it) */
+    }
+}
+
+static char hot_game_dir[MAX_PATH];
+static void hot_changed(const char *const *roots, int n);
+
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
@@ -2411,43 +2492,12 @@ void hos_mods_init(const char *image_path) {
     resolve_manifests();
     native_start();           /* (native code first: a script may call it from its entry) */
     find_sizes();
-    for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
+    for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled, mods[i].start_index = i;
     start_key = state_key();
     exefs_status(game_dir);   /* (before the files: a mod whose code is not in the game is held back whole, hold_back) */
     hold_back();
-    for (int i = 0; i < nmods; i++) {
-        Mod *m = &mods[i];
-        if (!m->enabled) {
-            hos_log("mods: %s: off (the Mods tab)", m->name);
-            continue;
-        }
-        if (m->held) continue;   /* (hold_back said why) */
-        /* (longshot) its content module (host/modapi/content.c): run, or its plan kept, and its outputs served as its files */
-        char content[MAX_PATH];
-        const int has_content = m->id && modrt_loads(m->id) && modrt_content(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
-        if (has_content) index_content(content, i);
-        if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
-        if (m->romfs) {
-            char dir[MAX_PATH];
-            snprintf(dir, sizeof dir, "%s\\romfs", m->path);
-            m->files += index_romfs(dir, "", 0, i);   /* (+=: its content's files are counted already) */
-        }
-        {   /* (longshot) its typed patches, beside its romfs (a mod is still a folder with romfs, exefs or cheats) */
-            char dir[MAX_PATH];
-            snprintf(dir, sizeof dir, "%s\\patches", m->path);
-            if (dir_exists(dir)) m->patch_files += index_patches(dir, "patches", 0, i);
-        }
-        hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s%s", m->name, m->files, m->replaced, m->added,
-                m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "", m->patch_files ? ", typed patches" : "");
-    }
-    merge_archives();   /* (before the size table: the archives made are what it sizes) */
-    {   /* (longshot) the members the mods put into archives by their path, into the archives the layers serve (romfs_merge.h) */
-        const char **names = (const char **)malloc(sizeof *names * (size_t)nmods);
-        for (int i = 0; names && i < nmods; i++) names[i] = mods[i].name;
-        if (names) romfs_merge(hos_romfs_dir, names, nmods, merge_base_file);
-        free(names);
-        for (int i = 0; i < nmods; i++) mods[i].parts = *romfs_merge_count(i);   /* (kept with the mod: the tab moves it) */
-    }
+    if (modrt_dev_mode()) romfs_counted();   /* (dev mode: the layers may be rebuilt while the game runs, hos_mods_hot) */
+    index_layers(0);
     switch_order();   /* (after the switches are set: two that are on, in another order than the build's) */
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
        Without the game's RomFS to tell its name, the first table a mod has stands for it) */
@@ -2475,6 +2525,9 @@ void hos_mods_init(const char *image_path) {
     modcache_save();   /* (the files hashed at this start, by their size and last write: the next start reads none of them again) */
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, romfs_count());
+    snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
+    for (int i = 0; modrt_dev_mode() && i < nmods; i++)   /* (dev mode: a changed file of theirs rebuilt while the game runs) */
+        if (mods[i].hot_watch) modrt_dev_content(mods[i].path, hot_changed);
     modrt_start();   /* (the scripts of the manifest mods that start, at the next acquire phase; nothing with none) */
 }
 
@@ -2619,11 +2672,17 @@ int hos_mods_count(void) { return nmods; }
 const char *hos_mods_dir(void) { return root_dir; }
 
 /* mod i (the list's order): its name, its two lines, whether it is on; 0 past the end */
+static char edit_lock;   /* (longshot) the Mods tab's thread and longshot/mods setEnabled's (the main thread), and dev mode's
+                            rebuild (the main thread), which counts the mods' files afresh while the tab may read them */
+static void hot_note(Mod *m);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled) {
     if (i < 0 || i >= nmods) return 0;
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
     mods[i].note[0] = 0;   /* (mod_text leaves a note that has nothing to say any more as it was) */
     mod_text(&mods[i]);
     list_note(&mods[i]);
+    hot_note(&mods[i]);
+    __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
     *name = mods[i].name, *detail = mods[i].detail, *note = mods[i].note, *enabled = mods[i].enabled;
     return 1;
 }
@@ -2667,7 +2726,6 @@ static void grants_enable(const char *id) {
    player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks. A script mod
    whose switch takes effect at once (modrt_live: nothing of it is made at the start) is started or stopped at the next
    frame too (modrt_switch) */
-static char edit_lock;   /* (longshot) the Mods tab's thread and longshot/mods setEnabled's (the main thread) */
 static void edit_one(int i, int op);
 void hos_mod_edit(int i, int op) {
     while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
@@ -2874,4 +2932,184 @@ void hos_mods_cheat_set(const char *key, int on) {
     }
     cheat_switches[i].on = on;
     write_state();
+}
+
+/* ---- (longshot) dev mode: the files a start serves, rebuilt while the game runs (Modding API spec 7.6, HOS_MODS_DEV=1)
+
+   host/modapi/dev.c watches the folder of each mod the start serves files of (its romfs, its patches, its content module:
+   hot_watch) and, once one has changed and been quiet, calls hot_changed at the acquire phase, on the main thread. The
+   rebuild walks every mod's folders again (index_layers(1)) into a new table of the layers (romfs_build_begin): what is
+   the same as before is found made in modcache/ and read for nothing (its key is its inputs' sizes, last writes and
+   hashes), so only what a change touches is made again: the merged or patched file of that path, the pack its member goes
+   into, a content module's outputs when its scripts changed. Each path whose served file differs is checked against the
+   resource size table the game read at the start (it reads it once): one that needs a larger entry keeps its old bytes
+   (romfs_build_keep) until the next start, which makes the table again; the others are served anew. The table is then
+   published whole (romfs_build_publish): the next open of a changed path gets its new file, an open file keeps the old
+   one (a made file is named by its content, so the old one is still there), and what the game has loaded stays loaded
+   until it loads it again ("applies on next load"). With the list's order or a layer's switch changed since the start,
+   nothing is rebuilt: the layers are the start's, and the change waits for the next start. Without dev mode nothing here
+   runs: no folder is watched, and romfs_build_begin refuses */
+
+static uint8_t *hot_served_raw;   /* the size table the game was served at the start, decompressed */
+static size_t hot_served_n;
+static Restbl *hot_base;          /* the game's own table */
+static int hot_tables_read;
+
+static void hot_tables(void) {
+    if (hot_tables_read) return;
+    hot_tables_read = 1;
+    if (!sizes_rel[0] || !hos_romfs_dir) return;
+    char game[MAX_PATH], prompts[MAX_PATH];
+    snprintf(game, sizeof game, "%s/%s", hos_romfs_dir, sizes_rel);
+    snprintf(prompts, sizeof prompts, "%sprompts/rsizetable.zs", hot_game_dir);
+    size_t n = 0;
+    uint8_t *raw = hos_zs_read(game, &n, 64u << 20);
+    hot_base = raw ? restbl_parse(raw, n) : NULL;
+    free(raw);
+    /* (what the start served: the table made of the final files; else a mod's own (host/prompts.c merges the prompts' few
+       entries into it); else the prompts' copy, or the game's) */
+    const char *served = sizes_merged ? sizes_served : sizes_fallback[0] ? sizes_fallback
+                       : GetFileAttributesA(prompts) != INVALID_FILE_ATTRIBUTES ? prompts : game;
+    hot_served_raw = hos_zs_read(served, &hot_served_n, 64u << 20);
+}
+
+/* 1 when the table the game read at the start holds what e (a path of the new table) needs: its own entry, and a pack's
+   members' */
+static int hot_fits(const RomfsPath *e) {
+    if (e->is_dir || (!romfs_top(e) && !e->made)) return 1;
+    hot_tables();
+    if (!hot_base || !hot_served_raw) return 1;   /* (no table read at the start: as fit_sizes, nothing to keep to) */
+    Restbl *probe = restbl_parse(hot_served_raw, hot_served_n);
+    if (!probe) return 1;
+    int lines = 0, estimated = 0, members = 0, packs = 0, bad = 0;
+    int64_t ns = 0;
+    SizeTally st = {&lines, &estimated, &members, &packs, &bad, &ns};
+    const int own = size_entry(e, hot_base, probe, &st);
+    restbl_free(probe);
+    return !own && !members;
+}
+
+typedef struct { char *key, *rel; int gone; } HotChange;
+typedef struct { HotChange *v; int n, cap; } HotChanges;
+static void hot_change(const char *key, const char *rel, const char *was, const char *now, int is_dir, void *ctx) {
+    (void)was, (void)is_dir;
+    HotChanges *c = (HotChanges *)ctx;
+    if (c->n == c->cap) {
+        const int cap = c->cap ? c->cap * 2 : 16;
+        HotChange *grown = (HotChange *)realloc(c->v, sizeof *grown * (size_t)cap);
+        if (!grown) return;
+        c->v = grown, c->cap = cap;
+    }
+    c->v[c->n].key = _strdup(key), c->v[c->n].rel = _strdup(rel), c->v[c->n].gone = !now;
+    if (c->v[c->n].key && c->v[c->n].rel) c->n++;
+    else free(c->v[c->n].key), free(c->v[c->n].rel);
+}
+
+/* the layers are the start's: every mod in its place, and every one that is not a live script mod switched as then */
+static int layers_as_started(void) {
+    for (int i = 0; i < nmods; i++) {
+        if (mods[i].start_index != i) return 0;
+        if (mods[i].enabled != mods[i].start_enabled && !(mods[i].id && modrt_live(mods[i].id))) return 0;
+    }
+    return 1;
+}
+
+#define HOT_LINES 16
+static int hot_same(const char *a, const char *b) {   /* (two host paths, '\' and '/' alike: dev.c hands them with '/') */
+    for (;; a++, b++) {
+        const char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
+#ifdef _WIN32
+        if (tolower((unsigned char)x) != tolower((unsigned char)y)) return 0;
+#else
+        if (x != y) return 0;
+#endif
+        if (!x) return 1;
+    }
+}
+int hos_mods_hot(const char *const *roots, int n) {
+    if (!modrt_dev_mode()) return -1;
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    uint8_t *trig = (uint8_t *)calloc((size_t)nmods + 1, 1);
+    char names[512] = "";
+    size_t nk = 0;
+    for (int i = 0; trig && i < nmods; i++)
+        for (int r = 0; r < n && !trig[i]; r++)
+            if (mods[i].hot_watch && hot_same(mods[i].path, roots[r])) {
+                trig[i] = 1;
+                nk += (size_t)snprintf(names + nk, nk < sizeof names ? sizeof names - nk : 0, "%s%s", nk ? ", " : "", mods[i].name);
+                nk = nk < sizeof names ? nk : sizeof names - 1;
+            }
+    int result = -1;
+    if (!trig) {
+    } else if (!layers_as_started()) {
+        for (int i = 0; i < nmods; i++)
+            if (trig[i]) mods[i].hot_later = 1;
+        hos_log("mods: dev mode: %s: files changed, but the Mods tab's order or switches changed since the start: they apply "
+                "at the next start", names[0] ? names : "a mod");
+    } else if (!romfs_build_begin()) {
+        hos_log("mods: dev mode: %s: files changed, and the layers cannot be rebuilt now: they apply at the next start",
+                names[0] ? names : "a mod");
+    } else {
+        const int64_t t0 = hos_now_ns();
+        hot_rebuild = 1;
+        index_layers(1);
+        hot_rebuild = 0;
+        HotChanges ch = {NULL, 0, 0};
+        romfs_build_changes(hot_change, &ch);
+        int served = 0, held = 0;
+        for (int k = 0; k < ch.n; k++) {
+            const RomfsPath *e = ch.v[k].gone ? NULL : romfs_find(ch.v[k].key);
+            if (e && !hot_fits(e)) {
+                romfs_build_keep(ch.v[k].key);
+                if (held++ < HOT_LINES)
+                    hos_log("mods: dev mode: %s changed, and needs a larger entry in the resource size table than the game "
+                            "read at the start: its old bytes are served until the next start", ch.v[k].rel);
+                continue;
+            }
+            if (served++ < HOT_LINES)
+                hos_log("mods: dev mode: %s changed: %s from its next load", ch.v[k].rel,
+                        e && !e->is_dir && (romfs_top(e) || e->made) ? "served anew" : "the game's own file");
+        }
+        if (served + held > HOT_LINES) hos_log("mods: dev mode: and %d more paths changed", served + held - HOT_LINES);
+        romfs_build_publish();   /* (the old table freed once no open holds it) */
+        modcache_save();
+        for (int i = 0; i < nmods; i++)
+            if (trig[i]) mods[i].hot_served = served, mods[i].hot_held = held, mods[i].hot_later = 0;
+        hos_log("mods: dev mode: %s: rebuilt while the game runs, %d paths served anew from their next load, %d held to the "
+                "next start, %.0f ms", names[0] ? names : "a mod", served, held, (hos_now_ns() - t0) / 1e6);
+        for (int k = 0; k < ch.n; k++) free(ch.v[k].key), free(ch.v[k].rel);
+        free(ch.v);
+        result = served;
+    }
+    free(trig);
+    __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
+    return result;
+}
+static void hot_changed(const char *const *roots, int n) { hos_mods_hot(roots, n); }
+
+int hos_mods_hot_folder(int i, const char **path) {
+    for (int k = 0; k < nmods; k++)
+        if (mods[k].hot_watch && !i--) {
+            *path = mods[k].path;
+            return 1;
+        }
+    return 0;
+}
+
+/* (under edit_lock) the Mods tab's line of dev mode's last rebuild for m */
+static void hot_note(Mod *m) {
+    if (!m->hot_served && !m->hot_held && !m->hot_later) return;
+    size_t k = strlen(m->note);
+    char *d = m->note;
+    const size_t dn = sizeof m->note;
+#define ADD(...) (k += (size_t)snprintf(d + k, k < dn ? dn - k : 0, __VA_ARGS__), k = k < dn ? k : dn - 1)
+    if (m->hot_later) ADD("%sIts files changed (dev mode): the list changed since the start, so they apply at the next start.",
+                          k ? " " : "");
+    if (m->hot_served)
+        ADD("%sIts files changed (dev mode): %d changed path%s, applies on next load (re-enter the area; what the game has "
+            "loaded keeps its old bytes until it loads it again).", k ? " " : "", m->hot_served, m->hot_served == 1 ? "" : "s");
+    if (m->hot_held)
+        ADD("%s%d changed path%s need%s a larger resource size table entry than the game read at the start: the old bytes stay "
+            "until a restart.", k ? " " : "", m->hot_held, m->hot_held == 1 ? "" : "s", m->hot_held == 1 ? "s" : "");
+#undef ADD
 }

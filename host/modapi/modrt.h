@@ -141,6 +141,19 @@ int modrt_upscale_match(const ModRtUpscale *u, const char *file, const char *nam
    module failed (logged). romfs_dir: the game's RomFS (its text archives and tables are named by the outputs) */
 int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap);
 
+/* (longshot) Dev mode's rebuild (host/mods.c hos_mods_hot): the content stage run again for a mod whose files changed while
+   the game runs, as modrt_content, for a mod that loads at this start and was granted content.add, whatever its runtime
+   does now; its declarations replace the start's (modrt_content_resolve) */
+int modrt_content_again(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap);
+
+/* (longshot) Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c): 1 when it is on */
+int modrt_dev_mode(void);
+/* (longshot) In dev mode, the folder root of a mod whose files the start serves (its romfs, patches, content module)
+   watched: once a walk finds it changed and it has been quiet 0.3 s, changed(roots, n) is called with every folder due, at
+   the acquire phase on the main thread. Nothing without dev mode */
+typedef void ModRtFilesChanged(const char *const *roots, int n);
+void modrt_dev_content(const char *root, ModRtFilesChanged *changed);
+
 /* A mod's content by its id, "owner/name:id" (":id" for the caller's own), as its game name: 1 with it in out, 0 when no
    mod that loads declared it (items.grant, items.held and actors.list take either) */
 int modrt_content_resolve(const char *caller, const char *ref, size_t len, char *out, size_t cap);

@@ -13,9 +13,39 @@
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);   /* prompts.c: the button prompts */
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap);     /* texts.c: the texts' PC wording */
 
-/* ---- the layers: an open-addressed table of paths, by their key */
-static RomfsPath *slots;
-static size_t slots_cap, slots_used;
+/* ---- the layers: an open-addressed table of paths, by their key.
+
+   Two tables, which are one outside a dev-mode rebuild: the builder's (`build`, written by hos_mods_init and by a rebuild,
+   host/mods.c hos_mods_hot, on one thread) and the readers' (`live`: nn_fs.c's opens, on the game's threads), which is
+   never written once it is live. A rebuild makes a new table (romfs_build_begin), and publishes it in the old one's place
+   with one atomic exchange (romfs_build_publish); the old one is retired and freed once no reader can hold it. A reader
+   counts itself in and out (live_readers), and a retired table is freed once that count has been seen at 0 after the
+   exchange: every reader that could have loaded the old pointer has left by then, and every later one loads the new one
+   (the argument of host/game/sites.h's hos_table_publish, docs/dev/reference/hooks.md#when-a-replaced-table-is-freed).
+   Without dev mode no table is ever replaced, and a reader counts nothing: `counted` stays 0 (parity gate 5) */
+typedef struct {
+    RomfsPath *slots;
+    size_t cap, used;
+} RomfsTable;
+static RomfsTable first;                    /* (the start's) */
+static RomfsTable *build = &first;
+static RomfsTable *live = &first;           /* (exchanged with __atomic once counted) */
+static volatile uint32_t live_readers;
+static int counted;                         /* (set before the game's first open, never cleared: romfs_counted) */
+#define RETIRED_MAX 16
+static RomfsTable *retired[RETIRED_MAX];    /* (the builder's thread's alone: publish and reclaim) */
+static int nretired;
+
+/* the live table, counted in (the count first, then the pointer, both sequentially consistent, as the exchange and the
+   reclaim's look at the count are) */
+static const RomfsTable *enter(void) {
+    if (!counted) return live;
+    __atomic_add_fetch(&live_readers, 1, __ATOMIC_SEQ_CST);
+    return __atomic_load_n(&live, __ATOMIC_SEQ_CST);
+}
+static void leave(void) {
+    if (counted) __atomic_sub_fetch(&live_readers, 1, __ATOMIC_RELEASE);
+}
 
 static uint64_t key_hash(const char *s) {
     uint64_t h = 0xcbf29ce484222325ull;
@@ -34,36 +64,38 @@ void romfs_key(const char *rel, char *out, size_t cap) {
     for (char *s = out; *s; s++) *s = *s == '\\' ? '/' : (char)tolower((unsigned char)*s);
 }
 
-RomfsPath *romfs_find(const char *key) {
-    if (!slots_cap) return NULL;
-    for (size_t i = key_hash(key) & (slots_cap - 1);; i = (i + 1) & (slots_cap - 1)) {
-        if (!slots[i].key) return NULL;
-        if (!strcmp(slots[i].key, key)) return &slots[i];
+static RomfsPath *find_in(const RomfsTable *t, const char *key) {
+    if (!t->cap) return NULL;
+    for (size_t i = key_hash(key) & (t->cap - 1);; i = (i + 1) & (t->cap - 1)) {
+        if (!t->slots[i].key) return NULL;
+        if (!strcmp(t->slots[i].key, key)) return &t->slots[i];
     }
 }
+RomfsPath *romfs_find(const char *key) { return find_in(build, key); }
 
-/* key's slot, added (with no copy) when it has none; NULL out of memory */
+/* key's slot in the builder's table, added (with no copy) when it has none; NULL out of memory */
 static RomfsPath *slot_of(const char *key) {
-    if ((slots_used + 1) * 2 > slots_cap) {   /* (grow: rehash) */
-        const size_t cap = slots_cap ? slots_cap * 2 : 1024;
+    RomfsTable *t = build;
+    if ((t->used + 1) * 2 > t->cap) {   /* (grow: rehash) */
+        const size_t cap = t->cap ? t->cap * 2 : 1024;
         RomfsPath *grown = (RomfsPath *)calloc(cap, sizeof *grown);
         if (!grown) return NULL;
-        for (size_t i = 0; i < slots_cap; i++)
-            if (slots[i].key) {
-                size_t j = key_hash(slots[i].key) & (cap - 1);
+        for (size_t i = 0; i < t->cap; i++)
+            if (t->slots[i].key) {
+                size_t j = key_hash(t->slots[i].key) & (cap - 1);
                 while (grown[j].key) j = (j + 1) & (cap - 1);
-                grown[j] = slots[i];
+                grown[j] = t->slots[i];
             }
-        free(slots);
-        slots = grown, slots_cap = cap;
+        free(t->slots);
+        t->slots = grown, t->cap = cap;
     }
-    size_t i = key_hash(key) & (slots_cap - 1);
-    while (slots[i].key && strcmp(slots[i].key, key)) i = (i + 1) & (slots_cap - 1);
-    if (!slots[i].key) {
-        if (!(slots[i].key = dup_str(key))) return NULL;
-        slots_used++;
+    size_t i = key_hash(key) & (t->cap - 1);
+    while (t->slots[i].key && strcmp(t->slots[i].key, key)) i = (i + 1) & (t->cap - 1);
+    if (!t->slots[i].key) {
+        if (!(t->slots[i].key = dup_str(key))) return NULL;
+        t->used++;
     }
-    return &slots[i];
+    return &t->slots[i];
 }
 
 static void copy_free(RomfsCopy *c) {
@@ -110,9 +142,9 @@ RomfsPath *romfs_path(const char *key, const char *rel) {
     return p;
 }
 
-size_t romfs_slots(void) { return slots_cap; }
-RomfsPath *romfs_slot(size_t i) { return i < slots_cap && slots[i].key ? &slots[i] : NULL; }
-size_t romfs_count(void) { return slots_used; }
+size_t romfs_slots(void) { return build->cap; }
+RomfsPath *romfs_slot(size_t i) { return i < build->cap && build->slots[i].key ? &build->slots[i] : NULL; }
+size_t romfs_count(void) { return build->used; }
 
 void romfs_made(RomfsPath *p, const char *host) {
     free(p->made);
@@ -120,12 +152,128 @@ void romfs_made(RomfsPath *p, const char *host) {
 }
 
 void romfs_swap(int a, int b) {
-    for (size_t i = 0; i < slots_cap; i++)
-        for (int k = 0; slots[i].key && k < slots[i].ncopies; k++) {
-            int *l = &slots[i].copies[k].layer;
+    RomfsTable *t = build;   /* (the live one: host/mods.c rebuilds nothing while the list's order is not the start's) */
+    for (size_t i = 0; i < t->cap; i++)
+        for (int k = 0; t->slots[i].key && k < t->slots[i].ncopies; k++) {
+            int *l = &t->slots[i].copies[k].layer;
             *l = *l == a ? b : *l == b ? a : *l;
         }
 }
+
+/* ---- (longshot) a dev-mode rebuild (romfs_layers.h): a new table built, compared with the live one, and published */
+
+static void path_free(RomfsPath *p) {
+    for (int k = 0; k < p->ncopies; k++) copy_free(&p->copies[k]);
+    free(p->copies), free(p->key), free(p->rel), free(p->made);
+    memset(p, 0, sizeof *p);
+}
+static void table_free(RomfsTable *t) {
+    for (size_t i = 0; i < t->cap; i++)
+        if (t->slots[i].key) path_free(&t->slots[i]);
+    free(t->slots);
+    t->slots = NULL, t->cap = t->used = 0;
+    if (t != &first) free(t);
+}
+
+void romfs_counted(void) { counted = 1; }
+
+int romfs_build_begin(void) {
+    if (!counted || build != live) return 0;   /* (without dev mode no table is replaced: readers do not count) */
+    RomfsTable *t = (RomfsTable *)calloc(1, sizeof *t);
+    if (!t) return 0;
+    build = t;
+    return 1;
+}
+
+void romfs_build_abort(void) {
+    if (build == live) return;
+    table_free(build);
+    build = live;
+}
+
+/* what a path serves: the host file (NULL: the game's own), and for a mod's own copy its listing's size and last write (an
+   edit in place keeps the name) */
+typedef struct { const char *host; int is_dir; uint64_t size, mtime; } Served;
+static Served served_of(const RomfsPath *p) {
+    const RomfsCopy *top = p ? romfs_top(p) : NULL;
+    if (!p || (!top && !p->made)) return (Served){NULL, 0, 0, 0};
+    if (p->made) return (Served){p->made, p->is_dir, 0, 0};
+    return (Served){top->host, p->is_dir, top->size, top->mtime};
+}
+static int served_same(Served a, Served b) {
+    if (!a.host || !b.host) return a.host == b.host;
+    return a.is_dir == b.is_dir && !strcmp(a.host, b.host) && a.size == b.size && a.mtime == b.mtime;
+}
+
+int romfs_build_changes(RomfsChange *fn, void *ctx) {
+    if (build == live) return 0;
+    int n = 0;
+    for (size_t i = 0; i < build->cap; i++) {   /* (every path of the new table: changed, or new) */
+        const RomfsPath *p = &build->slots[i];
+        if (!p->key) continue;
+        const RomfsPath *was = find_in(live, p->key);
+        const Served a = served_of(was), b = served_of(p);
+        if (served_same(a, b) || (a.is_dir && b.is_dir)) continue;
+        n++;
+        if (fn) fn(p->key, p->rel ? p->rel : p->key, a.host, b.host, b.is_dir, ctx);
+    }
+    for (size_t i = 0; i < live->cap; i++) {   /* (every path only the old table has: the game's file again) */
+        const RomfsPath *p = &live->slots[i];
+        if (!p->key || find_in(build, p->key)) continue;
+        const Served a = served_of(p);
+        if (!a.host) continue;
+        n++;
+        if (fn) fn(p->key, p->rel ? p->rel : p->key, a.host, NULL, 0, ctx);
+    }
+    return n;
+}
+
+void romfs_build_keep(const char *key) {
+    if (build == live) return;
+    const RomfsPath *was = find_in(live, key);
+    RomfsPath *p = slot_of(key);
+    if (!p) return;
+    for (int k = 0; k < p->ncopies; k++) copy_free(&p->copies[k]);
+    p->ncopies = 0;
+    romfs_made(p, NULL);
+    p->is_dir = 0;
+    if (!was) return;   /* (none before: the game's own file, as a path with no copy and nothing made is) */
+    for (int k = 0; k < was->ncopies; k++) {   /* (the old entry's copies, in their order) */
+        if (p->ncopies == p->cap) {
+            const int cap = p->cap ? p->cap * 2 : 2;
+            RomfsCopy *grown = (RomfsCopy *)realloc(p->copies, sizeof *grown * (size_t)cap);
+            if (!grown) break;
+            p->copies = grown, p->cap = cap;
+        }
+        p->copies[p->ncopies++] = (RomfsCopy){was->copies[k].layer, dup_str(was->copies[k].host), was->copies[k].size,
+                                              was->copies[k].mtime};
+    }
+    romfs_made(p, was->made);
+    p->is_dir = was->is_dir;
+    if (was->rel) {
+        free(p->rel);
+        p->rel = dup_str(was->rel);
+    }
+}
+
+void romfs_reclaim(void) {
+    int kept = 0;
+    for (int i = 0; i < nretired; i++) {
+        /* (seq_cst, as the readers' enter and the publisher's exchange, which come before it on this thread) */
+        if (__atomic_load_n(&live_readers, __ATOMIC_SEQ_CST)) retired[kept++] = retired[i];
+        else table_free(retired[i]);
+    }
+    nretired = kept;
+}
+
+void romfs_build_publish(void) {
+    if (build == live) return;
+    RomfsTable *old = __atomic_exchange_n(&live, build, __ATOMIC_SEQ_CST);
+    if (nretired < RETIRED_MAX) retired[nretired++] = old;   /* (past that the old table stays allocated: never freed early) */
+    romfs_reclaim();
+}
+
+int romfs_retired(void) { return nretired; }
 
 /* ---- paths served a host file whatever the layers have: the size table */
 #define SERVED_MAX 4
@@ -150,7 +298,7 @@ static int served_at(const char *key) {
 }
 
 /* ---- what nn_fs.c and prompts.c ask */
-int hos_romfs_resolve(const char *rel, char *out, size_t cap) {
+static int resolve_in(const RomfsTable *t, const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
     romfs_key(rel, key, sizeof key);
     const int s = served_at(key);
@@ -166,7 +314,7 @@ int hos_romfs_resolve(const char *rel, char *out, size_t cap) {
             hos_log("mods: %s <- %s%s", rel, serve_as[s].host, merged ? " (with the button prompts' sizes merged in)" : "");
         return 1;
     }
-    RomfsPath *p = slots_used ? romfs_find(key) : NULL;
+    RomfsPath *p = t->used ? find_in(t, key) : NULL;
     const RomfsCopy *top = p ? romfs_top(p) : NULL;
     if (!p || p->is_dir || (!top && !p->made))
         return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap);
@@ -181,6 +329,19 @@ int hos_romfs_resolve(const char *rel, char *out, size_t cap) {
     return 1;
 }
 
+int hos_romfs_resolve(const char *rel, char *out, size_t cap) {
+    const RomfsTable *t = enter();
+    const int r = resolve_in(t, rel, out, cap);
+    leave();
+    return r;
+}
+
+const void *romfs_hold(void) { return enter(); }
+int romfs_hold_resolve(const void *held, const char *rel, char *out, size_t cap) {
+    return resolve_in((const RomfsTable *)held, rel, out, cap);
+}
+void romfs_release(void) { leave(); }
+
 int hos_romfs_file(const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
     romfs_key(rel, key, sizeof key);
@@ -190,22 +351,31 @@ int hos_romfs_file(const char *rel, char *out, size_t cap) {
         snprintf(out, cap, "%s", serve_as[s].host);
         return 1;
     }
-    const RomfsPath *p = slots_used ? romfs_find(key) : NULL;
+    const RomfsTable *t = enter();
+    const RomfsPath *p = t->used ? find_in(t, key) : NULL;
     const RomfsCopy *top = p ? romfs_top(p) : NULL;
-    if (!p || p->is_dir || (!top && !p->made)) return 0;
-    snprintf(out, cap, "%s", p->made ? p->made : top->host);
-    return 1;
+    int r = 0;
+    if (p && !p->is_dir && (top || p->made)) {
+        snprintf(out, cap, "%s", p->made ? p->made : top->host);
+        r = 1;
+    }
+    leave();
+    return r;
 }
 
 int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg) {
-    if (!slots_used) return 0;
+    const RomfsTable *t = enter();
+    if (!t->used) {
+        leave();
+        return 0;
+    }
     char prefix[MAX_PATH];
     romfs_key(rel, prefix, sizeof prefix);
     size_t pn = strlen(prefix);
     while (pn && prefix[pn - 1] == '/') prefix[--pn] = 0;
     int n = 0;
-    for (size_t i = 0; i < slots_cap; i++) {
-        const RomfsPath *p = &slots[i];
+    for (size_t i = 0; i < t->cap; i++) {
+        const RomfsPath *p = &t->slots[i];
         const RomfsCopy *top = p->key ? romfs_top(p) : NULL;
         if (!top) continue;   /* (none, or a game file made over: the game's folder lists it) */
         const char *k = p->key;
@@ -217,8 +387,9 @@ int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void 
         char base[MAX_PATH];
         snprintf(base, sizeof base, "%s\\%s", base_dir, real);
         if (GetFileAttributesA(base) != INVALID_FILE_ATTRIBUTES) continue;
-        fn(arg, real, p->is_dir, top->size);
+        fn(arg, real, p->is_dir, top->size);   /* (fn copies what it keeps: the table may be replaced once this returns) */
         n++;
     }
+    leave();
     return n;
 }

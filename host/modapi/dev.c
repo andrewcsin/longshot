@@ -12,11 +12,18 @@
    A folder mod is watched while it runs in dev mode (a package is not: it is unpacked once). One thread, "lsmod-dev",
    walks each watched folder every half second (not node_modules, src, test or names starting with '.': the game loads
    what is built) and keeps a hash of every file's path, size and time of writing; a change is reloaded once the folder has
-   been quiet for 300 ms, so an editor's or a build's several writes make one reload. */
+   been quiet for 300 ms, so an editor's or a build's several writes make one reload.
+
+   (longshot) The same thread walks the folders of the mods whose files the start serves (host/mods.c: a folder mod's
+   romfs/ and patches/, a content module's scripts), all of each folder, up to CONTENT_FILES files. Once one has changed
+   and been quiet as above, the acquire phase (order 30, added with the first such folder) hands the changed folders to
+   host/mods.c's rebuild (hos_mods_hot), on the main thread, which rebuilds the RomFS layers while the game runs: the next
+   open of a changed file gets its new bytes. Without dev mode none is watched, no phase is added. */
 #include <windows.h>   /* (host/posix's on Linux: the thread, the folder walk) */
 
 #include "modrt_internal.h"
 #include "modrt.h"
+#include "game/phases.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +36,7 @@
 #define WALK_DEPTH 12
 #define QUIET_NS 300000000LL     /* a change is reloaded once its folder has been quiet this long */
 #define POLL_MS 500
+#define CONTENT_FILES (1 << 17)  /* (a content folder: a texture mod's romfs holds thousands) */
 
 int modrt_dev_mode(void) {
     static int mode = -1;
@@ -197,6 +205,10 @@ static Watched watched[WATCHED];
 static int nwatched;
 static char wlock;
 static int thread_started;
+static Watched content_watched[WATCHED];   /* (longshot) the folders of mods whose files the start serves: id unused */
+static int ncontent_watched;
+static ModRtFilesChanged *content_changed;  /* host/mods.c hos_mods_hot */
+static int content_phase;
 
 static void wtake(void) { while (__atomic_test_and_set(&wlock, __ATOMIC_ACQUIRE)) {} }
 static void wgive(void) { __atomic_clear(&wlock, __ATOMIC_RELEASE); }
@@ -207,8 +219,8 @@ static void mix(uint64_t *h, const void *p, size_t n) {
 
 /* The folder's files hashed into h, in the order the system lists them (each folder's sorted by the hash being order-free:
    every entry's own hash is added, not mixed in turn) */
-static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *files, const char *entry_top) {
-    if (depth > WALK_DEPTH || *files >= WALK_FILES) return;
+static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *files, const char *entry_top, int limit) {
+    if (depth > WALK_DEPTH || *files >= limit) return;
     char pattern[1100];
     if (snprintf(pattern, sizeof pattern, "%s/*", dir) >= (int)sizeof pattern) return;
     WIN32_FIND_DATAA fd;
@@ -224,7 +236,7 @@ static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *
             snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", n) >= (int)sizeof sub)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(path, sub, depth + 1, h, files, entry_top);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(path, sub, depth + 1, h, files, entry_top, limit);
             continue;
         }
         uint64_t e = 0xcbf29ce484222325ULL;
@@ -234,7 +246,7 @@ static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *
         mix(&e, &fd.ftLastWriteTime, sizeof fd.ftLastWriteTime);
         *h += e;
         ++*files;
-    } while (*files < WALK_FILES && FindNextFileA(f, &fd));
+    } while (*files < limit && FindNextFileA(f, &fd));
     FindClose(f);
 }
 
@@ -263,14 +275,80 @@ static DWORD WINAPI watch_main(void *arg) {
             if (!have) break;
             uint64_t h = 0;
             int files = 0;
-            walk(root, "", 0, &h, &files, top);
+            walk(root, "", 0, &h, &files, top, WALK_FILES);
             wtake();
             for (int k = 0; k < nwatched; k++)   /* (found again by id: the list may have changed during the walk) */
                 if (!strcmp(watched[k].id, id)) watch_saw(&watched[k], h, hos_now_ns());
             wgive();
         }
+        for (int i = 0;; i++) {   /* (longshot) the content folders: the list only grows, at the start */
+            char root[1024];
+            wtake();
+            const int have = i < ncontent_watched;
+            if (have) snprintf(root, sizeof root, "%s", content_watched[i].root);
+            wgive();
+            if (!have) break;
+            uint64_t h = 0;
+            int files = 0;
+            walk(root, "", 0, &h, &files, "", CONTENT_FILES);
+            wtake();
+            watch_saw(&content_watched[i], h, hos_now_ns());
+            wgive();
+        }
     }
     return 0;
+}
+
+static void start_thread(void) {
+    HANDLE t = CreateThread(NULL, 256u << 10, watch_main, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else hos_log_at(MODRT_LOG_WARN, "script runtime: dev mode: the thread that watches the mods' folders could not be "
+                    "made: no mod reloads by itself");
+}
+
+/* (longshot) the acquire phase, main thread: the content folders due handed to host/mods.c, once a frame at most */
+static void content_frame(void *user, uint64_t frame) {
+    (void)user, (void)frame;
+    const int64_t now = hos_now_ns();
+    static char due[WATCHED][1024];
+    const char *roots[WATCHED];
+    int n = 0;
+    wtake();
+    for (int i = 0; i < ncontent_watched; i++) {
+        Watched *w = &content_watched[i];
+        if (!watch_due(w, now)) continue;
+        snprintf(due[n], sizeof due[n], "%s", w->root);
+        roots[n] = due[n], n++;
+        w->changed_at = 0, w->stable = 0;
+    }
+    ModRtFilesChanged *fn = content_changed;
+    wgive();
+    if (n && fn) fn(roots, n);
+}
+
+void modrt_dev_content(const char *root, ModRtFilesChanged *changed) {
+    if (!modrt_dev_mode() || !root || !changed) return;
+    wtake();
+    int at = -1;
+    for (int i = 0; i < ncontent_watched && at < 0; i++)
+        if (!strcmp(content_watched[i].root, root)) at = i;
+    if (at < 0 && ncontent_watched < WATCHED) {
+        Watched *w = &content_watched[ncontent_watched++];
+        memset(w, 0, sizeof *w);
+        snprintf(w->root, sizeof w->root, "%s", root);
+        for (char *c = w->root; *c; c++)
+            if (*c == '\\') *c = '/';
+    }
+    content_changed = changed;
+    const int start = !thread_started, phase = !content_phase;
+    thread_started = 1, content_phase = 1;
+    wgive();
+    if (start) start_thread();
+    /* (order 30: the engine's range, host/game/phases.h; 0 when the phase's table is full: no rebuild, said) */
+    if (phase && !game_phase_add(GAME_PHASE_ACQUIRE, 30, content_frame, NULL))
+        hos_log_at(MODRT_LOG_WARN, "mods: dev mode: no frame phase for the rebuild of changed files: they apply at the next start");
+    if (phase) hos_log_at(MODRT_LOG_INFO, "mods: dev mode: a changed file of a mod's romfs, patches or content module is "
+                          "rebuilt while the game runs, and served from its next load");
 }
 
 void modrt_dev_watch(const char *id, const char *root, const char *entry) {
@@ -295,12 +373,10 @@ void modrt_dev_watch(const char *id, const char *root, const char *entry) {
     const int start = root && !thread_started;
     if (start) thread_started = 1;
     wgive();
-    if (start) {
-        HANDLE t = CreateThread(NULL, 256u << 10, watch_main, NULL, 0, NULL);
-        if (t) CloseHandle(t);
-        else hos_log_at(MODRT_LOG_WARN, "script runtime: dev mode: the thread that watches the mods' folders could not be "
-                        "made: no mod reloads by itself");
-        hos_log_at(MODRT_LOG_INFO, "script runtime: dev mode: a script mod that is a folder reloads when its files change");
+    if (start) start_thread();
+    if (root) {
+        static int said;
+        if (!said) said = 1, hos_log_at(MODRT_LOG_INFO, "script runtime: dev mode: a script mod that is a folder reloads when its files change");
     }
 }
 

@@ -42,11 +42,14 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 
-def lifted_text(missing=None):
-    """A lifted file with the three routines as the lift writes them, as far as the patch reads them"""
+def lifted_text(missing=None, powf_calls=2):
+    """A lifted file with the routines as the lift writes them, as far as the patches read them (f_8003d320 with its first
+    powf_calls powf calls)"""
     fns = "".join("void f_%s(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = c->x[8];\n}\n" % a
                   for a in oot_patches.GLUE_NATIVE if a != missing)
-    return '#include "a64.h"\nvoid f_80000000(Ctx *__restrict A64_NOESC c) {\n}\n' + fns
+    damping = ("void f_8003d320(Ctx *__restrict A64_NOESC c) {\n" +
+               "".join("    %s\n    c->x[8] = c->x[8];\n" % old for old, _ in oot_patches.GLUE_POWF_CALLS[:powf_calls]) + "}\n")
+    return '#include "a64.h"\nvoid f_80000000(Ctx *__restrict A64_NOESC c) {\n}\n' + fns + damping
 
 
 def check_patches():
@@ -72,6 +75,18 @@ def check_patches():
     assert re.search(r"WARNING: the physics glue routine f_80825860 was hooked 0 times", log.getvalue()), log.getvalue()
     assert "f_801c0d7c was hooked" not in log.getvalue()
     print("PASS: nx2/oot_patches.py: report() names a glue routine that was not hooked")
+    memo = out[out.index(oot_patches.GLUE_POWF_HEAD):]
+    for old, site in oot_patches.GLUE_POWF_CALLS:
+        assert old not in memo and memo.count("hos_glue_powf_memo(c, f_85751000, %d);" % site) == 1, site
+    assert counts["glue powf memo"] == 1 and out.count(oot_patches.GLUE_POWF_DECL) == 1
+    assert counts2["glue powf memo"] == 1 and "hos_glue_powf_memo" not in plain
+    short, counts5, _ = oot_patches.patch_file(lifted_text(powf_calls=1), "code_hot.c", True)
+    assert "hos_glue_powf_memo" not in short and counts5["glue powf memo missed"] == 1
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        oot_patches.report(["code_hot.c"], [counts5], True)
+    assert "f_8003d320's powf calls were made memo calls 0 times, not once (a call it needs is not there)" in log.getvalue()
+    print("PASS: nx2/oot_patches.py: f_8003d320's two powf calls made memo calls, both or neither, once, reported when not")
 
 
 # ---- the routines in Python: one rounding of each single operation (exact in double first: 53 >= 2 * 24 + 2) -----------
@@ -427,6 +442,81 @@ static void lifted_aabb(Ctx *c) {
     if (lifted_bad == 2) c->vreg[21][1] ^= 1;
 }
 
+/* ---- the powf memo: stand-ins for the lifted powf. fake: a function of s0, s1 alone (writes s0 and clears v0's other
+   lanes, x8, v2, NZCV; raises IXC). leaky: also copies x5 into x6 (depends on a register that is not an argument).
+   ovf: also raises OFC. With powf_other set, fake's x8 differs (check mode must see it) */
+static int powf_calls, powf_other;
+static void fake_powf(Ctx *c) {
+    powf_calls++;
+    float a, b;
+    memcpy(&a, c->vreg[0], 4), memcpy(&b, c->vreg[1], 4);
+    const float r = a * b + 0.25f;
+    c->vreg[0][0] = 0, c->vreg[0][1] = 0;
+    memcpy(c->vreg[0], &r, 4);
+    c->x[8] = (c->vreg[1][0] & 0xffffffffu) * 3 + (uint64_t)powf_other;
+    c->vreg[2][0] = 0x1234, c->vreg[2][1] = 0;
+    c->n = 0, c->z = 1, c->c = 1, c->v = 0;
+    c->fpsr |= 0x10;
+}
+static void leaky_powf(Ctx *c) { fake_powf(c), c->x[6] = c->x[5]; }
+static void ovf_powf(Ctx *c) { fake_powf(c), c->fpsr |= 0x4; }
+static void powf_ctx(Ctx *c, float a, float b, uint64_t seed) {
+    ctx(c, 0, 0x10);
+    for (int r = 0; r < 32; r++) c->x[r] ^= seed * (uint64_t)(r + 3), c->vreg[r][0] ^= seed, c->vreg[r][1] ^= seed * 7;
+    c->x[31] = 0x8000;
+    c->n = (uint8_t)(seed & 1), c->z = (uint8_t)(seed >> 1 & 1);
+    c->vreg[0][0] = (c->vreg[0][0] & ~0xffffffffull), c->vreg[1][0] = (c->vreg[1][0] & ~0xffffffffull);
+    memcpy(c->vreg[0], &a, 4), memcpy(c->vreg[1], &b, 4);
+}
+/* the memo call against the stand-in run straight on a copy: 1 when the contexts are the same */
+static int powf_same(Ctx *c, A64Fn fn, int site) {
+    Ctx want = *c;
+    const int keep = powf_calls;
+    fn(&want);
+    powf_calls = keep;
+    hos_glue_powf_memo(c, fn, site);
+    return !memcmp(c, &want, sizeof want);
+}
+
+static void run_powf(int mode_on) {
+    Ctx c;
+    powf_ctx(&c, 0.95f, 1.3f, 1);
+    if (!mode_on) {
+        CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 1);
+        powf_ctx(&c, 0.95f, 1.3f, 2);
+        CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 2);
+        puts("PASS: off: the powf calls run as lifted");
+        return;
+    }
+    CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 3);   /* (the fill: the call and its two pattern copies) */
+    for (uint64_t k = 2; k < 6; k++) {
+        powf_ctx(&c, 0.95f, 1.3f, k);
+        CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 3);   /* (replays, whatever the other registers hold) */
+    }
+    powf_ctx(&c, 0.95f, 1.3f, 9);
+    CHECK(powf_same(&c, fake_powf, 1) && powf_calls == 6);   /* (the other site has its own memo) */
+    powf_ctx(&c, 0.95f, 1.0f, 9);
+    CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 7);   /* (y = 1: straight to powf) */
+    powf_ctx(&c, 0.95f, 1.3f, 9);
+    c.fpsr = 0;
+    CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 8);   /* (IXC clear: straight to powf) */
+    powf_ctx(&c, 0.95f, 1.3f, 9);
+    c.fpcr = 1u << 22;
+    CHECK(powf_same(&c, fake_powf, 0) && powf_calls == 11);  /* (another FPCR: a new key) */
+    powf_ctx(&c, 0.9f, 1.3f, 10);
+    CHECK(powf_same(&c, leaky_powf, 0) && powf_calls == 14);
+    powf_ctx(&c, 0.9f, 1.3f, 11);
+    CHECK(powf_same(&c, leaky_powf, 0) && powf_calls == 15);   /* (depends on x5: not memoised, runs) */
+    powf_ctx(&c, 0.8f, 1.3f, 12);
+    CHECK(powf_same(&c, ovf_powf, 0) && powf_calls == 18);
+    powf_ctx(&c, 0.8f, 1.3f, 13);
+    CHECK(powf_same(&c, ovf_powf, 0) && powf_calls == 19);   /* (raises a flag but IXC: not memoised, runs) */
+    glue_flush();
+    CHECK(glue_total[K_POWF0][S_NATIVE] == 4 && glue_total[K_POWF0][S_GATE] == 1 && glue_total[K_POWF0][S_VALUES] == 4);
+    puts("PASS: on: a powf call replayed exactly after its fill; y = 1, IXC clear, another FPCR, a register dependence or a "
+         "raised flag run as lifted");
+}
+
 static void run_check(void) {
     Ctx c;
     for (int i = 0; i < 4; i++) {
@@ -459,6 +549,18 @@ static void run_check(void) {
     glue_flush();
     CHECK(logged_lines == 1 && strstr(last_line, "quat f_801c0d7c: calls 7 (native 6") && strstr(last_line, "MISMATCHES in all 2"));
     puts("PASS: check: the oot: glue line, every 10 s, with each routine's counts and the mismatches");
+    Ctx p;
+    powf_ctx(&p, 0.95f, 1.3f, 1);
+    hos_glue_powf_memo(&p, fake_powf, 0);
+    powf_ctx(&p, 0.95f, 1.3f, 2);
+    CHECK(powf_same(&p, fake_powf, 0) && powf_calls == 4);   /* (check: the replay and the real call, the real one kept) */
+    powf_other = 1;
+    powf_ctx(&p, 0.95f, 1.3f, 3);
+    CHECK(powf_same(&p, fake_powf, 0));
+    powf_other = 0;
+    glue_flush();
+    CHECK(glue_total[K_POWF0][S_CHECKED] == 2 && glue_total[K_POWF0][S_MISMATCH] == 1);
+    puts("PASS: check: a powf replay compared with the call itself, a difference counted");
 }
 
 int main(int argc, char **argv) {
@@ -469,6 +571,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
     else run_check();
+    if (strcmp(mode, "check")) run_powf(!strcmp(mode, "on"));
     return 0;
 }
 '''

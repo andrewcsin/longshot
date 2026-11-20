@@ -1,7 +1,8 @@
 /* (longshot) HOS_NATIVE_GLUE: leaf routines of the game's physics glue (its own side of Havok) on host code, bit for bit.
    Off by default.
 
-   The routines (the kernels are host/glue_kernels.c, which says what each computes and the proof rule):
+   The routines (the kernels are host/glue_kernels.c, which says what each computes and the proof rule), and f_8003d320's
+   two powf calls, which give the same answer again (the memo at the end of this file):
      quat   f_801c0d7c  a rotation matrix to a normalised quaternion (called from Havok cloth and the cloth jobs)
      quat2  f_804f8990  the same routine, a byte-for-byte copy elsewhere in the image (the same kernel)
      aabb   f_80825860  a box under a transform, rounded outwards in double
@@ -50,8 +51,9 @@ static int glue_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_QUAT, K_QUAT2, K_AABB, K_QST, K_COUNT };
-static const char *const glue_name[K_COUNT] = {"quat f_801c0d7c", "quat2 f_804f8990", "aabb f_80825860", "qst f_80171890"};
+enum { K_QUAT, K_QUAT2, K_AABB, K_QST, K_POWF0, K_POWF1, K_COUNT };
+static const char *const glue_name[K_COUNT] = {"quat f_801c0d7c", "quat2 f_804f8990", "aabb f_80825860", "qst f_80171890",
+                                               "powf at 0x8003d8cc", "powf at 0x8003d8e0"};
 enum { S_CALLS, S_NATIVE, S_GATE, S_RANGE, S_VALUES, S_CHECKED, S_UNCHECKED, S_FLAGS, S_MISMATCH, S_COUNT };
 static long glue_total[K_COUNT][S_COUNT];
 static _Thread_local long glue_local[K_COUNT][S_COUNT];
@@ -252,3 +254,147 @@ int hos_glue_801c0d7c(Ctx *c, A64Fn lifted) { return glue_hook(K_QUAT, quat1_ans
 int hos_glue_804f8990(Ctx *c, A64Fn lifted) { return glue_hook(K_QUAT2, quat2_answer, c, lifted); }
 int hos_glue_80825860(Ctx *c, A64Fn lifted) { return glue_hook(K_AABB, aabb_answer, c, lifted); }
 int hos_glue_80171890(Ctx *c, A64Fn lifted) { return glue_hook(K_QST, qst_answer, c, lifted); }
+
+/* ---- f_8003d320's two powf calls: the same answer again ------------------------------------------------------------------
+   f_8003d320 is the game's per-particle damping after its cloth wind callback: for each particle it calls powf twice, as
+   powf(1 - k, 60 dt) at 0x8003d8cc and powf(1 + c s12, 60 dt) at 0x8003d8e0, where k, dt and c are the same for every
+   particle of the call and s12 is 0 unless the cloth's mode bits are 0x60 (then the second argument varies). Those calls
+   were 0.82 % of all game code in the Market profile. nx2/oot_patches.py (patch_glue_powf) makes each call
+   `hos_glue_powf_memo(c, f_85751000, site)`.
+
+   What a call of the lifted powf does to the context depends only on s0, s1 and FPCR (its arguments and the float mode;
+   it saves and restores the callee-saved registers it uses). So a call with the same three as the thread's last call at
+   that site leaves the same bytes in every register it writes, and leaves the others alone: the memo replays exactly
+   that. Which bytes it writes is measured, not assumed, on the call that fills the memo: the lifted powf is run on the
+   real context and on two copies whose every register but s0, s1 and SP holds a pattern and its complement (FPSR = IXC
+   only, FPCR as called). A byte is written when either copy's byte changed; it must then be the same in both copies
+   and in the real call, and every byte neither copy changed must be unchanged in the real call too; SP, FPCR, PC and
+   the rest of the context must not move; and no FPSR flag but IXC may be raised. Otherwise that key is not memoised
+   and every such call runs as lifted. A replay needs FPSR.IXC set (so the IXC powf raises changes nothing). The
+   raised-flags rule also keeps out every call on powf's error paths (overflow, underflow, invalid: the ones that would
+   set errno), so the memo never skips a memory write but powf's own stack frame below SP, which is dead once it has
+   returned (as the particle kernels leave theirs, vfx-rewrite.md). */
+#define GLUE_POWF_SITES 2
+#define GLUE_REG_WORDS 96   /* x0..x30 (31), v0..v31 (64), NZCV (1) */
+typedef struct GluePowfMemo {
+    int state;   /* 0 empty, 1 cached, 2 this key does not qualify */
+    uint32_t a, b;
+    uint64_t fpcr;
+    int n;                                        /* words written */
+    uint16_t at[GLUE_REG_WORDS];
+    uint64_t mask[GLUE_REG_WORDS], val[GLUE_REG_WORDS];
+} GluePowfMemo;
+static _Thread_local GluePowfMemo glue_powf[GLUE_POWF_SITES];
+
+static inline uint64_t *glue_word(Ctx *c, int i, uint64_t *tmp) {
+    if (i < 31) return &c->x[i];
+    if (i < 95) return &c->vreg[(i - 31) >> 1][(i - 31) & 1];
+    *tmp = (uint64_t)c->n | (uint64_t)c->z << 8 | (uint64_t)c->c << 16 | (uint64_t)c->v << 24;
+    return tmp;
+}
+static inline void glue_set_nzcv(Ctx *c, uint64_t w) {
+    c->n = (uint8_t)w, c->z = (uint8_t)(w >> 8), c->c = (uint8_t)(w >> 16), c->v = (uint8_t)(w >> 24);
+}
+static inline uint64_t glue_bytes_differ(uint64_t a, uint64_t b) {   /* 0xff in each byte where a and b differ */
+    uint64_t d = a ^ b, m = 0;
+    for (int k = 0; k < 8; k++)
+        if ((d >> (8 * k)) & 0xff) m |= 0xffull << (8 * k);
+    return m;
+}
+static void glue_poison(Ctx *c, uint64_t p) {   /* every register but s0, s1 (the arguments) and SP */
+    for (int r = 0; r < 31; r++) c->x[r] = p ^ (0x0101010101010101ull * (uint64_t)r);
+    for (int r = 0; r < 32; r++) {
+        const uint64_t lo = p ^ (0x0202020202020202ull * (uint64_t)r), hi = ~lo;
+        c->vreg[r][0] = r < 2 ? (c->vreg[r][0] & 0xffffffffull) | (lo & ~0xffffffffull) : lo;
+        c->vreg[r][1] = hi;
+    }
+    const uint8_t f = (uint8_t)(p & 1);
+    c->n = c->z = c->c = c->v = f;
+    c->fpsr = 0x10;
+}
+
+/* the memo's fill: the real call on c, the two pattern copies, the rules above. 1: memoised */
+static int glue_powf_fill(GluePowfMemo *m, Ctx *c, A64Fn powf) {
+    Ctx pre = *c, a = *c, b = *c;
+    glue_poison(&a, 0x5a3cc3a5f00f6996ull), glue_poison(&b, ~0x5a3cc3a5f00f6996ull);
+    Ctx pa = a, pb = b;
+    powf(c);
+    powf(&a);
+    powf(&b);
+    m->n = 0;
+    int ok = c->x[31] == pre.x[31] && a.x[31] == pa.x[31] && b.x[31] == pb.x[31] && c->fpcr == pre.fpcr && a.fpcr == pa.fpcr &&
+             b.fpcr == pb.fpcr && c->pc == pre.pc && a.pc == pa.pc && b.pc == pb.pc && c->halted == pre.halted &&
+             a.fpsr == 0x10 && b.fpsr == 0x10 && (pre.fpsr & 0x10) && c->fpsr == pre.fpsr;
+    for (int i = 0; ok && i < GLUE_REG_WORDS; i++) {
+        uint64_t t[5];
+        const uint64_t ra = *glue_word(&pa, i, &t[0]), oa = *glue_word(&a, i, &t[1]), rb = *glue_word(&pb, i, &t[2]),
+                       ob = *glue_word(&b, i, &t[3]), rr = *glue_word(&pre, i, &t[4]);
+        uint64_t t5;
+        const uint64_t orr = *glue_word(c, i, &t5);
+        const uint64_t w = glue_bytes_differ(ra, oa) | glue_bytes_differ(rb, ob);
+        if (((oa ^ ob) & w) || ((orr ^ oa) & w) || ((orr ^ rr) & ~w)) ok = 0;
+        else if (w) m->at[m->n] = (uint16_t)i, m->mask[m->n] = w, m->val[m->n] = oa & w, m->n++;
+    }
+    m->state = ok ? 1 : 2;
+    return ok;
+}
+
+static inline void glue_powf_replay(const GluePowfMemo *m, Ctx *c) {
+    for (int j = 0; j < m->n; j++) {
+        const int i = m->at[j];
+        if (i < 95) {
+            uint64_t *w = i < 31 ? &c->x[i] : &c->vreg[(i - 31) >> 1][(i - 31) & 1];
+            *w = (*w & ~m->mask[j]) | m->val[j];
+        } else {
+            uint64_t t;
+            const uint64_t w = *glue_word(c, i, &t);
+            glue_set_nzcv(c, (w & ~m->mask[j]) | m->val[j]);
+        }
+    }
+}
+
+/* "c->x[30] = 0x8003d8d0ULL; hos_glue_powf_memo(c, f_85751000, 0);" in place of the call (and site 1 at 0x8003d8e4) */
+void hos_glue_powf_memo(Ctx *c, A64Fn powf, int site) {
+    const int k = site ? K_POWF1 : K_POWF0;
+    int mode = __atomic_load_n(&glue_mode_now, __ATOMIC_RELAXED);
+    if (__builtin_expect(mode < 0, 0)) mode = glue_mode();
+    /* (y = 1, the exact 60 FPS step: the game's powf returns x at its entry, cheaper than a replay; not counted) */
+    if (mode == GLUE_OFF || glue_inside || (unsigned)site >= GLUE_POWF_SITES || (uint32_t)c->vreg[1][0] == 0x3f800000u) {
+        powf(c);
+        return;
+    }
+    GluePowfMemo *m = &glue_powf[site];
+    const uint32_t a = (uint32_t)c->vreg[0][0], b = (uint32_t)c->vreg[1][0];
+    glue_count(k, S_CALLS);
+    const int same = m->state && m->a == a && m->b == b && m->fpcr == c->fpcr;
+    if (!(c->fpsr & 0x10)) {   /* (a replay needs IXC set) */
+        glue_count(k, S_GATE);
+        powf(c);
+    } else if (!same) {   /* (a new key: fill) */
+        m->a = a, m->b = b, m->fpcr = c->fpcr;
+        glue_inside = 1;
+        if (!glue_powf_fill(m, c, powf)) glue_count(k, S_VALUES);
+        glue_inside = 0;
+    } else if (m->state != 1) {
+        glue_count(k, S_VALUES);
+        powf(c);
+    } else if (mode == GLUE_CHECK) {
+        Ctx want = *c;
+        glue_powf_replay(m, &want);
+        glue_inside = 1;
+        powf(c);
+        glue_inside = 0;
+        glue_count(k, S_NATIVE), glue_count(k, S_CHECKED);
+        char what[160] = "";
+        if (glue_ctx_diff(&want, c, what, sizeof what)) {   /* (NZCV too: the replay writes the lift's own) */
+            __atomic_fetch_add(&glue_total[k][S_MISMATCH], 1, __ATOMIC_RELAXED);
+            int no = 0;
+            if (__atomic_compare_exchange_n(&glue_reported, &no, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                hos_log("oot: glue: MISMATCH (the first) in %s: %s", glue_name[k], what);
+        }
+    } else {
+        glue_powf_replay(m, c);
+        glue_count(k, S_NATIVE);
+    }
+    glue_call_done();
+}

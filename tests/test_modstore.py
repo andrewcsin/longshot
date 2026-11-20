@@ -83,7 +83,8 @@ def check_limits(c):
            "#define LSAPI_VALUE_DEPTH %d " % schema["value"]["depth"] in header and
            "#define LSAPI_VALUE_BYTES %d " % schema["value"]["bytes"] in header)
     for scope, quota in (("global", 16777216), ("profile", 4194304), ("save", 4194304)):
-        doc = (ROOT / "modapi/schema/storage.%s.toml" % scope).read_text(encoding="utf-8")
+        doc = (ROOT / ("modapi/schema/storage.%s.toml" % scope)).read_text(encoding="utf-8")
+        doc = re.sub(r"\\\n\s*", "", doc)   # (a TOML line-ending backslash joins the lines)
         c.true("limits: storage.%s's doc says its quota" % scope, "(%d bytes)" % quota in doc)
 
 

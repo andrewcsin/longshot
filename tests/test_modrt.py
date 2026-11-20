@@ -480,7 +480,8 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
              "true true true true flags,frame,state,update ArgumentError,ContextError,HostError,LimitError,LongshotError,"
-             "NotAvailableError,PermissionError,UnknownNameError,has,version undefined true true"])
+             "NewerDataError,NotAvailableError,PermissionError,QuotaError,UnknownNameError,WriteRefusedError,has,version "
+             "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
     lines = run_direct(exe, tmp, "events", r"""
 const seen = [];
@@ -757,7 +758,6 @@ def check_writes(exe, tmp, c):
 
     # a mod stopped in the frame of its write (its third fault): nothing of it is made
     lines = run_direct(exe, tmp / "stopped", "writes",
-                       'import player from "longshot/player";\n'
                        'game.update.on(() => { log.info("taken", player.set({ rupees: 50 })); });\n'
                        'for (let i = 0; i < 3; i++) game.update.on(() => { throw new Error("fault " + i); });\n',
                        grant=("state.read", "state.write"), before=["state play test-field child 12"] + WRITES_FLAGS,

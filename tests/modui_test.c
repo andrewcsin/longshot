@@ -235,8 +235,8 @@ int main(void) {
         char *op = (char *)malloc(cap);
         o += (size_t)snprintf(op + o, cap - o, "[[\"create\",1,\"Hud\",{}]");
         for (int i = 0; i < n; i++)
-            o += (size_t)snprintf(op + o, cap - o, ",[\"create\",%d,\"Text\",null],[\"text\",%d,\"t%d\"],[\"insert\",1,%d,%d]",
-                                  2 + i, 2 + i, i, 2 + i, i);
+            o += (size_t)snprintf(op + o, cap - o, ",[\"create\",%d,\"Text\",null],[\"text\",%d,\"t%d\"],[\"insert\",1,%d,0]",
+                                  2 + i, 2 + i, i, 2 + i);   /* (0: last, in order) */
         o += (size_t)snprintf(op + o, cap - o, ",[\"mount\",1,\"hud\",{}]]");
         CHECK(o < cap && 3 * n + 2 <= MODUI_OPS);
         CHECK(commit(e, op));
@@ -411,7 +411,7 @@ int main(void) {
         modrt_running = run4, modrt_nrunning = 4;
         CHECK(commit(g, "[[\"create\",1,\"Hud\",{}],[\"create\",2,\"Column\",{}],[\"create\",3,\"Text\",null],"
                         "[\"text\",3,\"kept\"],[\"insert\",1,2,0],[\"insert\",2,3,0],[\"create\",4,\"Row\",{}],"
-                        "[\"insert\",1,4,1],[\"mount\",1,\"hud\",{}],[\"create\",5,\"Window\",{\"id\":\"gw\"}]]"));
+                        "[\"insert\",1,4,0],[\"mount\",1,\"hud\",{}],[\"create\",5,\"Window\",{\"id\":\"gw\"}]]"));
         const MkwVkUiSnapshot *before = frame();
         CHECK(before && by_id(before, "g", 3) && !strcmp(by_id(before, "g", 3)->text, "kept"));
         /* text changed, the Text moved under the Row, the Hud unmounted and the Window mounted, then a refusal */

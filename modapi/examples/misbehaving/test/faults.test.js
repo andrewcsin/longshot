@@ -176,7 +176,7 @@ export default {
 
   "every kind of fault counts toward the stop": async (game, assert) => {
     await lenient(game, async (g) => {
-      for (const map of ["misbehave-unknown-feature", "misbehave-wrong-type", "misbehave-lone-surrogate"]) {
+      for (const map of ["misbehave-no-argument", "misbehave-wrong-type", "misbehave-lone-surrogate"]) {
         g.enterMap(map);
         await g.frames(1);
       }

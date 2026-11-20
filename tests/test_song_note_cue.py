@@ -98,6 +98,7 @@ static LONG64 InterlockedIncrement64(volatile LONG64 *p) { return ++*p; }
 static void hos_log(const char *f, ...) { (void)f; }
 static int env_on(const char *name) { (void)name; return 1; }
 volatile uint32_t hos_frame_seconds_bits;
+volatile uint64_t hos_step_probe;   /* (host/nn_vi.c's, which host/oot_high_fps.c's cloth solve reads: no time object here) */
 static int unrelated;
 static void next_note(int playback);
 static uint32_t flag;   /* (the note flag: the sound engine's word) */

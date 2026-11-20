@@ -86,6 +86,11 @@ int main() {
     CHECK("moved and switched: in the list's order now", ch.switched == (Texts{"Music (Off)", "Randomizer (On)"}) && ch.moved);
     ch = mr::mod_changes(start, {{"Textures", false}, {"Randomizer", false}, {"Music", true}}, "Ligado", "Desligado");
     CHECK("the switch's words are the menu's", ch.switched == Texts{"Textures (Desligado)"});
+    // (a live mod: a script mod whose switch took effect at once, so a restart has nothing of it to apply)
+    ch = mr::mod_changes(start, {{"Textures", true}, {"Randomizer", false}, {"Music", false, false, true}}, "On", "Off");
+    CHECK("a live mod's switch is not a restart's", ch.switched.empty() && !ch.moved);
+    ch = mr::mod_changes(start, {{"Textures", false}, {"Randomizer", false}, {"Music", false, false, true}}, "On", "Off");
+    CHECK("beside a mod a restart switches", ch.switched == Texts{"Textures (Off)"});
 
     // the restart line's forms, the fullest first (the menu shows the first that fits)
     const Texts two = {"Output resolution", "Profile"};

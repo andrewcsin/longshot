@@ -70,11 +70,14 @@ inline std::string names(const char* const* names, int n, unsigned mask, const c
 }
 
 /// (the Mods tab) A mod as the restart texts need it: its folder's name, whether it is on, and whether, switched so, it has code
-/// a restart does not switch (the host's mod_build: code not built in yet, or built in for good; a restart applies the rest)
+/// a restart does not switch (the host's mod_build: code not built in yet, or built in for good; a restart applies the rest).
+/// live: its switch takes effect at once (the host's mod_live: a script mod, started and stopped while the game runs), so a
+/// restart has nothing of it to apply
 struct Mod {
     std::string name;
     bool on;
     bool build = false;
+    bool live = false;
 };
 
 /// What a restart would change in the mods
@@ -85,7 +88,7 @@ struct ModChanges {
 };
 /// The mods as they are now against the mods as the game started: a mod whose switch differs as "<name> (<on>)" or
 /// "<name> (<off>)", "<name> (<on>, <build>)" when its code waits for a build (now's Mod::build, a build given), and whether
-/// the order differs
+/// the order differs. A live mod (Mod::live) is never switched here: its switch applied when it was made
 inline ModChanges mod_changes(const std::vector<Mod>& start, const std::vector<Mod>& now, const char* on, const char* off,
                               const char* build = nullptr) {
     ModChanges out;
@@ -93,7 +96,7 @@ inline ModChanges mod_changes(const std::vector<Mod>& start, const std::vector<M
     for (size_t i = 0; i < now.size(); i++) {
         if (i < start.size() && start[i].name != now[i].name) out.moved = true;
         for (const Mod& s : start) {
-            if (s.name != now[i].name || s.on == now[i].on) continue;
+            if (s.name != now[i].name || s.on == now[i].on || now[i].live) continue;
             const bool waits = now[i].build && build;
             out.switched.push_back(now[i].name + " (" + (now[i].on ? on : off) + (waits ? std::string(", ") + build : "") + ")");
             out.build += waits;

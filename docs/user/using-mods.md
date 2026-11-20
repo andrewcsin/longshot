@@ -40,11 +40,33 @@ of its own.
 ## Turn a mod off
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
-lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start, and
-closing the menu offers the restart: its question lists each mod switched, with On or Off, and the order when it
+lists your mods, each On or Off: Left and Right switch the selected one. When the switch takes effect depends on the
+mod, and the selected mod's help says which:
+
+- **A script mod** (a mod with a script and nothing else: no files of the game's, no textures) switches **at once**,
+  while you play. Off stops it within the frame: everything it shows goes, its camera and controller go back to the
+  game, and what it made ends. On starts it again from the beginning, asking first for the permissions it lacks. Its
+  storage and settings are kept either way. Its line in the tab says what it is doing: running, starting, waiting
+  for your permission, not loaded (and why), or stopped.
+- **Every other mod** (files, texture packs, a script mod that also brings files, and a mod one of those needs) says
+  **"Takes effect when you restart"**: its files are put together when the game starts. A code mod whose code is new
+  says **"Needs a rebuild"**: its files go in at the restart and its code at the next build
+  ([below](#mods-that-change-the-games-code)).
+
+For a switch that waits for a restart, **Restart now** appears under the mods (Enter restarts the game), and closing
+the menu offers the restart too: its question lists each mod switched, with On or Off, and the order when it
 changed. The menu's "Restart needed" line names one switched mod and counts more ("2 mods", or "2 mods (1 needs a build)" with a code
 mod whose code waits for a build, [below](#mods-that-change-the-games-code)), and a mod switched since
-the start has the gold mark a changed setting has.
+the start has the gold mark a changed setting has. A script mod switched at once is never in that list.
+
+**Mods that need another mod.** A script mod can need another one (a library). Turning the library off stops the
+mods that need it too, so the tab asks first: its help names them, and Left again within five seconds turns them all
+off. They stay On in the list and say "Not loaded: a mod it needs is off"; turning the library back on starts them
+again by themselves. A mod turned on while a mod it needs is off says the same, and starts once that one is on.
+
+**A mod stopped by its faults.** A script mod that keeps failing (three errors in a minute) is stopped for the
+session, and its line says why. **Start <name> again**, under the mods, starts it afresh; if it fails again it stops
+again. The log names what went wrong.
 
 With the game closed you can also rename a mod's folder so that it starts with `_` or `-`, for example
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it
@@ -56,7 +78,7 @@ so an update of the game keeps them.
 ## When two mods change the same file
 
 The one lower in the Mods tab's list wins. On the tab, Enter picks the selected mod up and Up and Down move it; the
-new order applies at the next start. Until you move something, the list is in the order of the mods' paths inside
+new order applies at the next start (for script mods too). Until you move something, the list is in the order of the mods' paths inside
 `mods`, ignoring case, so numbering the folders (`01-...`, `02-...`) still sets it: here `02-new-music` wins over
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.
@@ -92,6 +114,8 @@ Open `longshot_log.txt` in the game folder's `logs` folder after a start:
 | `mods: none in ...` | A `mods` folder with no mod in it: check that each mod has its `romfs` folder |
 | `mods: ...: off (the Mods tab)` | A mod you switched off on the tab |
 | `mods: ... is off (its name starts with _)` | A folder you turned off by its name |
+| `mods: ... switched off (at once)`, `script runtime: ... turned off in the Mods tab` | A script mod you turned off while you played |
+| `mods: ...: turned on in the Mods tab`, then `script runtime: started ...` | A script mod you turned on while you played |
 | `mods: resource size table: ...` | The one size table made from your mods' tables |
 | `mods: ...: ExeFS ...: built into the game` | That code patch is in this build of the game |
 | `mods: ...: ExeFS ...: not in the game yet: ...` | That code patch waits for a build (below) |

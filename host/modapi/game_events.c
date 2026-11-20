@@ -1,8 +1,12 @@
-/* longshot/game's moments (modapi/schema/game.toml mapLoading, mapLoaded, saveWriting, flagChanged) over the game's
-   watch service (host/game/watch.h). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
+/* longshot/game's moments (modapi/schema/game.toml mapLoading, mapLoaded, saveWriting, flagChanged, paused) over the
+   game's watch service (host/game/watch.h) and its pause manager (host/game/pause.h game_pause_types). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
    for authors, docs/modding/game-events.md.
 
-   Each frame, after dev.reloading and lifecycle.stopping (orders 18 to 21: host/modapi/loader.c on_update), the running mods' subscriptions are
+   paused (order 22) is the game's own pause, the pause manager holding one of the pause menu's types or the game over
+   screen's (GAME_PAUSE_MENU_TYPES), and the mods' (camera.c modrt_pause_held), compared with the last frame's: read only
+   while a running mod granted state.read listens, the first read a baseline that tells nothing.
+
+   Each frame, after dev.reloading and lifecycle.stopping (orders 18 to 22: host/modapi/loader.c on_update), the running mods' subscriptions are
    looked at: the maps are watched while some running mod granted state.read listens to mapLoading or mapLoaded, the save
    requests while one listens to saveWriting, and the flags the flagChanged listeners name (their filters, which on()
    requires: the event's filter_required) are the service's watched set, each name hashed once (the game's name hash,
@@ -16,6 +20,7 @@
 
 #include <string.h>
 
+#include "game/pause.h"
 #include "game/watch.h"
 
 #define FLAG_NAME 256   /* a watched flag's name, at most this many bytes */
@@ -77,8 +82,22 @@ static void on_flag(void *user, uint32_t hash, int64_t value, int64_t previous) 
     }
 }
 
+/* the pause as the last frame saw it (paused_seen 0: no baseline yet, as when nothing listened) */
+static int paused_seen, was_game, was_mod;
+
+static void pause_poll(void) {
+    uint32_t held = 0;
+    const int game = game_pause_types(&held) && (held & GAME_PAUSE_MENU_TYPES) != 0;
+    const int mod = modrt_pause_held() != 0;
+    if (paused_seen && (game != was_game || mod != was_mod)) {
+        const lsapi_game_paused e = {modrt_frame_no, game || mod, game != 0, mod != 0};
+        lsapi_fire_game_paused(&e);
+    }
+    paused_seen = 1, was_game = game, was_mod = mod;
+}
+
 void modrt_game_events_frame(void) {
-    int maps = 0, saves = 0, full = 0;
+    int maps = 0, saves = 0, full = 0, pauses = 0;
     nnames = 0, nhashes = 0;
     for (int k = 0; k < modrt_nrunning; k++) {
         const ModRt *m = modrt_running[k];
@@ -88,6 +107,7 @@ void modrt_game_events_frame(void) {
             if (JS_IsUndefined(s->fn)) continue;
             maps |= s->event == LSAPI_EVENT_GAME_MAP_LOADING || s->event == LSAPI_EVENT_GAME_MAP_LOADED;
             saves |= s->event == LSAPI_EVENT_GAME_SAVE_WRITING;
+            pauses |= s->event == LSAPI_EVENT_GAME_PAUSED;
             const lsapi_flag_filter *f = flag_filter(s);
             if (f && !add_name(&f->flag)) full = 1;
         }
@@ -113,6 +133,8 @@ void modrt_game_events_frame(void) {
             lsapi_fire_game_save_writing(&e);
         }
     if (nhashes) game_watch_flags_poll(on_flag, NULL);
+    if (pauses) pause_poll();
+    else paused_seen = 0;   /* (no listener: nothing read; the next listener's first frame is a baseline) */
 }
 
 int modrt_watch_refused(ModRt *m, int event, const void *match) {

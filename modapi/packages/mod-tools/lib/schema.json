@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "32f751c27d385f8548e0c71730b0bf9e1dbff6f1475b3a0efbf9893ec1f1f0be",
+ "schemaSha256": "bbfd4b22ba969f8b83935237d91bfc0d64bb545c7f8cc398ff8549030adcaf24",
  "version": "0.1",
  "modules": [
   {
@@ -725,6 +725,10 @@
   {
    "name": "game.pause",
    "kind": "function"
+  },
+  {
+   "name": "game.paused",
+   "kind": "event"
   },
   {
    "name": "game.saveWriting",
@@ -2554,6 +2558,40 @@
      "name": "frame",
      "type": {
       "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "GamePaused",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "paused",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "game",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "mod",
+     "type": {
+      "kind": "bool"
      },
      "feature": null
     }
@@ -4529,6 +4567,18 @@
      "scope": "all",
      "filter": "FlagFilter",
      "filterRequired": true
+    },
+    {
+     "name": "paused",
+     "path": "game.paused",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 23,
+     "payload": "GamePaused",
+     "feature": "game.paused",
+     "scope": "all",
+     "filter": null,
+     "filterRequired": false
     }
    ]
   },

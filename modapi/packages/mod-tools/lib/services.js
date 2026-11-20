@@ -428,6 +428,7 @@ export const events = {
   "game.mapLoaded": (game) => game._mapNow.loaded,
   "game.saveWriting": (game) => Array.from({ length: game._savesNow }, () => ({ frame: game.frame })),
   "game.flagChanged": (game) => game._flagChanges(),
+  "game.paused": (game) => game._pausedEvents(),
 };
 
 export const constants = {

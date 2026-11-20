@@ -90,6 +90,8 @@ bool modrt_game_has(lsapi_feature f) {
         return (state & (GAME_STATE_LOADING | GAME_STATE_MAP)) == (GAME_STATE_LOADING | GAME_STATE_MAP);
     case LSAPI_FEATURE_GAME_SAVE_WRITING: return (state & GAME_STATE_MODE) != 0;
     case LSAPI_FEATURE_GAME_FLAG_CHANGED: return true;
+    /* (paused: the mods' pauses on every build, the game's own where its pause manager is known: host/game/pause.h) */
+    case LSAPI_FEATURE_GAME_PAUSED: return true;
     case LSAPI_FEATURE_PLAYER_SET:
         return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
                (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);

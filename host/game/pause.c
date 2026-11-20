@@ -33,8 +33,8 @@ static uint32_t peek32(uint64_t a) {
 
 unsigned game_pause_features(void) {
     if (hos_game_is_mkw()) return 0;
-    return (game_has(GAME_PAUSE_REQUEST) && game_has(GAME_PAUSE_RELEASE) ? GAME_PAUSE_HOLD : 0) |
-           (game_has(GAME_LAYER_SET_VISIBLE) ? GAME_PAUSE_HUD : 0);
+    return (game_has(GAME_PAUSE_REQUEST) && game_has(GAME_PAUSE_RELEASE) ? GAME_PAUSE_HOLD | GAME_PAUSE_READ : 0) |
+           (game_has(GAME_LAYER_SET_VISIBLE) ? GAME_PAUSE_HUD | GAME_HUD_READ : 0);
 }
 
 uint64_t game_pause_entry(uint64_t mgr, uint32_t type) {
@@ -63,6 +63,37 @@ int game_pause_row_bit(uint64_t mgr, uint32_t row) {
         }
     }
     return -1;
+}
+
+/* ---- the pause types held (the paused event: host/modapi/game_events.c) ---- */
+
+static const char *const type_names[GAME_PAUSE_TYPES] = {
+    "ClickPause", "DebugPause", "EventBancChangePause", "EventDisableController", "EventDisableController_Camera",
+    "EventPlayMovie", "EventSetupOrRestore", "GameOverPause", "GamePause", "LoadingPause", "PostGamePause",
+    "PreGamePause", "ResetGimmick", "ResetGimmickFromScript", "SceneBeginning", "SceneTransition",
+    "SystemPauseWhileLoading", "UpdateBancResource", "UpdateResourcePause", "WarpPause",
+};
+
+const char *game_pause_type_name(int type) { return type >= 0 && type < GAME_PAUSE_TYPES ? type_names[type] : NULL; }
+
+int game_pause_types(uint32_t *held) {
+    static uint32_t hashes[GAME_PAUSE_TYPES];   /* (the names' hashes, made at the first read: the game's MurmurHash3) */
+    *held = 0;
+    if (!(game_pause_features() & GAME_PAUSE_READ)) return 0;
+    if (!hashes[0])
+        for (int t = GAME_PAUSE_TYPES - 1; t >= 0; t--) hashes[t] = game_flag_hash(type_names[t], strlen(type_names[t]));
+    const uint64_t mgr = peek64(GAME_PAUSE_MGR_SLOT);
+    const uint32_t n = mgr ? peek32(mgr) : 0;
+    const uint64_t entries = mgr ? peek64(mgr + 0x08) : 0;
+    if (!mgr || !entries || n > PAUSE_TYPES_MAX) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        struct { uint32_t pad[2], hash, mask[4], count; } e;   /* (0x20 bytes: the hash at +0x08, the count at +0x1c) */
+        if (!game_peek(entries + 0x20ull * i, &e, sizeof e)) return *held = 0, 0;
+        if (!(e.count & 0x7fffffffu)) continue;   /* (the count's low 31 bits, as the release's cas loop keeps them) */
+        for (int t = 0; t < GAME_PAUSE_TYPES; t++)
+            if (hashes[t] == e.hash) *held |= 1u << t;
+    }
+    return 1;
 }
 
 /* ---- the pause ---- */
@@ -185,6 +216,12 @@ int game_hud_hide(int on) {
     if (shown < 0 || (shown && !layer_set(0))) return 0;
     hud.hidden = 1, hud.was = shown;
     return 1;
+}
+
+int game_hud_shown(void) {
+    if (!(game_pause_features() & GAME_HUD_READ)) return -1;
+    if (hud.hidden) return hud.was;   /* (the layer's bit is the mods' while hidden: what the game last asked) */
+    return layer_shown(game_layer_of(GAME_LAYER_2D));
 }
 
 void game_hud_frame(void) {

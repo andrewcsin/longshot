@@ -70,6 +70,9 @@ int modrt_camera_project(const double w[3], ModRtProjected *out) {
     out->on_screen = out->in_front && out->fx >= 0 && out->fx <= 1 && out->fy >= 0 && out->fy <= 1;
     return 1;
 }
+/* (services_input.c's: whether the game shows its own HUD, and how often it was asked) */
+static int game_hud_on = 1, game_hud_asked;
+int modrt_game_hud_shown(void) { return game_hud_asked++, game_hud_on; }
 const char *modrt_camera_view_said(void) { return view_on ? "the test's" : "none in the test"; }
 static double actor_at[8][3];
 static int actor_live[8];
@@ -847,6 +850,36 @@ int main(int argc, char **argv) {
         const MkwVkUiSnapshot *t6 = frame();
         CHECK(t6 && !world_of(t6, 0));
         CHECK(commit(g, "[[\"reset\"]]"));
+        frame();
+    }
+
+    /* ---- the HUD with the game's: a root hides while the game hides its own HUD (hideWithGame, the default), one mounted
+       with hideWithGame false stays; the game is asked only while such a root exists (gate 5) ---- */
+    {
+        ModRt *h = mod("h");
+        ModRt *only[1] = {h};
+        modrt_running = only, modrt_nrunning = 1;
+        CHECK(commit(h, "[[\"create\",1,\"Hud\",{}],[\"mount\",1,\"hud\",{\"hideWithGame\":false}]]"));
+        game_hud_asked = 0, game_hud_on = 0;
+        const MkwVkUiSnapshot *s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_HUD) == 1 && game_hud_asked == 0);   /* (none follows it: nothing asked) */
+        CHECK(commit(h, "[[\"create\",2,\"Hud\",{}],[\"mount\",2,\"hud\",{}],"
+                        "[\"create\",3,\"Hud\",{}],[\"mount\",3,\"hud\",{\"hideWithGame\":true}]]"));
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_HUD) == 1 && game_hud_asked == 1);   /* (only the one kept alone) */
+        CHECK(s->nodes[s->surfaces[0].root].id == 1);
+        game_hud_on = 1;
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_HUD) == 3);   /* (the game shows its HUD again: all three, from this frame) */
+        const uint64_t serial = s->serial;
+        CHECK(frame()->serial == serial);                      /* (nothing changed: no new snapshot) */
+        game_hud_on = 0;
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_HUD) == 1);
+        CHECK(refused(h, "[[\"create\",4,\"Hud\",{}],[\"mount\",4,\"hud\",{\"hideWithGame\":1}]]"));
+        CHECK(refused(h, "[[\"create\",5,\"Window\",{\"id\":\"w\"}],[\"mount\",5,\"window\",{\"hideWithGame\":false}]]"));
+        CHECK(commit(h, "[[\"reset\"]]"));
+        game_hud_on = 1;
         frame();
     }
 

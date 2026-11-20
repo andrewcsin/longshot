@@ -83,12 +83,13 @@ def source_checks():
     check(0 <= rest.find("modrt_dev_frame();") < rest.find("switch_frame();") < rest.find("modrt_game_events_frame();")
           < rest.find("modrt_frame_end();"),
           "the game's moments are not fired after dev.reloading and lifecycle.stopping, before the frame's end")
-    # (the schema's orders: the four moments after every other event of the phase, in the order watch.c reports them)
+    # (the schema's orders: the five moments after every other event of the phase, in the order watch.c reports them and
+    # the pause after them)
     game = tomllib.loads((ROOT / "modapi/schema/game.toml").read_text(encoding="utf-8"))
     orders = {e["name"]: e["order"] for e in game["event"]}
-    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged")] == [18, 19, 20, 21],
-          "game.toml's moments are not orders 18 to 21")
-    moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged"}
+    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused")] == [18, 19, 20, 21, 22],
+          "game.toml's moments are not orders 18 to 22")
+    moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused"}
     others = [e["order"] for f in (ROOT / "modapi/schema").glob("*.toml")
               for e in tomllib.loads(f.read_text(encoding="utf-8")).get("event", [])
               if e.get("phase") == "acquire" and not (f.name == "game.toml" and e["name"] in moments)]

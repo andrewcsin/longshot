@@ -176,4 +176,10 @@ int modrt_game_hud_hidable(void) {
 
 int modrt_game_hud(int on) { return game_hud_hide(on); }
 
+int modrt_game_hud_shown(void) {
+    GameState s;
+    if (game_state_read(&s) && (s.have & GAME_STATE_MODE) && s.mode == GAME_MODE_MOVIE) return 0;   /* (a cutscene's) */
+    return game_hud_shown() != 0;   /* (-1, not read: shown, as with no game to ask) */
+}
+
 void modrt_game_hud_frame(void) { game_hud_frame(); }

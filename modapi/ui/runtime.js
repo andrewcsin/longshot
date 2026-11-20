@@ -855,10 +855,13 @@
 
   function mountOpts(r, f) {
     const o = {};
-    if (r.surface === "hud")
+    if (r.surface === "hud") {
       for (const k of ["region", "anchor", "margin"])
         if (f.sent[k] !== undefined)
           o[k] = f.sent[k];
+      if (r.opts.hideWithGame === false)   // (the default, true, is the host's: not sent)
+        o.hideWithGame = false;
+    }
     if (r.surface === "window" && r.opts.focus !== undefined)
       o.focus = !!r.opts.focus;
     if (r.surface === "slot") {
@@ -974,10 +977,13 @@
       throw new TypeErrorC("mount() takes an element, such as <Hud>...</Hud> or h(MyWindow, null)");
     const o = opts === undefined || opts === null ? {} : opts;
     if (typeof o !== "object")
-      throw new TypeErrorC("mount()'s options are an object: { surface, mod, name, open, focus }");
+      throw new TypeErrorC("mount()'s options are an object: { surface, mod, name, open, focus, hideWithGame }");
     for (const k of keysOf(o))
-      if (!["surface", "mod", "name", "open", "focus"].includes(k))
-        throw new TypeErrorC("mount()'s options have no \"" + k + "\" (surface, mod, name, open, focus)");
+      if (!["surface", "mod", "name", "open", "focus", "hideWithGame"].includes(k))
+        throw new TypeErrorC("mount()'s options have no \"" + k + "\" (surface, mod, name, open, focus, hideWithGame)");
+    if (o.hideWithGame !== undefined && typeof o.hideWithGame !== "boolean")
+      throw new TypeErrorC("mount()'s hideWithGame is true (the default: a HUD root hidden while the game hides its own HUD) "
+        + "or false");
     if (o.surface !== undefined && !["hud", "window", "settings", "world", "slot"].includes(o.surface))
       throw new TypeErrorC("mount()'s surface is \"hud\", \"window\", \"settings\", \"world\" or \"slot\"");
     if (o.surface === "slot" && (typeof o.mod !== "string" || typeof o.name !== "string"))
@@ -991,7 +997,7 @@
         needSurface(surface, host || { hud: "Hud", window: "Window", settings: "SettingsPage", world: "World" }[surface]);
     }
     wire();
-    const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus },
+    const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false };
     r.fiber = newFiber(ROOT_F, null, "", null, null);
     r.fiber.root = r;
@@ -1626,7 +1632,8 @@
   internal(World, "World");
 
   /** project(position): where a point of the world is on the screen this frame, in the 1920x1080 virtual space (a picture
-   *  wider than 16:9 is 1080 high and wider than 1920), with visible false behind the camera or off the picture; null
+   *  wider than 16:9 is 1080 high and wider than 1920), with visible false behind the camera or off the picture and behind
+   *  true behind the camera (x and y then far off the picture, on the side of the camera the point is on); null
    *  when there is no gameplay view (the title screen, a load). Needs state.read */
   function project(position) {
     if (P && typeof P.has === "function" && !P.has("state.read"))
@@ -1638,7 +1645,7 @@
     const r = native.project(v.x, v.y, v.z);
     if (r === null || r === undefined)
       return null;
-    return freezeOne({ x: r.x, y: r.y, visible: !!r.visible });
+    return freezeOne({ x: r.x, y: r.y, visible: !!r.visible, behind: !!r.behind });
   }
 
   // ---- the modules ----

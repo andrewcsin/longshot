@@ -526,8 +526,8 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
 """)
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
-             "true true true true after,flagChanged,flags,frame,mapLoaded,mapLoading,pause,saveWriting,state,textShown,"
-             "update ArgumentError,ClaimError,ContextError,HostError,"
+             "true true true true after,flagChanged,flags,frame,mapLoaded,mapLoading,pause,paused,saveWriting,state,"
+             "textShown,update ArgumentError,ClaimError,ContextError,HostError,"
              "LimitError,LongshotError,MemoryError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
              "StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
@@ -1708,7 +1708,7 @@ game.update.on((f) => {
   }
   const p = project({ x: 0, y: 1, z: -5 }), q = project([0, 1, 9]);
   log.info("project " + f.frame + " " + (p ? Math.round(p.x) + " " + p.visible + " " + (p.y > 0 && p.y < 1080)
-    + " " + Object.isFrozen(p) : "null") + " behind " + (q ? q.visible : "null"));
+    + " " + Object.isFrozen(p) : "null") + " behind " + (q ? q.visible + " " + q.behind : "null") + (p ? " " + p.behind : ""));
 });
 """
 
@@ -1722,8 +1722,8 @@ def check_world(exe, tmp, c):
                        after=["frames 4", "worlds", "camera 0.5 1.6 3 0.5 1 0 50", "frames 1", "worlds", "actorgone 0x100",
                               "frames 4", "worlds", "nocamera", "frames 2", "worlds", "faults"])
     said = mod_lines(lines, mid)
-    c.true("world: project() is the point on this frame's view, frozen, and a point behind the camera not visible",
-           "project 4 960 true true true behind false" in said, "\n".join(said))
+    c.true("world: project() is the point on this frame's view, frozen, and a point behind the camera not visible, behind",
+           "project 4 960 true true true behind false true false" in said, "\n".join(said))
     c.true("world: project() is null with no gameplay view", any(l.startswith("project") and "null behind null" in l
                                                                 for l in said), "\n".join(said))
     w = worlds(lines)
@@ -1911,6 +1911,39 @@ def check_moments(exe, tmp, c):
                        grant=(), before=["flag PlayerStatus.Life 12"], after=["mapload -", "savereq", "frames 2"])
     c.eq("moments: on() without state.read", mod_lines(lines, "local/moments2"), ["PermissionError"])
     c.true("moments: no listener, nothing watched", not [l for l in lines if l.startswith("watch ")], "\n".join(lines))
+
+
+PAUSED = r"""
+import { paused } from "longshot/game";
+paused.on((e) => log.info("paused " + e.frame + " " + e.paused + " " + e.game + " " + e.mod));
+let p = null;
+game.update.on((f) => {
+  if (f.frame === 4) p = game.pause();
+  if (f.frame === 6) p.release();
+});
+"""
+
+
+def check_paused(exe, tmp, c):
+    """game.paused (host/modapi/game_events.c pause_poll): the game's pause menu and a mod's pause, told when either
+    changes, the first frame a baseline, and the pause manager read only while a mod listens"""
+    mid = "local/paused"
+    lines = run_direct(exe, tmp, "paused", PAUSED, grant=("state.read", "camera.write"),
+                       before=["state play", "gamepause 1"],
+                       after=["frames 2", "gamepause 0", "frames 1", "frames 1", "gamepause 1", "frames 1",
+                              "frames 1", "gamepause 0", "frames 2", "stopall", "frames 2"])
+    said = mod_lines(lines, mid)
+    c.eq("paused: a pause at the start not told; the menu's end, a mod's pause, the menu over it, its release and the "
+         "menu's end each told once, in the frame they are seen",
+         said, ["paused 3 false false false", "paused 4 true false true", "paused 5 true true true",
+                "paused 6 true true false", "paused 7 false false false"])
+    freed = next((i for i, l in enumerate(lines) if l.startswith("freed")), len(lines))
+    c.true("paused: the pause manager read once a frame while listened to, and no more once no mod runs",
+           lines[:freed].count("pause read") == 8 and freed < len(lines) and "pause read" not in lines[freed:],
+           "\n".join(lines))
+    lines = run_direct(exe, tmp / "none", "paused2", 'import { frame } from "longshot/game";\nframe.on(() => {});\n',
+                       before=["gamepause 1"], after=["frames 3"])
+    c.true("paused: no listener, the pause manager never read", "pause read" not in lines, "\n".join(lines))
 
 
 # ---- permissions, settings and a reload through the loader (host/modapi/perms.c, settings.c, dev.c) ----
@@ -2502,9 +2535,10 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
-                      check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits, check_actor_life, check_actor_more, check_input, check_pause,
-                      check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches, check_system, check_unsafe, check_audio,
+                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
+                      check_actor_life, check_actor_more,
+                      check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
+                      check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
                       check_dev_shift_f8, check_void_null):
             sub = tmp / check.__name__
             sub.mkdir()

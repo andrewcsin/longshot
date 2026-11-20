@@ -247,7 +247,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 
 | Surface | Mounted with | Opts | Shown |
 |---|---|---|---|
-| HUD | `["mount", id, "hud", opts]` | `region` (`"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`; default top-left), `anchor` (`"start"`, `"center"`, `"end"`: its place across the region; default the region's side), `margin` (from the screen's edges, default 32) | over the game, under the Insert menu; never takes input |
+| HUD | `["mount", id, "hud", opts]` | `region` (`"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`; default top-left), `anchor` (`"start"`, `"center"`, `"end"`: its place across the region; default the region's side), `margin` (from the screen's edges, default 32), `hideWithGame` (`false`: shown while the game hides its own HUD; default `true`, hidden with it) | over the game, under the Insert menu; never takes input |
 | Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default false; true: it takes the focus each time it opens) | floating over the game; the game draws its title bar (its title and the mod's id) and its close box |
 | World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade`, `occlude` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |

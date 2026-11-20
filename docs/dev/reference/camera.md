@@ -165,6 +165,19 @@ What was ruled out, and why:
 - **The game's world time scale** (the row `Custom_GameSpStepRateMgr`, a special step rate): a scale of 0 is the
   frame step's problem again, and DebugPause already stops it.
 
+**The `paused` event** (`longshot/game`, `host/modapi/game_events.c` over `game_pause_types`) reads the same manager: one
+pass over its entries (20 in this build, bounded by `game_peek`) once a frame at the acquire phase, while a running mod
+with `state.read` listens, and nothing otherwise. A type is held while its count's low 31 bits are not 0, as the release's
+`cas` loop keeps them. **The game's own pause is the pause menu's three types** (`PreGamePause`, `GamePause`,
+`PostGamePause`, which the menu asks for in turn: so the item, map and equipment screens inside it read paused for as long
+as the menu is open) **and `GameOverPause`** (`GAME_PAUSE_MENU_TYPES`): those make `game: true`. `ClickPause` (whose user
+was not found), the loads', warps' and events' types do not: `mapLoading` and the state's `loading` and `movie` modes say
+those. A mod's own pause is the mods' count (`camera.c modrt_pause_held`), not DebugPause's (no game code asks for it, but
+a pack's event data was not searched). The first frame a listener is there is a baseline that tells nothing. Confidence:
+**high** that the menu's types are held while it is open (the menu's own code asks for them); **medium** that nothing else
+of the game holds `GamePause` (no other caller was looked for in the packs' event data) and that the game over screen asks
+for `GameOverPause` (its name, not its caller, was read).
+
 **Not stopped by DebugPause**: `Custom_WorldMgr` (the time of day may go on: the sky can move under a long photo mode)
 and `Custom_PhysicsUpdateWorld` (the physics world steps, with its actors stopped). A game run says whether either
 shows.
@@ -188,6 +201,19 @@ name, the HUD is the game's NintendoWare UI drawn after the gameplay upscale ([u
 and the UI system's code names `Layer2D` and `Layer3D` together (`f_80ec4b40`); that hiding it hides the hearts and
 nothing of the 3D is for a game run. It hides all of the game's 2D (text boxes and menus too), not Longshot's own
 overlay or the mods' UI, which the renderer draws.
+
+**The game's own HUD, for the mods' HUD roots** (`longshot/ui` mount's `hideWithGame`, default true). A mod's HUD root is
+left out of the UI snapshot (`host/modapi/ui.c surfaces_of`) while `modrt_game_hud_shown` (`services_input.c`) says the
+game hides its own: an event or a movie plays (the state's `movie` mode, `host/game/state.h`: EventMgr's event, or a movie
+player) or `Layer2D` is hidden as the game itself last had it (`game_hud_shown`: the layer's shown bit, or, while a mod's
+`hideGameHud` holds it, what the game last asked). The renderer is not told anything new: a hidden root is not in the
+snapshot, as a root whose permission was taken back is not, and the snapshot is built again only on the frames the
+answer changes. Read once a frame while some running mod has a HUD root that follows the game's (a few bounded reads:
+`game_state_read` and the layer's lookup), and nothing otherwise. Confidence: **medium**. Cutscenes hide their screens
+one by one (`ScreenVisibleEventTable`, above), so whether a given cutscene leaves the hearts shown is not read: the rule
+hides the mods' HUD for every event, small ones (a chest opening, a talk, if the game runs them as events) included. A
+screen-by-screen read of the HUD's own screen (`OneShotSetScreenVisible`'s byte at +0x1a8) would follow the hearts
+exactly; it needs that screen found in the UI's tables, not done.
 
 The renderer could also hide the HUD itself: frame generation already copies the picture right after the gameplay
 upscale (`framegen_hud_before`), before the game draws its HUD, and presenting that copy would leave the HUD out.
@@ -215,5 +241,10 @@ generation), and a change to the renderer's interface; the game's own layer swit
   Gerudo Training Ground's). Then: the pause taken during a cutscene, with the game's pause menu opened on top (Plus;
   the photo mode keeps the controller, so with another mod), and left held across a minute (does the sky move:
   `Custom_WorldMgr`). The log has no "pause could not be released".
+- **paused** with `modapi/examples/map-journal`: the pause menu (Plus) opened and closed, its item and map screens
+  inside it, says `paused (the game's menu)` and `running again after N s` once each; a door, a warp and a cutscene say
+  nothing; the game over screen says paused.
+- **hideWithGame** with a mod showing two HUD roots (one `hideWithGame: false`): a cutscene and a text box with an NPC
+  (which the game may run as an event) hide the first and keep the second; the first is back with the hearts.
 - **The HUD**: `hideGameHud()` hides the hearts, the buttons and the map and nothing of the 3D, and the release brings
   them back; during a text box, and with an event that shows the layer itself.

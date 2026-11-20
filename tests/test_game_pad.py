@@ -45,8 +45,17 @@ def check_sites():
     check(mod_view.find("if (!game_camera_active()) return 0;") >= 0 and
           mod_view.find("if (!game_camera_active()) return 0;") < mod_view.find("A64_PTR"),
           "host/hos_main.c oot_mod_view reads the view before its one relaxed load says a mod watches")
+    look = block(hid, "static int mouse_stick(")
+    check("if (game_pointer_held()) dx = dy = 0, captured = 1;" in look,
+          "host/nn_hid.c mouse_stick takes the mouse's motion while a mod's pointer capture has it")
+    native = (ROOT / "host/mouse_native.c").read_text(encoding="utf-8")
+    check("if (!game_pointer_held() && hos_mouse_take(&dx, &dy)" in native,
+          "host/mouse_native.c takes the mouse's motion while a mod's pointer capture has it")
     loader = (ROOT / "host/modapi/loader.c").read_text(encoding="utf-8")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
+    check(update.index("modrt_reap(on_gone);") < update.rindex("modrt_input_settle();") and
+          update.index("modrt_input_settle();") < update.index("lsapi_fire_game_update(&frame_payload);"),
+          "host/modapi/loader.c: the input is not settled after the reap, and with no mod left")
     check(update.index("lsapi_fire_game_update(&frame_payload);") < update.index("modrt_input_frame();")
           < update.index("modrt_writes_apply();"),
           "host/modapi/loader.c: the input's frame (actions, filters) is not after update and before the frame's writes")
@@ -73,7 +82,7 @@ def main():
         exe = Path(tmp) / "game_pad_test"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"),
                         str(ROOT / "tests/game_pad_test.c"), str(ROOT / "host/game/pad.c"), str(ROOT / "host/game/camera.c"),
-                        "-o", str(exe)], check=True)
+                        "-pthread", "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], capture_output=True, text=True)
         if out.returncode:
             raise SystemExit("FAIL: " + out.stderr.strip())

@@ -3,14 +3,55 @@
 #include "game/camera.h"
 #include "game/pad.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static int64_t now_ns = 1000000000LL;
-int64_t hos_now_ns(void) { return now_ns; }
+int64_t hos_now_ns(void) { return __atomic_load_n(&now_ns, __ATOMIC_RELAXED); }
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+
+/* (threads: the game reads on its job workers while the acquire phase reads the record and sets the replacement) */
+static volatile int stop_threads;
+static long torn_records, torn_reads;
+
+static void *reader_writer(void *arg) {   /* the game's reads: each a whole record (every stick the button word) */
+    (void)arg;
+    for (uint32_t k = 1; !stop_threads; k = k % 60000 + 1) {
+        uint64_t b = k;
+        int32_t s[4] = {(int32_t)k, (int32_t)k, (int32_t)k, (int32_t)k};
+        game_pad_hook(1, &b, s);
+        /* what it reads replaced is one whole replacement: every stick its button word */
+        if (b != 0x100 && b != 0x200 && b != k) torn_reads++;
+        else if (b != k && (s[0] != (int32_t)b || s[3] != (int32_t)b)) torn_reads++;
+    }
+    return NULL;
+}
+
+static void threads_check(void) {
+    game_pad_set(0, NULL, 0);
+    game_pad_watch(1);
+    pthread_t t[3];
+    for (int i = 0; i < 3; i++) CHECK(!pthread_create(&t[i], NULL, reader_writer, NULL));
+    GamePad p;
+    for (int i = 0; i < 200000; i++) {
+        if (game_pad_last(&p) == 1)
+            for (int k = 0; k < 4; k++)
+                if (p.stick[k] != (int32_t)p.buttons && (uint32_t)p.stick[k] < 65536) torn_records++;
+        if (i % 1000 == 0) {   /* (the acquire phase sets one replacement, then another: never a mix of the two) */
+            const GamePad a = {1, 0x100, {0x100, 0x100, 0x100, 0x100}}, b = {1, 0x200, {0x200, 0x200, 0x200, 0x200}};
+            game_pad_set(1, (i / 1000) % 2 ? &a : &b, 0);
+        }
+    }
+    stop_threads = 1;
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    CHECK(torn_records == 0);
+    CHECK(torn_reads == 0);
+    game_pad_set(0, NULL, 0);
+    game_pad_watch(0);
+}
 
 int main(void) {
     uint64_t b;
@@ -64,6 +105,44 @@ int main(void) {
     CHECK(b == 0);
     game_pad_press(99, now_ns + 1);   /* (no such button: nothing) */
 
+    /* the last press gone with nothing else set: the hook is one load again (gate 5 after a mod's presses) */
+    game_pad_watch(0);
+    game_pad_set(0, NULL, 0);
+    CHECK(!game_pad_active());
+    game_pad_press(3, now_ns + 10000000LL);
+    CHECK(game_pad_active());
+    now_ns += 20000000LL;
+    b = 0;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0 && !game_pad_active());
+    /* a stopped mod's press taken back at once */
+    game_pad_press(2, now_ns + 1000000000LL);
+    game_pad_press_set(2, 0);
+    CHECK(!game_pad_active());
+    b = 0;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0);
+
+    /* what is set lapses when the acquire phase stops setting it */
+    game_pad_set(0, NULL, 0x1);
+    b = 0x1;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0);
+    now_ns += GAME_PAD_SET_LIVE_NS + 1;
+    b = 0x1;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0x1);
+    game_pad_set(0, NULL, 0);
+    CHECK(!game_pad_active());
+
+    /* the mouse for a mod's capture */
+    CHECK(!game_pointer_held());
+    game_pointer_hold(1);
+    CHECK(game_pointer_held());
+    game_pointer_hold(0);
+
+    threads_check();
+
     /* the keys' names */
     CHECK(game_pad_key_vk("A") == 'A' && game_pad_key_vk("7") == '7' && game_pad_key_vk("F6") == 0x75 &&
           game_pad_key_vk("F12") == 0x7B && game_pad_key_vk("F24") == 0x87 && game_pad_key_vk("Num3") == 0x63 &&
@@ -96,6 +175,7 @@ int main(void) {
     game_camera_set(0, NULL, NULL, 0);
     game_camera_watch(0);
     CHECK(!game_camera_active() && !game_camera_view_hook(eye, target, oe, ot));
-    puts("PASS: the pad's record, replacement, consume and presses; key names; the camera's record and override");
+    puts("PASS: the pad's record, replacement, consume, presses and their lapse; key names; threads; the camera's record and "
+         "override");
     return 0;
 }

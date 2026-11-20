@@ -20,13 +20,24 @@ typedef struct {
 
 /* Records (1) or stops recording (0) what the player holds at each read */
 void game_pad_watch(int on);
-/* The player's controller at the game's last read since watching: 1, or 0 when none was recorded yet */
+/* The player's controller at the game's last read since watching: 1; 0 when none was recorded yet; -1 when every copy was
+   torn by reads on other threads (the caller keeps what it had) */
 int game_pad_last(GamePad *out);
 /* What the game reads from now on: the replacement when replace (all of it: buttons, sticks), and the consume buttons kept
-   from it either way. replace 0, consume 0: the player's own */
+   from it either way. replace 0, consume 0: the player's own. What is set lapses GAME_PAD_SET_LIVE_NS after it was set
+   (the acquire phase sets it again every frame while a mod wants it: if the phase stops, the player's own is back) */
+#define GAME_PAD_SET_LIVE_NS 250000000LL
 void game_pad_set(int replace, const GamePad *pad, uint32_t consume);
-/* A button held for the game until until_ns (hos_now_ns), added to what it reads after the replacement */
+/* A button held for the game until until_ns (hos_now_ns), added to what it reads after the replacement: the later of this
+   and what it was held until. game_pad_press_set sets it to exactly until_ns (0: not held), as when a mod stops */
 void game_pad_press(int button, int64_t until_ns);
+void game_pad_press_set(int button, int64_t until_ns);
+/* 1 while the hook does any work (something watched, set or pressed): with no mod using input, 0 */
+int game_pad_active(void);
+/* A mod takes the mouse's movement (input.pointer.capture): the game's mouse look (host/nn_hid.c mouse_stick,
+   host/mouse_native.c) leaves it while this is 1 */
+void game_pointer_hold(int on);
+int game_pointer_held(void);
 /* (host/nn_hid.c npad_states) The player's read (buttons and sticks after the player's own settings, before the stick
    directions are added), recorded when watched, and changed as set above */
 void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]);

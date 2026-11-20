@@ -247,7 +247,9 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     const int64_t now = hos_now_ns();
     if (now >= next_tick) {
         int32_t dx, dy;
-        captured = hos_mouse_take(&dx, &dy);
+        /* (a script mod's pointer capture has the mouse's motion: host/game/pad.h game_pointer_held) */
+        if (game_pointer_held()) dx = dy = 0, captured = 1;
+        else captured = hos_mouse_take(&dx, &dy);
         if (pointing != was_pointing) look_x = look_y = 0, was_pointing = pointing;
         if (!captured) look_x = look_y = 0;
         else if (pointing) {

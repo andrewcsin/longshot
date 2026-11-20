@@ -36,7 +36,7 @@ int game_camera_last(GameCamera *out) {
         *out = copy;
         return 1;
     }
-    return 0;
+    return -1;
 }
 
 void game_camera_set(int on, const double eye[3], const double target[3], double fov) {

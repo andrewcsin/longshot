@@ -19,7 +19,8 @@ typedef struct {
 
 /* Records (1) or stops recording (0) the views the game builds */
 void game_camera_watch(int on);
-/* The view as last built: 1 while it is live (GAME_CAMERA_LIVE_NS), else 0 */
+/* The view as last built: 1 while it is live (GAME_CAMERA_LIVE_NS); 0 when none is; -1 when every copy was torn (the
+   caller keeps what it had) */
 int game_camera_last(GameCamera *out);
 /* The view the game builds from now on: on, from eye to target, fov radians (0: the game's own); off: the game's */
 void game_camera_set(int on, const double eye[3], const double target[3], double fov);

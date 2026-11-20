@@ -39,7 +39,13 @@ def check_sources():
     if '#include "precompile_save.h"' not in draw:
         return ["vk_draw.cpp does not include precompile_save.h"]
     said = "precompile_save::said(pcache_save_outcome)"
-    saving = ["prepare_saving_now.store(true", "pipeline_cache_save(true)", "prepare_saving_now.store(false", said]
+    saving = ["set_prepare_saving(true);", "pipeline_cache_save(true);", "set_prepare_saving(false);", said]
+    state = block(draw, "void set_prepare_saving(bool saving) {")
+    if "prepare_saving_now.store(saving, std::memory_order_relaxed);" not in state:
+        problems.append("set_prepare_saving does not update the start-up screen's saving state")
+    eta = block(state, 'if (env_on("LONGSHOT_PREPARE_ONLY")) {')
+    if not in_order(eta, ['puts(saving ? "@@shader_eta saving" : "@@shader_eta unknown");', "fflush(stdout);"]):
+        problems.append("set_prepare_saving does not report and flush the prepare-only saving state")
     run = block(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
     if "precompile_save::due(" not in run or 'getenv("RX_VK_PRECOMPILE_SAVE_S")' not in run:
         problems.append("precompile_run does not decide the save with precompile_save::due and RX_VK_PRECOMPILE_SAVE_S")

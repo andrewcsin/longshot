@@ -32,8 +32,10 @@ def check_source():
     if "const size_t all_n = total + computes.size();" not in warm or "progress(done.load(), all_n);" not in warm or \
             "progress(total + computes_done.load(), all_n);" not in warm or "progress(total, total)" in warm:
         raise SystemExit("precompile_warm leaves its compute pipelines out of the progress: the screen sits at 100% meanwhile")
-    if warm.index("prepare_saving_now.store(true") > warm.index("pipeline_cache_save(true);") or \
-            warm.index("prepare_saving_now.store(false") < warm.index("pipeline_cache_save(true);"):
+    saving = warm.find("set_prepare_saving(true);")
+    save = warm.find("pipeline_cache_save(true);")
+    saved = warm.find("set_prepare_saving(false);")
+    if not 0 <= saving < save < saved:
         raise SystemExit("precompile_warm writes the pipeline cache out without the start-up screen saying so")
     if warm.index("build_graphics(") > warm.index("vkDestroyPipeline(dev.device, made, nullptr);"):
         raise SystemExit("precompile_warm does not destroy the pipeline it has just built")

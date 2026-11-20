@@ -41,6 +41,10 @@ The game never takes a mod's word that it is a system mod. A folder of `system_m
    [`host/modapi/system.c`](../../host/modapi/system.c) computes the same). Any of these fails the check: a file that
    was added, changed or removed, a link, or a hidden file.
 
+The same table is in the game folder's `longshot_version.txt`, as a line
+`system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required), so the launcher can check a system mod's
+folder the way the game does without starting it ([the line](../dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
+
 Only then is its `mod.json` read, by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must
 be `system/<name>`. The hash is checked again each time the mod starts (a restart, Start again), so a file changed while
 the game runs never runs with the mod's trust.

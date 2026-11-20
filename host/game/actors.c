@@ -10,10 +10,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef HOS_SPACE_END   /* (the tests' guest window: hos.h's own otherwise) */
+#define HOS_SPACE_END 0x8000000000ULL
+#endif
+
 unsigned game_actors_features(void) {
     if (hos_game_is_mkw() || !game_has(GAME_ACTOR_UPDATE)) return 0;
     const unsigned life = game_has(GAME_RULES_LIFE_APPLY) ? GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE : 0;
-    return GAME_ACTORS_LIST | life | (game_has(GAME_CCT_CHANGE_POSITION) ? GAME_ACTORS_WRITE_POS : 0);
+    return GAME_ACTORS_LIST | life | (game_has(GAME_CCT_CHANGE_POSITION) ? GAME_ACTORS_WRITE_POS : 0) |
+           (game_has(GAME_CCT_CHANGE_ROTATION) ? GAME_ACTORS_WRITE_ROT : 0) |
+           (game_has(GAME_CCT_SET_VELOCITY) || game_has(GAME_BODY_SET_VELOCITY) ? GAME_ACTORS_WRITE_VEL : 0) |
+           GAME_ACTORS_WRITE_SHOWN;   /* (a byte of the model controller this build's GameActor has: no function) */
+}
+
+int game_actor_ptr_ok(uint64_t p) {
+    /* (overflow-safe: p alone is compared, never p plus a size; the service's offsets are all below the floor, so no
+       field of a pointer that passes can wrap around) */
+    return p >= 0x100000 && p < (uint64_t)HOS_SPACE_END - 0x100000 && !(p & 7);
+}
+
+/* a pointer field of guest memory, 0 unless it is one host code may follow */
+static uint64_t ptr_at(uint64_t a) {
+    uint64_t p = 0;
+    return game_peek(a, &p, 8) && game_actor_ptr_ok(p) ? p : 0;
 }
 
 /* ---- what the site records (on the game's job threads) ----
@@ -91,6 +110,69 @@ static float read_f32(uint64_t base, uint64_t off, int *ok) {
     return v;
 }
 
+static int finite_within(const float *v, int n, float limit) {
+    for (int k = 0; k < n; k++)
+        if (!isfinite(v[k]) || fabsf(v[k]) > limit) return 0;
+    return 1;
+}
+
+/* a 3x3 by rows whose columns are of unit length and at right angles (within 1e-2): a rotation, not a torn record */
+static int is_rotation(const float *m) {
+    if (!finite_within(m, 9, 2.0f)) return 0;
+    for (int i = 0; i < 3; i++)
+        for (int j = i; j < 3; j++) {
+            const float d = m[i] * m[j] + m[3 + i] * m[3 + j] + m[6 + i] * m[6 + j];
+            if (fabsf(d - (i == j ? 1.0f : 0.0f)) > 1e-2f) return 0;
+        }
+    return 1;
+}
+
+/* the liftable component's state as GAME_LIFT_*, or -1 without one (docs/dev/reference/actors.md#lifting-and-throwing) */
+static int lift_of(uint64_t components, float thrown[3]) {
+    const uint64_t l = components ? ptr_at(components + GAME_ACTOR_LIFTABLE_AT) : 0;
+    uint8_t active = 0;
+    uint32_t state = 0;
+    if (!l || !game_peek(l + GAME_LIFTABLE_ACTIVE_AT, &active, 1) || !game_peek(l + GAME_LIFTABLE_STATE_AT, &state, 4))
+        return -1;
+    if (!(active & 1) || state > GAME_LIFT_PUT_AWAY) return GAME_LIFT_FREE;
+    if (state == GAME_LIFT_THROWN &&
+        (!game_peek(l + GAME_LIFTABLE_THROWN_AT, thrown, 12) || !finite_within(thrown, 3, 1e4f)))
+        thrown[0] = thrown[1] = thrown[2] = 0;
+    return (int)state;
+}
+
+/* the controller's ground state (QueryPhysicsCctIsOnGround's reads): 1, 0, or -1 when it cannot be read */
+static int ground_of(uint64_t controller) {
+    const uint64_t st = controller ? ptr_at(controller + GAME_CCT_STATE_AT) : 0;
+    uint32_t i = 0, v = 0;
+    if (!st || !game_peek(st + 0x58, &i, 4)) return -1;
+    const uint64_t r = ptr_at(st + 0x40 + (i < 3 ? 8u * i : 0u));
+    if (!r || !game_peek(r + 0x10, &v, 4)) return -1;
+    return v == 0;
+}
+
+/* rotation, scale, velocity, ground, shown and lift: each read whole and checked, or left out of `have` */
+static void read_more(GameActor *a, uint64_t components) {
+    const uint64_t actor = a->address;
+    if (game_peek(actor + GAME_ACTOR_ROT_AT, a->rot, sizeof a->rot) && is_rotation(a->rot)) a->have |= GAME_ACTOR_ROT;
+    if (game_peek(actor + GAME_ACTOR_SCALE_AT, a->scale, sizeof a->scale) && finite_within(a->scale, 3, 1e4f) &&
+        a->scale[0] > 0 && a->scale[1] > 0 && a->scale[2] > 0)
+        a->have |= GAME_ACTOR_SCALE;
+    const uint64_t controller = game_actor_controller(actor);
+    uint64_t body = game_actor_body(actor);
+    if (!body && controller) body = ptr_at(controller + 0x20);   /* (the controller's own body: its +0x120 getter's) */
+    if (body && game_peek(body + GAME_BODY_LINEAR_VELOCITY_AT, a->vel, sizeof a->vel) && finite_within(a->vel, 3, 1e4f))
+        a->have |= GAME_ACTOR_VEL;
+    const int ground = ground_of(controller);
+    if (ground >= 0) a->on_ground = ground, a->have |= GAME_ACTOR_GROUND;
+    const uint64_t model = game_actor_model(actor);
+    uint8_t shown = 0;
+    if (model && game_peek(model + GAME_MODEL_SHOWN_AT, &shown, 1) && shown <= 1) a->shown = shown, a->have |= GAME_ACTOR_SHOWN;
+    a->thrown[0] = a->thrown[1] = a->thrown[2] = 0;
+    const int lift = lift_of(components, a->thrown);
+    if (lift >= 0) a->lift = lift, a->have |= GAME_ACTOR_LIFT;
+}
+
 /* its type, position and life, read now (bounded reads; a value that cannot be one is left out), and its components' and
    life component's addresses. Every pointer read from the actor is offset with game_peek_at: an actor caught half built or
    half torn down has garbage there (0xFFFFFFFFFFFFFFFF), which must not wrap round to a low address */
@@ -116,6 +198,7 @@ static void read_actor(GameActor *a, unsigned features, uint64_t *components_out
         if (game_peek_at(life, GAME_LIFE_MAX_AT, &p, 8) && p && game_peek_at(p, 8, &v, 4) && v >= 0)
             a->max_life = v, a->have |= GAME_ACTOR_HAS_MAX_LIFE;
     }
+    read_more(a, components);
 }
 
 static void drop(int slot) {
@@ -146,11 +229,24 @@ int game_actors_watching(void) { return __atomic_load_n(&watching, __ATOMIC_ACQU
 
 /* the poll's events, kept until the list is whole and fired then, removed first, then spawned, then died (each a copy
    of the actor as the poll left it: a listener asking the list sees this frame's whole list) */
-enum { EV_REMOVED, EV_SPAWNED, EV_DIED };
+enum { EV_REMOVED, EV_SPAWNED, EV_DIED, EV_LIFTED, EV_THROWN, EV_DROPPED, EV_KINDS };
 static GameActor events[3][2 * GAME_ACTORS_MAX];
-static int nevents[3];
+static GameActor lift_events[3][GAME_ACTORS_MAX];   /* (lifted, thrown, dropped: one an actor a poll at most) */
+static int nevents[EV_KINDS];
 static void note(int kind, const GameActor *a) {
-    if (nevents[kind] < 2 * GAME_ACTORS_MAX) events[kind][nevents[kind]++] = *a;
+    if (kind >= EV_LIFTED) {
+        if (nevents[kind] < GAME_ACTORS_MAX) lift_events[kind - EV_LIFTED][nevents[kind]++] = *a;
+    } else if (nevents[kind] < 2 * GAME_ACTORS_MAX) events[kind][nevents[kind]++] = *a;
+}
+
+/* a liftable's change since the poll before (GameActorsSink): the actor's copy carries both states */
+static void note_lift(GameActor *a, const GameActor *before) {
+    if (!(a->have & GAME_ACTOR_LIFT) || !(before->have & GAME_ACTOR_LIFT)) return;
+    const int from = before->lift, to = a->lift;
+    a->lift_from = from;
+    if (!GAME_LIFT_BOUND(from) && GAME_LIFT_BOUND(to)) note(EV_LIFTED, a);
+    else if (to == GAME_LIFT_THROWN && from != GAME_LIFT_THROWN) note(EV_THROWN, a);
+    else if (GAME_LIFT_BOUND(from) && !GAME_LIFT_BOUND(to)) note(EV_DROPPED, a);
 }
 
 /* a new actor in the slot: its generation (never given twice), its values, dead when seen dead (it did not die now) */
@@ -160,6 +256,7 @@ static void begin(Entry *e, int slot, int64_t frame, uint64_t components, uint64
     e->components = components, e->life = life;
     e->missed = 0;
     e->dead = (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life == 0;
+    e->a.lift_from = e->a.lift;
     note(EV_SPAWNED, &e->a);
 }
 
@@ -181,7 +278,7 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         hos_log("actors: more actors updated in a frame than the record holds: such a frame removes none");
     /* a frame where no actor was updated (paused, loading, a menu) changes nothing: no actor is removed for it */
     if (!nseen) return;
-    nevents[EV_REMOVED] = nevents[EV_SPAWNED] = nevents[EV_DIED] = 0;
+    memset(nevents, 0, sizeof nevents);
 
     /* the removed: not seen for GAME_ACTORS_GONE_FRAMES whole frames that saw actors, or no longer a GameActor */
     static uint8_t mark[GAME_ACTORS_MAX];
@@ -252,6 +349,8 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         }
         if (components) e->components = components;
         if (life) e->life = life;
+        e->a.lift_from = (before.have & GAME_ACTOR_LIFT) ? before.lift : e->a.lift;
+        note_lift(&e->a, &before);
         if (!(e->a.have & GAME_ACTOR_HAS_LIFE)) continue;
         if (e->a.life > 0) e->dead = 0;
         else if (!e->dead) {
@@ -266,6 +365,12 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         if (sink->spawned) sink->spawned(user, &events[EV_SPAWNED][i]);
     for (int i = 0; sink && i < nevents[EV_DIED]; i++)
         if (sink->died) sink->died(user, &events[EV_DIED][i]);
+    for (int i = 0; sink && i < nevents[EV_LIFTED]; i++)
+        if (sink->lifted) sink->lifted(user, &lift_events[0][i]);
+    for (int i = 0; sink && i < nevents[EV_THROWN]; i++)
+        if (sink->thrown) sink->thrown(user, &lift_events[1][i]);
+    for (int i = 0; sink && i < nevents[EV_DROPPED]; i++)
+        if (sink->dropped) sink->dropped(user, &lift_events[2][i], lift_events[2][i].lift == GAME_LIFT_FELL);
 }
 
 int game_actors_count(void) { return norder; }
@@ -287,7 +392,8 @@ typedef struct {
     uint64_t actor, components, life;   /* the actor, and its components and life component when it was queued */
     uint32_t what, ticket;              /* GAME_ACTOR_WRITE_*; its ticket (tickets[]) */
     int32_t value;                      /* the life */
-    float pos[3];
+    float pos[3], rot[9], vel[3];
+    int shown;
 } WriteEntry;
 
 typedef struct {
@@ -311,43 +417,92 @@ static int npending, published;
 static uint32_t epoch;
 static unsigned writes_made, writes_dropped;
 
-uint64_t game_actor_controller(uint64_t actor) {
-    static const unsigned chain[] = {0x50, 0x20, 0x10, 0x08};   /* (host/hos_main.c's oot_player_controller) */
-    uint64_t p = 0, vtable = 0, method = 0;
-    if (!game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &p, 8)) return 0;
-    for (unsigned i = 0; i < sizeof chain / sizeof chain[0]; i++)
-        if (!p || !game_peek(p + chain[i], &p, 8)) return 0;
-    if (!p || !game_peek(p, &vtable, 8) || !vtable || !game_peek(vtable + GAME_CCT_CHANGE_POSITION_SLOT, &method, 8) ||
-        method != GAME_CCT_CHANGE_POSITION)
-        return 0;
+/* the controller (host/hos_main.c's oot_player_controller chain), when its class has fn at slot */
+static uint64_t controller_with(uint64_t actor, unsigned slot, uint64_t fn) {
+    static const unsigned chain[] = {GAME_ACTOR_PHYSICS_AT, 0x20, 0x10, 0x08};
+    uint64_t p = ptr_at(actor + GAME_ACTOR_COMPONENTS_AT), vtable, method = 0;
+    for (unsigned i = 0; i < sizeof chain / sizeof chain[0] && p; i++) p = ptr_at(p + chain[i]);
+    if (!p || !(vtable = ptr_at(p)) || !game_peek(vtable + slot, &method, 8) || method != fn) return 0;
     return p;
+}
+
+uint64_t game_actor_controller(uint64_t actor) {
+    return controller_with(actor, GAME_CCT_CHANGE_POSITION_SLOT, GAME_CCT_CHANGE_POSITION);
+}
+
+uint64_t game_actor_body(uint64_t actor) {
+    uint64_t p = ptr_at(actor + GAME_ACTOR_COMPONENTS_AT);
+    if (p) p = ptr_at(p + GAME_ACTOR_PHYSICS_AT);
+    if (p) p = ptr_at(p + GAME_PHYSICS_BODIES_AT);
+    return p ? ptr_at(p + GAME_BODIES_MAIN_AT) : 0;
+}
+
+uint64_t game_actor_model(uint64_t actor) {
+    const uint64_t p = ptr_at(actor + GAME_ACTOR_COMPONENTS_AT);
+    return p ? ptr_at(p + GAME_ACTOR_MODEL_AT) : 0;
+}
+
+#define DEG (3.14159265358979323846 / 180.0)
+void game_rotation_from_angles(double yaw, double pitch, double roll, float m[9]) {
+    /* R = Ry(yaw) Rx(-pitch) Rz(roll): its third column, forward, is (sin yaw cos pitch, sin pitch, cos yaw cos pitch) */
+    const double cy = cos(yaw * DEG), sy = sin(yaw * DEG), cp = cos(pitch * DEG), sp = sin(pitch * DEG),
+                 cr = cos(roll * DEG), sr = sin(roll * DEG);
+    const double r[9] = {cy * cr - sy * sp * sr, -cy * sr - sy * sp * cr, sy * cp,
+                         cp * sr,                cp * cr,                 sp,
+                         -sy * cr - cy * sp * sr, sy * sr - cy * sp * cr, cy * cp};
+    for (int k = 0; k < 9; k++) m[k] = (float)r[k];
+}
+
+static double wrap180(double d) {
+    d = fmod(d + 180.0, 360.0);
+    return (d < 0 ? d + 360.0 : d) - 180.0;
+}
+
+int game_rotation_to_angles(const float m[9], double *yaw, double *pitch, double *roll) {
+    if (!is_rotation(m)) return 0;
+    const double s = m[5] > 1.0f ? 1.0 : m[5] < -1.0f ? -1.0 : m[5];
+    *pitch = asin(s) / DEG;
+    if (fabs(s) > 0.9999) *roll = 0, *yaw = wrap180(atan2(-m[6], m[0]) / DEG);   /* (straight up or down: no roll) */
+    else *yaw = wrap180(atan2(m[2], m[8]) / DEG), *roll = wrap180(atan2(m[3], m[4]) / DEG);
+    return 1;
 }
 
 int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
     const GameActor *a = game_actors_find(id, generation);
     const unsigned features = game_actors_features();
     uint64_t vtable = 0;
-    if (!a || !what || (what & ~(unsigned)(GAME_ACTOR_WRITE_LIFE | GAME_ACTOR_WRITE_POS)) ||
-        !game_peek(a->address, &vtable, 8) || vtable != GAME_ACTOR_VTABLE)
+    if (!a || !what || (what & ~GAME_ACTOR_WRITE_ALL) || !game_peek(a->address, &vtable, 8) || vtable != GAME_ACTOR_VTABLE)
         return 0;
     const unsigned both = GAME_ACTOR_HAS_LIFE | GAME_ACTOR_HAS_MAX_LIFE;
     if ((what & GAME_ACTOR_WRITE_LIFE) && (!(features & GAME_ACTORS_WRITE_LIFE) || (a->have & both) != both ||
                                            a->max_life < 1 || a->life < 1 || !strcmp(a->type, "Player")))
         return 0;
-    if ((what & GAME_ACTOR_WRITE_POS) && (!(features & GAME_ACTORS_WRITE_POS) || !game_actor_controller(a->address)))
+    const uint64_t controller = game_actor_controller(a->address), body = game_actor_body(a->address);
+    /* (a rigid body's transform is set whole: its rotation and position as this poll read them complete it) */
+    const int whole = (a->have & (GAME_ACTOR_POS | GAME_ACTOR_ROT)) == (GAME_ACTOR_POS | GAME_ACTOR_ROT) &&
+                      game_has(GAME_BODY_SET_TRANSFORM);
+    if ((what & GAME_ACTOR_WRITE_POS) && (!(features & GAME_ACTORS_WRITE_POS) || !(controller || (body && whole))))
+        return 0;
+    const uint64_t turner = controller_with(a->address, GAME_CCT_CHANGE_ROTATION_SLOT, GAME_CCT_CHANGE_ROTATION);
+    if ((what & GAME_ACTOR_WRITE_ROT) && (!(features & GAME_ACTORS_WRITE_ROT) || !(turner || (!controller && body && whole))))
+        return 0;
+    const uint64_t mover = controller_with(a->address, GAME_CCT_SET_VELOCITY_SLOT, GAME_CCT_SET_VELOCITY);
+    if ((what & GAME_ACTOR_WRITE_VEL) &&
+        (!(features & GAME_ACTORS_WRITE_VEL) || !((mover && game_has(GAME_CCT_SET_VELOCITY)) ||
+                                                  (!controller && body && game_has(GAME_BODY_SET_VELOCITY)))))
+        return 0;
+    if ((what & GAME_ACTOR_WRITE_SHOWN) && (!(features & GAME_ACTORS_WRITE_SHOWN) || !game_actor_model(a->address)))
         return 0;
     return 1;
 }
 
 /* the life, held to the maximum now, with a compare-and-swap as the game's own writes of it */
 static int write_life(const WriteEntry *e) {
-    uint64_t lc = 0, at = 0, maxp = 0;
+    const uint64_t lc = ptr_at(e->components + GAME_ACTOR_LIFE_COMPONENT_AT);
+    const uint64_t at = lc ? ptr_at(lc + GAME_LIFE_CURRENT_AT) : 0, maxp = lc ? ptr_at(lc + GAME_LIFE_MAX_AT) : 0;
     int32_t max = 0;
-    if (!game_peek(e->components + GAME_ACTOR_LIFE_COMPONENT_AT, &lc, 8) || !lc || lc != e->life ||
-        !game_peek(lc + GAME_LIFE_CURRENT_AT, &at, 8) || !at || !game_peek(lc + GAME_LIFE_MAX_AT, &maxp, 8) || !maxp ||
-        !game_peek(maxp + 8, &max, 4) || max < 1)
-        return 0;
-    int32_t *p = (int32_t *)hos_guest_range(at + 8, 4);
+    if (!lc || lc != e->life || !at || !maxp || !game_peek(maxp + 8, &max, 4) || max < 1) return 0;
+    int32_t *p = (int32_t *)hos_guest_range(at + 8, 4);   /* (at checked: at + 8 cannot wrap) */
     if (!p || ((uintptr_t)p & 3)) return 0;
     const int32_t v = e->value < max ? e->value : max;
     int32_t old = __atomic_load_n(p, __ATOMIC_RELAXED);
@@ -357,17 +512,91 @@ static int write_life(const WriteEntry *e) {
     return 1;
 }
 
+/* n floats below the caller's stack, as game_call's callers put what a function reads through a pointer: its address,
+   or 0 */
+static uint64_t below_stack(Ctx *c, const float *v, int n) {
+    const uint64_t arg = (c->x[31] - 0x80) & ~0xfULL;
+    float *p = (float *)hos_guest_range(arg, 64);
+    if (!p || n > 16) return 0;
+    memset(p, 0, 64);
+    memcpy(p, v, sizeof *v * (size_t)n);
+    HOS_WRITTEN(p, 64);
+    return arg;
+}
+
+/* a rigid body's transform, set whole through its setter (it takes the body's lock): rot and pos by rows, 3x4 */
+static int write_body(Ctx *c, uint64_t body, const float rot[9], const float pos[3]) {
+    const float m[12] = {rot[0], rot[1], rot[2], pos[0], rot[3], rot[4], rot[5], pos[1], rot[6], rot[7], rot[8], pos[2]};
+    const uint64_t arg = below_stack(c, m, 12);
+    return arg && game_call(c, GAME_BODY_SET_TRANSFORM, arg, 2, (const uint64_t[]){body, arg}, NULL);
+}
+
+/* the actor's rotation and position now (its frame's copy, at the entry of its update), for a body's whole transform */
+static int frame_transform(uint64_t actor, float rot[9], float pos[3]) {
+    return game_peek(actor + GAME_ACTOR_ROT_AT, rot, 36) && is_rotation(rot) &&
+           game_peek(actor + GAME_ACTOR_POS_AT, pos, 12) && finite_within(pos, 3, 1e6f);
+}
+
 /* the controller moved by its own method, called on this thread (the Debug tab's flight calls it so: host/hos_main.c);
-   the point below the caller's stack, as game_call's callers put what a function reads through a pointer */
+   without one, the main rigid body's transform with the actor's rotation now */
 static int write_pos(Ctx *c, const WriteEntry *e) {
     const uint64_t controller = game_actor_controller(e->actor);
-    if (!controller || !c) return 0;
-    const uint64_t arg = (c->x[31] - 0x40) & ~0xfULL;
-    float *v = (float *)hos_guest_range(arg, 16);
-    if (!v) return 0;
-    v[0] = e->pos[0], v[1] = e->pos[1], v[2] = e->pos[2], v[3] = 0;
-    HOS_WRITTEN(v, 16);
-    return game_call(c, GAME_CCT_CHANGE_POSITION, arg, 2, (const uint64_t[]){controller, arg}, NULL);
+    if (!c) return 0;
+    if (controller) {
+        const float v[4] = {e->pos[0], e->pos[1], e->pos[2], 0};
+        const uint64_t arg = below_stack(c, v, 4);
+        return arg && game_call(c, GAME_CCT_CHANGE_POSITION, arg, 2, (const uint64_t[]){controller, arg}, NULL);
+    }
+    const uint64_t body = game_actor_body(e->actor);
+    float rot[9], pos[3];
+    return body && frame_transform(e->actor, rot, pos) && write_body(c, body, rot, e->pos);
+}
+
+/* the controller's rotation method (OneShotCctChangeRotation's); without a controller, the body's transform */
+static int write_rot(Ctx *c, const WriteEntry *e) {
+    if (!c) return 0;
+    const uint64_t turner = controller_with(e->actor, GAME_CCT_CHANGE_ROTATION_SLOT, GAME_CCT_CHANGE_ROTATION);
+    if (turner) {
+        const uint64_t arg = below_stack(c, e->rot, 9);
+        return arg && game_call(c, GAME_CCT_CHANGE_ROTATION, arg, 2, (const uint64_t[]){turner, arg}, NULL);
+    }
+    if (game_actor_controller(e->actor)) return 0;   /* (a controller of another class: not set) */
+    const uint64_t body = game_actor_body(e->actor);
+    float rot[9], pos[3];
+    if (!body || !frame_transform(e->actor, rot, pos)) return 0;
+    if (e->what & GAME_ACTOR_WRITE_POS) memcpy(pos, e->pos, sizeof pos);   /* (moved in the same write: where it went) */
+    return write_body(c, body, e->rot, pos);
+}
+
+/* the controller's velocity method (ExecutePhysicsCctSetLinearVelocityMps's), or the main rigid body's setter
+   (OneShotPhysicsRigidBodySetVelocityMps's) for an actor without a controller */
+static int write_vel(Ctx *c, const WriteEntry *e) {
+    if (!c) return 0;
+    const float v[4] = {e->vel[0], e->vel[1], e->vel[2], 0};
+    const uint64_t mover = controller_with(e->actor, GAME_CCT_SET_VELOCITY_SLOT, GAME_CCT_SET_VELOCITY);
+    if (mover) {
+        const uint64_t arg = below_stack(c, v, 4);
+        return arg && game_call(c, GAME_CCT_SET_VELOCITY, arg, 2, (const uint64_t[]){mover, arg}, NULL);
+    }
+    if (game_actor_controller(e->actor)) return 0;
+    const uint64_t body = game_actor_body(e->actor);
+    const uint64_t arg = body ? below_stack(c, v, 4) : 0;
+    return arg && game_call(c, GAME_BODY_SET_VELOCITY, arg, 3, (const uint64_t[]){body, arg, 0}, NULL);
+}
+
+/* shown, as OneShotSetModelVisible sets it: the model controller's byte, and its change bit when it changed */
+static int write_shown(const WriteEntry *e) {
+    const uint64_t model = game_actor_model(e->actor);
+    uint8_t *b = model ? (uint8_t *)hos_guest_range(model + GAME_MODEL_SHOWN_AT, 1) : NULL;
+    uint32_t *dirty = model ? (uint32_t *)hos_guest_range(model + GAME_MODEL_DIRTY_AT, 4) : NULL;
+    if (!b || !dirty || ((uintptr_t)dirty & 3)) return 0;
+    const uint8_t v = e->shown ? 1 : 0;
+    if (__atomic_load_n(b, __ATOMIC_RELAXED) == v) return 1;
+    __atomic_store_n(b, v, __ATOMIC_RELAXED);
+    __atomic_fetch_or(dirty, GAME_MODEL_DIRTY_SHOWN, __ATOMIC_RELEASE);
+    HOS_WRITTEN(b, 1);
+    HOS_WRITTEN(dirty, 4);
+    return 1;
 }
 
 void hos_actor_writes(Ctx *c, const void *table, uint64_t actor) {
@@ -388,11 +617,15 @@ void hos_actor_writes(Ctx *c, const void *table, uint64_t actor) {
         return;
     /* (still the actor it was queued for: its class, and its components where they were. Another actor in a deleted
        one's memory has others: docs/dev/reference/actors.md) */
-    uint64_t vtable = 0, components = 0;
+    uint64_t vtable = 0;
     int ok = game_peek(actor, &vtable, 8) && vtable == GAME_ACTOR_VTABLE &&
-             game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &components, 8) && components == e->components;
+             ptr_at(actor + GAME_ACTOR_COMPONENTS_AT) == e->components;
+    /* (each field the game's own way; the write is made when every field asked for was) */
     if (ok && (e->what & GAME_ACTOR_WRITE_LIFE)) ok = write_life(e);
     if (ok && (e->what & GAME_ACTOR_WRITE_POS)) ok = write_pos(c, e);
+    if (ok && (e->what & GAME_ACTOR_WRITE_ROT)) ok = write_rot(c, e);
+    if (ok && (e->what & GAME_ACTOR_WRITE_VEL)) ok = write_vel(c, e);
+    if (ok && (e->what & GAME_ACTOR_WRITE_SHOWN)) ok = write_shown(e);
     __atomic_store_n(&tickets[e->ticket], t->epoch << 2 | (ok ? T_MADE : T_DROPPED), __ATOMIC_RELEASE);
 }
 
@@ -439,8 +672,10 @@ int game_actors_writes(const GameActorWrite *w, int n) {
     for (int k = 0; k < n && w; k++) {
         const GameActor *a = game_actors_find(w[k].id, w[k].generation);
         uint64_t components = 0, life = 0;
-        if (!a || !w[k].what || !game_peek(a->address + GAME_ACTOR_COMPONENTS_AT, &components, 8) || !components) continue;
-        if (!game_peek(components + GAME_ACTOR_LIFE_COMPONENT_AT, &life, 8)) life = 0;
+        if (!a || !w[k].what || (w[k].what & ~GAME_ACTOR_WRITE_ALL) ||
+            !(components = ptr_at(a->address + GAME_ACTOR_COMPONENTS_AT)))
+            continue;
+        life = ptr_at(components + GAME_ACTOR_LIFE_COMPONENT_AT);
         int slot = -1, free_slot = -1;
         for (int i = 0; i < GAME_ACTOR_WRITES_MAX && slot < 0; i++) {
             if (pending[i].used && pending[i].e.actor == a->address && pending[i].e.components == components) slot = i;
@@ -458,6 +693,9 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         WriteEntry *e = &pending[slot].e;
         if (w[k].what & GAME_ACTOR_WRITE_LIFE) e->what |= GAME_ACTOR_WRITE_LIFE, e->value = w[k].life;
         if (w[k].what & GAME_ACTOR_WRITE_POS) e->what |= GAME_ACTOR_WRITE_POS, memcpy(e->pos, w[k].pos, sizeof e->pos);
+        if (w[k].what & GAME_ACTOR_WRITE_ROT) e->what |= GAME_ACTOR_WRITE_ROT, memcpy(e->rot, w[k].rot, sizeof e->rot);
+        if (w[k].what & GAME_ACTOR_WRITE_VEL) e->what |= GAME_ACTOR_WRITE_VEL, memcpy(e->vel, w[k].vel, sizeof e->vel);
+        if (w[k].what & GAME_ACTOR_WRITE_SHOWN) e->what |= GAME_ACTOR_WRITE_SHOWN, e->shown = w[k].shown ? 1 : 0;
         queued++;
     }
     if (!npending) {

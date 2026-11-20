@@ -47,16 +47,18 @@ int hos_table_publish(const char *name, const void *table) {
     return 1;
 }
 int game_has(uint64_t fn) {
-    return fn == GAME_ACTOR_UPDATE || fn == GAME_RULES_LIFE_APPLY || fn == GAME_CCT_CHANGE_POSITION;
+    return fn == GAME_ACTOR_UPDATE || fn == GAME_RULES_LIFE_APPLY || fn == GAME_CCT_CHANGE_POSITION ||
+           fn == GAME_CCT_CHANGE_ROTATION || fn == GAME_CCT_SET_VELOCITY || fn == GAME_BODY_SET_VELOCITY ||
+           fn == GAME_BODY_SET_TRANSFORM;
 }
-/* (the game's change-position method, recorded: what host/game/actors.c's write_pos called it with) */
-static struct { int n; uint64_t fn, sp, x0, x1; float v[4]; Ctx *c; } called;
+/* (the game's methods, recorded: what host/game/actors.c's writes called them with; v the floats x1 points at) */
+static struct { int n; uint64_t fn, sp, x0, x1, x2; int nargs; float v[12]; Ctx *c; } called;
 int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret) {
     (void)ret;
-    called.n++, called.fn = fn, called.sp = sp, called.c = c;
-    CHECK(nargs == 2);
-    called.x0 = args[0], called.x1 = args[1];
-    memcpy(called.v, hos_guest_range(args[1], 16), 16);
+    called.n++, called.fn = fn, called.sp = sp, called.c = c, called.nargs = nargs;
+    CHECK(nargs == 2 || (nargs == 3 && fn == GAME_BODY_SET_VELOCITY));
+    called.x0 = args[0], called.x1 = args[1], called.x2 = nargs == 3 ? args[2] : 0x5555;
+    memcpy(called.v, hos_guest_range(args[1], 48), 48);
     return 1;
 }
 
@@ -89,6 +91,25 @@ static void actor(int i, const char *type, int life, int max, int movable) {
     put64(a + 0x3200 + 0x08, CONTROLLER(i));
     put64(CONTROLLER(i), a + 0x3400);
     put64(a + 0x3400 + GAME_CCT_CHANGE_POSITION_SLOT, GAME_CCT_CHANGE_POSITION);
+    put64(a + 0x3400 + GAME_CCT_CHANGE_ROTATION_SLOT, GAME_CCT_CHANGE_ROTATION);
+    put64(a + 0x3400 + GAME_CCT_SET_VELOCITY_SLOT, GAME_CCT_SET_VELOCITY);
+    put64(comps + GAME_ACTOR_MODEL_AT, a + 0x3600);   /* (a model controller, shown) */
+    memcpy(hos_guest_range(a + 0x3600 + GAME_MODEL_SHOWN_AT, 1), "\1", 1);
+}
+/* a physics object: no controller, a main rigid body (components +0x50 -> +0x20 -> +0x190) and a rotation and position
+   of its frame's (the identity, (1, 2, 3)) */
+#define BODY(i) (ACTOR(i) + 0x3700)
+static void physics(int i, const char *type) {
+    actor(i, type, 4, 4, 0);
+    const uint64_t a = ACTOR(i), comps = a + 0x1000;
+    put64(comps + 0x50, a + 0x3000);
+    put64(a + 0x3000 + 0x20, a + 0x3100);
+    put64(a + 0x3100 + GAME_BODIES_MAIN_AT, BODY(i));
+    float m[9];
+    game_rotation_from_angles(0, 0, 0, m);
+    memcpy(hos_guest_range(a + GAME_ACTOR_ROT_AT, 36), m, 36);
+    const float p[3] = {1, 2, 3};
+    memcpy(hos_guest_range(a + GAME_ACTOR_POS_AT, 12), p, 12);
 }
 
 static Ctx ctx_of(int i) {   /* (the game's job thread at GameActor's method: x0 the actor, its stack in the heap) */
@@ -125,8 +146,8 @@ static GameActorWrite pos_write(int i, float x, float y, float z) {
 }
 
 int main(void) {
-    CHECK(game_actors_features() ==
-          (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE | GAME_ACTORS_WRITE_POS));
+    CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE | GAME_ACTORS_WRITE_POS |
+                                     GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN));
     game_actors_watch(1);
     actor(1, "Enemy_Octorok", 8, 8, 1);
     actor(2, "Enemy_Keese", 4, 4, 0);
@@ -244,6 +265,76 @@ int main(void) {
     CHECK(game_actors_writes(many, nmany) == nmany);   /* (one actor: every one merged into one write) */
     updated(1);
     CHECK(get32(LIFE_AT(1)) == 1 + ((GAME_ACTOR_WRITES_MAX + 7) % 8));
+    game_actors_writes(NULL, 0);
+    CHECK(!hos_actor_writes_table);
+
+    /* rotation, velocity and shown, each the game's own way: a character's controller methods (OneShotCctChangeRotation's,
+       ExecutePhysicsCctSetLinearVelocityMps's), a physics object's rigid body (its transform set whole, with the
+       position or rotation of its frame; its velocity with OneShotPhysicsRigidBodySetVelocityMps's setter), the model's
+       shown byte and its change bit as OneShotSetModelVisible sets them */
+    physics(5, "Obj_Pot");
+    for (int i = 1; i <= 5; i++) updated(i);
+    poll();
+    const GameActor *pot = of(5), *oct = of(1);
+    CHECK(pot && oct && (pot->have & GAME_ACTOR_ROT) && (pot->have & GAME_ACTOR_POS));
+    CHECK(game_actor_can_write(pot->id, pot->generation, GAME_ACTOR_WRITE_POS | GAME_ACTOR_WRITE_ROT | GAME_ACTOR_WRITE_VEL));
+    CHECK(!game_actor_can_write(pot->id, pot->generation, GAME_ACTOR_WRITE_SHOWN));   /* (no model) */
+    CHECK(game_actor_can_write(oct->id, oct->generation, GAME_ACTOR_WRITE_ROT | GAME_ACTOR_WRITE_VEL | GAME_ACTOR_WRITE_SHOWN));
+    CHECK(!game_actor_can_write(of(2)->id, of(2)->generation, GAME_ACTOR_WRITE_ROT) &&
+          !game_actor_can_write(of(2)->id, of(2)->generation, GAME_ACTOR_WRITE_VEL));   /* (neither) */
+    GameActorWrite r;
+    memset(&r, 0, sizeof r);
+    r.id = oct->id, r.generation = oct->generation, r.what = GAME_ACTOR_WRITE_ROT | GAME_ACTOR_WRITE_SHOWN;
+    game_rotation_from_angles(90, 0, 0, r.rot);
+    r.shown = 0;
+    GameActorWrite v = r;
+    v.what = GAME_ACTOR_WRITE_VEL, v.vel[0] = 0, v.vel[1] = 12, v.vel[2] = 0;   /* (merged into r's actor) */
+    GameActorWrite pw[3] = {r, v, pos_write(5, 7, 8, 9)};
+    CHECK(game_actors_writes(pw, 3) == 3);
+    int before_calls = called.n;
+    updated(1);
+    CHECK(called.n == before_calls + 2 && called.fn == GAME_CCT_SET_VELOCITY && called.x0 == CONTROLLER(1) &&
+          called.v[1] == 12.0f);   /* (the rotation's call first, then the velocity's) */
+    uint8_t shown = 9;
+    uint32_t dirty = 0;
+    memcpy(&shown, hos_guest_range(ACTOR(1) + 0x3600 + GAME_MODEL_SHOWN_AT, 1), 1);
+    memcpy(&dirty, hos_guest_range(ACTOR(1) + 0x3600 + GAME_MODEL_DIRTY_AT, 4), 4);
+    CHECK(shown == 0 && (dirty & GAME_MODEL_DIRTY_SHOWN));
+    updated(5);   /* (the pot moved: its body's transform, its rotation of the frame and the new point, by rows) */
+    CHECK(called.fn == GAME_BODY_SET_TRANSFORM && called.x0 == BODY(5) && called.x1 == called.sp);
+    CHECK(called.v[0] == 1 && called.v[3] == 7 && called.v[5] == 1 && called.v[7] == 8 && called.v[10] == 1 && called.v[11] == 9);
+    game_actors_writes(NULL, 0);
+    /* the rotation alone, with the controller: its method, given the 3x3 by rows */
+    GameActorWrite r2 = r;
+    r2.what = GAME_ACTOR_WRITE_ROT;
+    game_actors_writes(&r2, 1);
+    updated(1);
+    CHECK(called.fn == GAME_CCT_CHANGE_ROTATION && called.x0 == CONTROLLER(1) && called.v[2] > 0.999f && called.v[8] < 1e-3f);
+    game_actors_writes(NULL, 0);
+    /* the pot's velocity: the body's setter, its third argument 0; its rotation: the transform with its frame's point */
+    GameActorWrite pv;
+    memset(&pv, 0, sizeof pv);
+    pv.id = pot->id, pv.generation = pot->generation, pv.what = GAME_ACTOR_WRITE_VEL, pv.vel[1] = 5;
+    game_actors_writes(&pv, 1);
+    updated(5);
+    CHECK(called.fn == GAME_BODY_SET_VELOCITY && called.nargs == 3 && called.x0 == BODY(5) && called.x2 == 0 &&
+          called.v[1] == 5.0f);
+    game_actors_writes(NULL, 0);
+    GameActorWrite pr = pv;
+    pr.what = GAME_ACTOR_WRITE_ROT;
+    game_rotation_from_angles(0, 0, 90, pr.rot);
+    game_actors_writes(&pr, 1);
+    updated(5);
+    CHECK(called.fn == GAME_BODY_SET_TRANSFORM && called.v[3] == 1 && called.v[7] == 2 && called.v[11] == 3 &&
+          called.v[1] < -0.999f);
+    game_actors_writes(NULL, 0);
+    /* a physics object whose frame rotation is torn by its update: its rotation's write is not made */
+    GameActorWrite pr2 = pr;
+    game_actors_writes(&pr2, 1);
+    memset(hos_guest_range(ACTOR(5) + GAME_ACTOR_ROT_AT, 36), 0xff, 36);
+    before_calls = called.n;
+    updated(5);
+    CHECK(called.n == before_calls);
     game_actors_writes(NULL, 0);
     CHECK(!hos_actor_writes_table);
     puts("PASS: the writes to actors, queued, taken once by the actor's own update, handed on and dropped");

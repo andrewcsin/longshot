@@ -522,6 +522,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
             if (!rescanning) hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
             continue;
         }
+        if (!depth && !modrt_tests_wants(fd.cFileName)) continue;   /* (a test run of one mod: its folder alone) */
         char sub[MAX_PATH], sub_name[MAX_PATH];
         snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", fd.cFileName);
@@ -2430,7 +2431,9 @@ static void resolve_manifests(void) {
             }
             break;   /* (an id twice: its first entry counts) */
         }
-        modrt_listed(mods[i].id, mods[i].enabled, version, granted);
+        /* (the game's test mode: every mod tested is on, in a list of the run's own; host/modapi/testing.c) */
+        const int tested = modrt_tests_on() && strncmp(mods[i].id, "system/", 7);
+        modrt_listed(mods[i].id, tested || mods[i].enabled, version, granted);
         char patches[MAX_PATH];   /* (files the start serves: its switch waits for the next start, as an emulator mod's) */
         snprintf(patches, sizeof patches, "%s\\patches", mods[i].path);
         if (!mods[i].package && (mods[i].romfs || dir_exists(patches))) modrt_files(mods[i].id);
@@ -2536,12 +2539,17 @@ void hos_mods_init(const char *image_path) {
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
         snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
-        hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
+        if (modrt_tests_on()) modrt_start();   /* (a test run with nothing to test still ends, saying so) */
+        else hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
     }
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
     modrt_control_hook(control_set);
     read_state();
+    /* (the game's test mode, host/modapi/testing.c: every mod tested is on, its files and content stage too, in a list of
+       the run's own) */
+    for (int i = 0; modrt_tests_on() && i < nmods; i++)
+        if (mods[i].id && strncmp(mods[i].id, "system/", 7)) mods[i].enabled = 1;
     put_systems();
     sites_status(game_dir);   /* (longshot, the unsafe tier: a mod whose sites are not what the game was built with is held back) */
     native_status(game_dir);  /* (the same for a native mod's library) */
@@ -3478,7 +3486,7 @@ static unsigned long long hot_shape(const char *root) {
    call (a watch on the mods folder, or on the game folder for the mods folder to be made), and one load a frame at the
    acquire phase. No runtime, no table, no reader's count, nothing written, until a mod comes (hot_first_mods) */
 static void hot_begin_empty(void) {
-    if (!modrt_watch_on()) return;
+    if (!modrt_watch_on() || modrt_tests_on()) return;
     hot_empty = 1;
     modrt_watch_start(root_dir, state_path, hot_watch_changed, hot_shape);
 }
@@ -3513,7 +3521,8 @@ static void hot_begin(int root_there) {
     }
     modrt_reserve();
     start_mods = nmods;
-    if (!modrt_watch_on() || !root_there) return;
+    /* (the game's test mode runs the files it started with: nothing it tests reloads under it) */
+    if (!modrt_watch_on() || modrt_tests_on() || !root_there) return;
     for (int i = 0; i < nmods; i++) {
         if (!mods[i].system) fingerprint_keep(&mods[i]);
         if (mods[i].hot_watch) modrt_watch_content(mods[i].path, mods[i].hot_module);

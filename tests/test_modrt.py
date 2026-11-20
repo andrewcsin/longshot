@@ -73,7 +73,7 @@ def build(cc, out):
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
-            "host/modapi/sourcemap.c", "host/modapi/watch.c", "host/mod_watch.c",
+            "host/modapi/sourcemap.c", "host/modapi/testing.c", "host/modapi/watch.c", "host/mod_watch.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
             "third_party/miniz/miniz.c"]

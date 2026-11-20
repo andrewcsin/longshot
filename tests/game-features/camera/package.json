@@ -1,0 +1,15 @@
+{
+  "name": "game-features-camera",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "longshot-mod build",
+    "test": "longshot-mod test",
+    "test:game": "longshot-mod test --game"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../../modapi/packages/api",
+    "@longshot/mod-tools": "file:../../../modapi/packages/mod-tools",
+    "typescript": "6.0.3"
+  }
+}

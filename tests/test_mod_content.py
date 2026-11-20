@@ -402,6 +402,12 @@ def rows_checks(ph):
     check(rows[2]["Radius"] == F(3.0), "rows: set inside a row keeps the node's type: %r" % rows[2])
     check(r["applied"] == 4 and [f[1] for f in r["failed"]] == [4, 5, 6], "rows: what applied and what did not: %r" % r["failed"])
     check("already" in r["failed"][0][2] and "copies" in r["failed"][1][2], "rows: why an op does not apply: %r" % r["failed"])
+    # (a copy with no "set": the row as it is under the new key. It crashed the game at its start: an actor({ from })
+    #  with nothing changed, as tests/game-features/content's pot, made such an op)
+    r = ph.run(doc, (0, {"target": "RSDB/T.Product.1.rstbl.byml.zs", "rows": [{"op": "add", "key": "F_Copy", "from": "A_One"}]}))
+    check(r["applied"] == 1 and not r["failed"], "rows: a copy with no set: %r" % r["failed"])
+    copy = [x for x in r["doc"] if x["__RowId"] == "F_Copy"]
+    check(copy and copy[0]["ActorName"] == "F_Copy" and copy[0]["Radius"] == F(4.0), "rows: a copy with no set: %r" % copy)
     add = lambda v: {"target": "RSDB/T.Product.1.rstbl.byml.zs", "rows": [{"op": "add", "key": "C_New", "from": "A_One", "set": v}]}
     r = ph.run(doc, (0, add({"Radius": 1})), (1, add({"Radius": 2})))
     check(r["conflicts"] == [("C_New", 0, 1)], "rows: two mods adding one key differently do not conflict: %r" % r["conflicts"])

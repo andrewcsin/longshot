@@ -1,0 +1,54 @@
+# The feature-test suite
+
+One small TypeScript mod per area of the Modding API, each with its own tests in the mods' own format
+(`test/<area>.test.ts`, `export default { ... } satisfies Tests`). The same test files run against the fake game and in
+the real game ([testing](../../docs/modding/testing.md)). Each mod logs what it sees (`log.info`), and its tests read
+those lines (`game.logs`) in both places.
+
+| Area | What it covers |
+|---|---|
+| `actors` | `list()`, spawned/died/removed, `damaged`, lifted/thrown/dropped, a bomb's fuse (`light`), the writes |
+| `audio` | a sound of the mod's folder decoded, voices played, placed (`playAt`) and changed; the Sound volume |
+| `camera` | `camera.state()`, `override()` moved, turned and released, under the claim `camera` |
+| `content` | the content stage (an item, an actor, a place, a text) and the entry's `read` and `grant` of its own content |
+| `events` | `frame` before `update`, `mapLoading`/`mapLoaded`, `saveWriting`, `paused`, the time of day, `time`, `game.after`, `lifecycle.stopping`, `dev.enabled` |
+| `flags` | `game.flags` (Link's life), `flagChanged`, a `content.flag` of the mod's, `storage.save.flags` and their reset at a load |
+| `gfx` | a screen effect (`gfx.effect`: the sepia shader of modapi/examples/sepia-photo), `info()`, `set`, `setEnabled`; world shapes |
+| `input` | an action from a keybind, `pad.state`, `pad.intercept`, `press`, `rumble`; the setup API's replay and record |
+| `items` | `items.grant` and `granted`, `held`, `checked`; the wallet's size (`maxRupees`) |
+| `rules` | `damageTaken`, `damageDealt`, `remove`, `actorLife`, `rewards` |
+| `storage` | the global, profile and save scopes, keys and sizes, the data version, `save.slot()`, `save.loaded` |
+| `text` | `game.textShown`'s filter; `content.read`'s `actorName` and `text` |
+| `ui` | a HUD that follows the game (`useGame`), a window opened and closed, a button |
+| `world` | `player.setPosition`, the teleport, `world.ray` |
+
+## Where each test runs
+
+- A test written `"name": async (game, assert) => ...` runs in both places. It reaches the state it needs only with the
+  setup API (`loadSave("kokiri-start")`, `teleport`, `setPosition`, `press`, `replay`, `waitFor`, `give`, `setFlag`) and
+  reads with `state()`, `player()`, `actors()`, `flag()`, `logs`; where it must, it branches on `game.isReal`.
+- `{ fake: true, run }`: the fake game only (it uses the fake game's own helpers: `setActor`, `damage`, `enterMap`,
+  `setHeld`, `showText`, `game.ui`, `game.gfx`...). They throw `FakeOnlyError` in the game.
+- `{ game: true, run }`: the game only (a route that only means something there). Skipped in the fake game.
+- A test marked `UNCONFIRMED in the game` in a comment checks a feature no game run has confirmed yet; its first run in
+  the game does. Some skip themselves with a reason (`game.skip`): `world.ray` and `game.textShown` while `has()` is false
+  for them, the bomb fuse when no bomb comes out, `actors.damaged` and `actorLife` when nothing near the route has health.
+
+## Running it
+
+Against the fake game, one area (TypeScript compiled on the fly; Node 22 or later and a `typescript` it finds):
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test tests/game-features/<area>
+```
+
+`tests/test_game_features.py` (in `tests/run_all.py`) runs every area that way. In the game, the whole suite, through
+the PC's job queue, from the repository save `kokiri-start` (ask before a game run):
+
+```sh
+python -I scripts/dev.py game-tests
+```
+
+`dist/` is not committed: `longshot-mod test --game` and `dev.py game-tests` build each mod and its tests where they
+run. Map names are the game's own as the debug teleport names them (`KokiriForest_Child`, `HyruleField_Child`,
+`LostWood_Child`); item and actor names are the ones the repository's examples and docs already use.

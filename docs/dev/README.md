@@ -9,6 +9,7 @@ agents also read [AGENTS.md](../../AGENTS.md).
 | [Setup](setup.md) | take a PC from nothing to a built game: tools, the Tooling repository and plugin, the compiler, your dump |
 | [Developing](developing.md) | build quickly, test against a base, use the job queue, run checks and the game, measure, profile, debug, and take a change from claim to merge |
 | [Standards](standards.md) | know what a change must meet: switches, code rules, fixes and checks, measured gains, pull requests |
+| [Game tests](game-tests.md) | run the Modding API's feature-test suite (`tests/game-features/`) in the fake game and the real game (`dev.py game-tests`) |
 
 ## Reference
 

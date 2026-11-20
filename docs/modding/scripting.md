@@ -286,6 +286,11 @@ same options, so a test runs the very JavaScript the game would; the TypeScript 
 themselves, are compiled by it too. Nothing checks types here (`longshot-mod check` does). Without `oxc-transform` the
 command says what to install and exits 77.
 
+The same test files run in the real game too: `longshot-mod test --game <game folder>` starts the game in its test mode
+and prints the results the same way. A test reaches the state it needs through the setup API (`game.loadSave`,
+`game.teleport`, `game.press`, `game.waitFor`, ...), which both places have; one that needs the fake game's own helpers
+marks itself `{ fake: true, run }`. [Testing your mod](testing.md) has all of it.
+
 A test file is `test/<anything>.test.ts` (or `.test.js` in a JavaScript mod). Its default export maps each test's name
 to a function, which gets a fresh fake game for your mod (not started yet) and Node's `assert/strict`. `satisfies
 Tests` types both:

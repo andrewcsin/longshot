@@ -26,6 +26,7 @@
 #include "game/watch.h"   /* (the save requests told to the mods' saveWriting: host/game/watch.c) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "modapi/modrt.h"   /* (the game's test mode: modrt_tests_args) */
 #include "sandbox.h"   /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -565,7 +566,7 @@ static int env_line_allowed(const char *name, const char *value) {
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
     static const char *const by_name[] = {
-        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_MODS_LIST", "HOS_INPUT_LIVE",
+        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_MODS_LIST", "HOS_MOD_TESTS", "HOS_INPUT_LIVE",
         "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
@@ -2010,6 +2011,44 @@ static char driver_env_said[1024];
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
 }
+/* (longshot) the game's test mode (host/modapi/testing.c, docs/modding/testing.md): --mod-tests <folder> or HOS_MOD_TESTS,
+   made into the switches the rest of the start follows, before the options file, the sandbox and the mods are looked at.
+   Once a process. Its setup API's teleport and age switch are the control bridge's (below), and its end the bridge's quit with the run's
+   exit code, on a thread of its own: the acquire phase asks for it, and the close waits for work of the main thread */
+int hos_oot_destination(int index, const char **child, const char **adult);
+int hos_oot_teleport_ask(int index);
+int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
+int hos_oot_age_ask(int adult);
+static int mod_tests_exit;
+static DWORD WINAPI mod_tests_quit_thread(LPVOID unused) {
+    (void)unused;
+    void rx_close_asked(void);     /* (rx_backend.c) */
+    void hos_close_finish(void);   /* (hos_relaunch.c) */
+    rx_close_asked();
+    hos_log("mod tests: the run is over: exiting with %d", mod_tests_exit);
+    hos_close_finish();
+    ExitProcess((UINT)mod_tests_exit);
+    return 0;
+}
+static void mod_tests_quit(int code) {
+    mod_tests_exit = code;
+    HANDLE t = CreateThread(NULL, 0, mod_tests_quit_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else ExitProcess((UINT)code);
+}
+static void mod_tests_args(int argc, char **argv) {
+    static int done;
+    if (done++) return;
+    char dir[MAX_PATH];
+    const DWORD n = hos_game_path_a(dir, MAX_PATH);
+    char *slash = n && n < MAX_PATH ? strrchr(dir, SEP) : NULL;
+    if (slash) *slash = 0;
+    else snprintf(dir, sizeof dir, ".");
+    static const ModRtTestHooks hooks = {hos_oot_destination, hos_oot_teleport_ask, hos_oot_age_ask, hos_oot_teleport_result,
+                                         mod_tests_quit};
+    modrt_tests_args(argc, argv, dir, &hooks);
+}
+
 #ifdef _WIN32
 /* (longshot) On laptops with two GPUs, the drivers run a program on the dedicated one when it exports these (NVIDIA Optimus, AMD
    PowerXpress): without them a laptop could put the game on its integrated GPU, 5 fps */
@@ -2067,6 +2106,7 @@ static int game_main(int argc, char **argv) {
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
+    mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
     /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
@@ -2216,6 +2256,7 @@ static int game_main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
+        else if (!strcmp(argv[i], "--mod-tests") && i + 1 < argc) i++;   /* (taken by mod_tests_args) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
@@ -2264,7 +2305,8 @@ static int game_main(int argc, char **argv) {
         }
     }
     if (!image) {
-        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]\n",
+        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most] "
+                "[--mod-tests <mod or suite folder>]\n",
                 argv[0]);
         return 2;
     }
@@ -2542,6 +2584,7 @@ int main(int argc, char **argv) {
     }
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();
@@ -2550,7 +2593,8 @@ int main(int argc, char **argv) {
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
-        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
+        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
+                 !strcmp(argv[i], "--mod-tests")) i++;
     }
     // doc: docs/dev/reference/architecture.md#the-process-sandbox
     /* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then the process confined, before SDL, the

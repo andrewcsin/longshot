@@ -62,6 +62,7 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_CONTENT_MODEL:
     case LSAPI_FEATURE_CONTENT_PLACE:
     case LSAPI_FEATURE_CONTENT_TEXT:
+    case LSAPI_FEATURE_CONTENT_FLAG:   /* (its flags patch: the content stage's too; has() was false for it in the game) */
     case LSAPI_FEATURE_CONTENT_READ:   /* (the game's data after the mods': host/modapi/content_read.c) */
     case LSAPI_FEATURE_CONTENT_READ_ROW:
     case LSAPI_FEATURE_CONTENT_READ_TEXT:

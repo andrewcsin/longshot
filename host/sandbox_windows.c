@@ -355,7 +355,7 @@ static void found_of(int argc, char **argv, const char *game, Found *f) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) romfs = argv[++i];
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
-        else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;
+        else if ((!strcmp(argv[i], "--compile-shaders") || !strcmp(argv[i], "--mod-tests")) && i + 1 < argc) i++;
         else if (argv[i][0] == '-' && argv[i][1] == '-') continue;
         else if (!image) image = argv[i];
     }

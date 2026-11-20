@@ -69,6 +69,8 @@ cp -a third_party/opus "$T/third_party/"
 # the script mods' runtime (host/modapi/) and their sounds' Ogg Vorbis decoder (host/modapi/audio_mix.c); each folder carries
 # its licence and PROVENANCE.md)
 cp -a third_party/miniz third_party/quickjs-ng third_party/stb_vorbis "$T/third_party/"
+# (oxc's runtime helper the game provides to compiled TypeScript, which host/modapi/ts.c embeds: its licence with it)
+cp -a third_party/oxc-runtime "$T/third_party/"
 # (RenHDrum, which some controllers' vibration plays through (host/rumble_renhdrum.c): renhdrum.so, built by the workflow
 # (scripts/renhdrum.py build --target linux) and named by RENHDRUM_SO; a player's build puts it beside the game. Without it
 # every controller keeps its motors or its own HD rumble)
@@ -78,6 +80,15 @@ if [ -n "${RENHDRUM_SO:-}" ]; then
     cp third_party/renhdrum/LICENSE-MIT third_party/renhdrum/LICENSE-APACHE third_party/renhdrum/NOTICE \
        third_party/renhdrum/PROVENANCE.md "$T/licenses/renhdrum/"
     cp third_party/opus/COPYING "$T/licenses/renhdrum/opus-COPYING"   # (libopus, built into it since RenHDrum 0.5)
+fi
+# (the game's TypeScript compiler, longshot_ts (host/modapi/ts.c): liblongshot_ts.a, built by the workflow
+# (scripts/longshot_ts.py build --target linux) and named by LONGSHOT_TS_A, which a player's build links into the game
+# (nx2/build.py ts_library). Its crates' licences go with it; the crates themselves (third_party/oxc/vendor) stay out.
+# Without it the game runs JavaScript mods only)
+if [ -n "${LONGSHOT_TS_A:-}" ]; then
+    mkdir -p "$T/host/ts/lib/linux"
+    cp "$LONGSHOT_TS_A" "$T/host/ts/lib/linux/liblongshot_ts.a"
+    python3 -I scripts/longshot_ts.py licences "$T/licenses/oxc"
 fi
 cp -a third_party/kenney_input "$T/third_party/"
 cp -a third_party/kenney_input_keyboard "$T/third_party/"

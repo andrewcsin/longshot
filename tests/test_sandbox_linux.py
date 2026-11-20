@@ -450,7 +450,10 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
 
 
 def test_apply(cc, tmp_root):
-    exe = tmp_root / "apply"
+    # (in a folder of its own: sandbox_linux.c gives the folder /proc/self/exe is in read and run, and the cases' made-up
+    # homes and launcher folders must not be under it)
+    (tmp_root / "exe").mkdir()
+    exe = tmp_root / "exe/apply"
     src = tmp_root / "apply.c"
     src.write_text(APPLY_DRIVER, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_SANDBOX_TEST", "-O1", "-Wall", "-I", str(ROOT / "host/posix"),

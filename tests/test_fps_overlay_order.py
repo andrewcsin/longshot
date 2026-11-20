@@ -58,16 +58,21 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+bool mods_on = false;   // (script mods' UI: gpu/vk/vk_modui.cpp, "u", or "U" under the open menu)
+bool modui_shown() { return mods_on; }
+void modui_draw(ui::Ctx&, bool menu_open) { calls += menu_open ? "U" : "u"; }
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
+    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false})
+    for (bool mods : {false, true}) {
         opts.show_fps = fps;
+        mods_on = mods;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !mods) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -78,12 +83,13 @@ int main() {
         if (!can) { CHECK(calls == "b"); continue; }                           // (no ImGui here: nothing recorded)
         std::string want = "bp";
         if (startup) want += "s";
+        if (mods && !startup) want += menu ? "U" : "u";   // (over the game, under the menu)
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
-    std::printf("PASS: one ImGui frame and recording for whatever shows, in order, nothing while nothing shows\n");
+    std::printf("PASS: one ImGui frame and recording for whatever shows (mods' UI too), in order, nothing while nothing shows\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="fps-overlay-") as tmp:

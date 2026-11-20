@@ -613,6 +613,8 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG cmp) { LON
 @@TEXT_ENUMS@@
 static int pastes;
 void hos_display_paste(void) { pastes++; }
+struct MkwVkUiSnapshot;   /* (gpu/vk/vk_api.h's, which the cut's declarations of the mods' UI name) */
+struct MkwVkUiEvent;
 @@CUT@@
 static int take(int focus, uint32_t *out) { return host_take_text(focus, out, 512); }
 int main(void) {

@@ -1,4 +1,4 @@
-// Built from src/main.tsx by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.tsx by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 import { jsx as _jsx, jsxs as _jsxs } from "longshot/ui/jsx-runtime";
 // Minimap: a small map on the HUD, drawn on a Canvas: Link in the middle, the enemies around him as red dots and the other
 // actors as grey ones, north up. Under it a badge (an Image of the mod's own PNG, images/badge.png) with the number of

@@ -1,4 +1,4 @@
-// Built from src/worker.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/worker.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Worker Sum's worker: it runs in an interpreter of its own, with no game API (only "longshot", "longshot/log" and
 // "longshot/worker"), answers each message from its mod, and throws for a request it cannot do.
 import log from "longshot/log";

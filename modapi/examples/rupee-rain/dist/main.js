@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Rupee Rain: a debug mod. While its switch is on, Link gets 5 rupees every half second, up to what his wallet holds;
 // then the rain turns its own switch off. TypeScript, built to dist/ by `longshot-mod build`.
 //

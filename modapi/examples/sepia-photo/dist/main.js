@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Sepia Photo: press F7 to turn the picture into an old brown print (with a soft dark edge), and again to turn it back.
 // A screen effect of longshot/gfx (docs/modding/gfx.md): effects/sepia.glsl, compiled beside it by `longshot-mod shaders`
 // into effects/sepia.glsl.spv, run by the renderer over the upscaled picture, before the game draws its HUD. Its strength

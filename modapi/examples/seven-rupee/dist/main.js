@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Seven Rupee's script: gives Link one seven rupee, once (its key is kept, so a later start does not give it again).
 // ":Rupee7" is this mod's own item by its id; "local/seven-rupee:Rupee7" names it from another mod.
 import { read } from "longshot/content";

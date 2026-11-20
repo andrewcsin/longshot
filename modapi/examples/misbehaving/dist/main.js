@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // TEST MOD, NEVER TO BE PUBLISHED. It breaks the API's rules on purpose, so its tests can check that each
 // misdeed becomes the fault the docs promise (docs/modding/scripting.md#errors) without taking the test runner down.
 // Nothing here is an example to follow. TypeScript, as the other examples: each call TypeScript refuses carries a

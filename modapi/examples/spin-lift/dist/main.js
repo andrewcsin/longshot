@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Spin and Lift: Octoroks near Link turn to face him, a thrown pot or bomb flies higher, and what Link lifts, throws and
 // puts down is written to the log. Reads of actors (rotation, the liftable's state and its events) and three writes
 // (setRotation, setVelocity), each made by the game at the actor's next update, on its own thread, through the game's

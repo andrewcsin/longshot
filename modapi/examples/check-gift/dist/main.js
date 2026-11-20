@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Check Gift: each place Link checks gives him a bomb, once for each place, as a multiworld client gives what another
 // player found. The place's name is the grant's key, so a place checked again (or the same grant asked twice, as a
 // client does after a reconnect) gives nothing more, in this session or a later one. TypeScript, built to dist/ by

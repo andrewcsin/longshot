@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Heart Log: writes Link's hearts to the log whenever they change. The smallest useful script mod, and the example
 // docs/modding/scripting.md walks through. TypeScript, built to dist/main.js by `longshot-mod build`.
 import { update } from "longshot/game";

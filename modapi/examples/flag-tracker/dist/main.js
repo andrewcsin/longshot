@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Flag Tracker: follows a list of the game's flags and logs the progress, "done of total", each time one of them
 // changes. A flag counts as done when it reads anything but 0 (a switch reads 0 or 1, a counter more).
 //

@@ -1,4 +1,4 @@
-// Built from src/main.ts by longshot-mod build (typescript 6.0.3). Do not edit: change the source and build again.
+// Built from src/main.ts by longshot-mod build (typescript 7.0.2). Do not edit: change the source and build again.
 // Chest Swap: two places give other items than the game's, the smallest randomizer: a reward table (rules.rewards of
 // longshot/rules), data the game applies where it sets up a placement's drop. No code of the mod runs when a chest is
 // opened. The rewards are set at the mod's start, before Link enters a map: a chest already set up keeps its item until

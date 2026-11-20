@@ -508,6 +508,13 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the result reaches the host as
    `MKWVK_UI_EVENT_OCCLUDED` for its `mods: world:` line. With no World root that asks, each place that would test is one
    relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this.
+6. **A mod's pictures and drawing are data the snapshot holds, never work of the render thread's.** A mod's PNG is read and
+   decoded by the host on a thread of its own and capped (`host/modapi/ui_images.c`); a Canvas's draw list is checked and
+   made one block by the host (`host/modapi/ui.c` `op_draw`). Both are held by each snapshot that lists them, so the
+   renderer reads them as it reads the rest of its snapshot. It copies an image into a texture once, by the image's id,
+   through Dear ImGui's own texture path (`gpu/vk/vk_imgui.cpp` `user_texture`, uploaded on the present's command buffer),
+   gives it back when no snapshot names the image, and draws a canvas's commands into the draw list of the frame, cut to
+   its box (`gpu/vk/vk_modui.cpp` `draw_canvas`). With no mod image there is no decoding thread.
 
 ## Texture packs replace at upload
 

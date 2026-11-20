@@ -11,7 +11,9 @@ when their component goes; a component that throws is a fault naming it, and its
 order are a fault saying which; `useFrame` runs each frame; `useGame` renders again only when its value changes;
 `useSetting` reads, sets and hears a declared setting; a `Slot` filled by a mount shows after its own children; text
 typed and submitted into a `TextInput`, and a `List`'s item chosen; a batch the host refuses is a fault and nothing of
-it is kept.
+it is kept; a `Canvas` draws when it renders and sends its list only when it changed, an `onDraw` that throws is a fault
+of the component around it, and past 10,000 commands the draw call throws; an `Image` whose file is not there fails and
+keeps its place, and an `Icon` name that is no icon is refused.
 
 Run them from the root of a Longshot checkout (Node 22 or later):
 

@@ -7,8 +7,8 @@ the screen (the ops, the host's rules and caps, the renderer) is [the channel, f
 
 > **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
 > here. In the game the host keeps each mod's tree and the renderer draws it in the Insert menu's style
-> ([the channel](ui-channel.md)). `Image`, `Icon` and `Canvas` keep their place but draw nothing yet. `World` labels are
-> drawn over the picture, not depth-tested yet ([World](#world-labels-over-the-world)).
+> ([the channel](ui-channel.md)): pictures of the mod's own (`Image`), the built-in icons (`Icon`) and free drawing
+> (`Canvas`) included. `World` labels are drawn over the picture, not depth-tested yet ([World](#world-labels-over-the-world)).
 
 It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
 no DOM, no CSS, no class components, no context, no portals, no suspense, and no third-party React library works.
@@ -74,7 +74,7 @@ Elements are components too, imported by name; there are no tag names (`<div>` d
 | Kind | Elements |
 |---|---|
 | Layout | `Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Spacer`, `Divider`, `Tabs` / `Tab`, `Section` |
-| Content | `Text`, `Badge`, `Progress`, `ButtonPrompt`, `Image`, `Icon`, `Canvas` (the last three: their place only, for now) |
+| Content | `Text`, `Badge`, `Progress`, `ButtonPrompt`, `Image`, `Icon`, `Canvas` (below: [Pictures and icons](#pictures-and-icons), [Free drawing](#free-drawing-canvas)) |
 | Input | `Button`, `Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, `List` |
 | Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` |
 | Extension points | `Slot` |
@@ -106,6 +106,76 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
 **Keys.** Children are matched to the last render's by `key` (`<Row key={p.id}>`), or by their place when they have
 none. Give a key to anything in a list that can be reordered, added to or removed from: a keyed child keeps its state
 and its nodes when it moves (the game moves it, nothing is made again). Keys are unique among siblings.
+
+## Pictures and icons
+
+`<Image src>` shows a **PNG of the mod's own folder**, `src` its path there (`"images/badge.png"`: `/` between folders,
+letters, digits, `.`, `_` and `-`, no `..`). The game reads and decodes it on a thread of its own, so it shows from a
+frame or two after the first one that names it; until then, and when it cannot be shown, its place is a dark cell (with a
+cross when it failed, and the log says why). Each file is decoded once, whatever shows it, and let go when nothing does.
+
+```tsx
+<Row gap={8}>
+  <Image src="images/badge.png" width={32} />          {/* 32 wide, its height in proportion */}
+  <Image src="images/map.png" width={200} height={120} fit="cover" tint="#c0c0ff" />
+  <Icon name="heart" color="danger" size={24} />
+</Row>
+```
+
+- **Size**: with neither `width` nor `height` an image is its own size, a pixel a virtual px (no wider than its room);
+  with one, the other in proportion; with both, `fit` says how it fills the box: `"contain"` (all of it, the default),
+  `"cover"` (the box all covered, its middle shown), `"fill"` (stretched) or `"none"` (its own size), centred and cut to
+  the box.
+- `tint` (`"accent"`, `"#rrggbb"`...) multiplies its pixels: a white picture takes the colour.
+- **Caps**: a side at most 2,048 pixels, 4 MiB decoded (1,024 x 1,024), the file 4 MiB; a mod's images 16 MiB decoded
+  together and 64 files at once. A file past them, missing or not a PNG is not shown (a cell, and the log says why); a
+  src that is no path of the mod's folder, or a 65th file, is refused like any wrong prop. Any PNG works (every colour
+  type and bit depth, not interlaced).
+
+`<Icon name>` draws one of the **built-in icons**, vector shapes in one colour (`color`, default the text's) at a text's
+size (`size`, default `"body"`): `heart`, `heart-empty`, `rupee`, `arrow-up`, `arrow-down`, `arrow-left`, `arrow-right`,
+`check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `warning`, `clock`, `eye`, `lock`, `bell`,
+`home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`. Another name is refused (and a
+type error).
+
+## Free drawing: Canvas
+
+For what elements cannot say, a map, a graph, markers: `<Canvas onDraw>` is an element like any other, so its box sits in
+the layout, and `onDraw(d)` draws in it, in the canvas's own virtual px from its top-left. What passes the box is cut.
+
+```tsx
+<Canvas width={200} height={200} onDraw={(d) => {
+  d.circle({ x: 100, y: 100, r: 96, fill: "#00000080", stroke: "accent" });
+  for (const e of enemies) d.circle({ x: e.x, y: e.y, r: 5, fill: "danger" });
+  d.text("N", { x: 100, y: 8, align: "center", size: "small" });
+  d.image("images/pin.png", { x: 100, y: 100, size: 16 });   // (x, y its middle)
+}} />
+```
+
+| `d.` | Draws |
+|---|---|
+| `rect({ x, y, w, h, radius, fill, stroke, lineWidth })` | a rectangle, its corners rounded by `radius` |
+| `line({ x1, y1, x2, y2, color, lineWidth })` | a line |
+| `circle({ x, y, r, fill, stroke, lineWidth })` | a circle |
+| `path({ points, closed, fill, stroke, lineWidth })` | lines through `points` (`[[x, y], ...]` or `[x0, y0, x1, y1, ...]`, 2 to 1,024), back to the first when `closed`; `fill` fills the shape it makes |
+| `text(text, { x, y, color, size, weight, align })` | a line of text, `y` its top, `x` its start, middle or end (`align`: `"start"`, `"center"`, `"end"`) |
+| `image(src, { x, y, w, h, fit, tint })` | a PNG of the mod's folder in the box; with `size` instead of `w` and `h`, a square of that side with `(x, y)` its middle |
+| `clip({ x, y, w, h }, fn)` | what `fn(d)` draws, cut to the rectangle (16 deep at most) |
+| `measure(text, { size, weight })` | `{ width, height }`: an estimate (the game's font is the game's), to place things beside a text; `align` centres a text exactly |
+
+Colours are the tokens, `"#rrggbb"` or `"#rrggbbaa"` (with alpha). A shape given neither `fill` nor `stroke` is filled
+with the ink (a path: stroked); `lineWidth` is 2 unless given; `d.width` and `d.height` are the canvas's props.
+
+**When it draws.** `onDraw` is called when the Canvas renders: when its props change (a new `onDraw` function counts, so a
+canvas inside a component that renders again draws again), and the list it makes is sent only when it differs from the
+last. A still scene costs nothing a frame. To animate, render it each frame (`useFrame` in the component around it); to
+draw only on real change, make what it draws with `useGame` and an equality of its own, as the
+[minimap example](../../modapi/examples/minimap) does with its dots rounded to the pixel.
+
+**Caps.** 10,000 commands a canvas and 20,000 a mod's canvases together; 1,024 points a path and 40,000 a canvas; 1 KiB
+a text and 64 KiB a canvas's texts; coordinates from -16,384 to 16,384. Past a canvas's commands, a path's points or the
+clips' depth, the `d` call throws at once, naming the cap; an `onDraw` that throws is a fault of the component around the
+Canvas (its mount goes, as for any component that throws).
 
 ## Surfaces: mount()
 
@@ -342,8 +412,9 @@ can hint (`focusKey`, `autoFocus`) but not break it.
 ## Limits
 
 Per mod: 2,000 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, 64 World roots, one settings page, 64 slots
-declared and 16 filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 8,192 ops and 1 MiB a batch. Text is plain text:
-no markup, no links.
+declared and 16 filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 8,192 ops and 1 MiB a batch; 64
+image files and 16 MiB of them decoded (an image 2,048 px a side and 4 MiB at most); 10,000 draw commands a canvas,
+20,000 a mod's canvases. Text is plain text: no markup, no links.
 
 ## Testing in the fake game
 
@@ -375,13 +446,18 @@ export default {
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
 | `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |
+| `canvas(target?)` | a Canvas's draw list as the game draws it, its commands as objects in order (`{ op: "circle", x, y, r, fill, stroke, lineWidth }`...); the one Canvas shown when no target |
+| `image(target?)`, `images()` | an image as the game would show it, read from the mod's folder with the game's caps: `{ src, state: "ready" or "failed", width, height, bytes, why }`; by an Image node, a query or its src |
 | `commits`, `lastBatch`, `refused` | the batches applied, the last one, and why each refused one was refused |
 | `toString()` | the screen as indented text, for messages |
 
+The fake game reads the images at once (the game a frame or two later) and checks each PNG's header, not its pixels.
+
 `game.setSetting(id, value)` changes a declared setting as the player does (before `start()` too: a test picks a
 setting the mod reads at its first render), and `game.setting(id)` reads one. The examples
-[link-hud](../../modapi/examples/link-hud) and [ui-cases](../../modapi/examples/ui-cases) (the reconciler's own cases:
-keys, effects, faults, slots, settings) show each helper.
+[link-hud](../../modapi/examples/link-hud), [minimap](../../modapi/examples/minimap) (a Canvas, an Image and an Icon) and
+[ui-cases](../../modapi/examples/ui-cases) (the reconciler's own cases: keys, effects, faults, slots, settings, canvases)
+show each helper.
 
 ## How it works
 
@@ -389,7 +465,7 @@ keys, effects, faults, slots, settings) show each helper.
 the mod imports it, so a bug in it harms only that mod and it adds no trusted native code. It keeps a tree of fibers
 (one per element), runs the components that changed, compares their output with the last render's (by key, or place),
 and turns the difference into the channel's ops: `create`, `set` (only the props that changed), `text`, `insert` (the
-fewest moves), `remove`, `reset`, `mount`, `unmount`, `slot`. Handlers never leave the mod: a node gets `"onPress": true`, and
-the game's events (`[nodeId, "press", payload]`) come back at the next frame to the function the reconciler holds.
-The fake game evaluates the same source. Contributors: [the channel](ui-channel.md) and
+fewest moves), `remove`, `reset`, `mount`, `unmount`, `slot`, `draw` (a Canvas's list). Handlers never leave the mod: a
+node gets `"onPress": true`, and the game's events (`[nodeId, "press", payload]`) come back at the next frame to the
+function the reconciler holds. The fake game evaluates the same source. Contributors: [the channel](ui-channel.md) and
 [the API schema](api-schema.md#modules-implemented-in-javascript).

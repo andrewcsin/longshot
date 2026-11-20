@@ -200,7 +200,17 @@ void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h
     float cw = 0, ch = 0;
     switch (n.type) {
     case MKWVK_UI_TEXT: text_size(node, iw, &cw, &ch); break;
-    case MKWVK_UI_IMAGE: cw = ch = 64; break;
+    case MKWVK_UI_IMAGE: {   // (its picture's own size, a virtual px a pixel; one side given: the other kept in proportion)
+        float pw = kImagePlace, ph = kImagePlace;
+        if (n.image >= 0 && (uint32_t)n.image < s_.nimages && s_.images[n.image].state == MKWVK_UI_IMAGE_READY &&
+            s_.images[n.image].w && s_.images[n.image].h)
+            pw = (float)s_.images[n.image].w, ph = (float)s_.images[n.image].h;
+        if (fw && !fh) cw = n.width, ch = n.width * ph / pw;
+        else if (fh && !fw) ch = n.height, cw = n.height * pw / ph;
+        else cw = pw, ch = ph;
+        if (!fw && !fh && !unlimited(iw) && cw > iw) ch = ch * iw / cw, cw = iw;   // (no wider than its room, in proportion)
+        break;
+    }
     case MKWVK_UI_ICON: cw = ch = text_px(s_, node); break;
     case MKWVK_UI_CANVAS: break;
     case MKWVK_UI_PROGRESS: cw = unlimited(iw) ? kProgressW : std::min(kProgressW, iw), ch = kProgressH; break;

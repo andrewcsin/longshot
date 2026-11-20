@@ -3,8 +3,8 @@
 // effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings, slots, a refused batch.
 // Plain JavaScript with h(): no build step.
 
-import { Badge, Button, Column, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h, mount, useEffect,
-  useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+import { Badge, Button, Canvas, Column, Icon, Image, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h, mount,
+  useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
 import player from "longshot/player";
 import log from "longshot/log";
 
@@ -137,8 +137,50 @@ function Tens() {
   return h(Window, { id: "tens" }, h(Text, null, "rupees " + rupees), h(Text, null, "renders " + renders.current));
 }
 
+// canvas: onDraw runs when the Canvas renders (its props changed), and its list is sent only when it changed; a clip is
+// closed for the mod; an onDraw that throws is a fault of the component holding the Canvas
+let draws = 0;
+function Drawing() {
+  const [n, setN] = useState(1);
+  const [other, setOther] = useState(0);
+  const [boom, setBoom] = useState(false);
+  return h(Window, { id: "canvas" },
+    h(Canvas, { width: 100, height: 60, onDraw: (d) => {
+      draws++;
+      if (boom)
+        throw new RangeError("drawn wrong");
+      d.rect({ x: 0, y: 0, w: d.width, h: d.height, stroke: "muted" });
+      d.clip({ x: 10, y: 10, w: 40, h: 40 }, () => {
+        for (let i = 0; i < n; i++)
+          d.circle({ x: 20 + i * 10, y: 30, r: 4, fill: "#ff000080" });
+      });
+      d.text("n " + n, { x: 50, y: 4, align: "center", size: 21 });
+    } }),
+    h(Text, null, "other " + other + " draws " + draws),
+    h(Button, { onPress: () => setN(n + 1) }, "More"),
+    h(Button, { onPress: () => setOther(other + 1) }, "Other"),
+    h(Button, { onPress: () => setBoom(true) }, "Boom"));
+}
+
+// pictures: an Image of the mod's own (missing: it fails, shown as its place), and the icons; a bad icon is refused
+function Pictures() {
+  const [bad, setBad] = useState(false);
+  return h(Window, { id: "pictures" },
+    h(Image, { src: "images/missing.png", fit: "cover", tint: "accent" }),
+    h(Icon, { name: bad ? "smiley" : "heart", color: "danger" }),
+    h(Button, { onPress: () => setBad(true) }, "Bad icon"));
+}
+
+// many: past a canvas's 10,000 commands, the call throws at once (no batch is refused)
+function Many() {
+  return h(Window, { id: "many" }, h(Canvas, { width: 10, height: 10, onDraw: (d) => {
+    for (let i = 0; i < 10001; i++)
+      d.line({ x1: 0, y1: 0, x2: 1, y2: 1 });
+  } }));
+}
+
 const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang,
-  settings: Settings, slots: Slots, chat: Chat, refused: Refused };
+  settings: Settings, slots: Slots, chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many };
 
 function Pick() {
   const [name] = useSetting("case");

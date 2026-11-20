@@ -7,6 +7,9 @@
 //
 // Nothing here comes from the game.
 
+import fs from "node:fs";
+import path from "node:path";
+
 const TYPES = ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab", "Section",
   "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas",
   "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List",
@@ -23,7 +26,11 @@ const union = (...sets) => new Set(sets.flatMap((s) => [...s]));
 // The caps (host/modapi/ui.h)
 // (nodes: the spec's 12.6, 2,000 elements; ops: 4 a node and some, so a whole tree fits one batch)
 export const CAPS = Object.freeze({ nodes: 2000, ops: 4 * 2000 + 192, textBytes: 4096, propsBytes: 8192, depth: 64, windows: 4,
-  hudRoots: 8, slotFills: 16, slots: 64, batchBytes: 1 << 20, worldRoots: 64 });
+  hudRoots: 8, slotFills: 16, slots: 64, batchBytes: 1 << 20, worldRoots: 64,
+  // (a Canvas's draw list and a mod's canvases: host/modapi/ui.h; its images: host/modapi/ui_images.h)
+  canvasCommands: 10000, drawCommands: 20000, pathPoints: 1024, canvasPoints: 40000, drawText: 1024, canvasText: 65536,
+  clipDepth: 16, coord: 16384, images: 64, imageFileBytes: 4 << 20, imageSide: 2048, imageBytes: 4 << 20,
+  imagesBytes: 16 << 20, imagePath: 256 });
 // (a World root: its maxDistance when it gives none, and the share of it it fades out over; metres from the origin a
 // point may be: host/modapi/ui.c's WORLD_DISTANCE, WORLD_FADE_SHARE, WORLD_FAR_ORIGIN, MODUI_WORLD_FAR)
 const WORLD_DISTANCE = 30, WORLD_FADE_SHARE = 0.2, WORLD_FAR_ORIGIN = 1e6, WORLD_FAR = 1000;
@@ -40,6 +47,11 @@ const OCCLUDE = ["hide", "fade", "none"];   // (host/modapi/ui.c occlude_names; 
 const occludeOf = (v) => (v === true || v === undefined || v === null ? "hide" : v === false ? "none" : v);
 const COLORS = ["accent", "muted", "danger", "ink"];
 const SIZES = ["small", "body", "large", "title"];
+const FIT = ["contain", "cover", "fill", "none"];
+/** The built-in icons (gpu/vk/modui_snapshot.h MKWVK_UI_ICON_NAMES, in its order: tests/test_modui.py compares them) */
+export const ICONS = Object.freeze(["heart", "heart-empty", "rupee", "arrow-up", "arrow-down", "arrow-left", "arrow-right",
+  "check", "cross", "plus", "minus", "gear", "star", "map-pin", "info", "warning", "clock", "eye", "lock", "bell", "home",
+  "search", "person", "flag", "sword", "shield", "key", "dot", "circle", "square"]);
 
 // props_table: name -> [kind, lo, hi or names, the elements that take it]
 const P = {
@@ -71,8 +83,8 @@ const P = {
   disabled: ["bool", 0, 0, INPUTS],
   focusKey: ["str", 0, 64, INPUTS],
   autoFocus: ["bool", 0, 0, INPUTS],
-  src: ["str", 0, 256, set("Image")],
-  name: ["str", 0, 64, set("Icon")],
+  src: ["str", 1, 256, set("Image")],
+  name: ["icon", 0, 64, set("Icon")],
   action: ["enum", 0, ACTION, set("ButtonPrompt")],
   key: ["str", 0, 32, set("ButtonPrompt")],
   region: ["enum", 0, REGION, set("Hud")],
@@ -84,6 +96,8 @@ const P = {
   maxDistance: ["num", 0.5, WORLD_FAR, set("World")],
   fade: ["num", 0, WORLD_FAR, set("World")],
   occlude: ["enum", 0, OCCLUDE, set("World")],
+  fit: ["enum", 0, FIT, set("Image")],
+  tint: ["color", 0, 0, set("Image")],
   onPress: ["event", 0, 0, set("Button", "List")],
   onChange: ["event", 0, 0, set("Toggle", "Choice", "Slider", "TextInput", "Keybind", "List", "Tabs")],
   onSubmit: ["event", 0, 0, set("TextInput")],
@@ -153,7 +167,11 @@ function checkProp(type, name, v) {
       break;
     case "color":
       refuseIf(!COLORS.includes(v) && !(typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v)),
-        `${type}'s "color" is "accent", "muted", "danger", "ink" or "#rrggbb" (style is tokens, not CSS)`);
+        `${type}'s "${name}" is "accent", "muted", "danger", "ink" or "#rrggbb" (style is tokens, not CSS)`);
+      break;
+    case "icon":
+      refuseIf(!ICONS.includes(v), `Icon's "name" is one of the built-in icons ("heart", "rupee", "star"...: `
+        + `docs/modding/ui.md lists them), not "${typeof v === "string" ? v.slice(0, 40) : "?"}"`);
       break;
     case "pad":
       refuseIf(!((isNum(v) && v >= lo && v <= hi) || (Array.isArray(v) && (v.length === 2 || v.length === 4)
@@ -210,6 +228,87 @@ function propsBytes(props) {
   return n;
 }
 
+// ---- images: a mod's own PNGs (host/modapi/ui_images.c) ----
+
+/** Why path is no src an Image (or a Canvas's image) may have, or null (ui_images.c modui_image_path_ok) */
+function imagePathProblem(p) {
+  const n = bytes(p);
+  if (!n || n > CAPS.imagePath)
+    return "an image's src is a path of 1 to 256 bytes in the mod's folder";
+  const parts = p.split("/");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === "" && i === parts.length - 1 && i > 0)
+      return `"${p.slice(0, 80)}" names a folder, not a PNG file`;
+    if (part === "" || part === "." || part === "..")
+      return `"${p.slice(0, 80)}": an image's src is a path inside the mod's folder ("images/icon.png": no leading '/', `
+        + `no empty, "." or ".." part)`;
+    if (!/^[A-Za-z0-9._-]+$/.test(part))
+      return `"${p.slice(0, 80)}": an image's src is made of a-z, A-Z, 0-9, '.', '_', '-' and '/'`;
+  }
+  if (n < 5 || !/\.png$/i.test(p))
+    return `"${p.slice(0, 80)}": an image is a PNG file of the mod's (its name ends .png)`;
+  return null;
+}
+
+/** An image read as the game's host reads it: its size from the PNG's header, or why it would not show */
+function readImage(dir, src) {
+  const file = path.join(dir, ...src.split("/"));
+  let data;
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile())
+      return { state: "failed", why: `${src}: not a file (a folder or a link)` };
+    if (st.size > CAPS.imageFileBytes)
+      return { state: "failed", why: `${src}: larger than ${CAPS.imageFileBytes} bytes` };
+    data = fs.readFileSync(file);
+  } catch {
+    return { state: "failed", why: `${src}: no such file in the mod's folder` };
+  }
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (data.length < 33 || sig.some((b, i) => data[i] !== b) || data.toString("latin1", 12, 16) !== "IHDR")
+    return { state: "failed", why: "not a PNG file" };
+  const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
+  if (!width || !height || width > CAPS.imageSide || height > CAPS.imageSide)
+    return { state: "failed", why: `the image is ${width} x ${height}: a side is 1 to ${CAPS.imageSide} pixels` };
+  if (data[28] !== 0)
+    return { state: "failed", why: "an interlaced PNG (save it not interlaced)" };
+  if (width * height * 4 > CAPS.imageBytes)
+    return { state: "failed", why: `it is ${width} x ${height} pixels: an image may be at most ${CAPS.imageBytes} bytes `
+      + "decoded (1024 x 1024, 2048 x 512)" };
+  return { state: "ready", width, height, bytes: width * height * 4 };
+}
+
+// ---- a Canvas's draw list (host/modapi/ui.c draw_one) ----
+
+const DRAW_PARTS = { rect: 9, line: 7, circle: 7, path: 6, text: 8, image: 8, clip: 5, unclip: 1 };
+const DRAW_FORMS = {
+  rect: `["rect", x, y, w, h, fill, stroke, lineWidth, radius]`, line: `["line", x1, y1, x2, y2, color, lineWidth]`,
+  circle: `["circle", x, y, r, fill, stroke, lineWidth]`, path: `["path", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed]`,
+  text: `["text", x, y, text, color, size, align, bold]`, image: `["image", src, x, y, w, h, tint, fit]`,
+  clip: `["clip", x, y, w, h]`, unclip: `["unclip"]` };
+const DRAW_NAMES = "rect, line, circle, path, text, image, clip, unclip";
+const drawColorOk = (v) => v === null || COLORS.includes(v) || (typeof v === "string" && /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v));
+
+/** A draw list's commands as objects, for a test to read */
+function drawObject(c) {
+  switch (c[0]) {
+    case "rect": return { op: "rect", x: c[1], y: c[2], w: c[3], h: c[4], fill: c[5], stroke: c[6], lineWidth: c[7], radius: c[8] };
+    case "line": return { op: "line", x1: c[1], y1: c[2], x2: c[3], y2: c[4], color: c[5], lineWidth: c[6] };
+    case "circle": return { op: "circle", x: c[1], y: c[2], r: c[3], fill: c[4], stroke: c[5], lineWidth: c[6] };
+    case "path": {
+      const points = [];
+      for (let i = 0; i < c[1].length; i += 2)
+        points.push([c[1][i], c[1][i + 1]]);
+      return { op: "path", points, fill: c[2], stroke: c[3], lineWidth: c[4], closed: c[5] };
+    }
+    case "text": return { op: "text", x: c[1], y: c[2], text: c[3], color: c[4], size: c[5], align: c[6], bold: c[7] };
+    case "image": return { op: "image", src: c[1], x: c[2], y: c[3], w: c[4], h: c[5], tint: c[6], fit: c[7] };
+    case "clip": return { op: "clip", x: c[1], y: c[2], w: c[3], h: c[4] };
+    default: return { op: "unclip" };
+  }
+}
+
 function fits(p, c) {
   if (!PARENTS.has(p))
     return "takes no children";
@@ -237,9 +336,13 @@ export class FakeUi {
    * @param {(p: string) => boolean} [granted]  whether the mod holds a permission (a surface needs its own: ui.hud,
    *   ui.window, ui.settings; a slot any of them), as host/modapi/ui.c's mount checks; all granted when not given
    */
-  constructor(modId, granted = () => true) {
+  constructor(modId, granted = () => true, { modDir = null } = {}) {
     this.modId = modId;
     this._granted = granted;
+    /** the mod's folder, where its images are read from (null: none, so every image fails) */
+    this._modDir = modDir;
+    /** the images its tree shows, by src: {state, width, height, bytes, why} as the game's host would have them */
+    this._images = new Map();
     /** @type {Map<number, any>} */
     this._nodes = new Map();
     /** mounts: {node, surface, opts, order, closed} */
@@ -275,6 +378,8 @@ export class FakeUi {
     let index = -1, name = "?";
     try {
       this._dead = new Set();
+      this._drew = false;
+      this._held = new Set(this._srcsUsed());   // (the images the tree holds: they stay held until the batch is kept)
       for (index = 0; index < batch.length; index++) {
         const op = batch[index];
         name = "?";
@@ -282,13 +387,17 @@ export class FakeUi {
         refuseIf(op.length > 4, "too many parts");
         name = op[0];
         const fn = this["_op_" + name];
-        refuseIf(typeof fn !== "function", `"${name}" is no op: create, set, text, insert, remove, reset, mount, unmount, slot`);
+        refuseIf(typeof fn !== "function",
+          `"${name}" is no op: create, set, text, insert, remove, reset, mount, unmount, slot, draw`);
         fn.call(this, op);
       }
       index = -1;
       this._depthOk();
+      if (this._drew)
+        this._drawsOk();
       for (const id of this._dead)
         this._nodes.delete(id);
+      this._settleImages();
       this.commits++;
       this.lastBatch = batch;
       return null;
@@ -304,6 +413,7 @@ export class FakeUi {
 
   _save() {
     return {
+      // (a draw list is never changed, only replaced: kept as it is)
       nodes: new Map([...this._nodes].map(([id, n]) => [id, { ...n, props: { ...n.props }, children: [...n.children] }])),
       mounts: this._mounts.map((m) => ({ ...m, opts: { ...m.opts } })),
       order: this._order,
@@ -340,6 +450,8 @@ export class FakeUi {
     const out = { ...base };
     for (const [k, v] of Object.entries(obj ?? {})) {
       checkProp(type, k, v);
+      if (k === "src" && v !== null)
+        this._holdImage(v, `Image's "src"`);
       if (v === null)
         delete out[k];
       else
@@ -360,7 +472,7 @@ export class FakeUi {
     refuseIf(!TYPES.includes(a[2]), `"${String(a[2]).slice(0, 40)}" is not an element (docs/modding/ui-channel.md lists them)`);
     refuseIf(this._live() >= CAPS.nodes, `a mod may have ${CAPS.nodes} nodes`);
     const props = this._props(a[2], {}, a[3]);
-    this._nodes.set(id, { id, type: a[2], props, text: "", children: [], parent: null, slot: null });
+    this._nodes.set(id, { id, type: a[2], props, text: "", children: [], parent: null, slot: null, draw: null });
   }
 
   _op_set(a) {
@@ -536,6 +648,141 @@ export class FakeUi {
     n.slot = a[2];
   }
 
+  // ---- images and draw lists ----
+
+  /** The srcs the live tree shows: its Images' and its canvases' image commands */
+  _srcsUsed() {
+    const out = new Set();
+    for (const n of this._nodes.values()) {
+      if (this._dead?.has(n.id))
+        continue;
+      if (n.type === "Image" && typeof n.props.src === "string")
+        out.add(n.props.src);
+      for (const c of n.draw ?? [])
+        if (c[0] === "image")
+          out.add(c[1]);
+    }
+    return out;
+  }
+
+  /** An image the batch shows: refused as the host refuses it (a src no file of the mod's may have, one more than 64) */
+  _holdImage(src, what) {
+    const why = imagePathProblem(src);
+    refuseIf(why, `${what}: ${why}`);
+    if (!this._held.has(src)) {
+      refuseIf(this._held.size >= CAPS.images,
+        `${what}: a mod may show ${CAPS.images} image files at once ("${src.slice(0, 80)}" would be one more)`);
+      this._held.add(src);
+    }
+  }
+
+  /** After a batch is kept: each image the tree shows read (once), counted against the mod's 16 MiB; the others let go */
+  _settleImages() {
+    const used = this._srcsUsed();
+    for (const src of [...this._images.keys()])
+      if (!used.has(src))
+        this._images.delete(src);
+    let total = 0;
+    for (const im of this._images.values())
+      total += im.state === "ready" ? im.bytes : 0;
+    for (const src of used) {
+      if (this._images.has(src))
+        continue;
+      let im = this._modDir ? readImage(this._modDir, src) : { state: "failed", why: "the mod has no folder to read it from" };
+      if (im.state === "ready" && total + im.bytes > CAPS.imagesBytes)
+        im = { state: "failed", why: `the mod's images would come to ${total + im.bytes} bytes decoded, over the `
+          + `${CAPS.imagesBytes} a mod's may (16 MiB)` };
+      if (im.state === "ready")
+        total += im.bytes;
+      this._images.set(src, { src, ...im });
+    }
+  }
+
+  _op_draw(a) {
+    refuseIf(a.length !== 3, `["draw", id, commands]`);
+    const n = this._node(a[1], "its id");
+    refuseIf(n.type !== "Canvas", `node ${n.id} is a ${n.type}: only a Canvas draws`);
+    refuseIf(!Array.isArray(a[2]), "a draw list is an array of commands");
+    refuseIf(a[2].length > CAPS.canvasCommands, `a Canvas draws at most ${CAPS.canvasCommands} commands (it has ${a[2].length})`);
+    let depth = 0, points = 0, text = 0;
+    const C = CAPS.coord;
+    a[2].forEach((c, k) => {
+      refuseIf(!Array.isArray(c) || typeof c[0] !== "string",
+        `command ${k}: a command is an array that starts with its name (${DRAW_NAMES})`);
+      const op = c[0];
+      refuseIf(!Object.hasOwn(DRAW_PARTS, op), `command ${k}: "${op.slice(0, 20)}" is no command (${DRAW_NAMES})`);
+      refuseIf(c.length !== DRAW_PARTS[op], `command ${k} (${op}) is ${DRAW_FORMS[op]}`);
+      const num = (i, lo, hi, what) => refuseIf(!(isNum(c[i]) && c[i] >= lo && c[i] <= hi),
+        `command ${k} (${op}): ${what} is a number from ${lo} to ${hi}`);
+      const color = (i, what) => refuseIf(!drawColorOk(c[i]),
+        `command ${k} (${op}): ${what} is null, "accent", "muted", "danger", "ink", "#rrggbb" or "#rrggbbaa"`);
+      switch (op) {
+        case "rect":
+          num(1, -C, C, "x"), num(2, -C, C, "y"), num(3, 0, C, "w"), num(4, 0, C, "h");
+          color(5, "fill"), color(6, "stroke"), num(7, 0, 64, "lineWidth"), num(8, 0, C / 2, "radius");
+          break;
+        case "line":
+          num(1, -C, C, "x1"), num(2, -C, C, "y1"), num(3, -C, C, "x2"), num(4, -C, C, "y2");
+          color(5, "color"), num(6, 0, 64, "lineWidth");
+          break;
+        case "circle":
+          num(1, -C, C, "x"), num(2, -C, C, "y"), num(3, 0, C / 2, "r");
+          color(4, "fill"), color(5, "stroke"), num(6, 0, 64, "lineWidth");
+          break;
+        case "path": {
+          const pts = c[1];
+          refuseIf(!Array.isArray(pts) || pts.length % 2 || pts.length < 4 || pts.length > 2 * CAPS.pathPoints,
+            `command ${k} (path): its points are [x0, y0, x1, y1, ...], 2 to ${CAPS.pathPoints} points`);
+          refuseIf(points + pts.length / 2 > CAPS.canvasPoints,
+            `command ${k} (path): a canvas's paths have at most ${CAPS.canvasPoints} points together`);
+          refuseIf(!pts.every((v) => isNum(v) && v >= -C && v <= C),
+            `command ${k} (path): a point's x and y are numbers from ${-C} to ${C}`);
+          points += pts.length / 2;
+          color(2, "fill"), color(3, "stroke"), num(4, 0, 64, "lineWidth");
+          refuseIf(typeof c[5] !== "boolean", `command ${k} (path): closed is true or false`);
+          break;
+        }
+        case "text":
+          num(1, -C, C, "x"), num(2, -C, C, "y");
+          refuseIf(typeof c[3] !== "string" || bytes(c[3]) > CAPS.drawText,
+            `command ${k} (text): its text is a string of at most ${CAPS.drawText} bytes`);
+          refuseIf(text + bytes(c[3]) > CAPS.canvasText,
+            `command ${k} (text): a canvas's texts are at most ${CAPS.canvasText} bytes together`);
+          text += bytes(c[3]);
+          color(4, "color"), num(5, 8, 96, "size");
+          refuseIf(!["start", "center", "end"].includes(c[6]), `command ${k} (text): align is "start", "center" or "end"`);
+          refuseIf(typeof c[7] !== "boolean", `command ${k} (text): bold is true or false`);
+          break;
+        case "image":
+          refuseIf(typeof c[1] !== "string", `command ${k} (image): its src is a path of the mod's folder`);
+          num(2, -C, C, "x"), num(3, -C, C, "y"), num(4, 0, C, "w"), num(5, 0, C, "h");
+          color(6, "tint");
+          refuseIf(!FIT.includes(c[7]), `command ${k} (image): fit is "contain", "cover", "fill" or "none"`);
+          this._holdImage(c[1], `command ${k} (image)`);
+          break;
+        case "clip":
+          num(1, -C, C, "x"), num(2, -C, C, "y"), num(3, 0, C, "w"), num(4, 0, C, "h");
+          refuseIf(++depth > CAPS.clipDepth, `command ${k} (clip): clips go ${CAPS.clipDepth} deep at most`);
+          break;
+        case "unclip":
+          refuseIf(!depth, `command ${k} (unclip): no clip is open`);
+          depth--;
+          break;
+      }
+    });
+    n.draw = a[2].length ? a[2] : null;
+    this._drew = true;
+  }
+
+  _drawsOk() {
+    let total = 0;
+    for (const n of this._nodes.values())
+      if (!this._dead.has(n.id) && n.draw)
+        total += n.draw.length;
+    refuseIf(total > CAPS.drawCommands,
+      `the mod's canvases would draw ${total} commands together, over the ${CAPS.drawCommands} a mod's may`);
+  }
+
   _depthOk() {
     const depth = (n) => 1 + Math.max(0, ...n.children.map((c) => depth(this._nodes.get(c))));
     for (const n of this._nodes.values())
@@ -696,13 +943,43 @@ export class FakeUi {
     return all.length ? all[0] : null;
   }
 
+  /** A Canvas's draw list as the game would draw it: its commands as objects ({op: "circle", x, y, r, fill, ...}), in
+   *  order; [] when it draws nothing. target: the node, or a query (find's) */
+  canvas(target) {
+    const n = this._raw(typeof target === "object" && target !== null && "id" in target ? target : this.find(target ?? { type: "Canvas" }));
+    if (n.type !== "Canvas")
+      throw new Error(`node ${n.id} is a ${n.type}, not a Canvas`);
+    return (n.draw ?? []).map(drawObject);
+  }
+
+  /** An image as the game would show it: {src, state: "ready" | "failed", width, height, bytes, why}. target: an Image
+   *  node, a query (find's), or a src */
+  image(target) {
+    let src = target;
+    if (typeof target !== "string" || !this._images.has(target)) {
+      const n = this._raw(typeof target === "object" && target !== null && "id" in target ? target : this.find(target ?? { type: "Image" }));
+      if (n.type !== "Image")
+        throw new Error(`node ${n.id} is a ${n.type}, not an Image`);
+      src = n.props.src;
+    }
+    const im = this._images.get(src);
+    if (!im)
+      throw new Error(`the mod's UI shows no image "${src}"`);
+    return { ...im };
+  }
+
+  /** Every image the mod's tree shows, as image() gives each */
+  images() {
+    return [...this._images.values()].map((im) => ({ ...im }));
+  }
+
   /** The screen as text, one node a line: `Button #7 {onPress} "OK"`, for messages and snapshot asserts */
   toString() {
     const lines = [];
     const walk = (n, indent) => {
       const props = Object.entries(n.props).map(([k, v]) => v === true ? k : `${k}=${JSON.stringify(v)}`).join(" ");
       lines.push(`${indent}${n.type}${props ? " {" + props + "}" : ""}${n.type === "Text" ? " " + JSON.stringify(n.text)
-        : ""}${n.slot ? " [slot " + n.slot + "]" : ""}`);
+        : ""}${n.slot ? " [slot " + n.slot + "]" : ""}${n.type === "Canvas" ? ` [${(n.draw ?? []).length} commands]` : ""}`);
       for (const c of this._kids(n))
         walk(c, indent + "  ");
     };

@@ -16,8 +16,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 3   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
-                                         3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED) */
+#define MKWVK_UI_SNAPSHOT_VERSION 4   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+                                         3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
+                                         4: images, icons and canvases' draw lists) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -39,6 +40,24 @@ enum { MKWVK_UI_COLOR_DEFAULT, MKWVK_UI_COLOR_ACCENT, MKWVK_UI_COLOR_MUTED, MKWV
 /* ButtonPrompt's action */
 enum { MKWVK_UI_PROMPT_CONFIRM, MKWVK_UI_PROMPT_BACK, MKWVK_UI_PROMPT_UPDOWN, MKWVK_UI_PROMPT_LEFTRIGHT, MKWVK_UI_PROMPT_TABS,
        MKWVK_UI_PROMPT_KEY };
+/* Image's fit: how its picture fills its box */
+enum { MKWVK_UI_FIT_CONTAIN, MKWVK_UI_FIT_COVER, MKWVK_UI_FIT_FILL, MKWVK_UI_FIT_NONE };
+/* The built-in icons (Icon's name), drawn by the renderer as vector paths (gpu/vk/modui_icons.cpp; no game art). Their
+   names, in this order, are MKWVK_UI_ICON_NAMES: the host's list (host/modapi/ui.c) and the fake game's
+   (modapi/packages/mod-tools/lib/fake-ui.js ICONS, checked against it by tests/test_modui.py) */
+#define MKWVK_UI_ICON_NAMES                                                                                                 \
+    "heart", "heart-empty", "rupee", "arrow-up", "arrow-down", "arrow-left", "arrow-right", "check", "cross", "plus",      \
+    "minus", "gear", "star", "map-pin", "info", "warning", "clock", "eye", "lock", "bell", "home", "search", "person",    \
+    "flag", "sword", "shield", "key", "dot", "circle", "square"
+enum {
+    MKWVK_UI_ICON_HEART, MKWVK_UI_ICON_HEART_EMPTY, MKWVK_UI_ICON_RUPEE, MKWVK_UI_ICON_ARROW_UP, MKWVK_UI_ICON_ARROW_DOWN,
+    MKWVK_UI_ICON_ARROW_LEFT, MKWVK_UI_ICON_ARROW_RIGHT, MKWVK_UI_ICON_CHECK, MKWVK_UI_ICON_CROSS, MKWVK_UI_ICON_PLUS,
+    MKWVK_UI_ICON_MINUS, MKWVK_UI_ICON_GEAR, MKWVK_UI_ICON_STAR, MKWVK_UI_ICON_MAP_PIN, MKWVK_UI_ICON_INFO,
+    MKWVK_UI_ICON_WARNING, MKWVK_UI_ICON_CLOCK, MKWVK_UI_ICON_EYE, MKWVK_UI_ICON_LOCK, MKWVK_UI_ICON_BELL,
+    MKWVK_UI_ICON_HOME, MKWVK_UI_ICON_SEARCH, MKWVK_UI_ICON_PERSON, MKWVK_UI_ICON_FLAG, MKWVK_UI_ICON_SWORD,
+    MKWVK_UI_ICON_SHIELD, MKWVK_UI_ICON_KEY, MKWVK_UI_ICON_DOT, MKWVK_UI_ICON_CIRCLE, MKWVK_UI_ICON_SQUARE,
+    MKWVK_UI_ICON_COUNT
+};
 /* A HUD root's region of the screen: its roots stack there in load order, never over each other */
 enum { MKWVK_UI_REGION_TOP_LEFT, MKWVK_UI_REGION_TOP, MKWVK_UI_REGION_TOP_RIGHT, MKWVK_UI_REGION_LEFT, MKWVK_UI_REGION_CENTER,
        MKWVK_UI_REGION_RIGHT, MKWVK_UI_REGION_BOTTOM_LEFT, MKWVK_UI_REGION_BOTTOM, MKWVK_UI_REGION_BOTTOM_RIGHT,
@@ -53,6 +72,46 @@ enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OU
        MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
        MKWVK_UI_FLAG_HAS_WRAP = 256, MKWVK_UI_FLAG_HAS_GAP = 512, MKWVK_UI_FLAG_HAS_PADDING = 1024,
        MKWVK_UI_FLAG_SLOT = 2048 /* a declared slot: the roots of the mods that fill it are its last children */ };
+
+/* An image of a mod's own (an Image's src, a Canvas's image command): a PNG of its folder, decoded by the host on a thread
+   of its own and capped (docs/modding/ui-channel.md, Images). Its pixels belong to the snapshot that lists it, as long as
+   the renderer holds that snapshot: the renderer copies them into a texture once (by id) and never keeps the pointer */
+enum { MKWVK_UI_IMAGE_LOADING, MKWVK_UI_IMAGE_READY, MKWVK_UI_IMAGE_FAILED };
+typedef struct MkwVkUiImage {
+    uint32_t id;              /* the image's, never reused in a run: the same file of the same mod is one image */
+    uint8_t state;            /* MKWVK_UI_IMAGE_* */
+    uint32_t w, h;            /* pixels, READY */
+    const uint8_t *rgba;      /* READY: w x h x 4 bytes, RGBA8, rows top first; NULL otherwise */
+} MkwVkUiImage;
+
+/* A Canvas's draw list (spec 11.2): commands in the canvas's own virtual px, from its box's top-left, drawn in order and
+   cut to its box. Made by the host from the mod's ["draw", id, commands] op, checked and capped, and never changed after:
+   a snapshot points at it (it lives as long as one does) */
+enum { MKWVK_UI_DRAW_RECT = 1, MKWVK_UI_DRAW_LINE, MKWVK_UI_DRAW_CIRCLE, MKWVK_UI_DRAW_PATH, MKWVK_UI_DRAW_TEXT,
+       MKWVK_UI_DRAW_IMAGE, MKWVK_UI_DRAW_CLIP, MKWVK_UI_DRAW_UNCLIP };
+/* A draw command's colour kind: MKWVK_UI_DRAW_NONE (none), a token (MKWVK_UI_COLOR_ACCENT..INK; DEFAULT: the ink the
+   canvas is drawn with), or MKWVK_UI_COLOR_RGB with its 0xRRGGBBAA */
+#define MKWVK_UI_DRAW_NONE 0xFF
+typedef struct MkwVkUiDrawCmd {
+    uint8_t op;               /* MKWVK_UI_DRAW_* */
+    uint8_t fill, stroke;     /* colour kinds; a line's and a text's colour is fill; an image's tint is fill */
+    uint8_t align;            /* TEXT: 0 start, 1 centre, 2 end (of x); IMAGE: MKWVK_UI_FIT_* */
+    uint8_t bold, closed;     /* TEXT; PATH */
+    uint16_t pad_;
+    float x, y, w, h;         /* RECT, IMAGE, CLIP: the box; LINE: from (x, y) to (w, h); CIRCLE: the centre, w the radius;
+                                 TEXT: where (y its top) */
+    float line;               /* RECT, LINE, CIRCLE, PATH: the stroke's width; TEXT: its size */
+    float radius;             /* RECT: its corners' */
+    uint32_t fill_rgba, stroke_rgba;   /* with MKWVK_UI_COLOR_RGB */
+    uint32_t first, count;    /* PATH: points[2 * first ...], count points; TEXT: text[first ...], count bytes */
+    uint32_t image;           /* IMAGE: the image's id (MkwVkUiImage.id; one of the snapshot's images) */
+} MkwVkUiDrawCmd;
+typedef struct MkwVkUiDrawList {
+    uint32_t ncmds, npoints, ntext;   /* (npoints: x, y pairs) */
+    const MkwVkUiDrawCmd *cmds;
+    const float *points;
+    const char *text;         /* the texts, one after another, not NUL-terminated */
+} MkwVkUiDrawList;
 
 typedef struct MkwVkUiNode {
     uint32_t id;              /* the mod's node id (events name it) */
@@ -79,6 +138,11 @@ typedef struct MkwVkUiNode {
     const char *label, *title, *placeholder, *help, *unit, *focus_key, *key, *src;   /* NULL when not given */
     const char *const *options;   /* Choice: noptions strings */
     int32_t noptions;
+    uint8_t fit;              /* Image: MKWVK_UI_FIT_* (its tint: color and rgb) */
+    uint8_t icon;             /* Icon: MKWVK_UI_ICON_* */
+    uint16_t pad_;
+    int32_t image;            /* Image: an index into MkwVkUiSnapshot.images; -1 none */
+    const MkwVkUiDrawList *draw;   /* Canvas: its draw list, NULL none (nothing drawn) */
 } MkwVkUiNode;
 
 typedef struct MkwVkUiSurface {
@@ -119,6 +183,8 @@ typedef struct MkwVkUiSnapshot {
     const MkwVkUiNode *nodes;
     const MkwVkUiSurface *surfaces;   /* World roots (load order), HUD roots (load order), then windows, then settings pages */
     const MkwVkUiMod *mods;           /* in load order */
+    uint32_t nimages;
+    const MkwVkUiImage *images;       /* the images its nodes and draw lists name, each once */
 } MkwVkUiSnapshot;
 
 /* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns. OCCLUDED is the host's

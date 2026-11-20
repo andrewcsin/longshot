@@ -38,6 +38,7 @@ constexpr float kDividerT = 2, kDividerMargin = 6;
 constexpr float kPromptH = 40;
 constexpr float kScrollMinH = 60;        // (a Scroll or List a column shrinks to fit keeps this much)
 constexpr float kHudGap = 12;
+constexpr float kImagePlace = 64;      // (an Image's size while its picture loads, or when it failed, with no size given)
 
 /// How the renderer's fonts measure text (the tests give a stand-in): w and h of text at px (virtual), wrapped at wrap (0: one
 /// line per explicit line), lines kLine em apart as drawn

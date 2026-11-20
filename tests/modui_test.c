@@ -10,7 +10,16 @@
    filled by other mods in load order (and again in a new order), a duplicate slot name refused; HUD roots in load order with
    their region, anchor and margin; events delivered to the owning mod's sink in order, a window the player closed hidden at
    once and opened again by a mount, events past the queue's size dropped; a mod gone takes its roots out of other mods'
-   slots; a stopped mod's commit is refused without a fault. */
+   slots; a stopped mod's commit is refused without a fault.
+
+   Then the images, icons and canvases (with host/modapi/ui_images.c and host/png_decode.c, its decoding thread real): an
+   Image's src made one image for every node naming it, loading in the first snapshot and ready (its pixels) after the
+   thread decoded it; a missing file, a side past 2048, an image past 4 MiB decoded and a mod past 16 MiB failed, not
+   refused; a src outside the folder or not a PNG refused, and a 65th file; an icon by name, an unknown one refused; a
+   Canvas's draw list with every command, kept by a snapshot after a newer list replaced it; every refusal of a list (its
+   form, a number or colour out of range, a clip not closed or too deep, a path, a text, 10,000 commands a canvas and
+   20,000 a mod's); a reset that sends the mod's canvases again counts them once. argv[1]: a folder of PNGs
+   (tests/test_modui.py makes them). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -22,6 +31,7 @@
 
 #include "modapi/modrt_internal.h"
 #include "modapi/ui.h"
+#include "modapi/ui_images.h"
 
 static int faults;
 static char last_fault[512];
@@ -72,6 +82,20 @@ static const MkwVkUiSurface *world_of(const MkwVkUiSnapshot *s, int k) {
     for (uint32_t i = 0; i < s->nsurfaces; i++)
         if (s->surfaces[i].kind == MKWVK_UI_SURFACE_WORLD && !k--) return &s->surfaces[i];
     return NULL;
+}
+
+/* (host/modapi/loader.c's, which reads a module or an image of a mod's folder: here a plain read, the path checked by ui.c) */
+char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len, char *why, size_t why_cap) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", root, rel);
+    FILE *f = fopen(path, "rb");
+    if (!f) return snprintf(why, why_cap, "%s: no such file in the mod's folder", rel), NULL;
+    char *buf = (char *)malloc(max + 1);
+    const size_t n = fread(buf, 1, max + 1, f);
+    fclose(f);
+    if (n > max) return free(buf), snprintf(why, why_cap, "%s: larger than %zu bytes", rel, max), NULL;
+    *len = n;
+    return buf;
 }
 
 #define CHECK(x)                                                                                                            \
@@ -146,7 +170,185 @@ static void sink(ModRt *m, const ModUiEvent *evs, int n, void *user) {
     }
 }
 
-int main(void) {
+static const char *pngs = ".";   /* (argv[1]) */
+
+/* The node of a mod's in the snapshot, by id: its draw list's command k */
+static const MkwVkUiDrawCmd *cmd_of(const MkwVkUiSnapshot *s, const char *mod_id, uint32_t id, uint32_t k) {
+    const MkwVkUiNode *n = by_id(s, mod_id, id);
+    return n && n->draw && k < n->draw->ncmds ? &n->draw->cmds[k] : NULL;
+}
+
+static int images_and_canvases(void) {
+    ModRt *g = mod("g");
+    g->root = strdup(pngs);
+    ModRt *run[1] = {g};
+    ModRt **was = modrt_running;
+    const int nwas = modrt_nrunning;
+    modrt_running = run, modrt_nrunning = 1;
+
+    /* ---- an Image: one image for every node that names its file, loading, then ready ---- */
+    CHECK(commit(g, "[[\"create\",1,\"Hud\",{}],[\"create\",2,\"Image\",{\"src\":\"img/ok.png\",\"fit\":\"cover\","
+                    "\"tint\":\"#80ff80\"}],[\"create\",3,\"Image\",{\"src\":\"img/ok.png\"}],[\"create\",4,\"Icon\","
+                    "{\"name\":\"map-pin\",\"color\":\"accent\"}],[\"insert\",1,2,0],[\"insert\",1,3,0],[\"insert\",1,4,0],"
+                    "[\"mount\",1,\"hud\",{}]]"));
+    const MkwVkUiSnapshot *s = frame();
+    const MkwVkUiNode *i2 = by_id(s, "g", 2), *i3 = by_id(s, "g", 3), *ic = by_id(s, "g", 4);
+    CHECK(s->nimages == 1 && i2->image == 0 && i3->image == 0 && i2->fit == MKWVK_UI_FIT_COVER && i3->fit == MKWVK_UI_FIT_CONTAIN);
+    CHECK(i2->color == MKWVK_UI_COLOR_RGB && i2->rgb == 0x80ff80 && !strcmp(i2->src, "img/ok.png"));
+    CHECK(s->images[0].state == MKWVK_UI_IMAGE_LOADING && !s->images[0].rgba);   /* (queued at that frame's end) */
+    CHECK(ic->icon == MKWVK_UI_ICON_MAP_PIN && ic->image == -1 && !ic->draw);
+    modui_images_settle();
+    s = frame();
+    CHECK(s->nimages == 1 && s->images[0].state == MKWVK_UI_IMAGE_READY && s->images[0].w == 3 && s->images[0].h == 2);
+    CHECK(s->images[0].rgba[0] == 255 && s->images[0].rgba[1] == 0 && s->images[0].rgba[3] == 255);   /* (its first pixel red) */
+    CHECK(s->images[0].rgba[4 * 5 + 2] == 255);                                                       /* (its last blue) */
+    const uint32_t ok_id = s->images[0].id;
+
+    /* refused: a src outside the folder, not a PNG, empty, an unknown icon; a 65th file */
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"src\":\"../x.png\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"src\":\"/abs.png\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"src\":\"img/x.jpg\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"src\":\"img\\\\x.png\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"src\":\"\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Icon\",{\"name\":\"smiley\"}]]") && strstr(last_fault, "not \"smiley\""));
+    CHECK(refused(g, "[[\"create\",9,\"Image\",{\"fit\":\"stretch\"}]]"));
+    CHECK(refused(g, "[[\"create\",9,\"Icon\",{\"src\":\"img/ok.png\"}]]"));   /* (an Icon has no src) */
+    {
+        size_t cap = 65 * 80 + 8, o = 0;
+        char *b = (char *)malloc(cap);
+        b[o++] = '[';
+        for (int k = 0; k < 64; k++)   /* (63 new files and the one held: 64; one more refused) */
+            o += (size_t)snprintf(b + o, cap - o, "%s[\"create\",%d,\"Image\",{\"src\":\"many/%d.png\"}]", k ? "," : "", 100 + k, k);
+        b[o++] = ']', b[o] = 0;
+        CHECK(refused(g, b) && strstr(last_fault, "64 image files"));
+        free(b);
+    }
+
+    /* failed, not refused: a missing file, a side past 2048, past 4 MiB decoded, and the mod's 16 MiB */
+    CHECK(commit(g, "[[\"create\",10,\"Image\",{\"src\":\"img/missing.png\"}],[\"create\",11,\"Image\",{\"src\":\"img/wide.png\"}],"
+                    "[\"create\",12,\"Image\",{\"src\":\"img/big.png\"}],[\"create\",13,\"Image\",{\"src\":\"img/m0.png\"}],"
+                    "[\"create\",14,\"Image\",{\"src\":\"img/m1.png\"}],[\"create\",15,\"Image\",{\"src\":\"img/m2.png\"}],"
+                    "[\"create\",16,\"Image\",{\"src\":\"img/m3.png\"}],[\"create\",17,\"Image\",{\"src\":\"img/m4.png\"}],"
+                    "[\"insert\",1,10,0],[\"insert\",1,11,0],[\"insert\",1,12,0],[\"insert\",1,13,0],[\"insert\",1,14,0],"
+                    "[\"insert\",1,15,0],[\"insert\",1,16,0],[\"insert\",1,17,0]]"));
+    frame();
+    modui_images_settle();
+    s = frame();
+    const MkwVkUiImage *im = s->images;
+    CHECK(im[by_id(s, "g", 10)->image].state == MKWVK_UI_IMAGE_FAILED);
+    CHECK(im[by_id(s, "g", 11)->image].state == MKWVK_UI_IMAGE_FAILED);
+    CHECK(im[by_id(s, "g", 12)->image].state == MKWVK_UI_IMAGE_FAILED);
+    int ready = 0, failed = 0;
+    for (uint32_t k = 13; k <= 17; k++) {   /* (five of 4 MiB each beside ok.png's 24 bytes: three fit in 16 MiB) */
+        const MkwVkUiImage *x = &im[by_id(s, "g", k)->image];
+        ready += x->state == MKWVK_UI_IMAGE_READY, failed += x->state == MKWVK_UI_IMAGE_FAILED;
+        if (x->state == MKWVK_UI_IMAGE_READY) CHECK(x->w == 1024 && x->h == 1024);
+    }
+    CHECK(ready == 3 && failed == 2);
+    /* a removed one lets go of its bytes: the image is shown no more */
+    CHECK(commit(g, "[[\"remove\",13],[\"remove\",14],[\"remove\",15],[\"remove\",16],[\"remove\",17],[\"remove\",10],"
+                    "[\"remove\",11],[\"remove\",12]]"));
+    s = frame();
+    CHECK(s->nimages == 1 && s->images[0].id == ok_id);
+
+    /* ---- a Canvas's draw list ---- */
+    CHECK(commit(g, "[[\"create\",20,\"Canvas\",{\"width\":200,\"height\":100}],[\"insert\",1,20,0],[\"draw\",20,["
+                    "[\"rect\",1,2,30,40,\"accent\",null,2,4],[\"line\",0,0,10,10,\"#ff000080\",3],"
+                    "[\"circle\",50,50,8,null,\"ink\",1.5],[\"path\",[0,0,10,0,10,10],\"muted\",\"#123456\",2,true],"
+                    "[\"clip\",0,0,100,50],[\"text\",5,6,\"caf\u00e9\",\"danger\",21,\"center\",true],"
+                    "[\"image\",\"img/ok.png\",10,10,16,16,null,\"contain\"],[\"unclip\"]]]]"));
+    s = frame();
+    const MkwVkUiNode *cv = by_id(s, "g", 20);
+    CHECK(cv && cv->draw && cv->draw->ncmds == 8 && cv->draw->npoints == 3 && cv->draw->ntext == 5);
+    const MkwVkUiDrawCmd *c0 = cmd_of(s, "g", 20, 0), *c1 = cmd_of(s, "g", 20, 1), *c2 = cmd_of(s, "g", 20, 2);
+    const MkwVkUiDrawCmd *c3 = cmd_of(s, "g", 20, 3), *c5 = cmd_of(s, "g", 20, 5), *c6 = cmd_of(s, "g", 20, 6);
+    CHECK(c0->op == MKWVK_UI_DRAW_RECT && c0->x == 1 && c0->h == 40 && c0->fill == MKWVK_UI_COLOR_ACCENT &&
+          c0->stroke == MKWVK_UI_DRAW_NONE && c0->line == 2 && c0->radius == 4);
+    CHECK(c1->op == MKWVK_UI_DRAW_LINE && c1->w == 10 && c1->fill == MKWVK_UI_COLOR_RGB && c1->fill_rgba == 0xff000080u);
+    CHECK(c2->op == MKWVK_UI_DRAW_CIRCLE && c2->w == 8 && c2->fill == MKWVK_UI_DRAW_NONE && c2->stroke == MKWVK_UI_COLOR_INK);
+    CHECK(c3->op == MKWVK_UI_DRAW_PATH && c3->count == 3 && c3->closed && c3->stroke_rgba == 0x123456ffu &&
+          cv->draw->points[2 * c3->first + 3] == 0 && cv->draw->points[2 * c3->first + 4] == 10);
+    CHECK(c5->op == MKWVK_UI_DRAW_TEXT && c5->count == 5 && !memcmp(cv->draw->text + c5->first, "caf\xc3\xa9", 5) &&
+          c5->align == 1 && c5->bold && c5->line == 21);
+    CHECK(c6->op == MKWVK_UI_DRAW_IMAGE && c6->image == ok_id && s->nimages == 1);
+    /* the snapshot held keeps its list when a newer one replaces it */
+    const MkwVkUiSnapshot *held = s;
+    CHECK(commit(g, "[[\"draw\",20,[[\"circle\",1,1,1,null,null,0]]]]"));
+    CHECK(held->nodes[index_of(held, cv)].draw->ncmds == 8 && cmd_of(held, "g", 20, 0)->radius == 4);
+    s = frame();
+    CHECK(by_id(s, "g", 20)->draw->ncmds == 1);
+    CHECK(commit(g, "[[\"draw\",20,[]]]"));   /* (nothing to draw) */
+    s = frame();
+    CHECK(!by_id(s, "g", 20)->draw);
+
+    /* refused, whole: each rule of a list */
+    CHECK(refused(g, "[[\"draw\",1,[]]]"));                                         /* (a Hud draws nothing) */
+    CHECK(refused(g, "[[\"draw\",20,{}]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"square\",0,0,1]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"rect\",0,0,1,1]]]]") && strstr(last_fault, "[\"rect\", x, y, w, h"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"rect\",0,0,-1,1,null,null,0,0]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"rect\",20000,0,1,1,null,null,0,0]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"line\",0,0,1,1,\"red\",1]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"line\",0,0,1,1,\"#12345\",1]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"line\",0,0,1,1,null,65]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"unclip\"]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"path\",[0,0,1],null,null,1,false]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"path\",[0,0,1,1],null,null,1,1]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"text\",0,0,\"x\",null,7,\"start\",false]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"text\",0,0,\"x\",null,20,\"left\",false]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"image\",\"../up.png\",0,0,1,1,null,\"contain\"]]]]"));
+    CHECK(refused(g, "[[\"draw\",20,[[\"image\",\"img/ok.png\",0,0,1,1,null,\"zoom\"]]]]"));
+    {
+        char *deep = repeat("[\"clip\",0,0,%d,1]", 1, 17);   /* (17 clips inside each other) */
+        char b[2048];
+        snprintf(b, sizeof b, "[[\"draw\",20,%s]]", deep);
+        CHECK(refused(g, b) && strstr(last_fault, "16 deep"));
+        free(deep);
+        char *text = (char *)malloc(1100 + 64);
+        memset(text, 'a', 1025);
+        text[1025] = 0;
+        char *t = (char *)malloc(1200);
+        snprintf(t, 1200, "[[\"draw\",20,[[\"text\",0,0,\"%s\",null,20,\"start\",false]]]]", text);
+        CHECK(refused(g, t));
+        free(text), free(t);
+    }
+    /* 10,000 commands a canvas; 20,000 a mod's canvases together, its live ones (a reset sending them again counts once) */
+    {
+        char *k10 = repeat("[\"line\",0,0,%d,1,null,1]", 0, 10000), *k1 = repeat("[\"line\",0,0,%d,1,null,1]", 0, 10001);
+        const size_t cap = strlen(k10) * 2 + strlen(k1) + 4096;
+        char *b = (char *)malloc(cap);
+        snprintf(b, cap, "[[\"draw\",20,%s]]", k1);
+        CHECK(refused(g, b) && strstr(last_fault, "10000 commands"));
+        snprintf(b, cap, "[[\"create\",21,\"Canvas\",{}],[\"create\",22,\"Canvas\",{}],[\"insert\",1,21,0],[\"insert\",1,22,0],"
+                         "[\"draw\",20,%s],[\"draw\",21,%s]]", k10, k10);
+        CHECK(commit(g, b));
+        CHECK(refused(g, "[[\"draw\",22,[[\"line\",0,0,1,1,null,1]]]]") && strstr(last_fault, "20001 commands"));
+        snprintf(b, cap, "[[\"reset\"],[\"create\",40,\"Hud\",{}],[\"create\",41,\"Canvas\",{}],[\"create\",42,\"Canvas\",{}],"
+                         "[\"insert\",40,41,0],[\"insert\",40,42,0],[\"mount\",40,\"hud\",{}],[\"draw\",41,%s],[\"draw\",42,%s]]",
+                 k10, k10);
+        CHECK(commit(g, b));   /* (the reset's removed canvases no longer count) */
+        free(k10), free(k1), free(b);
+        s = frame();
+        CHECK(by_id(s, "g", 41)->draw->ncmds == 10000 && by_id(s, "g", 42)->draw->ncmds == 10000 && !by_id(s, "g", 20));
+    }
+
+    /* ---- the mod gone: its images and lists outlive it in the snapshot the renderer holds ---- */
+    CHECK(commit(g, "[[\"create\",30,\"Image\",{\"src\":\"img/ok.png\"}],[\"insert\",40,30,0]]"));
+    s = frame();
+    modui_images_settle();
+    s = frame();
+    CHECK(s->images[by_id(s, "g", 30)->image].state == MKWVK_UI_IMAGE_READY);
+    modui_mod_gone(g);
+    CHECK(s->images[by_id(s, "g", 30)->image].rgba[0] == 255 && by_id(s, "g", 41)->draw->ncmds == 10000);
+    modrt_nrunning = 0;
+    s = frame();
+    CHECK(!s || s->nsurfaces == 0);
+    modrt_running = was, modrt_nrunning = nwas;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) pngs = argv[1];
     /* ---- gate 5: nothing before the first commit ---- */
     CHECK(modui_host_snapshot() == NULL);
     modui_frame_begin();
@@ -648,7 +850,9 @@ int main(void) {
         frame();
     }
 
+    if (images_and_canvases()) return 1;
+
     printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, World roots, events, the "
-           "snapshot's handoff\n", faults);
+           "snapshot's handoff, images, icons and canvases\n", faults);
     return 0;
 }

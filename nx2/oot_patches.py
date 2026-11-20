@@ -26,6 +26,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   GameDataMgr whether the option was written (f_80a9d1c0) and applies it only then; option.sav's value replaces the
   option without a write, so a saved choice would never be applied. The call goes through hos_oot_voice_option,
   which also says yes when the option's value is not the one of the update before. The supported build only.
+- Four leaf routines of the physics glue on host code with HOS_NATIVE_GLUE (host/oot_glue.c, host/glue_kernels.c): a
+  rotation matrix to a quaternion (f_801c0d7c, and its byte-for-byte copy f_804f8990), a box under a transform rounded
+  outwards (f_80825860) and a point under a QsTransform (f_80171890) get a hook first. Each answers only where the host gives the game's bits; off by default, and
+  anything the host does not take runs as lifted. The supported build only; report() names a routine not hooked once.
 - The texture data heap's compaction asked for once in a while (host/oot_tex_compact.h): the manager's per-frame step
   (f_80797240) asks the Compaction thread for a round whenever none runs (its flag bit 1, always set), and each texture a
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
@@ -1445,6 +1449,33 @@ def patch_heap_retry(s):
     return s, found
 
 
+# HOS_NATIVE_GLUE (host/oot_glue.c, host/glue_kernels.c): four leaf routines of the physics glue (the game's side of
+# Havok), each with a hook first in its lifted function that answers the call when the host can give the game's bits (and
+# returns 0 at once while the switch is off). Leaves: no calls, no stack, so the hook replaces the whole call or nothing.
+GLUE_NATIVE = ("801c0d7c", "804f8990", "80825860", "80171890")   # (rotation to quaternion twice, a box, a point under a transform)
+GLUE_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_GLUE, host/oot_glue.c) */\n"
+GLUE_NATIVE_HOOK = "    if (hos_glue_%s(c, f_%s)) return;"
+GLUE_NATIVE_DECL = "extern int hos_glue_%s(Ctx *c, A64Fn lifted);\n"
+
+
+def patch_glue_native(s):
+    """GLUE_NATIVE's hooks first in each of those functions found in s: (s, the routines found, hooked now or before)"""
+    found = []
+    for addr in GLUE_NATIVE:
+        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
+        at = s.find(head)
+        if at < 0:
+            continue
+        found.append(addr)
+        hook = GLUE_NATIVE_HOOK % (addr, addr) + GLUE_NATIVE_TAG
+        at += len(head)
+        if not s.startswith(hook, at):   # (made before: a lift patched again)
+            s = s[:at] + hook + s[at:]
+        if GLUE_NATIVE_DECL % addr not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + GLUE_NATIVE_DECL % addr, 1)
+    return s, found
+
+
 # The voice resource's update (f_80a9ca30) asks GameDataMgr whether OptionData.VoiceLanguage was written (f_80a9d1c0, its one
 # call there, by its return address) and reads and applies the option only then. Made through host/oot_voice.c
 # hos_oot_voice_option, which calls the game's own and also answers yes when the option's value changed without a write
@@ -1741,6 +1772,12 @@ def patch_file(s, name, protect_hearts=False):
     if voice != out:
         lines.append("oot_patches: the Voice Language option followed after option.sav is read in " + name)
     out = voice
+    glue, found = patch_glue_native(out) if protect_hearts else (out, [])
+    for addr in found:
+        counts["glue native " + addr] += 1
+    if glue != out:
+        lines.append("oot_patches: the physics glue routines' host hooks (HOS_NATIVE_GLUE) in %s: %s" % (name, " ".join("f_" + a for a in found)))
+    out = glue
     out, whole = patch_whole_frames(out)
     counts["whole sites"] += out.count(WHOLE_MARK)   # (made now, or by an earlier run over this file)
     if whole:
@@ -1852,6 +1889,10 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES)]:   # (the supported build's functions)
         print("oot_patches: WARNING: the OptimizeChangeBank allocations were found %s times, not once each: a full heap is "
               "not tried again" % heap_sites)
+    for addr in GLUE_NATIVE if protect_hearts else ():   # (HOS_NATIVE_GLUE: a routine not hooked once runs as lifted)
+        if total["glue native " + addr] != 1:
+            print("oot_patches: WARNING: the physics glue routine f_%s was hooked %d times, not once: it runs as lifted with "
+                  "HOS_NATIVE_GLUE" % (addr, total["glue native " + addr]))
     step_sites = total["step sites"]   # (the divides with the hook)
     step_files = [p for p, c in zip(paths, counts) if c["step sites"]]   # (the files that have it)
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)

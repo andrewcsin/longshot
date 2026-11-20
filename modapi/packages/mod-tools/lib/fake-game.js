@@ -28,7 +28,7 @@ import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, source
 import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
-import { FakeStorage } from "./storage.js";
+import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentStage } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
@@ -215,6 +215,10 @@ export function readManifest(modDir) {
   const settings = readSettings(manifest.settings);
   if (settings.problem)
     problems.push(settings.problem);
+  const saveFlags = readSaveFlags(manifest.saveFlags, Array.isArray(perms) ? perms.concat(manifest.optionalPermissions ?? [])
+    : manifest.optionalPermissions ?? []);
+  if (saveFlags.problem)
+    problems.push(saveFlags.problem);
   problems.push(...manifestProblems(manifest));
   if (problems.length)
     throw new Error(`${file}:\n  ${problems.join("\n  ")}`);
@@ -413,6 +417,9 @@ export class FakeGame {
     /** Stopped by turnOff() (the Mods tab's switch while the game runs), not by its faults */
     this.turnedOff = false;
     this._storage = new FakeStorage(this.manifest.version, options.storage);
+    /** mod.json's saveFlags (storage.save.flags), checked against as the game's storage.c checks them */
+    this._storage.declareFlags(readSaveFlags(this.manifest.saveFlags, [...(this.manifest.permissions ?? []),
+      ...(this.manifest.optionalPermissions ?? [])]).flags);
     /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
     this._loaded = null;
     // rules (host/modapi/rules.c): the mod's rules, and the table the game was last given (from the frame after a change)
@@ -949,6 +956,14 @@ export class FakeGame {
    */
   storedData(scope, slot) {
     return this._storage.read(scope, slot);
+  }
+
+  /**
+   * The mod's save flags (storage.save.flags) as stored: the playthrough's, or with a slot that slot's committed ones;
+   * {} when none was set (a flag never set reads its default and is not stored).
+   */
+  storedFlags(slot) {
+    return this._storage.readFlags(slot);
   }
 
   /**

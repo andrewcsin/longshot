@@ -127,6 +127,46 @@ let cache = save.get("seen") ?? {};
 save.loaded.on(() => { cache = save.get("seen") ?? {}; });   // another slot: drop what was kept
 ```
 
+## Save flags
+
+A mod that keeps a few switches and counters per playthrough (a boss met, a count of kills, which of three endings was
+seen) declares them in mod.json's `saveFlags` and reads and writes them by name with `save.flags`, as `game.flags` does
+the game's:
+
+```json
+"permissions": ["storage"],
+"saveFlags": [
+  { "id": "metSaria", "kind": "switch" },
+  { "id": "kills", "kind": "counter", "max": 999 },
+  { "id": "lives", "kind": "counter", "min": 1, "max": 9, "default": 3 }
+]
+```
+
+```js
+import { save } from "longshot/storage";
+if (!save.flags.get("metSaria")) save.flags.set("metSaria", 1);
+save.flags.set("kills", Math.min(999, save.flags.get("kills") + 1));
+```
+
+- **Declared**: at most 256, each an `id` (1 to 64 of letters, digits, `.`, `_`, `-`) and a `kind`: `switch` (0 or 1)
+  or `counter` (a whole number from `min` to `max`, 0 to 2147483647 when not given, within 32 bits). `default` is
+  what a flag never set reads (0, or the end of its range nearer to 0). A mod with `saveFlags` needs `storage`. A rule
+  broken refuses the manifest, naming `saveFlags`.
+- **`get(id)`** reads the value, **`set(id, value)`** changes it at once (a value outside its kind or range is
+  `ArgumentError` and nothing changes; an id mod.json does not declare is `UnknownNameError`), **`has(id)`** says
+  whether it is declared, **`names()`** lists the ids in mod.json's order.
+- **They are `save`'s data**: committed with the game's save, back to the slot's values when the game reads it again,
+  none on the title screen (every flag reads its default), copied and deleted with the slot, counted in `save`'s quota
+  and refused with it (`NewerDataError`). `save.keys()` never lists them; on the disk they are the data's entry of the
+  empty key, an object of the flags set so far by id (`"":{"kills":12,"metSaria":1}`), which no key of yours can be.
+- A value stored outside a flag's range now (a later version narrowed it) reads its default; a stored flag mod.json no
+  longer declares is kept as it is.
+- **Only the mod reads them.** The game's own code never sees them: a flag the game itself must read (a new chest that
+  remembers it was opened) is a new flag in the game's own flag list and save, which changes the save's layout and is
+  not built ([docs/dev/reference/content.md](../dev/reference/content.md#not-covered-and-next)).
+
+In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthrough's, or a slot's committed ones).
+
 ## Migrating your data
 
 Each scope carries a **data version**, a number of yours: 0 until you set one. When your data changes shape between
@@ -201,7 +241,7 @@ one mod's scope, as JSON:
 ```
 
 `format` is Longshot's (1); `modVersion` the version of the mod that wrote it; `dataVersion` the mod's own number; `data`
-the keys, in byte order, one a line. A profile's file also names its list (`"profile"`). A file is written whole or
+the keys, in byte order, one a line (the empty key `""`, first, is the [save flags](#save-flags)'). A profile's file also names its list (`"profile"`). A file is written whole or
 not at all (written beside itself as `.hosnew`, flushed, then moved over the old one). One that cannot be read as such
 a file is kept aside as `<file>.bad` and the scope starts empty, with a warning in the game's log.
 

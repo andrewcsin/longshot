@@ -533,7 +533,8 @@ static int parse_file(const char *t, size_t n, size_t quota, Parsed *out, char *
                 char key[MODSTORE_KEY_BYTES];
                 const size_t ekl = lsapi_json_scan(v + j, vl - j, 1);
                 const long kln = decode_string(v + j, ekl, key, sizeof key);
-                if (kln < 1) return snprintf(why, why_cap, "a key of its \"data\" is empty or longer than %d bytes",
+                /* (the empty key is the save flags', FLAGS_KEY: no mod's key can be it) */
+                if (kln < 0) return snprintf(why, why_cap, "a key of its \"data\" is longer than %d bytes",
                                              MODSTORE_KEY_BYTES), 0;
                 j = ws(v, vl, ws(v, vl, j + ekl) + 1);
                 const size_t evl = lsapi_json_scan(v + j, vl - j, LSAPI_VALUE_DEPTH);
@@ -1255,6 +1256,8 @@ static lsapi_status do_remove_locked(lsapi_ctx *ctx, int sc, lsapi_str key) {
     return st;
 }
 
+static lsapi_status put_locked(lsapi_ctx *ctx, int sc, Scope *c, lsapi_str key, lsapi_json value);
+
 static lsapi_status do_set(lsapi_ctx *ctx, int sc, lsapi_str key, lsapi_json value) {
     Store *s;
     Scope *c;
@@ -1267,7 +1270,16 @@ static lsapi_status do_set(lsapi_ctx *ctx, int sc, lsapi_str key, lsapi_json val
     }
     st = enter(ctx, sc, &s, &c);
     if (st == LSAPI_OK) st = check_key(ctx, key);
-    if (st == LSAPI_OK) {
+    if (st == LSAPI_OK) st = put_locked(ctx, sc, c, key, value);
+    ReleaseSRWLockExclusive(&lock);
+    return st;
+}
+
+/* key's value put into scope c (the lock held), checked against the scope's keys and quota first: nothing changes when it
+   is refused. The empty key is the save flags' (FLAGS_KEY): the API checks a mod's keys before this */
+static lsapi_status put_locked(lsapi_ctx *ctx, int sc, Scope *c, lsapi_str key, lsapi_json value) {
+    lsapi_status st = LSAPI_OK;
+    {
         const int at = data_find(&c->d, key.ptr, key.len);
         const size_t before = c->d.bytes, after = before - (at >= 0 ? ESIZE(c->d.v[at]) : 0) + key.len + value.len;
         if (at < 0 && c->d.n >= MODSTORE_KEYS) {
@@ -1290,7 +1302,6 @@ static lsapi_status do_set(lsapi_ctx *ctx, int sc, lsapi_str key, lsapi_json val
             }
         }
     }
-    ReleaseSRWLockExclusive(&lock);
     return st;
 }
 
@@ -1329,8 +1340,10 @@ static lsapi_status do_keys(lsapi_ctx *ctx, int sc, lsapi_str_list *out) {
         }
     }
     if (st == LSAPI_OK) {
-        for (int i = 0; i < c->d.n; i++) s->keys[i] = (lsapi_str){EKEY(c->d.v[i]), c->d.v[i]->klen};
-        out->ptr = s->keys, out->len = (size_t)c->d.n;
+        size_t n = 0;   /* (never the save flags' entry, FLAGS_KEY: no key of the mod's) */
+        for (int i = 0; i < c->d.n; i++)
+            if (c->d.v[i]->klen) s->keys[n++] = (lsapi_str){EKEY(c->d.v[i]), c->d.v[i]->klen};
+        out->ptr = s->keys, out->len = n;
     }
     ReleaseSRWLockExclusive(&lock);
     return st;
@@ -1428,6 +1441,128 @@ lsapi_status lsapi_impl_storage_save_slot(lsapi_ctx *ctx, bool *present, int64_t
     *present = cur_slot >= 0;
     *out = cur_slot >= 0 ? cur_slot : 0;
     ReleaseSRWLockExclusive(&lock);
+    return LSAPI_OK;
+}
+
+/* ---- storage.save.flags: the mod's declared save flags (mod.json "saveFlags", spec 9.6) ----
+
+   Kept in the save scope's data as one entry of the empty key (FLAGS_KEY), which no mod's key can be (check_key: 1 to 256
+   bytes), its value an object of the flags set so far, by id in byte order: {"metSaria":1,"kills":12}. So they are
+   committed, read back, copied, deleted and refused (NewerDataError) with the rest of storage.save, and counted in its
+   quota; keys() never lists the entry. A flag never set reads its default; a stored value outside its declared range
+   (a later mod version's narrower one) reads the default too. modapi/packages/mod-tools/lib/storage.js is the twin. */
+
+#include "mod_json.h"
+
+#define FLAGS_KEY ""
+
+static const ModSaveFlag *flag_decl(lsapi_ctx *ctx, lsapi_str name) {
+    const ModManifest *man = modrt_manifest(ctx->mod->id);
+    for (int i = 0; man && i < man->nsave_flags; i++)
+        if (strlen(man->save_flags[i].id) == name.len && !memcmp(man->save_flags[i].id, name.ptr, name.len))
+            return &man->save_flags[i];
+    return NULL;
+}
+
+static lsapi_status flag_unknown(lsapi_ctx *ctx, lsapi_str name) {
+    modrt_message(ctx, "no flag named \"%.*s\" in mod.json's \"saveFlags\"", (int)(name.len > 80 ? 80 : name.len), name.ptr);
+    return LSAPI_E_UNKNOWN_NAME;
+}
+
+/* The stored flags (the lock held): parsed, NULL when none is stored (or the entry is not an object: then as none) */
+static ModJson *flags_parsed(const Scope *c) {
+    const int at = data_find(&c->d, FLAGS_KEY, 0);
+    if (at < 0) return NULL;
+    char why[80];
+    ModJson *v = mod_json_parse(EVAL(c->d.v[at]), c->d.v[at]->vlen, why, sizeof why);
+    if (v && v->type != MOD_JSON_OBJECT) mod_json_free(v), v = NULL;
+    return v;
+}
+
+static int64_t flag_value(const ModJson *all, const ModSaveFlag *f) {
+    const ModJson *v = all ? mod_json_get(all, f->id) : NULL;
+    if (v && v->type == MOD_JSON_NUMBER && v->num >= (double)f->min && v->num <= (double)f->max &&
+        v->num == (double)(int64_t)v->num)
+        return (int64_t)v->num;
+    return f->def;
+}
+
+lsapi_status lsapi_impl_storage_save_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *out) {
+    *out = 0;
+    const ModSaveFlag *f = flag_decl(ctx, name);
+    Store *s;
+    Scope *c;
+    AcquireSRWLockExclusive(&lock);
+    lsapi_status st = enter(ctx, SC_SAVE, &s, &c);
+    if (st == LSAPI_OK && !f) st = flag_unknown(ctx, name);
+    if (st == LSAPI_OK) {
+        ModJson *all = flags_parsed(c);
+        *out = flag_value(all, f);
+        mod_json_free(all);
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return st;
+}
+
+lsapi_status lsapi_impl_storage_save_flags_has(lsapi_ctx *ctx, lsapi_str name, bool *out) {
+    *out = flag_decl(ctx, name) != NULL;
+    return LSAPI_OK;
+}
+
+lsapi_status lsapi_impl_storage_save_flags_set(lsapi_ctx *ctx, lsapi_str name, int64_t value) {
+    const ModSaveFlag *f = flag_decl(ctx, name);
+    Store *s;
+    Scope *c;
+    AcquireSRWLockExclusive(&lock);
+    lsapi_status st = enter(ctx, SC_SAVE, &s, &c);
+    if (st == LSAPI_OK && !f) st = flag_unknown(ctx, name);
+    if (st == LSAPI_OK && (value < f->min || value > f->max)) {
+        modrt_message(ctx, "\"%s\" is a %s, from %lld to %lld; %lld is refused and nothing was changed", f->id,
+                      f->kind == MOD_FLAG_SWITCH ? "switch" : "counter", (long long)f->min, (long long)f->max,
+                      (long long)value);
+        st = LSAPI_E_ARGUMENT;
+    }
+    if (st == LSAPI_OK) {
+        /* the stored object again, with this flag's value (ids in byte order, as the fake game's; every id is plain
+           letters, digits, . _ -: no escape. A stored member that is no flag's id now is kept, for a later version) */
+        ModJson *all = flags_parsed(c);
+        const ModJson *m[MOD_SAVE_FLAGS_MAX * 4 + 1];
+        int n = 0, placed = 0;
+        for (const ModJson *v = all ? all->child : NULL; v && n < MOD_SAVE_FLAGS_MAX * 4; v = v->next)
+            if (v->type == MOD_JSON_NUMBER && strcmp(v->key, f->id)) m[n++] = v;
+        size_t cap = 2 + (size_t)(n + 1) * (MOD_SAVE_FLAG_ID + 32), len = 0;
+        char *text = (char *)malloc(cap);
+        if (!text) {
+            modrt_message(ctx, "out of memory: nothing was changed");
+            st = LSAPI_E_LIMIT;
+        } else {
+            text[len++] = '{';
+            for (int i = 0; i <= n; i++) {
+                const char *k;
+                long long v;
+                if (!placed && (i == n || strcmp(f->id, m[i]->key) < 0)) k = f->id, v = (long long)value, placed = 1, i--;
+                else if (i < n) k = m[i]->key, v = (long long)m[i]->num;
+                else break;
+                if (strlen(k) > MOD_SAVE_FLAG_ID) continue;   /* (no id of this length: a stray member is dropped) */
+                len += (size_t)snprintf(text + len, cap - len, "%s\"%s\":%lld", len > 1 ? "," : "", k, v);
+            }
+            text[len++] = '}';
+            st = put_locked(ctx, SC_SAVE, c, (lsapi_str){FLAGS_KEY, 0}, (lsapi_json){text, len});
+            free(text);
+        }
+        mod_json_free(all);
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return st;
+}
+
+lsapi_status lsapi_impl_storage_save_flags_names(lsapi_ctx *ctx, lsapi_str_list *out) {
+    static lsapi_str names[MOD_SAVE_FLAGS_MAX];   /* (the manifest's ids: kept while the mod runs; main thread) */
+    const ModManifest *man = modrt_manifest(ctx->mod->id);
+    size_t n = 0;
+    for (int i = 0; man && i < man->nsave_flags && n < MOD_SAVE_FLAGS_MAX; i++)
+        names[n++] = (lsapi_str){man->save_flags[i].id, strlen(man->save_flags[i].id)};
+    out->ptr = names, out->len = n;
     return LSAPI_OK;
 }
 

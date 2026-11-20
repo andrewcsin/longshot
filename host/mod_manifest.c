@@ -688,6 +688,54 @@ static int read_setting(ModSetting *st, const ModJson *x, Err *e) {
     return 1;
 }
 
+/* A save flag's id: 1 to MOD_SAVE_FLAG_ID of letters, digits, . _ - (a key of the stored object, no escape needed) */
+static int save_flag_id_ok(const char *s) {
+    const size_t n = strlen(s);
+    if (!n || n > MOD_SAVE_FLAG_ID) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!lower_or_digit(s[i]) && !(s[i] >= 'A' && s[i] <= 'Z') && s[i] != '.' && s[i] != '_' && s[i] != '-') return 0;
+    return 1;
+}
+
+/* "saveFlags": the mod's own flags kept with the save slot (spec 9.6; docs/modding/storage.md#save-flags) */
+static int read_save_flags(ModManifest *m, const ModJson *v, Err *e) {
+#define FBAD(...) bad(e, "saveFlags", __VA_ARGS__)
+    if (v->type != MOD_JSON_ARRAY) return FBAD("not an array");
+    if (v->count > MOD_SAVE_FLAGS_MAX) return FBAD("more than %d flags", MOD_SAVE_FLAGS_MAX);
+    if (!(m->save_flags = (ModSaveFlag *)calloc((size_t)v->count + 1, sizeof *m->save_flags))) return FBAD("out of memory");
+    for (const ModJson *x = v->child; x; x = x->next) {
+        ModSaveFlag *f = &m->save_flags[m->nsave_flags++];
+        const ModJson *g;
+        if (x->type != MOD_JSON_OBJECT) return FBAD("an entry that is not an object");
+        if (!(g = mod_json_get(x, "id")) || g->type != MOD_JSON_STRING) return FBAD("a flag without an \"id\" (a string)");
+        if (!save_flag_id_ok(g->str))
+            return FBAD("\"%.80s\" is not a flag's id (1 to %d of letters, digits, . _ -)", g->str, MOD_SAVE_FLAG_ID);
+        if (!(f->id = dup(g->str))) return FBAD("out of memory");
+        if (!(g = mod_json_get(x, "kind")) || g->type != MOD_JSON_STRING ||
+            (strcmp(g->str, "switch") && strcmp(g->str, "counter")))
+            return FBAD("\"%s\": \"kind\" is \"switch\" or \"counter\"", f->id);
+        f->kind = strcmp(g->str, "switch") ? MOD_FLAG_COUNTER : MOD_FLAG_SWITCH;
+        const ModJson *lo = mod_json_get(x, "min"), *hi = mod_json_get(x, "max"), *def = mod_json_get(x, "default");
+        if (f->kind == MOD_FLAG_SWITCH && (lo || hi)) return FBAD("\"%s\": a switch has no \"min\" or \"max\" (it is 0 or 1)", f->id);
+        if ((lo && !whole_in(lo, -2147483648.0, 2147483647.0)) || (hi && !whole_in(hi, -2147483648.0, 2147483647.0)))
+            return FBAD("\"%s\": \"min\" and \"max\" are whole numbers of 32 bits", f->id);
+        f->min = f->kind == MOD_FLAG_SWITCH ? 0 : lo ? (int64_t)lo->num : 0;
+        f->max = f->kind == MOD_FLAG_SWITCH ? 1 : hi ? (int64_t)hi->num : 2147483647;
+        if (f->min > f->max) return FBAD("\"%s\": \"min\" is more than \"max\"", f->id);
+        if (def && !whole_in(def, (double)f->min, (double)f->max))
+            return FBAD("\"%s\": its default is a whole number from %lld to %lld", f->id, (long long)f->min, (long long)f->max);
+        f->def = def ? (int64_t)def->num : f->min > 0 ? f->min : f->max < 0 ? f->max : 0;
+    }
+    const char *twice = duplicate(m->save_flags, m->nsave_flags, sizeof *m->save_flags, offsetof(ModSaveFlag, id));
+    if (twice == DUP_NOMEM) return FBAD("out of memory");
+    if (twice) return FBAD("the id \"%.80s\" twice", twice);
+    if (m->nsave_flags && !has(m->permissions, m->npermissions, "storage") &&
+        !has(m->optional_permissions, m->noptional_permissions, "storage"))
+        return FBAD("save flags need \"storage\" in \"permissions\" (they are kept in storage.save)");
+    return 1;
+#undef FBAD
+}
+
 static int read_settings(ModManifest *m, const ModJson *v, Err *e) {
     if (v->type != MOD_JSON_ARRAY) return bad(e, "settings", "not an array");
     if (v->count > MOD_SETTINGS_MAX) return bad(e, "settings", "more than %d settings", MOD_SETTINGS_MAX);
@@ -897,6 +945,7 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     } else if (!ok) return 0;
 
     if ((v = mod_json_get(root, "settings")) && !read_settings(m, v, e)) return 0;
+    if ((v = mod_json_get(root, "saveFlags")) && !read_save_flags(m, v, e)) return 0;
 
     if ((s = str_of(e, root, "defaultLanguage", 0, &ok))) {
         if (strlen(s) != 4 || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' || s[2] < 'a' || s[2] > 'z' || s[3] < 'a' || s[3] > 'z')
@@ -950,6 +999,9 @@ void mod_manifest_free(ModManifest *m) {
     if (m->settings)
         for (int i = 0; i < m->nsettings; i++) setting_free(&m->settings[i]);
     free(m->settings);
+    if (m->save_flags)
+        for (int i = 0; i < m->nsave_flags; i++) free(m->save_flags[i].id);
+    free(m->save_flags);
     free_list(m->exports, m->nexports);
     free_list(m->net, m->nnet);
     memset(m, 0, sizeof *m);

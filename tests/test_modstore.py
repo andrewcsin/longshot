@@ -381,6 +381,116 @@ def check_save(exe, tmp, c):
            "\n".join(lines))
 
 
+# ---- storage.save.flags: mod.json's saveFlags, kept in the save scope's entry of the empty key ----
+
+FLAGS = STORAGE + r"""
+const f = storage.save.flags, s = storage.save;
+const t = (name, fn) => { try { log.info(name + " = " + JSON.stringify(fn())); } catch (e) { log.info(name + " ! " + e.name + ": " + e.message); } };
+storage.save.loaded.on((e) => t("loaded " + e.slot, () => [f.get("metSaria"), f.get("kills"), f.get("lives")]));
+let step = 0;
+game.update.on(() => {
+  step++;
+  if (step === 1) {
+    t("names", () => f.names());
+    t("has", () => [f.has("kills"), f.has("nope"), f.has("")]);
+    t("defaults", () => [f.get("metSaria"), f.get("kills"), f.get("lives")]);
+    t("set", () => (f.set("metSaria", 1), f.set("kills", 12), [f.get("metSaria"), f.get("kills")]));
+    t("switch 2", () => f.set("metSaria", 2));
+    t("over max", () => f.set("kills", 1000));
+    t("under min", () => f.set("lives", 0));
+    t("unknown get", () => f.get("nope"));
+    t("unknown set", () => f.set("nope", 1));
+    t("keys", () => (s.set("a", 1), s.keys()));
+    t("empty key", () => s.get(""));
+    t("unbound", () => { const { get } = f; return get("kills"); });
+  }
+  if (step === 2) t("kept", () => [f.get("metSaria"), f.get("kills"), s.usedBytes()]);
+  if (step === 3) t("after", () => (f.set("kills", 99), f.get("kills")));
+});
+"""
+
+
+def check_flags(exe, tmp, c):
+    user = tmp / "user"
+    mods = tmp / "mods"
+    root = modrt.write_mod(mods / "local" / "t", FLAGS, {"permissions": ["state.read", "storage"], "saveFlags": [
+        {"id": "metSaria", "kind": "switch"}, {"id": "kills", "kind": "counter", "max": 999},
+        {"id": "lives", "kind": "counter", "min": 1, "max": 9, "default": 3}]})
+    base = ["user %s" % user, "state play field child 12", "found %s local/t 0" % root,
+            "listed local/t 1 - [\"state.read\",\"storage\"]", "resolve %s" % (tmp / "modcache"), "start"]
+    lines = drive(exe, base + ["frames 2", "note request -1", "note written 0", "frames 1", "flush"])
+    game_lines = modrt.mod_lines(lines, "local/t")
+    got = dict(l.split(" = ", 1) if " = " in l else l.split(" ! ", 1) for l in game_lines)
+    c.eq("flags: names in mod.json's order", got.get("names"), '["metSaria","kills","lives"]')
+    c.eq("flags: has", got.get("has"), "[true,false,false]")
+    c.eq("flags: a flag never set reads its default", got.get("defaults"), "[0,0,3]")
+    c.eq("flags: set, then get in the same frame", got.get("set"), "[1,12]")
+    for name in ("switch 2", "over max", "under min"):
+        v = got.get(name, "")
+        c.true("flags: %s refused with ArgumentError" % name, v.startswith("ArgumentError: ") and "refused" in v, v)
+    for name in ("unknown get", "unknown set"):
+        v = got.get(name, "")
+        c.true("flags: %s is UnknownNameError" % name, v.startswith("UnknownNameError: ") and "saveFlags" in v, v)
+    c.eq("flags: keys() never lists the flags' entry", got.get("keys"), '["a"]')
+    v = got.get("empty key", "")
+    c.true("flags: get(\"\") is still refused for a mod", v.startswith("ArgumentError: "), v)
+    c.eq("flags: a function taken off the namespace", got.get("unbound"), "12")
+    c.eq("flags: counted in usedBytes", got.get("kept"), "[1,12,%d]" % (len('{"kills":12,"metSaria":1}') + 1 + 1))
+    f0 = mod_file(user, "save", slot=0)
+    doc = json.loads(f0.read_text(encoding="utf-8")) if f0.exists() else {}
+    c.eq("flags: the slot's file holds them under the empty key, ids in byte order", doc.get("data"),
+         {"": {"kills": 12, "metSaria": 1}, "a": 1})
+    c.true("flags: in byte order in the file", '"":{"kills":12,"metSaria":1}' in f0.read_text(encoding="utf-8")
+           if f0.exists() else False)
+    # a restart: slot 0 read from the disk gives them back; the title screen has none (defaults again)
+    lines = drive(exe, base + ["frames 1", "note read 0", "frames 1", "state title", "frames 1"])
+    got = [l for l in modrt.mod_lines(lines, "local/t") if l.startswith("loaded")]
+    game_lines += got
+    c.eq("flags: back with the slot's data, and none on the title screen", got,
+         ["loaded 0 = [1,12,3]", "loaded null = [0,0,3]"])
+    # a newer version's slot refuses them as it refuses the scope
+    f4 = mod_file(user, "save", slot=4)
+    f4.parent.mkdir(parents=True, exist_ok=True)
+    f4.write_text('{"format":1,"mod":"local/t","modVersion":"2.0.0","scope":"save","slot":4,"dataVersion":0,'
+                  '"data":{"":{"kills":5}}}\n', encoding="utf-8")
+    lines = drive(exe, base + ["frames 1", "note read 4", "frames 1"])
+    got = [l for l in modrt.mod_lines(lines, "local/t") if l.startswith("loaded")]
+    c.true("flags: a newer version's slot is NewerDataError", got and got[0].startswith("loaded 4 ! NewerDataError"),
+           "\n".join(got))
+    # the fake game's twin (lib/storage.js) through the same steps: the same values, the same errors by name
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH: the fake game's save flags are not compared")
+        return
+    r = subprocess.run([node, "--experimental-vm-modules", "--disable-warning=ExperimentalWarning",
+                        str(ROOT / "tests/modstore_flags_fake.mjs"), str(ROOT), str(root)], capture_output=True, text=True,
+                       encoding="utf-8", timeout=300)
+    out = r.stdout.splitlines()
+    for line in out:
+        if line.startswith("FAIL "):
+            c.failures.append("flags (fake game): " + line[5:])
+    if r.returncode and not any(l.startswith("FAIL ") for l in out):
+        c.failures.append("flags (fake game): exited %d: %s" % (r.returncode, r.stderr[-2000:]))
+        return
+
+    def shape(lines):   # (a value as it is; an error by its name alone: the two say it in their own words)
+        d = {}
+        for l in lines:
+            k, sep, v = l.partition(" = ")
+            if not sep:
+                k, _, v = l.partition(" ! ")
+                v = "! " + v.split(":", 1)[0]
+            d[k] = v
+        return d
+    fake = shape([l[4:] for l in out if l.startswith("log ")])
+    host = shape(game_lines)
+    for k in ("names", "has", "defaults", "set", "switch 2", "over max", "under min", "unknown get", "unknown set", "keys",
+              "empty key", "unbound", "kept", "after", "loaded 0", "loaded null"):
+        c.eq("flags: the fake game's %s is the game's" % k, fake.get(k), host.get(k))
+    stored = next((l[7:] for l in out if l.startswith("stored ")), None)
+    c.eq("flags: the fake game's slot 0 holds the same", json.loads(stored) if stored else None, {"kills": 12, "metSaria": 1})
+
+
 # ---- the example, through the loader, as its fake-game tests run it ----
 
 def check_example(exe, tmp, c):
@@ -439,7 +549,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-modstore-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_values, check_quota, check_files, check_refused, check_save, check_example):
+            for check in (check_values, check_quota, check_files, check_refused, check_save, check_flags, check_example):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:

@@ -2815,8 +2815,12 @@ def emit_dts(s):
             code = re.sub(r"/\*.*?\*/", "", ns["ts_types"], flags=re.S)
             names.update(w_ for w_ in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code) if w_ in root_types)
         children = [n for n in s["namespaces"] if n["parent"] == ns["name"]]
+        # (a namespace nested in a child, storage.save.flags: a member of its parent's type, bound() below)
+        grandchildren = {c["name"]: [n for n in s["namespaces"] if n["parent"] == c["name"]] for c in children}
         for c in children:
             collect(c)
+            for g in grandchildren[c["name"]]:
+                collect(g)
         w(ts_doc(wrap(ns["doc"]) + ["", "@feature %s" % ns["name"], "@since %s" % ns["since"]], ""))
         w('declare module %s {\n' % json.dumps(m["name"]))
         if names:
@@ -2850,7 +2854,8 @@ def emit_dts(s):
         def bound(n, indent):
             """A namespace that implements an interface: a const of that type, with its own members beside"""
             own = [f for f in n["functions"] if not f["interface"]]
-            if not own and not n["events"] and not n["constants"]:
+            nested = grandchildren.get(n["name"], [])
+            if not own and not n["events"] and not n["constants"] and not nested:
                 w("%sexport const %s: %s;\n\n" % (indent, n["member"], n["implements"]))
                 return
             w("%sexport const %s: %s & {\n" % (indent, n["member"], n["implements"]))
@@ -2864,6 +2869,15 @@ def emit_dts(s):
             for e in n["events"]:
                 w(ts_doc(doc_lines(e, ev_extra(e)), indent + "  "))
                 w("%s  readonly %s: %s;\n" % (indent, e["name"], ev_type(e)))
+            for g in nested:   # (its own nested namespaces: an object type of their functions)
+                if g["events"] or g["constants"] or g["filters"] or g["implements"]:
+                    raise SystemExit("modapi schema: %s: a namespace nested twice has functions only" % g["name"])
+                w(ts_doc(wrap(g["doc"]) + ["", "@feature %s" % g["name"], "@since %s" % g["since"]], indent + "  "))
+                w("%s  readonly %s: {\n" % (indent, g["member"]))
+                for f in g["functions"]:
+                    w(ts_doc(doc_lines(f, fn_extra(f)), indent + "    "))
+                    w("%s    %s;\n" % (indent, fn_sig(f)))
+                w("%s  };\n" % indent)
             w("%s};\n\n" % indent)
 
         members(ns, ind)

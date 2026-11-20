@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "bbfd4b22ba969f8b83935237d91bfc0d64bb545c7f8cc398ff8549030adcaf24",
+ "schemaSha256": "356bcf9127f7cf5975d5edf678aa9ab1c5368f9b753817c44b9f7aebbca197f5",
  "version": "0.1",
  "modules": [
   {
@@ -1108,6 +1108,26 @@
   },
   {
    "name": "storage.save.dataVersion",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.flags",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.save.flags.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.flags.has",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.flags.names",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.flags.set",
    "kind": "function"
   },
   {
@@ -5830,6 +5850,185 @@
      "filterRequired": false
     }
    ]
+  },
+  {
+   "name": "storage.save.flags",
+   "module": "longshot/storage",
+   "parent": "storage.save",
+   "member": "flags",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "storage.save.flags.get",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.flags.get",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "int"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "saveFlags",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "NewerDataError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "has",
+     "path": "storage.save.flags.has",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.flags.has",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "set",
+     "path": "storage.save.flags.set",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.flags.set",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "saveFlags",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "NewerDataError",
+      "QuotaError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "names",
+     "path": "storage.save.flags.names",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.flags.names",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
   },
   {
    "name": "items",

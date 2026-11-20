@@ -21,9 +21,10 @@ static std::vector<uint32_t> words(uint32_t seed, size_t n) {
     for (size_t i = 1; i < n; i++) w[i] = seed * 2654435761u + (uint32_t)i * 40503u;
     return w;
 }
+static spirv_pack::Hash hash(const std::vector<uint32_t>& w) { return spirv_pack::hash_words(w.data(), w.size()); }
 static bool reads(const spirv_pack::Store& s, int64_t at, const std::vector<uint32_t>& want) {
     std::vector<uint32_t> got(want.size());
-    return s.read(at, want.size(), got.data()) && got == want;
+    return s.read(at, want.size(), hash(want), got.data()) && got == want;
 }
 
 int main(int argc, char** argv) {
@@ -45,9 +46,11 @@ int main(int argc, char** argv) {
     CHECK(reads(one, at_a, a) && reads(one, at_b, b));
     {
         std::vector<uint32_t> got(a.size());
-        CHECK(!one.read(at_a, a.size() + 1, got.data()));   // (another count than the blob's head: not read)
-        CHECK(!one.read(at_a + 4, a.size(), got.data()));   // (not a blob's place)
-        CHECK(!one.read(0, a.size(), got.data()));
+        CHECK(!one.read(at_a, a.size() + 1, hash(a), got.data()));   // (another count than the blob's head: not read)
+        CHECK(!one.read(at_a + 4, a.size(), hash(a), got.data()));   // (not a blob's place)
+        CHECK(!one.read(0, a.size(), hash(a), got.data()));
+        std::vector<uint32_t> got_b(b.size());
+        CHECK(!one.read(at_a, b.size(), hash(b), got_b.data()));   // (a's place, asked for b's words: another blob is there)
     }
     const uint32_t id = one.id();
 
@@ -92,7 +95,7 @@ int main(int argc, char** argv) {
         CHECK(cut.open(dir));
         CHECK(cut.blob_count() == 3);   // (d's entry left out)
         std::vector<uint32_t> got(d.size());
-        CHECK(!cut.read(at_d, d.size(), got.data()));
+        CHECK(!cut.read(at_d, d.size(), hash(d), got.data()));
         CHECK(reads(cut, at_a, a));
         CHECK(cut.put(d.data(), d.size()) > at_d);   // (written again: the cache names the new place)
         cut.close();
@@ -106,7 +109,7 @@ int main(int argc, char** argv) {
     CHECK(fresh.id() != 0 && fresh.id() != id && fresh.blob_count() == 0);
     {
         std::vector<uint32_t> got(a.size());
-        CHECK(!fresh.read(at_a, a.size(), got.data()));
+        CHECK(!fresh.read(at_a, a.size(), hash(a), got.data()));
     }
     // (one of the two files of another store: a new store too)
     fresh.close();
@@ -132,7 +135,7 @@ int main(int argc, char** argv) {
             std::fclose(f);
         }
         std::vector<uint32_t> got(a.size());
-        CHECK(!s.read(at, a.size(), got.data()));   // (the words are not the hash's)
+        CHECK(!s.read(at, a.size(), hash(a), got.data()));   // (the words are not the hash's)
         const int64_t again_at = s.put(a.data(), a.size());
         CHECK(again_at > at && reads(s, again_at, a));   // (written again, at a place of its own)
         s.close();
@@ -163,26 +166,86 @@ int main(int argc, char** argv) {
         s.close();
     }
 
-    // (a pack cut short by hand under an entry: the next blob goes past the place the entry names, never into it)
+    // (a pack cut short by hand under an entry: the next blob may take x's old place, and a record naming that place for x
+    // reads nothing there, never e's words, even of x's length)
     {
         const std::string sub = dir + "/short";
-        const auto x = words(5, 500), e = words(6, 600);
+        const auto x = words(5, 500), e = words(6, 500);
         spirv_pack::Store s;
         CHECK(s.open(sub));
         const int64_t at_x = s.put(x.data(), x.size());
         s.close();
-        std::filesystem::resize_file(sub + "/spirv.pack", std::filesystem::file_size(sub + "/spirv.pack") - 8);
+        std::filesystem::resize_file(sub + "/spirv.pack", (uintmax_t)(at_x - 24));   // (x gone whole)
         CHECK(s.open(sub));
         const int64_t at_e = s.put(e.data(), e.size());
-        CHECK(at_e >= at_x + (int64_t)x.size() * 4 + 24);   // (past x's whole place)
+        CHECK(at_e == at_x);   // (its place again: nothing is written for the entry the pack no longer has)
         s.close();
         spirv_pack::Store next;
         CHECK(next.open(sub));
         std::vector<uint32_t> got(x.size());
-        CHECK(!next.read(at_x, x.size(), got.data()));
+        CHECK(!next.read(at_x, x.size(), hash(x), got.data()));   // (e is there, of x's length: not x)
+        CHECK(reads(next, at_e, e));
         const int64_t new_x = next.put(x.data(), x.size());
-        CHECK(new_x != at_x && reads(next, new_x, x) && reads(next, at_e, e));
+        CHECK(new_x != at_x && reads(next, new_x, x));
         next.close();
+    }
+
+    // (an index entry naming a place far past the pack's end, damaged: not taken, and nothing written for it. The next blob
+    // goes at the pack's end, not out to that place)
+    {
+        const std::string sub = dir + "/far";
+        const auto y = words(10, 300), z = words(11, 400);
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        CHECK(s.put(y.data(), y.size()) > 0);
+        s.close();
+        {
+            FILE* f = std::fopen((sub + "/spirv.idx").c_str(), "ab");
+            CHECK(f != nullptr);
+            const uint64_t damaged[4] = {21, 22, 1ull << 46, 1000};   // (64 TB in)
+            std::fwrite(damaged, 8, 4, f);
+            std::fclose(f);
+        }
+        const auto before = std::filesystem::file_size(sub + "/spirv.pack");
+        spirv_pack::Store next;
+        CHECK(next.open(sub));
+        CHECK(next.blob_count() == 1);
+        const int64_t at_z = next.put(z.data(), z.size());
+        CHECK(at_z == (int64_t)before + 24 && reads(next, at_z, z));
+        CHECK(std::filesystem::file_size(sub + "/spirv.pack") == before + 24 + z.size() * 4);
+        next.close();
+    }
+
+    // (a store made again while another Longshot reads it, one of its files damaged: the reader keeps reading its blobs.
+    // Linux: the store is made as new files in the old ones' place, the reader keeps the old ones. Windows: while the reader
+    // has them open they are not replaced, and the other Longshot goes without the store this run)
+    {
+        const std::string sub = dir + "/live";
+        const auto v = words(12, 800);
+        spirv_pack::Store reader;
+        CHECK(reader.open(sub));
+        const int64_t at_v = reader.put(v.data(), v.size());
+        CHECK(reads(reader, at_v, v));   // (its read handle open)
+        const uint32_t reader_id = reader.id();
+        {
+            FILE* f = std::fopen((sub + "/spirv.idx").c_str(), "r+b");
+            CHECK(f != nullptr);
+            const uint32_t junk = 0x12345678;
+            std::fwrite(&junk, 4, 1, f);   // (the index's magic damaged)
+            std::fclose(f);
+        }
+        spirv_pack::Store other;
+#ifdef _WIN32
+        CHECK(!other.open(sub));
+#else
+        CHECK(other.open(sub));
+        CHECK(other.id() != reader_id && other.blob_count() == 0);
+        const auto u = words(13, 800);
+        CHECK(other.put(u.data(), u.size()) == at_v);   // (its first blob where the reader's is, in the new file)
+        other.close();
+#endif
+        CHECK(reader.id() == reader_id && reads(reader, at_v, v));
+        reader.close();
     }
 
     // (an index entry cut short, by a full disk: the entries after it stay on the grid, for this Longshot and the others)

@@ -51,7 +51,8 @@ namespace mkwvk {
 
 /// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
 /// 2: a stage's SPIR-V may be a reference into the shader store (spirv_pack.h), and the file's head names the store
-constexpr uint32_t kProgramCacheFormat = 2;
+/// 3: the reference keeps the words' hash too, which a read of them checks
+constexpr uint32_t kProgramCacheFormat = 3;
 // (what a record holds as it lies in memory, as format 1 has it: a build that changes one stops here. Raise kProgramCacheFormat, then
 // change these to the new layout)
 static_assert(sizeof(Program::Answer) == 6 && offsetof(Program::Answer, stage) == 0 && offsetof(Program::Answer, desc) == 2 &&
@@ -100,7 +101,7 @@ bool disk_on = false;
 bool disk_zstd = false;   // (longshot) RX_VK_PROGRAM_CACHE_ZSTD=1: records compressed with zstd, longshot_programs.zst.bin
 // (longshot) The shader store (spirv_pack.h): each stage's SPIR-V kept once for all the player's game folders, the record naming
 // its place. A stage's code in a record is [u64 words][the words], as format 1 had it, or [u64 words | kStoreWords][i64 place]
-// for words in the store. The file's head names the store its records name (its second word, 0: none), and a file of another
+// [u64 hash a][u64 hash b] for words in the store (spirv_pack::hash_words: the store gives only those words for it). The file's head names the store its records name (its second word, 0: none), and a file of another
 // store starts over. Not with RX_VK_PROGRAM_CACHE_ZSTD, whose records are compressed whole
 // (never destroyed, as the other globals here: its files closed at a DLL's detach after ExitProcess could wait on a stream lock
 // a compile thread ended holding)
@@ -410,9 +411,9 @@ void get_info(Reader& r, Shader::Info& i) {
 }
 
 /// A stage's code at r: its words into spirv, from the record or from the store. *store_at: the words' place in the store
-/// with kInStore, or 0 when they are in the record. false: not read (a record not whole sets r.bad; a store that has not the
-/// words leaves r as it is, the record whole but its program left out and translated again)
-bool get_code(Reader& r, std::vector<uint32_t>& spirv, int64_t* store_at) {
+/// with kInStore, or 0 when they are in the record; *hash, given, their hash there. false: not read (a record not whole sets
+/// r.bad; a store that has not the words leaves r as it is, the record whole but its program left out and translated again)
+bool get_code(Reader& r, std::vector<uint32_t>& spirv, int64_t* store_at, spirv_pack::Hash* hash = nullptr) {
     *store_at = 0;
     if (!r.has(8)) return false;
     uint64_t n;
@@ -424,24 +425,27 @@ bool get_code(Reader& r, std::vector<uint32_t>& spirv, int64_t* store_at) {
     r.p += 8;
     n &= ~kStoreWords;
     const int64_t at = r.get<int64_t>();
+    spirv_pack::Hash h;
+    h.a = r.get<uint64_t>(), h.b = r.get<uint64_t>();
     if (r.bad || !n || n >= spirv_pack::kMostWords || at <= 0) {
         r.bad = true;
         return false;
     }
     spirv.resize((size_t)n);
-    if (!store.read(at, n, spirv.data())) {
+    if (!store.read(at, n, h, spirv.data())) {
         static std::atomic<int> logged{0};
         if (logged++ < 20) logf("vk: program cache: the shader store has no SPIR-V at %lld (%llu words)", (long long)at, (unsigned long long)n);
         spirv.clear();
         return false;
     }
     *store_at = at | kInStore;
+    if (hash) *hash = h;
     return true;
 }
-/// code_at's words (a place in longshot_programs.bin, read with in, under mu when given; or one in the store, kInStore) into
-/// spirv, sized already
-bool read_code(FILE* in, std::mutex* mu, int64_t code_at, std::vector<uint32_t>& spirv) {
-    if (code_at & kInStore) return store.read(code_at & ~kInStore, spirv.size(), spirv.data());
+/// code_at's words (a place in longshot_programs.bin, read with in, under mu when given; or one in the store, kInStore, with
+/// st's hash of them) into spirv, sized already
+bool read_code(FILE* in, std::mutex* mu, int64_t code_at, const Stage& st, std::vector<uint32_t>& spirv) {
+    if (code_at & kInStore) return store.read(code_at & ~kInStore, spirv.size(), {st.code_hash_a, st.code_hash_b}, spirv.data());
     if (!in) return false;
     std::unique_lock<std::mutex> lk;
     if (mu) lk = std::unique_lock<std::mutex>(*mu);
@@ -470,8 +474,9 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
         put(o, st.nvn_stage);
         put(o, st.vk_stage);
         // (in the store, once for every game folder; where it can't be written, in the record as before)
-        const int64_t at = store_on && !spirv[k].empty() ? store.put(spirv[k].data(), spirv[k].size()) : -1;
-        if (at > 0) put(o, (uint64_t)spirv[k].size() | kStoreWords), put(o, at);
+        const spirv_pack::Hash h = store_on && !spirv[k].empty() ? spirv_pack::hash_words(spirv[k].data(), spirv[k].size()) : spirv_pack::Hash{};
+        const int64_t at = store_on && !spirv[k].empty() ? store.put(spirv[k].data(), spirv[k].size(), h) : -1;
+        if (at > 0) put(o, (uint64_t)spirv[k].size() | kStoreWords), put(o, at), put(o, h.a), put(o, h.b);
         else put_list(o, spirv[k]);
         put_list(o, st.c1);
         put_info(o, st.info);
@@ -588,9 +593,11 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             const uint8_t* const code_p = r.p;
             std::vector<uint32_t> spirv;
             int64_t store_at = 0;
-            const bool code_ok = get_code(r, spirv, &store_at);
+            spirv_pack::Hash hash;
+            const bool code_ok = get_code(r, spirv, &store_at, &hash);
             if (code_ok && !spirv.empty() && (store_at || !(d.kind & kCompressedKind))) {
                 st.code_at = store_at ? store_at : d.at + (int64_t)(code_p + 8 - payload);
+                st.code_hash_a = hash.a, st.code_hash_b = hash.b;
                 st.code_words = spirv.size();
                 st.record_at = d.at, st.record_size = d.size;
             }
@@ -677,10 +684,11 @@ std::unique_ptr<Program> program_cache_read_light(FILE* in, std::mutex* mu, uint
     st.nvn_stage = r.get<int>();
     st.vk_stage = r.get<VkShaderStageFlagBits>();
     uint64_t words = r.get<uint64_t>();
-    // (its SPIR-V in the store: the record has only its place, and the tail follows it)
+    // (its SPIR-V in the store: the record has only its place and hash, and the tail follows them)
     const bool in_store = (words & kStoreWords) != 0;
     words &= ~kStoreWords;
     const int64_t store_at = in_store ? r.get<int64_t>() : 0;
+    if (in_store) st.code_hash_a = r.get<uint64_t>(), st.code_hash_b = r.get<uint64_t>();
     if (r.bad || (in_store && (store_at <= 0 || words >= spirv_pack::kMostWords))) return nullptr;
     const size_t code_at = (size_t)(r.p - (front.data() + 16));
     if (!words || (!in_store && words > (d.size - code_at) / 4)) return nullptr;
@@ -711,8 +719,8 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     const uint64_t words = p.code_words;
     std::vector<uint32_t> spirv((size_t)words);
     p.code_words = 0;
-    const bool ok = read_code(in, mu, code_at, spirv);   // (from the file, or the shader store)
     Stage& st = p.stages[0];
+    const bool ok = read_code(in, mu, code_at, st, spirv);   // (from the file, or the shader store)
     if (ok) st.module = make_module(spirv, p.key, busy);
     if (ok && !st.module && busy && *busy) {   // (not made yet, not failed: a worker completes it, behind the gate)
         p.code_at = code_at, p.code_words = words;
@@ -1051,7 +1059,7 @@ bool program_cache_complete_graphics(const Program& prog) {
             checked_at = st.record_at;
         }
         std::vector<uint32_t> spirv((size_t)st.code_words);
-        ok = ok && ((st.code_at & kInStore) ? read_code(nullptr, nullptr, st.code_at, spirv)   // (the shader store's)
+        ok = ok && ((st.code_at & kInStore) ? read_code(nullptr, nullptr, st.code_at, st, spirv)   // (the shader store's)
                                             : read_at(st.code_at, spirv.data(), spirv.size() * 4));
         if (ok) made[i] = make_module(spirv, prog.key, nullptr);
         if (!made[i]) {

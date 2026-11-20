@@ -13,15 +13,18 @@
 //
 // Only ever appended to. Several Longshots may write at once (a build preparing while another plays): an append takes the
 // store's lock (a lock on spirv.lock, which the system lets go when a Longshot ends), first reads what the others added to the
-// index since, and writes the blob, then its index entry. A blob is read by its place (the words' offset in spirv.pack), and
-// only when its head's hash is the words' as read: a blob cut short, zeros where a crash left the disk's blocks unwritten, or
-// another blob under an old entry of a pack cut short by hand are not SPIR-V given to the driver, but a program translated
-// again and its words written again (the bad place no longer given out). Appends land past every place any entry names, and
-// index entries keep their 32-byte grid when a write of one was cut short, so one damaged write spoils no other blob.
+// index since, and writes the blob, then its index entry. A blob is read by its place (the words' offset in spirv.pack) and
+// the hash the record naming it keeps: only when its head has that hash and the words as read hash to it. So whatever lies
+// at a place now (a blob cut short, zeros where a crash left the disk's blocks unwritten, another blob where a pack cut short
+// by hand, or made again, had one) is never SPIR-V given to the driver in its stead: the program is translated again and its
+// words written again (the bad place no longer given out). Index entries keep their 32-byte grid when a write of one was cut
+// short, so one damaged write spoils no other blob.
 //
-// The id: a store made again (deleted, by the player or the launcher's Free up space) has another, and a game folder's cache
-// written for the old one starts over (vk_progcache.cpp disk_init) rather than name blobs that are gone. A store that cannot
-// be read this run (a file held by another program) is not made again: the run goes without it.
+// The id: a store made again (deleted, by the player or the launcher's Free up space; or one of its files damaged) has
+// another, and a game folder's cache written for the old one starts over (vk_progcache.cpp disk_init) rather than name blobs
+// that are gone. It is made as new files put in the old ones' place, never the old ones cut short: a Longshot reading them
+// keeps them (Linux), and while one has them open they are not replaced (Windows: this run goes without the store). A store
+// that cannot be read this run (a file held by another program) is not made again either.
 #pragma once
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -132,7 +135,6 @@ public:
             std::lock_guard lk(bad_mu);
             bad.clear();
         }
-        named_end = 0;
         store_id = 0;
         // (this thread's read handle let go: the files can then be deleted. Another thread's goes at its next read, or its end)
         if (Handle& h = thread_handle(); h.f && h.gen == my_gen) std::fclose(h.f), h.f = nullptr;
@@ -144,10 +146,10 @@ public:
     const std::string& folder() const { return dir; }
 
     /// The place of these words in the store (the offset of the words in spirv.pack), put there unless they are already;
-    /// -1 when they could not be written (a full disk): the caller keeps them in its record
-    int64_t put(const uint32_t* w, size_t n) {
+    /// -1 when they could not be written (a full disk): the caller keeps them in its record. h: hash_words(w, n), which the
+    /// caller keeps with the place, for read
+    int64_t put(const uint32_t* w, size_t n, const Hash& h) {
         if (!on() || !n || n >= kMostWords) return -1;
-        const Hash h = hash_words(w, n);
         Held held(*this);
         if (!held.ok) return -1;
         catch_up();
@@ -156,18 +158,12 @@ public:
                                            head_is(it->second.at, h, n))
             return it->second.at;
         if (std::fseek(pack_out, 0, SEEK_END) != 0) return -1;
-        int64_t end = tell(pack_out);
+        const int64_t end = tell(pack_out);
         if (end < (int64_t)kHead) return -1;
-        // (past every place an entry names, its blob there or not: an old entry of a pack cut short never names these words)
-        if (end < named_end) {
-            if (!zeros(pack_out, named_end - end)) return -1;
-            end = named_end;
-        }
         const uint64_t head[3] = {h.a, h.b, (uint64_t)n};
         bool ok = std::fwrite(head, 8, 3, pack_out) == 3 && std::fwrite(w, 4, n, pack_out) == n && std::fflush(pack_out) == 0;
         if (!ok) return -1;
         const int64_t at = end + (int64_t)kBlobHead;
-        named_end = std::max(named_end, at + (int64_t)n * 4);
         // (the entry on the index's 32-byte grid: a write of one cut short, by a full disk, is made a whole entry of zeros
         // first, which nothing reads as a blob, rather than shift every entry after it)
         if (std::fseek(idx_out, 0, SEEK_END) != 0) return -1;
@@ -184,9 +180,12 @@ public:
         return at;
     }
 
+    int64_t put(const uint32_t* w, size_t n) { return put(w, n, hash_words(w, n)); }
+
     /// The words at at (put's answer), n of them, into out: false when the store does not have them there, whole, with the
-    /// hash its head names (the place is then not given out again: the next put of those words writes them again)
-    bool read(int64_t at, uint64_t n, uint32_t* out) const {
+    /// hash want (put's). Whatever else is there now is not read; a blob there whose words are not its head's hash is not
+    /// given out again (the next put of those words writes them again)
+    bool read(int64_t at, uint64_t n, const Hash& want, uint32_t* out) const {
         if (!on() || at < (int64_t)(kHead + kBlobHead) || at >= kMostAt || !n || n >= kMostWords) return false;
         Handle& h = thread_handle();
         if (h.gen != my_gen || !h.f) {   // (a handle of each thread on spirv.pack, of the store opened last)
@@ -195,8 +194,15 @@ public:
             if (!h.f) return false;
         }
         uint64_t head[3];
-        if (seek(h.f, at - (int64_t)kBlobHead) || std::fread(head, 8, 3, h.f) != 3 || head[2] != n) return false;
-        if (std::fread(out, 4, (size_t)n, h.f) != n) return false;
+        if (seek(h.f, at - (int64_t)kBlobHead) || std::fread(head, 8, 3, h.f) != 3) {
+            std::clearerr(h.f);
+            return false;
+        }
+        if (head[0] != want.a || head[1] != want.b || head[2] != n) return false;   // (another blob there, or none)
+        if (std::fread(out, 4, (size_t)n, h.f) != n) {
+            std::clearerr(h.f);
+            return false;
+        }
         if (const Hash got = hash_words(out, (size_t)n); got.a != head[0] || got.b != head[1]) {
             std::lock_guard lk(bad_mu);
             bad.insert(at);
@@ -223,7 +229,6 @@ private:
     FILE* idx_out = nullptr;
     FILE* idx_in = nullptr;
     int64_t idx_read = kHead;   // (how far into spirv.idx this process has read: entries past it are other processes')
-    int64_t named_end = 0;      // (the end of the last place any entry read names: appends start past it)
     uint32_t store_id = 0;
     std::atomic<uint64_t> written_bytes{0};
     uint64_t my_gen = 0;   // (this opening's number among every Store's: a thread's read handle is of one opening)
@@ -271,14 +276,9 @@ private:
         const auto n = std::filesystem::file_size(std::filesystem::path(path), ec);
         return ec ? -1 : (int64_t)n;
     }
-    static bool zeros(FILE* f, int64_t n) {
-        static const char z[4096] = {};
-        while (n > 0) {
-            const size_t k = (size_t)std::min<int64_t>(n, (int64_t)sizeof z);
-            if (std::fwrite(z, 1, k, f) != k) return false;
-            n -= (int64_t)k;
-        }
-        return true;
+    static bool zeros(FILE* f, int64_t n) {   // (n under one entry: an index entry's grid made whole again)
+        static const char z[kEntry] = {};
+        return n > 0 && n <= (int64_t)kEntry && std::fwrite(z, 1, (size_t)n, f) == (size_t)n;
     }
     static uint32_t new_id() {
         std::random_device rd;
@@ -304,12 +304,25 @@ private:
         id = h[2];
         return Head::ok;
     }
+    /// The file made new, a head alone: written beside it, then put in its place. Never the old file cut short: a Longshot
+    /// still reading it keeps it (Linux), and while one has it open it is not replaced (Windows: false)
     static bool write_head(const std::string& path, uint32_t magic, uint32_t id) {
-        FILE* f = std::fopen(path.c_str(), "wb");
+        const std::string fresh = path + ".new";
+        FILE* f = std::fopen(fresh.c_str(), "wb");
         if (!f) return false;
         const uint32_t h[4] = {magic, kVersion, id, 0};
         const bool ok = std::fwrite(h, 4, 4, f) == 4 && std::fflush(f) == 0;
-        return std::fclose(f) == 0 && ok;
+        std::error_code ec;
+        if (std::fclose(f) != 0 || !ok) {
+            std::filesystem::remove(std::filesystem::path(fresh), ec);
+            return false;
+        }
+        std::filesystem::rename(std::filesystem::path(fresh), std::filesystem::path(path), ec);
+        if (ec) {
+            std::error_code ignored;
+            std::filesystem::remove(std::filesystem::path(fresh), ignored);
+        }
+        return !ec;
     }
     bool fail() {
         close();
@@ -323,7 +336,8 @@ private:
         if (ph == Head::unreadable || ih == Head::unreadable) return false;
         if (ph != Head::ok || ih != Head::ok || pid != iid) {   // (none yet, one of the two damaged or of another store)
             pid = new_id();
-            if (!write_head(pack_path, kPackMagic, pid) || !write_head(idx_path, kIdxMagic, pid)) return false;
+            // (the index first: a crash between the two leaves a store of two ids, made again at the next start)
+            if (!write_head(idx_path, kIdxMagic, pid) || !write_head(pack_path, kPackMagic, pid)) return false;
         }
         pack_out = std::fopen(pack_path.c_str(), "ab");
         pack_in = std::fopen(pack_path.c_str(), "rb");
@@ -350,21 +364,26 @@ private:
         return head[0] == h.a && head[1] == h.b && head[2] == n;
     }
     /// (held) the entries other processes added since this one last read, into blobs (a later entry for the same words
-    /// replaces an earlier one). An entry past the pack's end (a pack cut short by hand) is not taken, but appends still land
-    /// past it (named_end)
+    /// replaces an earlier one), a few thousand at a time. An entry naming bytes the pack does not have (a pack cut short by
+    /// hand, a damaged entry) is not taken, and nothing is written for it: a record naming its place reads nothing there
     void catch_up() {
         const int64_t size = file_size(idx_path), pack_size = file_size(pack_path);
         if (size < idx_read + (int64_t)kEntry || seek(idx_in, idx_read)) return;
-        std::vector<uint64_t> e((size_t)((size - idx_read) / (int64_t)kEntry) * 4);
-        const size_t got = std::fread(e.data(), kEntry, e.size() / 4, idx_in);
-        for (size_t i = 0; i < got; i++) {
-            const uint64_t* x = &e[i * 4];
-            if (!x[3] || x[3] >= kMostWords || x[2] < kHead + kBlobHead || x[2] >= (uint64_t)kMostAt) continue;
-            const int64_t at = (int64_t)x[2], end = at + (int64_t)x[3] * 4;   // (both bounded: no overflow)
-            named_end = std::max(named_end, end);
-            if (end <= pack_size) blobs[{x[0], x[1]}] = {at, x[3]};
+        constexpr size_t kBatch = 4096;
+        std::vector<uint64_t> e(kBatch * 4);
+        for (int64_t left = (size - idx_read) / (int64_t)kEntry; left > 0;) {
+            const size_t want = (size_t)std::min<int64_t>(left, (int64_t)kBatch);
+            const size_t got = std::fread(e.data(), kEntry, want, idx_in);
+            for (size_t i = 0; i < got; i++) {
+                const uint64_t* x = &e[i * 4];
+                if (!x[3] || x[3] >= kMostWords || x[2] < kHead + kBlobHead || x[2] >= (uint64_t)kMostAt) continue;
+                const int64_t at = (int64_t)x[2], end = at + (int64_t)x[3] * 4;   // (both bounded: no overflow)
+                if (end <= pack_size) blobs[{x[0], x[1]}] = {at, x[3]};
+            }
+            idx_read += (int64_t)(got * kEntry);
+            if (got < want) break;
+            left -= (int64_t)got;
         }
-        idx_read += (int64_t)(got * kEntry);
         std::clearerr(idx_in);
     }
 

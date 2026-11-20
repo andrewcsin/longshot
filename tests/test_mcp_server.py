@@ -92,7 +92,7 @@ class InMemory(unittest.IsolatedAsyncioTestCase):
     async def test_catalogue_matches_docs_and_models(self):
         tools = await self.client.list_tools()
         templates = await self.client.list_resource_templates()
-        doc = (ROOT / "docs" / "mcp.md").read_text(encoding="utf-8")
+        doc = (ROOT / "docs" / "dev" / "reference" / "mcp.md").read_text(encoding="utf-8")
         section = doc.split("## Tools\n", 1)[1].split("\n## ", 1)[0]
         resources = doc.split("## Resources\n", 1)[1].split("\n## ", 1)[0]
         self.assertEqual({t.name for t in tools}, set(re.findall(r"^\| `([^`]+)` \|", section, re.M)))

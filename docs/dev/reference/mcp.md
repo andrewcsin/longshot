@@ -7,7 +7,7 @@ PNG files. It is a separate stdio process, not part of the game. It opens no net
 This guide and the protocol-test approach come from Nicholas Gower's
 [original work](https://git.magicbean.dev/MagicBeanDev/Hookshot/pulls/1025).
 His guide and checks are retained in the import history, changed only by the project's rename. The adapter now calls the standard-library
-[control client and sessions](control.md#sessions); it adds no game-side command, file transport or log parser.
+[control client and sessions](control-bridge.md#from-python); it adds no game-side command, file transport or log parser.
 The command-line client works without MCP. The scenario runner and contributor-process proposals from that original work
 are separate, not requirements of this server.
 This server is part 2 of 3. Its standard-library session prerequisite from
@@ -164,7 +164,7 @@ Bridge readiness only means a status reply. Present readiness can still be a bla
 requires presents, the draw-count play heuristic, no stall, and known-false event/loading values. It does not prove
 snapshot freshness or drive the title. `state=play` alone is not proof an event is over; inspect `bridge.game` too.
 Teleport acceptance is not arrival. An age change can reload the same map name, so use `loading_end`, not just map
-identity. These are the [bridge's limits](control.md#known-limits), not new MCP guarantees.
+identity. These are the [bridge's limits](control-bridge.md#known-limits), not new MCP guarantees.
 
 ## Driving the game
 

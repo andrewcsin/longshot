@@ -21,6 +21,7 @@ How each part is implemented.
 | [Switches](reference/switches.md) | how the game reads switches, the options file, and the switches developers use |
 | [Profiling](reference/profiling.md) | the profiling mode, frame trace, Tracy's zones, draw and performance statistics, the readers |
 | [Control bridge](reference/control-bridge.md) | driving a running game from tools and tests: the protocol and `longshot_ctl.py` |
+| [MCP server](reference/mcp.md) | the optional local MCP adapter that drives owned test sessions over the control bridge |
 | [Pipeline state lists](reference/pipeline-states.md) | the shipped pipeline lists and the pipeline tour |
 | [Releases](reference/releases.md) | versions, channels, the release workflow, making a release, signing, `tools.lock` |
 | [CI](reference/ci.md) | what CircleCI and Forgejo Actions run, when, and on which runners |

@@ -138,7 +138,7 @@ def patch_checks(ph):
             "Values": [mp.U64(murmur("Calm")), mp.U64(murmur("Angry"))]}
     check(new("Enum", 1) == mood, "an enum entry: %r" % new("Enum", 1))
     check(new("Enum")["DefaultValue"] == mp.U(murmur("Only")), "an enum's default is its first value: %r" % new("Enum"))
-    check(r["applied"] == 8 and [(f[1], "already" in f[2], "another kind" in f[2]) for f in r["failed"]] == [(8, True, False), (9, True, True)],
+    check(r["applied"] == 8 and [(f[1], "has a flag" in f[2], "another kind" in f[2]) for f in r["failed"]] == [(8, True, False), (9, True, True)],
           "a name a list has, of its kind and of another, does not apply: %r" % r["failed"])
     # the layout: nothing saved moves; the all-data layout grows by the new entries' pairs (a string's text beside it)
     meta, was = got["MetaData"], src["MetaData"]

@@ -18,6 +18,12 @@
    first time its texture is seen (texture_replacement_image): the PNG is decoded here (host/png_decode.c), on the renderer's
    decode thread, never by the game.
 
+   An upscale recipe (host/modapi/recipes.c) whose job is not done yet: the textures it names are collected at the start, and
+   a thread of their own (upscale_main, below normal priority) writes the game's own picture of each, level 0 of the texture
+   in the file the game is served for it, decoded by the renderer (gpu/vk/texture_decode.cpp), as
+   modcache/upscale/<mod>/<job>/in/<file>/<name>.png, then the runner's job.json naming them, last. A picture made before
+   from the same file is kept (in/sources.txt).
+
    With no pack this reads nothing: not the index, not a file of the game. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
 #include <ctype.h>
@@ -29,6 +35,7 @@
 #include "modapi/modrt.h"
 #include "png_decode.h"
 #include "ktx2_decode.h"   /* (a pack's KTX2 images, beside PNG) */
+#include "miniz.h"         /* (an upscale recipe's input pictures written as PNG: tdefl) */
 #include "texture_packs.h"
 
 /* (hos.h's; declared here so tests/test_texture_packs_host.py builds this file without the game's headers) */
@@ -106,10 +113,10 @@ uint64_t texture_pack_signature(const uint8_t *p, uint64_t n) {
 
 /* Each BRTI of a Switch 2 BNTX, as nx2/texture_index.py's brti_entries reads them: b[0, have) is the start of the file, total
    its whole size. each() is called for every texture whose fields fit (kind: "2d" for one 2D layer, else "array", "3d",
-   "cube" or "other"); a nonzero return stops the walk. Returns 1, or -1 when a header field lies past `have` but within the
+   "cube" or "other"; gobs: log2 of its block-linear blocks' height in GOBs); a nonzero return stops the walk. Returns 1, or -1 when a header field lies past `have` but within the
    file (read more of it and ask again) */
 typedef int (*BrtiEach)(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
-                        const char *kind, uint64_t data, uint32_t size);
+                        const char *kind, uint64_t data, uint32_t size, uint32_t gobs);
 static int bntx_each(const uint8_t *b, size_t have, uint64_t total, BrtiEach each, void *user) {
     if (!b || have < 0x30 || memcmp(b, "BNTX", 4)) return have < 0x30 && total > have ? -1 : 1;
     const uint32_t count = rd32(b + 0x24);
@@ -135,7 +142,7 @@ static int bntx_each(const uint8_t *b, size_t have, uint64_t total, BrtiEach eac
         const char *kind = view == 1 && depth <= 1 && layers <= 1 ? "2d" : view == 4 || view == 5 ? "array" : view == 2 ? "3d"
                          : view == 3 || view == 8 ? "cube" : "other";
         if (each(user, (const char *)b + no + 2, nl, rd32(b + p + 0x1C), rd32(b + p + 0x24), rd32(b + p + 0x28),
-                 rd16(b + p + 0x16), kind, data, sz))
+                 rd16(b + p + 0x16), kind, data, sz, rd32(b + p + 0x34)))
             break;
     }
 #undef NEED
@@ -144,8 +151,8 @@ static int bntx_each(const uint8_t *b, size_t have, uint64_t total, BrtiEach eac
 
 typedef struct { const char *name; uint64_t offset, size; int plain, found; } Find;
 static int find_one(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
-                    const char *kind, uint64_t data, uint32_t size) {
-    (void)fmt, (void)w, (void)h, (void)levels;
+                    const char *kind, uint64_t data, uint32_t size, uint32_t gobs) {
+    (void)fmt, (void)w, (void)h, (void)levels, (void)gobs;
     Find *f = (Find *)user;
     if (len != strlen(f->name) || memcmp(name, f->name, len)) return 0;
     f->offset = data, f->size = size, f->plain = !strcmp(kind, "2d"), f->found = 1;
@@ -259,7 +266,8 @@ static int str_order(const void *a, const void *b) { return strcmp(*(char *const
 
 typedef struct { FILE *f; const char *rel; int n; } IndexOut;
 static int index_line(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
-                      const char *kind, uint64_t data, uint32_t size) {
+                      const char *kind, uint64_t data, uint32_t size, uint32_t gobs) {
+    (void)gobs;
     IndexOut *o = (IndexOut *)user;
     for (size_t i = 0; i < len; i++)   /* (a name a line cannot hold, or a path cannot: left out, as the index's writer does) */
         if ((unsigned char)name[i] < ' ' || name[i] == '/' || name[i] == '\\') return 0;
@@ -572,6 +580,15 @@ static int by_file(const void *a, const void *b) {
 #define UPSCALE_DIR "upscale"
 #define UPSCALE_JOB "job.json"
 #define UPSCALE_DONE "done.json"
+#define UPSCALE_IN "in/"                 /* (the game's own pictures of the job's textures, for the runner to read) */
+#define UPSCALE_SOURCES "in/sources.txt"  /* (which file each was made from: one made before is not made again) */
+/* The most input pixels one job is given (its textures together: 2^28, 1 GB as RGBA8, 4 Gpx made at 4x): what the patterns
+   match past it is left out, the log saying how many */
+#define UPSCALE_MOST_PIXELS (1ull << 28)
+#define UPSCALE_WAIT_MS (10u * 60u * 1000u)   /* (the renderer's decoder waited for at most, from the start) */
+
+/* The renderer's CPU texture decoder (gpu/vk/vk_api.h mkwvk_texture_decode): host/rx_backend.c */
+mkwvk_texture_decode_fn rx_texture_decoder(int *later);
 
 /* The folder of a mod's upscale job: <cache_dir>upscale/<owner>__<name>/<key>/ (forward slashes, with the last) */
 static void upscale_dir(const char *cache_dir, const char *id, uint64_t key, char *out, size_t cap) {
@@ -616,52 +633,328 @@ static void json_str(FILE *f, const char *s) {
     fputc('"', f);
 }
 
-/* The runner's job for mod id's recipe u (the launcher's, docs/modding/textures.md#upscale-recipes): its model, scale and
-   settings, and the textures of the player's index its patterns name (plain 2D only), with each one's format and size, the
-   image to write for each under textures/ as a pack names it, and what it all comes to. Written whole or not at all; the
-   number of textures */
-static int upscale_job(const char *dir, const char *id, const ModRtUpscale *u) {
-    char path[MAX_PATH], tmp[MAX_PATH];
-    snprintf(path, sizeof path, "%s" UPSCALE_JOB, dir);
+/* path written whole (path.new, then renamed over it) or not at all: 1, or 0 */
+static int write_whole(const char *path, const void *b, size_t n) {
+    char tmp[MAX_PATH];
     snprintf(tmp, sizeof tmp, "%s.new", path);
-    make_dirs(dir);
     FILE *f = fopen(tmp, "wb");
-    if (!f) return -1;
-    int n = 0;
-    unsigned long long in_px = 0;
-    fprintf(f, "{\n  \"version\": 1,\n  \"key\": \"%016llx\",\n  \"mod\": ", (unsigned long long)u->key);
-    json_str(f, id);
-    fprintf(f, ",\n  \"model\": { \"url\": ");
-    json_str(f, u->url);
-    fprintf(f, ", \"sha256\": \"%s\", \"format\": \"%s\" },\n", u->sha256, u->format);
-    fprintf(f, "  \"scale\": %d,\n  \"settings\": { \"tile\": %d, \"overlap\": %d, \"alpha\": \"%s\" },\n", u->scale, u->tile,
-            u->overlap, u->alpha);
-    fprintf(f, "  \"note\": \"made from this game folder's own RomFS: it and what is made from it stay on this PC\",\n");
-    fprintf(f, "  \"textures\": [");
+    if (!f) return 0;
+    int ok = fwrite(b, 1, n, f) == n;
+    ok &= fclose(f) == 0;
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    return ok;
+}
+
+/* One texture of a job: the index's file, name, format and size; the file the game is served for it (its path, size and time:
+   its line of in/sources.txt); and whether its picture is in in/ (1), or the decoder does not take its format (-1) */
+typedef struct {
+    char *file, *name, *format;
+    uint32_t w, h;
+    char path[MAX_PATH];
+    uint64_t fsize;
+    long long mtime;
+    int in;
+} UpTex;
+/* A job, collected at the start (the index is let go then) and written by the upscale thread */
+typedef struct {
+    char dir[MAX_PATH];
+    char *id, *url, *sha256, *format, *alpha;
+    uint64_t key;
+    int scale, tile, overlap;
+    UpTex *t;
+    int n, over_side, over_most;   /* (and the textures left out: made over 8192 a side, past UPSCALE_MOST_PIXELS) */
+} UpJob;
+static UpJob *up_jobs;
+static int nup_jobs;
+static HANDLE up_thread;
+
+/* Mod id's recipe u: the textures of the player's index its patterns name (plain 2D only), in the index's order, kept for the
+   upscale thread with the recipe. Those whose image would be over TEXTURE_PACK_MAX_SIDE a side (the game would not use it,
+   so the runner does not make it) or past UPSCALE_MOST_PIXELS are left out. The job, or NULL */
+static UpJob *upscale_collect(const char *dir, const char *id, const ModRtUpscale *u) {
+    UpJob *more = (UpJob *)realloc(up_jobs, sizeof *up_jobs * (size_t)(nup_jobs + 1));
+    if (!more) return NULL;
+    up_jobs = more;
+    UpJob *j = &up_jobs[nup_jobs];
+    memset(j, 0, sizeof *j);
+    snprintf(j->dir, sizeof j->dir, "%s", dir);
+    j->id = _strdup(id), j->url = _strdup(u->url), j->sha256 = _strdup(u->sha256), j->format = _strdup(u->format);
+    j->alpha = _strdup(u->alpha), j->key = u->key, j->scale = u->scale, j->tile = u->tile, j->overlap = u->overlap;
+    unsigned long long px = 0;
+    int cap = 0;
     for (int k = 0; k < nix; k++) {
         if (!ix[k].plain || !modrt_upscale_match(u, ix[k].file, ix[k].name)) continue;
-        char out[MAX_PATH];
-        const size_t fl = strlen(ix[k].file);
-        snprintf(out, sizeof out, "textures/%.*s/%s.png", (int)(fl >= 8 ? fl - 8 : fl), ix[k].file, ix[k].name);
+        const unsigned long long n = (unsigned long long)ix[k].w * ix[k].h;
+        if ((unsigned long long)ix[k].w * (unsigned)u->scale > TEXTURE_PACK_MAX_SIDE ||
+            (unsigned long long)ix[k].h * (unsigned)u->scale > TEXTURE_PACK_MAX_SIDE) {
+            j->over_side++;
+            continue;
+        }
+        if (px + n > UPSCALE_MOST_PIXELS) {
+            j->over_most++;
+            continue;
+        }
+        if (j->n == cap) {
+            cap = cap ? cap * 2 : 64;
+            UpTex *t = (UpTex *)realloc(j->t, sizeof *t * (size_t)cap);
+            if (!t) break;
+            j->t = t;
+        }
+        UpTex *t = &j->t[j->n++];
+        memset(t, 0, sizeof *t);
+        t->file = _strdup(ix[k].file), t->name = _strdup(ix[k].name), t->format = _strdup(ix[k].format);
+        t->w = ix[k].w, t->h = ix[k].h;
+        px += n;
+    }
+    nup_jobs++;
+    return j;
+}
+
+/* A texture's picture, under the job's folder: in/<file without .bntx.zs>/<name>.png */
+static void upscale_in_rel(const UpTex *t, char *out, size_t cap) {
+    const size_t fl = strlen(t->file);
+    snprintf(out, cap, UPSCALE_IN "%.*s/%s.png", (int)(fl >= 8 ? fl - 8 : fl), t->file, t->name);
+}
+/* Its line of in/sources.txt: what its picture was made from */
+static void upscale_source_line(const UpTex *t, char *out, size_t cap) {
+    snprintf(out, cap, "%s\t%s\t%llu\t%lld\t%s", t->file, t->name, (unsigned long long)t->fsize, t->mtime, t->path);
+}
+static int str_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int up_by_file(const void *a, const void *b) {
+    const UpTex *x = *(UpTex *const *)a, *y = *(UpTex *const *)b;
+    return strcmp(x->path, y->path);
+}
+
+/* A BNTX's texture `name` as the decoder takes it: its format, size, blocks' height and data */
+typedef struct { const char *name; uint32_t fmt, w, h, gobs; uint64_t data, size; int plain, found; } Level0;
+static int find_level0(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
+                       const char *kind, uint64_t data, uint32_t size, uint32_t gobs) {
+    (void)levels;
+    Level0 *l = (Level0 *)user;
+    if (len != strlen(l->name) || memcmp(name, l->name, len)) return 0;
+    l->fmt = fmt, l->w = w, l->h = h, l->gobs = gobs, l->data = data, l->size = size, l->plain = !strcmp(kind, "2d"), l->found = 1;
+    return 1;
+}
+
+/* The runner's job (the launcher's, docs/modding/textures.md#upscale-recipes): the model, scale and settings, and each texture
+   whose picture is in in/, with its format and size, the image to write for it under textures/ as a pack names it, its
+   picture to read, and what it all comes to. Written whole or not at all, after the pictures: 1, or 0 */
+static int upscale_job(const UpJob *j) {
+    char path[MAX_PATH], tmp[MAX_PATH];
+    snprintf(path, sizeof path, "%s" UPSCALE_JOB, j->dir);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    make_dirs(j->dir);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    int n = 0;
+    unsigned long long in_px = 0;
+    fprintf(f, "{\n  \"version\": 1,\n  \"key\": \"%016llx\",\n  \"mod\": ", (unsigned long long)j->key);
+    json_str(f, j->id);
+    fprintf(f, ",\n  \"model\": { \"url\": ");
+    json_str(f, j->url);
+    fprintf(f, ", \"sha256\": \"%s\", \"format\": \"%s\" },\n", j->sha256, j->format);
+    fprintf(f, "  \"scale\": %d,\n  \"settings\": { \"tile\": %d, \"overlap\": %d, \"alpha\": \"%s\" },\n", j->scale, j->tile,
+            j->overlap, j->alpha);
+    fprintf(f, "  \"note\": \"made from this game folder's own RomFS: it and what is made from it stay on this PC\",\n");
+    fprintf(f, "  \"textures\": [");
+    for (int k = 0; k < j->n; k++) {
+        const UpTex *t = &j->t[k];
+        if (t->in != 1) continue;
+        char out[MAX_PATH], in[MAX_PATH];
+        const size_t fl = strlen(t->file);
+        snprintf(out, sizeof out, "textures/%.*s/%s.png", (int)(fl >= 8 ? fl - 8 : fl), t->file, t->name);
+        upscale_in_rel(t, in, sizeof in);
         fprintf(f, "%s\n    { \"file\": ", n ? "," : "");
-        json_str(f, ix[k].file);
+        json_str(f, t->file);
         fprintf(f, ", \"name\": ");
-        json_str(f, ix[k].name);
-        fprintf(f, ", \"format\": \"%s\", \"width\": %u, \"height\": %u, \"out\": ", ix[k].format, ix[k].w, ix[k].h);
+        json_str(f, t->name);
+        fprintf(f, ", \"format\": \"%s\", \"width\": %u, \"height\": %u, \"out\": ", t->format, t->w, t->h);
         json_str(f, out);
+        fprintf(f, ", \"in\": ");
+        json_str(f, in);
         fprintf(f, " }");
-        in_px += (unsigned long long)ix[k].w * ix[k].h;
+        in_px += (unsigned long long)t->w * t->h;
         n++;
     }
     fprintf(f, "%s],\n  \"count\": %d,\n  \"pixels_in\": %llu,\n  \"pixels_out\": %llu\n}\n", n ? "\n  " : "", n, in_px,
-            in_px * (unsigned long long)u->scale * (unsigned long long)u->scale);
+            in_px * (unsigned long long)j->scale * (unsigned long long)j->scale);
     int ok = fclose(f) == 0;
     if (ok) {
         remove(path);
         ok = rename(tmp, path) == 0;
     }
     if (!ok) remove(tmp);
-    return ok ? n : -1;
+    return ok;
+}
+
+/* A job's pictures, then its job.json (the upscale thread). Each texture's picture: level 0 of the texture in the file the game
+   is served for it (hos_romfs_resolve: a mod's file in the game's place is what is upscaled), decoded by the renderer's
+   mkwvk_texture_decode and written as an RGBA PNG, in/<file>/<name>.png. A picture whose line of in/sources.txt says it was
+   made from the same file (path, size and time) is kept: a later start makes only what changed. Textures with no picture
+   (a format the decoder does not take, a file that cannot be read) are left out of the job, which the runner then takes
+   whole. With no decoder (the renderer did not load) nothing is written: the next start tries again */
+static void upscale_inputs(UpJob *j) {
+    const long long t0 = (long long)GetTickCount64();
+    char path[MAX_PATH], line[3 * MAX_PATH], rel[MAX_PATH];
+    snprintf(path, sizeof path, "%s" UPSCALE_SOURCES, j->dir);
+    char *old = read_all(path, 64u << 20, NULL);
+    char **lines = NULL;
+    int nlines = 0, cap = 0;
+    for (char *l = old; l && *l;) {   /* (the lines of the last start, sorted: looked up below) */
+        char *next = strchr(l, '\n');
+        if (next) *next++ = 0;
+        if (*l && *l != '#') {
+            if (nlines == cap) {
+                cap = cap ? cap * 2 : 256;
+                char **m = (char **)realloc(lines, sizeof *m * (size_t)cap);
+                if (!m) break;
+                lines = m;
+            }
+            lines[nlines++] = l;
+        }
+        l = next;
+    }
+    if (lines) qsort(lines, (size_t)nlines, sizeof *lines, str_cmp);
+    UpTex **need = (UpTex **)malloc(sizeof *need * (size_t)(j->n ? j->n : 1));
+    int nneed = 0, kept = 0, missing = 0, untaken = 0;
+    for (int k = 0; need && k < j->n; k++) {
+        UpTex *t = &j->t[k];
+        if (!hos_romfs_resolve(t->file, t->path, sizeof t->path))
+            snprintf(t->path, sizeof t->path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", t->file);
+        fwd(t->path);
+        if (!file_stat(t->path, &t->fsize, &t->mtime)) {
+            missing++;
+            continue;
+        }
+        upscale_source_line(t, line, sizeof line);
+        upscale_in_rel(t, rel, sizeof rel);
+        char png[MAX_PATH];
+        snprintf(png, sizeof png, "%s%s", j->dir, rel);
+        char untaken_line[sizeof line + 2];
+        snprintf(untaken_line, sizeof untaken_line, "x\t%s", line);
+        const char *key = line, *key_x = untaken_line;
+        if (lines && bsearch(&key, lines, (size_t)nlines, sizeof *lines, str_cmp) &&
+            GetFileAttributesA(png) != INVALID_FILE_ATTRIBUTES)
+            t->in = 1, kept++;
+        else if (lines && bsearch(&key_x, lines, (size_t)nlines, sizeof *lines, str_cmp))
+            t->in = -1, untaken++;   /* (the decoder did not take it from this file before: not read again) */
+        else
+            need[nneed++] = t;
+    }
+    free(lines), free(old);
+    mkwvk_texture_decode_fn decode = NULL;
+    for (long long waited = 0; nneed && !decode; waited += 100) {   /* (the renderer is loaded by the window's thread) */
+        int later = 0;
+        decode = rx_texture_decoder(&later);
+        if (decode || !later || waited >= UPSCALE_WAIT_MS) break;
+        Sleep(100);
+    }
+    if (nneed && !decode) {
+        hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: the renderer's texture decoder is not there (the renderer did "
+                   "not load): its job is not written, %d of its textures have no picture yet", j->id, nneed);
+        free(need);
+        return;
+    }
+    qsort(need, (size_t)nneed, sizeof *need, up_by_file);
+    uint8_t *b = NULL;
+    size_t bn = 0;
+    char b_path[MAX_PATH] = "";
+    int made = 0, unread = 0;
+    for (int o = 0; o < nneed; o++) {
+        UpTex *t = need[o];
+        if (strcmp(t->path, b_path)) {
+            free(b), b = NULL, bn = 0;
+            snprintf(b_path, sizeof b_path, "%s", t->path);
+            b = hos_zs_read(t->path, &bn, 1u << 30);
+        }
+        Level0 l = {t->name, 0, 0, 0, 0, 0, 0, 0, 0};
+        if (b) bntx_each(b, bn, bn, find_level0, &l);
+        if (!l.found || !l.plain || l.w != t->w || l.h != t->h) {   /* (a mod's file in the game's place, of another size) */
+            if (unread++ < 8)
+                hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: %s has no plain 2D texture %s of %ux%u: it is left out",
+                           j->id, t->path, t->name, t->w, t->h);
+            continue;
+        }
+        uint8_t *rgba = (uint8_t *)malloc((size_t)t->w * t->h * 4);
+        const int r = rgba ? decode(l.fmt, l.w, l.h, l.gobs, b + l.data, l.size, rgba) : -1;
+        if (r != 1) {
+            free(rgba);
+            if (r == 0) t->in = -1, untaken++;
+            else if (unread++ < 8)
+                hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: %s:%s (format %x) could not be decoded: it is left out",
+                           j->id, t->file, t->name, l.fmt);
+            continue;
+        }
+        size_t pn = 0;
+        void *png = tdefl_write_image_to_png_file_in_memory_ex(rgba, (int)t->w, (int)t->h, 4, &pn, 3, MZ_FALSE);
+        free(rgba);
+        upscale_in_rel(t, rel, sizeof rel);
+        char out[MAX_PATH];
+        snprintf(out, sizeof out, "%s%s", j->dir, rel);
+        make_dirs(out);
+        if (png && write_whole(out, png, pn)) t->in = 1, made++;
+        else if (unread++ < 8)
+            hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: %s could not be written: %s:%s is left out", j->id, out,
+                       t->file, t->name);
+        mz_free(png);
+    }
+    free(b);
+    free(need);
+    FILE *f = NULL;   /* (in/sources.txt: what each picture there now was made from) */
+    snprintf(path, sizeof path, "%s" UPSCALE_SOURCES, j->dir);
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    make_dirs(path);
+    int ok = (f = fopen(tmp, "wb")) != NULL;
+    if (f) fprintf(f, "# file\tname\tserved file's size\tits time\tits path; x first: a format not taken (host/texture_packs.c: "
+                   "made from your game, it stays here)\n");
+    for (int k = 0; f && k < j->n; k++)
+        if (j->t[k].in) {
+            upscale_source_line(&j->t[k], line, sizeof line);
+            ok &= fprintf(f, "%s%s\n", j->t[k].in < 0 ? "x\t" : "", line) > 0;
+        }
+    if (f) ok &= fclose(f) == 0;
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    int in = 0;
+    for (int k = 0; k < j->n; k++) in += j->t[k].in == 1;
+    if (!upscale_job(j)) {
+        hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: its job could not be written in %s", j->id, j->dir);
+        return;
+    }
+    hos_log("texture packs: %s's upscale: its job is written for the launcher's runner (%s" UPSCALE_JOB "): %d textures, "
+            "%d pictures made in %.1f s, %d kept from an earlier start%s", j->id, j->dir, in, made,
+            ((long long)GetTickCount64() - t0) / 1000.0, kept, in < j->n ? " (the others are left out: below)" : "");
+    if (untaken)
+        hos_log("texture packs: %s's upscale: %d textures are left out: a format the decoder does not take (float, signed or "
+                "16-bit: a pack's image cannot replace them either)", j->id, untaken);
+    if (missing || unread)
+        hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: %d textures are left out: their files could not be read",
+                   j->id, missing + unread);
+}
+
+static DWORD WINAPI upscale_main(void *arg) {
+    (void)arg;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* (the game's start goes first) */
+    for (int i = 0; i < nup_jobs; i++) {
+        UpJob *j = &up_jobs[i];
+        upscale_inputs(j);
+        for (int k = 0; k < j->n; k++) free(j->t[k].file), free(j->t[k].name), free(j->t[k].format);
+        free(j->t), free(j->id), free(j->url), free(j->sha256), free(j->format), free(j->alpha);
+    }
+    free(up_jobs), up_jobs = NULL, nup_jobs = 0;
+    return 0;
+}
+
+int hos_texture_packs_upscale_wait(unsigned ms) {
+    return !up_thread || WaitForSingleObject(up_thread, ms) == WAIT_OBJECT_0;
 }
 
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
@@ -708,11 +1001,17 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
                 hos_log("texture packs: %s's upscale (job %016llx): %d images, %d name a texture of the game", mods[p],
                         (unsigned long long)ups[p].key, pngs, used);
                 pngs = used = 0;
-            } else {
-                const int k = upscale_job(dir, mods[p], &ups[p]);
-                if (k < 0) hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: its job could not be written in %s", mods[p], dir);
+            } else {   /* (its job: the pictures and job.json written by the upscale thread, below) */
+                const UpJob *j = upscale_collect(dir, mods[p], &ups[p]);
+                if (!j) hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: out of memory for its job", mods[p]);
                 else hos_log("texture packs: %s's upscale is not made on this PC yet: the launcher's runner makes it (%d textures, "
-                             "%dx; its job: %s" UPSCALE_JOB "), the game's own are drawn until then", mods[p], k, ups[p].scale, dir);
+                             "%dx; its job, written once their pictures are: %s" UPSCALE_JOB "), the game's own are drawn until "
+                             "then", mods[p], j->n, ups[p].scale, dir);
+                if (j && (j->over_side || j->over_most))
+                    hos_log("texture packs: %s's upscale: %d of the textures it names are left out: %d would be made over %u a side "
+                            "(the game would not use the image), %d are past the job's %llu million pixels", mods[p],
+                            j->over_side + j->over_most, j->over_side, TEXTURE_PACK_MAX_SIDE, j->over_most,
+                            UPSCALE_MOST_PIXELS / 1000000ull);
             }
         }
         if (!own[p]) continue;
@@ -721,6 +1020,10 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
                 refused ? " (the others are not used: the lines above say why)" : "");
     }
     free(roots);
+    /* (the upscale jobs' pictures: read, decoded and written on a thread of their own, off the game's start; nothing without a
+       recipe whose job is not done) */
+    if (nup_jobs && !(up_thread = CreateThread(NULL, 0, upscale_main, NULL, 0, NULL)))
+        hos_log_at(HOS_LOG_WARN, "texture packs: the upscale jobs' thread could not start: their jobs are not written");
     /* each picked texture's numbers, from the file the game is served for it: a file at a time */
     int *order = (int *)malloc(sizeof *order * (size_t)(nix ? nix : 1));
     int norder = 0;

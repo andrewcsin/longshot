@@ -198,12 +198,19 @@ What happens on the player's PC:
 1. At the start the game checks the recipe (each refusal in the log, `recipes: <mod>: ...`) and, with the player's texture
    index, writes the runner's **job**: `modcache/upscale/<owner>__<name>/<job>/job.json`, `<job>` a number made from the
    whole recipe (a changed recipe is a new job). It names the model, the scale and settings, and each texture the patterns
-   match (plain 2D ones only) with its file, name, format, size and the image to write for it, `textures/<file>/<name>.png`,
-   and what it all comes to (`pixels_in`, `pixels_out`), for the launcher to show the size and time before the player
-   starts it. The log says `texture packs: <mod>'s upscale is not made on this PC yet`; the game's own textures are drawn
-   until it is.
+   match (plain 2D ones only) with its file, name, format, size, the image to write for it, `textures/<file>/<name>.png`,
+   and the game's own picture of it to read, `in/<file>/<name>.png`, and what it all comes to (`pixels_in`, `pixels_out`),
+   for the launcher to show the size and time before the player starts it. The pictures are written first, off the game's
+   start, then `job.json` last: level 0 of each texture, from the file the game is served (another mod's file in the game's
+   place is what is upscaled), decoded to 8-bit RGBA with its values as stored (an sRGB texture's bytes, unconverted; a
+   one-channel texture as grey, a two-channel one in red and green). A picture made at an earlier start from the same file
+   is kept. The log says `texture packs: <mod>'s upscale is not made on this PC yet`, then
+   `<mod>'s upscale: its job is written for the launcher's runner`; the game's own textures are drawn until it is made.
+   What a job leaves out, the log saying how many: a texture that would be made over 8192 a side (the game would not use
+   the image), what is past 268 million input pixels a job (`2^28`: the textures in the index's order, by name), and a
+   format the game cannot decode for the runner (float, signed or 16-bit: a pack's image cannot replace those either).
 2. The launcher's runner (not built yet) reads the job, downloads the model, checks its hash, and runs it confined: it
-   reads the textures and the model, writes the images into the job's `textures/`, and has no network. It writes
+   reads the job's pictures (`in/`) and the model, writes the images into the job's `textures/`, and has no network. It writes
    `done.json`, `{ "key": "<job>" }`, last.
 3. At the next start the game finds `done.json` with its job's key and uses the job's `textures/` as the mod's pack: the
    log says `texture packs: <mod>'s upscale (job <job>): N images, M name a texture of the game`. The mod's own
@@ -217,5 +224,6 @@ The game never runs a model and never fetches anything for a recipe. A recipe is
 For Longshot's developers: [design.md, section 15](../dev/reference/architecture.md#texture-packs-replace-at-upload) has the renderer's
 rules, `host/texture_packs.c` the pack's side (`host/ktx2_decode.c` its KTX2 images) and `nx2/texture_index.py` the
 index; recipes are `host/modapi/recipes.c` over the renderer's list in `gpu/vk/mod_gfx.h`, an upscale recipe's job and its
-results `host/texture_packs.c` (`tests/test_gfx_world.py`, `tests/test_texture_packs_host.py`)
+results `host/texture_packs.c`, its pictures decoded by `gpu/vk/texture_decode.cpp` (`tests/test_gfx_world.py`,
+`tests/test_texture_packs_host.py`, `tests/test_texture_decode.py`)
 ([architecture: render-target recipes](../dev/reference/architecture.md#render-target-recipes)).

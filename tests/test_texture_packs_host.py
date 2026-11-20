@@ -9,8 +9,12 @@ each with its reason; a later pack winning a texture; a mod without gfx.textures
 pack; the size, signature and full hash given for a texture being nx2/texture_index.py's for its data; a pack's PNG decoded
 and a broken one refused; a second start taking the numbers from modcache/texture_hashes.txt; and with no pack, nothing read
 (the index may be missing and nothing is said). An upscale recipe (host/modapi/recipes.c's, stood in for here): its job
-written for the launcher's runner with the textures its patterns name in the index, nothing replaced until the runner's
-done.json says that job's key, then its images serving as the mod's, under the mod's own. No game data.
+written for the launcher's runner with the textures its patterns name in the index, each with its picture (level 0 of the
+texture in the file the game is served, through a stand-in for the renderer's decoder, tests/test_texture_decode.py checking
+the real one) as an RGBA PNG in in/, named by the job's "in" as the launcher's UpscaleJobs.cs reads it; the pictures of an
+earlier start kept (in/sources.txt) and one whose file changed made again; a format the decoder does not take left out of
+the job; no job written without a decoder; nothing replaced until the runner's done.json says that job's key, then its
+images serving as the mod's, under the mod's own. No game data.
 
     python -I tests/test_texture_packs_host.py [--cc gcc]
 """
@@ -32,8 +36,7 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import texture_index  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
-MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
-               "-DMINIZ_NO_TIME"]
+MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME"]   # (nx2/build.py's)
 
 MAIN = r"""
 #include <stdarg.h>
@@ -103,6 +106,19 @@ int modrt_upscale_match(const ModRtUpscale *u, const char *file, const char *nam
     (void)u;
     return strstr(name, "Grass") != NULL || !strncmp(file, "UI/Other.", 9);
 }
+/* rx_backend.c: the renderer's decoder (tests/test_texture_decode.py checks the real one). This one says what it is given and
+   makes each pixel's bytes the data's, repeated; STUB_UNTAKEN=<format hex>: a format it does not take; STUB_NO_DECODER: none */
+static int stub_decode(uint32_t fmt, uint32_t w, uint32_t h, uint32_t gobs, const void *data, uint64_t size, uint8_t *rgba) {
+    const char *untaken = getenv("STUB_UNTAKEN");
+    if (untaken && strtoul(untaken, NULL, 16) == fmt) return 0;
+    printf("decode: %x %ux%u %u %llu\n", fmt, w, h, gobs, (unsigned long long)size);
+    for (uint64_t i = 0; i < (uint64_t)w * h * 4; i++) rgba[i] = ((const uint8_t *)data)[i % size];
+    return 1;
+}
+mkwvk_texture_decode_fn rx_texture_decoder(int *later) {
+    *later = 0;
+    return getenv("STUB_NO_DECODER") ? NULL : stub_decode;
+}
 int main(int argc, char **argv) {   /* <game dir/> <cache dir/> <romfs> <mod>... */
     if (argc < 4) return 2;
     hos_romfs_dir = argv[3];
@@ -114,6 +130,7 @@ int main(int argc, char **argv) {   /* <game dir/> <cache dir/> <romfs> <mod>...
         ids[i] = idbuf[i];
     }
     hos_texture_packs_start(argv[1], argv[2], ids, nmod_args);
+    if (!hos_texture_packs_upscale_wait(60000)) return 4;   /* (an upscale job's pictures and job.json) */
     MkwVkTextureReplacement r;
     for (int i = 0; hos_texture_replacement(i, &r); i++) {
         uint32_t w = 0, h = 0;
@@ -147,6 +164,32 @@ def ktx2(w, h, vk_format, pixels, supercompression=0):
     head += struct.pack("<4I2Q", 0, 0, 0, 0, 0, 0)
     at = len(head) + 24
     return head + struct.pack("<3Q", at, len(pixels), len(pixels)) + pixels
+
+
+def png_pixels(data):
+    """An 8-bit RGBA PNG's size and pixels (the upscale thread's pictures: miniz's tdefl writes filter 0 rows), checking its
+    chunks' CRCs"""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        fail("a picture is not a PNG")
+    at, idat, head = 8, b"", None
+    while at < len(data):
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + n]
+        if struct.unpack(">I", data[at + 8 + n:at + 12 + n])[0] != zlib.crc32(kind + body):
+            fail("a picture's %s chunk has a wrong CRC" % kind.decode())
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + n
+    w, h, depth, colour = head[:4]
+    if (depth, colour) != (8, 6):
+        fail("a picture is not 8-bit RGBA: %r" % (head,))
+    raw = zlib.decompress(idat)
+    rows = [raw[y * (w * 4 + 1):(y + 1) * (w * 4 + 1)] for y in range(h)]
+    if any(r[0] != 0 for r in rows):
+        fail("a picture's rows are filtered (this test reads filter 0 only)")
+    return w, h, b"".join(r[1:] for r in rows)
 
 
 def put(path, data):
@@ -193,9 +236,9 @@ def main():
         put(later / "textures" / "UI" / "Layout" / "Common" / "Btn_A.png", b"\x89PNG\r\n\x1a\nbroken")
         put(tmp / "mods" / "nofolder" / "mod.json", b"{}")
 
-        def start(*mods):
+        def start(*mods, env=None):
             r = subprocess.run([str(exe), str(game) + "/", str(cache) + "/", str(rom), *mods], capture_output=True, text=True,
-                               timeout=60)
+                               timeout=90, env=dict(os.environ, **(env or {})))
             if r.returncode:
                 fail("the host stopped with %d" % r.returncode, r.stdout + r.stderr)
             return r.stdout
@@ -279,10 +322,66 @@ def main():
                 or job["scale"] != 4 or job["model"]["format"] != "onnx" or job["count"] != 2 or \
                 job["pixels_out"] != 16 * job["pixels_in"]:
             fail("the job names the textures the patterns match, with the model, scale and sizes: %r" % job, out7)
+        # ---- its textures' pictures: level 0 of each, from the file the game is served, decoded, in in/; job.json after ----
+        ins = {t["name"]: t.get("in") for t in job["textures"]}
+        if ins != {"Grass_A_Alb": "in/Tex/Grass_A_Alb/Grass_A_Alb.png", "Shared_Name": "in/UI/Other/Shared_Name.png"}:
+            fail("each texture of the job names its picture, in/<file>/<name>.png: %r" % ins, out7)
+        for t in job["textures"]:   # (as the launcher's UpscaleJobs.Parse takes them: a .png inside the folder, not under textures/)
+            if t["in"].startswith("textures/") or not t["in"].endswith(".png") or ".." in t["in"].split("/") or \
+                    t["in"].startswith("/") or "\\" in t["in"] or ":" in t["in"]:
+                fail("a picture's path the launcher refuses: %s" % t["in"])
+        rom_textures = {name: d for rel in ti.GAME for name, d, *_ in ti.GAME[rel] if rel in ("Tex/Grass_A_Alb.bntx.zs", "UI/Other.bntx.zs")}
+        for t in job["textures"]:
+            w, h, px = png_pixels((job_dir / t["in"]).read_bytes())
+            d = rom_textures[t["name"]]
+            if (w, h) != (t["width"], t["height"]) or px != (d * (w * h * 4 // len(d) + 1))[:w * h * 4]:
+                fail("%s: its picture is not its texture's level 0 as the decoder made it" % t["name"], out7)
+        if "decode: 2d06 64x64 0 4096" not in out7 or "decode: b01 32x16 0 2048" not in out7:
+            fail("the decoder is given each texture's format, size, blocks and data", out7)
+        if "up/x's upscale: its job is written for the launcher's runner" not in out7 or "2 pictures made" not in out7:
+            fail("the job's pictures are said", out7)
+        if not (job_dir / "in" / "sources.txt").exists() or list(job_dir.rglob("*.new")):
+            fail("in/sources.txt is written, and no file is left half made")
+        # (a second start before the runner's: the pictures kept, no game file read, job.json written again the same)
+        out9 = start("up/x=%s" % upmod)
+        if "0 pictures made" not in out9 or "2 kept from an earlier start" not in out9 or "read: " in out9 or "decode: " in out9:
+            fail("the pictures of an earlier start are kept, nothing read again", out9)
+        if json.loads((job_dir / "job.json").read_text(encoding="utf-8")) != job:
+            fail("the job is the same at the next start")
+        # (a texture's file changed: its picture made again, the other kept)
+        os.utime(rom / "UI" / "Other.bntx.zs", ns=(7, 7 * 10 ** 9))
+        out10 = start("up/x=%s" % upmod)
+        if "1 pictures made" not in out10 or "1 kept from an earlier start" not in out10 or "decode: b01 32x16" not in out10 or \
+                "decode: 2d06" in out10:
+            fail("a changed file's picture is made again, and only it", out10)
+        # (a picture gone: made again)
+        (job_dir / "in" / "Tex" / "Grass_A_Alb" / "Grass_A_Alb.png").unlink()
+        if "decode: 2d06 64x64" not in start("up/x=%s" % upmod):
+            fail("a picture taken away is made again")
+        # (a format the decoder does not take: that texture left out of the job, which is written with the other)
+        (job_dir / "in" / "sources.txt").unlink()
+        out11 = start("up/x=%s" % upmod, env={"STUB_UNTAKEN": "b01"})
+        job11 = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        if [t["name"] for t in job11["textures"]] != ["Grass_A_Alb"] or job11["count"] != 1 or \
+                job11["pixels_in"] != 64 * 64 or "1 textures are left out: a format the decoder does not take" not in out11:
+            fail("a texture the decoder does not take is left out of the job, said", out11)
+        out11b = start("up/x=%s" % upmod)   # (and not read again from the same file: in/sources.txt says so)
+        if "decode: " in out11b or "read: " in out11b or "1 textures are left out: a format the decoder does not take" not in out11b:
+            fail("a texture the decoder did not take from the same file is not read again", out11b)
+        # (no decoder: no job written at all, said; the next start makes it)
+        (job_dir / "job.json").unlink()
+        (job_dir / "in" / "sources.txt").unlink()
+        out12 = start("up/x=%s" % upmod, env={"STUB_NO_DECODER": "1"})
+        if (job_dir / "job.json").exists() or "the renderer's texture decoder is not there" not in out12:
+            fail("with no decoder no job is written, and that is said", out12)
+        start("up/x=%s" % upmod)
+        if json.loads((job_dir / "job.json").read_text(encoding="utf-8")) != job:
+            fail("the next start writes the job whole")
         put(job_dir / "textures" / "Tex" / "Grass_A_Alb" / "Grass_A_Alb.png", red)
         put(job_dir / "done.json", b'{"key": "0000000000000ff0"}')   # (another job's: not this one)
         if "replacement: " in start("up/x=%s" % upmod):
             fail("an upscale whose done.json is another job's is not used")
+        (job_dir / "in" / "sources.txt").unlink()   # (a done job: its pictures are not made again)
         put(job_dir / "done.json", b'{"key": "0000000000000abc"}')
         put(upmod / "textures" / "UI" / "Other" / "Shared_Name.png", blue)   # (the mod's own: not the runner's)
         put(job_dir / "textures" / "UI" / "Other" / "Shared_Name.png", red)
@@ -291,6 +390,8 @@ def main():
         if got8 != {"Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb": "2x2", "UI/Other.bntx.zs:Shared_Name": "4x1"} or \
                 "up/x's upscale (job 0000000000000abc): 2 images" not in out8:
             fail("the runner's images serve the mod, its own textures over them: %r" % got8, out8)
+        if "decode: " in out8 or (job_dir / "in" / "sources.txt").exists():
+            fail("a done job's pictures are not made again", out8)
         # ---- no pack: nothing read, not even the index ----
         (cache / "texture_index.txt").unlink()
         out4 = start("b/nopermission")

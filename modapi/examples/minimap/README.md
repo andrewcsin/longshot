@@ -15,12 +15,17 @@ What it shows:
 
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and `useGame`), `ui.hud` for the HUD.
 
-Its tests ([test/minimap.test.js](test/minimap.test.js)) place Link and actors and read the draw list with the fake
+Its tests ([test/minimap.test.ts](test/minimap.test.ts)) place Link and actors and read the draw list with the fake
 game's `game.ui.canvas()` and the badge with `game.ui.image()`. Run them from the root of a Longshot checkout (Node 22
-or later):
+or later, after `npm install` in this folder: TSX needs its `typescript`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/minimap
 ```
+
+It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
 
 `images/badge.png` is made for this example (a gold disc and a star, 48 x 48): no game art.

@@ -8,4 +8,9 @@ that taps A eight times a second while held, with `consume` so its chord does no
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap
 ```
 
-Permissions: `input.read` and `input.write`. Plain JavaScript: no build.
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
+
+Permissions: `input.read` and `input.write`.

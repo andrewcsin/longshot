@@ -13,9 +13,15 @@ What it shows:
 - `held()` asked once, not every frame, since it calls into the game;
 - `has()` per event, so a build that has items but not checks still logs items.
 
-Its tests ([test/items.test.js](test/items.test.js)) script the fake game's `checkPlace`, `takeItem` and `setHeld`.
-Run them from the root of a Longshot checkout (Node 22 or later):
+Its tests ([test/items.test.ts](test/items.test.ts)) script the fake game's `checkPlace`, `takeItem` and `setHeld`. Run
+them from the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test` here
+after `npm install`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/item-tracker
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.

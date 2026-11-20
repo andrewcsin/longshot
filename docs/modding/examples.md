@@ -5,30 +5,32 @@ tests in the fake game and a README. They use only API 0.1 (the [reference](refe
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../dev/reference/items.md)).
 
-Seven are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
-`test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`
-packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-log, speedrun-timer, flag-tracker,
-rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own
-checks need a runnable file with no compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
-by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
-save-tally, item-tracker, check-gift, seven-rupee, rupee-rain, damage-tuner, enemy-hud, enemy-names, pack-heal,
-spin-lift, chest-swap, minimap, turbo-remap, photo-mode, sepia-photo, debug-hitboxes, map-journal, sound-cues,
-memory-viewer, site-event and native-hello (with its C in `native/`) are plain JavaScript (each a mod with no build), link-hud is TSX
-compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain JavaScript on purpose**: they
-pass the API wrong things, which TypeScript would mark.
+Every one is **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts` (`src/main.tsx`
+for a UI in TSX: damage-tuner, enemy-hud, enemy-names, minimap, link-hud, memory-viewer and ui-cases), tests in
+`test/*.test.ts` typed with `satisfies Tests`, the recommended `tsconfig.json` (with `"jsx": "react-jsx"` and
+`"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (6.0.3) and the two `@longshot`
+packages as devDependencies and the scripts `build`, `check`, `test` and `pack`, and `"entry": "dist/main.js"` in
+`mod.json` (seven-rupee's content module too: `src/content.ts`, `"content": "dist/content.js"`). Each `dist/` is
+committed, built from `src/` (each built file's first line says so): it is what the game loads from the example's
+folder with no compiler, and what Longshot's own checks run or pack (heart-log, enemy-names and link-hud in the game's
+real runtime by `tests/test_modrt.py`, save-tally by `tests/test_modstore.py`, lib-and-dependent's two mods packed by
+`tests/test_mod_examples.py`). native-hello's C stays C, in `native/`. `longshot-env.d.ts` is not committed: the build
+writes it from `"requires"` and `"settings"`. The two test mods, **misbehaving and ui-cases**, pass the API wrong things
+on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsc` checks that they
+still refuse it, and the build (which only strips types) hands the game the call as written.
 
 Run an example's tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the
-root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself; the JavaScript
-mods need only Node 22):
+root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself; a TSX example
+needs its `typescript`, from `npm install` in its folder, since Node's type stripping has no JSX):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/<folder>
 ```
 
 `tests/test_modapi_schema.py` runs every example's tests this way when Node is there, and skips them, saying so, when
-it is not, or when an example is TypeScript and there is no compiler (exit 77). For an example with a committed
-`dist/` it also runs `longshot-mod build --check`: `dist/` must be what the build makes from `src/`. After changing such
-an example's `src/`, run `npm run build` in its folder and commit `dist/` with it.
+it is not, or when there is no compiler for an example (exit 77). It also runs `longshot-mod build --check` on each:
+`dist/` must be what the build makes from `src/`. After changing an example's `src/`, run `npm run build` in its folder
+and commit `dist/` with it.
 
 | Example | What it shows | Its tests |
 |---|---|---|
@@ -52,7 +54,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [spin-lift](../../modapi/examples/spin-lift) | [An actor's other fields](actors.md#what-an-actor-reads) and the game's own setters: `rotation` read and `actor.setRotation` (Octoroks near Link turn to face him), `actors.thrown` with the throw's velocity and `actor.setVelocity` (a throw flies higher), `lifted` and `dropped` logged; `setActor`'s `rotation`, `lift` and `body` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/spin-lift` |
 | [chest-swap](../../modapi/examples/chest-swap) | [Rewards](rules.md#rewards), the smallest randomizer: `rewards.add({ where: { location }, give: { item } })` at the mod's start, the claim `items.rewards` (in the manifest's `claims`, taken by the first reward, a second holder refused with `ClaimError`), `"multiplayer": "all"`, and `game.dropFor()` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/chest-swap` |
 | [minimap](../../modapi/examples/minimap) | Free drawing and pictures ([Mods' UI](ui.md#free-drawing-canvas)): a `Canvas` drawing Link and the actors around him from `list()` as dots, drawn again only when a dot moved a pixel (`useGame` with an equality of its own); an `Image` of the mod's own PNG (`images/badge.png`, made for it) and an `Icon`; its tests read the draw list (`game.ui.canvas()`) and the image (`game.ui.image()`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/minimap` |
-| [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button` that a key the player binds (F7, `longshot/input`'s `action`) opens and closes, without taking the game's input, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, the source in `src/` and the compiled `main.js` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
+| [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button` that a key the player binds (F7, `longshot/input`'s `action`) opens and closes, without taking the game's input, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, `src/main.tsx` built to `dist/main.js` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
 | [turbo-remap](../../modapi/examples/turbo-remap) | The controller ([Input](input.md)): a filter on what the game reads (`input.pad.intercept`: L+R as ZL, a stick mirrored), an action from a keybind setting with its key and its controller chord (`consume` keeps the chord from Link), timed presses and a rumble, and `game.input` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap` |
 | [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud` where the build can (not yet: `has()` and `NotAvailableError`), every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
 | [sepia-photo](../../modapi/examples/sepia-photo) | A screen effect ([Screen effects](gfx.md)): `effects/sepia.glsl` in the effect template, compiled beside it by `longshot-mod shaders`, made with `gfx.effect` on a key, its params set by name from two slider settings (`set`), released on the second press; `game.gfx` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sepia-photo` |
@@ -61,7 +63,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [site-event](../../modapi/examples/site-event) | A mod's own hook site ([the unsafe tier](unsafe.md)): a `sites.toml` row found by its signature with `builds`, a worker event told at the next frame, `listen()` and `sites()` of `longshot/hooks`; tests with `game.sites.reach` and `notBuilt` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/site-event`; the table against a game on this PC: `python -I nx2/mod_sites.py modapi/examples/site-event` |
 | [native-hello](../../modapi/examples/native-hello) | A native source mod ([native mods](native.md)): C in `native/` compiled by the player's build into a library of its own, its entry logging, a frame callback, a named site heard from the game's threads, and `add()` called from its script through `longshot/native`; tests with `game.native.register` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/native-hello`; the C as the build compiles it: `python -I nx2/native_mods.py modapi/examples/native-hello --out <folder>` |
 | [sound-cues](../../modapi/examples/sound-cues) | A mod's own sounds ([Audio](audio.md)): a WAV and an Ogg Vorbis file of its folder loaded at the start (decoded off the game's thread, played before they are ready), a chime on an enemy's `died` placed on its actor (`playOn`: heard from the camera, panned and quieter far away), a ping on a keybind; tests on `game.audio.plays` and the voices' side and gain | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sound-cues`; below the API: `python -I tests/test_mod_audio.py --cc gcc` |
-| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**, in plain JavaScript on purpose. It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, `has()` false for a name that is no feature, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
+| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**. It breaks each rule on purpose, its wrong calls marked `// @ts-expect-error`: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, `has()` false for a name that is no feature, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 | [ui-cases](../../modapi/examples/ui-cases) | **A test mod, never to be published.** The reconciler's rules, one case each, picked by a setting: keys that move without being made again, an idle tree that sends nothing, effects and their cleanups, a component that throws, hooks out of order, `useFrame`, `useGame`, `useSetting`, a slot filled, text typed and a list's item chosen, a batch the host refuses, HUD roots hidden with the game's HUD or kept (`hideWithGame`), `project()`'s `behind`, a `Canvas` drawn when it renders and sent only when its list changed (its clips, its caps, an `onDraw` that throws), an image that fails and an icon name refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/ui-cases` |
 
 To start a mod of your own, copy heart-log (or the example closest to what you want), change its `id` and `name`, and

@@ -14,12 +14,18 @@ What it shows:
 - declared settings (`mod.json`'s `settings`) read with `useSetting`, and their defaults on a build that has no mods'
   settings yet (`NotAvailableError`).
 
-Its tests ([test/tuner.test.js](test/tuner.test.js)) deal hits with the fake game's `damage()` and read `rules`. Run
-them from the root of a Longshot checkout (Node 22 or later):
+Its tests ([test/tuner.test.ts](test/tuner.test.ts)) deal hits with the fake game's `damage()` and read `rules`. Run
+them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
+`typescript`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-tuner
 ```
+
+It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
 
 In the game, the rules apply where the game writes an actor's life; the source's kind (`sourceKind`) is read from the
 game but not yet confirmed by a run ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)).

@@ -3,11 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "shaders": "longshot-mod shaders",
-    "test": "longshot-mod test"
+    "build": "longshot-mod build",
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "pack": "longshot-mod pack",
+    "shaders": "longshot-mod shaders"
   },
   "devDependencies": {
     "@longshot/api": "file:../../packages/api",
-    "@longshot/mod-tools": "file:../../packages/mod-tools"
+    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "typescript": "6.0.3"
   }
 }

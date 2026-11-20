@@ -207,6 +207,11 @@ export class FakeGfx {
       e.state = "waiting";
   }
 
+  /** What the effect's handle's info() answers now: {at, enabled, state, reason, gpuMs}. */
+  info(id) {
+    return this._info(id);
+  }
+
   _info(id) {
     const e = this._live(id, "info");
     return { at: e.at, enabled: e.enabled, state: e.state, reason: e.reason, gpuMs: e.gpuMs };

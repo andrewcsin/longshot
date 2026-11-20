@@ -18,8 +18,8 @@ Its tests ([test/echo.test.ts](test/echo.test.ts)) script the server with the fa
 an echo, a server that closes, no server at all, a server on the player's own network (which needs `net.lan`), the
 permission revoked, an oversize line, and the server hearing the mod stop (1001). No real network is reached.
 
-It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says; `dist/` is not
-committed. In this folder, after `npm install`: `npm test`, `npm run check`, `npm run build`. From the root of a
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says; `dist/` is
+committed, built from `src/` (`npm run build` after a change). In this folder, after `npm install`: `npm test`, `npm run check`, `npm run build`. From the root of a
 Longshot checkout with no install, on Node 22.13 or later:
 
 ```sh

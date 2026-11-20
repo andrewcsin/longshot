@@ -106,6 +106,7 @@ is one per mod, not one per save slot: play a multiworld seed in one slot until 
 | `game.takeItem(item, count, reason)` | An item reaches the inventory by the game's doing (`reason` default `pickUp`) |
 | `game.setHeld(item, count)` | What `held` reads, with no event |
 | `game.saveGame(slot)`, `game.loadSlot(slot)`, `game.reload()` | The game saves (the grants given so far are in the save); a save is loaded (grants given since the last save wait again) |
+| `game.grants` | The mod's grants as the game's queue keeps them: `{ item, count, key, state }`, `state` `"queued"`, `"given"` or `"saved"` |
 
 Each is reported at the next frame, as in the game; a queued grant is given after a frame's events, in play only, one
 a frame, and its `granted` comes the frame after. See the examples

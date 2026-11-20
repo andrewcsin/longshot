@@ -4,10 +4,12 @@
 > purpose, so that its tests can check the fake game turns each misdeed into the fault the docs promise, and goes on.
 > Its `mod.json` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
 
-**It stays plain JavaScript on purpose**, while the other examples are TypeScript: it passes the API wrong types
-(`has(42)`, `flags.has()` with no argument, an option `on()` does not have), which `tsc` and the editor
-mark as type errors, and those calls are exactly what its tests are for. It also shows that a plain JavaScript mod
-needs no build: its `entry` is `main.js`, loaded as it is.
+**It is TypeScript, as every example is, and its wrong calls are marked so**: it passes the API wrong types
+(`has(42)`, `flags.has()` with no argument, `player.set({ mana: 1 })`, an assignment to the frozen module), which `tsc`
+and the editor refuse, and those calls are exactly what its tests are for. Each carries a `// @ts-expect-error` saying
+what the types catch: `tsc` passes only while they still catch it, and the build, which strips the types and checks
+none, gives the game each wrong call as written. (An option `on()` does not have, `update.on(fn, { once: true })`, the
+types let through: `SubscribeOptions` is an empty object type, and the game's `ArgumentError` is what refuses it.)
 
 Each update, the mod does what the name of Link's map says (the tests pick the map):
 
@@ -38,8 +40,14 @@ fault above counts.
 tests show the check where it applies today, on the test's own `setPlayer` and `setState`; a mod-side case comes with
 the first function that takes a number.
 
-Run the tests from the root of a Longshot checkout (Node 22 or later); the endless loop takes 2 s:
+Run the tests from the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test`
+here after `npm install`); the endless loop takes 2 s:
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.

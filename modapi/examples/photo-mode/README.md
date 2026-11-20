@@ -12,4 +12,9 @@ that goes on, and its tests show both.
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode
 ```
 
-Permissions: `state.read`, `input.read`, `input.write`, `camera.write`. Claims: `camera`. Plain JavaScript: no build.
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
+
+Permissions: `state.read`, `input.read`, `input.write`, `camera.write`. Claims: `camera`.

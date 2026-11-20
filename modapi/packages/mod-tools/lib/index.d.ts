@@ -5,8 +5,8 @@
 // It names the API's types by importing them from the module "longshot", which the mod's tsconfig.json brings in with
 // "types": ["@longshot/api"]. (No `/// <reference types>` here: npm links a file: dependency, and from this file's
 // real folder @longshot/api would not be found.)
-import type { Age, ErrorName, Feature, GameState, ItemReason, PadButton, PadButtons, Permission, PlayerState, Stick, Value, Vec3,
-  Version } from "longshot";
+import type { Age, ErrorName, Feature, GameState, ItemReason, LiftState, PadButton, PadButtons, Permission, PlayerState,
+  Rotation, Stick, Value, Vec3, Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -205,6 +205,8 @@ export interface FakeUi {
   /** The windows shown (not closed by the player). */
   windows(): UiMount[];
   settingsPage(): UiNode | null;
+  /** Each World root as the game's host places it this frame, in mount order. */
+  worlds(): UiWorld[];
   /** The roots the mod put in slots (its own slots are composed into the tree as well). */
   fills(): { mod: string; name: string; root: UiNode }[];
   /** The text under a node, or on the whole screen, joined by spaces. */
@@ -273,6 +275,8 @@ export interface FakeGameOptions {
   echo?: boolean;
   /** The mod's stored data as an earlier game left it (`storageSnapshot()`): a restart. */
   storage?: StorageSnapshot;
+  /** The content stage's fake RomFS: its file names (FakeRomfs's mals, tables, flags, actors, maps). */
+  romfs?: Partial<Pick<FakeRomfs, "mals" | "tables" | "flags" | "actors" | "maps">>;
   /** Claims another mod holds, as `{ camera: "other/mod" }` (spec 9.8). */
   claims?: { [claim: string]: string };
   /** The game can be paused by a mod (game.pause): true, as the game build Longshot knows; false for one without it. */
@@ -333,10 +337,187 @@ export interface FakeMemory {
     readonly length: number }>;
 }
 
-/** The game's files as it is served them (longshot/romfs). */
+/** The game's files as it is served them (longshot/romfs), and the names the content stage checks its declarations
+ *  against (FakeGameOptions.romfs sets them before the start). */
 export interface FakeRomfs {
   add(path: string, data: string | ArrayLike<number>): FakeRomfs;
   remove(path: string): FakeRomfs;
+  /** The text archives a content mod's texts go into ("Mals/USen.Product.100.sarc.zs"). */
+  mals: string[];
+  /** The actor tables by name (ActorInfo, GameActorInfo, PouchActorInfo): their files. */
+  tables: { [table: string]: string };
+  /** The flag list's file; null: the game has none. */
+  flags: string | null;
+  /** The actors with a pack, which a new actor may copy; null: every one. */
+  actors: string[] | null;
+  /** The map files placements may go into ("Banc/<map>/<map>_Child_Dynamic.bcett.byml.zs"); null: every one. */
+  maps: string[] | null;
+}
+
+/** What the content stage made of the mod's content module (null before start(), and for a mod without one). */
+export interface FakeContent {
+  /** Each new item's and actor's game name, by the mod's id for it. */
+  readonly names: { readonly [id: string]: string };
+  /** Every declaration, in order: its kind, the mod's id and its game name. */
+  readonly results: readonly { readonly kind: string; readonly id: string; readonly name: string }[];
+  readonly plan: unknown;
+  /** The files the game would make, by path: a pack's spec (text) or a patch (ContentPatch). */
+  readonly outputs: { readonly [path: string]: string | ContentPatch };
+  /** What would not apply against the fake RomFS (an actor copied with no pack, a map the game does not have). */
+  readonly problems: readonly string[];
+  /** Why the content module failed (nothing added), or null. */
+  readonly error: string | null;
+}
+
+/** A file the content stage makes: a pack's component (ops), a table's new rows, a text archive's texts, a map's
+ *  placements, the new flags, or one of the mod's own files (from). Fields by the file's kind (its path says it). */
+export interface ContentPatch {
+  readonly description?: string;
+  readonly target?: string;
+  readonly ops?: readonly { readonly op: "set"; readonly path: string; readonly value: Value }[];
+  readonly rows?: readonly { readonly op: "add"; readonly key: string; readonly from: string;
+    readonly set?: { readonly [path: string]: Value } }[];
+  /** A text archive's message file ("ActorMsg/PouchContent.msbt") and its labels' texts. */
+  readonly file?: string;
+  readonly texts?: readonly { readonly op: "set"; readonly label: string; readonly text: string }[];
+  readonly placements?: readonly { readonly op: "add"; readonly hash: string; readonly value: {
+    readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
+    readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
+  readonly flags?: readonly { readonly op: "add"; readonly name: string; readonly kind: string }[];
+  readonly from?: string;
+}
+
+/** An actor as a test places it in the fake game (setActor): what the game's tree would hold. */
+export interface FakeActorSpec {
+  type?: string;
+  life?: number | null;
+  maxLife?: number | null;
+  position?: Vec3 | null;
+  movable?: boolean;
+  /** It has a body the game moves (setVelocity takes). */
+  body?: boolean;
+  rotation?: Rotation | null;
+  scale?: Vec3 | null;
+  velocity?: Vec3 | null;
+  onGround?: boolean | null;
+  /** null: no model (setVisible answers false). */
+  visible?: boolean | null;
+  /** A LiftState, or null when it cannot be lifted; a change fires lifted, thrown or dropped at the next poll. */
+  lift?: LiftState | null;
+  /** What `thrown` carries. */
+  thrownVelocity?: Vec3 | null;
+  /** It can be lit (actors.light), as a bomb. */
+  shootable?: boolean;
+}
+
+/** A write to an actor the game made (at the actor's next update): its key and the fields written. */
+export interface ActorWriteRecord {
+  readonly key: string;
+  readonly life?: number;
+  readonly position?: Vec3;
+  readonly rotation?: Rotation;
+  readonly velocity?: Vec3;
+  readonly visible?: boolean;
+}
+
+/** A grant in the game's queue (items.grant): queued, given in play, or kept by a save. */
+export interface GrantRecord {
+  readonly item: string;
+  readonly count: number;
+  readonly key: string | null;
+  readonly state: "queued" | "given" | "saved";
+}
+
+/** A live screen effect as the renderer would draw it (longshot/gfx). */
+export interface FakeEffect {
+  readonly id: number;
+  readonly shader: string;
+  readonly at: string;
+  /** Each param's numbers by name (a float as a list of one). */
+  readonly params: { readonly [name: string]: readonly number[] };
+  readonly enabled: boolean;
+  readonly state: "waiting" | "running" | "stopped" | "unsupported";
+  readonly reason: string | null;
+  readonly gpuMs: number | null;
+}
+
+/** A world shape as the mod set it (gfx.world). */
+export interface FakeWorldShape {
+  readonly id: number;
+  readonly kind: "line" | "box" | "circle" | "billboard";
+  readonly a: Vec3;
+  readonly b: Vec3 | null;
+  readonly radius: number | null;
+  /** RGBA packed in a number (0xff5040ff). */
+  readonly color: number;
+  readonly width: number;
+  readonly occlude: "hide" | "fade" | "none";
+  readonly maxDistance: number;
+  readonly fade: number | null;
+  readonly image: string | null;
+  readonly text: string | null;
+  readonly background: number | null;
+  readonly size: number;
+  readonly pixels: number | null;
+  readonly visible: boolean;
+  /** The actor it follows, or null. */
+  readonly follow: { readonly id: number; readonly generation: number } | null;
+}
+
+/** A primitive the host would hand the renderer this frame (a box is its 12 edges, a circle its 48). */
+export interface FakeWorldItem {
+  readonly kind: "line" | "quad" | "text";
+  readonly a: Vec3;
+  readonly b?: Vec3;
+  readonly color: number;
+  readonly size: number;
+  readonly occlude: "hide" | "fade" | "none";
+  readonly maxDistance: number;
+  readonly fade: number;
+  readonly text?: string | null;
+  readonly image?: string | null;
+  readonly background?: number | null;
+  readonly pixels?: boolean;
+  /** The shape it came from. */
+  readonly shape: number;
+}
+
+/** The mod's screen effects and world shapes (lib/fake-gfx.js, lib/fake-world.js). */
+export interface FakeGfx {
+  /** The live effects, in the order the renderer runs them. */
+  readonly effects: readonly FakeEffect[];
+  /** The renderer reports an effect's state (what effect.info() then says). */
+  report(effect: FakeEffect, report?: { state?: FakeEffect["state"]; reason?: string | null; gpuMs?: number | null }): this;
+  /** What the effect's handle's info() answers now. */
+  info(id: number): { at: string; enabled: boolean; state: FakeEffect["state"]; reason: string | null; gpuMs: number | null };
+  readonly world: {
+    readonly shapes: readonly FakeWorldShape[];
+    items(): FakeWorldItem[];
+  };
+}
+
+/** A World root as the game's host places it this frame (ui.worlds()). */
+export interface UiWorld {
+  readonly root: UiNode;
+  /** Its point, or the actor it follows (its handle's id and generation), as the host holds it. */
+  readonly at: Vec3 | { readonly actor: { readonly id: number; readonly generation: number } } | null;
+  readonly offset: Vec3;
+  readonly maxDistance: number;
+  readonly fade: number;
+  readonly occlude: string;
+  readonly occluded: boolean;
+  readonly visible: boolean;
+  readonly billboard: boolean;
+  readonly metres: number;
+  readonly metresPx: number;
+  /** Where on the screen (virtual px of 1920x1080), its fade's point, and its depth, distance and opacity. */
+  readonly x: number;
+  readonly y: number;
+  readonly fx: number;
+  readonly fy: number;
+  readonly depth: number;
+  readonly distance: number;
+  readonly alpha: number;
 }
 
 /** The mod's own sites (longshot/hooks): its sites.toml, each site built unless notBuilt() says. */
@@ -433,6 +614,38 @@ export declare class FakeGame {
   /** The game shows or hides its own HUD (a cutscene's): HUD roots mounted with hideWithGame (the default) are hidden
    *  while it is hidden (ui.hud() leaves them out). */
   setGameHudShown(on?: boolean): this;
+  /** The content stage's result (the mod's content module), after start(); null without one. */
+  readonly content: FakeContent | null;
+  /** The mod's screen effects and world shapes. */
+  readonly gfx: FakeGfx;
+  /** The save slot the playthrough is in (what storage.save.slot() answers a script), or null on the title screen. */
+  readonly saveSlot: number | null;
+  /** The mod's grants (items.grant) as the game's queue keeps them. */
+  readonly grants: readonly GrantRecord[];
+  /** An actor in the game's tree (a key of the test's): spawned at the next frame's poll, changed fields after. */
+  setActor(key: string, actor?: FakeActorSpec): this;
+  /** The actor is gone from the game: the next frame's poll reports it removed. */
+  removeActor(key: string): this;
+  /** A hit, as the game deals it where it writes a life, with the rules it was last given: "Player" (Link, the default)
+   *  or an actor's key. The life written and the hit it was. */
+  damage(hit: { target?: string; hit: number; sourceKind?: "player" | "other" | null }): { life: number; hit: number };
+  /** The maximum life an actor of the type gets when the game sets it up, with the actor-life rules. */
+  spawnMaxLife(type: string, maxLife: number): number;
+  /** The writes to actors made so far. */
+  readonly actorWrites: ActorWriteRecord[];
+  /** The lights taken (actors.light), in order. */
+  readonly lights: { key: string; frame: number }[];
+  /** The rules the game applies now (the last frame's table), in the order they apply. */
+  readonly rules: { side: string; rule: { [field: string]: unknown } }[];
+  /** How many times the game was given a table of rules. */
+  readonly rulesPublished: number;
+  /** What a placement drops when the game sets it up: the reward for its location (map/id, or the id), else `item`. */
+  dropFor(location: string, item: string): string;
+  /** The rewards the game applies now, by placement id. */
+  readonly rewards: { [id: string]: string };
+  /** world.ray as a later game would answer it (before the first frames): the first hit, null for none, undefined for
+   *  no world to ask. */
+  allowRay(cast: (from: Vec3, to: Vec3) => { position: Vec3; normal: Vec3; distance?: number } | null | undefined): this;
   /** The game's data longshot/content's read answers from (content.read): tables by name, each its rows (with
    *  `__RowId`); texts by an archive's code (`USen`), then message file, then label; the game's language (`en-US`). */
   contentData(data: {
@@ -598,9 +811,15 @@ type Print = { print?: (line: string) => void };
 export declare function lint(options?: { modDir?: string } & Print): number;
 /** What lint found: "not ok" lines (errors), warnings, hints, and what passed. */
 export declare function lintMod(modDir: string): { errors: string[]; warnings: string[]; hints: string[]; oks: string[]; manifest: Manifest | null };
+/** What dev's `signal` needs of an AbortSignal (Node's): written here, since a mod's types are the game's language
+ *  alone (lib ES2023: no DOM, no Node), where AbortSignal is not a name. */
+export interface StopSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+}
 /** longshot-mod dev; with once, one round (build, types, copy) and its exit code. */
 export declare function dev(options?: { modDir?: string; game?: string; mods?: string; once?: boolean; types?: boolean;
-  reload?: boolean; log?: boolean; signal?: AbortSignal } & Print): Promise<number>;
+  reload?: boolean; log?: boolean; signal?: StopSignal } & Print): Promise<number>;
 /** longshot-mod add <spec>: the dependency from a registry (a local index until the portal exists). */
 export declare function add(options: { spec: string; modDir?: string; registry?: string; optional?: boolean; hidden?: boolean } & Print): Promise<number>;
 /** longshot-mod publish: lint, pack and the release record; the upload is refused until the portal exists. */

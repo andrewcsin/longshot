@@ -14,12 +14,17 @@ save on this PC how many times each goal has been first done. It is the example 
 
 All three are a `Store`: `get`, `has`, `set`, `remove`, `keys`, `usedBytes`, `dataVersion`, `setDataVersion`.
 
-Its tests ([test/tally.test.js](test/tally.test.js)) drive the fake game's save moments: `saveGame`, `loadSlot`,
+Its tests ([test/tally.test.ts](test/tally.test.ts)) drive the fake game's save moments: `saveGame`, `loadSlot`,
 `reload`, `copySlot`, `deleteSlot`, `toTitle`, `seedStorage` (data as an earlier version left it) and a restart
 (`new FakeGame({ storage: game.storageSnapshot() })`).
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
 
 The same mod runs in the real runtime with a stub host in `tests/test_modstore.py`.

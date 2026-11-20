@@ -17,14 +17,15 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 {
   "id": "mooki/seven-rupee",
   "runtime": "js",
-  "content": "content.js",
-  "entry": "main.js",
+  "content": "dist/content.js",
+  "entry": "dist/main.js",
   "permissions": ["content.add", "items.grant"],
   "multiplayer": "all"
 }
 ```
 
-`"content"` names a JavaScript module of the mod. It runs **once**, while the game starts, before the game reads its first
+`"content"` names a JavaScript module of the mod: in TypeScript, the built one (`src/content.ts` is built to
+`dist/content.js`, as `src/main.ts` to the entry; [Building](scripting.md#building)). It runs **once**, while the game starts, before the game reads its first
 file, and never again in that session:
 
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),

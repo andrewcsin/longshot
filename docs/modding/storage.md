@@ -173,14 +173,15 @@ In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthroug
 Each scope carries a **data version**, a number of yours: 0 until you set one. When your data changes shape between
 versions, give the new shape a new number and migrate data that has an older one:
 
-```js
+```ts
 const DATA_VERSION = 2;
 function migrateSave() {
   const from = save.dataVersion();
   if (from === DATA_VERSION) return;
   if (from === 1) {                               // 0.1.0 kept a list of names; 0.2.0 keeps { name: frame }
-    const done = save.get("done") ?? [];
-    save.set("firstDone", Object.fromEntries(done.map((n) => [n, 0])));
+    const done = save.get("done");                // (a Value: its shape is checked, not assumed)
+    const names = Array.isArray(done) ? done.filter((n): n is string => typeof n === "string") : [];
+    save.set("firstDone", Object.fromEntries(names.map((n) => [n, 0])));
     save.remove("done");
   }
   save.setDataVersion(DATA_VERSION);
@@ -214,11 +215,12 @@ The fake game keeps storage the way the game does, and a test drives the game's 
 | `game.reload()` | The game goes back to its last save: changes since are dropped (`save.loaded` fires) |
 | `game.copySlot(from, to)`, `game.deleteSlot(slot)` | As the launcher or the file select does it |
 | `game.toTitle()` | The title screen: no playthrough (`save.loaded` fires with `slot: null`, when it was not there already) |
+| `game.saveSlot` | The playthrough's slot (what `save.slot()` answers the mod), or null on the title screen |
 | `game.storedData(scope, slot)` | What is stored, as plain values: `"global"`, `"profile"`, `"save"` (the playthrough's), or `"save"` and a slot (that slot's committed data) |
 | `game.seedStorage(scope, data, { dataVersion, modVersion, slot })` | Data as an earlier (or later) version of the mod left it |
 | `new FakeGame({ modDir: game.modDir, manifest: game.manifest, storage: game.storageSnapshot() })` | A restart: the same disk, a new run |
 
-[save-tally's tests](../../modapi/examples/save-tally/test/tally.test.js) use each of them.
+[save-tally's tests](../../modapi/examples/save-tally/test/tally.test.ts) use each of them.
 
 ## On the disk
 

@@ -118,7 +118,8 @@ the template (as a browser checks WebGL's shaders), and GPU time, which the rend
 `gfx.effect()` in the fake game checks what the host checks at the call (the options, the path, the `.spv` beside the
 `.glsl`, the kept source, the params by name and size); the template's other rules are the game's alone. A test reads
 `game.gfx.effects` (each effect's `shader`, `at`, `params` by name as lists, `enabled`, in the order the renderer runs
-them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns.
+them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuMs })`, which `info()` then returns
+(`game.gfx.info(effect.id)` reads it as the mod's handle would).
 
 ## For contributors
 

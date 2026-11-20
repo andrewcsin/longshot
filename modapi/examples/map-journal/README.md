@@ -19,13 +19,18 @@ What it shows:
   said once and the others still watched;
 - an optional permission checked with `permissions.has` before a filter that changes the game.
 
-Its tests ([test/journal.test.js](test/journal.test.js)) script a load with `setState({ mode: "loading" })` and
+Its tests ([test/journal.test.ts](test/journal.test.ts)) script a load with `setState({ mode: "loading" })` and
 `enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, the pause menu with `setGamePaused`, and texts with
 `showText` (after `allowTextShown()`, as the game cannot run `textShown` yet).
 
-Plain JavaScript: no build. In this folder, after `npm install`, `npm test`; or from the root of a Longshot checkout,
-on Node 22:
+In this folder, after `npm install`, `npm test`; or from the root of a Longshot checkout, on Node 22.13 or later (which
+compiles TypeScript itself):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/map-journal
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.

@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_CLOTH: five passes of the game's Havok cloth solver on host code, bit for bit. Off by default.
+/* (longshot) HOS_NATIVE_CLOTH: seven loops of the game's Havok cloth on host code, bit for bit. Off by default.
 
    The passes (each a loop over records that move the cloth's particles; the kernels are host/cloth_*.cpp):
      bend       f_81c7f880  the bending pass (four particles a record), a leaf: a hook first in the function
@@ -6,6 +6,12 @@
      bend link  f_81c7d2e0  the bend link constraints' loop (a min / max distance a link)
      anchor     f_81c7bd00  the skinned-anchor distance pass (a particle back towards a skinned vertex), a leaf
      tether     f_81c88940  the tethers' loop (one particle pulled towards another)
+   and two loops over the particles that move nothing:
+     aabb       f_81b38800  hclSimClothInstance::updateAabbs: the instance's three boxes over its particles
+     cull       f_81b5a3c0  the capsule collidable's cull: the list of the particles inside its box
+   (both take every particle whatever its values: what IEEE cannot be shown to give the Arm's bits they do lane by lane
+   with the Arm's own operations; their hooks sit at the loop's entry label and the loop's exit label, as the label
+   passes' do, and decline only whole calls: the float-mode gate, memory, the cull's list over what it reads)
    link, bend link and tether are Havok timer scopes around their loop: their hook sits at the loop's entry label in the
    lifted function, so the scope (its calls, its thread-local stream) stays lifted. nx2/oot_patches.py (patch_cloth_native)
    makes the splices; this file answers them.
@@ -37,9 +43,11 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "cloth_aabb.h"
 #include "cloth_anchor.h"
 #include "cloth_bend.h"
 #include "cloth_bend_link.h"
+#include "cloth_cull.h"
 #include "cloth_link.h"
 #include "cloth_tether.h"
 #include <inttypes.h>
@@ -64,7 +72,7 @@ static int cloth_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_CLOTH") ? CLOTH_OFF : (v && (v[0] | 0x20) == 'c') ? CLOTH_CHECK : CLOTH_ON;
         if (__atomic_compare_exchange_n(&cloth_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("oot: cloth: five passes of the cloth solver on the host (HOS_NATIVE_CLOTH%s)",
+            hos_log("oot: cloth: seven loops of the cloth on the host (HOS_NATIVE_CLOTH%s)",
                     m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
         m = __atomic_load_n(&cloth_mode_now, __ATOMIC_RELAXED);
     }
@@ -72,9 +80,10 @@ static int cloth_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_BEND, K_LINK, K_BEND_LINK, K_ANCHOR, K_TETHER, K_COUNT };
+enum { K_BEND, K_LINK, K_BEND_LINK, K_ANCHOR, K_TETHER, K_AABB, K_CULL, K_COUNT };
 static const char *const cloth_name[K_COUNT] = {"bend f_81c7f880", "link f_81c86720", "bend link f_81c7d2e0",
-                                                "anchor f_81c7bd00", "tether f_81c88940"};
+                                                "anchor f_81c7bd00", "tether f_81c88940", "aabb f_81b38800",
+                                                "cull f_81b5a3c0"};
 enum { S_CALLS, S_ALL, S_PART, S_DECLINED, S_GATE, S_REC_NATIVE, S_REC_LIFTED, S_CHECKED, S_UNCHECKED, S_FLAGS, S_MISMATCH,
        S_COUNT };
 static long cloth_total[K_COUNT][S_COUNT];
@@ -84,25 +93,34 @@ static int64_t cloth_last_log;
 #define CLOTH_LOG_NS 10000000000LL
 #define CLOTH_FLUSH_CALLS 256
 
+/* (one line, or more when the passes would pass the logger's 1023 characters: each line starts "oot: cloth
+   (HOS_NATIVE_CLOTH=...)" and holds whole passes; the total ends the last) */
 static void cloth_log_line(void) {
-    char line[1600];
-    size_t at = 0;
+    char line[1100], part[400];
     const int check = cloth_mode() == CLOTH_CHECK;
     long mism = 0;
-    at += (size_t)snprintf(line + at, sizeof line - at, "oot: cloth (HOS_NATIVE_CLOTH=%s)", check ? "check" : "1");
-    for (int k = 0; k < K_COUNT && at < sizeof line; k++) {
+    const int head = snprintf(line, sizeof line, "oot: cloth (HOS_NATIVE_CLOTH=%s)", check ? "check" : "1");
+    int at = head;
+    for (int k = 0; k < K_COUNT; k++) {
         long s[S_COUNT];
         for (int i = 0; i < S_COUNT; i++) s[i] = __atomic_load_n(&cloth_total[k][i], __ATOMIC_RELAXED);
         mism += s[S_MISMATCH];
-        at += (size_t)snprintf(line + at, sizeof line - at,
-                               "%s %s: calls %ld (native %ld, partly %ld, lifted %ld of which FPCR/FPSR %ld), records %ld native %ld lifted",
-                               k ? ";" : "", cloth_name[k], s[S_CALLS], s[S_ALL], s[S_PART], s[S_DECLINED], s[S_GATE],
-                               s[S_REC_NATIVE], s[S_REC_LIFTED]);
-        if (check && at < sizeof line)
-            at += (size_t)snprintf(line + at, sizeof line - at, ", compared %ld, not compared %ld, lift's flags %ld, MISMATCHES %ld",
-                                   s[S_CHECKED], s[S_UNCHECKED], s[S_FLAGS], s[S_MISMATCH]);
+        int m = snprintf(part, sizeof part,
+                         "%s %s: calls %ld (native %ld, partly %ld, lifted %ld of which FPCR/FPSR %ld), records %ld native %ld lifted",
+                         at > head ? ";" : "", cloth_name[k], s[S_CALLS], s[S_ALL], s[S_PART], s[S_DECLINED], s[S_GATE],
+                         s[S_REC_NATIVE], s[S_REC_LIFTED]);
+        if (check && m < (int)sizeof part)
+            m += snprintf(part + m, sizeof part - (size_t)m, ", compared %ld, not compared %ld, lift's flags %ld, MISMATCHES %ld",
+                          s[S_CHECKED], s[S_UNCHECKED], s[S_FLAGS], s[S_MISMATCH]);
+        if (m >= (int)sizeof part) m = (int)sizeof part - 1;
+        if (at > head && at + m > 990) {   /* (this pass on a line of its own) */
+            hos_log("%s", line);
+            at = head;
+            memmove(part, part + 1, (size_t)m), m--;   /* (its leading ";") */
+        }
+        memcpy(line + at, part, (size_t)m + 1), at += m;
     }
-    if (check && at < sizeof line) snprintf(line + at, sizeof line - at, "; MISMATCHES in all %ld", mism);
+    if (check) snprintf(line + at, sizeof line - (size_t)at, "; MISMATCHES in all %ld", mism);
     hos_log("%s", line);
 }
 
@@ -163,7 +181,8 @@ static struct {
     FILE *cap;
     ClothDxKey key[CLOTH_DX_KEYS];
 } cloth_dx_tab[K_COUNT];
-static const char *const cloth_addr[K_COUNT] = {"81c7f880", "81c86720", "81c7d2e0", "81c7bd00", "81c88940"};
+static const char *const cloth_addr[K_COUNT] = {"81c7f880", "81c86720", "81c7d2e0", "81c7bd00", "81c88940", "81b38800",
+                                                "81b5a3c0"};
 static char cloth_cap_dir[480];    /* HOS_CLOTH_CAPTURE ("": no capture) */
 static long cloth_cap_max = 2000;  /* HOS_CLOTH_CAPTURE_N */
 static char cloth_dx_busy;         /* (the tables' and the capture files' lock; taken only with the switches on, once a call) */
@@ -437,6 +456,7 @@ typedef struct ClothCopy {   /* in: the particles' base and how many slots the c
     uint8_t *real;            /* host pointer of the slots (guest memory) */
     size_t n;                 /* bytes copied (16 a slot, up to the highest index the records name) */
     uint8_t *buf;             /* the thread's scratch, holding the copy */
+    const char *what;         /* (a mismatch's words) NULL: particle slots; else what the bytes are */
 } ClothCopy;
 
 /* the copy of slots 0..top, or 0 (not compared) when a region the call reads again every record lies in it: there the
@@ -496,7 +516,8 @@ static void cloth_compare(int k, const Ctx *want, const Ctx *got, const ClothCop
     if (d < 2 && cp && cp->n && memcmp(cp->buf, cp->real, cp->n)) {
         size_t i = 0;
         while (cp->buf[i] == cp->real[i]) i++;
-        snprintf(what, sizeof what, "particle %zu byte %zu: host %02x lifted %02x", i / 16, i % 16, cp->buf[i], cp->real[i]);
+        if (cp->what) snprintf(what, sizeof what, "%s byte %zu: host %02x lifted %02x", cp->what, i, cp->buf[i], cp->real[i]);
+        else snprintf(what, sizeof what, "particle %zu byte %zu: host %02x lifted %02x", i / 16, i % 16, cp->buf[i], cp->real[i]);
         d = 2;
     }
     cloth_count(k, S_CHECKED, 1);
@@ -523,6 +544,7 @@ static void cloth_check_other(int k, int h) {
 /* the label passes (link, bend link, tether): the host's answer waits at the loop's exit for the lifted loop */
 static _Thread_local struct {
     int k;   /* the pass, -1: none */
+    int flags_dead;   /* (cloth_compare's: the lifted loop's exit keeps only some NZCV bits) */
     uint64_t records;
     ClothCopy cp;
     Ctx want;
@@ -533,7 +555,7 @@ static inline int cloth_checking(void) { return __atomic_load_n(&cloth_mode_now,
 static void cloth_exit(Ctx *c, int k) {
     if (cloth_pending.k != k) return;
     cloth_pending.k = -1;
-    cloth_compare(k, &cloth_pending.want, c, &cloth_pending.cp, 0, cloth_pending.records);
+    cloth_compare(k, &cloth_pending.want, c, &cloth_pending.cp, cloth_pending.flags_dead, cloth_pending.records);
     cloth_call_done();
 }
 
@@ -901,7 +923,7 @@ static int label_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint32_t 
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(k, rn, h == 1 ? rn : h >= 2 ? done : 0, h != 1);
         if (h == 1) {
             cloth_count(k, S_ALL, 1), cloth_count(k, S_REC_NATIVE, (long)n);
-            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n;
+            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 0;
             return 0;   /* (the lifted loop runs; its exit compares) */
         }
         cloth_check_other(k, h);
@@ -1152,3 +1174,172 @@ int hos_cloth_81c7bd00(Ctx *c, A64Fn lifted) {
 void hos_cloth_81c7bd00_exit(Ctx *c) {
     if (anchor_resumed) anchor_resumed = 0, set_nzcv(c, 6u);
 }
+
+/* ---- the two loops whose count is in memory: f_81b38800's (updateAabbs) and f_81b5a3c0's cull ------------------------ */
+/* The hook at the loop's entry label: the answer (on: 1, the loop done, the lifted code goes on at the exit label), or in
+   check mode the answer into a copy of the registers (and of what the loop writes), the lifted loop for real, and the two
+   compared at the exit label. A call is answered whole or declined whole. Both loops' lifted exits keep only the NZCV
+   bits a later instruction reads (the lift's), so an NZCV-only difference is counted as "lift's flags". `count`: the
+   particles (records) of the call. */
+static int count_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint64_t *)) {
+    const int mode = cloth_mode();
+    if (!mode) return 0;
+    const int dx = cloth_dx();
+    cloth_count(k, S_CALLS, 1);
+    uint64_t n = 0;
+    if (mode == CLOTH_CHECK) {
+        cloth_pending.k = -1;   /* (a pending answer left by a loop that did not reach its exit: dropped) */
+        cloth_pending.want = *c;
+        ClothCopy cp = {0};
+        const int h = answer(&cloth_pending.want, &cp, &n);
+        if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(k, n, h == 1 ? n : 0, h != 1);
+        if (h == 1) {
+            cloth_count(k, S_ALL, 1), cloth_count(k, S_REC_NATIVE, (long)n);
+            cloth_pending.k = k, cloth_pending.cp = cp, cloth_pending.records = n, cloth_pending.flags_dead = 1;
+            return 0;   /* (the lifted loop runs; its exit compares) */
+        }
+        if (h == 0) cloth_count(k, S_REC_LIFTED, (long)n);
+        cloth_check_other(k, h);
+        cloth_call_done();
+        return 0;
+    }
+    const int h = answer(c, NULL, &n);
+    if (__builtin_expect(dx, 0)) cloth_dx_call(k, n, h == 1 ? n : 0, h != 1);
+    if (h == 1) cloth_count(k, S_ALL, 1), cloth_count(k, S_REC_NATIVE, (long)n);
+    else cloth_count(k, S_DECLINED, 1), cloth_count(k, S_REC_LIFTED, (long)n);
+    cloth_call_done();
+    return h == 1;
+}
+
+static inline uint32_t cmp32_nzcv(uint32_t a, uint32_t b) {   /* cmp wA, wB (subs wzr) as N<<3 | Z<<2 | C<<1 | V */
+    const uint32_t r = a - b;
+    return (r >> 31) << 3 | (uint32_t)(r == 0) << 2 | (uint32_t)(a >= b) << 1 | (((a ^ b) & (a ^ r)) >> 31);
+}
+
+/* ---- f_81b38800's loop: hclSimClothInstance::updateAabbs ---------------------------------------------------------------- */
+/* At L_81b3893c (the block after the timer scope's begin; x20 the instance): the loop's setup and its particles, to the
+   state at L_81b38a14 (the loop's exit; the empty case through 0x81b38a04 too): x9 = [x20+0x18], x10 = 0 (the empty case:
+   the count), x11-x14 past the last particle, x15 its mask, v0-v5 the boxes, v6 = 0.5, v7 = 1.5, v16-v19 as the last
+   particle leaves them, NZCV of the last subs (the empty case: cmp w10, #1), FPSR with the loop's flags. Nothing is
+   written to memory. */
+static int aabb_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
+    (void)cp;
+    *count = 0;
+    const uint64_t x20 = c->x[20];
+    const uint8_t *tp = (const uint8_t *)hos_guest_range(CLOTH_TABLE_PTR, 8);
+    const uint8_t *o = (const uint8_t *)hos_guest_range(x20 + 0x18, 0x20);   /* +0x18 data, +0x20 cur, +0x28 n, +0x30 prev */
+    if (!tp || !o) return decline(!tp ? "memory: the constants' pointer" : "memory: the instance +0x18..+0x38");
+    const uint8_t *init = (const uint8_t *)hos_guest_range(ld64(tp) + 0x250, 16);
+    if (!init) return decline("memory: the constants");
+    const uint64_t x9 = ld64(o);
+    const uint32_t w10 = ld32(o + 0x10);
+    uint32_t v1[4];
+    memcpy(v1, init, 16);
+    if ((int32_t)w10 < 1) {   /* cmp w10, #1; b.lt 0x81b38a04: v2 = v4 = v1, v3 = v5 = v0 = -v1 (FNEG raises nothing) */
+        setq4(c, 1, v1), setq4(c, 2, v1), setq4(c, 4, v1);
+        setq(c, 0, v1[0] ^ 0x80000000u, v1[1] ^ 0x80000000u, v1[2] ^ 0x80000000u, v1[3] ^ 0x80000000u);
+        c->vreg[3][0] = c->vreg[5][0] = c->vreg[0][0], c->vreg[3][1] = c->vreg[5][1] = c->vreg[0][1];
+        c->x[9] = x9, c->x[10] = w10;
+        set_nzcv(c, cmp32_nzcv(w10, 1));
+        return 1;
+    }
+    if (!RECOMP_FPX_OPEN(c)) return cloth_count(K_AABB, S_GATE, 1), decline("gate: FPCR/FPSR");
+    const uint64_t n = w10;
+    *count = n;
+    const uint8_t *pd = (const uint8_t *)hos_guest_range(x9 + 0x40, 0xb0);   /* +0x40 the inverse masses, +0xe8 the masks */
+    if (!pd) return decline("memory: the particle data +0x40..+0xf0");
+    const uint64_t cur = ld64(o + 8), prev = ld64(o + 0x18), im = ld64(pd) + 4, mk = ld64(pd + 0xa8);
+    ClothAabb a;
+    a.cur = (const uint8_t *)hos_guest_range(cur, 16 * n);
+    a.prev = (const uint8_t *)hos_guest_range(prev, 16 * n);
+    a.mask = (const uint8_t *)hos_guest_range(mk, 4 * n);
+    a.imass = (const uint8_t *)hos_guest_range(im, 16 * (n - 1) + 4);
+    if (!a.cur || !a.prev || !a.mask || !a.imass)
+        return decline(!a.cur ? "memory: positions" : !a.prev ? "memory: previous positions" : !a.mask ? "memory: masks" :
+                       "memory: inverse masses");
+    a.n = (uint32_t)n;
+    memcpy(a.init, v1, 16);
+    memcpy(a.v17, c->vreg[17], 16), memcpy(a.v18, c->vreg[18], 16), memcpy(a.v19, c->vreg[19], 16);
+    a.fz = (int)((c->fpcr >> 24) & 1);
+    a.fpsr_in = (uint32_t)c->fpsr;
+    cloth_aabb_81b38800(&a);
+    for (int r = 0; r < 6; r++) setq4(c, r, a.box[r]);
+    setq(c, 6, 0x3f000000u, 0x3f000000u, 0x3f000000u, 0x3f000000u), setq(c, 7, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u, 0x3fc00000u);
+    setq4(c, 16, a.v16), setq4(c, 17, a.v17), setq4(c, 18, a.v18), setq4(c, 19, a.v19);
+    c->x[9] = x9, c->x[10] = 0, c->x[11] = mk + 4 * n, c->x[12] = prev + 16 * n, c->x[13] = cur + 16 * n, c->x[14] = im + 16 * n;
+    c->x[15] = a.x15;
+    c->fpsr |= a.fpsr;
+    set_nzcv(c, 6u);   /* subs w10, w10, #1 reaching 0 */
+    return 1;
+}
+
+/* "L_81b3893c:;" then "if (hos_cloth_81b38800(c)) goto L_81b38a14;"; "L_81b38a14:;" then "hos_cloth_81b38800_exit(c);" */
+int hos_cloth_81b38800(Ctx *c) { return count_hook(c, K_AABB, aabb_answer); }
+void hos_cloth_81b38800_exit(Ctx *c) { if (cloth_checking()) cloth_exit(c, K_AABB); }
+
+/* ---- f_81b5a3c0's cull loop: the capsule collidable's particles inside its box ---------------------------------------- */
+/* At L_81b5a638 (x19 the cloth instance, x20 its particle data, w22 the particles, w24 bit 0 the form, w21 != 0: no box
+   test, w23 the collidable's mask bit, x0 the list, sp + 0x90 the box): the loop to the state at L_81b5a75c: x8 = the
+   count, x9 / x10 past the last particle, x11 as the last particle leaves it, x26 = [x29-8], x28 the particles listed,
+   v0-v2 as the last particle leaves them, NZCV of the last cmp (the empty case: cmp w22, #1), FPSR with the compares'
+   flags; the list written. Declined: the gate (FPCR's alone: compares do not round), memory, over 0xffff particles (the
+   loop's index is compared as a u16), or a list that would reach what the loop reads (positions, masses or masks, the
+   box). */
+static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
+    *count = 0;
+    const uint32_t w22 = (uint32_t)c->x[22];
+    const uint8_t *fp = (const uint8_t *)hos_guest_range(c->x[29] - 8, 8);
+    if (!fp) return decline("memory: [x29-8]");
+    const uint64_t x26 = ld64(fp);   /* (read before the loop, as the Arm does: a list store may reach it) */
+    if ((int32_t)w22 < 1) {   /* cmp w22, #1; b.lt 0x81b5a754: x26 = [x29-8], w28 = 0 */
+        c->x[26] = x26, c->x[28] = 0;
+        set_nzcv(c, cmp32_nzcv(w22, 1));
+        return 1;
+    }
+    if (w22 > 0xffffu) return decline("count over 0xffff");
+    if (c->fpcr & RECOMP_FPX_FPCR_MASK) return cloth_count(K_CULL, S_GATE, 1), decline("gate: FPCR");
+    const uint64_t n = w22, x0 = c->x[0], sp = c->x[31];
+    *count = n;
+    const int form_a = (int)(c->x[24] & 1), test = (uint32_t)c->x[21] == 0;
+    const uint8_t *pp = (const uint8_t *)hos_guest_range(c->x[19] + 0x20, 8);
+    const uint8_t *dp = (const uint8_t *)hos_guest_range(c->x[20] + (form_a ? 0x40 : 0xe8), 8);
+    if (!pp || !dp) return decline(!pp ? "memory: the instance +0x20" : "memory: the particle data");
+    const uint64_t pos = ld64(pp), arr = ld64(dp) + (form_a ? 4 : 0), arr_n = form_a ? 16 * (n - 1) + 4 : 4 * n;
+    ClothCull k;
+    k.pos = (const uint8_t *)hos_guest_range(pos, 16 * n);
+    k.imass = form_a ? (const uint8_t *)hos_guest_range(arr, arr_n) : NULL;
+    k.mask = form_a ? NULL : (const uint8_t *)hos_guest_range(arr, arr_n);
+    k.box = test ? (const uint8_t *)hos_guest_range(sp + 0x90, 32) : NULL;
+    uint8_t *out = (uint8_t *)hos_guest_range(x0, 2 * n);
+    if (!k.pos || !(form_a ? k.imass : k.mask) || (test && !k.box) || !out)
+        return decline(!k.pos ? "memory: positions" : !(form_a ? k.imass : k.mask) ? "memory: masses or masks" :
+                       !out ? "memory: the list" : "memory: the box [sp+0x90]");
+    /* (the loop reads the positions, the masses or masks and the box again for every particle: no list store may reach
+       them. What it reads once before the loop, it has read before any store) */
+    if (overlaps(x0, 2 * n, pos, 16 * n) || overlaps(x0, 2 * n, arr, arr_n) || (test && overlaps(x0, 2 * n, sp + 0x90, 32)))
+        return decline("overlap: the list reaches what the loop reads");
+    if (cp) {   /* (check mode: the kernel writes a copy of the list) */
+        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        memcpy(cloth_scratch, out, (size_t)(2 * n));
+        cp->real = out, cp->n = (size_t)(2 * n), cp->buf = cloth_scratch, cp->what = "the list";
+        out = cloth_scratch;
+    }
+    k.out = out, k.n = (uint32_t)n, k.form_a = form_a, k.test = test, k.bit = (uint32_t)c->x[23];
+    k.fz = (int)((c->fpcr >> 24) & 1);
+    memcpy(k.v0, c->vreg[0], 16), memcpy(k.v1, c->vreg[1], 16), memcpy(k.v2, c->vreg[2], 16);
+    cloth_cull_81b5a3c0(&k);
+    if (k.count) WRITTEN(cp, out, 2 * (size_t)k.count);
+    setq4(c, 0, k.v0), setq4(c, 1, k.v1), setq4(c, 2, k.v2);
+    c->x[8] = n;
+    if (form_a) c->x[9] = pos + 16 * n, c->x[10] = arr + 16 * n;
+    else c->x[9] = arr + 4 * n, c->x[10] = pos + 16 * n;
+    if (k.w11_set) c->x[11] = k.w11;
+    c->x[26] = x26, c->x[28] = k.count;
+    c->fpsr |= k.fpsr;
+    set_nzcv(c, 6u);   /* cmp w22, w8, uxth: equal at the last particle */
+    return 1;
+}
+
+/* "L_81b5a638:;" then "if (hos_cloth_81b5a3c0(c)) goto L_81b5a75c;"; "L_81b5a75c:;" then "hos_cloth_81b5a3c0_exit(c);" */
+int hos_cloth_81b5a3c0(Ctx *c) { return count_hook(c, K_CULL, cull_answer); }
+void hos_cloth_81b5a3c0_exit(Ctx *c) { if (cloth_checking()) cloth_exit(c, K_CULL); }

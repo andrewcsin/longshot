@@ -45,11 +45,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether")
+KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull")
 
 
 def lifted_text(skip_label=None):
-    """A lifted file with the five functions as the lift writes them, as far as the patch reads them"""
+    """A lifted file with the seven functions as the lift writes them, as far as the patch reads them"""
     def fn(addr, labels):
         body = "".join("%s:;\n    c->x[9] = c->x[9];\n" % l for l in labels if l != skip_label)
         return "void f_%s(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n%s}\n" % (addr, body)
@@ -59,7 +59,9 @@ def lifted_text(skip_label=None):
             fn("81c86720", ["L_81c868a8", "L_81c868c0", "L_81c86978"]) +
             "void f_81c86a00(Ctx *__restrict A64_NOESC c) {\nL_81c868a8:;\n}\n" +
             fn("81c7d2e0", ["L_81c7d468", "L_81c7d480", "L_81c7d55c"]) +
-            fn("81c88940", ["L_81c88ac0", "L_81c88ae0", "L_81c88b68"]))
+            fn("81c88940", ["L_81c88ac0", "L_81c88ae0", "L_81c88b68"]) +
+            fn("81b38800", ["L_81b3893c", "L_81b389ac", "L_81b38a14"]) +
+            fn("81b5a3c0", ["L_81b5a638", "L_81b5a674", "L_81b5a75c"]))
 
 
 def check_patches():
@@ -130,7 +132,7 @@ uint8_t *window, table_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
 static int logged_first, logged_lines, dx_lines;
-static char last_line[2048], dx_last[K_COUNT][2048], cap_line[2048];
+static char last_line[2048], dx_last[K_COUNT][2048], cap_line[2048], all_lines[8192];
 int64_t hos_now_ns(void) { return now_ns; }
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -142,7 +144,11 @@ void hos_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
     if (strstr(line, "MISMATCH (the first)")) logged_first++;
-    if (strstr(line, "oot: cloth (HOS_NATIVE_CLOTH=")) logged_lines++, strcpy(last_line, line);
+    if (strstr(line, "oot: cloth (HOS_NATIVE_CLOTH=")) {   /* (the counts: one line or more, whole passes each) */
+        logged_lines++, strcpy(last_line, line);
+        if (strlen(line) > 1023) { fprintf(stderr, "FAIL: a count line over the logger's 1023 characters\n"); exit(1); }
+        if (strlen(all_lines) + strlen(line) + 2 < sizeof all_lines) strcat(all_lines, line), strcat(all_lines, "\n");
+    }
     for (int k = 0; k < K_COUNT; k++)   /* (HOS_CLOTH_DECLINES: each pass's last line) */
         if (!strncmp(line, "oot: cloth declines ", 20) && !strncmp(line + 20, cloth_name[k], strlen(cloth_name[k])) &&
             line[20 + strlen(cloth_name[k])] == ':')
@@ -542,7 +548,7 @@ static void run_check(void) {
     puts("PASS: check: the bend link, tether, bending and anchor passes compared; an NZCV difference alone in a leaf routine is the lift's");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
-    CHECK(logged_lines == 1 && strstr(last_line, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));
+    CHECK(logged_lines == 2 && strstr(all_lines, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));
     puts("PASS: check: the oot: cloth line, every 10 s, with each pass's counts and the mismatches");
 }
 

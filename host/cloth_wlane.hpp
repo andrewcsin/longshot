@@ -123,6 +123,41 @@ inline uint32_t arm_mul(uint32_t a, uint32_t b, uint32_t fz, uint32_t &fl) {
     return round_from((double)f32(a) * (double)f32(b), s, fz, fl);
 }
 
+/* FMIN / FMAX (FPMin / FPMax, DN clear, no AH): both operands flushed under FZ (IDC), then FPProcessNaNs (a signalling NaN
+   quieted with IOC, first operand first; else a quiet NaN, first operand first); else the smaller (larger) value, and of
+   two equal ones the OR (AND) of their bits: zeros are the only equal values with different bits, and FPMin gives a zero
+   the sign sign1 OR sign2 (FPMax: AND). The result of two non-NaN operands is one of them (after the flush) exactly:
+   FPRound of an exact value raises nothing, a subnormal one with FZ clear included (UFC needs an inexact result). */
+inline uint32_t arm_fmin(uint32_t a, uint32_t b, uint32_t fz, uint32_t &fl) {
+    flush_in(a, fz, fl), flush_in(b, fz, fl);
+    if ((a & 0x7fffffffu) > 0x7f800000u || (b & 0x7fffffffu) > 0x7f800000u) return nans(a, b, fl);
+    const float x = f32(a), y = f32(b);
+    return x == y ? (a | b) : x < y ? a : b;
+}
+inline uint32_t arm_fmax(uint32_t a, uint32_t b, uint32_t fz, uint32_t &fl) {
+    flush_in(a, fz, fl), flush_in(b, fz, fl);
+    if ((a & 0x7fffffffu) > 0x7f800000u || (b & 0x7fffffffu) > 0x7f800000u) return nans(a, b, fl);
+    const float x = f32(a), y = f32(b);
+    return x == y ? (a & b) : x > y ? a : b;
+}
+/* FCMGE (FPCompareGE, a signalling compare): both operands flushed under FZ (IDC); any NaN operand, quiet or signalling,
+   gives false and IOC; else a >= b on the values (+0 = -0). The vector lane's result: all ones or zero */
+inline uint32_t arm_fcmge(uint32_t a, uint32_t b, uint32_t fz, uint32_t &fl) {
+    flush_in(a, fz, fl), flush_in(b, fz, fl);
+    if ((a & 0x7fffffffu) > 0x7f800000u || (b & 0x7fffffffu) > 0x7f800000u) return fl |= IOC, 0u;
+    return f32(a) >= f32(b) ? 0xffffffffu : 0u;
+}
+/* FCMP s, #0.0 (FPCompare, quiet): a flushed under FZ (IDC); a signalling NaN raises IOC, a quiet one nothing (both
+   unordered: Z = 0); else Z = (a == 0). Returns Z */
+inline bool arm_fcmp_zero_z(uint32_t a, uint32_t fz, uint32_t &fl) {
+    flush_in(a, fz, fl);
+    if ((a & 0x7fffffffu) > 0x7f800000u) {
+        if (!(a & 0x00400000u)) fl |= IOC;
+        return false;
+    }
+    return (a & 0x7fffffffu) == 0;
+}
+
 /* (2)'s conditions on single values: a lane 3 input (read from memory) whose NaN, if it is one, is the default NaN; a
    lane 3 value that FZ cannot touch (zero, or above 2^-126 in magnitude; NaN and infinity included) */
 inline bool canon_in(uint32_t u) { return (u & 0x7fffffffu) <= 0x7f800000u || u == DEFAULT_NAN; }

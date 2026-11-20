@@ -92,8 +92,7 @@ enum { HOS_OPT_VIBRATION = 63 };
 /* (longshot) What plays the controller used last, written back by the host each poll (host/pad_sdl.c): its kind times 16
    plus what it says (host/vibration.h's VIB_PAD_*, VIB_SAY_*); Test vibration's cell and help read it. */
 enum { HOS_OPT_VIBRATION_STATUS = 64 };
-/* (HOS_OPT_NATIVE_ZSTD, 65: what an unset HOS_NATIVE_ZSTD means on this PC's GPU, host/hos_zstd.c: 1 the stream decode gives its
-   virtual core up, 2 keeps it (device_policy.h native_zstd_mode); 0 while the device is not made yet) */
+/* (HOS_OPT_NATIVE_ZSTD, 65: an unset HOS_NATIVE_ZSTD on this GPU, host/hos_zstd.c: 1 or 2; 0 until the device is made) */
 enum { HOS_OPT_NATIVE_ZSTD = 65 };
 /* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, host/hos_wide_ui.c reads it at each present by its number: on a screen
    that is not 16:9, 0 the HUD's corners at the screen's edges, 1 the HUD in the middle 16:9 as before #95 (on a narrower

@@ -7303,10 +7303,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HUD_LAYOUT) return opts.hud_layout;
         if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;
         if (id == HOS_OPT_RENDER_THREAD) return async_on();   // (host/nvn_native.c: the present poll answered at once)
-        if (id == HOS_OPT_NATIVE_ZSTD)   // (host/hos_zstd.c: an unset HOS_NATIVE_ZSTD; 0 until the device is chosen)
-            return dev.props.vendorID ? policy_rule::native_zstd_mode(dev.props.vendorID,
-                                                                       dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
-                                      : 0;
+        if (id == HOS_OPT_NATIVE_ZSTD) return native_zstd_default.load(std::memory_order_acquire);   // (host/hos_zstd.c)
         /* (longshot) Vibration (host/vibration.h), and what plays the controller used last as the host wrote it back */
         if (id == HOS_OPT_VIBRATION) return opts.vibration;
         if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();

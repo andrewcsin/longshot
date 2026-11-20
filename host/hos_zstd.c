@@ -51,7 +51,7 @@
 #include "hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
-#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_NATIVE_ZSTD) */
+#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_NATIVE_ZSTD; the check -includes both) */
 #endif
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
@@ -103,10 +103,9 @@ static int zs_wanted(const char *name) {
     return !e || !*e || env_on(name);
 }
 
-int rx_option(int id, int otherwise);   /* (host/rx_backend.c: the renderer's answer, otherwise before there is one) */
-/* HOS_NATIVE_ZSTD=1 gives the core up while libzstd decodes, =2 keeps it, 0 runs the lifted decoder. Unset or empty, the
-   renderer says which for its GPU (gpu/vk/device_policy.h native_zstd_mode: 2 on an Intel integrated GPU, 1 elsewhere); until it
-   can (the device not made yet, or no renderer) a call keeps the core and the next asks again */
+int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
+/* HOS_NATIVE_ZSTD unset or empty: the renderer's default for its GPU (device_policy.h native_zstd_keep_core). Until it has
+   one, a call keeps the core and the next asks again */
 static int zs_mode(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);

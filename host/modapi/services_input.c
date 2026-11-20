@@ -12,13 +12,16 @@
                                 the build whose camera Longshot knows: the free camera's site (nx2/oot_patches.py
                                 patch_view) and the field of view's (nx2/oot_fov.py) are only lifted for it; game.state's
                                 mode, read from its flags, says it is that build
-     game.pause                 absent: no point where the game can be held still safely is known yet (docs/dev/reference/camera.md) */
+     game.pause                 the build whose pause manager Longshot knows (host/game/pause.h: its request and release
+                                are in the lift), as camera; longshot/ui's hideGameHud (no feature of the schema's: its
+                                native.hideGameHud is given or not) the same with the game's layer action */
 #include "modrt_internal.h"
 
 #include <string.h>
 
 #include "game/camera.h"
 #include "game/pad.h"
+#include "game/pause.h"
 #include "game/state.h"
 
 int hos_hid_key(int vk);                          /* host/nn_hid.c */
@@ -44,6 +47,7 @@ bool modrt_input_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_CAMERA_OVERRIDE:
         return (game_state_features() & GAME_STATE_MODE) != 0;
     case LSAPI_FEATURE_GAME_PAUSE:
+        return (game_state_features() & GAME_STATE_MODE) && (game_pause_features() & GAME_PAUSE_HOLD);
     default:
         return false;
     }
@@ -163,3 +167,13 @@ int modrt_game_camera_view(ModRtView *out) {
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov) {
     game_camera_set(on, eye, target, fov > 0 ? fov * (3.14159265358979323846 / 180.0) : 0);
 }
+
+int modrt_game_pause(int on) { return game_pause_hold(on); }
+
+int modrt_game_hud_hidable(void) {
+    return (game_state_features() & GAME_STATE_MODE) && (game_pause_features() & GAME_PAUSE_HUD);
+}
+
+int modrt_game_hud(int on) { return game_hud_hide(on); }
+
+void modrt_game_hud_frame(void) { game_hud_frame(); }

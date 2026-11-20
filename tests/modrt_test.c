@@ -252,7 +252,30 @@ static int nkeys_down;
 static double pointer_dx, pointer_dy;
 static int camera_live;
 static double camera_eye[3], camera_target[3], camera_fov;
-bool modrt_input_game_has(lsapi_feature f) { return modrt_game_has(f) && f != LSAPI_FEATURE_GAME_PAUSE; }
+bool modrt_input_game_has(lsapi_feature f) { return modrt_game_has(f); }   /* ("remove game.pause": a build without it) */
+/* (the game's pause and HUD, host/game/pause.h's place: printed, PAUSE and HUD lines; "pausefail" and "hudfail" make the
+   game refuse the next, "nohud" a build that cannot hide it) */
+static int pause_fails, hud_fails, hud_absent;
+int modrt_game_pause(int on) {
+    if (on && pause_fails) {
+        pause_fails = 0;
+        printf("PAUSE refused\n");
+        return 0;
+    }
+    printf("PAUSE %s\n", on ? "on" : "off");
+    return 1;
+}
+int modrt_game_hud_hidable(void) { return !hud_absent; }
+int modrt_game_hud(int on) {
+    if (on && hud_fails) {
+        hud_fails = 0;
+        printf("HUD refused\n");
+        return 0;
+    }
+    printf("HUD %s\n", on ? "hide" : "show");
+    return 1;
+}
+void modrt_game_hud_frame(void) { printf("HUD frame\n"); }
 void modrt_game_pad_watch(int on) {
     if (on != pad_watching) printf("PAD watch %d\n", on);
     pad_watching = on;
@@ -746,6 +769,12 @@ int main(void) {
                        sf->key ? sf->key : "-");
             }
             printf("surfaces end\n");
+        } else if (!strcmp(c, "pausefail")) {
+            pause_fails = 1;
+        } else if (!strcmp(c, "hudfail")) {
+            hud_fails = 1;
+        } else if (!strcmp(c, "nohud")) {
+            hud_absent = 1;
         } else if (!strcmp(c, "takes") && argc == 2) {
             takes = atoi(argv[1]);
         } else if (!strcmp(c, "trace")) {

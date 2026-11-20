@@ -57,5 +57,11 @@ name = "pause"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Holds the game still (a photo mode's pause): the world, Link and the game's clock stop, while the mod's script, its UI and the camera override keep running. The game runs again when every mod's pause is released, or the mod stops."""
+doc = """Holds the game still (a photo mode's pause): the world, Link and the game's clock stop, while the mod's script, \
+its UI and the camera override keep running. The game runs again when every mod's pause is released, or the mod stops. \
+Any number of mods may hold it at once (no claim), 32 pauses in all. In play or while paused only: elsewhere \
+ContextError. While it holds, `state().mode` is `paused` and game time (`after`) stands still. The game's own camera \
+keeps running under it, so `camera.state()` and an override work, and the right stick still turns it unless the mod \
+keeps the controller (`pad.intercept`)."""
 returns = { type = "GamePause", doc = "The pause, live until it is released or the mod stops." }
+throws = ["LimitError"]

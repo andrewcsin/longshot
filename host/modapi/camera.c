@@ -8,8 +8,11 @@
                            game's matrix is written from the override's eye and target, and its projection's angle from
                            its field of view when it has one. Released, or its mod stopped, the game's view is back at its
                            next build.
-     game.pause()          absent in this build (has() says false): no point where the game can be held still safely is
-                           known yet. Its service answers so if it is ever reached.
+     game.pause()          holds the game still (services_input.c, host/game/pause.h: the game's own pause manager), counted
+                           over every mod's pauses: the game runs again when the last is released or its mod stops. No
+                           claim: any number of mods may hold it, each its handles. In play or paused only.
+     hideGameHud()         (longshot/ui, through ui_module.c's native.hideGameHud) the game's 2D layer hidden while any hide
+                           is held, counted the same way.
 
    Everything here runs on the game's main thread at the acquire phase. */
 #include "modrt_internal.h"
@@ -171,20 +174,109 @@ lsapi_status lsapi_impl_camera_override_release(lsapi_ctx *ctx, lsapi_handle sel
     return LSAPI_OK;
 }
 
+/* ---- the game held still (game.pause) and its HUD hidden (longshot/ui hideGameHud): holders counted over every mod ---- */
+
+#define HOLDS_MAX 32   /* pauses, and hides, held at once by all mods together */
+
+typedef struct {
+    struct { ModRt *m; uint32_t gen; } at[HOLDS_MAX];
+    int n;
+    uint32_t next_gen;
+} Holds;
+static Holds pauses, hides;
+
+/* A slot taken for m: its handle's id (slot + 1) and generation, or 0 when every slot is held */
+static int hold_take(Holds *h, ModRt *m, uint32_t *gen) {
+    for (int i = 0; i < HOLDS_MAX; i++)
+        if (!h->at[i].m) {
+            if (!++h->next_gen) ++h->next_gen;
+            h->at[i].m = m, h->at[i].gen = *gen = h->next_gen;
+            h->n++;
+            return i + 1;
+        }
+    return 0;
+}
+
+/* The slot of a live handle given back: 1, or 0 when it was not live (released, another mod's, or stale) */
+static int hold_give(Holds *h, ModRt *m, uint32_t id, uint32_t gen) {
+    if (id < 1 || id > HOLDS_MAX || h->at[id - 1].m != m || h->at[id - 1].gen != gen) return 0;
+    h->at[id - 1].m = NULL, h->at[id - 1].gen = 0;
+    h->n--;
+    return 1;
+}
+
+int modrt_pause_held(void) { return pauses.n > 0; }
+
 lsapi_status lsapi_impl_game_pause(lsapi_ctx *ctx, lsapi_handle *out) {
-    (void)out;
-    modrt_message(ctx, "this game build cannot be paused by a mod yet");
-    modrt_error_fields(ctx, "game.pause", NULL);
-    return LSAPI_E_NOT_AVAILABLE;
+    ModRt *m = ctx->mod;
+    const int mode = modrt_game_mode();
+    if (mode != LSAPI_GAME_MODE_PLAY && mode != LSAPI_GAME_MODE_PAUSED) {
+        modrt_message(ctx, "the game is held still in play (or while paused), not %s",
+                      mode == LSAPI_GAME_MODE_LOADING ? "while a map loads" : mode == LSAPI_GAME_MODE_MOVIE ? "in a movie"
+                                                                                                  : "on the title screen");
+        return LSAPI_E_CONTEXT;
+    }
+    uint32_t gen = 0;
+    const int id = hold_take(&pauses, m, &gen);
+    if (!id) {
+        modrt_message(ctx, "%d pauses are held at once, all mods together: release one first", HOLDS_MAX);
+        return LSAPI_E_LIMIT;
+    }
+    if (pauses.n == 1 && !modrt_game_pause(1)) {   /* (the first: the game asked; the others count on it) */
+        hold_give(&pauses, m, (uint32_t)id, gen);
+        modrt_message(ctx, "the game cannot be held still now (its pause manager is not there yet)");
+        return LSAPI_E_CONTEXT;
+    }
+    *out = (lsapi_handle){(uint32_t)id, gen};
+    return LSAPI_OK;
+}
+
+static void pause_given(void) {
+    if (!pauses.n && !modrt_game_pause(0))
+        hos_log_at(MODRT_LOG_WARN, "mods: the game's pause could not be released (not the game's thread)");
 }
 
 lsapi_status lsapi_impl_game_pause_release(lsapi_ctx *ctx, lsapi_handle self) {
-    (void)ctx, (void)self;
+    if (hold_give(&pauses, ctx->mod, self.id, self.generation)) pause_given();
     return LSAPI_OK;
+}
+
+int modrt_hud_hide(ModRt *m, uint32_t *gen, char *why, size_t why_cap) {
+    const int id = hold_take(&hides, m, gen);
+    if (!id) {
+        snprintf(why, why_cap, "%d hides are held at once, all mods together: release one first", HOLDS_MAX);
+        return -LSAPI_E_LIMIT;
+    }
+    if (hides.n == 1 && !modrt_game_hud(1)) {
+        hold_give(&hides, m, (uint32_t)id, *gen);
+        snprintf(why, why_cap, "the game's HUD cannot be hidden now (its 2D layer is not there yet)");
+        return -LSAPI_E_CONTEXT;
+    }
+    return id;
+}
+
+static void hud_given(void) {
+    if (!hides.n && !modrt_game_hud(0))
+        hos_log_at(MODRT_LOG_WARN, "mods: the game's HUD could not be shown again (not the game's thread)");
+}
+
+void modrt_hud_show(ModRt *m, uint32_t id, uint32_t gen) {
+    if (hold_give(&hides, m, id, gen)) hud_given();
+}
+
+void modrt_hud_frame(void) {
+    if (hides.n) modrt_game_hud_frame();
 }
 
 void modrt_camera_gone(ModRt *m) {
     if (over.m == m) release_override();
+    int had_pause = 0, had_hide = 0;
+    for (int i = 0; i < HOLDS_MAX; i++) {
+        if (pauses.at[i].m == m) had_pause |= hold_give(&pauses, m, (uint32_t)i + 1, pauses.at[i].gen);
+        if (hides.at[i].m == m) had_hide |= hold_give(&hides, m, (uint32_t)i + 1, hides.at[i].gen);
+    }
+    if (had_pause) pause_given();
+    if (had_hide) hud_given();
 }
 
 /* ---- projecting: World roots (ui.c) and ui.project (ui.c's native project) ----

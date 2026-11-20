@@ -81,6 +81,45 @@ static int define_settings(ModRt *m, JSValueConst native) {
     return ok;
 }
 
+/* The function a hide of the game's HUD gives back (data: its id and generation): shows it again, once */
+static JSValue hud_show(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+    (void)this_val, (void)argc, (void)argv, (void)magic;
+    uint32_t id = 0, gen = 0;
+    if (JS_ToUint32(cx, &id, data[0]) < 0 || JS_ToUint32(cx, &gen, data[1]) < 0) return JS_EXCEPTION;
+    modrt_hud_show((ModRt *)JS_GetContextOpaque(cx), id, gen);
+    return JS_UNDEFINED;
+}
+
+/* native.hideGameHud(): longshot/ui's hideGameHud (modapi/ui/runtime.js) hides the game's HUD through it, counted with
+   every mod's (camera.c modrt_hud_hide), and keeps the function it returns to show it again. Needs camera.write, in a
+   mod (a worker has no game) */
+static JSValue hud_hide(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (m->parent)
+        return modrt_throw(m, LSAPI_E_CONTEXT, NULL, NULL, "longshot/ui hideGameHud(): a worker has no game HUD");
+    if (m->stopped) return modrt_throw(m, LSAPI_E_CONTEXT, NULL, NULL, "longshot/ui hideGameHud(): the mod is stopped");
+    if (!(m->granted >> LSAPI_PERM_CAMERA_WRITE & 1u))
+        return modrt_throw(m, LSAPI_E_PERMISSION, "camera.write", NULL,
+                           "longshot/ui hideGameHud() needs the permission \"camera.write\": the mod's mod.json must ask "
+                           "for it in \"permissions\", and the player must grant it");
+    char why[160];
+    uint32_t gen = 0;
+    const int id = modrt_hud_hide(m, &gen, why, sizeof why);
+    if (id < 0) return modrt_throw(m, (lsapi_status)-id, NULL, NULL, "longshot/ui hideGameHud(): %s", why);
+    JSValue data[2] = {JS_NewUint32(cx, (uint32_t)id), JS_NewUint32(cx, gen)};
+    JSValue show = JS_NewCFunctionData(cx, hud_show, 0, 0, 2, data);
+    if (JS_IsException(show)) modrt_hud_show(m, (uint32_t)id, gen);   /* (nothing to show it with: given back now) */
+    return show;
+}
+
+/* native.hideGameHud, where this build can hide the game's HUD: without it, longshot/ui's hideGameHud says the build cannot */
+static int define_hud(ModRt *m, JSValueConst native) {
+    if (!modrt_game_hud_hidable()) return 1;
+    JSValue f = JS_NewCFunction(m->cx, hud_hide, "hideGameHud", 0);
+    return !JS_IsException(f) && JS_DefinePropertyValueStr(m->cx, native, "hideGameHud", f, JS_PROP_ENUMERABLE) >= 0;
+}
+
 JSValue modrt_js_module(ModRt *m, const char *name) {
     JSContext *cx = m->cx;
     if (strncmp(name, "longshot/ui", 11)) return together_module(m, name);
@@ -92,7 +131,7 @@ JSValue modrt_js_module(ModRt *m, const char *name) {
            never a name a mod put on Object.prototype before its first import) */
         JSValue native = JS_NewObjectProto(cx, JS_NULL), api = JS_NewObject(cx), r = JS_EXCEPTION;
         const int ok = JS_IsFunction(cx, fn) && !JS_IsException(native) && !JS_IsException(api) &&
-                       modui_js_define(m, native) && define_settings(m, native) &&
+                       modui_js_define(m, native) && define_settings(m, native) && define_hud(m, native) &&
                        JS_DefinePropertyValueStr(cx, api, "permissions",
                                                  JS_DupValue(cx, m->ns[lsapi_modules[LSAPI_MODULE_LONGSHOT_PERMISSIONS].ns]),
                                                  JS_PROP_ENUMERABLE) >= 0 &&

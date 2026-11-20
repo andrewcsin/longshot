@@ -5,8 +5,10 @@
 //  - an exclusive pad filter (the claim `input.pad`) keeps the controller from Link while the photo mode is on, and reads
 //    the sticks to fly: left stick moves, right stick (or the mouse, through a pointer capture) turns, the D-pad's up and
 //    down change the field of view;
-//  - game.pause() and the UI's hideGameHud() hold the world still and hide the HUD where the game build can (not yet:
-//    has("game.pause") is false and hideGameHud throws NotAvailableError, so the photo mode works without them).
+//  - game.pause() holds the world still (Link, the enemies, the effects and the game's timers; the camera override keeps
+//    flying) and the UI's hideGameHud() hides the game's HUD, both counted with any other mod's. A game build without
+//    them says so (has("game.pause") is false, hideGameHud throws NotAvailableError): the photo mode works there too,
+//    flying over a world that goes on.
 //
 // Everything it takes is released on the way out, and by the game if the mod stops.
 
@@ -36,7 +38,7 @@ function enter() {
   const view = camera.override();   // (ClaimError if another mod's camera holds it; the mod's claims keep that off)
   held.push(view);
   if (has("game.pause"))
-    held.push(game.pause());
+    held.push(game.pause());         // (after the override: the view is the mod's from the frame the world stops)
   try {
     held.push(hideGameHud());
   } catch (err) {

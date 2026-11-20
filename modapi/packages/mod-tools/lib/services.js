@@ -56,7 +56,7 @@ function checkWrite(game, call, name, value, player) {
   if (WRITES.deny.includes(name))
     refuse("WriteRefusedError", `${JSON.stringify(name)} is on the deny list (${name}): no mod writes it `
       + "(docs/modding/writes.md)", { flag: name, reason: "deny" });
-  if (game._state.mode !== "play") {
+  if (game._state.mode !== "play" || game.paused) {   // (a mod's pause reads paused, as the host's state does)
     record.result = "later";
     return "later";
   }
@@ -129,7 +129,13 @@ export const services = {
   "log.warn": (game, ...parts) => game._log("warn", parts),
   "log.error": (game, ...parts) => game._log("error", parts),
 
-  "game.state": (game) => ({ ...structuredClone(game._state), frame: game.frame }),
+  // (while a mod holds the game still, play reads paused: host/modapi/services_game.c)
+  "game.state": (game) => {
+    const s = structuredClone(game._state);
+    if (game.paused && s.mode === "play")
+      s.mode = "paused";
+    return { ...s, frame: game.frame };
+  },
 
   "game.flags.get": (game, name) => {
     if (!game._flagExists(name))

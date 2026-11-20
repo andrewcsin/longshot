@@ -4,8 +4,9 @@ An example of `longshot/camera` with `longshot/input` ([the camera guide](../../
 setting `photo` (P, or Minus with the right stick pressed in) takes the camera where it is under the claim `camera`, keeps
 the controller from Link with an exclusive pad filter (the claim `input.pad`), and flies: the left stick moves, the right
 stick or the mouse (a pointer capture) turns, the D-pad's up and down change the field of view. Pressing it again gives
-everything back. Where the game build can (none yet), it also pauses the game (`game.pause`) and hides the HUD
-(`hideGameHud`); its tests show both with the fake game told the game can.
+everything back. It also holds the game still (`game.pause`: Link, the enemies, the effects and the game's timers stop
+while the camera flies) and hides the game's HUD (`hideGameHud`); on a game build without them it flies over a world
+that goes on, and its tests show both.
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode

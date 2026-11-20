@@ -2,6 +2,7 @@
 // Link reads, game.claims who holds what.
 
 const enter = async (game) => {
+  game.enterMap("Field");   // (in play: the game is held still there, not on the title screen)
   game.camera.set({ position: { x: 0, y: 2, z: 5 }, target: { x: 0, y: 2, z: 0 }, fov: 50 });
   game.input.holdKey("P");
   await game.frames(1);
@@ -52,8 +53,7 @@ export default {
     assert.equal(game.input.gameReads.buttons.a, true);
   },
 
-  "where the game can, it pauses and hides the HUD too": async (game, assert) => {
-    game.allowPause().allowHideHud();
+  "it holds the game still and hides the HUD, and gives both back": async (game, assert) => {
     await enter(game);
     assert.equal(game.paused, true);
     assert.equal(game.hudHidden, true);
@@ -61,6 +61,15 @@ export default {
     await game.frames(1);
     assert.equal(game.paused, false);
     assert.equal(game.hudHidden, false);
+  },
+
+  "a game build without the pause or the HUD's hide: it flies all the same": async (game, assert) => {
+    game.allowPause(false).allowHideHud(false);
+    await enter(game);
+    assert.equal(game.camera.view.overridden, true);
+    assert.equal(game.paused, false);
+    assert.equal(game.hudHidden, false);
+    assert.deepEqual(game.logs.map((l) => l.text), ["photo mode: on"]);
   },
 
   "another mod's camera: refused, and the mod faults instead of flying": async (game, assert) => {

@@ -1349,8 +1349,8 @@
   internal(Canvas, "Canvas");
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
-   *  `native.hideGameHud()` (a function that shows it again) where the game's HUD can be hidden; without it, this build
-   *  cannot, and the call says so */
+   *  `native.hideGameHud()` (a function that shows it again, host/modapi/ui_module.c: the game's 2D layer, counted with
+   *  every mod's hides) where the game's HUD can be hidden; without it, this build cannot, and the call says so */
   function hideGameHud() {
     const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
     if (typeof hide !== "function")

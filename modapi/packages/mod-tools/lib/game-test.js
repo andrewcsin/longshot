@@ -7,7 +7,8 @@
 //     testing-runtime.js): isReal, loadSave, teleport, setPosition, switchAge, press, hold, release, replay, record,
 //     waitFor, state, player, actors, give, skip. A test reaches the state it needs with these, and runs in both places;
 //   - a test entry's options (a function, or { run, fake, game, timeout, skip }), read as the game reads them;
-//   - the build of the tests for the game (test/ to dist/test/, the mod's own imports made to name the built files);
+//   - the test files the game runs (test/**/*.test.ts, or .js), as they are: the game compiles them, and the mod's src/,
+//     itself (no build, no dist/);
 //   - the run in the game: the game started in its test mode (through the PC's job queue inside a Longshot checkout:
 //     scripts/dev.py game-tests), its results read and printed as a fake-game run prints them.
 
@@ -18,7 +19,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { FakeGame, readManifest } from "./fake-game.js";
 import { events as eventPayloads } from "./services.js";
-import { builtName, compilerFor, isTypeScript, isTypeScriptMod, listFiles } from "./compile.js";
+import { listFiles } from "./compile.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -263,36 +264,26 @@ export function fakeEntry(entry) {
   return { run: o.run };
 }
 
-// ---- the build of the tests for the game ----
+// ---- the test files the game runs ----
+
+/** What the game's test mode takes for a test file (host/modapi/testing.c test_name) */
+const GAME_TEST_FILE = /\.test\.(m?ts|tsx|m?js)$/;
 
 /**
- * test/**\/*.test.ts (and .js) to dist/test/, as the build compiles src/ (one module a file): an import of the mod's own
- * src/ ("../src/format.js") names the built file there ("../format.js"). Run after `build` (which replaces dist/).
- * @returns {string[]} the files written, relative to the mod
+ * The mod's test files as the game's test mode finds them (host/modapi/testing.c find_tests): test/**\/*.test.ts (and
+ * .mts, .tsx, .js, .mjs), no dot names or node_modules, four folders deep at most, sorted. The game runs them as they
+ * are, compiling a TypeScript one as it loads it as it does the mod's src/: nothing is built first.
+ * @returns {string[]} the files, relative to the mod ("test/heart.test.ts")
  */
-export function buildTests(modDir) {
+export function gameTestFiles(modDir) {
   modDir = path.resolve(modDir);
-  const out = [];
   const dir = path.join(modDir, "test");
   if (!fs.existsSync(dir))
-    return out;
-  const compiler = isTypeScriptMod(modDir) || listFiles(dir).some(isTypeScript) ? compilerFor(modDir) : null;
-  for (const file of listFiles(dir)) {
-    const rel = path.relative(dir, file).split(path.sep).join("/");
-    if (!/\.test\.m?[jt]sx?$/.test(rel) && !/\.m?[jt]sx?$/.test(rel))
-      continue;
-    if (/\.d\.m?ts$/.test(rel))
-      continue;
-    let code = fs.readFileSync(file, "utf8");
-    if (isTypeScript(file))
-      code = compiler.compile(code, file);
-    code = code.replace(/(\bfrom\s*|\bimport\s*\(?\s*)(["'])((?:\.\.\/)+)src\//g, (_, kw, q, ups) => `${kw}${q}${ups}`);
-    const target = path.join(modDir, "dist", "test", builtName(rel));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, code);
-    out.push(path.relative(modDir, target).split(path.sep).join("/"));
-  }
-  return out;
+    return [];
+  return listFiles(dir)
+    .map((file) => path.relative(modDir, file).split(path.sep).join("/"))
+    .filter((rel) => GAME_TEST_FILE.test(rel) && rel.split("/").length <= 6)
+    .sort();
 }
 
 // ---- the run in the game ----
@@ -369,26 +360,21 @@ export function printResults(results, print) {
 }
 
 /**
- * `longshot-mod test --game <game folder>`: the mod built (src/ and test/), the game started in its test mode, the
- * results printed. Returns the exit code: 0 passed, 1 failed, 2 the run did not finish.
+ * `longshot-mod test --game <game folder>`: the game started in its test mode, which compiles the mod's src/ and test/
+ * itself as it loads them (nothing is built here), the results printed. Returns the exit code: 0 passed, 1 failed, 2
+ * the run did not finish.
  */
 export async function runGameTests({ modDir = ".", game, save, window = false, print = (l) => console.log(l),
   spawnFn = spawn } = {}) {
   modDir = path.resolve(modDir);
   const { manifest } = readManifest(modDir);
   print(`${manifest.id}: tests in the game${game ? ` (${game})` : ""}`);
-  if (isTypeScriptMod(modDir)) {
-    const { build } = await import("./build.js");
-    const code = await build({ modDir, print });
-    if (code)
-      return code;
-  }
-  const built = buildTests(modDir);
-  if (!built.length) {
+  const files = gameTestFiles(modDir);
+  if (!files.length) {
     print(`no tests: put *.test.ts (or *.test.js) files in ${path.join(modDir, "test")}`);
     return 1;
   }
-  print(`${built.length} test file${built.length === 1 ? "" : "s"} built to dist/test/`);
+  print(`${files.length} test file${files.length === 1 ? "" : "s"} (the game compiles them as it loads them)`);
   const c = gameCommand({ modDir, game, save, window });
   print(`starting ${c.via}: ${[c.cmd, ...c.args].join(" ")}`);
   const child = spawnFn(c.cmd, c.args, { env: { ...process.env, ...c.env }, stdio: c.results ? "inherit" : ["ignore", "pipe", "inherit"] });

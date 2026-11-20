@@ -6534,9 +6534,9 @@ declare module "longshot/ui/jsx-runtime" {
   }
 }
 
-// ---- modapi/system/discord/dist/mod.d.ts (system/discord's exports, written by longshot-mod build; included by modapi/generate.py) ----
+// ---- modapi/system/discord/mod.d.ts (system/discord's exports, written by longshot-mod types; included by modapi/generate.py) ----
 
-// The published declarations of system/discord 0.3.0, written by longshot-mod build (typescript 6.0.3) from mod.json's "exports".
+// The published declarations of system/discord 0.3.0, written by longshot-mod types (typescript 7.0.2) from mod.json's "exports".
 // A call to another mod is asynchronous: each export returns a Promise (docs/modding/mods-together.md).
 declare module "mod:system/discord" {
   /** Sets the calling mod's Discord status: its two lines (details over state), a small picture with its text, and the
@@ -6545,7 +6545,7 @@ declare module "mod:system/discord" {
    *  hearts). A line is cut to Discord's 128 bytes and left out under 2. The large picture and its text and the
    *  application stay the player's. At most 10 calls in 10 s a mod (LimitError past that); Discord shows a change every
    *  15 s at most. The answer says whether this status is the one shown, and why not. */
-  export function setActivity(activity: { details?: string | undefined; state?: string | undefined; smallImage?: string | undefined; smallText?: string | undefined; startTimestamp?: number | undefined; priority?: number | undefined; }): Promise<Awaited<{ shown: boolean; reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player" | undefined; }>>;
+  export function setActivity(activity: { details?: string; state?: string; smallImage?: string; smallText?: string; startTimestamp?: number; priority?: number; }): Promise<Awaited<{ shown: boolean; reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player"; }>>;
   /** Clears the calling mod's Discord status: the next slot, or Longshot's own status, shows. Counted as setActivity is */
-  export function clearActivity(): Promise<Awaited<{ shown: boolean; reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player" | undefined; }>>;
+  export function clearActivity(): Promise<Awaited<{ shown: boolean; reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player"; }>>;
 }

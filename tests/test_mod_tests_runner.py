@@ -14,7 +14,9 @@ What it checks:
   - results.json (the counts, each test's status) and junit.xml (well formed, one testsuite a mod, a failure and an error
     kept apart), and the exit code (1: a test failed; 0 all passed; 2 no mod to test);
   - a mod that does not start: its tests reported as one error, and the next mod still tested;
-  - the runner's module is the runner's alone: a mod importing "longshot/testing" is refused.
+  - the runner's module is the runner's alone: a mod importing "longshot/testing" is refused;
+  - the test files are the mod's test/ as they are (no build, no dist/): a .test.ts one compiled by the game itself
+    (host/modapi/ts.c), when this runtime is built with the game's compiler (host/ts's library).
 
     python -I tests/test_mod_tests_runner.py [--cc gcc]
 """
@@ -92,7 +94,7 @@ export default {
 def test_mod(folder, mod_id, tests, main=MAIN, perms=("state.read",)):
     test_modrt.write_mod(folder, main, {"id": mod_id, "permissions": list(perms)}, imports=False)
     for name, text in tests.items():
-        p = folder / "dist" / "test" / name
+        p = folder / "test" / name   # (run as they are: nothing is built, no dist/)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
     return folder
@@ -134,39 +136,39 @@ def check_run(exe, tmp, c):
         return
     t = by_name(results)
     want = {
-        ("dist/test/a.test.js", "passes"): "passed",
-        ("dist/test/a.test.js", "fails"): "failed",
-        ("dist/test/a.test.js", "times out"): "error",
-        ("dist/test/a.test.js", "faults"): "error",
-        ("dist/test/a.test.js", "fake only"): "skipped",
-        ("dist/test/a.test.js", "skipped"): "skipped",
-        ("dist/test/a.test.js", "refuses the fake's helpers"): "passed",
-        ("dist/test/a.test.js", "reads the mod's log"): "passed",
-        ("dist/test/a.test.js", "presses through a filter"): "passed",
-        ("dist/test/a.test.js", "skips without its save"): "skipped",
-        ("dist/test/b.test.js", "a later file runs"): "passed",
-        ("dist/test/bad.test.js", "(the file)"): "error",
+        ("test/a.test.js", "passes"): "passed",
+        ("test/a.test.js", "fails"): "failed",
+        ("test/a.test.js", "times out"): "error",
+        ("test/a.test.js", "faults"): "error",
+        ("test/a.test.js", "fake only"): "skipped",
+        ("test/a.test.js", "skipped"): "skipped",
+        ("test/a.test.js", "refuses the fake's helpers"): "passed",
+        ("test/a.test.js", "reads the mod's log"): "passed",
+        ("test/a.test.js", "presses through a filter"): "passed",
+        ("test/a.test.js", "skips without its save"): "skipped",
+        ("test/b.test.js", "a later file runs"): "passed",
+        ("test/bad.test.js", "(the file)"): "error",
     }
     for k, status in want.items():
         got = t.get(k, {}).get("status")
         c.eq("run: %s: %s" % k, got, status)
         if got != status and k in t:
             c.failures.append("  (its message: %s)" % t[k].get("message"))
-    c.true("run: the failed assert's message is kept", "one and one is not three" in t.get(("dist/test/a.test.js", "fails"),
+    c.true("run: the failed assert's message is kept", "one and one is not three" in t.get(("test/a.test.js", "fails"),
                                                                                           {}).get("message", ""))
-    c.true("run: the timeout says so", "timed out" in t.get(("dist/test/a.test.js", "times out"), {}).get("message", ""))
-    c.true("run: the fault says so", "faulted" in t.get(("dist/test/a.test.js", "faults"), {}).get("message", ""),
-           str(t.get(("dist/test/a.test.js", "faults"))))
+    c.true("run: the timeout says so", "timed out" in t.get(("test/a.test.js", "times out"), {}).get("message", ""))
+    c.true("run: the fault says so", "faulted" in t.get(("test/a.test.js", "faults"), {}).get("message", ""),
+           str(t.get(("test/a.test.js", "faults"))))
     c.true("run: loadSave says which save it needs",
-           'needs the save "kokiri-start"' in t.get(("dist/test/a.test.js", "skips without its save"), {}).get("message", ""))
-    c.eq("run: fake-only says why", t.get(("dist/test/a.test.js", "fake only"), {}).get("message"), "fake game only")
+           'needs the save "kokiri-start"' in t.get(("test/a.test.js", "skips without its save"), {}).get("message", ""))
+    c.eq("run: fake-only says why", t.get(("test/a.test.js", "fake only"), {}).get("message"), "fake game only")
     mods_by_id = {m["mod"]: m for m in results["mods"]}
     c.true("run: the mod that did not start is one error",
            "local/u" in mods_by_id and "did not start" in (mods_by_id["local/u"].get("error") or ""), json.dumps(results)[:2000])
     c.eq("run: the counts", (results["passed"], results["failed"], results["skipped"]), (5, 5, 3))
     c.eq("run: the exit code in the results", results["exit"], 1)
     c.true("run: the game was asked to quit with 1", "testsquit 1" in lines, text[-2000:])
-    c.true("run: each test is said in the log", any("mod tests: not ok - dist/test/a.test.js: fails" in l for l in lines))
+    c.true("run: each test is said in the log", any("mod tests: not ok - test/a.test.js: fails" in l for l in lines))
     c.true("run: the press reached the game's read (a filter's publish with A held)",
            any(l.startswith("PAD publish 1 0x1 ") for l in lines), "\n".join(l for l in lines if l.startswith("PAD"))[:800])
     try:
@@ -183,7 +185,7 @@ def check_run(exe, tmp, c):
     c.true("run: junit: an error", case.get("faults") is not None and case["faults"].find("error") is not None)
     c.true("run: junit: a skip", case.get("skipped") is not None and case["skipped"].find("skipped") is not None)
     c.eq("run: junit: the file is the class", case.get("passes").get("classname") if case.get("passes") is not None else None,
-         "local/t.dist/test/a.test")
+         "local/t.test/a.test")
 
 
 def check_teleport(exe, tmp, c):
@@ -197,7 +199,7 @@ def check_teleport(exe, tmp, c):
     if not results:
         return
     t = by_name(results)
-    st = t.get(("dist/test/tp.test.js", "teleports by the map, then places Link"), {})
+    st = t.get(("test/tp.test.js", "teleports by the map, then places Link"), {})
     c.eq("teleport: passed", st.get("status"), "passed")
     if st.get("status") != "passed":
         c.failures.append("  (its message: %s)" % st.get("message"))
@@ -222,6 +224,34 @@ def check_module_private(exe, tmp, c):
                                                                for l in lines), "\n".join(lines))
 
 
+TESTS_TS = r'''
+const one: number = 1;
+interface Seen { n: number }
+export default {
+  "a TypeScript test file, compiled by the game": async (game: unknown, assert: { equal(a: unknown, b: unknown): void }) => {
+    const s: Seen = { n: one };
+    assert.equal(s.n, 1);
+  },
+};
+'''
+
+
+def check_typescript(exe, tmp, c):
+    """test/*.test.ts run as they are: the game compiles them as it loads them (ts.c), as it does the mod's src/"""
+    if not test_modrt.TS_LIB.is_file():
+        print("note: no %s (python -I scripts/longshot_ts.py build): the .test.ts check was not run" % test_modrt.TS_LIB)
+        return
+    a = test_mod(tmp / "mods" / "t", "local/t", {"a.test.ts": TESTS_TS})
+    lines, results, _ = run(exe, tmp, [("t", a)], ["frames 200"])
+    text = "\n".join(lines)
+    c.true("typescript: results", results is not None, text[-2000:])
+    if not results:
+        return
+    st = by_name(results).get(("test/a.test.ts", "a TypeScript test file, compiled by the game"), {})
+    c.eq("typescript: test/a.test.ts passed", st.get("status"), "passed")
+    c.true("typescript: exit 0", "testsquit 0" in lines, text[-1500:])
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -233,7 +263,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modtests-") as t:
         tmp = Path(t)
         exe = test_modrt.build(a.cc, tmp)
-        for check in (check_run, check_teleport, check_nothing, check_module_private):
+        for check in (check_run, check_teleport, check_nothing, check_module_private, check_typescript):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

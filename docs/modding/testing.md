@@ -58,7 +58,7 @@ Inside a test, `game.isReal` tells the two apart, and `game.skip("why")` ends a 
 lacks: `if (!game.hasFeature("world.ray")) game.skip("world.ray is not in this build")`).
 
 Import only types from `@longshot/mod-tools` in a test (`import type`): the game has no Node. A test may import your
-mod's own modules (`../src/format.js`); the game's build of the tests points them at the built files.
+mod's own modules (`../src/format.js`): the game finds `../src/format.ts`, as it does for your mod's own imports.
 
 ## The setup API
 
@@ -99,8 +99,8 @@ longshot-mod test --game ~/Games/Longshot                     # Linux
 longshot-mod test --game "C:\Games\Longshot" --save kokiri-start
 ```
 
-It builds your mod (`dist/`) and your tests (`dist/test/`), starts the game in its test mode with no window
-(`HOS_HEADLESS=1`; `--window` to watch it) and prints the results the way a fake-game run does. You can also start the test mode yourself:
+Nothing is built first: the game compiles your `src/` and your tests as it loads them. It starts the game in its test
+mode with no window (`HOS_HEADLESS=1`; `--window` to watch it) and prints the results the way a fake-game run does. You can also start the test mode yourself:
 
 ```sh
 ./longshot --mod-tests ~/mods/my-mod          # or HOS_MOD_TESTS=~/mods/my-mod ./longshot
@@ -111,7 +111,7 @@ In its test mode the game:
 - loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md), granted what its
   manifest lists, with a mod list of the run's own (`modcache/mod-tests/mods.json`: your own `mods.json` is not touched);
 - loads your newest save, as Skip title screen does, and waits until Link is in play;
-- runs each test file of `dist/test/` (a plain JavaScript mod's `test/`) in a script runtime of the runner's own,
+- runs each test file of `test/` (`*.test.ts`, or `.js`), as it is, in a script runtime of the runner's own,
   beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs;
 - writes `logs/mod-tests/results.json` and `logs/mod-tests/junit.xml` in the game folder, and quits: exit code 0 when
   every test passed, 1 when one failed, 2 when the run did not finish (`HOS_MOD_TESTS_TIMEOUT`, 3600 s).

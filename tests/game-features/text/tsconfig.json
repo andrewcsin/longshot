@@ -1,6 +1,6 @@
 {
-  // As modapi/examples/heart-log's: tsc only checks (noEmit); longshot-mod build compiles src/ to dist/, and
-  // longshot-mod test --game (or dev.py game-tests) test/ to dist/test/.
+  // As modapi/examples/heart-log's: tsc only checks (noEmit, longshot-mod check). Nothing is built: the game compiles
+  // src/ and test/ itself as it loads them (longshot-mod test --game, dev.py game-tests), as the fake game does.
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023"],
@@ -11,7 +11,6 @@
     "strict": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
     "noEmit": true
   },
   "include": ["src", "test", "longshot-env.d.ts"]

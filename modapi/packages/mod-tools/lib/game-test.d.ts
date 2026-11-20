@@ -73,6 +73,6 @@ export interface TestSpec {
 /** The repository saves the fake game stands in for (loadSave). */
 export declare const SAVES: { readonly [name: string]: { map: string; age: Age; timeOfDay: number; player: object } };
 export declare function parseReplay(replay: Replay): Required<ReplayStep>[];
-export declare function buildTests(modDir: string): string[];
+export declare function gameTestFiles(modDir: string): string[];
 export declare function runGameTests(options?: { modDir?: string; game?: string; save?: string; window?: boolean;
   print?: (line: string) => void }): Promise<number>;

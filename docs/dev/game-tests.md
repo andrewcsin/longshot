@@ -27,9 +27,9 @@ python -I scripts/dev.py game-tests --save kokiri-start --runtime build-linux/rt
 python -I scripts/dev.py game-tests --window                 # with a window, to watch it (headless by default)
 ```
 
-1. Each mod is built (`longshot-mod build`, src/ to dist/) and its tests (test/ to dist/test/, `buildTests` of
-   `modapi/packages/mod-tools/lib/game-test.js`). Needs Node 22 and a TypeScript compiler (the mod's own, one on
-   `NODE_PATH`, or Node's type stripping).
+1. Nothing is built: each mod's test files are listed (`test/**/*.test.ts`, or `.js`; the plan of `--dry-run` names
+   them), and the game compiles the mod's `src/` and those files itself as it loads them (`host/modapi/ts.c`), as
+   the fake game does. No Node is needed for the run.
 2. One game run, one job of the queue in **shared** mode, through the control bridge's supervisor (as `dev.py ab`'s
    runs), headless (`HOS_HEADLESS=1`) unless `--window`: the runtime (default `rt-<checkout>`, else `rt-base`) started
    from a copy of the repository save (`--save`,
@@ -72,7 +72,7 @@ build of this checkout (`dev.py pack`, `dev.py rt`): the test mode is the game's
 The game-free checks: `tests/test_mod_tests_runner.py` (the runner in the real script runtime, `tests/modrt_test.c`:
 pass, fail, timeout, fault isolation, fake-only refusals, press, loadSave, teleport, the JSON and JUnit, the exit code,
 a mod that does not start, `longshot/testing` refused to a mod), `modapi/packages/mod-tools/test/game-test.test.mjs`
-(the setup API on the fake game, the entries' options, the tests' build, `longshot-mod test --game`'s arguments and
+(the setup API on the fake game, the entries' options, the test files the game runs, `longshot-mod test --game`'s arguments and
 command), `tests/test_dev_game_tests.py` (this command's plan, arguments and printing) and `tests/test_game_features.py`
 (the suite in the fake game).
 

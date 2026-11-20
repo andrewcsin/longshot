@@ -116,8 +116,8 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Its permissions are its own.** An export runs with the permissions of the mod that defines it, as for any library: a
   system mod's export can do what the system mod holds (Discord's local socket, `ipc`), and the calling mod gets none of
   it. `caller()` is the player's mod; a system mod that guards an export (`guard`) checks the caller's own permissions.
-- **Its types are in `@longshot/api`.** Each library system mod's published declarations (its `dist/mod.d.ts`, which
-  `longshot-mod build` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `modapi/generate.py`), so
+- **Its types are in `@longshot/api`.** Each library system mod's published declarations (its `mod.d.ts`, which
+  `longshot-mod types` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `modapi/generate.py`), so
   `"types": ["@longshot/api"]` in `tsconfig.json` is all a dependent needs, with no portal and no path to a checkout or a
   game folder. `longshot-mod add system/discord` (with `--optional`) writes the `mod.json` entry and nothing else.
 - **Testing it.** The fake game runs this checkout's system mod (`modapi/system/<name>`) beside a mod that depends on it,

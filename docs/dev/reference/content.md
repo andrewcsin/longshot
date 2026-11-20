@@ -205,7 +205,7 @@ Forest, with the log open:
   names the item was not read.
 - **A menu slot** for a new item (`PouchTable`): the grid is a layout's panes; adding one needs a layout change.
 - **Tags** for a new actor (`Tag.Product`'s bit table, with its rank table) are not written.
-- **Behaviour**: a new actor behaves as the one it copies; new behaviour is actor services and hooks (spec 6, 10).
+- **Behaviour**: a new actor behaves as the one it copies unless it has scripted components or a changed tree of its own: [actor-components.md](actor-components.md) and [behaviour-trees.md](behaviour-trees.md).
 - **`actors.spawn`**: the runtime knows the names, but spawning is `actors.write`, not built ([actors.md](actors.md)).
 - **Saved flags in the game's own list** (the pouch's `IsGet.<actor>` for a new item, a new chest's opened flag): not
   built; [New flags in the game's list](#new-flags-in-the-games-list) says what is known and what a run must show. Flags

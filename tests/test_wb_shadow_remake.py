@@ -99,6 +99,7 @@ struct DeadShadow {
 };
 std::deque<DeadShadow> dead_shadows;
 uint64_t shadow_bytes = 0, mem_rec_value = 0, mem_completed = 0;
+uint64_t shadow_ver = 1;   // (the collection's skip list's count of the shadows made and freed: RX_VK_COLLECT_ONCE)
 std::map<uint64_t, Pool> imported;
 struct Retired {
     Pool p;

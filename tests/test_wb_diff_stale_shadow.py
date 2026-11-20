@@ -6,7 +6,9 @@ This runs that sequence, and its relatives, through the functions of vk_memory.c
 (guest_cpu_write, guest_cpu_wrote, shadow_written, shadow_written_collected, shadow_forget, shadows_forget_written: taken from
 the source as they are), with a pool, guest memory and a host of the test's own. The write-back itself is the test's model of
 memory_end_submission: the pages its shadow does not know are read from guest memory, then the words that differ from the
-shadow are written (shaders/wb_diff.comp's word path). Each case ends with guest memory as the whole copy leaves it.
+shadow are written (shaders/wb_diff.comp's word path). Each case ends with guest memory as the whole copy leaves it. The
+last case is the collection that leaves the captures' ranges out (RX_VK_COLLECT_ONCE, collect_skip_ranges, also the source's):
+a pool with a shadow is still scanned, so a write made after its submit's capture is told as before.
 
 python -I -B tests/test_wb_diff_stale_shadow.py [--cxx g++]
 """
@@ -36,7 +38,8 @@ def main():
         'void shadow_written(const uint32_t* pages, int64_t n) {',
         'void shadow_written_collected(const uint32_t* pages, int64_t n) {',
         'int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n) {',
-        'void guest_cpu_wrote(uint64_t gpu, uint64_t n) {'))
+        'void guest_cpu_wrote(uint64_t gpu, uint64_t n) {',
+        'const std::vector<std::pair<uint64_t, uint64_t>>& collect_skip_ranges('))
     # (the forget runs at every part's end: its lists are walked as they were built. A sort of them there, only to make the
     # pool lookup sequential, was 0.36 ms a frame of the render thread in Castle Town's market)
     if 'std::sort' in block(text, 'void shadows_forget_written() {'):
@@ -96,6 +99,8 @@ bool shadow_forgotten_all = false;             // (and whether its lists overflo
 int64_t st_wbd_known_game = 0, st_wbd_known_collected = 0, st_wbd_known_replay = 0;
 void shadow_written_to(std::vector<uint32_t>& list, const uint32_t* pages, int64_t n);
 void guest_cpu_wrote(uint64_t gpu, uint64_t n);
+std::mutex pools_mu;       // (vk_memory.cpp's, for collect_skip_ranges)
+uint64_t shadow_ver = 1;   // (and its count of the shadows made and freed)
 ''' + helper + r'''
 // A write-back of a run of the pool (offset and bytes, whole words), as memory_end_submission records it: the pages the
 // shadow does not know from guest memory first, then the pass. diff false: the whole copy
@@ -248,6 +253,48 @@ int main() {
             for (uint64_t w = pg * 1024; w < (pg + n) * 1024; w++) g2[w] = mirror[w];
             CHECK(guest == g2);
         }
+    }
+    // one scan a submit (RX_VK_COLLECT_ONCE): the collection leaves the captures' ranges to the captures, but for the pools
+    // with a shadow, whose pages written since the capture it still scans and tells the shadows of (collect_skip_ranges)
+    {
+        reset();
+        using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+        const uint64_t kOther = kLo + 0x100000;   // (a second pool, with no shadow)
+        Pool other;
+        other.lo = kOther, other.hi = kOther + kPages * 4096, other.shadow = false;
+        imported.emplace(kOther, other);
+        shadow_ver++;
+        const Ranges owned = {{kLo - 0x2000, kLo + 0x10000}, {kOther, kOther + kPages * 4096}};   // (the captures' ranges)
+        const Ranges want = {{kLo - 0x2000, kLo}, {kLo + kPages * 4096, kLo + 0x10000}, {kOther, kOther + kPages * 4096}};
+        CHECK(collect_skip_ranges(owned, 1) == want);
+        const auto scanned = [&](uint32_t page) {   // (the collection's scan: the pages outside the list)
+            const uint64_t a = (uint64_t)page << 12;
+            for (const auto& r : collect_skip_ranges(owned, 1))
+                if (a >= r.first && a < r.second) return false;
+            return true;
+        };
+        // (the review's sequence with the write made after the submit's capture, in the pool with a shadow: its page is
+        // scanned and told as before, and guest memory ends as the whole copy leaves it)
+        CHECK(scanned(page4));
+        guest[4 * 1024 + 1] = 1;
+        if (scanned(page4)) shadow_written_collected(&page4, 1);
+        mirror[4 * 1024 + 1] = 0;
+        write_back(4 * 4096, 4096);
+        CHECK(guest[4 * 1024 + 1] == 0 && st_wbd_known_collected == 1);
+        // (a page of the pool with none, and one of no pool: left to the next capture; no shadow reads a report of them)
+        CHECK(!scanned((uint32_t)(kOther >> 12) + 2) && !scanned((uint32_t)((kLo - 0x1000) >> 12)));
+        // (a shadow made for that pool: scanned from then on. The list is built again when a shadow comes or goes, which
+        // shadow_make and shadow_free say, and when the captures' ranges change)
+        imported.find(kOther)->second.shadow = true;
+        CHECK(collect_skip_ranges(owned, 1) == want);
+        shadow_ver++;
+        CHECK(collect_skip_ranges(owned, 1) == (Ranges{{kLo - 0x2000, kLo}, {kLo + kPages * 4096, kLo + 0x10000}}));
+        CHECK(scanned((uint32_t)(kOther >> 12) + 2));
+        const Ranges owned2 = {{kLo, kLo + kPages * 4096}};
+        CHECK(collect_skip_ranges(owned2, 2).empty());   // (every range a shadowed pool's: nothing is left out)
+        imported.begin()->second.shadow = false;
+        shadow_ver++;
+        CHECK(collect_skip_ranges(owned2, 2) == owned2);
     }
     std::puts("PASS: after CPU writes the write-back diff leaves guest memory as the whole copy does");
 }

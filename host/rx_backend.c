@@ -304,9 +304,57 @@ static int64_t host_collect(uint32_t **pages) {
     if (!ranges) ranges = malloc(sizeof *ranges * 4096);
     return collect_in(ranges, hos_gpu_guest_ranges(ranges, 4096), pages);
 }
+/* (longshot) The collection outside ranges, for the renderer's one scan a submit (gpu/vk/vk_memory.cpp, RX_VK_COLLECT_ONCE):
+   the marks of every GPU-visible range but the nskip given, read and cleared. The capture of the submit has just read
+   and cleared the marks of its ranges (host_collect_in below), and the collection after it scanned them again with the
+   rest; the renderer names the ones it leaves to its captures, whose marks stay as they are. skip is sorted and its
+   ranges are apart, as the renderer's list is; only the whole pages inside one are left out, and a list that is not in
+   order leaves less out, never more: a page is left out only where it lies in one of the ranges given.
+   It is reached through collect_written_in's count, with no callback of its own (MkwVkHost is in gpu/vk/vk_api.h, which
+   the shaders' stamp hashes: a change of it translates every program again): a count below 0 is -nskip - 1, and the
+   smallest int asks whether this host knows that form, answered COLLECT_OUTSIDE_YES with no pages (a host from before
+   answers 0 with an empty list, and the renderer keeps the full scan) */
+#define COLLECT_OUTSIDE_ASK (-2147483647 - 1)   /* (vk_memory.cpp kCollectOutsideAsk) */
+#define COLLECT_OUTSIDE_YES (-1)                /* (vk_memory.cpp kCollectOutsideYes) */
+static int64_t host_collect_outside(const uint64_t (*skip)[2], int nskip, uint32_t **pages) {
+    /* (the GPU-visible ranges as host_collect reads them, and the parts of them scanned: one list each, the collections
+       come one at a time) */
+    static uint64_t (*ranges)[2], (*parts)[2];
+    static int parts_cap;
+    if (!ranges) ranges = malloc(sizeof *ranges * 4096);
+    if (!ranges) return host_collect(pages);   /* (no memory for the list: the whole collection, as before) */
+    const int n = hos_gpu_guest_ranges(ranges, 4096);
+    if (parts_cap < n + nskip) {   /* (a range's rest, and at most one part before each range left out) */
+        void *more = realloc(parts, sizeof *parts * ((size_t)n + (size_t)nskip + 64));
+        if (!more) return collect_in(ranges, n, pages);   /* (no memory for the list: every range, as before) */
+        parts = more, parts_cap = n + nskip + 64;
+    }
+    int k = 0, s = 0;
+    for (int r = 0; r < n; r++) {
+        uint64_t at = ranges[r][0];
+        const uint64_t end = ranges[r][1];
+        while (s < nskip && (skip[s][1] & ~0xFFFULL) <= at) s++;   /* (those below this range are below the next ones too) */
+        for (int t = s; t < nskip && at < end; t++) {
+            const uint64_t a = (skip[t][0] + 0xFFF) & ~0xFFFULL, b = skip[t][1] & ~0xFFFULL;   /* (its whole pages) */
+            if (a >= end) break;
+            if (b <= a || b <= at) continue;
+            if (a > at) parts[k][0] = at, parts[k][1] = a, k++;
+            at = b;
+        }
+        if (at < end) parts[k][0] = at, parts[k][1] = end, k++;
+    }
+    return collect_in(parts, k, pages);
+}
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
-   whole collection takes) */
-static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
+   whole collection takes) (longshot: and, with a count below 0, outside them: host_collect_outside above) */
+static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    if (n == COLLECT_OUTSIDE_ASK) {
+        *pages = NULL;
+        return COLLECT_OUTSIDE_YES;
+    }
+    if (n < 0) return host_collect_outside(ranges, -(n + 1), pages);
+    return collect_in(ranges, n, pages);
+}
 #else
 static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;

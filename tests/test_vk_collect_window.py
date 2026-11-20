@@ -12,7 +12,9 @@ The fixture runs the two on two threads with stand-ins for the host's marks, and
 collection's window: just after the collection took the marks, and as it is about to mark the captured page again. The
 collection stays there until the capture has scanned or waits for it (collect_mu's stand-in notes a capture that finds
 it held), so neither run depends on timing. Each time the capture must hold the captured page written before it began
-and leave its mark cleared; the page outside the captured ranges is stamped by the collection and not captured.
+and leave its mark cleared; the page outside the captured ranges is stamped by the collection and not captured. A third
+run has the collection read only outside the captured ranges (RX_VK_COLLECT_ONCE, the host's form with a count below 0):
+the same, the captured page's mark left to the capture.
 
 python -I -B tests/test_vk_collect_window.py [--cxx g++]
 """
@@ -96,6 +98,17 @@ int64_t host_collect_written(uint32_t** pages) {
     return n;
 }
 int64_t host_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t** pages) {
+    if (n < 0) {   // (the collection outside ranges, RX_VK_COLLECT_ONCE: every page but the one range given, the captured one)
+        CHECK(n == -2);
+        uint32_t *below = nullptr, *above = nullptr;
+        int64_t k = take_marks(0, ranges[0][0] >> kPageShift, &below);
+        const int64_t m = take_marks(ranges[0][1] >> kPageShift, kTestPages, &above);
+        for (int64_t i = 0; i < m; i++) below[k++] = above[i];
+        std::free(above);
+        *pages = below;
+        if (enter == kAfterTake) hold_window();   // (every mark it reads taken)
+        return k;
+    }
     CHECK(n == 1);
     return take_marks(ranges[0][0] >> kPageShift, (ranges[0][1] + 4095) >> kPageShift, pages);
 }
@@ -128,7 +141,17 @@ void stamp_page(uint64_t p, uint32_t g) {
     if (p < kTestPages) stamped[p] = g;
 }
 const std::vector<std::pair<uint64_t, uint64_t>> captured{{8 << kPageShift, 16 << kPageShift}};   // (pages 8-15)
-const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() { return captured; }
+const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged(uint64_t* version = nullptr) {
+    if (version) *version = 1;
+    return captured;
+}
+bool once = false;   // (RX_VK_COLLECT_ONCE: the collection leaves the captured ranges to the captures)
+bool collect_once_on() { return once; }
+const std::vector<std::pair<uint64_t, uint64_t>>& collect_skip_ranges(const std::vector<std::pair<uint64_t, uint64_t>>& owned,
+                                                                      uint64_t) {
+    return owned;   // (no pool with a write-back shadow: every captured range left out)
+}
+void logf(const char*, ...) {}
 void cap_view_bump() {}
 void shadow_written_collected(const uint32_t*, int64_t) {}
 uint32_t early_check_collect_begin() { return 0; }   // (RX_VK_LOG_EARLY_CHECK off)
@@ -178,6 +201,8 @@ void run(Enter e, const char* when) {
 int main() {
     run(kAfterTake, "just after the collection took the marks");
     run(kAtRemark, "as the collection marked the captured page again");
+    once = true;   // (the collection outside the captured ranges: the capture's page is never in its window)
+    run(kAfterTake, "just after the collection outside the captured ranges took the marks");
     std::printf("PASS: the capture holds the page the collection was marking again, at both ends of the window\n");
     return 0;
 }

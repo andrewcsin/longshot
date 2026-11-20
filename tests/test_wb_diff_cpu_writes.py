@@ -7,6 +7,9 @@ game's conditions read, counted to last frame's value again, stayed cleared). Th
 - every host->gpu_write in gpu/vk is guest_cpu_write's own, or marked "shadows hear of" with a guest_cpu_wrote after it
 - guest_cpu_write writes and reports; guest_cpu_wrote reports into the replay's list, which shadows_forget_written reads
 - memory_collect_written reports every page it collects (the only report of the game's writes with RX_VK_CAPTURE=0)
+- the collection that leaves the captures' ranges to the captures (RX_VK_COLLECT_ONCE) still scans every pool that has a
+  shadow, and leaves out only ranges whose reports no shadow reads: the reports reach only an imported pool with a shadow,
+  a shadow made later knows no page, and the list of what is left out is built again whenever a shadow is made or freed
 - the in-stream clear (NOP_CLEAR_BUF) and the report words write through guest_cpu_write
 - a written binding given the guest buffer of a mirrored pool forgets its pages (shadow_forget)
 
@@ -66,6 +69,31 @@ class ShadowReports(unittest.TestCase):
     def test_the_collection_reports_every_page(self):
         collect = body(self.memory, "void memory_collect_written(")
         self.assertRegex(collect, r"shadow_written_collected\(pages, n\)")
+
+    def test_the_collection_scans_every_pool_with_a_shadow(self):
+        # (what is left out of the scan: the captures' ranges less the pools with a shadow, and nothing the list does not hold)
+        collect = body(self.memory, "void memory_collect_written(")
+        self.assertIn("const auto& skip = collect_skip_ranges(ranges, owned_ver);", collect)
+        self.assertIn("reinterpret_cast<const uint64_t(*)[2]>(skip.data()), -(int)skip.size() - 1, &pages)", collect)
+        self.assertEqual(collect.count("host->collect_written_in("), 1)   # (one scan outside: of the list above)
+        self.assertIn("host->mark_written(q, 4096)", collect)   # (a shadowed pool's page found: its mark back, for the next capture)
+        skip = body(self.memory, "const std::vector<std::pair<uint64_t, uint64_t>>& collect_skip_ranges(")
+        self.assertIn("std::lock_guard lk(pools_mu);", skip)
+        self.assertIn("for (const auto& [lo, p] : imported)", skip)
+        self.assertIn("if (p.shadow) shadowed.push_back({p.lo, p.hi});", skip)
+        self.assertIn("built_shadows == shadow_ver", skip)
+        # (a report reaches a shadow only through the imported pool its page is in, and only when that pool has one)
+        forget = body(self.memory, "void shadows_forget_written(")
+        self.assertIn("auto it = imported.upper_bound(a);", forget)
+        self.assertIn("if (!p->shadow) continue;", forget)
+        # (a shadow made after a page went unreported knows no page: it reads guest memory before it compares)
+        make = body(self.memory, "bool shadow_make(Pool& p) {")
+        self.assertIn("p.shadow_known.assign((size_t)((n >> kPageShift) + 63) / 64, 0);", make)
+        self.assertIn("shadow_ver++;", make)
+        self.assertIn("shadow_ver++;", body(self.memory, "void shadow_free(Pool& p) {"))
+        # (and nothing else gives a pool a shadow or takes it)
+        self.assertEqual(len(re.findall(r"\bp\.shadow = VK_NULL_HANDLE,", self.memory)), 1)
+        self.assertEqual(len(re.findall(r"create_device_buffer\([^;]*p\.shadow, p\.shadow_alloc\)", self.memory)), 1)
 
     def test_a_written_binding_past_the_mirror_forgets_its_pages(self):
         bind = body(self.memory, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {")

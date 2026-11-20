@@ -1,0 +1,417 @@
+"""The libm entry hooks (host/oot_libm.c): the switch, the NaN rewrite, the MXCSR map, check mode, and the splice.
+
+The maths themselves are compared to the game by longshot-dev/libm-rewrite-tools/prove.py. Here the vendored
+functions are stubs, so the wrapper can be checked without a game. python -I -B tests/test_libm_hooks.py
+"""
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nx2"))
+import kit  # noqa: E402,F401
+import a64_lift  # noqa: E402
+import entry_hooks  # noqa: E402
+
+HOS = r'''
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+typedef struct Ctx {
+    uint64_t x[32];
+    uint8_t n, z, c, v;
+    uint64_t vreg[32][2];
+    uint64_t fpcr, fpsr;
+} Ctx;
+typedef void (*A64Fn)(Ctx *);
+#define A64_NOESC
+#define WINDOW 0x400000ull
+extern uint8_t *A64_MEM;
+#define GP(a) ((void *)(A64_MEM + (uint64_t)(a)))
+static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    return a < WINDOW && n <= WINDOW - a ? GP(a) : (void *)0;
+}
+void written(const void *p, size_t n);
+#define HOS_WRITTEN(p, n) written((p), (n))
+void hos_log(const char *fmt, ...);
+#define ENTRY_HOOK_SYM_FN(sym) int entry_sym_##sym(Ctx *c, A64Fn fn)
+'''
+
+FIXTURE = r'''
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <xmmintrin.h>
+#include "hos.h"
+
+uint8_t mem[WINDOW];
+uint8_t *A64_MEM = mem;
+int stub_calls;
+unsigned saw_mxcsr;
+int writes;
+int reentered;
+
+void written(const void *p, size_t n) { (void)p; (void)n; writes++; }
+static char logs[2048];
+void hos_log(const char *fmt, ...) {
+    size_t n = strlen(logs);
+    va_list ap;
+    va_start(ap, fmt);
+    if (n + 1 < sizeof logs) vsnprintf(logs + n, sizeof logs - n, fmt, ap);
+    va_end(ap);
+    n = strlen(logs);
+    if (n + 3 < sizeof logs) memcpy(logs + n, " | ", 4);
+}
+
+static float f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint32_t u32(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
+float libm_or_sinf(float x) {
+    stub_calls++;
+    saw_mxcsr = _mm_getcsr();
+    /* 1.0 makes an x86 NaN the wrapper must turn into the Arm default.
+       0x7fc00001 is already a NaN: the stub's own NaN must pass through. */
+    if (u32(x) == 0x3f800000u || u32(x) == 0x7fc00001u) return f32(0xffc00000u);
+    return x;
+}
+float libm_or_cosf(float x) { stub_calls++; return x; }
+float libm_or_expf(float x) { stub_calls++; return x; }
+float libm_or_exp2f(float x) { stub_calls++; return x; }
+float libm_or_logf(float x) { stub_calls++; return x; }
+float libm_or_log2f(float x) { stub_calls++; return x; }
+float libm_mu_log10f(float x) { stub_calls++; return x; }
+float libm_mu_acosf(float x) { stub_calls++; return x; }
+float libm_or_powf(float a, float b) {
+    stub_calls++; saw_mxcsr = _mm_getcsr();
+    uint32_t ua = u32(a), ub = u32(b);
+    if (ua == 0xbf800000u && ub == 0x3fc00000u) return f32(0xffc00000u); /* made-up NaN */
+    if ((ua & 0x7fffffffu) > 0x7f800000u || (ub & 0x7fffffffu) > 0x7f800000u)
+        return f32(0x7fc00123u);
+    return f32(ua ^ ub);
+}
+float libm_mu_fmodf(float a, float b) {
+    stub_calls++;
+    uint32_t ua = u32(a), ub = u32(b);
+    if (ua == 0x3f800000u && ub == 0x40000000u) return f32(0xffc00000u);
+    if ((ua & 0x7fffffffu) > 0x7f800000u || (ub & 0x7fffffffu) > 0x7f800000u)
+        return f32(0xffc00000u);
+    return f32(ua ^ ub);
+}
+float libm_mu_atan2f(float y, float x) {
+    stub_calls++;
+    uint32_t uy = u32(y), ux = u32(x);
+    if ((uy & 0x7fffffffu) > 0x7f800000u || (ux & 0x7fffffffu) > 0x7f800000u)
+        return f32(0xffc00000u);
+    if (uy == 0x8069524fu) return f32(0xffc00000u); /* made-up NaN; the sign must stay */
+    return f32(uy ^ (ux >> 16));
+}
+void libm_or_sincosf(float x, float *s, float *c) {
+    (void)x; stub_calls++; *s = f32(0x3f800000u); *c = f32(0x40000000u);
+}
+double libm_mu_acos(double x) {
+    stub_calls++;
+    if (x == 2.0) { uint64_t n = 0xfff8000000000000ULL; double d; memcpy(&d, &n, 8); return d; }
+    return x;
+}
+
+#include "oot_libm.c"
+
+static void lifted_zero(Ctx *c) { c->vreg[0][0] = 0; c->fpsr = 0x20; }
+static void lifted_same(Ctx *c) { /* leave the registers; the native result is not stored yet */ c->fpsr = 3; }
+static int depth;
+static void lifted_reenter(Ctx *c) {
+    if (depth++ > 2) { reentered = -2; return; }
+    reentered = entry_sym_sinf(c, lifted_reenter);
+    c->vreg[0][0] = 0x42;
+}
+static void lifted_sincos(Ctx *c) {
+    uint32_t z = 0x11;
+    memcpy(GP(c->x[0]), &z, 4);
+    memcpy(GP(c->x[1]), &z, 4);
+}
+
+static Ctx ctx;
+static unsigned c_s0;
+static unsigned long long c_v0;
+static unsigned c_v1;
+
+static void dump(int ret) {
+    printf("ret=%d\ncalls=%d\nmxcsr=%x\ns0=%x\nv0=%llx\nv1=%x\nwrites=%d\nreentered=%d\nlog=%s",
+           ret, stub_calls, saw_mxcsr, (unsigned)c_s0, (unsigned long long)c_v0, (unsigned)c_v1,
+           writes, reentered, logs);
+}
+
+static void finish(int ret) {
+    c_s0 = (unsigned)ctx.vreg[0][0];
+    c_v0 = ctx.vreg[0][0];
+    c_v1 = (unsigned)ctx.vreg[1][0];
+    dump(ret);
+}
+
+int main(int argc, char **argv) {
+    const char *which = argc > 1 ? argv[1] : "";
+    _mm_setcsr(0x1F80u);
+    memset(&ctx, 0, sizeof ctx);
+    ctx.vreg[0][0] = 0x40000000ull; /* 2.0 */
+    int ret = 0;
+    if (!strcmp(which, "off")) ret = entry_sym_sinf(&ctx, lifted_zero);
+    else if (!strcmp(which, "on")) ret = entry_sym_sinf(&ctx, lifted_zero);
+    else if (!strcmp(which, "nan")) { ctx.vreg[0][0] = 0x3f800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "nan-in")) { ctx.vreg[0][0] = 0x7fc00001ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "fz-rp")) { ctx.fpcr = 0x01000000ull | (1ull << 22); ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "rm")) { ctx.fpcr = 2ull << 22; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "rz")) { ctx.fpcr = 3ull << 22; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "pow")) {
+        ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "pow-quiet")) {
+        /* quiet first, signalling second: the add arm returns the quieted second */
+        ctx.vreg[0][0] = 0x7fecd745ull; ctx.vreg[1][0] = 0x7f9b07fcull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "pow-keep")) {
+        /* signalling NaN base, finite exponent: x*x, so the stub's bits stay */
+        ctx.vreg[0][0] = 0xffad344bull; ctx.vreg[1][0] = 0x4b71368full;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "pow-invalid")) {
+        ctx.vreg[0][0] = 0xbf800000ull; ctx.vreg[1][0] = 0x3fc00000ull;
+        ret = entry_sym_powf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "fmod-quiet")) {
+        ctx.vreg[0][0] = 0x7fecd745ull; ctx.vreg[1][0] = 0x7f9b07fcull;
+        ret = entry_sym_fmodf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "fmod-invalid")) {
+        ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
+        ret = entry_sym_fmodf(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "atan2")) {
+        ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
+        ret = entry_sym_atan2f(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "atan2-quiet")) {
+        ctx.vreg[0][0] = 0x7fecd745ull; ctx.vreg[1][0] = 0x7f9b07fcull;
+        ret = entry_sym_atan2f(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "atan2-made")) {
+        ctx.vreg[0][0] = 0x8069524full; ctx.vreg[1][0] = 0x005d1289ull;
+        ret = entry_sym_atan2f(&ctx, lifted_zero);
+    }
+    else if (!strcmp(which, "acos")) { ctx.vreg[0][0] = 0x4000000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
+    else if (!strcmp(which, "check-diff")) ret = entry_sym_sinf(&ctx, lifted_zero);
+    else if (!strcmp(which, "check-flag")) ret = entry_sym_sinf(&ctx, lifted_same);
+    else if (!strcmp(which, "reenter")) ret = entry_sym_sinf(&ctx, lifted_reenter);
+    else if (!strcmp(which, "sincos")) {
+        ctx.x[0] = 0x1000; ctx.x[1] = 0x1004;
+        ret = entry_sym_sincosf(&ctx, lifted_sincos);
+        uint32_t s = 0, co = 0;
+        memcpy(&s, mem + 0x1000, 4); memcpy(&co, mem + 0x1004, 4);
+        c_s0 = s; c_v1 = co;
+    }
+    else if (!strcmp(which, "sincos-check")) {
+        ctx.x[0] = 0x1000; ctx.x[1] = 0x1004;
+        ret = entry_sym_sincosf(&ctx, lifted_sincos);
+        uint32_t s = 0, co = 0;
+        memcpy(&s, mem + 0x1000, 4); memcpy(&co, mem + 0x1004, 4);
+        c_s0 = s; c_v1 = co;
+    }
+    else if (!strcmp(which, "sincos-bad")) {
+        ctx.x[0] = WINDOW; ctx.x[1] = 0x1004;
+        ret = entry_sym_sincosf(&ctx, lifted_sincos);
+    }
+    else { fprintf(stderr, "unknown %s\n", which); return 2; }
+    if (strcmp(which, "sincos") && strcmp(which, "sincos-check")) finish(ret);
+    else dump(ret);
+    unsigned after = _mm_getcsr();
+    printf("\nrestored=%x\n", after);
+    return 0;
+}
+'''
+
+
+def fail(msg):
+    raise SystemExit("FAIL: " + msg)
+
+
+def splice():
+    got = entry_hooks.hooks()
+    for sym in ("sinf", "cosf", "sincosf", "powf", "expf", "exp2f", "logf", "log2f", "log10f",
+                "fmodf", "atan2f", "acos", "acosf"):
+        if got.get(sym) != 0:
+            fail("%s missing from the entry hooks" % sym)
+        if sym not in entry_hooks.fn_form:
+            fail("%s is not an ENTRY_HOOK_SYM_FN" % sym)
+    if got.get("memset") != 8 or got.get("memcmp") != 16:
+        fail("libc size gates changed")
+    text = entry_hooks.line("sinf", 0, 0x85751760)
+    if "entry_sym_sinf(c, f_85751760)" not in text or "A64Fn" not in text:
+        fail("sinf splice: " + text)
+    plain = entry_hooks.line("memcpy")
+    if "f_" in plain or "A64Fn" in plain:
+        fail("memcpy splice changed: " + plain)
+
+    class Mod:
+        def __init__(self):
+            self.name, self.base = "sdk", 0x85000000
+
+    class Img:
+        def __init__(self):
+            self.sdk = Mod()
+            self.modules = [self.sdk]
+            self.entries = {0x85751760}
+            self.hooks = {}
+            self.exports = {"sinf": (self.sdk, {"value": 0x751760, "type": "func"})}
+
+    lifter = a64_lift.Lifter(Img())
+    found = entry_hooks.add(lifter, lifter.img)
+    if found.get("sinf") != 0x85751760:
+        fail("sinf was not recorded: %r" % found)
+    line = lifter.entry_hooks[0x85751760]
+    if "f_85751760" not in line:
+        fail("recorded line: " + line)
+    if 0x85751760 not in lifter.no_local:
+        fail("sinf was not kept in the context")
+    print("PASS: splice")
+
+
+def parse(text):
+    out = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k] = v
+    return out
+
+
+def run_case(exe, name, env):
+    e = os.environ.copy()
+    e.pop("HOS_NATIVE_LIBM", None)
+    e.update(env)
+    r = subprocess.run([str(exe), name], env=e, capture_output=True, text=True)
+    if r.returncode != 0:
+        fail("%s exit %s\n%s" % (name, r.returncode, r.stderr))
+    return parse(r.stdout)
+
+
+def wrapper(exe):
+    off = run_case(exe, "off", {})
+    if off["ret"] != "0" or off["calls"] != "0" or off["s0"] != "40000000":
+        fail("off: " + str(off))
+    off0 = run_case(exe, "off", {"HOS_NATIVE_LIBM": "0"})
+    if off0["ret"] != "0" or off0["calls"] != "0":
+        fail("zero is not off: " + str(off0))
+
+    on = run_case(exe, "on", {"HOS_NATIVE_LIBM": "1"})
+    if on["ret"] != "1" or on["calls"] != "1" or on["s0"] != "40000000" or on["v0"] != "40000000":
+        fail("on passthrough: " + str(on))
+    if on["restored"] != "1f80":
+        fail("MXCSR not restored: " + on["restored"])
+    if "host maths on" not in on["log"]:
+        fail("no on log: " + on["log"])
+
+    nan = run_case(exe, "nan", {"HOS_NATIVE_LIBM": "1"})
+    if nan["s0"] != "7fc00000" or nan["ret"] != "1":
+        fail("NaN sign: " + str(nan))
+    nan_in = run_case(exe, "nan-in", {"HOS_NATIVE_LIBM": "1"})
+    if nan_in["s0"] != "ffc00000":
+        fail("a NaN input was rewritten: " + str(nan_in))
+
+    fz = run_case(exe, "fz-rp", {"HOS_NATIVE_LIBM": "1"})
+    if fz["mxcsr"] != "dfc0":
+        fail("FZ and round-up MXCSR %s" % fz["mxcsr"])
+    rm = run_case(exe, "rm", {"HOS_NATIVE_LIBM": "1"})
+    if rm["mxcsr"] != "3f80":
+        fail("round-down MXCSR %s" % rm["mxcsr"])
+    rz = run_case(exe, "rz", {"HOS_NATIVE_LIBM": "1"})
+    if rz["mxcsr"] != "7f80":
+        fail("round-toward-zero MXCSR %s" % rz["mxcsr"])
+
+    powf = run_case(exe, "pow", {"HOS_NATIVE_LIBM": "1"})
+    # 0x3f800000 xor 0x40000000
+    if powf["s0"] != "7f800000" or powf["v1"] != "40000000":
+        fail("powf args: " + str(powf))
+    pq = run_case(exe, "pow-quiet", {"HOS_NATIVE_LIBM": "1"})
+    if pq["s0"] != "7fdb07fc":
+        fail("powf quieted the wrong NaN: " + str(pq))
+    pk = run_case(exe, "pow-keep", {"HOS_NATIVE_LIBM": "1"})
+    if pk["s0"] != "7fc00123":
+        fail("powf rewrote an x*x NaN: " + str(pk))
+    pi = run_case(exe, "pow-invalid", {"HOS_NATIVE_LIBM": "1"})
+    if pi["s0"] != "7fc00000":
+        fail("powf invalid NaN: " + str(pi))
+    fq = run_case(exe, "fmod-quiet", {"HOS_NATIVE_LIBM": "1"})
+    if fq["s0"] != "7fdb07fc":
+        fail("fmodf quieted the wrong NaN: " + str(fq))
+    fi = run_case(exe, "fmod-invalid", {"HOS_NATIVE_LIBM": "1"})
+    if fi["s0"] != "7fc00000":
+        fail("fmodf invalid NaN: " + str(fi))
+    atan = run_case(exe, "atan2", {"HOS_NATIVE_LIBM": "1"})
+    # both lanes were read and y is the first argument
+    if atan["s0"] != "3f804000":
+        fail("atan2f args: " + str(atan))
+    aq = run_case(exe, "atan2-quiet", {"HOS_NATIVE_LIBM": "1"})
+    if aq["s0"] != "7fdb07fc":
+        fail("atan2f quieted the wrong NaN: " + str(aq))
+    am = run_case(exe, "atan2-made", {"HOS_NATIVE_LIBM": "1"})
+    if am["s0"] != "ffc00000":
+        fail("atan2f rewrote a made-up NaN: " + str(am))
+
+    acos = run_case(exe, "acos", {"HOS_NATIVE_LIBM": "1"})
+    if acos["v0"] != "7ff8000000000000":
+        fail("acos NaN: " + str(acos))
+
+    diff = run_case(exe, "check-diff", {"HOS_NATIVE_LIBM": "check"})
+    if diff["ret"] != "1" or diff["s0"] != "0" or "result differs" not in diff["log"]:
+        fail("check diff: " + str(diff))
+    if "check" not in diff["log"]:
+        fail("check log: " + diff["log"])
+
+    flag = run_case(exe, "check-flag", {"HOS_NATIVE_LIBM": "Check"})
+    # lifted_same leaves s0 as the input 2.0, which is what the stub returns, and sets FPSR
+    if flag["ret"] != "1" or flag["s0"] != "40000000" or "result differs" in flag["log"] or "FPSR" not in flag["log"]:
+        fail("check flags: " + str(flag))
+
+    re = run_case(exe, "reenter", {"HOS_NATIVE_LIBM": "check"})
+    if re["ret"] != "1" or re["reentered"] != "0" or re["calls"] != "1" or re["s0"] != "42":
+        fail("reenter: " + str(re))
+
+    sc = run_case(exe, "sincos", {"HOS_NATIVE_LIBM": "1"})
+    if sc["ret"] != "1" or sc["s0"] != "3f800000" or sc["v1"] != "40000000" or sc["writes"] != "2":
+        fail("sincos: " + str(sc))
+    bad = run_case(exe, "sincos-bad", {"HOS_NATIVE_LIBM": "1"})
+    if bad["ret"] != "0" or bad["writes"] != "0" or bad["calls"] != "0":
+        fail("sincos bad pointer: " + str(bad))
+    scc = run_case(exe, "sincos-check", {"HOS_NATIVE_LIBM": "c"})
+    if scc["ret"] != "1" or scc["s0"] != "11" or scc["writes"] != "0" or "sincosf result differs" not in scc["log"]:
+        fail("sincos check: " + str(scc))
+    print("PASS: wrapper")
+
+
+def main():
+    splice()
+    import tempfile
+    cc = os.environ.get("CC") or r"C:\Repos\OoT-Modding\build-hookshot\builder\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe"
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        (td / "hos.h").write_text(HOS, encoding="utf-8")
+        # Beside the stand-in hos.h: a quoted include looks in the including file's folder first.
+        (td / "oot_libm.c").write_text((ROOT / "host" / "oot_libm.c").read_text(encoding="utf-8"), encoding="utf-8")
+        (td / "fixture.c").write_text(FIXTURE, encoding="utf-8")
+        exe = td / "libm_hooks.exe"
+        env_h = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
+        cmd = [cc, "-std=c11", "-O2", "-Wall", "-Werror", "-include", env_h, "-I", str(td),
+               str(td / "fixture.c"), "-o", str(exe)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            fail("compile\n" + r.stderr)
+        wrapper(exe)
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

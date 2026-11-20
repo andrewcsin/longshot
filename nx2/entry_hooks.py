@@ -4,6 +4,9 @@
 ENTRY_HOOK_SYM_FROM(sym, min) is the same hook called only when x2, the size argument, is min or more; the spliced line
 tests it, so a smaller call stays in the lifted code at the cost of one compare.
 
+ENTRY_HOOK_SYM_FN(sym) is the same hook with the lifted function passed in, so the hook can run it (a check mode) and
+still return 1. The spliced line is `entry_sym_<sym>(c, f_<address>)`.
+
 An HLE(sym) function replaces the SDK's definition of sym: its address becomes a tail call to the host and the guest code
 there is not lifted. An ENTRY_HOOK_SYM(sym) hook runs first and may decline: `int entry_sym_<sym>(Ctx *c)` returns 1 when
 it did the call (the function returns at once, x0 is the result) and 0 to run the lifted function as usual. host/nn_libc.c's
@@ -31,20 +34,29 @@ import a64_lift
 HOST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "host")
 # (the module whose definitions are hooked: the SDK's. A game module defining a symbol of the same name keeps its own)
 MODULE = "sdk"
-# ENTRY_HOOK_SYM(sym), or ENTRY_HOOK_SYM_FROM(sym, min): called only when x2 (the size) is min or more, tested in the line
-HOOK_RE = re.compile(r"^ENTRY_HOOK_SYM(?:\((\w+)\)|_FROM\((\w+),\s*(\d+)\))", re.M)
+# ENTRY_HOOK_SYM(sym), ENTRY_HOOK_SYM_FROM(sym, min), or ENTRY_HOOK_SYM_FN(sym) (the lifted function is passed in)
+HOOK_RE = re.compile(r"^ENTRY_HOOK_SYM_FN\((\w+)\)|^ENTRY_HOOK_SYM_FROM\((\w+),\s*(\d+)\)|^ENTRY_HOOK_SYM\((\w+)\)", re.M)
 
 _installed = False
+fn_form = set()   # symbols whose splice passes the lifted function (ENTRY_HOOK_SYM_FN)
 
 
 def hooks(host=HOST):
     """{symbol: the smallest size (x2) the hook is called for, 0 for any} of the hooks host/*.c defines"""
-    out = {}
+    global fn_form
+    out, fns = {}, set()
     for f in sorted(os.listdir(host)):
         if f.endswith(".c"):
             with open(os.path.join(host, f), encoding="utf-8", errors="replace") as fh:
-                for plain, sym, least in HOOK_RE.findall(fh.read()):
-                    out[plain or sym] = int(least) if sym else 0
+                for fn, frm, least, plain in HOOK_RE.findall(fh.read()):
+                    if fn:
+                        out[fn] = 0
+                        fns.add(fn)
+                    elif frm:
+                        out[frm] = int(least)
+                    elif plain:
+                        out[plain] = 0
+    fn_form = fns
     return out
 
 
@@ -53,9 +65,13 @@ def hooked_symbols(host=HOST):
     return sorted(s if not n else "%s>=%d" % (s, n) for s, n in hooks(host).items())
 
 
-def line(sym, least=0):
+def line(sym, least=0, fn_addr=None):
     """The C a hooked function starts with. With a size gate the call is made only from it on (x2 >= least): the smaller
-    calls go on into the lifted function at the cost of one compare"""
+    calls go on into the lifted function at the cost of one compare. fn_addr passes that lifted function in
+    (ENTRY_HOOK_SYM_FN), so the hook can run it."""
+    if fn_addr is not None:
+        return ("    { extern int entry_sym_%s(Ctx *A64_NOESC, A64Fn); if (entry_sym_%s(c, f_%08x)) return; }   "
+                "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, sym, fn_addr, sym))
     gate = "c->x[2] >= %dULL && " % least if least else ""
     return ("    { extern int entry_sym_%s(Ctx *A64_NOESC); if (%sentry_sym_%s(c)) return; }   "
             "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, gate, sym, sym))
@@ -83,7 +99,7 @@ def add(lifter, img, host=HOST):
         elif addr not in lifter.entries:
             notes.append("%s: %#x is no entry of the lift" % (sym, addr))
         else:
-            table[addr] = line(sym, least)
+            table[addr] = line(sym, least, addr if sym in fn_form else None)
             lifter.no_local.add(addr)
             found[sym] = addr
     print("entry hooks: %d of %d (%s)%s" % (

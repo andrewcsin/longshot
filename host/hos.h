@@ -48,6 +48,9 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 /* ENTRY_HOOK_SYM_FROM(sym, min) { ... }: the same, called only when x2 (the size argument) is min or more: the spliced line
    tests it, so smaller calls stay in the lifted code without a call (the hook declines them too) */
 #define ENTRY_HOOK_SYM_FROM(sym, min) int entry_sym_##sym(Ctx *c)
+/* ENTRY_HOOK_SYM_FN(sym) { ... }: the same, and the spliced line passes the lifted function (nx2/entry_hooks.py),
+   so the hook can run it and still say it handled the call. int entry_sym_<sym>(Ctx *c, A64Fn fn). */
+#define ENTRY_HOOK_SYM_FN(sym) int entry_sym_##sym(Ctx *c, A64Fn fn)
 /* SPLICE_AFTER(0x0xxxxxxx, "text") { ... }: runs inside the lifted guest function at that address, right after the
    first line of its lifted C that contains the text (a game patch in the middle of a function: c holds the guest
    registers there). build.py splices the call in and stops the build if the text is not found. One per function. */

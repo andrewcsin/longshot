@@ -1963,6 +1963,30 @@ def main():
         jobs += zstd_jobs(cc, target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
+    # libm: Arm optimized-routines 23.01 and musl 1.2.5, the functions host/oot_libm.c answers (host/libm/PROVENANCE.md).
+    # Their own flags, the ones the offline compare used: -march=x86-64-v3 even when the rest of the host is
+    # -march=native, and contraction on. The header bytes are part of the object key, so an edit rebuilds them.
+    if host_srcs:
+        libm_dir = os.path.join(HOST, "libm")
+        or_dir = os.path.join(libm_dir, "or")
+        mu_dir = os.path.join(libm_dir, "musl")
+        or_hdr = b"".join(open(p, "rb").read() for p in (
+            os.path.join(libm_dir, "prefix_or.h"), os.path.join(or_dir, "math_config.h"), os.path.join(or_dir, "sincosf.h")))
+        mu_hdr = b"".join(open(p, "rb").read() for p in (
+            os.path.join(libm_dir, "prefix_musl.h"), os.path.join(mu_dir, "libm.h")))
+        libm_cpu = ["-O2", "-g0", "-march=x86-64-v3", "-ffp-contract=on", "-fno-builtin", "-Wno-everything"]
+        or_fl = target() + libm_cpu + ["-DHAVE_FAST_ROUND=1", "-DHAVE_FAST_LROUND=1", "-DUSE_GLIBC_ABI=0",
+                                       "-I" + or_dir, "-include", os.path.join(libm_dir, "prefix_or.h")]
+        mu_fl = target() + libm_cpu + ["-std=c99", "-fno-strict-aliasing", "-frounding-math",
+                                      "-fexcess-precision=standard", "-I" + mu_dir,
+                                      "-include", os.path.join(libm_dir, "prefix_musl.h")]
+        for name in ("sinf", "cosf", "sincosf", "sincosf_data", "powf", "powf_log2_data", "expf", "exp2f",
+                     "exp2f_data", "logf", "logf_data", "log2f", "log2f_data", "math_errf"):
+            src = os.path.join(or_dir, name + ".c")
+            jobs.append((cc, src, os.path.join(obj_dir, "libm_or_" + name + ".o"), or_fl, or_hdr))
+        for name in ("fmodf", "log10f", "acos", "acosf", "atan2f", "atanf"):
+            src = os.path.join(mu_dir, name + ".c")
+            jobs.append((cc, src, os.path.join(obj_dir, "libm_mu_" + name + ".o"), mu_fl, mu_hdr))
     # the Vulkan back end, a DLL of its own (the only renderer): CPM cache, LONGSHOT_*_HEADERS, or system includes
     vk_jobs = []
     vk_headers, spirv_headers, vma_headers = vulkan_headers()

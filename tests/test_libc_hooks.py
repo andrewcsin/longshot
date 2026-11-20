@@ -115,8 +115,12 @@ class Splice(unittest.TestCase):
         self.lifter.discover()
 
     def test_the_hooks_host_defines(self):
-        self.assertEqual(entry_hooks.hooks(), HOOKS)
-        self.assertEqual(entry_hooks.hooked_symbols(), ["memcmp>=16", "memcpy", "memmove", "memset>=8", "strcmp", "strlen"])
+        """The six libc hooks stay, with their size gates. Another host file may add hooks of its own."""
+        got = entry_hooks.hooks()
+        for sym, least in HOOKS.items():
+            self.assertEqual(got.get(sym), least, sym)
+        libc = [s for s in entry_hooks.hooked_symbols() if s.split(">=")[0] in HOOKS]
+        self.assertEqual(libc, ["memcmp>=16", "memcpy", "memmove", "memset>=8", "strcmp", "strlen"])
 
     def test_a_gated_line(self):
         """memset under 8 bytes stays in the lifted code: the size is tested in the line, before any call"""

@@ -22,7 +22,7 @@ import { compareVersions, openRegistry, parseVersion, portalUpload, registryLoca
 
 export const PUBLISH_DIR = path.join(".longshot", "publish");
 
-const UNSAFE = (p) => p === "hooks.unsafe" || p === "exefs" || p.startsWith("memory.");
+const UNSAFE = (p) => p === "hooks.unsafe" || p === "exefs" || p === "native" || p.startsWith("memory.");
 const RISK = new Map(schema.permissions.map((p) => [p.name, p.risk]));
 // a licence a mod built into the game may carry (GPL-compatible; SPDX ids)
 const GPL_COMPATIBLE = /^(GPL-[23]\.0(-only|-or-later)?|LGPL-(2\.1|3\.0)(-only|-or-later)?|AGPL-3\.0(-only|-or-later)?|MIT|ISC|BSD-[23]-Clause|Apache-2\.0|MPL-2\.0|Zlib|CC0-1\.0|Unlicense|0BSD)$/;
@@ -40,9 +40,9 @@ export function reviewOf(manifest, files, previous) {
   if (files.some((f) => f.split("/")[0] === "romfs") || perms.includes("romfs.provide"))
     why.push("it carries replacement game files (romfs/ or romfs.provide): a person approves every release");
   const unsafe = perms.filter(UNSAFE);
-  if (unsafe.length || files.some((f) => /^(exefs|cheats)\//.test(f)) || manifest.sites)
+  if (unsafe.length || files.some((f) => /^(exefs|cheats|native)\//.test(f)) || manifest.sites)
     why.push(`it is unsafe (${[...unsafe, ...(manifest.sites ? ["sites"] : []),
-      ...(files.some((f) => /^exefs\//.test(f)) ? ["exefs/"] : []), ...(files.some((f) => /^cheats\//.test(f)) ? ["cheats/"] : [])]
+      ...["exefs", "cheats", "native"].filter((d) => files.some((f) => f.startsWith(d + "/"))).map((d) => d + "/")]
       .join(", ")}): a person approves every release`);
   if (previous) {
     const before = new Set([...(previous.permissions ?? []), ...(previous.optionalPermissions ?? [])]);

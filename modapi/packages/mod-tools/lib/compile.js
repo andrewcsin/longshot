@@ -401,6 +401,10 @@ export function tscEmit(modDir, tsc, { rootDir, include = [], files = [], exclud
     };
     if (!declarations)
       compilerOptions.types = [];   // (types do not change the output, and the mod's may not be installed)
+    else if (options.typeRoots === undefined)
+      // (the mod's "types" are looked for from the config's folder, this temporary one: from the mod's node_modules
+      //  instead, where npm install put them; without them guard()'s const would be declared any, not a function)
+      compilerOptions.typeRoots = [posix(path.join(modDir, "node_modules")), posix(path.join(modDir, "node_modules", "@types"))];
     // TSX: the game's own JSX runtime, longshot/ui/jsx-runtime (spec 11.2), unless the tsconfig.json says otherwise
     if (options.jsx === undefined)
       compilerOptions.jsx = "react-jsx";

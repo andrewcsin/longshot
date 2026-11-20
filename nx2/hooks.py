@@ -1056,12 +1056,16 @@ def install():
         return
     _installed = True
     import a64_lift
-    # (the mark is on the class, not only this module: a second copy of this module (a test or a tool that loads a lift
-    # module by its path, importlib) installing again would wrap the wrappers, and every hook and vslot table would be
-    # written twice)
-    if getattr(a64_lift.Lifter, "_hooks_installed", False):
-        return
-    a64_lift.Lifter._hooks_installed = True
+    # (each method is wrapped once: a wrapper carries __hooks_wrapped__, and one already in place is left. install() may run
+    # again over a method put back (the checks swap in their own emit and run it with _installed reset), and must then wrap
+    # that one, but never wrap its own wrapper a second time: the vslot table would be appended once a call)
+    if not getattr(a64_lift.Lifter.emit_function, "__hooks_wrapped__", False):
+        _wrap_emit(a64_lift)
+    if not getattr(a64_lift.Lifter._write_table, "__hooks_wrapped__", False):
+        _wrap_write_table(a64_lift)
+
+
+def _wrap_emit(a64_lift):
     base_emit_function = a64_lift.Lifter.emit_function
 
     def emit_function(self, e, texts):
@@ -1074,7 +1078,11 @@ def install():
             text = wrap_return(text, e, hook)
         return text, refs
 
+    emit_function.__hooks_wrapped__ = True
     a64_lift.Lifter.emit_function = emit_function
+
+
+def _wrap_write_table(a64_lift):
     base_write_table = a64_lift.Lifter._write_table
 
     def write_table(self, out_dir):
@@ -1084,6 +1092,7 @@ def install():
             with open(os.path.join(out_dir, "a64_table.c"), "a", newline="\n") as f:
                 f.write(extra)
 
+    write_table.__hooks_wrapped__ = True
     a64_lift.Lifter._write_table = write_table
 
 

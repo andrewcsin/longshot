@@ -49,9 +49,13 @@ static int64_t hos_now_ns(void) {
     if (late_hints) hos_frame_state_note(late_hints);
     return now;
 }
-static void hos_log(const char *line) { assert(strstr(line, "could not create")); ++log_calls; }
+static void hos_log(const char *line) { if (strstr(line, "could not create")) ++log_calls; }
 static void hos_slow_frame_present(void) {}
 static void hos_ab_present(void) { ++ab_presents_called; }
+static void hos_ab_end(void) {}
+static void hos_log_flush(void) {}
+void hos_fs_wait_writes(void) {}
+void hos_crash_clean_end(void) {}
 static int option(int id) {
     assert(id == 1);
     return toggle_during_cut ? option_calls++ % 2 : insert_open;
@@ -74,7 +78,28 @@ static void sample(int64_t at, int insert, unsigned flags) {
 }
 
 int main(int argc, char **argv) {
-    (void)argv;
+    if (argc > 1 && !strcmp(argv[1], "close") && hos_frame_state_enabled()) {
+        for (int i = 0; i < 67; ++i) sample(100 + i * 10, 0, HOS_FRAME_PLAY);
+        hos_close_finish();
+        FILE *readback = fopen(getenv("HOS_FRAME_STATE_TRACE"), "rb");
+        assert(readback);
+        int lines = 0;
+        for (int ch; (ch = fgetc(readback)) != EOF;) lines += ch == '\n';
+        fclose(readback);
+        if (lines != 68) {
+            fprintf(stderr, "expected 67 rows before process exit, saw %d\n", lines - 1);
+            return 1;
+        }
+        sample(1000, 0, HOS_FRAME_PLAY);
+        hos_close_finish();
+        assert(presents_called == 68 && ab_presents_called == 68);
+        _Exit(0);  /* like the Windows stop worker: no implicit stdio flush */
+    }
+    if (argc > 1 && (!strcmp(argv[1], "close-before-first") || !strcmp(argv[1], "close"))) {
+        hos_close_finish();
+        sample(100, 0, HOS_FRAME_PLAY);
+        _Exit(0);
+    }
     if (argc > 1) {
         sample(100, 0, 0);
         assert(presents_called == 1 && clock_calls == 0 && log_calls == 1);
@@ -158,6 +183,7 @@ def main():
     menu = read("host/oot_menu.c")
     if "static uint64_t frame_state_evidence;" not in backend:
         raise SystemExit("FAIL: host present has no opt-in frame-state sampler")
+    close = block(read("host/hos_relaunch.c"), "void hos_close_finish(void) {")
     producer = between(backend, "static uint64_t frame_state_evidence;", "void rx_nvn_present(")
     present = block(backend, "void rx_nvn_present(")
     assert menu.count("note_game_menu(screen);") == 2, "the guest hook must feed Windows and Linux"
@@ -174,7 +200,7 @@ def main():
         source = root / "frame_state_test.c"
         binary = root / ("frame_state_test.exe" if os.name == "nt" else "frame_state_test")
         trace = root / "state.csv"
-        source.write_text("\n".join((STUBS, producer, present, block(menu, "static void note_game_menu("), EXERCISE)),
+        source.write_text("\n".join((STUBS, producer, present, close, block(menu, "static void note_game_menu("), EXERCISE)),
                           encoding="utf-8")
         subprocess.run([args.cxx, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"),
                         str(source), "-o", str(binary)], check=True)
@@ -189,6 +215,19 @@ def main():
         trace.write_bytes(b"preserve an existing capture")
         subprocess.run([str(binary), "occupied"], env=capture_env, check=True)
         assert trace.read_bytes() == b"preserve an existing capture"
+
+        trace.unlink()
+        subprocess.run([str(binary), "close"], env=capture_env, check=True)
+        raw = trace.read_bytes()
+        assert raw.endswith(b"\n"), "the final CSV row is incomplete"
+        final = list(csv.reader(raw.decode("utf-8").splitlines()))
+        assert all(len(row) == 10 for row in final), "a CSV row is incomplete"
+        assert [int(row[0]) for row in final[1:]] == list(range(1, 68)), f"expected 67 rows at close, saw {len(final) - 1}"
+        trace.unlink()
+        subprocess.run([str(binary), "close-before-first"], env=capture_env, check=True)
+        assert not trace.exists(), "a late present opened a trace after close"
+        subprocess.run([str(binary), "close"], env=env, check=True)
+        assert not trace.exists(), "capture off created a trace during close"
 
     assert len(rows) == 33
     expected = [

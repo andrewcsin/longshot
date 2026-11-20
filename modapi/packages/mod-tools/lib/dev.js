@@ -4,12 +4,12 @@
 // packFiles: mod.json, src/, assets) into the game's mods folder, as mods/<owner>/<name>/. Nothing is built: the game
 // compiles the TypeScript as it loads it.
 //
-// The reload is the game's own: in dev mode (HOS_MODS_DEV=1) the game watches each folder mod's files every half second
-// and reloads the mod once they have been still for 0.3 s (host/modapi/dev.c; docs/modding/dev.md). So the copy is the
-// signal: only the files that differ are written (each to a dot file first, which the game's walk leaves out, then
-// renamed over the old one), files gone from the mod are removed, and a round that changed nothing writes nothing and
-// reloads nothing. --reload touches mod.json's copy when nothing else changed, which makes the game reload it all the
-// same (the walk compares size and time). The control bridge's mod.reload is not built yet (spec 13).
+// The reload is the game's own, for every player (HOS_MODS_WATCH=0 turns it off): the game watches the mods folder with
+// the system's change notices and reloads a folder mod once its files have been still for 0.3 s (host/modapi/watch.c;
+// docs/modding/dev.md). So the copy is the signal: only the files that differ are written (each to a dot file first,
+// which the game's watch leaves out, then renamed over the old one), files gone from the mod are removed, and a round
+// that changed nothing writes nothing and reloads nothing. --reload touches mod.json's copy when nothing else changed,
+// which makes the game reload it all the same (the watch compares size and time). The control bridge's mod.reload is not built yet (spec 13).
 //
 // The game does not read mod.json again at a reload: a change of its permissions, settings or entry is said here as one
 // that takes a restart. Lines of the game's log that name the mod are printed as they come (logs/longshot_log.txt in the
@@ -194,7 +194,7 @@ export async function devRound({ modDir, dest, types = true, reload = false, pri
   }
   if (r.written.length || r.removed.length) {
     print(`${manifest.id}: copied to ${dest}: ${[...r.written, ...r.removed.map((n) => `-${n}`)].join(", ")}`
-      + " (the game reloads it within a second in dev mode)");
+      + " (the game reloads it within a second: hot reload is on unless HOS_MODS_WATCH=0)");
     const changed = last.manifest ? restartFields(last.manifest, manifest) : [];
     if (changed.length)
       print(`  mod.json's ${changed.join(", ")} changed: the game reads mod.json at its start only, so this takes a `

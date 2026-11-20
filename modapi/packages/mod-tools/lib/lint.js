@@ -31,7 +31,8 @@ const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
 const UNSEEN = new Set(["romfs.read", "save.flags", "content.read", "content.patch", "romfs.provide", "gfx.world",
   "gfx.textures", "gfx.shader", "audio", "session", "memory.read", "memory.write", "hooks.unsafe", "exefs", "net.lan",
   "native"]);   // (native: the mod's native/ code holds it, whatever its script calls; docs/modding/native.md)
-const SHARED_WRITES = ["state.write", "items.grant"];
+// (as host/mod_manifest.c refuses them with "multiplayer": "local": what everyone in a room shares)
+const SHARED_WRITES = ["state.write", "items.grant", "content.add", "actors.spawn"];
 
 // The game's own formats, by their first bytes and by name: a package of a mod outside romfs/ never holds one
 const MAGICS = [

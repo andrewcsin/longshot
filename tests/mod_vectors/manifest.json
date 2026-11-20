@@ -180,7 +180,10 @@
     "settings": [
      {
       "id": "size",
-      "type": "slider"
+      "type": "slider",
+      "label": "Size",
+      "min": 50,
+      "max": 200
      }
     ]
    }
@@ -751,6 +754,1167 @@
     "version": "1.0.0",
     "settings": [
      1
+    ]
+   }
+  },
+  {
+   "name": "the spec's settings (11.5)",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "corner",
+      "type": "choice",
+      "label": "Position",
+      "options": [
+       "Top left",
+       "Top right"
+      ],
+      "default": 0
+     },
+     {
+      "id": "scale",
+      "type": "slider",
+      "label": "Size",
+      "min": 50,
+      "max": 200,
+      "step": 10,
+      "default": 100,
+      "unit": "%"
+     },
+     {
+      "id": "toggleKey",
+      "type": "keybind",
+      "label": "Show or hide",
+      "default": "F6"
+     }
+    ]
+   }
+  },
+  {
+   "name": "every type of setting, with every field",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "show",
+      "type": "toggle",
+      "label": "Show",
+      "help": "Shows the hearts.",
+      "default": true,
+      "scope": "global"
+     },
+     {
+      "id": "corner",
+      "type": "choice",
+      "label": "Corner",
+      "options": [
+       "Left",
+       "Right"
+      ],
+      "default": 1,
+      "scope": "save"
+     },
+     {
+      "id": "opacity",
+      "type": "slider",
+      "label": "Opacity",
+      "min": 0,
+      "max": 1,
+      "step": 0.1,
+      "default": 0.7
+     },
+     {
+      "id": "port",
+      "type": "number",
+      "label": "Port",
+      "min": 1,
+      "max": 65535,
+      "step": 1,
+      "default": 38281,
+      "restart": true
+     },
+     {
+      "id": "server",
+      "type": "text",
+      "label": "Server",
+      "maxLength": 200,
+      "default": "wss://ap.example.org"
+     },
+     {
+      "id": "password",
+      "type": "text",
+      "label": "Password",
+      "secret": true
+     },
+     {
+      "id": "toggle_key",
+      "type": "keybind",
+      "label": "Show or hide",
+      "default": {
+       "key": "F6",
+       "pad": "Minus"
+      }
+     },
+     {
+      "id": "padOnly",
+      "type": "keybind",
+      "label": "Pad only",
+      "default": {
+       "key": null,
+       "pad": "ZL"
+      }
+     },
+     {
+      "id": "tint",
+      "type": "color",
+      "label": "Tint",
+      "default": "#FF8800"
+     }
+    ],
+    "author": "Mooki"
+   }
+  },
+  {
+   "name": "settings with nothing but their id, type and label",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A"
+     },
+     {
+      "id": "b",
+      "type": "number",
+      "label": "B"
+     },
+     {
+      "id": "c",
+      "type": "text",
+      "label": "C"
+     },
+     {
+      "id": "d",
+      "type": "keybind",
+      "label": "D"
+     },
+     {
+      "id": "e",
+      "type": "color",
+      "label": "E"
+     },
+     {
+      "id": "f",
+      "type": "choice",
+      "label": "F",
+      "options": [
+       "one"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's unknown fields are ignored",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "icon": "heart"
+     }
+    ]
+   }
+  },
+  {
+   "name": "settings not an array",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": {
+     "id": "a"
+    }
+   }
+  },
+  {
+   "name": "a setting without an id",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "type": "toggle",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's id with a capital first",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "Size",
+      "type": "toggle",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's id with a dot",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a.b",
+      "type": "toggle",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's id twice",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A"
+     },
+     {
+      "id": "a",
+      "type": "text",
+      "label": "B"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting of an unknown type",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "list",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting without a label",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting's help with a line break",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "help": "one\ntwo"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a setting of an unknown scope",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "scope": "session"
+     }
+    ]
+   }
+  },
+  {
+   "name": "restart that is not a boolean",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "restart": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a toggle's default that is not a boolean",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "default": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "secret on a toggle",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "secret": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "options on a toggle",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "toggle",
+      "label": "A",
+      "options": [
+       "x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice without options",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice with no option",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A",
+      "options": []
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice's option twice",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A",
+      "options": [
+       "x",
+       "x"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice's default past its options",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A",
+      "options": [
+       "x",
+       "y"
+      ],
+      "default": 2
+     }
+    ]
+   }
+  },
+  {
+   "name": "a choice's default by name",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "choice",
+      "label": "A",
+      "options": [
+       "x",
+       "y"
+      ],
+      "default": "y"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider without max",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider whose min is its max",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 5,
+      "max": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider with a step of 0",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 0,
+      "max": 10,
+      "step": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider of more than 10000 steps",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 0,
+      "max": 20000
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider's default off its steps",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 0,
+      "max": 100,
+      "step": 10,
+      "default": 15
+     }
+    ]
+   }
+  },
+  {
+   "name": "a slider's default outside it",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "slider",
+      "label": "A",
+      "min": 0,
+      "max": 100,
+      "default": 101
+     }
+    ]
+   }
+  },
+  {
+   "name": "a number whose default is outside it, given none",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "number",
+      "label": "A",
+      "min": 5,
+      "max": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a number whose zero is outside it",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "number",
+      "label": "A",
+      "max": -1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a unit too long",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "number",
+      "label": "A",
+      "unit": "metres a second squared"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a text's default longer than its maxLength",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "text",
+      "label": "A",
+      "maxLength": 3,
+      "default": "abcd"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a text's maxLength past 4096",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "text",
+      "label": "A",
+      "maxLength": 5000
+     }
+    ]
+   }
+  },
+  {
+   "name": "a keybind's default that is not a key",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "keybind",
+      "label": "A",
+      "default": "Ctrl+K"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a keybind's pad that is not a button",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "keybind",
+      "label": "A",
+      "default": {
+       "pad": "Start"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "a keybind's default with another field",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "keybind",
+      "label": "A",
+      "default": {
+       "key": "K",
+       "mouse": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "a color that is not #rrggbb",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "a",
+      "type": "color",
+      "label": "A",
+      "default": "orange"
+     }
+    ]
+   }
+  },
+  {
+   "name": "more than 64 settings",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "s0",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s1",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s2",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s3",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s4",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s5",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s6",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s7",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s8",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s9",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s10",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s11",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s12",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s13",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s14",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s15",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s16",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s17",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s18",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s19",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s20",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s21",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s22",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s23",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s24",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s25",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s26",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s27",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s28",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s29",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s30",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s31",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s32",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s33",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s34",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s35",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s36",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s37",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s38",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s39",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s40",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s41",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s42",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s43",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s44",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s45",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s46",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s47",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s48",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s49",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s50",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s51",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s52",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s53",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s54",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s55",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s56",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s57",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s58",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s59",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s60",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s61",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s62",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s63",
+      "type": "toggle",
+      "label": "S"
+     },
+     {
+      "id": "s64",
+      "type": "toggle",
+      "label": "S"
+     }
+    ]
+   }
+  },
+  {
+   "name": "an empty author",
+   "valid": false,
+   "field": "author",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "author": ""
+   }
+  },
+  {
+   "name": "an author that is not a string",
+   "valid": false,
+   "field": "author",
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.0.0",
+    "author": [
+     "a",
+     "b"
     ]
    }
   },

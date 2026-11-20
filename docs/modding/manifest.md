@@ -89,6 +89,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 |---|---|---|---|---|
 | `id` | string | yes | | The mod's id, `owner/name` ([Ids](#ids)) |
 | `name` | string | yes | | The name players see: 1 to 128 bytes, no control characters |
+| `author` | string | no | none | Who made it, as the Mods tab shows it: 1 to 128 bytes, no control characters |
 | `version` | string | yes | | This release's version, `major.minor.patch` ([Versions](#versions)) |
 | `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |
 | `api` | string | with `runtime` or `sites` | none | The Modding API version the mod was written for, `major.minor` (`"0.3"`) |
@@ -102,7 +103,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"input.controller"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off |
 | `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
-| `settings` | array of objects | no | `[]` | Declared settings. Each must be an object; their own fields are described with the settings page |
+| `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
 | `sites` | array | no | none | Unsafe build-time hooks. Their contents are checked by the hook reader |
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |

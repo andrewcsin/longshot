@@ -235,7 +235,9 @@ def fake_checks(tmp):
     (d / "content.js").write_text(CONTENT_JS, encoding="utf-8")
     (d / "main.js").write_text(MAIN_JS % word, encoding="utf-8")
     names = ["PlayerStatus.Life", "", "a", "ab", "abc", "abcd", "abcde", "Flag.ü", word + ".Opened"]
-    r = subprocess.run([node, str(ROOT / "tests/mod_gameflags_fake.mjs"), str(ROOT), str(d), *names], capture_output=True,
+    # (the fake game's SourceTextModule needs --experimental-vm-modules, as bin/longshot-mod.js passes it)
+    r = subprocess.run([node, "--experimental-vm-modules", "--disable-warning=ExperimentalWarning",
+                        str(ROOT / "tests/mod_gameflags_fake.mjs"), str(ROOT), str(d), *names], capture_output=True,
                        text=True, encoding="utf-8", timeout=120)
     check(r.returncode == 0, "the fake game's run failed:\n%s%s" % (r.stdout, r.stderr))
     lines = r.stdout.splitlines()

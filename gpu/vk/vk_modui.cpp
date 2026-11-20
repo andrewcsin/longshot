@@ -4,7 +4,12 @@
 // Each present, modui_tick takes the host's newest snapshot (MkwVkHost.ui_snapshot: a pointer, the host's until the next call)
 // and, while a window has the focus and the menu is closed, its input: the keys (taken from the window's queue before the menu
 // reads it), the controller (its D-pad and the buttons A and B are bound to, as the menu answers them: vk_menu_keys.h), the
-// mouse (released by the window while a mod window has the focus, as the menu has it released) and typed text. modui_draw
+// mouse (released by the window while a mod window has the focus, as the menu has it released: the menu tells the window for
+// both, vk_menu.cpp) and typed text. A window has the focus only when its mod asked (mount's focus: true) or the player
+// clicked it; a click outside every window gives the input back to the game, the window staying open. A click on a window
+// while none has the focus reaches the renderer because the window's thread knows where the windows are (WM_APP + 13,
+// MKWVK_UI_RECT_MSG: post_rects). Closing a window (its close box, Esc, the controller's back) hides it here at once; the
+// host marks it closed when the event reaches it, and the mod hears `close` after, as a notice it cannot refuse. modui_draw
 // then lays the surfaces out (modui_layout.h) in the 1920x1080 virtual space scaled to the window, ultrawide-aware, and
 // draws them with the menu's own look (vk_ui.h). The input acts on what was last drawn (the controls' places, as the menu's
 // mouse does: vk_menu_hit.h). What the player does is posted back (MkwVkHost.ui_post) for the mod's next frame; the renderer
@@ -31,7 +36,7 @@
 #include "modui_layout.h"
 
 namespace mkwvk {
-HWND app_window();   // (vk_main.cpp: the mouse let go while a window has the focus, WM_APP + 8)
+HWND app_window();   // (vk_main.cpp: the windows' places for its thread, WM_APP + 13)
 
 namespace {
 using modui::Rect;
@@ -55,7 +60,8 @@ std::unordered_map<uint64_t, float> scroll_px;   // (a Scroll's or a List's offs
 std::unordered_map<uint64_t, int> tab_sel;       // (a Tabs' tab when the mod does not say)
 std::unordered_map<uint64_t, std::pair<float, float>> layout_sent;   // (the size last posted to an onLayout node)
 std::vector<std::string> window_order;           // (back to front)
-std::unordered_map<std::string, uint64_t> window_opened;   // (each window's opening last seen: a new one takes the focus)
+std::unordered_map<std::string, uint64_t> window_opened;   // (each window's opening last seen: a new one comes to the front)
+std::unordered_map<std::string, int> cascade_slot;         // (each window's place among the cascade's, from its first opening)
 std::unordered_set<std::string> closing;         // (closed by the player: hidden until the host's snapshot hides it)
 std::string focus_win;                           // (the window with the focus: "" none)
 uint64_t focus_node = 0;                         // (the focused control's key; 0: choose one at the next drawing)
@@ -66,7 +72,6 @@ bool editing = false, listening = false;
 uint64_t edit_key = 0;
 std::string edit_text, edit_was;
 size_t caret = 0;
-bool released = false;                           // (the mouse let go of for a mod window)
 int64_t edit_keys_until = 0;                     // (the Enter or Esc that ended an edit: its queued press can come a frame
                                                  // later, and would open the field again or close the window. As the menu)
 
@@ -89,7 +94,13 @@ struct Scrollable {
     float most;       // (the furthest it scrolls, virtual px: what it holds past its view)
 };
 std::vector<Scrollable> scrollables;   // (the focused window's: the wheel's)
-Rect close_box;                        // (the focused window's close box, pixels)
+struct DrawnWindow {
+    std::string wk;
+    modui::WindowFrame px;   // (its frame, title bar, close box and body as drawn, pixels)
+};
+std::vector<DrawnWindow> drawn;        // (every window drawn, back to front: the mouse's clicks find them there)
+float drawn_w = 0, drawn_h = 0;        // (the picture they were drawn on, pixels)
+std::vector<int64_t> rects_told;       // (the windows' places last told to the window's thread: post_rects)
 bool settings_focused = false;         // (the focusables are the settings page's, drawn focused: modui_settings_input)
 float drawn_scale = 1;                 // (pixels per virtual px, as last drawn)
 
@@ -121,7 +132,7 @@ void set_focus(uint64_t key, int item, const std::string& fkey) {
 void adopt() {
     by_key.clear();
     for (uint32_t i = 0; i < snap->nnodes; i++) by_key[key_of((int)i)] = (int)i;
-    // the windows: a new opening of one that takes the focus brings it to the front with the focus
+    // the windows: a new opening brings one to the front, with the focus only when its mod asked (mount's focus: true)
     std::vector<std::string> present;
     for (uint32_t i = 0; i < snap->nsurfaces; i++) {
         const MkwVkUiSurface& s = snap->surfaces[i];
@@ -134,6 +145,15 @@ void adopt() {
             closing.erase(wk);
             window_order.erase(std::remove(window_order.begin(), window_order.end(), wk), window_order.end());
             window_order.push_back(wk);
+            if (!cascade_slot.count(wk)) {   // (the first free place of the cascade's, kept while it is mounted)
+                int slot = 0;
+                for (bool used = true; used && slot < modui::kCascadeSlots;) {
+                    used = false;
+                    for (const auto& c : cascade_slot) used = used || c.second == slot;
+                    if (used) slot++;
+                }
+                cascade_slot[wk] = slot < modui::kCascadeSlots ? slot : (int)(cascade_slot.size() % modui::kCascadeSlots);
+            }
             if (s.focus) {
                 if (focus_win != wk) set_focus(0, -1, "");
                 focus_win = wk, focus_node = 0;
@@ -144,6 +164,7 @@ void adopt() {
     window_order.erase(std::remove_if(window_order.begin(), window_order.end(), gone), window_order.end());
     for (auto it = window_opened.begin(); it != window_opened.end();) it = gone(it->first) ? window_opened.erase(it) : std::next(it);
     for (auto it = closing.begin(); it != closing.end();) it = gone(*it) ? closing.erase(it) : std::next(it);
+    for (auto it = cascade_slot.begin(); it != cascade_slot.end();) it = gone(it->first) ? cascade_slot.erase(it) : std::next(it);
     // the renderer's state of nodes no longer in the snapshot: let go, so it never grows past the mods' nodes
     for (auto it = scroll_px.begin(); it != scroll_px.end();) it = by_key.count(it->first) ? std::next(it) : scroll_px.erase(it);
     for (auto it = tab_sel.begin(); it != tab_sel.end();) it = by_key.count(it->first) ? std::next(it) : tab_sel.erase(it);
@@ -158,14 +179,6 @@ const MkwVkUiSurface* window_surface(const std::string& wk) {
     return nullptr;
 }
 
-/// The front window that takes the focus, after wk lost it ("" none)
-std::string next_focus() {
-    for (auto it = window_order.rbegin(); it != window_order.rend(); ++it) {
-        const MkwVkUiSurface* s = window_surface(*it);
-        if (s && s->focus && !closing.count(*it)) return *it;
-    }
-    return "";
-}
 
 // ---- text: the menu's fonts, mod text never translated ----
 
@@ -770,20 +783,51 @@ void focus_to(const Focusable& f) {
     }
 }
 
-void close_window(const std::string& wk) {
-    const MkwVkUiSurface* s = window_surface(wk);
-    if (!s) return;
+/// wk given the input ("" none: the game has it back), brought to the front
+void focus_window(const std::string& wk) {
+    if (wk == focus_win) return;
     if (editing) end_edit(false);
     listening = false;
+    set_focus(0, -1, "");
+    focus_win = wk;
+    if (wk.empty()) return;
+    window_order.erase(std::remove(window_order.begin(), window_order.end(), wk), window_order.end());
+    window_order.push_back(wk);
+}
+
+/// The player closed wk (its close box, Esc, the controller's back): hidden here at once, whatever the mod does, and the
+/// input back to the game; the host hides it too when the event reaches it, then the mod hears it (a notice)
+void close_window(const std::string& wk) {
+    const MkwVkUiSurface* s = window_surface(wk);
+    if (!s || closing.count(wk)) return;
+    if (wk == focus_win) focus_window("");
     post((uint64_t)snap->mods[s->mod].serial << 32 | snap->nodes[s->root].id, MKWVK_UI_EVENT_CLOSE);
     closing.insert(wk);
-    set_focus(0, -1, "");
-    focus_win = next_focus();
+}
+
+/// The windows' places told to the window's thread when they changed (MKWVK_UI_RECT_MSG): where a click while no menu has
+/// the mouse is the renderer's. None while the menu is open (it has every click then) or nothing is drawn
+void post_rects(bool menu_open) {
+    std::vector<int64_t> now;
+    if (!menu_open && drawn_w > 0 && drawn_h > 0)
+        for (auto it = drawn.rbegin(); it != drawn.rend() && now.size() < MKWVK_UI_RECTS; ++it) {
+            if (closing.count(it->wk)) continue;
+            const Rect& r = it->px.frame;
+            const auto fx = [&](float v) { return (int)std::clamp(v / drawn_w * 65535.0f, 0.0f, 65535.0f); };
+            const auto fy = [&](float v) { return (int)std::clamp(v / drawn_h * 65535.0f, 0.0f, 65535.0f); };
+            now.push_back(MKWVK_UI_RECT_PACK(fx(r.x), fy(r.y), fx(r.x + r.w), fy(r.y + r.h)));
+        }
+    if (now == rects_told || !app_window()) return;
+    rects_told = now;
+    if (now.empty()) PostMessageA(app_window(), MKWVK_UI_RECT_MSG, 0, 0);
+    for (size_t i = 0; i < now.size(); i++)
+        PostMessageA(app_window(), MKWVK_UI_RECT_MSG, (WPARAM)(i | now.size() << 8), (LPARAM)now[i]);
 }
 
 }  // namespace
 
 bool modui_captures_input() { return captures.load(std::memory_order_relaxed); }
+bool modui_window_focused() { return snap && !focus_win.empty(); }
 bool modui_owns_text() { return text_owned.load(std::memory_order_relaxed); }
 
 bool modui_shown() {
@@ -806,28 +850,53 @@ void modui_tick() {
         if (snap_serial) {   // (the mods' UI gone, after one: nothing of it kept, so the next snapshot is adopted afresh)
             snap_serial = 0;
             by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
-            window_order.clear(), window_opened.clear(), closing.clear();
+            window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear();
             focus_win.clear(), focus_node = 0, focus_item = -1, focus_fkey.clear();
         }
-        if (released) {   // (the mouse given back to the game, as when the last window lost the focus)
-            if (app_window()) PostMessageA(app_window(), WM_APP + 8, (WPARAM)0, 0);
-            released = false;
-        }
+        drawn.clear();
+        post_rects(false);   // (no window for the window's thread to hand a click to; the mouse goes back with captures)
         return;
     }
     // (a snapshot of moved World points only has the last one's trees: the same nodes at the same indexes)
     if (snap->layout != snap_serial) snap_serial = snap->layout, adopt();
-    if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) {
-        set_focus(0, -1, "");
-        focus_win = next_focus();
-    }
+    if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) focus_window("");
     const bool menu_open = menu_is_open();
-    const bool want = !focus_win.empty() && !menu_open;
-    captures.store(want, std::memory_order_relaxed);
-    {   // (the mouse let go of while a mod window has the input; the menu does the same while it is open: host/display.c)
-        if (want != released && app_window() && !menu_open) PostMessageA(app_window(), WM_APP + 8, (WPARAM)want, 0);
-        if (want != released) released = want;
+    post_rects(menu_open);
+    if (menu_open) {   // (the menu has every input, and the mouse: a window keeps its focus for after)
+        captures.store(false, std::memory_order_relaxed);
+        if (editing) end_edit(false);
+        listening = false;
+        return;
     }
+    // the mouse, first: a click on a window gives it the input (its close box closes it, focused or not), and one outside
+    // every window gives the input back to the game (the windows stay open). A window without the focus gets its clicks
+    // only: the window's thread hands them here by the places post_rects told it, the game keeps the rest
+    MkwVkPointer ptr{};
+    int mx = -1, my = -1;
+    bool pointer = false, click_taken = false;
+    if (host->pointer && (!focus_win.empty() || !drawn.empty()) && host->pointer(&ptr)) {
+        pointer = true;
+        menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
+        if (ptr.pressed & (HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE)) {
+            std::vector<modui::WindowFrame> frames;
+            for (const DrawnWindow& w : drawn) frames.push_back(w.px);
+            int part = modui::kOutside;
+            const int at = modui::window_at(frames, (float)mx, (float)my, &part);
+            const std::string wk = at >= 0 ? drawn[(size_t)at].wk : "";
+            if (at < 0 || closing.count(wk)) {
+                focus_window("");
+                click_taken = true;
+            } else if (part == modui::kClose && (ptr.pressed & HOS_MOUSE_LEFT)) {
+                close_window(wk);
+                click_taken = true;
+            } else if (wk != focus_win) {
+                focus_window(wk);
+                click_taken = true;
+            }
+        }
+    }
+    const bool want = !focus_win.empty();
+    captures.store(want, std::memory_order_relaxed);
     if (!want) {
         if (editing) end_edit(false);
         listening = false;
@@ -894,19 +963,13 @@ void modui_tick() {
         }
         return;
     }
-    // the mouse: over a control focuses it, a click activates it (a Slider's track sets it), the wheel scrolls
-    MkwVkPointer ptr{};
-    int mx = -1, my = -1;
-    if (host->pointer && host->pointer(&ptr)) {
-        menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
+    // the mouse in the focused window: over a control focuses it, a click activates it (a Slider's track sets it), a right
+    // click closes the window (as back), the wheel scrolls
+    if (pointer && !click_taken) {   // (the click that gave it the focus: nothing more; its controls are drawn next)
         static int last_x = -1, last_y = -1;
         const bool moved = mx != last_x || my != last_y;
         last_x = mx, last_y = my;
         auto inside = [&](const Rect& r) { return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h; };
-        if ((ptr.pressed & HOS_MOUSE_LEFT) && inside(close_box)) {
-            close_window(focus_win);
-            return;
-        }
         for (const Focusable& f : focusables)
             if (inside(f.hit)) {
                 if (moved || ptr.pressed) focus_to(f);
@@ -942,20 +1005,16 @@ void modui_tick() {
         close_window(focus_win);
         return;
     }
-    if (pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) {   // (the next window that takes the focus)
+    if (pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) {   // (the next window open: the player is in the mods' windows)
         std::vector<std::string> can;
-        for (const std::string& wk : window_order) {
-            const MkwVkUiSurface* sf = window_surface(wk);
-            if (sf && sf->focus && !closing.count(wk)) can.push_back(wk);
-        }
+        for (const std::string& wk : window_order)
+            if (window_surface(wk) && !closing.count(wk)) can.push_back(wk);
+        // (in a fixed order, their cascade places: the front one changes with each move, so it is no order to move in)
+        std::stable_sort(can.begin(), can.end(), [](const std::string& a, const std::string& b) { return cascade_slot[a] < cascade_slot[b]; });
         if (can.size() > 1) {
             auto it = std::find(can.begin(), can.end(), focus_win);
             const size_t at = it == can.end() ? 0 : (size_t)(it - can.begin());
-            const std::string next = can[(at + (pad(HOS_PAD_RSHOULDER) ? 1 : can.size() - 1)) % can.size()];
-            set_focus(0, -1, "");
-            focus_win = next;
-            window_order.erase(std::remove(window_order.begin(), window_order.end(), next), window_order.end());
-            window_order.push_back(next);
+            focus_window(can[(at + (pad(HOS_PAD_RSHOULDER) ? 1 : can.size() - 1)) % can.size()]);
         }
         return;
     }
@@ -1062,8 +1121,8 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
     // the windows, back to front: a frame with the game's title bar (the mod's name, never the mod's own), its body scrolling
     focusables.clear(), scrollables.clear();
     settings_focused = false;   // (a settings page drawn focused after this, by the menu, takes them: modui_draw_settings)
-    close_box = Rect{};
-    int cascade = 0;
+    drawn.clear();
+    drawn_w = c.w, drawn_h = c.h;
     for (const std::string& wk : window_order) {
         const MkwVkUiSurface* sf = window_surface(wk);
         if (!sf || closing.count(wk)) continue;
@@ -1074,9 +1133,11 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         float cw = 0, ch = 0;
         lay.measure(sf->root, w, -1, &cw, &ch);
         const float body_h = std::min(most_h - modui::kTitleBar, (root.flags & MKWVK_UI_FLAG_HAS_HEIGHT) ? root.height : ch);
-        const float x = scr.v.x + (scr.v.w - w) * 0.5f + 40.0f * (float)cascade, y = scr.v.y + (scr.v.h - body_h - modui::kTitleBar) * 0.5f + 40.0f * (float)cascade;
-        cascade = (cascade + 1) % 6;
-        const Rect frame{x, y, w, modui::kTitleBar + body_h}, body{x, y + modui::kTitleBar, w, body_h};
+        // (its place: its cascade place, from when it opened, never its place in the order, so a click does not move it)
+        const auto slot = cascade_slot.find(wk);
+        const modui::WindowFrame vf = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
+        const Rect frame = vf.frame, body = vf.body;
+        drawn.push_back(DrawnWindow{wk, modui::scaled(vf, scr.scale, scr.ox, scr.oy)});   // (the mouse's: modui_tick)
         float& sc = scroll_px[rkey];
         sc = std::clamp(sc, 0.0f, std::max(0.0f, ch - body_h));
         const bool focused = wk == focus_win && !menu_open;
@@ -1104,8 +1165,6 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         const float xo = cb * 0.28f;
         c.d->AddLine(ImVec2(ca.x + xo, ca.y + xo), ImVec2(cbx.x - xo, cbx.y - xo), ui::kBannerInk, std::max(1.0f, 2 * s));
         c.d->AddLine(ImVec2(cbx.x - xo, ca.y + xo), ImVec2(ca.x + xo, cbx.y - xo), ui::kBannerInk, std::max(1.0f, 2 * s));
-        if (focused) close_box = Rect{ca.x, ca.y, cb, cb};
-        if (!focused) c.d->AddRectFilled(fa, fb, ui::rgba(0, 0, 0, 70));   // (a window without the input sits back)
         // the body
         lay.place(sf->root, Rect{body.x, body.y - sc, w, std::max(ch, body_h)}, body);
         draw_node(wd, sf->root, ui::kInk, false);
@@ -1116,7 +1175,10 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             c.d->AddRectFilled(ImVec2(fb.x - 6 * s, bp.y), ImVec2(fb.x - 2 * s, bp.y + bp.h), ui::rgba(0, 0, 0, 140), 2 * s);
             c.d->AddRectFilled(ImVec2(fb.x - 6 * s, y0), ImVec2(fb.x - 2 * s, y1), ui::kAccent, 2 * s);
         }
-        if (!focused) continue;
+        if (!focused) {   // (a window without the input sits back, over its body too: a click gives it the input)
+            c.d->AddRectFilled(fa, fb, ui::rgba(0, 0, 0, 70));
+            continue;
+        }
         // the focus: kept (or found again by its focusKey), else autoFocus, else the first control in reading order
         if (!focusables.empty() && focused_index() < 0) {
             int pick = -1;

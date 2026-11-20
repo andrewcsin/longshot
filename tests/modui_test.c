@@ -154,7 +154,7 @@ int main(void) {
     const MkwVkUiSnapshot *s1 = frame();
     CHECK(s1 && s1->version == MKWVK_UI_SNAPSHOT_VERSION && s1->nsurfaces == 1 && s1->nmods == 1);
     CHECK(s1->surfaces[0].kind == MKWVK_UI_SURFACE_WINDOW && !strcmp(s1->surfaces[0].key, "main") &&
-          !strcmp(s1->surfaces[0].title, "Hi") && s1->surfaces[0].focus);
+          !strcmp(s1->surfaces[0].title, "Hi") && !s1->surfaces[0].focus);   /* (no focus unless asked) */
     const MkwVkUiNode *w = &s1->nodes[s1->surfaces[0].root];
     CHECK(w->type == MKWVK_UI_WINDOW && w->id == 1 && (w->flags & MKWVK_UI_FLAG_HAS_WIDTH) && w->width == 600 &&
           (w->events & MKWVK_UI_WANT_CLOSE) && w->parent == -1);
@@ -365,7 +365,8 @@ int main(void) {
         CHECK(s6->surfaces[0].kind == MKWVK_UI_SURFACE_HUD);   /* (the HUD first, then the windows, then the settings) */
     }
 
-    /* ---- events: to the owning mod's sink, in order; a closed window hidden at once ---- */
+    /* ---- events: to the owning mod's sink, in order; a closed window hidden at once, and nothing from it after its close
+       (a submit in it after the close dropped, a second close one notice) ---- */
     modrt_ui_set_event_sink(a, sink, NULL);
     const uint32_t sa = serial_of(s6, "a"), sb = serial_of(s6, "b");
     CHECK(sa && sb && sa != sb);
@@ -378,12 +379,17 @@ int main(void) {
     e.mod = sb, e.node = 5, e.kind = MKWVK_UI_EVENT_PRESS;   /* (b has no sink: dropped) */
     modui_host_post(&e);
     e.mod = sa, e.node = 3, e.kind = MKWVK_UI_EVENT_SUBMIT, e.value_kind = MKWVK_UI_VALUE_TEXT, e.text = "typed", e.text_len = 5;
-    modui_host_post(&e);
+    modui_host_post(&e);   /* (in the window "main", after its close: dropped) */
+    e.node = 1, e.kind = MKWVK_UI_EVENT_CLOSE, e.value_kind = MKWVK_UI_VALUE_NONE, e.text = NULL, e.text_len = 0;
+    modui_host_post(&e);   /* (closed again: one notice) */
+    e.node = 99, e.kind = MKWVK_UI_EVENT_SUBMIT, e.value_kind = MKWVK_UI_VALUE_TEXT, e.text = "typed", e.text_len = 5;
+    modui_host_post(&e);   /* (a node in no window: as it came) */
     modui_frame_begin();
     CHECK(sink_calls == 1 && ngot == 3);
     CHECK(got[0].node == 20 && got[0].kind == MKWVK_UI_EVENT_CHANGE && got[0].a == 7);
     CHECK(got[1].node == 1 && got[1].kind == MKWVK_UI_EVENT_CLOSE);
-    CHECK(got[2].kind == MKWVK_UI_EVENT_SUBMIT && !strcmp(got_text[2], "typed") && !strcmp(modui_event_name(got[2].kind), "submit"));
+    CHECK(got[2].node == 99 && got[2].kind == MKWVK_UI_EVENT_SUBMIT && !strcmp(got_text[2], "typed") &&
+          !strcmp(modui_event_name(got[2].kind), "submit"));
     const MkwVkUiSnapshot *s7 = frame();
     CHECK(windows6 == 3 && surfaces(s7, MKWVK_UI_SURFACE_WINDOW) == windows6 - 1);
     for (uint32_t i = 0; i < s7->nsurfaces; i++) CHECK(!(s7->surfaces[i].key && !strcmp(s7->surfaces[i].key, "main")));

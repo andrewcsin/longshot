@@ -56,14 +56,17 @@ The renderer posts events as the player acts; the host hands each mod its own at
 | `change` | Toggle (bool), Choice (the option's index), Slider (number), TextInput (its text, as typed), Keybind (the key's name: `"F6"`, `"A"`, `"Num1"`), List (the item's index, as the selection moves), Tabs (the tab's index) | the value |
 | `submit` | TextInput (`onSubmit`): Enter or the controller's confirm | the text |
 | `focus`, `blur` | inputs with `onFocus` / `onBlur` | null |
-| `close` | a window closed by the player (its close box, Esc, the controller's back) | null |
+| `close` | a window closed by the player (its close box, Esc, the controller's back): a notice, after the fact | null |
 | `layout` | any node with `onLayout`: its laid-out size, when it changes | `{width, height}` (virtual px) |
 
 A node gets an event only when it asked for it (its `on*` prop). The renderer never changes a value itself (the value
 shown is the mod's until it sends another): a Toggle pressed is a `change` with the new value, which the reconciler gives
 to the component, which sets the prop. A text field's text while it is typed into is the one exception: it is shown at
 once and sent as `change` events; Esc puts it back as it was (with a last `change`). A window the player closes is hidden
-by the host at once, whatever the mod does with `close`; mounting it again opens it again.
+by the renderer at once (before any round trip), and the host marks its mount closed when the event reaches it (not in
+the snapshot, and no event of its nodes after the `close`, in the order they came; a second `close` is dropped), whatever
+the mod does with `close`: a mod cannot keep a window open, and mounting it again opens it again. The reconciler marks its
+handle closed before the Window's `onClose` runs.
 
 At most 256 events wait for the next frame, all mods together; more are dropped and the log says how many.
 
@@ -191,7 +194,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 | Surface | Mounted with | Opts | Shown |
 |---|---|---|---|
 | HUD | `["mount", id, "hud", opts]` | `region` (`"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`; default top-left), `anchor` (`"start"`, `"center"`, `"end"`: its place across the region; default the region's side), `margin` (from the screen's edges, default 32) | over the game, under the Insert menu; never takes input |
-| Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default true: it takes the focus when it opens) | floating over the game; the game draws its title bar (its title and the mod's id) and its close box |
+| Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default false; true: it takes the focus each time it opens) | floating over the game; the game draws its title bar (its title and the mod's id) and its close box |
 | World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
@@ -220,12 +223,24 @@ game: it places the root centred above `(fx, fy)` of the picture as the present 
 only those points moved, the snapshot is built again with the same trees (`MkwVkUiSnapshot.layout` unchanged: the
 renderer keeps what it measured); with nothing moved no snapshot is built.
 
-**Windows.** A window takes input only while it has the focus: the newest window opened that takes the focus has it, and
-the shoulder buttons move it between the mod windows that take it. While one has it the game gets no input (the menu's
-option 1), the mouse is let go, and its keys are taken before the menu sees them: Up, Down, Left, Right (and the D-pad)
-move between its controls by their places, Tab and Shift+Tab in reading order, Left and Right change a Choice, a Slider
-or a Toggle, Enter (the button A is bound to) presses, Esc (B's, a right click, the close box) closes it. F1, Insert and the
+**Windows.** A window takes input only while it has the focus, and it has the focus only when the player clicked it or its
+mod mounted it with `focus: true` (it takes it at each opening): opening never takes the input from the game, its menus or
+the title screen. While one has it the game gets no input (option 1), the mouse is let go (`vk_menu.cpp` tells the window's
+thread, WM_APP + 8, for the menu and the mod windows together: one place, so the two never disagree), and its keys are
+taken before the menu sees them: Up, Down, Left, Right (and the D-pad) move between its controls by their places, Tab and
+Shift+Tab in reading order, Left and Right change a Choice, a Slider or a Toggle, Enter (the button A is bound to) presses,
+Esc (B's, a right click on it, the close box) closes it, and the shoulder buttons move the focus between the mod windows
+open. A click outside every window gives the input back to the game (the windows stay open, dimmed). F1, Insert and the
 controller's menu button still open the Insert menu, which is always on top and then has every input.
+
+The mouse (`modui_tick`, before anything else): the windows are drawn where `modui::window_frame` places them (a cascade
+place kept from each window's first opening, so a window brought to the front does not move), and a click is tested with
+`modui::window_at` against them, front first: the close box (the title bar's height square at its right end) closes that
+window whether it has the focus or not, anywhere else on a window gives it the focus, and outside every window takes the
+focus away. While no window has the focus the mouse is the game's (captured in play), so the renderer tells the window's
+thread where the windows are (`MKWVK_UI_RECT_MSG`, WM_APP + 13, `gpu/vk/vk_api.h`: fractions of the window, when they
+change, none while the Insert menu is open); a click there, when the mouse is free, is published to the renderer
+(`host/display.c`, `host/posix/display_sdl.c`) instead of capturing the mouse or reaching the game's own menu.
 
 **The settings page.** `modui_draw_settings` draws a mod's page in an area of the Mods tab, scrolled; `modui_has_settings`
 says whether it has one. **Not wired yet:** the Mods tab is being reworked on its own branch, so the call from its page

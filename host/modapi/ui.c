@@ -1101,7 +1101,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
     /* the opts */
     UiMount want;
     memset(&want, 0, sizeof want);
-    want.node = i, want.surface = (uint8_t)surface, want.focus = 1;
+    want.node = i, want.surface = (uint8_t)surface, want.focus = 0;   /* (a window takes the focus only when asked) */
     char *strs[4] = {NULL, NULL, NULL, NULL};   /* key, title, owner, slot */
     if (opts && opts->type == MOD_JSON_OBJECT)
         for (const ModJson *v = opts->child; v; v = v->next) {
@@ -1410,13 +1410,20 @@ void modui_frame_begin(void) {
                    (unsigned long long)(dropped - told_dropped), MODUI_EVENTS);
         told_dropped = dropped;
     }
-    /* a window the player closed: hidden at once, whatever the mod does with the event */
+    /* a window the player closed: hidden at once, whatever the mod does with the event (it is a notice: a mod cannot keep
+       it open but by opening it again), and no input from it after its close, in the order they came */
     for (int i = 0; i < n; i++) {
-        if (taken[i].e.kind != MKWVK_UI_EVENT_CLOSE) continue;
         ModUi *u = ui_by_serial(taken[i].e.mod);
-        const int32_t node = u ? find(u, taken[i].e.node) : -1;
-        if (node >= 0 && u->nodes[node].mount >= 0 && u->mounts[u->nodes[node].mount].surface == SURF_WINDOW)
-            u->mounts[u->nodes[node].mount].closed = 1, dirty = 1;
+        int32_t node = u ? find(u, taken[i].e.node) : -1;
+        while (node >= 0 && u->nodes[node].parent >= 0) node = u->nodes[node].parent;   /* (its tree's root) */
+        UiMount *mt = node >= 0 && u->nodes[node].mount >= 0 ? &u->mounts[u->nodes[node].mount] : NULL;
+        if (!mt || mt->surface != SURF_WINDOW) continue;
+        if (taken[i].e.kind == MKWVK_UI_EVENT_CLOSE) {
+            if (mt->closed) taken[i].e.kind = 0;   /* (closed already: one notice) */
+            mt->closed = 1, dirty = 1;
+        } else if (mt->closed && taken[i].e.kind != MKWVK_UI_EVENT_LAYOUT) {
+            taken[i].e.kind = 0;   /* (from a window closed by then: dropped) */
+        }
     }
     /* each mod's events, in load order, in the order they came */
     ModUiEvent evs[MODUI_EVENTS];
@@ -1426,7 +1433,7 @@ void modui_frame_begin(void) {
         if (!u || m->stopped || !u->sink) continue;
         int k = 0;
         for (int i = 0; i < n; i++)
-            if (taken[i].e.mod == u->serial) {
+            if (taken[i].e.mod == u->serial && taken[i].e.kind) {
                 const MkwVkUiEvent *e = &taken[i].e;
                 evs[k++] = (ModUiEvent){e->node, e->kind, e->value_kind, e->a, e->b, taken[i].text ? taken[i].text : "",
                                         taken[i].text ? e->text_len : 0};

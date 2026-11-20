@@ -470,6 +470,35 @@ std::vector<Rect> hud_stack(int region, Rect cell, const std::vector<Rect>& size
     return out;
 }
 
+WindowFrame window_frame(const Rect& v, float w, float body_h, int slot) {
+    const float off = 40.0f * (float)std::clamp(slot, 0, kCascadeSlots - 1);
+    const float x = v.x + (v.w - w) * 0.5f + off, y = v.y + (v.h - body_h - kTitleBar) * 0.5f + off;
+    WindowFrame f;
+    f.frame = Rect{x, y, w, kTitleBar + body_h};
+    f.title = Rect{x, y, w, kTitleBar};
+    f.close = Rect{x + w - std::min(w, kTitleBar), y, std::min(w, kTitleBar), kTitleBar};
+    f.body = Rect{x, y + kTitleBar, w, body_h};
+    return f;
+}
+
+static bool inside(const Rect& r, float x, float y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+int window_at(const std::vector<WindowFrame>& frames, float x, float y, int* part) {
+    for (int i = (int)frames.size() - 1; i >= 0; i--) {   // (the front one first: the last drawn)
+        const WindowFrame& f = frames[(size_t)i];
+        if (!inside(f.frame, x, y)) continue;
+        if (part) *part = inside(f.close, x, y) ? kClose : inside(f.title, x, y) ? kTitle : kBody;
+        return i;
+    }
+    if (part) *part = kOutside;
+    return -1;
+}
+
+WindowFrame scaled(const WindowFrame& f, float scale, float ox, float oy) {
+    const auto s = [&](const Rect& r) { return Rect{ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale}; };
+    return WindowFrame{s(f.frame), s(f.title), s(f.close), s(f.body)};
+}
+
 int nav(const std::vector<Rect>& rects, int cur, int dir) {
     if (rects.empty()) return -1;
     if (cur < 0 || cur >= (int)rects.size()) return 0;

@@ -458,15 +458,18 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    load that returns NULL, `modui_tick` returns after it, `modui_shown` is a pointer check, and the menu's record makes no
    ImGui frame for it (`menu_record`). Nothing in `host/modapi/ui.c` is allocated before a mod's first commit (gate 5,
    [parity-gates.md](parity-gates.md)).
-3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** Its keys are taken
-   from the window's queue before the menu reads them (`modui_tick` runs first in `menu_tick`), so Esc closes the window
-   instead of opening the menu; the game sees option 1 set (`MkwVkRenderer.option`) and the mouse is let go
-   (`WM_APP + 8`). F1, Insert and the controller's menu button still open the menu, which then has every input, and draws
-   over the mods' HUD and windows.
+3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top; only the player (a
+   click) or the mod's own `focus: true` gives a window the focus.** Its keys are taken from the window's queue before
+   the menu reads them (`modui_tick` runs first in `menu_tick`), so Esc closes the window instead of opening the menu; the
+   game sees option 1 set (`MkwVkRenderer.option`) and the mouse is let go (`WM_APP + 8`, told by `menu_tick` alone for
+   the menu and the windows). An open window without the focus takes nothing: the game keeps its input, and the window's
+   thread hands the renderer only the clicks on the windows' places (`MKWVK_UI_RECT_MSG`). F1, Insert and the controller's
+   menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
 4. **The renderer never changes a mod's value.** A press, a step of a Choice or a Slider, a Toggle flipped is an event
    (`MkwVkHost.ui_post`) for the mod's next frame; the value shown is the mod's until it sends another. A text field's
    text while it is typed into is the one exception (shown at once, sent as change events), and a window the player
-   closes is hidden by the host at once whatever the mod does.
+   closes is hidden by the renderer at once and by the host when its event arrives, whatever the mod does (its `close`
+   is a notice).
 
 ## Texture packs replace at upload
 

@@ -54,3 +54,31 @@ static inline void hos_pointer_reset(HosPointer *p) {
     p->wheel = 0;
     ReleaseSRWLockExclusive(&p->lock);
 }
+
+/* (longshot) The script mods' windows on the screen (gpu/vk/vk_api.h MKWVK_UI_RECT_MSG, WM_APP + 13, from the renderer's
+   thread): set where the message arrives, read on the window's thread at a click while no menu has the mouse, which is
+   then the renderer's, not a capture's or the game's menu's */
+typedef struct HosUiRects {
+    int64_t r[MKWVK_UI_RECTS];
+    int n;
+} HosUiRects;
+
+static inline void hos_ui_rects_set(HosUiRects *u, uintptr_t wp, intptr_t lp) {
+    const int i = (int)(wp & 0xFF), n = (int)(wp >> 8 & 0xFF);
+    if (i < MKWVK_UI_RECTS) __atomic_store_n(&u->r[i], (int64_t)lp, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->n, n < MKWVK_UI_RECTS ? n : MKWVK_UI_RECTS, __ATOMIC_RELEASE);
+}
+
+/* Whether the point (x, y) of a window w x h (any one unit, the same for both) is on a mod's window */
+static inline int hos_ui_rects_hit(const HosUiRects *u, double x, double y, double w, double h) {
+    if (!(w > 0) || !(h > 0)) return 0;
+    const int n = __atomic_load_n(&u->n, __ATOMIC_ACQUIRE);
+    const double fx = x / w * 65535.0, fy = y / h * 65535.0;
+    for (int i = 0; i < n; i++) {
+        const uint64_t r = (uint64_t)__atomic_load_n(&u->r[i], __ATOMIC_RELAXED);
+        const double x0 = (double)(r & 0xFFFF), y0 = (double)(r >> 16 & 0xFFFF), x1 = (double)(r >> 32 & 0xFFFF),
+                     y1 = (double)(r >> 48 & 0xFFFF);
+        if (fx >= x0 && fx < x1 && fy >= y0 && fy < y1) return 1;
+    }
+    return 0;
+}

@@ -183,6 +183,8 @@ export interface UiMount {
   readonly opts: Readonly<Record<string, unknown>>;
   /** false for a window the player closed. */
   readonly open: boolean;
+  /** A window: whether it has the focus (the player's input: the game gets none meanwhile). */
+  readonly focused: boolean;
 }
 
 /**
@@ -222,8 +224,14 @@ export interface FakeUi {
   focus(target: UiQuery | UiNode): this;
   blur(target: UiQuery | UiNode): this;
   layout(target: UiQuery | UiNode, size: { width: number; height: number }): this;
-  /** The player closes a window: hidden at once; the mod hears `close` next frame. */
+  /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
   close(windowId: string): this;
+  /** The player clicks a window: it has the focus (the player's input) until closed or a click outside. */
+  click(windowId: string): this;
+  /** The player clicks outside every window: the game has its input back; the windows stay open. */
+  clickOutside(): this;
+  /** The id of the window with the focus, or null (the game has the input). */
+  focused(): string | null;
 }
 
 export interface FakeGameOptions {

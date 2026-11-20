@@ -19,6 +19,9 @@ bool modui_shown();
 void modui_draw(ui::Ctx& c, bool menu_open);
 /// A mod window has the focus and the menu is closed: the game gets no input (MkwVkRenderer.option 1). Any thread
 bool modui_captures_input();
+/// A mod window has the focus, the menu open over it or not: the mouse stays let go (menu_tick tells the window). The
+/// thread that presents
+bool modui_window_focused();
 /// A mod window's text field has the keyboard: the menu leaves MkwVkHost.take_text to it
 bool modui_owns_text();
 /// The mod (its manifest id) has a settings page mounted

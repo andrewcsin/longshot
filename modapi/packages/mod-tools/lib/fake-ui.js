@@ -1,7 +1,9 @@
 // The fake game's UI host: a mod's batches of ops (docs/modding/ui-channel.md) applied to a tree a test can read, with
 // the rules and caps of the game's host (host/modapi/ui.c: its element list, props_table, ops and caps), so a batch
 // the game would refuse is refused here too, whole, as a fault. And the player's side: a test presses buttons, changes
-// values and closes windows, and the events reach the mod at its next frame, as the renderer's do.
+// values and closes windows, and the events reach the mod at its next frame, as the renderer's do. A window has the focus
+// (the game's input: gpu/vk/vk_modui.cpp) only when its mod mounted it with focus: true or the test clicks it, as the player;
+// a click outside every window gives the input back to the game.
 //
 // Nothing here comes from the game.
 
@@ -237,6 +239,8 @@ export class FakeUi {
     /** mounts: {node, surface, opts, order, closed} */
     this._mounts = [];
     this._order = 0;
+    /** the window with the focus: its root's node id (0 none) */
+    this._focused = 0;
     /** batches applied and refused */
     this.commits = 0;
     this.refused = [];
@@ -297,6 +301,7 @@ export class FakeUi {
       nodes: new Map([...this._nodes].map(([id, n]) => [id, { ...n, props: { ...n.props }, children: [...n.children] }])),
       mounts: this._mounts.map((m) => ({ ...m, opts: { ...m.opts } })),
       order: this._order,
+      focused: this._focused,
     };
   }
 
@@ -304,6 +309,7 @@ export class FakeUi {
     this._nodes = s.nodes;
     this._mounts = s.mounts;
     this._order = s.order;
+    this._focused = s.focused;
   }
 
   _id(v, what) {
@@ -420,6 +426,18 @@ export class FakeUi {
     this._mounts = this._mounts.filter((m) => m.node !== n.id);
   }
 
+  /** The window that has the focus (the game's input), mounted and open: its id, or null */
+  focused() {
+    const m = this._mounts.find((x) => x.node === this._focused && x.surface === "window" && !x.closed);
+    return m ? m.opts.id : null;
+  }
+
+  /** Whether one of the mod's windows has the focus: the game gets none of the player's input then (vk_replay.cpp
+   *  option 1), its keys reach no action */
+  hasFocusedWindow() {
+    return this.focused() !== null;
+  }
+
   /** Whether one of the mod's windows is mounted and open (a pointer capture applies then: host/modapi/ui.c) */
   hasOpenWindow() {
     return this._mounts.some((m) => m.surface === "window" && !m.closed);
@@ -452,7 +470,7 @@ export class FakeUi {
       + " (mod.json's permissions)");
     const own = { hud: "Hud", window: "Window", settings: "SettingsPage", world: "World", slot: null }[sname];
     refuseIf(SURFACES.has(n.type) && n.type !== own, `a ${n.type} cannot be mounted on "${sname}"`);
-    const want = { node: n.id, surface: sname, opts: {}, focus: true, closed: false };
+    const want = { node: n.id, surface: sname, opts: {}, focus: false, closed: false };
     for (const [k, v] of Object.entries(opts ?? {})) {
       const ok = (sname === "hud" && ((k === "region" && REGION.includes(v)) || (k === "anchor" && ANCHOR.includes(v))
           || (k === "margin" && isNum(v) && v >= 0 && v <= 512)))
@@ -490,7 +508,10 @@ export class FakeUi {
     refuseIf(sname === "world" && others.filter((m) => m.surface === "world").length >= CAPS.worldRoots,
       `a mod may have ${CAPS.worldRoots} World roots`);
     want.order = ++this._order;
+    want.focus = sname === "window" && want.opts.focus === true;
     this._mounts = [...others, want];
+    if (want.focus)   // (it takes the focus as it opens: asked by its mod)
+      this._focused = n.id;
   }
 
   _op_slot(a) {
@@ -533,11 +554,12 @@ export class FakeUi {
     };
   }
 
-  /** The mounts, in the order they were made: {surface, root, id (a window's), opts, open} */
+  /** The mounts, in the order they were made: {surface, root, id (a window's), opts, open, focused} */
   mounts() {
+    const focused = this.focused();
     return this._mounts.slice().sort((a, b) => a.order - b.order)
       .map((m) => ({ surface: m.surface, root: this.node(m.node), id: m.opts.id ?? null, opts: { ...m.opts },
-        open: !m.closed }));
+        open: !m.closed, focused: m.surface === "window" && focused !== null && m.opts.id === focused }));
   }
 
   /** The HUD's roots */
@@ -748,13 +770,33 @@ export class FakeUi {
     return this;
   }
 
-  /** The player closes a window (its close box, Esc): hidden at once, and the mod hears `close` next frame */
+  /** The player closes a window (its close box, Esc, the controller's back): hidden at once, whatever the mod does, the
+   *  game has the input back, and the mod hears `close` next frame (a notice) */
   close(windowId) {
     const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === windowId);
     if (!m)
       throw new Error(`no window "${windowId}" is mounted`);
+    if (m.closed)
+      throw new Error(`the window "${windowId}" is closed already`);
     m.closed = true;
+    if (this._focused === m.node)
+      this._focused = 0;
     this._events.push([m.node, "close", null]);
+    return this;
+  }
+
+  /** The player clicks a window (its body or title bar): it has the focus, the game's input, from now on */
+  click(windowId) {
+    const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === windowId);
+    if (!m || m.closed)
+      throw new Error(`no window "${windowId}" is open`);
+    this._focused = m.node;
+    return this;
+  }
+
+  /** The player clicks outside every window: the game has its input back, the windows stay open */
+  clickOutside() {
+    this._focused = 0;
     return this;
   }
 

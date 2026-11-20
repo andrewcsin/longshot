@@ -319,7 +319,7 @@ def check_source():
         raise SystemExit("host/mods.c: Safe start (HOS_NO_MODS) does not keep the Discord status's mod alone")
     for gone in ("oot_area_names.c", "oot_area_names.h"):
         if (HOST / gone).exists():
-            raise SystemExit(f"host/{gone}: the places' names are system/discord's (modapi/system/discord/status.js)")
+            raise SystemExit(f"host/{gone}: the places' names are system/discord's (modapi/system/discord/src/status.ts)")
 
 
 def main():

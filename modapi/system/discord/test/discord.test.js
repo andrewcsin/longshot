@@ -1,6 +1,6 @@
 // The Discord status's tests, run with `longshot-mod test` against the fake game (tests/test_modapi_schema.py runs them
 // with the example mods'). Two halves:
-//   - status.js against golden.json: what the engine's own C said (host/discord_activity.c, oot_area_names.c and
+//   - src/status.ts against golden.json: what the engine's own C said (host/discord_activity.c, oot_area_names.c and
 //     discord_rpc.c's activity_now, before the status became this mod) for a table of states: every map's place, hearts,
 //     versions, 500-odd templates and 270 whole states, each the same text, byte for byte;
 //   - the mod in the fake game: the title, a map, a change of map, hearts, the player's own template, Link gone for 90 s,
@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakePresence } from "../../../packages/mod-tools/lib/fake-presence.js";
-import { activity, areaName, heartsText, lines, utf8, versionParts, text, IN_MAP_MS } from "../status.js";
+import { activity, areaName, heartsText, lines, utf8, versionParts, text, IN_MAP_MS } from "../src/status.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const golden = JSON.parse(fs.readFileSync(path.join(here, "golden.json"), "utf8"));

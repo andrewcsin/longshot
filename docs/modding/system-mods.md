@@ -167,7 +167,7 @@ The work is split where the trust is:
 
 | | Where | What |
 |---|---|---|
-| What the status says | the mod: `main.js` gathers, `status.js` writes | the place from `game.state().map` (in English: its table of the game's 80 maps), the age, `player.state()`'s `life`, `maxLife`, `rupees`, `skulltulas` and `heartPieces`, `longshot.version.longshot`; the player's own templates (`presence.options()`); Link "in a map" while he was seen in the last 90 s (the pause menu, a cutscene and a load keep him out a while). It looks every 2 s and at each `mapLoaded`, and calls `presence.set()` only when the activity changed |
+| What the status says | the mod: `src/main.ts` gathers, `src/status.ts` writes | the place from `game.state().map` (in English: its table of the game's 80 maps), the age, `player.state()`'s `life`, `maxLife`, `rupees`, `skulltulas` and `heartPieces`, `longshot.version.longshot`; the player's own templates (`presence.options()`); Link "in a map" while he was seen in the last 90 s (the pause menu, a cutscene and a load keep him out a while). It looks every 2 s and at each `mapLoaded`, and calls `presence.set()` only when the activity changed |
 | The connection | the host, `host/discord_rpc.c` | Discord's local IPC (`discord-ipc-0..9`: a pipe on Windows, a socket elsewhere, through the sandbox's broker when the game is confined), the application id (`discord_app_id=`), the rate: a change written within 15 s and never more often, the last again every 60 s |
 | Discord's rules | the host, `host/discord_activity.c` | a line cut to 128 bytes at a whole letter and left out under 2, a picture that is an art asset's key or an `https://` link (else `longshot`), the JSON escaped |
 

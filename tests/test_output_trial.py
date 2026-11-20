@@ -212,6 +212,17 @@ int main() {
     assert(output_trial_phase(101, 0) == OUTPUT_TRIAL_EXPIRED);
     assert(output_trial_skip_present(&candidate, active));
     assert(!output_trial_skip_present(&candidate, 0));
+    output_preview_queued_until = TrialClock::now() - 1ms;
+    assert(output_preview_seconds() == 0);  // The guest refused before staging: restart fallback.
+    output_preview_queued_until = TrialClock::now() + 2s;
+    const auto unshown = start('k');
+    assert(make_output_trial_frame({unshown, 21, 1021, true}, 0, fifo).generation == unshown);
+    assert(output_trial_publish(101, apply, &published));
+    deadline(TrialClock::now() - 1ms);
+    assert(output_preview_seconds() == -2);
+    output_trial_watchdog(unshown);
+    assert(output_preview_seconds() == -2);  // Cleanup must retain the activated outcome.
+    output_preview_activated = false;
     output_preview_queued_until = TrialClock::now() + 2s;
     const auto asking = start('k');
     assert(make_output_trial_frame({asking, 21, 1021, true, 0}, 0, fifo).generation == asking);
@@ -308,7 +319,8 @@ def main():
     end = replay.index('void present_image_with_trial(', start)
     adopt = replay.index('void take_output_trial_image(')
     adopt_end = replay.index('int shot_ask_next(', adopt)
-    actual = replay[start:end] + replay[adopt:adopt_end]
+    seconds = replay[replay.index('int output_preview_seconds() {'):replay.index('bool output_preview_answer(', replay.index('int output_preview_seconds() {'))]
+    actual = replay[start:end] + seconds + replay[adopt:adopt_end]
     assert 'while (output_trial_watchdog(generation));' in actual
     assert 'if (res == VK_SUCCESS) acknowledge_output_trial_frame(trial);' in replay
     assert 'dev.swapchain && !dev.hdr' in replay and 'dev.swapchain_generation && !dev.hdr' not in replay

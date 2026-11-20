@@ -1345,7 +1345,7 @@ static void answer_native_preview(bool keep) {
     menu_refresh = true;
 }
 
-// A preview that never reached confirmation falls back to the normal restart setting.
+// A preview refused before activation falls back to the normal restart setting.
 static void unavailable_native_preview() {
     const Out selected = output_preview_target;
     answer_native_preview(false);
@@ -4409,8 +4409,6 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     if (output_preview_target.w && (r.value == &opts.output_res || r.value == &opts.vsync ||
         r.value == &opts.framegen || r.value == &opts.hdr || r.value == &opts.reflex || r.value == &opts.dlss))
         return bridge_fill(i, out), -1;
-    if (r.value == &opts.output_res && output_choice(want) == want && request_native_preview(picture_for(want)))
-        return bridge_fill(i, out), 1;
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
         // (a size of another shape: the Aspect ratio moves to it first, as a player would, which takes the Output resolution

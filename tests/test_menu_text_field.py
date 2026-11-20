@@ -410,7 +410,7 @@ void test_unavailable_preview_restart() {
     CHECK(saves == 1 && page == 5 && open_now && !output_preview_target.w);
     startup("1280x720");
     output_preview_target = {1024, 576};
-    output_preview_countdown = 1;
+    output_preview_countdown = 0;   // Activated but never shown: rollback, no restart setting.
     preview_seconds = -2;
     preview_tick();
     restart_values(now);

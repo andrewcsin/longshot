@@ -1,5 +1,5 @@
 /* (longshot) The content stage's data (Modding API spec 6.2, milestone M5 piece 6): what a mod's content module declares
-   (longshot/content: items, actors, models, placements, texts), the mod-owned names it gets, and the files the host makes
+   (longshot/content: items, actors, models, placements, texts, flags), the mod-owned names it gets, and the files the host makes
    of it (host/mod_content.c; the pack builder host/mod_content_pack.c). Plain C, no game state and no globals: the
    declarations are checked and turned into typed patches (mod_patch.h's rows, placements and texts) and pack specs, which
    host/mods.c then serves through the RomFS layers as the mod's own (host/romfs_merge.c). The fake game makes the same
@@ -14,11 +14,14 @@
    buffer, NUL included). No game name has a part "M" + 8 hex digits after its first (docs/dev/reference/content.md), so
    none is a game's; two mods whose ids hash to one word are refused at the second (mods.c says which). A model's name is
    <word>_<id>. A placement's id is the FNV-1a 64 of "longshot content place", the mod's id, the map's file and the id,
-   each with a NUL after it: a 64-bit hash, as the game's are (a game's that equals it makes that placement not apply).
+   each with a NUL after it: a 64-bit hash, as the game's are (a game's that equals it makes that placement not apply). A
+   flag's name is <word>.<id> ("M1a2b3c4d.ChestOpened"), hashed as the game hashes its flags' names (a game flag of that
+   hash makes it not apply).
 
    The stage's output, in a folder of its own (modcache/content/<key>/: host/modapi/content.c):
      patches/<x>.json typed patches: rows of the actor tables (ActorInfo, GameActorInfo, PouchActorInfo), the texts of
-                      every language's archive, placements of each map file
+                      every language's archive, placements of each map file, the flags added to the flag list
+                      (patches/flags.json, mod_patch.h "flags": never saved, SaveFileIndex -1)
      packs/<name>.txt each new actor's pack: "longshot content pack 1", "name <name>", "from <actor>", then
                       "component <ref> <file>" (packs/<name>/<ref>.json: an ops patch of that component's file, copied
                       from the actor it copies) and "model <project> <fmdb>"
@@ -50,7 +53,7 @@ int mod_content_id_ok(const char *id);
 typedef struct ModContent ModContent;
 ModContent *mod_content_new(const char *mod_id, const char *default_language);
 void mod_content_free(ModContent *c);
-/* One declaration: kind "item", "actor", "model", "place" or "text", def its JSON text (an object). 1 with its result (a
+/* One declaration: kind "item", "actor", "model", "place", "text" or "flag", def its JSON text (an object). 1 with its result (a
    game name, a placement id, a label) in out, or 0 with why (cut to why_cap: which field and what is wrong) */
 int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t len, char *out, size_t cap, char *why,
                         size_t why_cap);
@@ -65,11 +68,13 @@ int mod_content_count(const ModContent *c);
 int mod_content_entry(const ModContent *c, int i, const char **kind, const char **id, const char **name);
 
 /* The game's files the outputs name, as this game has them (host/modapi/content.c lists them): the text archives
-   ("Mals/USen.Product.110.sarc.zs"), and the actor tables' paths (NULL: the game has none) */
+   ("Mals/USen.Product.110.sarc.zs"), the actor tables' paths and the flag list's ("GameData/GameDataList.Product.110.byml.zs")
+   (NULL: the game has none) */
 typedef struct {
     const char *const *mals;
     int nmals;
     const char *actor_info, *game_actor_info, *pouch_actor_info;
+    const char *game_data_list;
 } ModContentGame;
 /* Each output file, by its path in the output folder ("patches/rows-ActorInfo.json"), its bytes; a mod's own file to copy
    (from: its path in the mod's folder, data NULL). Return 0 to stop */

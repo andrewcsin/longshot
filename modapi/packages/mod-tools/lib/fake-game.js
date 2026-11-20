@@ -29,7 +29,7 @@ import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
-import { DEFAULT_ROMFS, FakeContentData, FakeContentStage } from "./fake-content.js";
+import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
@@ -2454,6 +2454,16 @@ export class FakeGame {
         names: Object.fromEntries(plan.decls.filter((d) => d.kind === "item" || d.kind === "actor").map((d) => [d.id, d.name])),
         results: plan.decls.map((d) => ({ kind: d.kind, id: d.id, name: d.name })),
         plan: plan.plan(), outputs: plan.outputs(this.romfs), problems: plan.problems(this.romfs), error: null };
+      // its flags in the game's list from the start, as the game's own (host/mod_patch.c "flags"): game.flags reads a bool,
+      // an int, a uint and an enum (its value's hash), as the host's reader does; a float or string flag it does not
+      for (const d of this.romfs.flags ? plan.decls.filter((x) => x.kind === "flag") : []) {
+        const k = d.def.kind;
+        if (!["bool", "int", "uint", "enum"].includes(k) || this._flags.has(d.name))
+          continue;
+        const v = d.def.default;
+        this._flags.set(d.name, k === "bool" ? (v ? 1 : 0) : k === "enum" ? flagHash(v ?? d.def.values[0]) : v ?? 0);
+        this._flagKinds.set(d.name, k);
+      }
     } catch (err) {
       this.content = { names: {}, results: [], plan: null, outputs: {}, problems: [], error: err.message };
       this._fault("the content module", { name: "Error", message: err.message, stack: "" });

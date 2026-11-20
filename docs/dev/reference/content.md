@@ -13,7 +13,8 @@ in the repository beyond names, paths and field names.
 The code: `host/mod_content.c` (declarations, mod-owned names, the files made of them), `host/mod_content_pack.c` (a new
 actor's pack), `host/mod_text.c` (message files and the texts patches), `host/mod_patch.c` (the rows and placements
 patches), `host/modapi/content.c` (the content module's run and its cache), `host/romfs_merge.c` (the new packs served),
-`host/mods.c` (the stage at the start). The fake game's twin: `modapi/packages/mod-tools/lib/fake-content.js`.
+`host/mods.c` (the stage at the start). New flags: `host/mod_patch.c` ("flags", [below](#new-flags-in-the-games-list)).
+The fake game's twin: `modapi/packages/mod-tools/lib/fake-content.js`.
 
 ## The answer, short
 
@@ -24,7 +25,7 @@ patches), `host/modapi/content.c` (the content module's run and its cache), `hos
 | Tags? | `RSDB/Tag.Product.<n>.rstbl.byml.zs`: not rows but a bit table (`PathList` of actor paths in three parts, `TagList`, `BitTable` and a `RankTable` for fast counts). A new actor gets **no** tags (it is not in the path list) | High for the shape; whether a missing actor has "no tags" or fails is **not known** |
 | How is an item defined? | An item is an actor (its pack) plus its `PouchActorInfo` row (`PouchCategory`, `PouchTabCategory`, `PouchGetType`, `BundleActor`, `BundleActorNum`, `MaxNumGameData`, `SellingPrice`...) and its pouch component (`Component/PouchContentParam/...`, the same fields). The pouch's add (`f_8112d570`, [items.md](items.md)) takes the actor's name | High for the files; medium for which of the two (the row or the component) the game reads for a given field |
 | Rupees? | Each colour is an actor (`Obj_Rupee_Green`, `_Blue`, `_Red`, `_Purple`, `_Gold`); green, blue, red and purple share one model and differ only in a frame of its colour animation (`ModelVariationFmabFrame` in ActorInfo, `ModelVariationAnims/0/Frame` in the ModelInfo component and GameActorInfo). A rupee worth more than one is a **bundle** of green ones: its pouch component and row say `BundleActor` (the green rupee) and `BundleActorNum` (how many) | High for the files; that a bundle of 7 is worth 7 is inferred, not run |
-| Item counts in GameData? | `GameData/GameDataList.Product.<n>.byml.zs`: flags by hash in typed lists (`Bool`, `Int`, `Bool64bitKey`...). Rupees are `PlayerStatus.CurrentRupee` ([items.md](items.md)); pouch items are not flags of their own (the pouch keeps names). A new item needs **no** new flag as long as it is a pouch item; one the game would remember by an `IsGet.<actor>` flag (songs) would need a new flag in the game's list, not built (below) | Medium |
+| Item counts in GameData? | `GameData/GameDataList.Product.<n>.byml.zs`: flags by hash in typed lists (`Bool`, `Int`, `Bool64bitKey`...). Rupees are `PlayerStatus.CurrentRupee` ([items.md](items.md)); pouch items are not flags of their own (the pouch keeps names). A new item needs **no** new flag as long as it is a pouch item; one the game would remember by an `IsGet.<actor>` flag (songs) would need a new **saved** flag in the game's list, not built ([below](#new-flags-in-the-games-list)) | Medium |
 | How is an item's name looked up? | `Mals/<language>.Product.<n>.sarc.zs`, one archive per language (16), a SARC of MSBT files. Items are in `ActorMsg/PouchContent.msbt` under labels `<Actor>_Name`, `<Actor>_Caption`, `<Actor>_GetCaption`, `<Actor>_GetMessage` (and `ShopCaption`, `SecondGetCaption`...). Enemies in `ActorMsg/Enemy.msbt`, characters in `ActorMsg/Npc.msbt` | High for the labels' pattern; that the game builds the label from the actor's name is inferred |
 | The message format | Every message file of the 16 languages is the same kind: little-endian, UTF-8 (encoding 0), version 3, two sections (`LBL1`, `TXT2`), labels in hash slots (`h = h * 0x492 + byte`, slot `h % slots`; checked on all 703 labels of one file). Host-written files read back byte-identical (`tests/test_mod_content.py` on made-up files; checked on the player's file on this PC) | High |
 | How is a map defined? | `Banc/<Map>/<Map>_<Child or Adult>_<Dynamic or Static>.bcett.byml.zs` (zstd, `bcett.byml.zsdic`): a dictionary whose `Actors` is an array of placements; the static file also has `Rails`, `AiGroups` and others. The map's other data (terrain, baked collision under `Phive`, navigation, lighting, `Banc/GameBancParam/<Map>_<Age>.game__banc__GameBancParam.bgyml`) is elsewhere | High |
@@ -47,6 +48,7 @@ copies. Nothing of the game ships: a new actor is the player's copy of an existi
 | `content.model({ id, file, textures })` | The mod's own `.bfres.zs` served at `Model/<word>_<id>.<word>_<id>.bfres.zs`, and its textures at `Tex/<file name>` (each named `<word>_...`, so it is no game texture). An actor's `model` sets its ModelInfo component's and ActorInfo row's project and file names |
 | `content.place({ id, map, actor, position, rotation, scale, params, age, layer })` | A placement added to `Banc/<map>/<map>_<Child, Adult or both>_<Dynamic or Static>.bcett.byml.zs`: `Hash` and `Phive/Placement/ID` the mod-owned id, `Translate`, `Rotate` (degrees made radians), `Scale`, `Dynamic` the params, an `SRTHash` (see below) |
 | `content.text({ file, label, text })` | The label set in that message file of every language's archive |
+| `content.flag({ id, kind, default, values, reset })` | An entry appended to its kind's list of `GameData/GameDataList.Product.<n>.byml.zs` (`patches/flags.json`, the "flags" patch): `Hash` the MurmurHash3 of `<word>.<id>`, `SaveFileIndex` -1, `MetaData`'s all-data sizes grown ([below](#new-flags-in-the-games-list)) |
 
 **Typed patches** (`host/mod_patch.h`, `docs/modding/files.md`) were the missing types: rows of a table by key
 (`"rows"`), placements by hash (`"placements"`), texts by label (`"texts"`, with `host/mod_text.c` the bounded MSBT reader
@@ -113,6 +115,58 @@ read again when asked); a file that cannot be read is said once in the log (`mod
 reads are `null` for the session. Each first read is logged with its size and time (`mods: content.read: RSDB/ActorInfo...
 read (1889 KiB, its rows indexed, 4.2 ms)`). It goes with the process.
 
+## New flags in the game's list
+
+Read on this PC in the game's code (the main module of the lifted image; the addresses are the game's) and its
+`GameDataList.Product.110.byml.zs` and save files, with small read-only scripts. Nothing of the game is in the repository
+beyond these names and addresses.
+
+**The file.** A big-endian BYML v7 dictionary: `Data`, a list for each kind of flag (`Bool`, `BoolArray`, `Int`, `Float`,
+`Enum`, `String64`, `UInt`, `Bool64bitKey`, `Struct`, `BoolExp` and the other arrays, vectors and strings), each entry a
+dictionary of `Hash` (uint: the MurmurHash3 x86 32 of the flag's name; `Bool64bitKey`'s a uint64, a placement's id),
+`DefaultValue`, `ResetTypeValue` (int), `SaveFileIndex` (int: an index into `MetaData`'s save files, -1 none); an enum's
+`RawValues` (its names) and `Values` (uint64, each name's MurmurHash3; its `DefaultValue` one of them). `MetaData`:
+`FormatVersion`, `SaveDirectory` (`slot_%02d/progress.sav`, `option.sav`, `slot_%02d/caption.sav`, `account.sav`),
+`SaveTypeHash`, `SaveDataOffsetPos` and `SaveDataSize` (one each a save file), `AllDataSaveOffset`, `AllDataSaveSize`. No
+list is sorted by hash, and no list is in the order the game saves it.
+
+| Question | Answer | Confidence |
+|---|---|---|
+| How the game loads it | `f_80fd0aac` opens `GameData/GameDataList.%s.byml`; `f_80e1f010` (GameDataMgr's set-up) reads `MetaData` into GameDataMgr + 0xcc0 (`f_80cbf5e0`: each save file's record, 0x80 bytes: its name, `SaveDataSize` at +0x50, `SaveDataOffsetPos` at +0x54, its buffer at +0x60) and `Data` (`f_80e1f1c0`: one loader a kind, each container 0x60 bytes from GameDataMgr + 8: Bool +0x008, BoolArray +0x068, Int +0x0c8, Float +0x188, Enum +0x248, String64 +0x608, UInt +0x788, Bool64bitKey +0xc58) | High |
+| How a list becomes a table (`f_805ced90`, Bool's; the others are alike) | N entries made in the list's order (an entry's index is its place in the list), and an open-addressing table of 2N {hash, index} slots, a flag put at `hash % 2N` and the slots after it; a hash there already is **not** put in (the first wins, the later entry unreachable), a hash of 0 is not put in. A lookup is that probe: not a scan, not a binary search | High |
+| Where a new entry may go | **Anywhere** works for lookups (the table is made from the hashes); **appending** keeps every game entry's index, which the game's other structures and the save's order (below) depend on. The stage appends | High for lookups; the indexes kept is the cautious choice |
+| How a save is written (`f_80bc8100`, mode 1, the save file's index in the high 32 bits, run on the `gmd::GameDataMgr` thread) | Header: `0x01020304`, the format version, then `SaveDataOffsetPos` **as `MetaData` gives it**, at +8; at 0x20 a {0, kind} pair, then for each kind a {hash, value} pair of every entry whose `SaveFileIndex` is this file's, **in the table's slot order**, then {0, next kind}...; a value with data (arrays, strings, binaries, 64-bit numbers) is an offset into the data that starts at `SaveDataOffsetPos` from the buffer's start; at the end {`SaveTypeHash`, ...}. No check that the pairs stay below the data. The file is as long as the data written | High |
+| The layout's rule | For each of the four save files of this version, `SaveDataOffsetPos` = 0x20 + 8 × (entries of that `SaveFileIndex`, `Bool64bitKey`, `Struct` and `BoolExp` not counted, + 34) exactly (33 {0, kind} pairs and the closing pair), and `SaveDataSize` = that + the data (a `String64` 64 bytes, a `Vector3` 12, a binary 4 + its size, an array 4 + its elements: checked whole on `caption.sav`'s). `AllDataSaveOffset` follows the same rule over **every** entry, saved or not; the game's code has neither `AllDataSaveOffset` nor `AllDataSaveSize` as a string (the BYML reader looks keys up by name), so it reads neither | High for the rule; high for "not read" |
+| How a save is read (`f_80bc26c0`, called by GameDataMgr's update `f_80bb9980`) | The magic checked, the pairs read up to the **file's own** offset at +8 (not `MetaData`'s), each hash looked up in its kind's table; a hash that is not there is looked up in the next kind's (Bool's in BoolArray's, Int's in IntArray's, Float's in FloatArray's, UInt's in UIntArray's) and, not there either, **skipped** (its 8 bytes); a value with data read at its offset from the file's start. Only the flags the file has are written; the others keep the value they have | High for Bool, Int, Float and UInt (each traced); the other kinds are the same code, not each traced |
+| Resets | GameDataMgr's update sets an entry back to its default when its `ResetTypeValue` has a bit of the reset asked for and the entry was changed (+0x0c); which resets the game asks for, and when (a new game, a load), was not traced | Medium |
+
+**What is built** (`host/mod_patch.c` "flags", `content.flag`): flags with `SaveFileIndex` -1, appended to their kind's list
+(Bool, Int, Float, UInt, Enum, String64), their names' hashes refused when any 32-bit list has them (the reader's fallback
+looks across kinds) or when 0. Not saved, nothing of the save's layout changes: the writer only writes an entry whose
+`SaveFileIndex` is the file's, so `SaveDataOffsetPos` and `SaveDataSize` stay right, and a save made with a mod's flags has
+the same pairs and size as one made without them (perhaps in another order: a table of more slots walks its flags in
+another order, and the reader looks each pair up by its hash). `AllDataSaveOffset` and `AllDataSaveSize` grow by 8 an entry (a string's 64
+beside it), so the file keeps its own rule, though the game reads neither.
+
+**Why saved flags are not built.** What is known:
+
+1. Writing: a saved entry adds a pair, so `SaveDataOffsetPos` (and `SaveDataSize`, the buffer) must grow by 8 for each
+   (and a string's data its 64): the writer takes the offset from `MetaData` as it is, and with it unchanged the pairs run
+   over the data's start. This is a fix-up the patch can make by the rule above.
+2. A save with the flags loaded **without the mod** (the plain game, an emulator): safe. The reader takes the pairs' end
+   from the file, skips a hash it does not have, and reads data at absolute offsets; the next save drops the flags.
+3. A save **without** them loaded **with the mod** (every save made before it): the reader leaves the new flags as they
+   are. At the first load after the game starts that is their default; after another slot was played in the same session
+   it is that slot's value, unless the load's reset (by `ResetTypeValue`) sets them back first, which was not traced.
+   The same is true of the game's own flags that older versions' saves lack, so a reset at load is likely, not shown.
+4. The spec's profiles (a save that needs the mod is not offered to the default profile, and removing the mod has a
+   defined result) are not built.
+
+So 3 is not shown safe and 4 is missing. What a run must show before saved flags are built: with a mod that adds a saved
+Bool flag of `ResetTypeValue` 8 (the game's most common for saved flags), set it in slot A, save, load slot B (made
+without the mod) from the title screen, and read the flag: its default means a load resets it; then load slot A and read
+it back set (the writer's fix-up works), and load slot A in the plain game (it loads; the flag is gone at its next save).
+
 ## What a game run has to confirm
 
 One run of the example `modapi/examples/seven-rupee` (content.add and items.grant granted), a child save in Kokiri
@@ -137,6 +191,11 @@ Forest, with the log open:
    row on French, the French name.
 8. With the mod switched off: the pot is gone, the rupee is not given; a save made with the rupee still loads (an unknown
    pouch name: what the game does with it is the question the spec's profiles answer).
+9. Flags (a mod whose content module declares a `bool` and an `int` flag, and whose entry reads and sets them): the log's
+   `..., 2 flags (...)`; the merged-file step patches `GameData/GameDataList.Product.110.byml.zs` with no op failed, and the
+   game starts with it (the size table's entry for a grown GameDataList is enough); `flags.has` is true for both once the
+   game's flags exist, `get` reads their defaults, `set` of the switch reads back 1 at the next frame and `flagChanged`
+   tells it; a save made then and loaded in the game without the mod loads, and is the same size as one made without it.
 
 ## Not covered, and next
 
@@ -148,11 +207,8 @@ Forest, with the log open:
 - **Tags** for a new actor (`Tag.Product`'s bit table, with its rank table) are not written.
 - **Behaviour**: a new actor behaves as the one it copies; new behaviour is actor services and hooks (spec 6, 10).
 - **`actors.spawn`**: the runtime knows the names, but spawning is `actors.write`, not built ([actors.md](actors.md)).
-- **New flags in the game's own list** (the pouch's `IsGet.<actor>` for a new item, a new chest's opened flag): not
-  built. `GameData/GameDataList.Product.<n>.byml.zs` holds the flags in typed lists (`Bool`, `Int`, `Bool64bitKey`...),
-  each with a `SaveFileIndex` (0 is `slot_NN/progress.sav`, -1 not saved), and a `MetaData` of each save file's offset
-  and size (`SaveDataOffsetPos`, `SaveDataSize`, `AllDataSaveOffset`, `AllDataSaveSize`): a flag added to a saved list
-  changes the save's layout, which those sizes describe, so a typed patch's `add` alone would leave them wrong. The lists
-  are not sorted by hash. How the game lays a save out from the list (and whether it recomputes the sizes) was not read;
-  a flag with `SaveFileIndex` -1 (not saved) may be the safe first step. A mod's own flags that only its script reads are
+- **Saved flags in the game's own list** (the pouch's `IsGet.<actor>` for a new item, a new chest's opened flag): not
+  built; [New flags in the game's list](#new-flags-in-the-games-list) says what is known and what a run must show. Flags
+  the game keeps for the session are (`content.flag`). A mod's own flags that only its script reads are
   `storage.save.flags` ([storage.md](../../modding/storage.md#save-flags)), kept beside the save, never in it.
+- **`:id` for flags**: `game.flags` and `flagChanged` take a flag's game name, not `owner/name:id`.

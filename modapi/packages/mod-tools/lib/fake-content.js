@@ -22,6 +22,7 @@ const NAME_MAX = 64;
 const DECLS_MAX = 1024;
 const DEF_MAX = 65536;
 const TABLES = ["ActorInfo", "GameActorInfo", "PouchActorInfo"];
+const FLAG_KINDS = ["bool", "int", "float", "uint", "enum", "string"];
 const GAME_NAME = /^[A-Za-z0-9_]{1,63}$/;
 const ID = /^[A-Za-z][A-Za-z0-9]*$/;
 
@@ -30,12 +31,39 @@ export const DEFAULT_ROMFS = {
   mals: ["Mals/USen.Product.100.sarc.zs"],
   tables: { ActorInfo: "RSDB/ActorInfo.Product.100.rstbl.byml.zs", GameActorInfo: "RSDB/GameActorInfo.Product.100.rstbl.byml.zs",
     PouchActorInfo: "RSDB/PouchActorInfo.Product.100.rstbl.byml.zs" },
+  flags: "GameData/GameDataList.Product.100.byml.zs",   // (the flag list; null: the game has none)
   actors: null,   // (null: every actor copied is taken to have a pack; a list: only those)
   maps: null,     // (null: every map; a list of map files, "Banc/<map>/<map>_Child_Dynamic.bcett.byml.zs")
 };
 
 // ---- names (mod_content.c's) ----
 const enc = new TextEncoder();
+/** The hash the game names a flag by: MurmurHash3 x86 32, seed 0, of its name's UTF-8 (host/mod_patch.c's). */
+export function flagHash(name) {
+  const b = enc.encode(name);
+  let h = 0, k, i = 0;
+  const mix = (x) => Math.imul((x << 15) | (x >>> 17), 0x1b873593);
+  for (; i + 4 <= b.length; i += 4) {
+    k = Math.imul(b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24), 0xcc9e2d51);
+    h ^= mix(k);
+    h = (Math.imul((h << 13) | (h >>> 19), 5) + 0xe6546b64) | 0;
+  }
+  k = 0;
+  const left = b.length & 3;
+  if (left === 3) k ^= b[i + 2] << 16;
+  if (left >= 2) k ^= b[i + 1] << 8;
+  if (left >= 1) {
+    k ^= b[i];
+    h ^= mix(Math.imul(k, 0xcc9e2d51));
+  }
+  h ^= b.length;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
 function fnv32(s) {
   let h = 0x811c9dc5;
   for (const b of enc.encode(s))
@@ -124,7 +152,7 @@ export class ContentPlan {
 
   /** One declaration: its result (a game name, a placement id, a label), or throws an Error saying why. */
   declare(kind, def) {
-    if (!["item", "actor", "model", "place", "text"].includes(kind))
+    if (!["item", "actor", "model", "place", "text", "flag"].includes(kind))
       throw new Error(`"${kind}" is not a kind of content`);
     if (this.decls.length >= DECLS_MAX)
       throw new Error(`a mod declares at most ${DECLS_MAX} things`);
@@ -140,7 +168,8 @@ export class ContentPlan {
           && ((["item", "actor"].includes(d.kind) && ["item", "actor"].includes(kind)) || d.kind === kind))
         throw new Error(`the id "${id}" is this mod's ${d.kind} already`);
     const name = kind === "item" || kind === "actor" ? this._actor(def, kind === "item")
-      : kind === "model" ? this._model(def) : kind === "place" ? this._place(def) : this._text(def);
+      : kind === "model" ? this._model(def) : kind === "place" ? this._place(def) : kind === "flag" ? this._flag(def)
+      : this._text(def);
     this.decls.push({ kind, id: kind === "text" ? "" : id, name, def });
     return name;
   }
@@ -234,6 +263,49 @@ export class ContentPlan {
       throw new Error("a placement's \"layer\" is \"dynamic\" or \"static\"");
     const file = `Banc/${d.map}/${d.map}_${d.age === "adult" ? "Adult" : "Child"}_${d.layer === "static" ? "Static" : "Dynamic"}.bcett.byml.zs`;
     return placeHash(this.mod, file, d.id);
+  }
+
+  // A flag: its op of the flags patch (host/mod_patch.c read_flag_op's rules, said as a flag)
+  _flag(d) {
+    only(d, ["id", "kind", "default", "values", "reset"], "a flag");
+    const nameOk = (v) => typeof v === "string" && v.length > 0 && bytes(v) < 256 && !/[\u0000-\u001f\u007f]/.test(v);
+    if (!FLAG_KINDS.includes(d.kind))
+      throw new Error("a flag: an op without \"kind\" (bool, int, float, uint, enum or string)");
+    if (d.kind === "enum") {
+      if (!Array.isArray(d.values) || !d.values.length || d.values.length > 512)
+        throw new Error("a flag: an enum flag has \"values\", a list of 1 to 512 names");
+      const seen = new Set();
+      for (const v of d.values) {
+        if (!nameOk(v))
+          throw new Error("a flag: an enum flag's values are names of 1 to 255 bytes of text");
+        if (seen.has(flagHash(v)))
+          throw new Error(`a flag: an enum flag's values are named twice ("${v.slice(0, 60)}")`);
+        seen.add(flagHash(v));
+      }
+    } else if (d.values !== undefined) {
+      throw new Error("a flag: only an enum flag has \"values\"");
+    }
+    const v = d.default;
+    if (v !== undefined) {
+      const ok = d.kind === "bool" ? typeof v === "boolean"
+        : d.kind === "int" ? Number.isInteger(v) && v >= -2147483648 && v <= 2147483647
+        : d.kind === "uint" ? Number.isInteger(v) && v >= 0 && v <= 4294967295
+        : d.kind === "float" ? typeof v === "number" && Math.abs(v) <= 3.4028234663852886e38
+        : d.kind === "string" ? typeof v === "string" && bytes(v) < 64 && !/[\u0000-\u001f\u007f]/.test(v)
+        : typeof v === "string" && d.values.includes(v);
+      if (!ok)
+        throw new Error("a flag: " + {
+          bool: "a bool flag's default is true or false",
+          int: "an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)",
+          uint: "a uint flag's default is a whole number from 0 to 4294967295",
+          float: "a float flag's default is a number a float holds",
+          string: typeof v === "string" && bytes(v) < 64 ? "a string flag's default holds a control character"
+            : "a string flag's default is text of at most 63 bytes",
+          enum: "an enum flag's default is one of its \"values\"" }[d.kind]);
+    }
+    if (d.reset !== undefined && !(Number.isInteger(d.reset) && d.reset >= 0 && d.reset <= 2147483647))
+      throw new Error("a flag: \"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
+    return `${this.word}.${d.id}`;
   }
 
   _text(d) {
@@ -348,6 +420,11 @@ export class ContentPlan {
       }
       out[`patches/place-${fi}.json`] = { description: "the content stage: placements", target: file, placements };
     });
+    const flags = this.decls.filter((d) => d.kind === "flag");
+    if (flags.length && romfs.flags)
+      out["patches/flags.json"] = { description: "the content stage: new flags", target: romfs.flags, flags: flags.map((d) => ({
+        op: "add", name: d.name, kind: d.def.kind,
+        ...Object.fromEntries(["default", "values", "reset"].filter((k) => d.def[k] !== undefined).map((k) => [k, d.def[k]])) })) };
     for (const d of actors) {
       let spec = `longshot content pack 1\nname ${d.name}\nfrom ${d.def.from}\n`;
       const model = d.def.model;
@@ -390,6 +467,8 @@ export class ContentPlan {
         for (const f of ContentPlan.placeFiles(d.def))
           if (!romfs.maps.includes(f))
             problems.push(`placement ${d.id}: ${f} is not a file of the game's: it is not added`);
+      if (d.kind === "flag" && !romfs.flags)
+        problems.push(`flag ${d.id}: the game has no flag list (GameData/GameDataList): it is not added`);
       if (d.kind === "place" && romfs.actors && !romfs.actors.includes(d.def.actor) && !mine.has(d.def.actor))
         problems.push(`placement ${d.id}: ${d.def.actor} is no actor of the game's or this mod's`);
     }

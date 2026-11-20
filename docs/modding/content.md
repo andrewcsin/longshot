@@ -1,7 +1,7 @@
-# Content: adding items, actors, models, placements and texts
+# Content: adding items, actors, models, placements, texts and flags
 
 A mod can **add** to the game, not only change it: a new item, a new enemy or character, a model of its own, an actor
-placed in one of the game's maps, new texts. The game reads its definition tables while it loads, before a script's first
+placed in one of the game's maps, new texts, flags of the game's own list. The game reads its definition tables while it loads, before a script's first
 frame, so what a mod adds is declared in a **content module** that runs once at the start (as Factorio's data stage
 does), and Longshot makes the game's own kinds of files of it on your PC. The reference is
 [longshot/content](reference.md#longshotcontent); how the game defines these things, and what is confirmed, is
@@ -53,6 +53,7 @@ made of it, which is what the game sees:
 | `actor({ id: "LuckyPot", from: "Obj_Pot_A_01" })` | `Obj_M37444242_LuckyPot` |
 | `model({ id: "Lantern", ... })` | `M37444242_Lantern` |
 | `place({ id: "LuckyPot1", ... })` | `0x` and 16 hex digits: the placement's id |
+| `flag({ id: "ChestOpened", kind: "bool" })` | `M37444242.ChestOpened` |
 
 `M37444242` is your mod's **word**: `M` and the FNV-1a 32 of its id (`local/seven-rupee` here). The first part of an
 actor's name is the one of the actor it copies (`Obj`, `Enemy`, `Npc`...), as the game names its own. A game name is at
@@ -61,7 +62,8 @@ the same at every start, on every PC: a save keeps them, and a placement's check
 
 Each declaration returns its game name, to use in the next: an item placed by a pot's `Drop__DropActor`, a model given to
 an actor. The runtime takes your ids too: `items.grant(":Rupee7")` (`:` and an id: your own mod's), or
-`items.grant("mooki/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same.
+`items.grant("mooki/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same. A flag is
+named by its game name only (`game.flags` and `flagChanged` do not take `:id` yet).
 
 ## Actors
 
@@ -166,6 +168,49 @@ text: line breaks are kept, the game's control tags (colours, icons, pauses) are
 `ru`, `pt`, `ja`, `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`: the American and European
 English differ). A language you leave out gets your manifest's `defaultLanguage`'s text, else English's, else the first.
 
+## Flags
+
+```ts
+import { flag } from "longshot/content";
+
+const opened = flag({ id: "ChestOpened", kind: "bool" });                         // "M37444242.ChestOpened"
+flag({ id: "Visits", kind: "int", default: 0 });
+flag({ id: "Mood", kind: "enum", values: ["Calm", "Angry"], default: "Calm" });
+```
+
+Adds a flag to the game's own flag list (`GameData/GameDataList.Product.<n>.byml.zs`), under your game name. The game's
+code and data can then name it as one of theirs, and your entry reads and writes it with
+[`game.flags`](reference.md#longshotgame) and hears it change in `flagChanged`, as the game's own flags:
+
+```ts
+import { flags, flagChanged } from "longshot/game";
+
+const OPENED = "M37444242.ChestOpened";   // (content.flag's result: your word and the id)
+flagChanged.on((e) => log.info(`opened: ${e.value}`), { flag: OPENED });
+flags.set(OPENED, 1);
+```
+
+| `kind` | The game's list | `default` (when left out) | `game.flags` |
+|---|---|---|---|
+| `bool` | `Bool` | `false` | `get` 0 or 1, `set` |
+| `int` | `Int` | `0` (32 bits, signed) | `get`, `set` |
+| `uint` | `UInt` | `0` (0 to 4294967295) | `get` |
+| `enum` | `Enum` | the first of `values` (1 to 512 names) | `get`: the value's hash (MurmurHash3 x86 32 of its name) |
+| `float` | `Float` | `0.0` | not read (the game's other code can) |
+| `string` | `String64` | `""` (at most 63 bytes) | not read |
+
+`reset` (optional) is the game's `ResetTypeValue` bits: which of the game's resets set the flag back to its default. What
+each bit means is not known; leave it out (0: no reset) or copy the bits of a game flag that behaves as you want.
+
+**Not saved.** A flag of yours lives from the game's start until it quits, the same in every slot: the game never writes
+it into a save. For a value kept with the playthrough, use [`storage.save.flags`](storage.md#save-flags) (kept beside the
+save, the game never reads it). Flags the game itself saves are not built: adding one changes the save's layout
+([docs/dev/reference/content.md](../dev/reference/content.md#new-flags-in-the-games-list) says what is known and what a run
+must show first).
+
+A name whose hash the game's list has already (any kind) is not added, and the log says so; two mods adding one name
+differently are a conflict.
+
 ## Reading the game's data
 
 From your entry (not the content module), `read` of `longshot/content` gives facts from the game's data as it is played:
@@ -222,11 +267,12 @@ export default {
 };
 ```
 
-`game.content` has `names` (your ids and their game names), `results` (each declaration's), `plan` (the declarations),
+`game.content` has `names` (your items' and actors' ids and their game names), `results` (each declaration's), `plan` (the declarations),
 `outputs` (the files the game would make: `patches/*.json`, `packs/<name>.txt` and the component changes, your model files
 as `{ from }`), `problems` (what would not apply against the fake RomFS) and `error` (the content module's throw, or
 `null`). `new FakeGame({ romfs: { actors: [...], maps: [...], mals: [...] } })` gives the fake game a RomFS of names to check
-against: an actor you copy that it has no pack of, a map file it lacks, is in `problems`.
+against: an actor you copy that it has no pack of, a map file it lacks, is in `problems`. Your `bool`, `int`, `uint` and
+`enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
 
 ## What is not yet
 
@@ -235,4 +281,6 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 - New maps, and new scenes.
 - The game's control tags in texts.
 - Spawning an actor from the runtime (`actors.write`).
-- A new item the game would remember by a flag of its own (`IsGet.<actor>`): `save.flags`.
+- Flags the game saves (`save.flags`): a new item the game would remember by a flag of its own (`IsGet.<actor>`), a chest
+  that stays open. Your flags are the session's.
+- `:id` for a flag in `game.flags` and `flagChanged`: name it by its game name.

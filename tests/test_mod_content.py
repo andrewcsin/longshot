@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
     if (argc < 3) return 2;
     if (!strcmp(argv[1], "content") && argc == 4) {   /* content <case> <outdir>: lines of the case, see the test */
         size_t n = 0;
-        char *text = load(argv[2], &n), *line = text, mals[32][200], tables[3][200], mod[200] = "", lang[64] = "";
+        char *text = load(argv[2], &n), *line = text, mals[32][200], tables[3][200], mod[200] = "", lang[64] = "", flags[200] = "";
         const char *mp_[32];
         int nmals = 0;
         tables[0][0] = tables[1][0] = tables[2][0] = 0;
@@ -118,6 +118,7 @@ int main(int argc, char **argv) {
             if (!strncmp(line, "mod ", 4)) snprintf(mod, sizeof mod, "%s", line + 4);
             else if (!strncmp(line, "lang ", 5)) snprintf(lang, sizeof lang, "%s", line + 5);
             else if (!strncmp(line, "mals ", 5) && nmals < 32) snprintf(mals[nmals++], 200, "%s", line + 5);
+            else if (!strncmp(line, "flags ", 6)) snprintf(flags, sizeof flags, "%s", line + 6);
             else if (!strncmp(line, "table ", 6)) {
                 const int t = atoi(line + 6);
                 if (t >= 0 && t < 3) snprintf(tables[t], 200, "%s", strchr(line + 6, ' ') + 1);
@@ -132,7 +133,8 @@ int main(int argc, char **argv) {
         }
         if (!c) c = mod_content_new(mod, lang);
         for (int i = 0; i < nmals; i++) mp_[i] = mals[i];
-        ModContentGame g = {mp_, nmals, tables[0][0] ? tables[0] : NULL, tables[1][0] ? tables[1] : NULL, tables[2][0] ? tables[2] : NULL};
+        ModContentGame g = {mp_, nmals, tables[0][0] ? tables[0] : NULL, tables[1][0] ? tables[1] : NULL, tables[2][0] ? tables[2] : NULL,
+                            flags[0] ? flags : NULL};
         char why[300];
         if (!mod_content_outputs(c, &g, put, NULL, why, sizeof why)) printf("outputs %s\n", why);
         size_t pn = 0;
@@ -273,6 +275,8 @@ def read_outputs(d):
 def c_case(h, case):
     lines = ["mod " + case["mod"], "lang " + case.get("defaultLanguage", "")]
     lines += ["mals " + m for m in case["game"]["mals"]]
+    if case["game"].get("flags"):
+        lines.append("flags " + case["game"]["flags"])
     for i, t in enumerate(("ActorInfo", "GameActorInfo", "PouchActorInfo")):
         if case["game"]["tables"].get(t):
             lines.append("table %d %s" % (i, case["game"]["tables"][t]))

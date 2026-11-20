@@ -1,5 +1,5 @@
-/* (longshot) Typed patches on parameter keys, table rows and map placements (the texts' ops are read here and applied by
-   host/mod_text.c): mod_patch.h has the format and the rules. Longshot's own. A patch file is a
+/* (longshot) Typed patches on parameter keys, table rows, map placements and the game's flag list (the texts' ops are read
+   here and applied by host/mod_text.c): mod_patch.h has the format and the rules. Longshot's own. A patch file is a
    mod's text, so it is read strictly and with limits: one JSON object of UTF-8 text, MOD_PATCH_DEPTH arrays and objects
    inside each other, MOD_PATCH_OPS ops, MOD_PATCH_PARTS parts a path. Numbers are read in the C locale (strtod), which
    Longshot never changes. */
@@ -583,6 +583,95 @@ static int read_text_op(Scan *s, const ModJson *o, ModPatchOp *op) {
     return key_path(s, op, label->s, NULL);
 }
 
+/* ---- flags: new entries of the game's flag list */
+uint32_t mod_patch_flag_hash(const char *name, size_t n) {   /* (MurmurHash3 x86 32, seed 0: host/game/flags.c's) */
+    const unsigned char *s = (const unsigned char *)name;
+    uint32_t h = 0, k;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        k = (uint32_t)s[i] | (uint32_t)s[i + 1] << 8 | (uint32_t)s[i + 2] << 16 | (uint32_t)s[i + 3] << 24;
+        k *= 0xcc9e2d51u, k = k << 15 | k >> 17, k *= 0x1b873593u;
+        h ^= k, h = h << 13 | h >> 19, h = h * 5 + 0xe6546b64u;
+    }
+    k = 0;
+    switch (n & 3) {
+    case 3: k ^= (uint32_t)s[i + 2] << 16; /* fall through */
+    case 2: k ^= (uint32_t)s[i + 1] << 8; /* fall through */
+    case 1: k ^= (uint32_t)s[i]; k *= 0xcc9e2d51u, k = k << 15 | k >> 17, k *= 0x1b873593u, h ^= k;
+    }
+    h ^= (uint32_t)n;
+    h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
+    return h;
+}
+
+static const char *const flag_kinds[] = {NULL, "bool", "int", "float", "uint", "enum", "string"};
+static const char *const flag_lists[] = {NULL, "Bool", "Int", "Float", "UInt", "Enum", "String64"};
+const char *mod_patch_flag_list(int kind) { return kind >= MOD_FLAG_BOOL && kind <= MOD_FLAG_STRING ? flag_lists[kind] : NULL; }
+int mod_patch_flag_kind(const char *name) {
+    for (int k = MOD_FLAG_BOOL; name && k <= MOD_FLAG_STRING; k++)
+        if (!strcmp(name, flag_kinds[k])) return k;
+    return 0;
+}
+
+/* a flag's value of its kind (default: a value its kind has): 1, or 0 with why */
+static int flag_value_ok(Scan *s, int kind, const ModJson *v, const ModJson *values) {
+    switch (kind) {
+    case MOD_FLAG_BOOL: return v->kind == J_BOOL ? 1 : fail(s, "a bool flag's default is true or false");
+    case MOD_FLAG_INT:   /* (by its value, as a script's number is: 2.0 is the whole number 2) */
+        return v->kind == J_NUM && v->num >= -2147483648.0 && v->num <= 2147483647.0 && v->num == (double)(int64_t)v->num
+                   ? 1 : fail(s, "an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)");
+    case MOD_FLAG_UINT:
+        return v->kind == J_NUM && v->num >= 0 && v->num <= 4294967295.0 && v->num == (double)(int64_t)v->num
+                   ? 1 : fail(s, "a uint flag's default is a whole number from 0 to 4294967295");
+    case MOD_FLAG_FLOAT:
+        return v->kind == J_NUM && (v->num < 0 ? -v->num : v->num) <= FLT_MAX ? 1 : fail(s, "a float flag's default is a number a float holds");
+    case MOD_FLAG_STRING:
+        if (v->kind != J_STR || v->len >= MOD_FLAG_TEXT) return fail(s, "a string flag's default is text of at most %d bytes", MOD_FLAG_TEXT - 1);
+        for (size_t i = 0; i < v->len; i++)
+            if ((unsigned char)v->s[i] < 0x20 || v->s[i] == 0x7f) return fail(s, "a string flag's default holds a control character");
+        return 1;
+    default:
+        if (v->kind == J_STR)
+            for (int i = 0; values && i < values->n; i++)
+                if (values->items[i]->len == v->len && !memcmp(values->items[i]->s, v->s, v->len)) return 1;
+        return fail(s, "an enum flag's default is one of its \"values\"");
+    }
+}
+
+static int read_flag_op(Scan *s, const ModJson *o, ModPatchOp *op) {
+    static const char *const known[] = {"op", "name", "kind", "default", "values", "reset", NULL};
+    if (!keys_only(s, o, known, "op, name, kind, default, values, reset")) return 0;
+    const ModJson *name = member(o, "name"), *kind = member(o, "kind"), *dflt = member(o, "default"),
+                  *values = member(o, "values"), *reset = member(o, "reset");
+    const ModJson *opn = member(o, "op");
+    if (!opn || opn->kind != J_STR || strcmp(opn->s, "add")) return fail(s, "a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)");
+    op->op = MOD_PATCH_ADD;
+    if (!name || name->kind != J_STR || !mod_patch_name_ok(name->s, name->len, MOD_PATCH_KEY_MAX))
+        return fail(s, "an op without \"name\" (the flag's name: 1 to %d bytes of text)", MOD_PATCH_KEY_MAX - 1);
+    if (!kind || kind->kind != J_STR || !(op->type = mod_patch_flag_kind(kind->s)))
+        return fail(s, "an op without \"kind\" (bool, int, float, uint, enum or string)");
+    if (op->type == MOD_FLAG_ENUM) {
+        if (!values || values->kind != J_ARR || !values->n || values->n > MOD_FLAG_VALUES)
+            return fail(s, "an enum flag has \"values\", a list of 1 to %d names", MOD_FLAG_VALUES);
+        for (int i = 0; i < values->n; i++) {
+            const ModJson *v = values->items[i];
+            if (v->kind != J_STR || !mod_patch_name_ok(v->s, v->len, MOD_PATCH_KEY_MAX))
+                return fail(s, "an enum flag's values are names of 1 to %d bytes of text", MOD_PATCH_KEY_MAX - 1);
+            for (int k = 0; k < i; k++)
+                if (mod_patch_flag_hash(values->items[k]->s, values->items[k]->len) == mod_patch_flag_hash(v->s, v->len))
+                    return fail(s, "an enum flag's values are named twice (\"%.60s\")", v->s);
+        }
+    } else if (values) {
+        return fail(s, "only an enum flag has \"values\"");
+    }
+    if (dflt && !flag_value_ok(s, op->type, dflt, values)) return 0;
+    if (reset && !(reset->kind == J_NUM && reset->num >= 0 && reset->num <= 2147483647.0 && reset->num == (double)(int64_t)reset->num))
+        return fail(s, "\"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
+    op->hash = mod_patch_flag_hash(name->s, name->len);
+    op->value = (ModJson *)o;
+    return key_path(s, op, name->s, NULL);
+}
+
 /* a target stays inside the RomFS, by host/nn_fs.c guest_path_ok's rule: parts between '/', none empty, "." or "..", no
    '\\', ':' or control character; no leading '/' */
 static int target_ok(const char *t) {
@@ -612,23 +701,23 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         fail(&s, "more after the object");
         goto bad;
     }
-    static const char *const known[] = {"target", "ops", "rows", "placements", "texts", "column", "file", NULL};
-    static const char *const kinds[] = {"ops", "rows", "placements", "texts"};
+    static const char *const known[] = {"target", "ops", "rows", "placements", "texts", "flags", "column", "file", NULL};
+    static const char *const kinds[] = {"ops", "rows", "placements", "texts", "flags"};
     if (root->kind != J_OBJ) {
         fail(&s, "the file is not one JSON object");
         goto bad;
     }
     for (int i = 0; i < root->n; i++)
         if (!allowed(root->keys[i], known)) {
-            fail(&s, "the key \"%.60s\" is not target, ops, rows, placements, texts, column or file", root->keys[i]);
+            fail(&s, "the key \"%.60s\" is not target, ops, rows, placements, texts, flags, column or file", root->keys[i]);
             goto bad;
         }
     const ModJson *target = member(root, "target"), *ops = NULL, *column = member(root, "column"), *file = member(root, "file");
     int nkinds = 0;
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 5; k++)
         if (member(root, kinds[k])) ops = member(root, kinds[k]), p->kind = k, nkinds++;
     if (nkinds > 1) {
-        fail(&s, "one kind of ops a file: ops, rows, placements or texts");
+        fail(&s, "one kind of ops a file: ops, rows, placements, texts or flags");
         goto bad;
     }
     if (column && (p->kind != MOD_PATCH_ROWS || column->kind != J_STR || !mod_patch_name_ok(column->s, column->len, MOD_PATCH_KEY_MAX))) {
@@ -673,6 +762,7 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         const int ok = p->kind == MOD_PATCH_ROWS ? read_row_op(&s, ops->items[i], &p->ops[i])
                        : p->kind == MOD_PATCH_PLACEMENTS ? read_place_op(&s, ops->items[i], &p->ops[i])
                        : p->kind == MOD_PATCH_TEXTS ? read_text_op(&s, ops->items[i], &p->ops[i])
+                       : p->kind == MOD_PATCH_FLAGS ? read_flag_op(&s, ops->items[i], &p->ops[i])
                        : read_op(&s, ops->items[i], &p->ops[i]);
         if (!ok) goto bad;
     }
@@ -682,6 +772,13 @@ oom:
 bad:
     mod_patch_free(p);
     return 0;
+}
+
+int mod_patch_check(const char *text, size_t n, char *why, size_t cap) {
+    ModPatch p;
+    if (!mod_patch_parse(text, n, &p, why, cap)) return 0;
+    mod_patch_free(&p);
+    return 1;
 }
 
 void mod_patch_free(ModPatch *p) {
@@ -1150,6 +1247,111 @@ static const char *apply_place(Byml *doc, const ModPatchOp *op) {
     return why;
 }
 
+/* ---- flags: the root a dictionary of Data (a list of entries for each kind, each a dictionary with its Hash) and
+   MetaData */
+static int entry_hash(const BymlNode *e, uint32_t *h) {
+    const int at = e && e->type == BYML_DICT ? byml_dict_find(e, "Hash") : -1;
+    if (at < 0 || (e->items[at]->type != BYML_UINT && e->items[at]->type != BYML_INT)) return 0;   /* (Bool64bitKey's: 64 bits) */
+    *h = (uint32_t)e->items[at]->bits;
+    return 1;
+}
+static BymlNode *scalar(uint8_t type, uint64_t bits) {
+    BymlNode *n = byml_new(type);
+    if (n) n->bits = bits;
+    return n;
+}
+static BymlNode *text_node(const char *s, size_t len) {
+    BymlNode *n = byml_new(BYML_STRING);
+    if (n && !(n->str = (char *)malloc(len + 1))) byml_node_free(n), n = NULL;
+    if (n) memcpy(n->str, s, len), n->str[len] = 0, n->len = len;
+    return n;
+}
+/* MetaData's key grown by add (an int, as the game's file has it; absent or of another type: left) */
+static void grow(BymlNode *meta, const char *key, uint32_t add) {
+    const int at = meta && meta->type == BYML_DICT ? byml_dict_find(meta, key) : -1;
+    if (at >= 0 && (meta->items[at]->type == BYML_INT || meta->items[at]->type == BYML_UINT))
+        meta->items[at]->bits = (uint32_t)(meta->items[at]->bits + add);
+}
+
+static const char *apply_flag(Byml *doc, const ModPatchOp *op) {
+    BymlNode *root = doc->root;
+    const int dat = root && root->type == BYML_DICT ? byml_dict_find(root, "Data") : -1;
+    if (dat < 0 || root->items[dat]->type != BYML_DICT) return "the file is not a flag list (a dictionary whose Data has the lists)";
+    BymlNode *data = root->items[dat];
+    if (!op->hash) return "its name's hash is 0, which the game takes for no flag";
+    for (int l = 0; l < data->n; l++) {   /* (every list's: the game looks an unknown hash of a save up in the next list too) */
+        const BymlNode *list = data->items[l];
+        if (list->type != BYML_ARRAY) continue;
+        for (int i = 0; i < list->n; i++) {
+            uint32_t h;
+            if (entry_hash(list->items[i], &h) && h == (uint32_t)op->hash)
+                return !strcmp(data->keys[l], mod_patch_flag_list(op->type)) ? "the list has a flag of that name's hash already"
+                                                                              : "the list has a flag of another kind of that name's hash";
+        }
+    }
+    int at = byml_dict_find(data, mod_patch_flag_list(op->type));
+    if (at < 0) {   /* (a list the file does not have yet) */
+        BymlNode *arr = byml_new(BYML_ARRAY);
+        if (!arr || !byml_insert(data, -1, mod_patch_flag_list(op->type), 0, arr)) return byml_node_free(arr), "out of memory";
+        at = byml_dict_find(data, mod_patch_flag_list(op->type));
+    }
+    if (data->items[at]->type != BYML_ARRAY) return "the file's list of that kind is not an array";
+    const ModJson *o = op->value, *dflt = member(o, "default"), *values = member(o, "values"), *reset = member(o, "reset");
+    BymlNode *e = byml_new(BYML_DICT), *def = NULL;
+    const char *why = NULL;
+    if (!e) return "out of memory";
+    switch (op->type) {
+    case MOD_FLAG_BOOL: def = scalar(BYML_BOOL, dflt ? (uint64_t)dflt->b : 0); break;
+    case MOD_FLAG_INT: case MOD_FLAG_UINT: case MOD_FLAG_FLOAT: case MOD_FLAG_STRING:
+        if (!dflt) {
+            def = op->type == MOD_FLAG_STRING ? text_node("", 0)
+                  : scalar(op->type == MOD_FLAG_INT ? BYML_INT : op->type == MOD_FLAG_UINT ? BYML_UINT : BYML_FLOAT, 0);
+        } else {
+            def = convert(dflt, op->type == MOD_FLAG_INT ? BYML_INT : op->type == MOD_FLAG_UINT ? BYML_UINT
+                                : op->type == MOD_FLAG_FLOAT ? BYML_FLOAT : BYML_STRING, &why);
+        }
+        break;
+    default: {   /* enum: RawValues the names, Values their hashes (uint64), DefaultValue the default's hash (uint) */
+        const ModJson *d = dflt ? dflt : values->items[0];
+        def = scalar(BYML_UINT, mod_patch_flag_hash(d->s, d->len));
+        BymlNode *raw = byml_new(BYML_ARRAY), *hashes = byml_new(BYML_ARRAY);
+        int ok = raw && hashes;
+        for (int i = 0; ok && i < values->n; i++) {
+            const ModJson *v = values->items[i];
+            BymlNode *t = text_node(v->s, v->len), *h = scalar(BYML_UINT64, mod_patch_flag_hash(v->s, v->len));
+            if (!t || !h || !byml_insert(raw, -1, NULL, 0, t)) byml_node_free(t), byml_node_free(h), ok = 0;
+            else if (!byml_insert(hashes, -1, NULL, 0, h)) byml_node_free(h), ok = 0;
+        }
+        if (ok && byml_insert(e, -1, "RawValues", 0, raw)) raw = NULL;
+        else ok = 0;
+        if (ok && byml_insert(e, -1, "Values", 0, hashes)) hashes = NULL;
+        else ok = 0;
+        byml_node_free(raw), byml_node_free(hashes);
+        if (!ok) why = "out of memory";
+    }
+    }
+    if (!why && !def) why = "out of memory";
+    if (!why && !byml_insert(e, -1, "DefaultValue", 0, def)) why = "out of memory";
+    else if (!why) def = NULL;
+    BymlNode *fields[3] = {scalar(BYML_UINT, (uint32_t)op->hash), scalar(BYML_INT, reset ? (uint32_t)(int64_t)reset->num : 0),
+                           scalar(BYML_INT, (uint32_t)-1)};
+    static const char *const names[3] = {"Hash", "ResetTypeValue", "SaveFileIndex"};
+    for (int i = 0; i < 3; i++) {
+        if (!why && (!fields[i] || !byml_insert(e, -1, names[i], 0, fields[i]))) why = "out of memory";
+        else if (!why) fields[i] = NULL;
+        byml_node_free(fields[i]);
+    }
+    if (!why && !byml_insert(data->items[at], -1, NULL, 0, e)) why = "out of memory";
+    byml_node_free(def);
+    if (why) return byml_node_free(e), why;
+    /* MetaData: every entry of these kinds has an 8-byte pair in the all-data layout, a string its 64 bytes beside it */
+    const int mat = byml_dict_find(root, "MetaData");
+    BymlNode *meta = mat >= 0 ? root->items[mat] : NULL;
+    grow(meta, "AllDataSaveOffset", 8);
+    grow(meta, "AllDataSaveSize", op->type == MOD_FLAG_STRING ? 8 + MOD_FLAG_TEXT : 8);
+    return NULL;
+}
+
 const char *mod_json_string(const ModJson *j, size_t *len) {
     if (!j || j->kind != J_STR) return NULL;
     if (len) *len = j->len;
@@ -1161,6 +1363,7 @@ static const char *apply_op(Byml *doc, const ModPatch *p, const ModPatchOp *op) 
     case MOD_PATCH_ROWS: return apply_row(doc, p, op);
     case MOD_PATCH_PLACEMENTS: return apply_place(doc, op);
     case MOD_PATCH_TEXTS: return "a text's op applies to a text archive, not to BYML";
+    case MOD_PATCH_FLAGS: return apply_flag(doc, op);
     default: break;
     }
     if (!doc->root) return "the document is empty";

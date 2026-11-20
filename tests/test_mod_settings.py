@@ -56,9 +56,9 @@ def source_checks():
     # (with no mod running, the switches are still looked at: a mod turned on starts)
     check(update.index("switch_frame();") < update.index("lsapi_fire_game_update(&frame_payload);"),
           "host/modapi/loader.c on_update: with no mod running, a mod turned on in the Mods tab never starts")
-    # (the schema's orders say the same: settings 11, permissions 12 (after items' 3 and 4 and the actors' 5 to 10), dev 16
-    #  (after input's 13 to 15), lifecycle 17: docs/modding/api-schema.md's frame order)
-    for name, order in (("settings", 11), ("permissions", 12), ("dev", 16), ("lifecycle", 17)):
+    # (the schema's orders say the same: settings 12, permissions 13 (after items' 3 and 4 and the actors' 5 to 11), dev 17
+    #  (after input's 14 to 16), lifecycle 18: docs/modding/api-schema.md's frame order)
+    for name, order in (("settings", 12), ("permissions", 13), ("dev", 17), ("lifecycle", 18)):
         toml = read("modapi/schema/%s.toml" % name)
         check(re.search(r"order = %d\s*\nscope = \"mod\"" % order, toml),
               "modapi/schema/%s.toml: its event is not order %d, scope mod" % (name, order))

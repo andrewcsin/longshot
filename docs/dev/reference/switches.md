@@ -133,6 +133,8 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_WINDOW_NOACTIVATE=1` | The window opens behind the others without taking focus (Windows) |
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
+| `HOS_AUDIO_NO_EFFECTS=1` | The audio effects on mixes (reverbs, delay, biquad filters, Aux) are left out: the dry sound, to compare |
+| `HOS_AUDIO_NO_REVERB=1` | Only the reverbs left out |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>`, `HOS_OPTIONS_FILE=<path>` | A test's own switches and settings files |
 | `HOS_SKIP_OPENING=1` | Skip the new-game opening |

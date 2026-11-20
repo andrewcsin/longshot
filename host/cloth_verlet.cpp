@@ -109,7 +109,6 @@ struct Acc {
         odd = _mm_or_si128(odd, _mm_andnot_si128(_mm_cmpeq_epi32(b, _mm_set1_epi32((int)cw::DEFAULT_NAN)),
                                                  _mm_cmpgt_epi32(a, _mm_set1_epi32(0x7f800000))));
     }
-    inline void merge(const Acc &o) { mx = _mm_max_epu32(mx, o.mx), mn = _mm_min_epu32(mn, o.mn), odd = _mm_or_si128(odd, o.odd); }
     /* R: every value zero or in [2^-63, 2^63) */
     inline bool r() const {
         const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
@@ -133,9 +132,10 @@ extern "C" void cloth_verlet_81c66a60(ClothVerlet *a) {
     memcpy(G, a->g, 16);
     a->set = 0, a->slow = 0, a->wway = 0;
     const __m128 g4 = ld4(a->g), damp = ld4u(a->damp), dt2 = _mm_castsi128_ps(_mm_set1_epi32((int)a->dt2));
-    Acc cst;   /* (the call's constants: G, damp, dt2 as the loop uses them) */
+    Acc cst;   /* (the call's constants: G, damp, dt2 as the loop uses them; a conjunction, so checked once) */
     cst.reset(), cst.in(g4), cst.in(damp), cst.in(_mm_castsi128_ps(_mm_cvtsi32_si128((int)a->dt2)));
-    const size_t n = 4 * (size_t)a->n4 + a->rest;
+    const bool cst_r = cst.r(), cst_w = wflags && cst.w(fz);
+    const size_t n = 4 * (size_t)a->n4 + a->rest, q0 = a->n4 ? 4 * (size_t)a->n4 - 4 : 0, q1 = 4 * (size_t)a->n4;
     for (size_t i = 0; i < n; i++) {
         uint8_t *cp = a->cur + 16 * i, *pp = a->prev + 16 * i;
         const uint8_t *sp = a->sab + 16 * i;
@@ -154,24 +154,24 @@ extern "C" void cloth_verlet_81c66a60(ClothVerlet *a) {
         k.reset();
         k.in(cur), k.in(prev), k.in(acc), k.in(ab);
         k.val(g), k.val(t1), k.val(t2), k.val(t3), k.val(d), k.val(e), k.val(nn), k.val(nw);
-        k.merge(cst);
+        /* (only the last four-wide pass and the last particle leave registers) */
+        const bool kp = (i >= q0 && i < q1) || i + 1 == n;
         Part p;
-        const int j = place(a, i);
-        if (k.r()) {   /* R: the vector's own bits */
+        if (cst_r && k.r()) {   /* R: the vector's own bits */
             st4(cp, nw), st4(pp, cur);
-            st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, t2), st16(p.e, e), st16(p.n, nn), st16(p.nw, nw);
-        } else if (wflags && k.w(fz)) {   /* W: the vector's values, every NaN the default one */
+            if (kp) st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, t2), st16(p.e, e), st16(p.n, nn), st16(p.nw, nw);
+        } else if (cst_w && k.w(fz)) {   /* W: the vector's values, every NaN the default one */
             const __m128 nwc = cw::w_canon(nw);
             st4(cp, nwc), st4(pp, cur);
-            st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, cw::w_canon(t2)), st16(p.e, cw::w_canon(e)),
-                st16(p.n, cw::w_canon(nn)), st16(p.nw, nwc);
+            if (kp)
+                st16(p.cur, cur), st16(p.acc, acc), st16(p.t2, cw::w_canon(t2)), st16(p.e, cw::w_canon(e)),
+                    st16(p.n, cw::w_canon(nn)), st16(p.nw, nwc);
             a->wway++;
         } else {   /* A: the Arm's operations */
             part_arm(a, i, G, p, fl);
             a->slow++;
         }
-        p.sb = (uint32_t)_mm_extract_ps(ab, 1);
-        keep(a, j, p);
+        if (kp) p.sb = (uint32_t)_mm_extract_ps(ab, 1), keep(a, place(a, i), p);
     }
     a->fpsr = fl & ~a->fpsr_in & ~(uint32_t)cw::IXC;
 }

@@ -1,7 +1,9 @@
 """Mods' network engine (host/broker_net.c, host/broker_net_frame.h; docs/dev/reference/broker-net.md): the frames and messages between the
 game and the engine, with every malformed, oversized and out-of-order frame refused; the rules the engine keeps (origins,
 addresses only net.lan reaches, redirects joined, the headers and methods a mod may use); the in-process engine refusing
-opens it must refuse; and on Linux the engine on a socket pair, which ends the channel at a frame that breaks the rules.
+opens it must refuse; and on Linux the engine on a socket pair, which ends the channel at a frame that breaks the rules,
+the link through bnet_use_broker to an engine in a child process (the broker's broker_net_serve over a real socket pair)
+with the same refusals, and the game's end of that channel, which never blocks on a broker that does not read.
 
 Game-free, and nothing reaches the network: the link cases are refused before an address is looked up, or look up
 localhost alone (which is refused without net.lan).
@@ -232,22 +234,47 @@ def main(argv=None):
         for a, want in HOPS:
             check("hop %s" % " ".join(a), run(exe, "hop", *a), want)
 
-        out = run(exe, "link")
-        if out == "unavailable":
-            print("broker_net: no engine on this system (no libcurl with wss): the link cases are skipped")
-        else:
-            lines = out.splitlines()
-            want = {10: "refused", 11: "refused", 12: "refused", 13: "refused", 14: "refused", 15: "address"}
+        def link_answers(what, lines, available):
+            refused = {10: "refused", 11: "refused", 12: "refused", 13: "refused", 14: "refused", 15: "address"}
+            want = refused if available else {conn: "unavailable" for conn in refused}
             for conn, result in want.items():
                 mine = [l for l in lines if " conn %d " % conn in l]
                 kinds = [l.split(" ")[1] for l in mine]
                 if kinds != ["1", "3"]:
-                    failures.append("link conn %d: want one OPENED then one CLOSED, got %r" % (conn, mine))
+                    failures.append("%s conn %d: want one OPENED then one CLOSED, got %r" % (what, conn, mine))
                 for l in mine:
                     if " result %s " % result not in l:
-                        failures.append("link conn %d: want %s, got %r" % (conn, result, l))
+                        failures.append("%s conn %d: want %s, got %r" % (what, conn, result, l))
             if "done 6" not in lines:
-                failures.append("link: not every open was answered: %r" % lines)
+                failures.append("%s: not every open was answered: %r" % (what, lines))
+
+        out = run(exe, "link")
+        if out == "unavailable":
+            print("broker_net: no engine on this system (no libcurl with wss): the link cases are skipped")
+        else:
+            link_answers("link", out.splitlines(), True)
+
+        if sys.platform.startswith("linux"):
+            # The engine in another process, reached the way the game reaches the broker's: bnet_use_broker routes every
+            # link; with no broker running there is no link (never the in-process engine), and with one the engine in the
+            # child answers each open, then ends with the link
+            lines = run(exe, "broker").splitlines()
+            available = "available 1" in lines
+            if "no-broker none 0 0" not in lines:
+                failures.append("broker: with no broker running, want no link, no engine and no channel asked: %r" % lines)
+            if "child 1" not in lines:
+                failures.append("broker: the link did not go to the child: %r" % lines)
+            link_answers("broker", lines, available)
+            if "child-ended yes" not in lines:
+                failures.append("broker: the child's engine did not end with its link: %r" % lines)
+
+            # The game's end never waits for a broker: kept up to 16 MiB, then the link dies; what was kept arrives
+            lines = run(exe, "nowait").splitlines()
+            first = lines[0].split() if lines else []
+            if len(first) != 6 or not (10 <= int(first[1]) <= 17) or int(first[3]) > 3000 or first[5] != "-1":
+                failures.append("nowait: want 10 to 17 messages of 1 MiB kept at once, then a dead link: %r" % lines)
+            if lines[1:] != ["late sent 3 messages 4 whole 1"]:
+                failures.append("nowait: what was kept must reach a broker that reads late, whole and in order: %r" % lines)
 
         if sys.platform.startswith("linux"):
             out = run(exe, "strict").splitlines()

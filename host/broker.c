@@ -12,12 +12,15 @@
      time;
    - opening: https links under the crash window's issue address and Longshot's pages; folders and .txt/.json/.log files
      under the game folder's logs/ and bug-reports/; at most one a second;
-   - a systemd scope: for the process that asks (the kernel says which, SCM_CREDENTIALS) and the broker itself.
-   Mods' `net` (spec 9.4, M7) comes later through the same broker. */
+   - a systemd scope: for the process that asks (the kernel says which, SCM_CREDENTIALS) and the broker itself;
+   - mods' network (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the engine serves
+     on a thread of the broker's with every check it makes in-process (grants, the address rule and its pinning, limits);
+     libcurl is loaded at the first. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include "broker.h"
+#include "broker_net.h"   /* (mods' network: bnet_use_broker for the game, broker_net_serve for the broker) */
 
 #ifdef __linux__
 #include "broker_frame.h"
@@ -142,6 +145,8 @@ int hos_broker_from_env(void) {
 
 // doc: docs/dev/reference/architecture.md#the-process-sandbox
 int hos_broker_launch(const char *game_dir) {
+    /* (a run the sandbox set out to confine: mods' network is the broker's or none, whether the broker starts or not) */
+    bnet_use_broker(hos_broker_running, hos_broker_net_channel);
     if (hos_broker_running()) return 1;
     int fd = take_env_channel();   /* (a restart: the broker of the run before goes on serving this one) */
     if (fd >= 0) {
@@ -263,6 +268,16 @@ int hos_broker_own_scope(void) {
     return request(BROKER_OWN_SCOPE, NULL, 0, -1, NULL, 0, NULL, NULL, 3000) == BROKER_OK;
 }
 
+int hos_broker_net_channel(void) {
+    if (!hos_broker_running()) return -1;
+    int fd = -1;
+    if (request(BROKER_NET_CHANNEL, NULL, 0, -1, NULL, 0, NULL, &fd, 3000) != BROKER_OK) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 /* ===================================================== the broker ===================================================== */
 typedef struct {
     int gfd, dfd;   /* the game's side (a stream pair's end), Discord's socket */
@@ -288,6 +303,8 @@ static int channels[CHANNELS_MAX];
 static Stream streams[STREAMS_MAX];
 static Send job = {0, 0, -1, -1, 0, NULL, 0};
 static int sends, scoped_self, game_pid, self_pid;
+static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
+static int net_serving;         /* (atomic) a net channel is being served */
 static char pinned_id[24];   /* (the Discord application id of the first handshake: broker_discord_check) */
 static int64_t opened_at;
 static char reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
@@ -345,6 +362,7 @@ static int add_channel(int fd) {
 }
 static void drop_channel(int i) {
     if (job.channel == channels[i]) job.channel = -1;   /* (the send goes on; its answer has nowhere to go) */
+    if (game_channel == channels[i]) game_channel = -1;   /* (its number may come back as another channel's) */
     close(channels[i]);
     channels[i] = -1;
 }
@@ -509,6 +527,36 @@ static void crash_send_done(int timed_out) {
     job.out = job.channel = -1;
 }
 
+/* mods' network: the engine's loop on its channel, until the game closes it */
+static void *net_thread(void *arg) {
+    broker_net_serve((int)(intptr_t)arg);   /* (closes the channel) */
+    __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+/* a net channel for the game: its fd (the game's end, to send) or -BROKER_E_* */
+BROKER_FN int net_channel(int c) {
+    if (c != game_channel) return -BROKER_E_POLICY;   /* (the crash window's helper has no network to ask for) */
+    int expect = 0;
+    if (!__atomic_compare_exchange_n(&net_serving, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return -BROKER_E_BUSY;
+    int pair[2];
+    pthread_t t;
+    pthread_attr_t a;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
+        __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
+        return -BROKER_E_FAILED;
+    }
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    const int err = pthread_create(&t, &a, net_thread, (void *)(intptr_t)pair[0]);
+    pthread_attr_destroy(&a);
+    if (err) {
+        close(pair[0]), close(pair[1]);
+        __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
+        return -BROKER_E_FAILED;
+    }
+    return pair[1];
+}
+
 /* a process's parent, from /proc/<pid>/stat (the field after the name, which may hold spaces and parentheses): 0 unknown */
 static int parent_from_proc(int pid, void *ctx) {
     (void)ctx;
@@ -568,7 +616,7 @@ static void serve(int i, uint8_t *buf) {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_DISCORD_OPEN) | (1u << BROKER_OPEN) |
-                                   (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE));
+                                   (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE) | (1u << BROKER_NET_CHANNEL));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
         reply(c, f.type, same ? BROKER_OK : BROKER_E_FRAME, back, sizeof back, -1);
         break;
@@ -601,6 +649,12 @@ static void serve(int i, uint8_t *buf) {
         break;
     }
     case BROKER_OWN_SCOPE: reply(c, f.type, f.length ? BROKER_E_FRAME : own_scope(pid), NULL, 0, -1); break;
+    case BROKER_NET_CHANNEL: {
+        const int r = f.length ? -BROKER_E_FRAME : net_channel(c);
+        reply(c, f.type, r >= 0 ? BROKER_OK : -r, NULL, 0, r >= 0 ? r : -1);
+        if (r >= 0) close(r);
+        break;
+    }
     }
     if (fd >= 0) close(fd);
 }
@@ -631,10 +685,11 @@ BROKER_FN void read_policy(const char *game_dir) {
 
 #ifdef HOS_BROKER_TEST
 void hos_broker_test_setup(int game, const char *game_dir) {
-    game_pid = game, opened_at = 0, sends = 0;
+    game_pid = game, opened_at = 0, sends = 0, game_channel = -1;
     read_policy(game_dir);
 }
 void hos_broker_test_open_again(void) { opened_at = 0; }
+void hos_broker_test_game_channel(int c) { game_channel = c; }
 #endif
 
 static void close_others(int keep) {
@@ -667,6 +722,7 @@ int hos_broker_main(int argc, char **argv) {
     job.out = job.channel = -1;
     fcntl(first, F_SETFD, FD_CLOEXEC);
     add_channel(first);
+    game_channel = first;
     read_policy(argv[3]);
     static uint8_t buf[BUF_CAP];
     for (;;) {
@@ -725,4 +781,5 @@ int hos_broker_discord_open(int index) { (void)index; return -1; }
 int hos_broker_open(const char *what) { (void)what; return -1; }
 int hos_broker_crash_send(const char *path, char **body) { (void)path; if (body) *body = 0; return -1; }
 int hos_broker_own_scope(void) { return -1; }
+int hos_broker_net_channel(void) { return -1; }
 #endif

@@ -35,7 +35,9 @@ enum {
     BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
     BROKER_CRASH_SEND = 5,     /* the report (fd, a plain file) -> i32 HTTP status, the answer's body */
     BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
-    BROKER_TYPE_LAST = 6,
+    BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd) of mods' network engine, served by
+                                  host/broker_net.c's broker_net_serve on a thread of the broker's (host/broker_net_frame.h) */
+    BROKER_TYPE_LAST = 7,
 };
 enum {
     BROKER_OK = 0,

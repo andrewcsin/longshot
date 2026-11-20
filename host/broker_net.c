@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,6 +47,9 @@
 #define TX 1
 #define OUT_QUEUE_MAX (4u * BNET_MESSAGE_MAX)   /* a WebSocket's messages waiting to go out */
 #define TO_GAME_MAX ((size_t)64 << 20)          /* (in-process) bytes of frames waiting for the game before the engine waits */
+#define GAME_OUT_MAX ((size_t)16 << 20)         /* (the game's end of a broker's channel) bytes of frames waiting for the broker
+                                                   to read them: past it the link ends */
+#define ENGINE_SEND_WAIT_MS 10000               /* (the broker's end) how long a frame waits for a game that does not read */
 #define CLOSE_WAIT_MS 2000u     /* how long a close we started waits for the server's */
 #define WS_BUF (64u << 10)
 #define SHUTDOWN_WAIT_MS 2000u
@@ -506,9 +510,11 @@ typedef struct {
     Lock lk;
     Cond cv;
     int fd;          /* -1: in-process */
+    int nonblock;    /* (over fd) the game's end: a frame the socket cannot take now waits in q[0], and the game never
+                        blocks on the broker (docs/dev/reference/broker-net.md#what-runs-where) */
     int gone;        /* (atomic) the link is done: either side closed it or broke the rules */
     int refs;        /* the link and the engine each hold one; the last to let go frees it */
-    Queue q[2];      /* (in-process) [0] to the engine, [1] to the game */
+    Queue q[2];      /* (in-process) [0] to the engine, [1] to the game; (over fd, the game's end) [0] what waits to be sent */
 } Pipe;
 
 static Pipe *pipe_new(int fd, int refs) {
@@ -553,18 +559,76 @@ static void pipe_close(Pipe *p) {
 #endif
 }
 
-/* One frame toward the engine (to_engine) or the game: 1 sent */
-static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
 #ifndef _WIN32
-    if (p->fd >= 0) {
-        if (flag_get(&p->gone)) return 0;
-        lock(&p->lk);
+/* (over fd, under the pipe's lock) the link ends: a frame lost would leave the two sides out of step */
+static void fd_fail_locked(Pipe *p) {
+    flag_set(&p->gone, 1);
+    cond_wake(&p->cv);
+    shutdown(p->fd, SHUT_RDWR);
+}
+/* (over fd, the game's end, under the lock) one datagram without waiting: 1 sent, 0 the socket is full, -1 the link is gone */
+static int fd_try(Pipe *p, const uint8_t *frame, size_t n) {
+    for (;;) {
+        const ssize_t w = send(p->fd, frame, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (w == (ssize_t)n) return 1;
+        if (w < 0 && errno == EINTR) continue;
+        return w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+    }
+}
+/* (over fd, the game's end, under the lock) what waits sent, as far as the socket takes it: 0 when the link is gone */
+static int fd_flush_locked(Pipe *p) {
+    Queue *q = &p->q[0];
+    while (q->head) {
+        QFrame *f = q->head;
+        const int r = fd_try(p, f->b, f->n);
+        if (r < 0) return 0;
+        if (!r) return 1;
+        q->head = f->next;
+        if (!q->head) q->tail = NULL;
+        q->bytes -= f->n;
+        free(f);
+    }
+    return 1;
+}
+/* (over fd) one frame: the broker's end waits for the socket (at most ENGINE_SEND_WAIT_MS, SO_SNDTIMEO), the game's end
+   never does: it keeps what the socket cannot take now, in order, up to GAME_OUT_MAX */
+static int fd_put(Pipe *p, const uint8_t *frame, size_t n) {
+    if (flag_get(&p->gone)) return 0;
+    lock(&p->lk);
+    int ok;
+    if (!p->nonblock) {
         ssize_t w;
         do w = send(p->fd, frame, n, MSG_NOSIGNAL);
         while (w < 0 && errno == EINTR);
-        unlock(&p->lk);
-        return w == (ssize_t)n;
+        ok = w == (ssize_t)n;
+    } else if (!fd_flush_locked(p)) {
+        ok = 0;
+    } else {
+        const int r = p->q[0].head ? 0 : fd_try(p, frame, n);
+        ok = r > 0;
+        if (!r && p->q[0].bytes + n <= GAME_OUT_MAX) {
+            QFrame *f = (QFrame *)malloc(sizeof *f + n);
+            if (f) {
+                f->next = NULL, f->n = n;
+                memcpy(f->b, frame, n);
+                if (p->q[0].tail) p->q[0].tail->next = f;
+                else p->q[0].head = f;
+                p->q[0].tail = f;
+                p->q[0].bytes += n;
+                ok = 1;
+            }
+        }
     }
+    if (!ok) fd_fail_locked(p);
+    unlock(&p->lk);
+    return ok;
+}
+#endif
+
+/* One frame toward the engine (to_engine) or the game: 1 sent (or, at the game's end of a broker's channel, kept to send) */
+static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
+#ifndef _WIN32
+    if (p->fd >= 0) return fd_put(p, frame, n);
 #endif
     QFrame *f = (QFrame *)malloc(sizeof *f + n);
     if (!f) return 0;
@@ -593,6 +657,13 @@ static int pipe_take(Pipe *p, int for_engine, uint8_t *buf, size_t cap, unsigned
 #ifndef _WIN32
     if (p->fd >= 0) {
         if (flag_get(&p->gone)) return -1;
+        if (p->nonblock) {   /* (what waited for the broker to read: sent first, at every look) */
+            lock(&p->lk);
+            const int ok = fd_flush_locked(p);
+            if (!ok) fd_fail_locked(p);
+            unlock(&p->lk);
+            if (!ok) return -1;
+        }
         struct pollfd pf = {p->fd, POLLIN, 0};
         const int r = poll(&pf, 1, (int)wait_ms);
         if (r <= 0) return r < 0 && errno != EINTR ? -1 : 0;
@@ -1816,7 +1887,18 @@ static void ws_main(void *arg) {
 }
 #endif   /* _WIN32 */
 
-int bnet_available(void) { return engine_probe(); }
+/* (host/broker.c, a run the sandbox set out to confine) links come from the broker's net channel only */
+static int (*broker_running)(void), (*broker_channel)(void);
+void bnet_use_broker(int (*running)(void), int (*channel)(void)) {
+    broker_running = running;
+    __atomic_store_n(&broker_channel, channel, __ATOMIC_RELEASE);
+}
+static int routed(void) { return __atomic_load_n(&broker_channel, __ATOMIC_ACQUIRE) != NULL; }
+
+int bnet_available(void) {
+    if (routed()) return broker_running && broker_running();   /* (the broker's libcurl: its HELLO_R says, an open is refused) */
+    return engine_probe();
+}
 
 /* ---- the engine's messages ---- */
 
@@ -2059,7 +2141,10 @@ static void engine_thread(void *arg) {
 }
 
 #ifdef __linux__
+// doc: docs/dev/reference/broker-net.md#what-runs-where
 int broker_net_serve(int fd) {
+    const struct timeval wait = {ENGINE_SEND_WAIT_MS / 1000, 0};   /* (a game that stops reading ends its link, not a thread) */
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
     Pipe *p = pipe_new(fd, 1);
     Engine *e = p ? engine_new(p) : NULL;
     if (!e) {
@@ -2115,9 +2200,18 @@ static BNetLink *link_new(Pipe *p) {
     return l;
 }
 
+// doc: docs/dev/reference/broker-net.md#what-runs-where
 BNetLink *bnet_link_open(void) {
-    /* (after the join with mods/sandbox: when hos_broker_running(), the broker's net channel instead,
-       bnet_link_from_fd(<the channel>); a confined game with no broker gets NULL, never the in-process engine) */
+    /* (a run the sandbox set out to confine: the broker's net channel, or none; never the in-process engine, which a
+       confined game could not connect anyway, and which would be the game's own network) */
+    if (routed()) {
+#ifdef __linux__
+        const int fd = broker_running && broker_running() ? broker_channel() : -1;
+        return fd >= 0 ? bnet_link_from_fd(fd) : NULL;
+#else
+        return NULL;
+#endif
+    }
     if (!engine_ready()) return NULL;
     Pipe *p = pipe_new(-1, 2);
     Engine *e = p ? engine_new(p) : NULL;
@@ -2134,6 +2228,7 @@ BNetLink *bnet_link_open(void) {
 #ifdef __linux__
 BNetLink *bnet_link_from_fd(int fd) {
     Pipe *p = pipe_new(fd, 1);
+    if (p) p->nonblock = 1;   /* (the game's end: it never waits for the broker) */
     BNetLink *l = p ? link_new(p) : NULL;
     if (!l && p) pipe_free(p);
     return l;

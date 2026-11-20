@@ -27,7 +27,13 @@
                                                  one connection fails, the link goes on; bnet_close's reason cleaned
      broker_net_test blocked                     (Linux) the in-process engine with a fetch stuck in its TLS handshake (a
                                                  local listener that never answers): a grant change closes it, closing the
-                                                 link returns at once, a link opens again, bnet_shutdown quiesces */
+                                                 link returns at once, a link opens again, bnet_shutdown quiesces
+     broker_net_test broker                      (Linux) the link through bnet_use_broker to an engine in a child process
+                                                 (broker_net_serve over a real socket pair): no broker, no link and no
+                                                 engine; then link's cases answered from the child, which ends with the link
+     broker_net_test nowait                      (Linux) the game's end of a broker's channel never blocks: sends into a
+                                                 channel nobody reads are kept up to 16 MiB, then the link dies; kept
+                                                 frames reach a broker that reads late, whole and in order */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -46,7 +52,9 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -363,12 +371,9 @@ static void sleep_a_bit(void) {
 #endif
 }
 
-/* The in-process engine: opens it refuses before it looks anything up, and one to localhost (on this PC: refused without
-   net.lan). Each answer is an OPENED and a CLOSED */
-static int link_cases(void) {
-    if (!bnet_available()) return printf("unavailable\n"), 0;
-    BNetLink *l = bnet_link_open();
-    if (!l) return printf("FAIL no link\n"), 1;
+/* Opens an engine refuses before it looks anything up, and one to localhost (on this PC: refused without net.lan), over
+   the link l. Each answer is an OPENED and a CLOSED; l is closed */
+static int link_run(BNetLink *l) {
     const char *one[] = {"https://api.example.org"};
     const char *local[] = {"https://localhost:8443"};
     bnet_grant(l, 1, 0, 0, one, 1);
@@ -395,6 +400,13 @@ static int link_cases(void) {
     bnet_link_close(l);
     printf("done %d\n", closed);
     return 0;
+}
+/* The in-process engine's answers */
+static int link_cases(void) {
+    if (!bnet_available()) return printf("unavailable\n"), 0;
+    BNetLink *l = bnet_link_open();
+    if (!l) return printf("FAIL no link\n"), 1;
+    return link_run(l);
 }
 
 #ifdef __linux__
@@ -561,6 +573,115 @@ static int blocked(void) {
 }
 #endif
 
+#ifdef __linux__
+/* ---- the link to an engine in another process, as the broker serves it ---- */
+static pid_t broker_child = -1;
+static int broker_calls;
+/* a "broker": a child process that serves the engine on its end of a socket pair, and the game's end */
+static int fork_broker_channel(void) {
+    broker_calls++;
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv)) return -1;
+    const pid_t pid = fork();
+    if (pid < 0) return close(sv[0]), close(sv[1]), -1;
+    if (pid == 0) {
+        close(sv[0]);
+        alarm(60);
+        broker_net_serve(sv[1]);
+        _exit(0);
+    }
+    close(sv[1]);
+    broker_child = pid;
+    return sv[0];
+}
+static int child_running(void) { return 1; }
+static int none_running(void) { return 0; }
+static int broker_case(void) {
+    printf("available %d\n", bnet_available());   /* (this system's: the child's engine has the same libcurl) */
+    bnet_use_broker(none_running, fork_broker_channel);
+    BNetLink *none = bnet_link_open();
+    printf("no-broker %s %d %d\n", none ? "link" : "none", bnet_available(), broker_calls);
+    if (none) bnet_link_close(none);
+    bnet_use_broker(child_running, fork_broker_channel);
+    BNetLink *l = bnet_link_open();
+    if (!l || broker_child <= 0) return printf("FAIL no link to the child\n"), 1;
+    printf("child %d\n", broker_child != getpid());
+    link_run(l);   /* (closes the link: the child's engine sees its channel end) */
+    int status = -1, waited = 0;
+    for (int i = 0; i < 500 && !waited; i++) {
+        waited = waitpid(broker_child, &status, WNOHANG) == broker_child;
+        if (!waited) sleep_a_bit();
+    }
+    if (!waited) kill(broker_child, SIGKILL), waitpid(broker_child, &status, 0);
+    printf("child-ended %s\n", waited && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "yes" : "no");
+    return 0;
+}
+
+static int64_t ms_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+typedef struct { int fd, messages, bytes_ok; } Drain;
+/* the late broker: reads the game's frames until the HELLO and 3 SENDs of 1 MiB came whole */
+static void *drain(void *arg) {
+    Drain *d = (Drain *)arg;
+    static uint8_t in[BNET_FRAME_MAX + 1];
+    size_t got_bytes = 0;
+    d->bytes_ok = 1;
+    for (int64_t until = ms_now() + 10000; d->messages < 4 && ms_now() < until;) {
+        struct pollfd pf = {d->fd, POLLIN, 0};
+        if (poll(&pf, 1, 100) != 1) continue;
+        const ssize_t n = recv(d->fd, in, sizeof in, 0);
+        BNetFrame f;
+        if (n <= 0 || bnet_frame_parse(in, (size_t)n, 0, &f) != BNET_PARSE_OK) break;
+        if (f.type == BNET_M_SEND) {
+            got_bytes += f.n;
+            if ((f.chunk & BNET_CHUNK_FIRST) && f.n > 5 && f.data[5] != (uint8_t)('a' + d->messages - 1)) d->bytes_ok = 0;   /* (in order) */
+        }
+        if (f.chunk & BNET_CHUNK_LAST) __atomic_add_fetch(&d->messages, 1, __ATOMIC_ACQ_REL);
+    }
+    if (got_bytes != 3 * ((1u << 20) + 5)) d->bytes_ok = 0;   /* (u8 binary, u32 length, then the data) */
+    return NULL;
+}
+static int nowait(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv)) return printf("FAIL socketpair\n"), 1;
+    BNetLink *l = bnet_link_from_fd(sv[0]);
+    uint8_t *big = (uint8_t *)malloc(1u << 20);
+    memset(big, 'x', 1u << 20);
+    const int64_t t0 = ms_now();
+    int kept = 0;
+    for (int i = 0; i < 40 && bnet_send(l, 1, 1, big, 1u << 20); i++) kept++;   /* (nobody reads sv[1]) */
+    const int64_t took = ms_now() - t0;
+    BNetEvent ev;
+    printf("kept %d ms %lld poll %d\n", kept, (long long)took, bnet_poll(l, &ev));
+    bnet_link_close(l);
+    close(sv[1]);
+
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv)) return printf("FAIL socketpair\n"), 1;
+    l = bnet_link_from_fd(sv[0]);
+    int sent = 0;
+    for (int i = 0; i < 3; i++) {
+        big[0] = (uint8_t)('a' + i);
+        sent += bnet_send(l, 1, 1, big, 1u << 20);
+    }
+    Drain d = {sv[1], 0, 0};
+    pthread_t t;
+    pthread_create(&t, NULL, drain, &d);
+    for (int64_t until = ms_now() + 10000; ms_now() < until && __atomic_load_n(&d.messages, __ATOMIC_ACQUIRE) < 4;) {
+        if (bnet_poll(l, &ev) < 0) break;   /* (each look sends what waits) */
+        sleep_a_bit();
+    }
+    pthread_join(t, NULL);
+    printf("late sent %d messages %d whole %d\n", sent, d.messages, d.bytes_ok);
+    bnet_link_close(l);
+    close(sv[1]);
+    free(big);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     const char *cmd = argv[1];
@@ -654,6 +775,8 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "strict")) return strict();
     if (!strcmp(cmd, "lenient")) return lenient();
     if (!strcmp(cmd, "blocked")) return blocked();
+    if (!strcmp(cmd, "broker")) return broker_case();
+    if (!strcmp(cmd, "nowait")) return nowait();
 #endif
     return 2;
 }

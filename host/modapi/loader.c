@@ -863,11 +863,11 @@ static void decide_live(void);
 /* (longshot) Whether a script mod may start while the game runs that was not on at its start (the Mods tab's switch,
    mods.json's, one added by the launcher). The process sandbox confines the game at its start only while a script mod is
    on (host/sandbox.h): a game started with none runs unconfined, and a script started in it then would run unconfined
-   too. So: yes when a script mod was on at the start (the sandbox was asked for it), or when the host says the process
-   is confined or the sandbox was turned off (HOS_SANDBOX=0: every script mod unconfined, the start's too); no hook (the
-   tests' builds): yes */
+   too. So: yes when a script mod of the player's was on at the start (the sandbox was asked for it: a system mod's script,
+   an "always" one's too, never asks it), or when the host says the process is confined or the sandbox was turned off
+   (HOS_SANDBOX=0: every script mod unconfined, the start's too); no hook (the tests' builds): yes */
 static int (*confined_fn)(void);
-static int script_at_start;   /* (modrt_resolve) a mod with a "runtime" was on at the start */
+static int script_at_start;   /* (modrt_resolve) a player's mod with a "runtime" was on at the start */
 void modrt_confined_hook(int (*confined)(void)) { confined_fn = confined; }
 static int live_start_ok(void) { return !confined_fn || script_at_start || confined_fn(); }
 #define CONFINE_WHY "restart the game to start it (it runs confined)"
@@ -903,7 +903,8 @@ void modrt_resolve(const char *cache_dir) {
             set_state(r, ROW_OFF, NULL);
             continue;
         }
-        if (any && any->man.runtime) script_at_start = 1;   /* (as host/sandbox_*.c decide: a mod.json with a runtime, on) */
+        /* (as host/sandbox_*.c script_mod_on decide: a mod.json of the mods folder with a runtime, on; never a system mod's) */
+        if (any && any->man.runtime && !r->system) script_at_start = 1;
         if (r->held[0]) {   /* (the unsafe tier: its sites are not the game's build of them; host/mods.c) */
             set_state(r, ROW_HELD, "%s", r->held);
             hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->held);

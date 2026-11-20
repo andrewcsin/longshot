@@ -237,15 +237,15 @@ a mod they need is off; turning the library back on starts them again by themsel
 The game watches the `mods` folder and the list while it runs, so you don't have to close it to add a mod from the
 launcher, or to copy one in by hand:
 
-- **A mod added** appears in the Mods tab within a second, switched as the launcher's list says (a mod with a script
-  is off until you turn it on and have seen what it asks for), also when it is the first mod of a game started with
-  none. A script mod starts at once, asking first for any permission it lacks, when the game is running in its sandbox,
-  which it does when a script mod was on as it started. If none was, its line says **"Restart the game to start it (it
-  runs confined)"**: scripts only ever run in the sandbox, and closing the menu offers the restart. The same goes for a
-  script mod switched on in the Mods tab or in the launcher. A mod of game files alone (a mod made for an emulator, or
-  a folder with no script) is used from the next time the game loads those files: re-enter the area. Anything else (a
-  code mod, cheats, a texture pack, a mod with a content module) says **"Found while the game runs: it loads at the next
-  start"**.
+- **A mod added** appears in the Mods tab within a second, switched as the launcher's list says (a mod with a script is
+  off until you turn it on and have seen what it asks for), also when it is the first mod of a game started with none. A
+  script mod starts at once, asking first for any permission it lacks, when the game is running in its sandbox, which it
+  does when a script mod of yours was on as it started (the built-in Discord status does not count). If none was, its
+  line says **"Restart the game to start it (it runs confined)"**: scripts only ever run in the sandbox, and closing the
+  menu offers the restart. The same goes for a script mod switched on in the Mods tab or in the launcher. A mod of game
+  files alone (a mod made for an emulator, or a folder with no script) is used from the next time the game loads those
+  files: re-enter the area. Anything else (a code mod, cheats, a texture pack, a mod with a content module) says
+  **"Found while the game runs: it loads at the next start"**.
 - **A mod updated** in place: a script mod reloads by itself; game files are used from their next load. If its
   `mod.json`, its code or its cheats changed, its line says **"Changed while the game runs: ... Restart the game to
   apply it"**, and closing the menu offers the restart.

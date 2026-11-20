@@ -323,9 +323,9 @@ void destroy_image(VkImage image, VmaAllocation allocation) {
 // externally synchronized flag, vma_init); an image here is one nothing can use again (texture_frame: its last recorded
 // use has finished). The pool's compaction frees nothing while a pass is open (image_compact_pass): the reaper waits for
 // it, and a pass waits for the frees in flight. RX_VK_REAPER=0: destroyed where they were, as before.
-// What the queue holds is bounded: past reap_cap() (a 32nd of the driver's VRAM allowance, 64 to 256 MB) an image handed over
-// is destroyed where it was, as before; near the allowance the arbiter (mem_account.h, the pool "reaper") has the queue freed
-// at once on its thread (reap_now). A pass open holds the queue as main's dead list held its images then. A line every 10 s
+// What the queue holds is bounded: past reap_cap() (an 8th of the driver's VRAM allowance, 128 MB to 1 GB: a safety net above an
+// arrival's burst, 444 images and 255 MB and more on a 10 GB card) an image handed over is destroyed where it was, as before;
+// near the allowance the arbiter (mem_account.h, the pool "reaper") has the queue freed at once on its thread (reap_now). A pass open holds the queue as main's dead list held its images then. A line every 10 s
 // says what went and the queue's most (tests/test_image_reaper.py runs this against stubs) ----
 namespace {
 struct Reaped {
@@ -337,6 +337,11 @@ struct Reaped {
     std::vector<VkDeviceMemory> memory;
     uint64_t image_bytes = 0, buffer_bytes = 0;   // (allocation_size, at the hand-over)
     int ledger = 0, buffer_ledger = 0;            // (0: VRAM, 1: system memory: mem_account.h's Ledger)
+    // (by ledger, what its free gives back to the driver: its dedicated allocations' bytes. A share of a block leaves the block
+    // with VMA, and the sparse chunks' sizes are not known here: 0, so the arbiter goes on asking the other pools)
+    uint64_t returns[2]{};
+    /// Something of it in that ledger: its image, its buffer, or (VRAM) a sparse texture's chunks
+    bool in(int l) const { return (image_bytes && ledger == l) || (buffer_bytes && buffer_ledger == l) || (l == 0 && !memory.empty()); }
 };
 std::deque<Reaped> reap_queue;   // (under reap_mu)
 // (under reap_mu: what the queue and the frees in flight hold, by ledger; the queue's most since the last line; what went)
@@ -391,12 +396,12 @@ bool reaper_on() {
     }();
     return on;
 }
-/// The most the queue holds: a 32nd of the driver's VRAM allowance, 64 to 256 MB (256 when the allowance is unknown)
+/// The most the queue holds: an 8th of the driver's VRAM allowance, 128 MB to 1 GB (256 MB when the allowance is unknown)
 uint64_t reap_cap() {
     static const uint64_t cap = [] {
         uint64_t used = 0, allowed = 0;
         if (!vram_usage(&used, &allowed) || !allowed) return 256ull << 20;
-        return std::clamp<uint64_t>(allowed / 32, 64ull << 20, 256ull << 20);
+        return std::clamp<uint64_t>(allowed / 8, 128ull << 20, 1024ull << 20);
     }();
     return cap;
 }
@@ -411,6 +416,8 @@ void destroy_image_later(VkImage image, VmaAllocation allocation, std::vector<Vk
     }
     r.image_bytes = allocation_size(allocation), r.ledger = allocation_in_vram(allocation) ? 0 : 1;
     r.buffer_bytes = buffer_alloc ? allocation_size(buffer_alloc) : 0, r.buffer_ledger = allocation_in_vram(buffer_alloc) ? 0 : 1;
+    if (allocation_dedicated(allocation)) r.returns[r.ledger] += r.image_bytes;
+    if (allocation_dedicated(buffer_alloc)) r.returns[r.buffer_ledger] += r.buffer_bytes;
     const uint64_t cap = reap_cap();   // (before the lock: the first one asks the driver)
     {
         std::unique_lock lk(reap_mu);
@@ -452,16 +459,19 @@ void reaper_bytes(uint64_t images[2], uint64_t buffers[2]) {
 }
 uint64_t reap_now(uint64_t want, bool vram) {
     std::vector<Reaped> taken;
-    uint64_t got = 0;
+    uint64_t got = 0;   // (what goes back to the driver: the dedicated allocations' bytes in the ledger asked)
+    const int l = vram ? 0 : 1;
     {
         std::lock_guard lk(reap_mu);
         if (compact_in_pass) return 0;   // (nothing of the pools freed inside a pass)
+        // (every entry with something in that ledger, until what goes back covers want: the shares of blocks give nothing back
+        // the driver counts, so with only those queued all of them go, their space for the next images of the blocks)
         for (auto it = reap_queue.begin(); it != reap_queue.end() && got < want;) {
-            if ((it->ledger == 0) != vram) {
+            if (!it->in(l)) {
                 ++it;
                 continue;
             }
-            got += it->image_bytes + (it->buffer_ledger == it->ledger ? it->buffer_bytes : 0);
+            got += it->returns[l];
             taken.push_back(std::move(*it));
             it = reap_queue.erase(it);
         }
@@ -478,6 +488,12 @@ uint64_t allocation_size(VmaAllocation allocation) {
     VmaAllocationInfo info{};
     if (allocation) vmaGetAllocationInfo(vma, allocation, &info);
     return info.size;
+}
+bool allocation_dedicated(VmaAllocation allocation) {
+    if (!allocation) return false;
+    VmaAllocationInfo2 info{};
+    vmaGetAllocationInfo2(vma, allocation, &info);
+    return info.dedicatedMemory == VK_TRUE;
 }
 uint64_t images_made_bytes(bool in_vram) { return image_bytes[in_vram ? 0 : 1].load(std::memory_order_relaxed); }
 bool allocation_in_vram(VmaAllocation allocation) {

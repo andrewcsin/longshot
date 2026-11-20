@@ -7,11 +7,13 @@ create_image's count still holds (destroy_image takes them off), and any free ma
 - overlap: 3000 images handed over from one thread while another opens and ends passes and asks the queue back (reap_now):
   no free inside a pass, every image, view, buffer and memory object destroyed once, the counts back to 0;
 - hand-over: with each free taking 2 ms, 40 hand-overs take a fraction of the 80 ms the frees take;
-- cap: with the frees slow, what the queue holds stays under its cap (a 32nd of a 4 GB allowance, 128 MB); the rest is
+- cap: with the frees slow, what the queue holds stays under its cap (an 8th of a 4 GB allowance, 512 MB); the rest is
   destroyed where it was handed over;
 - a pass open: images handed over wait (the queue then is over its cap, as main's dead list waited), reap_now gives nothing,
   and they go once the pass ends;
-- reap_now: near the allowance the queue is freed on the asking thread, up to what was asked, while the reaper is busy;
+- reap_now: near the allowance the queue is freed on the asking thread while the reaper is busy, until what goes back to the
+  driver (dedicated allocations, in the ledger asked) covers what was asked; shares of blocks give nothing back, so all of
+  them go and it says 0; an entry is taken for its image's or its buffer's ledger (a buffer alone, mixed ledgers);
 - RX_VK_REAPER=0: destroyed at once, on the thread that handed them over.
 
 python -I -B tests/test_image_reaper_threads.py [--cxx g++] [--vma <a vk_vma.cpp>]
@@ -46,7 +48,7 @@ FIXTURE = r"""
 
 #define VK_NULL_HANDLE nullptr
 enum VkResult { VK_SUCCESS = 0, VK_INCOMPLETE = 5 };
-struct Obj { int id; };
+struct Obj { int id; bool ram = false, dedicated = false; };   // (an allocation's: in system memory; a memory object of its own)
 typedef Obj* VkDevice;
 typedef Obj* VkImage;
 typedef Obj* VkImageView;
@@ -97,7 +99,8 @@ static void logf(const char* f, ...) {
 static bool env_on_or(const char*, int) { return reaper_switch != 0; }
 static bool vram_usage(uint64_t* used, uint64_t* allowed) { return *used = 0, *allowed = 4096 * kMB, true; }
 static uint64_t allocation_size(VmaAllocation a) { return a ? kMB : 0; }
-static bool allocation_in_vram(VmaAllocation a) { return a != nullptr; }
+static bool allocation_in_vram(VmaAllocation a) { return a && !a->ram; }
+static bool allocation_dedicated(VmaAllocation a) { return a && a->dedicated; }
 static void destroyed_one(const Obj* o) {
     if (vma_in_pass.load()) overlaps++;
     std::lock_guard lk(stub_mu);
@@ -176,7 +179,32 @@ static void hand_over(Made& m) {
     m.n++, m.views += 2;
     destroy_image_later(image, alloc, std::move(views), buffer, buffer_alloc, std::move(memory));
 }
-static bool drained(int seconds = 20) {
+struct Entry { bool image = false, image_ram = false, dedicated = false, buffer = false, buffer_ram = false, buffer_dedicated = false; };
+static void hand(Made& m, Entry e) {   // (one entry as asked, nothing else with it)
+    VkImage image = nullptr;
+    VmaAllocation alloc = nullptr, buffer_alloc = nullptr;
+    VkBuffer buffer = nullptr;
+    if (e.image) image = m.obj(), alloc = m.obj(), alloc->ram = e.image_ram, alloc->dedicated = e.dedicated, image_bytes_held += (int64_t)kMB;
+    if (e.buffer) {
+        buffer = m.obj(), buffer_alloc = m.obj(), buffer_alloc->ram = e.buffer_ram, buffer_alloc->dedicated = e.buffer_dedicated;
+        buffer_bytes_held += (int64_t)kMB;
+    }
+    destroy_image_later(image, alloc, {}, buffer, buffer_alloc, {});
+}
+static bool drained(int seconds = 20);
+static bool all_once(const Made& m);
+static bool plug(Made& m) {   // (the reaper held in a free of its own, so what is handed over next stays queued)
+    free_us = 0, freed_on_main = 0, freed_elsewhere = 0;
+    gate_closed = true;
+    hand(m, {.image = true});
+    for (int i = 0; i < 2000 && freed_elsewhere.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return freed_elsewhere.load() == 1;
+}
+static bool unplug(const Made& m) {
+    gate_closed = false;
+    return drained() && all_once(m) && image_bytes_held == 0 && buffer_bytes_held == 0;
+}
+static bool drained(int seconds) {
     for (int i = 0; i < seconds * 1000 && images_to_reap(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return !images_to_reap();
 }
@@ -256,18 +284,18 @@ int main(int argc, char** argv) {
         CHECK(ms < 40, "40 hand-overs waited for the frees (80 ms of them)");
         CHECK(drained() && all_once(m), "the hand-over case did not drain");
     }
-    {   // (cap: 400 images of 1 MB at once, the frees slow: the queue holds at most its cap, 128 MB; the rest go here)
+    {   // (cap: 700 images of 1 MB at once, the frees slow: the queue holds at most its cap, 512 MB; the rest go here)
         Made m;
         free_us = 500;
         freed_on_main = 0;
         uint64_t most = 0;
-        for (int i = 0; i < 400; i++) {
+        for (int i = 0; i < 700; i++) {
             hand_over(m);
             uint64_t img, buf;
             held(&img, &buf);
             most = std::max(most, img + buf);
         }
-        CHECK(most <= 128 * kMB + 2 * kMB, "the queue held more than its cap");
+        CHECK(most <= 512 * kMB + 2 * kMB, "the queue held more than its cap");
         CHECK(freed_on_main > 0, "past its cap nothing was destroyed where it was handed over");
         CHECK(drained() && all_once(m), "the cap case did not drain");
         CHECK(image_bytes_held == 0 && buffer_bytes_held == 0, "the cap case left bytes counted");
@@ -285,22 +313,35 @@ int main(int argc, char** argv) {
         CHECK(drained() && all_once(m), "the images handed over in a pass did not go after it");
         CHECK(overlaps == 0, "a free overlapped the case's pass");
     }
-    {   // (reap_now: the reaper held in its first free; 10 queued; 5 MB asked back on this thread)
+    {   // (reap_now, dedicated images in VRAM: the reaper held in its first free; 6 queued; 3 MB asked back on this thread)
         Made m;
-        free_us = 0;
-        freed_on_main = 0;
-        gate_closed = true;
-        for (int i = 0; i < 10; i++) hand_over(m);
-        for (int i = 0; i < 2000 && freed_elsewhere.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        const int before = freed_elsewhere.load();
-        const uint64_t got = reap_now(5 * kMB, true);
-        CHECK(got >= 5 * kMB, "reap_now gave back less than it was asked with the queue full enough");
-        CHECK(freed_on_main >= 4, "reap_now's frees were not made on the asking thread");
-        CHECK(!reap_now(64 * kMB, false), "reap_now freed VRAM images when system memory was asked");
-        gate_closed = false;
-        CHECK(drained() && all_once(m), "the reap_now case did not drain");
-        CHECK(freed_elsewhere.load() >= before, "the reaper stopped");
-        CHECK(image_bytes_held == 0 && buffer_bytes_held == 0, "the reap_now case left bytes counted");
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 6; i++) hand(m, {.image = true, .dedicated = true});
+        CHECK(reap_now(3 * kMB, true) == 3 * kMB, "reap_now did not give back what was asked, from dedicated images");
+        CHECK(freed_on_main == 3, "reap_now freed more or fewer than it needed, or not on the asking thread");
+        CHECK(images_to_reap() == 4, "the rest of the queue went with reap_now");
+        CHECK(!reap_now(64 * kMB, false) && freed_on_main == 3, "reap_now freed VRAM images when system memory was asked");
+        CHECK(unplug(m), "the dedicated reap_now case did not drain");
+    }
+    {   // (reap_now, shares of blocks: they give the driver nothing back, so all of them go and it says 0)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        for (int i = 0; i < 4; i++) hand(m, {.image = true});
+        CHECK(reap_now(10 * kMB, true) == 0, "reap_now counted shares of blocks as given back to the driver");
+        CHECK(freed_on_main == 4 && images_to_reap() == 1, "reap_now left shares of blocks in the queue under pressure");
+        CHECK(unplug(m), "the shares' reap_now case did not drain");
+    }
+    {   // (reap_now by either allocation's ledger: a system-memory image with a dedicated VRAM buffer, a dedicated VRAM buffer
+        // alone, and a dedicated system-memory image alone)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's first image");
+        hand(m, {.image = true, .image_ram = true, .buffer = true, .buffer_dedicated = true});
+        hand(m, {.buffer = true, .buffer_dedicated = true});
+        hand(m, {.image = true, .image_ram = true, .dedicated = true});
+        CHECK(reap_now(100 * kMB, true) == 2 * kMB, "reap_now did not give back the VRAM buffers (mixed, alone), or counted RAM");
+        CHECK(images_to_reap() == 2, "a VRAM request took the system-memory image, or left a VRAM buffer queued");
+        CHECK(reap_now(100 * kMB, false) == kMB && images_to_reap() == 1, "reap_now did not give back the system-memory image");
+        CHECK(unplug(m), "the ledgers' reap_now case did not drain");
     }
     std::printf("image reaper, on threads: ok\n");
     return 0;

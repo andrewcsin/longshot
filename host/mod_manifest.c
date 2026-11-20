@@ -150,7 +150,7 @@ static const char *const PERMISSIONS[] = {
     "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
     /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
        does (docs/modding/system-mods.md) */
-    "mods.inspect", "mods.control"};
+    "mods.inspect", "mods.control", "presence"};
 
 /* net:<scheme>://<host>[:<port>] with scheme https or wss (the network is encrypted or not used: spec 9.4), a lower-case
    host name, and nothing after it */

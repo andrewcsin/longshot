@@ -1,19 +1,25 @@
-/* (longshot) Discord Rich Presence: "Playing Longshot" with the time played in the player's Discord status, through the local
-   IPC of a Discord client running on this PC, and the place Link is while he is in a map ("Kakariko Village"; the title
-   and the start say "Longshot" and the release instead). What it says is the player's to change in longshot_options.ini
-   (host/discord_activity.c). Nothing leaves the machine but the activity itself, and nothing is sent while the Insert
-   menu's "Discord status" row is off (on by default; it does nothing without a Discord client running).
+/* (longshot) Discord Rich Presence's transport: "Playing Longshot" with the time played in the player's Discord status,
+   through the local IPC of a Discord client running on this PC. What the status says under it is system/discord's
+   (modapi/system/discord: the place Link is and his age over his hearts; the version on the title), a system mod that
+   hands its activity over through longshot/presence (host/modapi/presence.c). This file owns the connection, its rate
+   and the switch; nothing of the text is chosen here (host/discord_activity.c makes Discord's frame of the mod's).
 
-   Discord shows the *application's* name above the status ("Playing <name>") and its art: the status needs a Discord application
-   of its own (discord.com/developers/applications, named Longshot, its art uploaded under Rich Presence > Art Assets with the key
-   below). Its Application ID goes into LONGSHOT_DISCORD_APP_ID_DEFAULT; longshot_options.ini's discord_app_id= or
-   HOS_DISCORD_APP_ID override it. With no id the thread stays idle and says so once in the log.
+   Nothing leaves the machine but the activity itself, and nothing at all happens while the Insert menu's "Discord status"
+   row is off (on by default): no connection is tried, and the mod does not run. HOS_DISCORD=0: no thread either (the
+   parity gates' runs).
 
-   One host thread owns the connection. It connects to the first of Discord's discord-ipc-0..9 that completes a handshake and
-   writes the activity again every 60 s, or within 15 s of a change of what it says (Discord takes a few a minute): that
-   write is the keep-alive, and one that fails closes the connection and tries again
-   15 s later. Discord clears the status itself when the process ends and the pipe closes. Every answer is read and dropped:
-   unread, they would fill the pipe and block the client.
+   Discord shows the *application's* name above the status ("Playing <name>") and its art: the status needs a Discord
+   application of its own (discord.com/developers/applications, named Longshot, its art uploaded under Rich Presence > Art
+   Assets with the key longshot). Its Application ID goes into LONGSHOT_DISCORD_APP_ID_DEFAULT; longshot_options.ini's
+   discord_app_id= or HOS_DISCORD_APP_ID override it. With no id the thread stays idle and says so once in the log.
+
+   One host thread owns the connection (hos_discord_step every 500 ms). With the row on, it tries Discord's
+   discord-ipc-0..9 every 15 s until one completes a handshake. Then it starts the mod (modrt_presence_switch: at the next
+   frame), whose activity it writes within 15 s of each change and never more often (Discord takes a few a minute), and
+   again every 60 s: that write is the keep-alive, and one that fails closes the connection, stops the mod (Discord is
+   gone: the mod costs nothing until it is back) and tries again 15 s later. The row turned off closes the connection and
+   stops the mod. Discord clears the status itself when the process ends and the pipe closes. Every answer is read and
+   dropped: unread, they would fill the pipe and block the client.
 
    The protocol is Discord's documented IPC (discord-rpc's rpc_connection.h): a frame is <opcode u32 LE><length u32 LE><JSON>,
    Handshake 0, Frame 1, Close 2, Ping 3, Pong 4. The handshake {"v":1,"client_id":...} is answered by a Ready frame; a
@@ -44,22 +50,20 @@
 
 #include "../gpu/vk/vk_api.h"
 #include "discord_activity.h"
-#include "oot_area_names.h"
-#include "oot_heart_containers.h"
+#include "discord_rpc.h"
+#include "modapi/modrt.h"
 
 #define LONGSHOT_DISCORD_APP_ID_DEFAULT "1570559772111933578"   /* (the Longshot application's id, digits) */
 
 void hos_log(const char *fmt, ...);
 int rx_option(int id, int otherwise);
-const char *hos_version(void);   /* host/version.c */
-int hos_oot_current_map(char *out, size_t cap);   /* (hos_main.c: the map Link was last seen in) */
-int hos_oot_state(int *event, int *loading, int *child);
-int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces);   /* (hos_main.c: -1 each when not known) */
-int64_t hos_oot_player_seen_ns(void);   /* (hos_main.c: when Link's update last ran, 0 never) */
-int64_t hos_now_ns(void);
 
 enum { OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2, OP_PING = 3, OP_PONG = 4 };
 #define ANSWER_CAP 8192
+#define FRAME_CAP 6000          /* (an activity's frame: four texts of 128 bytes, each at worst escaped six times over) */
+#define RETRY_MS 15000          /* a connection tried again, and a change sent at most once in this */
+#define KEEP_ALIVE_MS 60000     /* the last activity written again */
+#define REREAD_MS 15000         /* the options file read again (an id or a text typed in while the game runs) */
 
 /* ---- the local connection: a named pipe on Windows, a Unix socket elsewhere ---- */
 #ifdef _WIN32
@@ -152,6 +156,32 @@ static int ipc_read(Ipc p, void *d, size_t n, uint64_t deadline) {
 static unsigned long process_id(void) { return (unsigned long)getpid(); }
 #endif
 
+/* ---- the activity the mod keeps (longshot/presence: presence.c, on the main thread), read by this thread ---- */
+
+static char slot_lock;
+static struct {
+    int kept;               /* the mod set one or cleared since it started (0: nothing to send yet) */
+    int cleared;            /* it cleared it: the frame says no activity */
+    DiscordActivity a;
+} slot;
+static int connected;       /* (__atomic) a Discord client answers now */
+static void take(void) { while (__atomic_test_and_set(&slot_lock, __ATOMIC_ACQUIRE)) {} }
+static void give(void) { __atomic_clear(&slot_lock, __ATOMIC_RELEASE); }
+
+static int presence_set(const DiscordActivity *a) {
+    take();
+    memcpy(&slot.a, a, sizeof slot.a);
+    slot.kept = 1, slot.cleared = 0;
+    give();
+    return __atomic_load_n(&connected, __ATOMIC_ACQUIRE);
+}
+static void presence_clear(void) {
+    take();
+    memset(&slot.a, 0, sizeof slot.a);
+    slot.kept = 1, slot.cleared = 1;
+    give();
+}
+
 /* ---- settings ---- */
 static int valid_app_id(const char *s) {
     const size_t n = strlen(s);
@@ -161,11 +191,13 @@ static int valid_app_id(const char *s) {
     return 1;
 }
 /* the application id: HOS_DISCORD_APP_ID, then longshot_options.ini's discord_app_id=, then the default; and the status's
-   texts, its discord_*= lines (host/discord_activity.c) */
-static DiscordSettings settings;
-static void read_app_id(char *out, size_t cap) {
+   texts, its discord_*= lines (host/discord_activity.c), kept for the mod's presence.options() */
+static DiscordLines lines;
+static long long game_started;   /* (Unix seconds, at the thread's start: the time played) */
+static void read_settings(char *out, size_t cap) {
     snprintf(out, cap, "%s", LONGSHOT_DISCORD_APP_ID_DEFAULT);
-    discord_settings_default(&settings);
+    DiscordLines l;
+    memset(&l, 0, sizeof l);
     FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
     if (f) {
         char line[600];
@@ -174,15 +206,26 @@ static void read_app_id(char *out, size_t cap) {
                 line[strcspn(line, "\r\n")] = 0;
                 if (valid_app_id(line + 15)) snprintf(out, cap, "%s", line + 15);
             } else {
-                discord_settings_line(&settings, line);
+                discord_lines_line(&l, line);
             }
         }
         fclose(f);
     }
+    take();
+    lines = l;
+    give();
     const char *e = getenv("HOS_DISCORD_APP_ID");
     if (e && valid_app_id(e)) snprintf(out, cap, "%s", e);
     if (*out && !valid_app_id(out)) *out = 0;
 }
+static void presence_options(DiscordLines *out, long long *started) {
+    take();
+    *out = lines;
+    give();
+    *started = game_started;
+}
+
+static const ModRtPresence host = {presence_set, presence_clear, presence_options};
 
 /* ---- frames ---- */
 static void le32(uint8_t *at, uint32_t v) { at[0] = (uint8_t)v, at[1] = (uint8_t)(v >> 8), at[2] = (uint8_t)(v >> 16), at[3] = (uint8_t)(v >> 24); }
@@ -230,7 +273,9 @@ static int read_frame(Ipc p, uint32_t *op, char *buf, size_t cap, unsigned ms) {
         return *op == OP_CLOSE ? -1 : 1;
     }
 }
+static int connects;   /* (the tries made: the tests' count, and the log's) */
 static Ipc connect_client(const char *app_id) {
+    connects++;
     for (int i = 0; i < 10; i++) {
         const Ipc p = ipc_connect(i);
         if (p == IPC_NONE) continue;
@@ -242,37 +287,20 @@ static Ipc connect_client(const char *app_id) {
     }
     return IPC_NONE;
 }
-/* the activity (host/discord_activity.c): in a map the place Link is, elsewhere "Longshot" and the release; the start of
-   play for the elapsed time; the application's art. json is the activity with nonce 0, for telling a change */
-static void activity_now(unsigned nonce, long long started, char *json, size_t cap) {
-    char version[64], build[64], commit[64], release[64], map[96] = "", area[128] = "";
-    discord_version_parts(hos_version(), version, build, commit, release, sizeof version);
-    const int known = hos_oot_current_map(map, sizeof map);
-    int event = 0, loading = 0, child = 1;
-    const int have_age = hos_oot_state(&event, &loading, &child);
-    if (known) hos_oot_area_name(map, area, sizeof area);
-    /* (not in a map, the title: no location, age or map, so the template's {location|...} part is left out) */
-    const int in_map = discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns());
-    int life = -1, max_life = -1, rupees = -1, tokens = -1, pieces = -1;
-    char hearts[16] = "", max_hearts[16] = "", rupee_text[16] = "", token_text[16] = "", piece_text[16] = "";
-    if (in_map && hos_oot_stats(&life, &max_life, &rupees, &tokens, &pieces)) {
-        if (life >= 0 && max_life > 0) discord_hearts_text(life, hearts, sizeof hearts), discord_hearts_text(max_life, max_hearts, sizeof max_hearts);
-        if (rupees >= 0) snprintf(rupee_text, sizeof rupee_text, "%d", rupees);
-        if (tokens >= 0) snprintf(token_text, sizeof token_text, "%d", tokens);
-        if (pieces >= 0) snprintf(piece_text, sizeof piece_text, "%d", pieces);
-    }
-    const DiscordFields f = {in_map ? area : "", in_map ? map : "", in_map && have_age ? (child ? "Child" : "Adult") : "",
-                             version, build, commit, release, hearts, max_hearts, rupee_text, token_text, piece_text};
-    if (!discord_activity_json(&settings, &f, nonce, process_id(), started, json, cap)) {   /* (cannot happen: the texts are cut) */
-        DiscordSettings plain;
-        discord_settings_default(&plain);
-        discord_activity_json(&plain, &f, nonce, process_id(), started, json, cap);
-    }
+/* the frame of what the mod keeps now (nonce 0: for telling a change); 0 when it has set nothing yet */
+static int frame_now(unsigned nonce, char *json, size_t cap) {
+    static DiscordActivity a;   /* (this thread's copy: 4 KiB, off the stack) */
+    take();
+    const int kept = slot.kept, cleared = slot.cleared;
+    if (kept && !cleared) memcpy(&a, &slot.a, sizeof a);
+    give();
+    if (!kept) return 0;
+    return discord_activity_json(cleared ? NULL : &a, nonce, process_id(), json, cap) != 0;
 }
-static int send_activity(Ipc p, long long started) {
+static int send_activity(Ipc p) {
     static unsigned nonce;
-    char json[1600], answer[ANSWER_CAP];
-    activity_now(++nonce, started, json, sizeof json);
+    char json[FRAME_CAP], answer[ANSWER_CAP];
+    if (!frame_now(++nonce, json, sizeof json)) return 1;
     if (!write_frame(p, OP_FRAME, json)) return 0;
     {   /* (each new text once in the log: what the status says) */
         static char said_text[400];
@@ -293,67 +321,101 @@ static int send_activity(Ipc p, long long started) {
     return r >= 0;
 }
 
-/* ---- the presence thread ---- */
-static void presence_main(void) {
+/* ---- the presence thread's steps ---- */
+static struct {
+    int ready;              /* the settings read once */
     char app_id[24];
-    read_app_id(app_id, sizeof app_id);
-    const long long started = (long long)time(NULL);
-    Ipc ipc = IPC_NONE;
-    uint64_t retry_at = 0, send_at = 0, sent_at = 0, look_at = 0, reread_at = now_ms() + 15000;
-    char sent[1600] = "";   /* (the activity last sent, with nonce 0) */
-    int said_no_client = 0, said_no_app = 0;
+    Ipc ipc;
+    uint64_t retry_at, send_at, sent_at, reread_at;
+    char sent[FRAME_CAP];   /* (the frame last sent, with nonce 0) */
+    int said_no_client, said_no_app, mod_on;
+} t = {.ipc = IPC_NONE};
+
+/* the mod switched (loader.c modrt_presence_switch: started at the next frame, or stopped), and what it kept with it */
+static void mod_switch(int on) {
+    if (t.mod_on == on) return;
+    t.mod_on = on;
+    take();
+    memset(&slot, 0, sizeof slot);   /* (a started mod's first set is the next activity, never a stale one) */
+    give();
+    t.sent[0] = 0;
+    modrt_presence_switch(on);
+}
+static void disconnect(void) {
+    if (t.ipc != IPC_NONE) ipc_close(t.ipc), t.ipc = IPC_NONE;
+    __atomic_store_n(&connected, 0, __ATOMIC_RELEASE);
+}
+
+void hos_discord_step(uint64_t now) {
+    if (!t.ready) {
+        t.ready = 1;
+        read_settings(t.app_id, sizeof t.app_id);
+        t.reread_at = now + REREAD_MS;
+    }
+    if (now >= t.reread_at) {   /* (an id typed into the options file while the game runs) */
+        char was[24];
+        memcpy(was, t.app_id, sizeof was);
+        read_settings(t.app_id, sizeof t.app_id);
+        if (strcmp(was, t.app_id)) {
+            disconnect();
+            t.retry_at = 0, t.said_no_app = 0;
+        }
+        t.reread_at = now + REREAD_MS;
+    }
+    if (!rx_option(HOS_OPT_DISCORD, 1)) {   /* the Insert menu's row, off: no connection, no mod (gate 5) */
+        disconnect();
+        mod_switch(0);
+        return;
+    }
+    if (!t.app_id[0]) {
+        if (!t.said_no_app)
+            hos_log("discord: no application id: discord_app_id= in longshot_options.ini or HOS_DISCORD_APP_ID (the "
+                    "Discord application named Longshot); the status stays off");
+        t.said_no_app = 1;
+        mod_switch(0);
+        return;
+    }
+    if (t.ipc == IPC_NONE && now >= t.retry_at) {
+        t.ipc = connect_client(t.app_id);
+        if (t.ipc == IPC_NONE) {
+            t.retry_at = now + RETRY_MS;
+            if (!t.said_no_client) hos_log("discord: no Discord client is running; trying again every 15 s");
+            t.said_no_client = 1;
+            mod_switch(0);   /* (Discord is not there: the mod costs nothing until it is) */
+        } else {
+            hos_log("discord: connected (application %s)", t.app_id);
+            __atomic_store_n(&connected, 1, __ATOMIC_RELEASE);
+            t.send_at = 0, t.sent_at = 0, t.sent[0] = 0, t.said_no_client = 0;
+            mod_switch(1);
+        }
+    }
+    if (t.ipc == IPC_NONE) return;
+    {   /* (what the mod keeps now: a change goes out within 15 s, and never sooner than 15 s after the last) */
+        char now_json[FRAME_CAP];
+        if (frame_now(0, now_json, sizeof now_json) && strcmp(now_json, t.sent) && now >= t.sent_at + RETRY_MS) t.send_at = 0;
+    }
+    if (now >= t.send_at) {
+        char now_json[FRAME_CAP];
+        if (!frame_now(0, now_json, sizeof now_json)) return;   /* (the mod has set nothing yet: nothing to say) */
+        if (send_activity(t.ipc)) {
+            snprintf(t.sent, sizeof t.sent, "%s", now_json);
+            t.sent_at = now;
+            t.send_at = now + KEEP_ALIVE_MS;
+        } else {
+            hos_log("discord: the connection broke; connecting again");
+            disconnect();
+            mod_switch(0);
+            t.retry_at = now + RETRY_MS;
+        }
+    }
+}
+
+int hos_discord_connects(void) { return connects; }
+
+static void presence_main(void) {
     for (;;) {
+        hos_discord_step(now_ms());
         sleep_ms(500);
-        if (now_ms() >= reread_at) {   /* (an id typed into the options file while the game runs) */
-            char was[24];
-            memcpy(was, app_id, sizeof was);
-            read_app_id(app_id, sizeof app_id);
-            if (strcmp(was, app_id)) {
-                if (ipc != IPC_NONE) ipc_close(ipc), ipc = IPC_NONE;
-                retry_at = 0, said_no_app = 0;
-            }
-            reread_at = now_ms() + 15000;
-        }
-        if (!rx_option(HOS_OPT_DISCORD, 1)) {   /* the Insert menu's row, off */
-            if (ipc != IPC_NONE) ipc_close(ipc), ipc = IPC_NONE;
-            continue;
-        }
-        if (!app_id[0]) {
-            if (!said_no_app)
-                hos_log("discord: no application id: discord_app_id= in longshot_options.ini or HOS_DISCORD_APP_ID (the "
-                        "Discord application named Longshot); the status stays off");
-            said_no_app = 1;
-            continue;
-        }
-        if (ipc == IPC_NONE && now_ms() >= retry_at) {
-            ipc = connect_client(app_id);
-            if (ipc == IPC_NONE) {
-                retry_at = now_ms() + 15000;
-                if (!said_no_client) hos_log("discord: no Discord client is running; trying again every 15 s");
-                said_no_client = 1;
-            } else {
-                hos_log("discord: connected (application %s)", app_id);
-                send_at = 0, said_no_client = 0;
-            }
-        }
-        if (ipc != IPC_NONE && now_ms() >= look_at) {   /* (what it says now: a change goes out within 15 s) */
-            look_at = now_ms() + 2000;
-            hos_oot_heart_containers_load();   /* (once, here and not on the game's thread: a few map files read) */
-            char now_json[1600];
-            activity_now(0, started, now_json, sizeof now_json);
-            if (strcmp(now_json, sent) && now_ms() >= sent_at + 15000) send_at = 0;
-        }
-        if (ipc != IPC_NONE && now_ms() >= send_at) {
-            if (send_activity(ipc, started)) {
-                activity_now(0, started, sent, sizeof sent);
-                sent_at = now_ms();
-                send_at = now_ms() + 60000;
-            } else {
-                hos_log("discord: the connection broke; connecting again");
-                ipc_close(ipc), ipc = IPC_NONE;
-                retry_at = now_ms() + 15000;
-            }
-        }
     }
 }
 #ifdef _WIN32
@@ -371,16 +433,24 @@ static void *presence_thread(void *arg) {
 }
 #endif
 
+int hos_discord_wanted(void) { return env_on_or("HOS_DISCORD", 1); }
+
+void hos_discord_hook(void) {
+    if (!game_started) game_started = (long long)time(NULL);
+    modrt_presence_hook(&host);
+}
+
 /* hos_main.c, once the game starts (not for --prepare-shaders). HOS_DISCORD=0: no thread at all */
 void hos_discord_start(void) {
-    if (!env_on_or("HOS_DISCORD", 1)) return;
+    if (!hos_discord_wanted()) return;
+    hos_discord_hook();
 #ifdef _WIN32
-    HANDLE t = CreateThread(NULL, 256u << 10, presence_thread, NULL, 0, NULL);
-    if (t) CloseHandle(t);
+    HANDLE th = CreateThread(NULL, 256u << 10, presence_thread, NULL, 0, NULL);
+    if (th) CloseHandle(th);
     else hos_log("discord: cannot start the presence thread");
 #else
-    pthread_t t;
-    if (!pthread_create(&t, NULL, presence_thread, NULL)) pthread_detach(t);
+    pthread_t th;
+    if (!pthread_create(&th, NULL, presence_thread, NULL)) pthread_detach(th);
     else hos_log("discord: cannot start the presence thread");
 #endif
 }

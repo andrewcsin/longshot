@@ -343,7 +343,8 @@ The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{heart
 `{release}` (all of it, as the menu shows it). `{break}` starts the second line. `{location|...}` shows what is inside
 only when there is a location, `{!location|...}` only when there is none (any field works, and they nest); an empty
 field takes its brackets and spaces with it. Write a brace as `{{`. `discord_text=` with nothing after it shows only the
-picture and the time.
+picture and the time. The status is Longshot's built-in mod **Discord status** (the Mods tab's Built in group lists it); this row
+is its switch, and it runs only while Discord does.
 
 ## Controls
 

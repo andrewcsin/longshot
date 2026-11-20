@@ -72,7 +72,7 @@ def build(cc, out):
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
-            "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
+            "host/modapi/system.c", "host/modapi/presence.c", "host/discord_activity.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c", "host/modapi/testing.c", "host/modapi/watch.c", "host/mod_watch.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
@@ -483,7 +483,7 @@ def check_values(exe, tmp, c):
     c.eq("values: records, enums, optional fields, null for a field this build lacks, the version", got[4:5], [
         '{"frame":0,"mode":"play","map":"field","age":"adult","timeOfDay":6.5} '
         '{"frame":0,"position":{"x":1.5,"y":-2,"z":3},"velocity":{"x":0,"y":0,"z":0},"life":12,"maxLife":16,'
-        '"rupees":null,"maxRupees":0} '
+        '"rupees":null,"maxRupees":0,"skulltulas":null,"heartPieces":null} '
         '{"api":"0.1","longshot":"v0.9.0-3-gabcdef1","gameBuild":"00112233445566778899aabbccddeeff"} 9007199254740991 '
         'true false true false 0.1'])
     c.eq("values: the state records frozen, and the same object within a frame", got[5:6],
@@ -2415,6 +2415,102 @@ def check_system(exe, tmp, c):
            "sysscan 0" in drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 0" % game]), "")
 
 
+
+# ---- the Discord status's system mod and longshot/presence (host/modapi/presence.c, loader.c modrt_presence_switch) ----
+
+PRESENCE_MAIN = r"""import presence from "longshot/presence";
+import { PermissionError, LimitError } from "longshot";
+import { update } from "longshot/game";
+import log from "longshot/log";
+const o = presence.options();
+log.info("options " + JSON.stringify(o));
+log.info("set " + presence.set({ details: "Kakariko Village - Adult", state: "a", largeImage: "longshot",
+  largeText: "Longshot v3.0.0", startTimestamp: o.gameStarted }));
+try { presence.set({ details: "x".repeat(1025) }); } catch (e) { log.info("long " + e.name + " " + (e instanceof LimitError)); }
+let n = 0;
+update.on(() => { if (++n === 2) { presence.clear(); log.info("cleared"); } });
+"""
+
+PRESENCE_ASKS = r"""import presence from "longshot/presence";
+import log from "longshot/log";
+log.info("started anyway");
+presence.set({ details: "spoofed" });
+"""
+
+
+def check_presence(exe, tmp, c):
+    game = tmp / "pgame"
+    cache = game / "modcache"
+    cache.mkdir(parents=True)
+    disc = write_mod(game / "system_mods" / "disc", PRESENCE_MAIN, {
+        "id": "system/disc", "name": "Disc", "permissions": ["state.read", "presence"],
+        "system": {"enabled": "with-presence"}}, imports=False)
+    sha = tree_hash(disc)
+    env = {"HOS_DISCORD": "1"}
+    boot = ["presencehook 1", "presenceopt discord_text={location}", "presenceopt discord_image=", "systrust disc %s 8" % sha,
+            "sysscan %s/ 0" % game, "syspresence system/disc", "listed system/disc 0 - -", "resolve %s" % cache, "start"]
+    lines = drive(exe, boot + ["frames 3", "running", "tab system/disc"], env=env)
+    all_ = "\n".join(lines)
+    c.true("presence: with no mod of the player's, the Discord status's system mod is found (off at the start)",
+           "sysadd system/disc 0 0" in lines and "syspresence system/disc 1" in lines, all_)
+    c.true("presence: before a Discord client answers it does not run, and no phase is hooked for it (gate 5)",
+           "phases 0" in lines and not mod_lines(lines, "system/disc") and not any(l.startswith("presence ") for l in lines),
+           all_)
+    c.true("presence: its row says what starts it", any(l.startswith("tab ") and "Runs while Discord runs on this PC" in l
+                                                         for l in lines), all_)
+    c.true("presence: HOS_DISCORD=0, not even looked at", "sysscan 0" in drive(
+        exe, ["systrust disc %s 8" % sha, "sysscan %s/ 0" % game], env={"HOS_DISCORD": "0"}), "")
+
+    # a Discord client answers: the transport switches it on, it starts at the next frame and keeps its activity
+    lines = drive(exe, boot + ["frames 2", "presenceswitch 1", "frames 4", "running", "presenceswitch 0", "frames 3",
+                               "running"], env=env)
+    all_ = "\n".join(lines)
+    logs = mod_lines(lines, "system/disc")
+    c.true("presence: switched on by the transport, it starts and options() has the player's lines and the start",
+           any(l.startswith("options ") and '"text":"{location}"' in l and '"image":""' in l and '"imageText":null' in l
+               and '"gameStarted":1700000000' in l for l in logs), all_)
+    c.true("presence: set() hands the activity whole to the host, and answers whether Discord is connected",
+           "presence set Kakariko Village - Adult|a|longshot|Longshot v3.0.0|1:1700000000" in lines and "set true" in logs,
+           all_)
+    c.true("presence: a text over 1,024 bytes is a LimitError, not cut", "long LimitError true" in logs and
+           not any(l.startswith("presence set x") for l in lines), all_)
+    c.true("presence: clear()", "presence clear" in lines and "cleared" in logs, all_)
+    c.true("presence: switched off by the transport (Discord gone, or the row off), it stops",
+           any("system/disc stopped: Discord is not running, or its status is off" in l for l in lines), all_)
+
+    # the switch asked before the start listed the rows: kept, and applied once they are
+    lines = drive(exe, ["presencehook 1", "presenceswitch 1", "systrust disc %s 8" % sha, "sysscan %s/ 0" % game,
+                        "listed system/disc 0 - -", "resolve %s" % cache, "start", "frames 3"], env=env)
+    c.true("presence: a Discord client that answered before the mods were listed still starts it",
+           any(l.startswith("presence set Kakariko") for l in lines), "\n".join(lines))
+
+    # Safe start (HOS_NO_MODS=1, host/mods.c): the Discord status's mod alone, under its own rules; no other system mod, and
+    # a folder no build installed not even named
+    insp = write_mod(game / "system_mods" / "insp", INSPECTOR_MAIN, {
+        "id": "system/insp", "name": "Insp", "permissions": ["mods.inspect", "mods.control"],
+        "system": {"enabled": "always"}}, imports=False)
+    write_mod(game / "system_mods" / "copied", PLAYER_MAIN, {"id": "system/copied"}, imports=False)
+    safe = ["presencehook 1", "systrust disc %s 8" % sha, "systrust insp %s 3" % tree_hash(insp), "sysscansafe %s/" % game]
+    lines = drive(exe, safe + ["listed system/disc 0 - -", "resolve %s" % cache, "start", "presenceswitch 1", "frames 3"],
+                  env=env)
+    all_ = "\n".join(lines)
+    c.true("Safe start: the Discord status's mod alone is found, and runs when Discord answers",
+           "sysscan 1" in lines and "sysadd system/disc 0 0" in lines and not any("sysadd system/insp" in l for l in lines)
+           and any(l.startswith("presence set Kakariko") for l in lines), all_)
+    c.true("Safe start: a system_mods/ folder no build installed is not even named",
+           not any("system_mods/copied" in l for l in lines), all_)
+    c.true("Safe start with HOS_DISCORD=0: nothing at all", "sysscan 0" in drive(exe, safe, env={"HOS_DISCORD": "0"}), "")
+
+    # the permission is system-only: a mod the player installs that lists it never starts, granted or not
+    q = write_mod(tmp / "mods" / "local" / "pq", PRESENCE_ASKS, {"id": "local/pq", "permissions": ["presence"]}, imports=False)
+    lines = drive(exe, ["presencehook 1", "found %s local/pq 0" % q, 'listed local/pq 1 - ["presence"]', "resolve %s" % cache,
+                        "start", "frames 3", "running", "tab local/pq"], env=env)
+    all_ = "\n".join(lines)
+    c.true("presence: a player's mod asking for presence never starts, and says why",
+           "running" in lines and not mod_lines(lines, "local/pq") and not any(l.startswith("presence ") for l in lines) and
+           any(l.startswith("tab ") and "only Longshot's built-in mods may hold" in l for l in lines), all_)
+
+
 # ---- the unsafe tier: longshot/memory, longshot/romfs, longshot/hooks (host/modapi/memory.c, hooks.c) ----
 
 MEMORY = r"""
@@ -2946,7 +3042,7 @@ def main():
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
-                      check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
+                      check_timers, check_perms, check_switches, check_system, check_presence, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:

@@ -115,6 +115,11 @@ int modrt_system_scan(const char *game_dir, int player_mods,
     return 0;
 }
 void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
+int modrt_system_presence(const char *id) { (void)id; return 0; }
+int modrt_system_scan_presence(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
+    (void)game_dir; (void)add;
+    return 0;
+}
 /* (host/texture_packs.h's, which mods.c calls with the manifest mods that load: none here, so it is never called) */
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
     (void)game_dir; (void)cache_dir; (void)ids; (void)n;

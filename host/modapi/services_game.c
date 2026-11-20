@@ -33,6 +33,13 @@
      PlayerState.rupees             .rupees                            player.state.rupees
      PlayerState.maxRupees          .wallet (GAME_PLAYER_WALLET)       player.state.maxRupees: the Int flag the pouch's
                                                                        caps name for rupees (0 before the game sets it)
+     PlayerState.skulltulas         .tokens (GAME_PLAYER_TOKENS)       player.state.skulltulas: the pouch's count of
+                                                                       Item_Token_Gold, made on the game's thread every 2 s
+                                                                       (host/hos_main.c; null before the first)
+     PlayerState.heartPieces        .pieces (GAME_PLAYER_PIECES)       player.state.heartPieces: host/oot_heart_containers.c's
+                                                                       total, the same; null until the boss containers' ids
+                                                                       are read (hos_oot_heart_containers_want, at the
+                                                                       first player.state(), on a thread of its own)
 
    While Link is not present (the title screen, loading) player.state() is null: the service reads life and rupees from
    the flags in menus too, which are left out here for that. A feature that is absent makes has() say false and a
@@ -58,6 +65,7 @@
 #include "game/actors.h"
 #include "game/items.h"
 #include "game/player.h"
+#include "../oot_heart_containers.h"   /* (hos_oot_heart_containers_want: heartPieces' ids) */
 #include "game/rewards.h"
 #include "game/rules.h"
 #include "game/state.h"
@@ -80,6 +88,8 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_STATE_MAX_LIFE: return (player & GAME_PLAYER_MAX_LIFE) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_MAX_RUPEES: return (player & GAME_PLAYER_WALLET) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_SKULLTULAS: return (player & GAME_PLAYER_TOKENS) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_HEART_PIECES: return (player & GAME_PLAYER_PIECES) != 0;
     case LSAPI_FEATURE_GAME_FLAGS_SET: return game_has(GAME_FLAG_SETTER_BOOL) != 0;
     /* the game's moments (host/modapi/game_events.c over host/game/watch.h): the map loads need the load flag and the map
        state.c reads, the save requests the site save.request (an engine site of OoT's table: on from the start), a
@@ -233,6 +243,10 @@ lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player
     if (p.have & GAME_PLAYER_MAX_LIFE) out->max_life = p.max_life;
     if (p.have & GAME_PLAYER_RUPEES) out->rupees = p.rupees;
     if (p.have & GAME_PLAYER_WALLET) out->max_rupees = p.wallet;
+    if (p.have & GAME_PLAYER_TOKENS) out->has_skulltulas = true, out->skulltulas = p.tokens;
+    if (p.have & GAME_PLAYER_PIECES) out->has_heart_pieces = true, out->heart_pieces = p.pieces;
+    /* (the boss containers' ids, which heartPieces needs: read once, on a thread of their own, at the first ask) */
+    hos_oot_heart_containers_want();
     return LSAPI_OK;
 }
 

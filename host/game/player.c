@@ -2,8 +2,9 @@
 
    The control bridge's samples (host/oot_state_tap.c) read his
    position, facing, life and rupees here; before, it held its own copies of the flags' hashes, the position's offset and
-   the facing's conversion. When Link's update last ran was hos_main.c's (flight_player_seen, for the Discord status and
-   the Skip title row): it is kept here now, with his actor, and hos_oot_player_seen_ns reads it.
+   the facing's conversion. When Link's update last ran was hos_main.c's (flight_player_seen, for the Skip title row): it
+   is kept here now, with his actor. His Gold Skulltula tokens and pieces of heart, which only a call into the game
+   counts, are hos_main.c's, handed over every 2 s (game_player_progress).
    tests/test_game_state.py checks the reads over made-up guest memory (tests/game_state_test.c). */
 #include "../hos.h"
 #include "flags.h"
@@ -18,7 +19,14 @@ static int64_t player_seen;
 unsigned game_player_features(void) {
     if (hos_game_is_mkw()) return 0;
     return GAME_PLAYER_PRESENT | GAME_PLAYER_POS | GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES |
-        GAME_PLAYER_FACING | GAME_PLAYER_VEL | GAME_PLAYER_WALLET;
+        GAME_PLAYER_FACING | GAME_PLAYER_VEL | GAME_PLAYER_WALLET | GAME_PLAYER_TOKENS | GAME_PLAYER_PIECES;
+}
+
+/* (game_player_progress's, from the game's thread: each -1 until counted) */
+static int progress_tokens = -1, progress_pieces = -1;
+void game_player_progress(int tokens, int pieces) {
+    __atomic_store_n(&progress_tokens, tokens, __ATOMIC_RELAXED);
+    __atomic_store_n(&progress_pieces, pieces, __ATOMIC_RELAXED);
 }
 
 /* a pointer field to follow: read whole, 8-aligned, not 0 (a torn record's is anything) */
@@ -100,5 +108,8 @@ int game_player_read(GamePlayer *p) {
     if (game_player_number(mgr, GAME_FLAG_RUPEES, &p->rupees)) p->have |= GAME_PLAYER_RUPEES;
     if (game_player_number(mgr, GAME_FLAG_MAX_RUPEES, &p->wallet) && p->wallet > 0) p->have |= GAME_PLAYER_WALLET;
     else p->wallet = 0;   /* (0 before the game sets it: not read) */
+    const int tokens = __atomic_load_n(&progress_tokens, __ATOMIC_RELAXED), pieces = __atomic_load_n(&progress_pieces, __ATOMIC_RELAXED);
+    if (tokens >= 0) p->tokens = tokens, p->have |= GAME_PLAYER_TOKENS;
+    if (pieces >= 0) p->pieces = pieces, p->have |= GAME_PLAYER_PIECES;
     return p->present;
 }

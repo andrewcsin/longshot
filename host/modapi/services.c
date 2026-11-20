@@ -72,6 +72,10 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_AUDIO_PLAY:
     case LSAPI_FEATURE_AUDIO_PLAY_AT:
     case LSAPI_FEATURE_AUDIO_PLAY_ON:
+    case LSAPI_FEATURE_PRESENCE:   /* (the Discord status's, the host's own: host/modapi/presence.c over host/discord_rpc.c) */
+    case LSAPI_FEATURE_PRESENCE_SET:
+    case LSAPI_FEATURE_PRESENCE_CLEAR:
+    case LSAPI_FEATURE_PRESENCE_OPTIONS:
         return true;
     case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
     case LSAPI_FEATURE_NET_CONNECT:

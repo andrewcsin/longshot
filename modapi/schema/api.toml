@@ -18,7 +18,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards",
               "rules.actorLife", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "native", "content", "content.read", "audio",
-              "lifecycle"]
+              "lifecycle", "presence"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -149,6 +149,11 @@ the mods' changes (`read`)."""
 name = "longshot/audio"
 doc = """The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or \
 placed in the world (at a point, or on an actor) and heard from the camera."""
+
+[[module]]
+name = "longshot/presence"
+doc = """The player's Discord status (Rich Presence), for Longshot's own Discord mod only (system/discord, \
+docs/modding/system-mods.md#the-discord-status): the activity it chooses; the host connects to Discord and sends it."""
 
 [[module]]
 name = "longshot/mods"
@@ -551,3 +556,13 @@ risk = "unsafe"
 told = "Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust"
 since = "0.1"
 host = "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)"
+
+[[permission]]
+name = "presence"
+risk = "low"
+told = "Can show what you are playing in your Discord status"
+since = "0.1"
+system = true
+# (System-only too, as mods.inspect is; last in the list, so no permission after it is renumbered: grants are kept by
+# name anyway. longshot/presence, host/modapi/presence.c: system/discord's. Only the activity's texts, picture and start cross; the
+# connection, its application id and its rate are the host's, host/discord_rpc.c.)

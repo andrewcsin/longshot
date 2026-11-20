@@ -46,6 +46,8 @@ enum {
     GAME_PLAYER_RUPEES = 1u << 5,
     GAME_PLAYER_WALLET = 1u << 6,   /* the wallet's size: the Int flag GAME_FLAG_MAX_RUPEES, when above 0 */
     GAME_PLAYER_FACING = 1u << 7,
+    GAME_PLAYER_TOKENS = 1u << 8,   /* his Gold Skulltula tokens: the pouch's count, game_player_progress's (every 2 s) */
+    GAME_PLAYER_PIECES = 1u << 9,   /* the pieces of heart he found in all (host/oot_heart_containers.c), the same */
 };
 
 typedef struct {
@@ -56,6 +58,7 @@ typedef struct {
     int64_t life, max_life;   /* quarter hearts */
     int64_t rupees, wallet;   /* (wallet: how many rupees it holds) */
     double facing;      /* degrees in [-180, 180): 0 toward +z, 90 toward +x */
+    int64_t tokens, pieces;   /* (GAME_PLAYER_TOKENS, _PIECES) */
 } GamePlayer;
 
 /* The fields this build can provide (GAME_PLAYER_*): 0 on a game that is not OoT. */
@@ -69,6 +72,11 @@ int game_player_read(GamePlayer *p);
    his movement pointing back at him), else 0. For host code that queues a write to him (host/game/actors.h
    GameActorWrite.address: player.setPosition); bounded reads, any thread */
 uint64_t game_player_actor(void);
+
+/* His Gold Skulltula tokens and the pieces of heart he found, -1 each not known: counted on the game's thread every 2 s
+   (host/hos_main.c oot_map_refresh: a call into the game, the pouch's count, which no acquire-phase read may make), kept
+   here for game_player_read (any thread) */
+void game_player_progress(int tokens, int pieces);
 
 /* Link's update (host/hos_main.c hos_oot_lift_player, after its checks): his actor, and when (hos_now_ns). */
 void game_player_seen(uint64_t actor);

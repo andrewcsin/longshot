@@ -1,4 +1,7 @@
-// The Insert menu's Discord row (#1633), on the Gameplay tab: whether Discord shows what you are playing.
+// The Insert menu's Discord row (#1633), on the Gameplay tab: whether Discord shows what you are playing. It is the
+// switch of the Discord status's system mod (system/discord, docs/modding/system-mods.md#the-discord-status): the host's
+// transport (host/discord_rpc.c) reads it (HOS_OPT_DISCORD), tries no connection while it is off, and starts the mod only
+// while it is on and a Discord client answers. The key stays discord_status=, the mod having no switch of its own.
 #include "menu_module.h"
 
 #include <string>

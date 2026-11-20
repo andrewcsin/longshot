@@ -1,14 +1,25 @@
-"""The Discord status's text: the place Link is and his age, over the version; the version alone on the title; the
-player's template.
+"""The Discord status's host half: the transport (host/discord_rpc.c) and Discord's frame of an activity
+(host/discord_activity.c). What the status says is system/discord's (modapi/system/discord: its tests, against the fake
+game and the table of what the engine's own C said, run with the examples' by tests/test_modapi_schema.py); here is what
+the host does with it, whatever the mod asks.
 
-host/oot_area_names.c names each of the game's maps (the 80 of the supported build, by their names alone: no game file)
-in English, and spells out one it does not know. host/discord_activity.c reads the discord_text=, discord_image= and
-discord_image_text= lines of the options file and fills the status's template: its fields ({location}, {age}, {map},
-{version}, {build}, {commit}, {release}), {break} between its two lines, {name|text} only when name is not empty
-(nesting), {{ }} braces; what an empty part leaves ("[]", spaces, a dash) taken off; a line cut to Discord's 128 bytes at
-a whole letter and left out under 2. Longshot's version in parts, from git describe's forms. The activity's JSON is
-parsed here (quotes, backslashes and control characters in the player's text). The in-map rule: a known map and Link
-seen within 90 s. host/discord_rpc.c is checked in its source for using them and for sending a change within 15 s.
+The frame: details and state left out under 2 bytes, each line cut to Discord's 128 bytes at a whole letter, a picture
+that is neither an art asset's key nor an https:// link is "longshot", the JSON escaped (parsed here), no activity at all
+for a cleared status. The options file's discord_text=, discord_image= and discord_image_text= lines, each known to be
+there or not, its end of line off, a 0x1e a space, and discord_status= (the Insert menu's row) never one of them.
+
+The transport, against a fake Discord: a Unix socket at $XDG_RUNTIME_DIR/discord-ipc-0 that answers the handshake with
+a Ready frame and each frame with one, and records them. hos_discord_step is driven on a made-up clock:
+  - the Insert menu's row off: no connection is ever tried, the mod never switched on (gate 5);
+  - Discord not running: one try (discord-ipc-0..9) every 15 s and no more, the mod not switched on;
+  - Discord running: the handshake names the application (discord_app_id= of the options file), the mod is switched on,
+    and nothing is sent until it keeps an activity; then a change goes out within 15 s and never sooner than 15 s after
+    the last, many changes in that time as one (the last), the same activity not again until the 60 s keep-alive; a
+    cleared status as a frame with no activity; set() answers that Discord is connected;
+  - Discord gone (its socket closed): the mod switched off at the next write, a try again 15 s later;
+  - the row turned off while connected: the connection closed and the mod switched off.
+The source is checked for the transport choosing no text, and for Safe start (HOS_NO_MODS=1, host/mods.c) keeping the
+Discord status's mod alone (tests/test_modrt.py check_presence runs that scan).
 
     python -I -B tests/test_discord_activity.py [--cc gcc]
 """
@@ -24,174 +35,262 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "host"
 
-# (the supported build's maps, Banc/GameBancParam: names only)
-MAPS = """BarinadeStage BigOctoStage BongoBongoStage BossRushIntervalRoom BottomOfTheWell CrumblingGanonCastle DarkLinkStage
-DeadHandStage DeathMountainCrater_Adult DeathMountainCrater_Child DeathMountainTrail_Adult DeathMountainTrail_Child
-Demo_ShootingLocation_Tapestry_ED DesertColossus_Adult DesertColossus_Child DinolfosStage DodongoCavern DodongoStage
-EnemyMuseum FinalBattleField FireTemple FlareDancerStage ForestTemple GanonCastle GanonStage GanondorfStage
-GerudoFortress_Adult GerudoThiefStage GerudoTrainingGround GerudoValley_Adult GerudoValley_Child GohmaStage GoronCity_Adult
-GoronCity_Child Graveyard_Adult Graveyard_Child HountedWasteland_Adult HountedWasteland_Child HyruleCastle HyruleField_Adult
-HyruleField_Child IceCavern InsideGanonCastle InsideJabuJabuBelly InsideTheDekuTree IronKnuckleBlackStage
-IronKnuckleWhiteStage KakarikoVillage_Adult KakarikoVillage_Adult_Alternative KakarikoVillage_Child KokiriForest_Adult
-KokiriForest_Child LizalfosStage LostWood_Adult LostWood_Child Market_Adult Market_Child MegStage MorphaStage NaboruStage
-PhantomGanonStage SacredForestMeadow_Adult SacredForestMeadow_Child SageRoom ShadowTemple SpiritTemple StalfosStage
-StalfosWeakStage TwinrovaStage VolvagiaStage WaterTemple WolfosStage WolfosWhiteStage ZoraDomain_Adult
-ZoraDomain_Adult_Alternative ZoraDomain_Child ZoraFountain_Adult ZoraFountain_Child ZoraRiver_Adult ZoraRiver_Child""".split()
-
 HARNESS = r"""
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include "oot_area_names.h"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include "discord_activity.h"
+#include "discord_rpc.h"
+#include "modapi/modrt.h"
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
-static int named(const char *map, const char *want) {
-    char out[128];
-    hos_oot_area_name(map, out, sizeof out);
-    if (strcmp(out, want)) { fprintf(stderr, "  %s: \"%s\", not \"%s\"\n", map, out, want); return 0; }
+/* ---- the host's functions discord_rpc.c calls ---- */
+static int row_on = 1;
+static char options_path[1024];
+void hos_log(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    printf("LOG ");
+    vprintf(fmt, a);
+    printf("\n");
+    va_end(a);
+}
+int rx_option(int id, int otherwise) { (void)id; (void)otherwise; return row_on; }
+const char *hos_options_file(void) { return options_path; }
+int hos_broker_running(void) { return 0; }
+int hos_broker_discord_open(int index) { (void)index; return -1; }
+static int mod_on, switches;
+void modrt_presence_switch(int on) { mod_on = on, switches++; printf("SWITCH %d\n", on); }
+static const ModRtPresence *host;
+void modrt_presence_hook(const ModRtPresence *p) { host = p; }
+
+/* ---- a fake Discord: discord-ipc-0, the handshake answered, each frame recorded and answered ---- */
+static char sock_path[1024];
+static int listener = -1;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static char frames[64][6000];
+static int nframes, handshakes, client = -1;
+static char hello[256];
+
+static int read_all(int fd, void *d, size_t n) {
+    char *c = d;
+    while (n) {
+        const ssize_t r = recv(fd, c, n, 0);
+        if (r <= 0) return 0;
+        c += r, n -= (size_t)r;
+    }
     return 1;
 }
+static void answer(int fd, unsigned op, const char *json) {
+    unsigned char head[8];
+    const unsigned n = (unsigned)strlen(json);
+    for (int i = 0; i < 4; i++) head[i] = (unsigned char)(op >> (8 * i)), head[4 + i] = (unsigned char)(n >> (8 * i));
+    send(fd, head, 8, MSG_NOSIGNAL);
+    send(fd, json, n, MSG_NOSIGNAL);
+}
+static void *peer(void *arg) {
+    const int l = (int)(intptr_t)arg;
+    for (;;) {
+        const int fd = accept(l, NULL, NULL);
+        if (fd < 0) return NULL;
+        pthread_mutex_lock(&mu);
+        client = fd;
+        pthread_mutex_unlock(&mu);
+        for (;;) {
+            unsigned char head[8];
+            if (!read_all(fd, head, 8)) break;
+            const unsigned op = head[0] | head[1] << 8 | head[2] << 16 | (unsigned)head[3] << 24;
+            const unsigned n = head[4] | head[5] << 8 | head[6] << 16 | (unsigned)head[7] << 24;
+            char body[8192];
+            if (n >= sizeof body || !read_all(fd, body, n)) break;
+            body[n] = 0;
+            pthread_mutex_lock(&mu);
+            if (op == 0) handshakes++, snprintf(hello, sizeof hello, "%.*s", (int)sizeof hello - 1, body);
+            else if (nframes < 64) snprintf(frames[nframes++], sizeof frames[0], "%.*s", (int)sizeof frames[0] - 1, body);
+            pthread_mutex_unlock(&mu);
+            answer(fd, 1, op == 0 ? "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}" : "{\"cmd\":\"SET_ACTIVITY\",\"evt\":null}");
+        }
+        close(fd);
+    }
+}
+static void discord_starts(void) {
+    listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%.*s", (int)sizeof a.sun_path - 1, sock_path);
+    unlink(sock_path);
+    CHECK(!bind(listener, (struct sockaddr *)&a, sizeof a) && !listen(listener, 4));
+    pthread_t t;
+    pthread_create(&t, NULL, peer, (void *)(intptr_t)listener);
+    pthread_detach(t);
+}
+static void discord_quits(void) {   /* (its socket gone, the connection closed) */
+    pthread_mutex_lock(&mu);
+    if (client >= 0) shutdown(client, SHUT_RDWR);
+    pthread_mutex_unlock(&mu);
+    shutdown(listener, SHUT_RDWR);
+    close(listener);
+    unlink(sock_path);
+    usleep(50000);
+}
+static int frame_count(void) {
+    pthread_mutex_lock(&mu);
+    const int n = nframes;
+    pthread_mutex_unlock(&mu);
+    return n;
+}
 
-/* the template's two lines against what is wanted */
-static int lines(const char *tmpl, const DiscordFields *f, const char *one, const char *two) {
-    char a[200], b[200];
-    discord_lines(tmpl, f, a, sizeof a, b, sizeof b);
-    if (strcmp(a, one) || strcmp(b, two)) { fprintf(stderr, "  %s: [%s] [%s], not [%s] [%s]\n", tmpl ? tmpl : "(null)", a, b, one, two); return 0; }
-    return 1;
+static uint64_t clock_ms = 1000000;
+static void run_for(uint64_t ms) {   /* (steps every 500 ms of the made-up clock, as the thread makes them) */
+    for (uint64_t t = 0; t < ms; t += 500) {
+        hos_discord_step(clock_ms);
+        clock_ms += 500;
+        usleep(2000);   /* (the fake Discord's thread takes the frame) */
+    }
+}
+static DiscordActivity act(const char *details) {
+    DiscordActivity a;
+    memset(&a, 0, sizeof a);
+    snprintf(a.details, sizeof a.details, "%s", details);
+    snprintf(a.state, sizeof a.state, "two");
+    snprintf(a.large_image, sizeof a.large_image, "longshot");
+    a.has_start = 1, a.start = 1700000000;
+    return a;
+}
+
+static void frame_checks(void) {
+    char out[6000];
+    DiscordActivity a = act("Kakariko Village - Adult");
+    snprintf(a.large_text, sizeof a.large_text, "Longshot v3.0.0 RC7");
+    printf("JSON play %s\n", discord_activity_json(&a, 7, 42, out, sizeof out) ? out : "-");
+    a = act("\"quoted\" \\ back\tslash");
+    a.state[0] = 'x', a.state[1] = 0;   /* (under 2: left out) */
+    snprintf(a.large_image, sizeof a.large_image, "https://example.org/pic.png");
+    printf("JSON custom %s\n", discord_activity_json(&a, 9, 42, out, sizeof out) ? out : "-");
+    a = act("");
+    a.state[0] = 0, a.has_start = 0;
+    snprintf(a.large_image, sizeof a.large_image, "not a key!");
+    printf("JSON bare %s\n", discord_activity_json(&a, 10, 42, out, sizeof out) ? out : "-");
+    CHECK(!discord_activity_json(&a, 10, 42, out, 40) && !out[0]);   /* (too small: nothing) */
+    printf("JSON clear %s\n", discord_activity_json(NULL, 11, 42, out, sizeof out) ? out : "-");
+    a = act("");
+    for (int i = 0; i < 100; i++) strcat(a.details, "\xc3\xa9");
+    snprintf(a.state, sizeof a.state, "x");
+    for (int i = 0; i < 100; i++) strcat(a.state, "\xc3\xa9");
+    snprintf(a.large_image, sizeof a.large_image, "%s", "abcdefghijklmnopqrstuvwxyz0123456");   /* (33: too long a key) */
+    printf("JSON long %s\n", discord_activity_json(&a, 12, 42, out, sizeof out) ? out : "-");
+    CHECK(discord_image_ok("longshot") && discord_image_ok("a-b_C9") && discord_image_ok("https://x.org/a.png"));
+    CHECK(!discord_image_ok("") && !discord_image_ok("https://") && !discord_image_ok("https://a b") &&
+          !discord_image_ok("https://a\"b") && !discord_image_ok("x y") && !discord_image_ok(NULL));
+
+    DiscordLines l;
+    memset(&l, 0, sizeof l);
+    CHECK(discord_lines_line(&l, "discord_text={location}{break}x\r\n") && !strcmp(l.text, "{location}{break}x") && l.has_text);
+    CHECK(!l.has_image && discord_lines_line(&l, "discord_image=\n") && !l.image[0] && l.has_image);
+    CHECK(!discord_lines_line(&l, "discord_app_id=123\n") && !discord_lines_line(&l, "game_frame_rate_cap=2\n"));
+    /* (the Insert menu's own row, Discord status on or off, is discord_status=1: never the text) */
+    CHECK(!discord_lines_line(&l, "discord_status=1\n") && !discord_lines_line(&l, "discord_status=0\n") && !l.has_image_text);
+    CHECK(!discord_lines_line(&l, " discord_text=y\n") && !strcmp(l.text, "{location}{break}x"));
+    CHECK(discord_lines_line(&l, "discord_text=a\x1e" "b") && !strcmp(l.text, "a b"));   /* (no stray break) */
+    char longline[700] = "discord_image_text=";
+    for (int i = 0; i < 200; i++) strcat(longline, "\xc3\xa9");
+    CHECK(discord_lines_line(&l, longline) && strlen(l.image_text) == 254 && l.has_image_text);   /* (a whole letter) */
 }
 
 int main(int argc, char **argv) {
-    char out[1600];
-    /* every map of the game: a name from the table (no _, no "Stage"), one line */
-    for (int i = 1; i < argc; i++) {
-        hos_oot_area_name(argv[i], out, sizeof out);
-        if (!out[0] || strchr(out, '_') || strstr(out, "Stage")) { CHECK(0); fprintf(stderr, "  %s -> \"%s\"\n", argv[i], out); }
-        printf("AREA %s\t%s\n", argv[i], out);
-    }
-    CHECK(named("KakarikoVillage_Adult", "Kakariko Village") && named("KakarikoVillage_Child", "Kakariko Village"));
-    CHECK(named("KakarikoVillage_Adult_Alternative", "Kakariko Village"));
-    CHECK(named("WaterTemple", "Water Temple") && named("WaterTemple_MQ", "Water Temple (Master Quest)"));
-    CHECK(named("Market_Adult", "Market Ruins") && named("Market_Child", "Hyrule Market"));
-    CHECK(named("HountedWasteland_Adult", "Haunted Wasteland") && named("GohmaStage", "Fighting Queen Gohma"));
-    CHECK(named("SomeNewPlace_Child", "Some New Place") && named("New_Room", "New Room") && named("ABCRoom", "ABCRoom"));
-    CHECK(!hos_oot_area_name("", out, sizeof out) && !out[0] && !hos_oot_area_name(NULL, out, sizeof out));
-    CHECK(hos_oot_area_name("KokiriForest_Child", out, 6) && !strcmp(out, "Kokir"));   /* (cut to the room there is) */
+    (void)argc;
+    frame_checks();
+    snprintf(options_path, sizeof options_path, "%s/longshot_options.ini", argv[1]);
+    snprintf(sock_path, sizeof sock_path, "%s/discord-ipc-0", argv[1]);
+    FILE *f = fopen(options_path, "w");
+    fputs("discord_status=1\ndiscord_app_id=123456789\ndiscord_text={map}\n", f);
+    fclose(f);
+    hos_discord_hook();
+    CHECK(host != NULL);
 
-    /* the template */
-    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", "", ""};
-    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", "", ""};
-    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", "", "", "", "", ""};
-    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2.75", "3", "120", "12", "2"};
-    const DiscordFields no_tokens = {"Kokiri Forest", "KokiriForest_Child", "Child", "v3.0.0", "", "", "v3.0.0", "3", "3", "0", "", ""};
-    DiscordSettings s;
-    discord_settings_default(&s);
-    CHECK(lines(s.status, &play, "Kakariko Village - Adult", ""));   /* (no stats known: the second line empty) */
-    CHECK(lines(s.status, &title, "v3.0.0 RC7", ""));
-    {   /* (a nightly has no version number: its commit is shown, on the line and in the hover text) */
-        const DiscordFields nightly = {"", "", "", "", "N486", "09a20cd6", "nightly-486-09a20cd6", "", "", "", "", ""};
-        const DiscordFields nightly_play = {"Kokiri Forest", "KokiriForest_Child", "Child", "", "N486", "09a20cd6", "nightly-486-09a20cd6", "3", "3", "0", "", ""};
-        CHECK(lines(s.status, &nightly, "N486 09a20cd6", "") && lines(s.image_text, &nightly, "Longshot N486 09a20cd6", ""));
-        CHECK(lines(s.status, &nightly_play, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3"));
-    }   /* (no location: the first part left out) */
-    CHECK(lines(s.status, &release, "Kakariko Village - Adult", ""));
-    CHECK(lines("{!location|{version} {build}}{location|{location}}", &title, "v3.0.0 RC7", "") && lines("{!location|t}{location|{location}}", &play, "Kakariko Village", ""));
-    CHECK(lines("{!unknown|x}", &play, "{!unknown|x}", "") && lines("{!location}", &play, "{!location}", ""));   /* (not a negation: text) */
-    /* (the stats: hearts and tokens with their emoji, a part that is not known left out with its middle dot) */
-    CHECK(lines(s.status, &stats, "Kakariko Village - Adult",
-                "\xe2\x9d\xa4\xef\xb8\x8f 2.75/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 \xf0\x9f\x92\x97 2"));
-    CHECK(lines(s.status, &no_tokens, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3"));
-    CHECK(lines("{rupees} \xc2\xb7 {skulltulas}", &no_tokens, "0", ""));   /* (a dot left at the end goes) */
-    CHECK(lines("\xc2\xb7 {skulltulas} \xc2\xb7", &no_tokens, "", ""));
-    {
-        char h[16];
-        discord_hearts_text(12, h, sizeof h); CHECK(!strcmp(h, "3"));
-        discord_hearts_text(11, h, sizeof h); CHECK(!strcmp(h, "2.75"));
-        discord_hearts_text(2, h, sizeof h); CHECK(!strcmp(h, "0.5"));
-        discord_hearts_text(1, h, sizeof h); CHECK(!strcmp(h, "0.25"));
-        discord_hearts_text(0, h, sizeof h); CHECK(!strcmp(h, "0"));
-        discord_hearts_text(80, h, sizeof h); CHECK(!strcmp(h, "20"));
-        discord_hearts_text(-1, h, sizeof h); CHECK(!h[0]);
-    }
-    CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7", ""));
-    CHECK(lines("{location} - {age}{break}Longshot {version} {build} [{commit}]", &title, "", "Longshot v3.0.0 RC7 [25-g7a029028]"));
-    CHECK(lines("{location|At {location}{age| as {age} Link}}", &play, "At Kakariko Village as Adult Link", ""));   /* (nesting) */
-    CHECK(lines("{location|At {location}{age| as {age} Link}}", &title, "", ""));
-    CHECK(lines("{{location}} {map} {release}", &play, "{location} KakarikoVillage_Adult v3.0.0-rc.7-25-g7a029028", ""));
-    CHECK(lines("{unknown} {unknown|x} {location", &play, "{unknown} {unknown|x} {location", ""));   /* (not fields: text) */
-    CHECK(lines("{location|{{a|b}", &play, "{a|b", "") && lines("}} {{", &play, "} {", ""));
-    CHECK(lines("one{break}two{break}three", &play, "one", "two three"));   /* (two lines: a later break is a space) */
-    CHECK(lines("Longshot {version} ({build})  x", &release, "Longshot v3.0.0 x", ""));
-    CHECK(lines("[x] (y) [ ]", &play, "[x] (y)", ""));
-    CHECK(lines("{age} - {location}", &title, "", "") && lines("Spirit-Temple - x-y", &play, "Spirit-Temple - x-y", ""));
-    CHECK(lines("   {location}   ", &none, "", "") && lines(NULL, &play, "", ""));
-    {   /* (Discord's 128 bytes, at a whole letter) */
-        char many[256] = "", a[200], b[8];
-        for (int i = 0; i < 100; i++) strcat(many, "\xc3\xa9");
-        discord_lines(many, &play, a, sizeof a, b, sizeof b);
-        CHECK(strlen(a) == 128 && (a[127] & 0xc0) != 0xc0);
-        strcpy(many, "x");
-        for (int i = 0; i < 100; i++) strcat(many, "\xc3\xa9");
-        discord_lines(many, &play, a, sizeof a, b, sizeof b);
-        CHECK(strlen(a) == 127);   /* (128 would split a letter) */
-        char deep[256] = "";   /* (nesting past 8: left out, not followed) */
-        for (int i = 0; i < 12; i++) strcat(deep, "{location|");
-        strcat(deep, "x");
-        for (int i = 0; i < 12; i++) strcat(deep, "}");
-        discord_lines(deep, &play, a, sizeof a, b, sizeof b);
-        CHECK(!a[0]);
+    /* the row off: nothing tried, ever (gate 5) */
+    row_on = 0;
+    run_for(60000);
+    CHECK(hos_discord_connects() == 0 && !mod_on);
+    printf("off: tries %d\n", hos_discord_connects());
+
+    /* Discord not running: a try every 15 s, the mod not on */
+    row_on = 1;
+    run_for(30000);
+    CHECK(hos_discord_connects() == 2 && !mod_on);
+    printf("absent: tries %d in 30 s\n", hos_discord_connects());
+    {   /* (the player's lines, for the mod's presence.options(); the start of the game) */
+        DiscordLines l;
+        long long started = 0;
+        host->options(&l, &started);
+        CHECK(l.has_text && !strcmp(l.text, "{map}") && !l.has_image && !l.has_image_text && started > 1600000000);
     }
 
-    /* the version in parts */
-    {
-        char v[64], b[64], c[64], r[64];
-#define PARTS(raw, ev, eb, ec, er) do { discord_version_parts(raw, v, b, c, r, sizeof v); \
-        if (strcmp(v, ev) || strcmp(b, eb) || strcmp(c, ec) || strcmp(r, er)) { CHECK(0); \
-            fprintf(stderr, "  %s: [%s] [%s] [%s] [%s]\n", raw, v, b, c, r); } } while (0)
-        PARTS("v3.0.0-rc.7-25-g7a029028 (source 1234abcd)", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028");
-        PARTS("v3.0.0-rc7-25-g7a029028", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc7-25-g7a029028");
-        PARTS("v3.0.0 (source 1234abcd)", "v3.0.0", "", "", "v3.0.0");
-        PARTS("v3.0.0-rc.7", "v3.0.0", "RC7", "", "v3.0.0-rc.7");
-        PARTS("v3.1.0-beta.2-3-gabcdef1-dirty", "v3.1.0", "Beta 2", "3-gabcdef1-dirty", "v3.1.0-beta.2-3-gabcdef1-dirty");
-        PARTS("v3.0.0-dirty", "v3.0.0", "", "dirty", "v3.0.0-dirty");
-        PARTS("2.0.12+abc", "v2.0.12", "", "", "2.0.12");
-        PARTS("7a029028", "", "", "7a029028", "7a029028");
-        PARTS("nightly-70", "", "N70", "", "nightly-70");
-        PARTS("nightly-486-09a20cd6", "", "N486", "09a20cd6", "nightly-486-09a20cd6");   /* (a nightly's own name) */
-        PARTS("nightly-486-09a2", "nightly-486-09a2", "", "", "nightly-486-09a2");   /* (too short for a hash) */
-        PARTS("unknown", "unknown", "", "", "unknown");
-        PARTS("", "", "", "", "");
-    }
+    /* Discord starts: the next try connects, names the application, switches the mod on; nothing sent until it sets */
+    discord_starts();
+    run_for(15000);
+    CHECK(mod_on && handshakes == 1 && strstr(hello, "\"client_id\":\"123456789\"") && frame_count() == 0);
+    printf("connected: tries %d, handshake %s\n", hos_discord_connects(), hello);
+    DiscordActivity a = act("one");
+    CHECK(host->set(&a) == 1);   /* (connected) */
+    run_for(1000);
+    CHECK(frame_count() == 1 && strstr(frames[0], "\"details\":\"one\""));
+    /* many changes in 15 s: one frame, the last, 15 s after the first */
+    a = act("two");
+    host->set(&a);
+    run_for(5000);
+    a = act("three");
+    host->set(&a);
+    a = act("four");
+    host->set(&a);
+    run_for(8000);
+    CHECK(frame_count() == 1);
+    run_for(3000);
+    CHECK(frame_count() == 2 && strstr(frames[1], "\"details\":\"four\""));
+    printf("rate: %d frames, the second %s\n", frame_count(), frames[1]);
+    /* the same again: nothing until the keep-alive, 60 s after the last write */
+    host->set(&a);
+    run_for(50000);
+    CHECK(frame_count() == 2);
+    run_for(12000);
+    CHECK(frame_count() == 3 && !strcmp(strstr(frames[2], "\"args\""), strstr(frames[1], "\"args\"")));
+    /* cleared: a frame with no activity */
+    host->clear();
+    run_for(16000);
+    CHECK(frame_count() == 4 && strstr(frames[3], "SET_ACTIVITY") && !strstr(frames[3], "\"activity\""));
+    printf("cleared: %s\n", frames[3]);
 
-    /* the settings */
-    discord_settings_default(&s);
-    CHECK(discord_settings_line(&s, "discord_text={location}{break}x\r\n") && !strcmp(s.status, "{location}{break}x"));
-    CHECK(discord_settings_line(&s, "discord_image=\n") && !s.image[0]);
-    CHECK(!discord_settings_line(&s, "discord_app_id=123\n") && !discord_settings_line(&s, "game_frame_rate_cap=2\n"));
-    /* (the Insert menu's own row, Discord status on or off, is discord_status=1: never the text) */
-    CHECK(!discord_settings_line(&s, "discord_status=1\n") && !discord_settings_line(&s, "discord_status=0\n"));
-    CHECK(!strcmp(s.status, "{location}{break}x"));
-    CHECK(!discord_settings_line(&s, " discord_text=y\n") && !strcmp(s.status, "{location}{break}x"));
-    CHECK(discord_settings_line(&s, "discord_text=a\x1e" "b") && !strcmp(s.status, "a b"));   /* (no stray break) */
+    /* Discord quits: the mod switched off at the next write, and a try again 15 s later */
+    a = act("five");
+    host->set(&a);
+    const int tries = hos_discord_connects();
+    discord_quits();
+    run_for(16000);
+    CHECK(!mod_on && host->set(&a) == 0);
+    run_for(16000);
+    CHECK(hos_discord_connects() >= tries + 1 && !mod_on);
+    printf("gone: mod %d, tries %d\n", mod_on, hos_discord_connects());
 
-    /* the in-map rule */
-    CHECK(discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS - 1) && !discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS));
-    CHECK(!discord_in_map(0, 1000, 1001) && !discord_in_map(1, 0, 5));
-
-    /* the activity's JSON, parsed by the check */
-    discord_settings_default(&s);
-    printf("JSON play %s\n", discord_activity_json(&s, &play, 7, 42, 1700000000, out, sizeof out) ? out : "-");
-    printf("JSON title %s\n", discord_activity_json(&s, &title, 8, 42, 1700000000, out, sizeof out) ? out : "-");
-    discord_settings_line(&s, "discord_text=\"quoted\" \\ back\tslash {location}{break}x");   /* (a second line under 2: left out) */
-    discord_settings_line(&s, "discord_image=https://example.org/pic.png");
-    discord_settings_line(&s, "discord_image_text=");
-    printf("JSON custom %s\n", discord_activity_json(&s, &play, 9, 42, 1700000000, out, sizeof out) ? out : "-");
-    discord_settings_line(&s, "discord_image=not a key!");
-    discord_settings_line(&s, "discord_text=");
-    printf("JSON bare %s\n", discord_activity_json(&s, &play, 10, 42, 1700000000, out, sizeof out) ? out : "-");
-    CHECK(!discord_activity_json(&s, &play, 10, 42, 1700000000, out, 40) && !out[0]);   /* (too small: nothing) */
+    /* back, then the row off while connected: closed, the mod off, no try since */
+    discord_starts();
+    run_for(16000);
+    CHECK(mod_on && handshakes == 2);
+    row_on = 0;
+    run_for(1000);
+    CHECK(!mod_on);
+    const int now_tries = hos_discord_connects();
+    run_for(60000);
+    CHECK(hos_discord_connects() == now_tries);
+    printf("row off: mod %d, tries %d\n", mod_on, hos_discord_connects());
     return failures ? 1 : 0;
 }
 """
@@ -199,20 +298,28 @@ int main(int argc, char **argv) {
 
 def check_source():
     rpc = (HOST / "discord_rpc.c").read_text(encoding="utf-8")
-    for token, what in (("discord_activity_json(", "the activity built by discord_activity.c"),
-                        ("discord_in_map(", "the in-map rule"), ("hos_oot_player_seen_ns()", "when Link was last seen"),
-                        ("hos_oot_area_name(", "the place's name"), ("discord_settings_line(", "the options file's lines"),
-                        ("discord_version_parts(", "the version in parts"),
-                        ("in_map ? area : \"\"", "no location when Link is not in a map"),
-                        ("hos_oot_stats(", "Link's hearts, rupees and tokens"),
-                        ("sent_at + 15000", "a change sent within 15 s, not more often")):
+    for token, what in (("discord_activity_json(", "Discord's frame, by discord_activity.c"),
+                        ("now >= t.sent_at + RETRY_MS", "a change sent within 15 s, not more often"),
+                        ("modrt_presence_switch(on)", "the mod switched by the transport"),
+                        ("modrt_presence_hook(&host)", "longshot/presence's host"),
+                        ("if (!rx_option(HOS_OPT_DISCORD, 1)) {", "the Insert menu's row, read before any connection")):
         if token not in rpc:
             raise SystemExit(f"host/discord_rpc.c: {what} is gone ({token})")
-    main = (HOST / "hos_main.c").read_text(encoding="utf-8")
-    if "Item_Token_Gold" not in main or "int hos_oot_stats(" not in main:
-        raise SystemExit("host/hos_main.c: the Gold Skulltula tokens or hos_oot_stats are gone")
-    if "int64_t hos_oot_player_seen_ns(void)" not in main:
-        raise SystemExit("host/hos_main.c: hos_oot_player_seen_ns is gone")
+    row = rpc.index("if (!rx_option(HOS_OPT_DISCORD, 1)) {")
+    if rpc.index("t.ipc = connect_client(t.app_id);") < row:
+        raise SystemExit("host/discord_rpc.c: a connection is tried before the Insert menu's row is read")
+    activity = (HOST / "discord_activity.c").read_text(encoding="utf-8")
+    for text in ("{location|", "Kakariko", "hos_oot_", "\"Child\"", "\"Adult\"", "hearts_text"):
+        if text in rpc or text in activity:
+            raise SystemExit(f"host: the engine chooses the status's text again ({text!r}): that is system/discord's")
+    mods = (HOST / "mods.c").read_text(encoding="utf-8")
+    safe = mods[mods.index('if (no_mods && no_mods[0] && strcmp(no_mods, "0")) {'):]
+    safe = safe[:safe.index("\n    }\n")]
+    if "modrt_system_scan_presence(safe_dir, system_add);" not in safe or "systems_only();" not in safe or "find_mods(" in safe:
+        raise SystemExit("host/mods.c: Safe start (HOS_NO_MODS) does not keep the Discord status's mod alone")
+    for gone in ("oot_area_names.c", "oot_area_names.h"):
+        if (HOST / gone).exists():
+            raise SystemExit(f"host/{gone}: the places' names are system/discord's (modapi/system/discord/status.js)")
 
 
 def main():
@@ -220,23 +327,26 @@ def main():
     p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     a = p.parse_args()
     check_source()
-    with tempfile.TemporaryDirectory(prefix="discord-activity-") as tmp:
+    if os.name == "nt":
+        print("PASS: the source only (the harness's fake Discord is a Unix socket; Windows' pipe is the same code past "
+              "ipc_connect)")
+        return
+    with tempfile.TemporaryDirectory(prefix="discord-") as tmp:
         root = Path(tmp).resolve()
         src, exe = root / "discord_test.c", root / "discord_test"
         src.write_text(HARNESS, encoding="utf-8")
-        windows = os.name == "nt"
-        extra = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS} if windows else {}
-        build = subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(HOST), str(src),
-                                str(HOST / "oot_area_names.c"), str(HOST / "discord_activity.c"), "-o", str(exe)], **extra)
+        build = subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-D_GNU_SOURCE",
+                                "-I", str(HOST / "posix"), "-I", str(HOST), "-I", str(ROOT / "gpu" / "vk"), str(src),
+                                str(HOST / "discord_activity.c"), str(HOST / "discord_rpc.c"), "-lpthread", "-o", str(exe)])
         if build.returncode:
             raise SystemExit("the host did not compile: see the compiler's output above")
-        run = subprocess.run([str(exe), *MAPS], capture_output=True, text=True, encoding="utf-8", **extra)
+        env = {k: v for k, v in os.environ.items() if k not in ("HOS_DISCORD_APP_ID",)}
+        run = subprocess.run([str(exe), str(root)], capture_output=True, text=True, encoding="utf-8", timeout=300,
+                             env={**env, "XDG_RUNTIME_DIR": str(root)})
         print(run.stderr, end="")
         if run.returncode:
-            raise SystemExit("the Discord activity check failed")
-    areas = dict(line[5:].split("\t", 1) for line in run.stdout.splitlines() if line.startswith("AREA "))
-    if len(areas) != len(MAPS):
-        raise SystemExit("not every map was named")
+            print(run.stdout[-3000:])
+            raise SystemExit("the Discord transport check failed")
     js = {}
     for line in run.stdout.splitlines():
         if line.startswith("JSON "):
@@ -244,25 +354,26 @@ def main():
             try:
                 js[name] = json.loads(body)
             except ValueError as e:
-                raise SystemExit(f"the {name} activity is not JSON ({e}): {body}")
-    act = {k: v["args"]["activity"] for k, v in js.items()}
+                raise SystemExit(f"the {name} frame is not JSON ({e}): {body}")
+    act = {k: v["args"].get("activity") for k, v in js.items()}
     stamp = {"start": 1700000000}
     want = {
-        "play": {"details": "Kakariko Village - Adult", "timestamps": stamp,
+        "play": {"details": "Kakariko Village - Adult", "state": "two", "timestamps": stamp,
                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7"}},
-        "title": {"details": "v3.0.0 RC7", "timestamps": stamp,
-                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7"}},
-        "custom": {"details": "\"quoted\" \\ back slash Kakariko Village", "timestamps": stamp,
+        "custom": {"details": "\"quoted\" \\ back\tslash", "timestamps": stamp,
                    "assets": {"large_image": "https://example.org/pic.png"}},
-        "bare": {"timestamps": stamp, "assets": {"large_image": "longshot"}},
+        "bare": {"assets": {"large_image": "longshot"}},
+        "clear": None,
+        "long": {"details": "é" * 64, "state": "x" + "é" * 63, "timestamps": stamp, "assets": {"large_image": "longshot"}},
     }
     for name, expect in want.items():
-        if act.get(name) != expect:
-            raise SystemExit(f"the {name} activity: {act.get(name)!r}, not {expect!r}")
-    if js["play"]["cmd"] != "SET_ACTIVITY" or js["play"]["args"]["pid"] != 42 or js["play"]["nonce"] != "7":
-        raise SystemExit("the frame's command, pid or nonce is wrong")
-    print("PASS: the Discord status names Link's place and age over his stats, the version where there is no place, "
-          "and takes the player's template")
+        if act.get(name, "missing") != expect:
+            raise SystemExit(f"the {name} frame: {act.get(name)!r}, not {expect!r}")
+    if js["clear"]["args"] != {"pid": 42} or js["play"]["cmd"] != "SET_ACTIVITY" or js["play"]["nonce"] != "7":
+        raise SystemExit("the frame's command, pid, nonce or cleared args are wrong")
+    print("\n".join(l for l in run.stdout.splitlines() if not l.startswith(("JSON ", "LOG ", "SWITCH "))))
+    print("PASS: the Discord status's transport tries nothing with its row off, one connection in 15 s without Discord, "
+          "starts and stops its mod, writes a change within 15 s and no sooner, and Discord's frame keeps Discord's rules")
 
 
 if __name__ == "__main__":

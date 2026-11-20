@@ -3455,8 +3455,10 @@ def system_mods_module():
 
 # A system mod's manifest's "system" object (docs/modding/system-mods.md): when it is on, and whether the player may switch
 # it off. Its bits in the table: MODRT_SYSTEM_ON (on unless the player switched it off), MODRT_SYSTEM_ALWAYS (and with no
-# mod of the player's: loads in a game with no mods), MODRT_SYSTEM_REQUIRED (no switch)
-SYSTEM_ENABLED = {"off": 0, "with-mods": 1, "always": 1 | 2}
+# mod of the player's: loads in a game with no mods), MODRT_SYSTEM_REQUIRED (no switch), MODRT_SYSTEM_PRESENCE ("with-presence":
+# found in every game while the Discord status may run, HOS_DISCORD; started by host/discord_rpc.c, not at the start, only
+# while a Discord client answers with Gameplay > Discord status on, and never switched in the Mods tab)
+SYSTEM_ENABLED = {"off": 0, "with-mods": 1, "always": 1 | 2, "with-presence": 8}
 
 
 def emit_system_mods(s):
@@ -3477,8 +3479,12 @@ def emit_system_mods(s):
         if enabled not in SYSTEM_ENABLED:
             raise SchemaError("%s: \"system\".\"enabled\" is one of %s" % (where, ", ".join(SYSTEM_ENABLED)))
         required = sysd.get("required", False)
-        if not isinstance(required, bool) or (required and enabled == "off"):
-            raise SchemaError("%s: \"system\".\"required\" is true or false, and a required one is not \"off\"" % where)
+        if not isinstance(required, bool) or (required and enabled in ("off", "with-presence")):
+            raise SchemaError("%s: \"system\".\"required\" is true or false, and a required one is not \"off\" or "
+                              "\"with-presence\"" % where)
+        if enabled == "with-presence" and "presence" not in man.get("permissions", []):
+            raise SchemaError("%s: a \"with-presence\" system mod is the Discord status's: it lists the permission "
+                              "presence" % where)
         for perm in man.get("permissions", []) + man.get("optionalPermissions", []):
             if perm not in {p["name"] for p in s["permissions"]} and not perm.startswith("net:"):
                 raise SchemaError("%s: \"%s\" is not a permission of API %s" % (where, perm, s["version"]))
@@ -3498,7 +3504,9 @@ def emit_system_mods(s):
          "#pragma once", "",
          "#define MODRT_SYSTEM_ON 1u        /* on unless the player switched it off */",
          "#define MODRT_SYSTEM_ALWAYS 2u    /* loads with no mod of the player's too (else: only beside one) */",
-         "#define MODRT_SYSTEM_REQUIRED 4u  /* the player cannot switch it off */", "",
+         "#define MODRT_SYSTEM_REQUIRED 4u  /* the player cannot switch it off */",
+         "#define MODRT_SYSTEM_PRESENCE 8u  /* the Discord status's: found while it may run (HOS_DISCORD), started and stopped",
+         "                                     by host/discord_rpc.c while a Discord client answers and its row is on */", "",
          "typedef struct ModRtSystemMod {",
          "    const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */",
          "    const char *sha256;   /* its shipped files' tree hash */",

@@ -162,6 +162,7 @@
 #include "game/rules.h"
 #include "../gpu/vk/mod_gfx.h"
 #include "../gpu/vk/mod_world.h"
+#include "discord_activity.h"   /* (longshot/presence's activity: the fake transport below prints it) */
 #include "modapi/ui_images.h"
 /* (host/modapi/gfx_world.c's side for the renderer, as host/rx_backend.c declares it) */
 const MkwVkWorldList *modrt_world_take(uint64_t have);
@@ -901,6 +902,21 @@ static void system_added(const char *id, const char *path, int on, int required)
     (void)path;
     printf("sysadd %s %d %d\n", id, on, required);
 }
+/* (longshot/presence's host: host/discord_rpc.c's transport in the game; here it prints what the mod kept, and gives the
+   lines presenceopt set) */
+static int presence_connected;
+static DiscordLines presence_lines;
+static int t_presence_set(const DiscordActivity *a) {
+    printf("presence set %s|%s|%s|%s|%d:%lld\n", a->details, a->state, a->large_image, a->large_text, a->has_start, a->start);
+    return presence_connected;
+}
+static void t_presence_clear(void) { printf("presence clear\n"); }
+static void t_presence_options(DiscordLines *out, long long *started) {
+    *out = presence_lines;
+    *started = 1700000000;
+}
+static const ModRtPresence presence_host = {t_presence_set, t_presence_clear, t_presence_options};
+
 static int control_asked(const char *id, int on) {
     printf("control %s %d\n", id, on);
     return 1;
@@ -1016,6 +1032,17 @@ int main(void) {
             snprintf(sys_names[k], sizeof sys_names[k], "%s", argv[1]);
             snprintf(sys_hashes[k], sizeof sys_hashes[k], "%s", argv[2]);
             sys_table[k] = (ModRtSystemMod){sys_names[k], sys_hashes[k], (unsigned)atoi(argv[3])};
+        } else if (!strcmp(c, "presencehook") && argc == 2) {   /* presencehook <connected>: longshot/presence's host */
+            presence_connected = atoi(argv[1]);
+            modrt_presence_hook(&presence_host);
+        } else if (!strcmp(c, "presenceopt") && argc == 2) {   /* presenceopt <a line of longshot_options.ini> */
+            discord_lines_line(&presence_lines, argv[1]);
+        } else if (!strcmp(c, "presenceswitch") && argc == 2) {   /* the transport: a Discord client answers (1) or went (0) */
+            modrt_presence_switch(atoi(argv[1]));
+        } else if (!strcmp(c, "syspresence") && argc == 2) {
+            printf("syspresence %s %d\n", argv[1], modrt_system_presence(argv[1]));
+        } else if (!strcmp(c, "sysscansafe") && argc == 2) {   /* sysscansafe <game folder>: Safe start's */
+            printf("sysscan %d\n", modrt_system_scan_presence(argv[1], system_added));
         } else if (!strcmp(c, "sysscan") && argc == 3) {   /* sysscan <game folder> <the player's mods> */
             printf("sysscan %d\n", modrt_system_scan(argv[1], atoi(argv[2]), system_added));
         } else if (!strcmp(c, "append") && argc == 2) {   /* append <file>: a line added to it, as a hand would while the game runs */

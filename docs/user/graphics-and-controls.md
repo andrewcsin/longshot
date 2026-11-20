@@ -286,7 +286,10 @@ Use a controller, or the keyboard and mouse. On the keyboard, <kbd>W</kbd> <kbd>
 (hold <kbd>Caps Lock</kbd> to walk), the arrow keys (or <kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd>) turn the
 camera, and <kbd>E</kbd> is A (it selects **New Game** on the title screen).
 
-**Toggle HUD** starts unbound. Assign a key or controller input on the **Controls** page to hide or show the main gameplay HUD during the current session. While assigned, that input takes priority over any gameplay action on the same key or button.
+**Toggle HUD** starts unbound. Assign a key or controller input on the **Controls** page to hide or show the gameplay HUD
+during the current session. The dungeon's small-key count follows the minimap's placement and visibility. The full map
+stays available with its own small-key count and the Boss Key icon when owned. While assigned, the shortcut takes priority
+over any gameplay action on the same key or button.
 
 **Change a binding** on the Controls tab's **Controls** page: choose a row and a column (Gamepad or Keyboard), press
 <kbd>Enter</kbd> (or the bottom face button), then the new button or key. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd>

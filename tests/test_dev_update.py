@@ -3,7 +3,9 @@ upstream and a stand-in for the build writes the game folder. What is new since 
 records the commit and the history and keeps the backups to three; one that is up to date builds nothing; a failed, a
 stopped and an interrupted build put the folder back; --rollback; the settings remembered; --pick (only the picked
 pull requests onto the folder's commit, a pick that needs one left out refused and named, every one picked = the newest);
-the window's JSON list; --logs (logs and crash records zipped, the minidumps and profiles left out); make_game.py's command for a
+the window's JSON list; --with (open pull requests' heads merged on top, with --pick too; one that conflicts refused and
+named; an update without it leaves them out); the window's search; the forge's API from the remote's URL; --logs (logs and
+crash records zipped, the minidumps and profiles left out); make_game.py's command for a
 folder that keeps its game files and for one that doesn't; the build handed to a newer tree's own dev.py; a dirty worktree
 refused; a running game refused.
 
@@ -32,7 +34,7 @@ def git(cwd, *args):
 
 def args(**kw):
     a = dict(game=None, remote=None, branch=None, check=False, rollback=False, gui=False, build_here=False, force=False,
-             commit=None, pick=None, logs=False, list_json=False, open=False)
+             commit=None, pick=None, logs=False, list_json=False, open=False, with_=None)
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -86,6 +88,14 @@ class Update(unittest.TestCase):
             return None
         with open(p) as f:
             return f.read()
+
+    def pull(self, number, name, text, msg, base="main"):
+        """An open pull request #number on upstream: a commit off base, its head at refs/pull/<number>/head"""
+        git(self.up, "checkout", "-q", "-b", "pr%d" % number, base)
+        sha = self.commit_file(name, text, msg)
+        git(self.up, "checkout", "-q", "main")
+        git(self.up, "update-ref", "refs/pull/%d/head" % number, sha)
+        return sha
 
     def write(self, name, text):
         with open(os.path.join(self.game, name), "w", encoding="utf-8") as f:
@@ -315,6 +325,82 @@ class Update(unittest.TestCase):
             self.assertIn(want, names)
         self.assertFalse([n for n in names if "local-only" in n or "profile-" in n], names)
         self.assertIn("game folder built from", summary)
+
+    def test_with_open_pull_requests(self):
+        no_forge = mock.patch.object(update, "open_prs", lambda s: ([{"pr": 51, "title": "feat: fifty-one", "author": "a",
+                                                                      "sha": "", "draft": False, "mergeable": True}], ""))
+        with self.fake_build(), no_forge:
+            update.cmd_update(args(game=self.game))
+            a = self.pull(51, "open.txt", "open\n", "feat: fifty-one")
+            self.pull(52, "other.txt", "other\n", "fix: fifty-two")
+            update.cmd_update(args(with_="#52, 51"))
+            self.assertEqual(self.tree_file("open.txt"), "open\n")
+            self.assertEqual(self.tree_file("other.txt"), "other\n")
+            got = json.loads(self.read(update.OPEN))
+            self.assertEqual([(o["pr"], o["sha"]) for o in got][0], (51, a))
+            self.assertEqual(got[0]["title"], "feat: fifty-one")
+            self.assertEqual(self.read(update.MARK), git(self.up, "rev-parse", "main"))   # (main's commit; the PRs beside it)
+            d = json.loads(self.output(lambda: update.cmd_update(args(list_json=True))))
+            self.assertEqual(d["open_in_build"], [51, 52])
+            self.assertTrue(d["open"][0]["in_build"])
+            # (an update without --with: built again, without them)
+            out = self.output(lambda: update.cmd_update(args()))
+            self.assertIn("left out", out)
+            self.assertIsNone(self.tree_file("open.txt"))
+            self.assertFalse(os.path.exists(os.path.join(self.game, update.OPEN)))
+        with open(update.part("history.md"), encoding="utf-8") as f:
+            self.assertIn("open #51 feat: fifty-one", f.read())
+
+    def test_with_and_pick(self):
+        with self.fake_build(), mock.patch.object(update, "open_prs", lambda s: ([], "")):
+            update.cmd_update(args(game=self.game))
+            base = self.read(update.MARK)
+            self.commit_file("a.txt", "a\n", "feat(x): a (#61)")
+            self.commit_file("b.txt", "b\n", "fix(y): b (#62)")
+            self.pull(63, "c.txt", "c\n", "perf: c", base=base)   # (off the folder's commit: it brings no main commit)
+            update.cmd_update(args(pick="61", with_="63"))
+            self.assertEqual(self.tree_file("a.txt"), "a\n")
+            self.assertIsNone(self.tree_file("b.txt"))
+            self.assertEqual(self.tree_file("c.txt"), "c\n")
+            self.assertEqual(len(json.loads(self.read(update.PICKS))), 1)
+            self.assertEqual([o["pr"] for o in json.loads(self.read(update.OPEN))], [63])
+
+    def test_with_that_conflicts(self):
+        with self.fake_build(), mock.patch.object(update, "open_prs", lambda s: ([], "")):
+            update.cmd_update(args(game=self.game))
+            self.pull(71, "f.txt", "theirs\n", "fix: f")   # (f.txt, which main changes too)
+            self.commit_up("main's change")
+            before = len(self.builds)
+            with self.assertRaises(SystemExit) as e:
+                update.cmd_update(args(with_="71"))
+            self.assertIn("#71", str(e.exception.code))
+            self.assertIn("f.txt", str(e.exception.code))
+            self.assertEqual(len(self.builds), before)
+            self.assertEqual(update.git("status", "--porcelain", cwd=update.part("tree")), "")
+            with self.assertRaises(SystemExit):   # (not a pull request there)
+                update.cmd_update(args(with_="999"))
+
+    def test_search(self):
+        merged = {"pr": 1874, "subject": "perf(vk): faster (#1874)", "short": "abc1234"}
+        opened = {"pr": 1932, "title": "WIP: feat(dev): dev.py update", "author": "GummiNaomi"}
+        self.assertTrue(update.matches(merged, "187"))
+        self.assertTrue(update.matches(merged, "#1874"))
+        self.assertFalse(update.matches(merged, "1932"))
+        self.assertTrue(update.matches(opened, " 193 "))
+        self.assertTrue(update.matches(opened, "dev.py"))
+        self.assertTrue(update.matches(opened, "gumminaomi"))
+        self.assertTrue(update.matches(merged, ""))
+        self.assertFalse(update.matches({"pr": None, "subject": "x", "short": "1234567"}, "12"))
+
+    def test_forge_api(self):
+        for url, want in (("https://git.magicbean.dev/MagicBeanDev/Longshot.git",
+                           "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot"),
+                          ("git@git.magicbean.dev:MagicBeanDev/Longshot.git",
+                           "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot"),
+                          ("https://github.com/someone/Longshot", "https://api.github.com/repos/someone/Longshot"),
+                          ("ssh://git@example.org:2222/o/r.git", "https://example.org/api/v1/repos/o/r")):
+            with mock.patch.object(update, "git", lambda *a, **k: url):
+                self.assertEqual(update.forge_api({"remote": "origin"}), want, url)
 
     def real_running_in(self, game):
         return REAL_RUNNING_IN(game)

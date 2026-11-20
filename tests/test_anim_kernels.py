@@ -15,6 +15,8 @@ anim_blend_7080 (the game's f_814f7080, the same blend whose rotation may be a q
 quaternion path written the same way, on 200,000 random quaternions (unit, scaled, the identity).
 anim_rot_rows (the game's f_814f5430, a bone's rotation to its matrix rows) against a model of both its paths (the
 angles' reduction, folding and polynomial lane by lane), on 200,000 random rotations.
+anim_skin_palette (f_81500200's two loops, the skinning matrix palette) against a model of their lanes on 2,000 random
+skeletons (smooth and rigid matrices).
 anim_bone_curves (the game's f_814f0620, one bone's animation curves at a frame) against a reference written here as plain
 g3d curve maths in binary64, on inputs where every step is exact (small dyadic frames, keys, scales): every frame type
 (float, s16 in 1/32, u8), key type (float, u16, u8), cubic, linear and step curves, every pre and post wrap mode (clamp, repeat,
@@ -196,6 +198,25 @@ static void model_rot(const uint8_t *b, uint8_t *o) {
     memcpy(o, rows, 48);
 }
 
+/* f_81500200's loops, lane by lane: smooth row j = ((A0 M0[j]) fused+ A1 M1[j]) fused+ A2 M2[j], then (0,0,0,M3[j]) + it;
+   rigid: the world matrix's 3x4 rows */
+static void model_palette(const float *world, const int16_t *idx, const float *ibm, uint32_t smooth, uint32_t rigid, float *out) {
+    for (uint32_t i = 0; i < smooth + rigid; i++) {
+        const float *m = world + 16 * idx[i];
+        for (int j = 0; j < 3; j++)
+            for (int l = 0; l < 4; l++) {
+                if (i >= smooth) { out[12 * i + 4 * j + l] = m[4 * l + j]; continue; }
+                const float *a = ibm + 12 * i;
+                float p = a[l] * m[j];
+                p = fmaf(a[4 + l], m[4 + j], p);
+                p = fmaf(a[8 + l], m[8 + j], p);
+                out[12 * i + 4 * j + l] = (l == 3 ? m[12 + j] : 0.0f) + p;
+            }
+    }
+}
+static uint8_t pal_mem[0x20000];
+static void *pmem(uint64_t a, uint64_t n) { return a >= 0x1000 && n <= sizeof pal_mem && a - 0x1000 <= sizeof pal_mem - n ? pal_mem + (a - 0x1000) : NULL; }
+
 static float angle(void) {
     const uint32_t k = rnd() % 10;
     if (k == 0) return 0.0f;
@@ -299,6 +320,36 @@ int main(int argc, char **argv) {
     }
     CHECK(rtaken > 190000);
     printf("PASS: 200000 random rotations to rows (f_814f5430), %ld taken, every byte the model's\n", rtaken);
+    {   /* f_81500200's loops: guest memory at 0x1000.. (object, resource, indices, inverse binds, world matrices, palette) */
+        enum { OBJ = 0x1000, RES = 0x1100, IDX = 0x1200, IBM = 0x2000, WORLD = 0x8000, PAL = 0x10000 };
+        static uint8_t scratch[1024 * 48];
+        static float want[200 * 12];
+        long mats = 0;
+        for (int round = 0; round < 2000; round++) {
+            memset(pal_mem, 0, sizeof pal_mem);
+            const uint32_t smooth = rnd() % 100, rigid = rnd() % 60, nb = 1 + rnd() % 60;
+            float *w = (float *)(pal_mem + (WORLD - 0x1000)), *a = (float *)(pal_mem + (IBM - 0x1000));
+            int16_t *ix = (int16_t *)(pal_mem + (IDX - 0x1000));
+            for (uint32_t i = 0; i < 16 * nb; i++) w[i] = (unit() - 0.5f) * 4;
+            for (uint32_t i = 0; i < 12 * smooth; i++) a[i] = (unit() - 0.5f) * 4;
+            for (uint32_t i = 0; i < smooth + rigid; i++) ix[i] = (int16_t)(rnd() % nb);
+            const uint64_t res = RES, world = WORLD, idx = IDX, ibm = IBM;
+            memcpy(pal_mem + (OBJ - 0x1000), &res, 8), memcpy(pal_mem + (OBJ - 0x1000) + 0x20, &world, 8);
+            memcpy(pal_mem + (RES - 0x1000) + 0x18, &idx, 8), memcpy(pal_mem + (RES - 0x1000) + 0x20, &ibm, 8);
+            const uint16_t c2[2] = {(uint16_t)smooth, (uint16_t)rigid};
+            memcpy(pal_mem + (RES - 0x1000) + 0x3a, c2, 4);
+            uint32_t bytes = 0;
+            CHECK(anim_skin_palette(pmem, OBJ, PAL, scratch, sizeof scratch, &bytes) == 1 && bytes == 48 * (smooth + rigid));
+            model_palette(w, ix, a, smooth, rigid, want);
+            CHECK(!memcmp(scratch, want, bytes));
+            mats += smooth + rigid;
+            if (round == 0) {   /* (declined: the palette over the world matrices; more than the room) */
+                CHECK(!anim_skin_palette(pmem, OBJ, WORLD + 32, scratch, sizeof scratch, &bytes) || smooth + rigid == 0);
+                CHECK(!anim_skin_palette(pmem, OBJ, PAL, scratch, 48, &bytes) || smooth + rigid <= 1);
+            }
+        }
+        printf("PASS: %ld skinning palette matrices (f_81500200's loops) equal to the model\n", mats);
+    }
     /* the edges: each declined, nothing written */
     const uint32_t bad[] = {0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7f800001u, 0x00000001u, 0x007fffffu, 0x80400000u,
                             0x00800000u, 0x80ffffffu};

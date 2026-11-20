@@ -62,4 +62,13 @@ typedef struct AnimCurvesPlan {
 } AnimCurvesPlan;
 int anim_bone_curves(AnimMem mem, uint64_t anim, uint64_t result, uint64_t cache, float frame, AnimCurvesPlan *plan);
 
+
+/* The two loops of the game's f_81500200 (main+0x14e0230 to +0x14e0530: the model's skinning matrix palette, into the
+   buffer at out that the call before them returned): obj's resource ([obj]) holds the bone indices (s16, [+0x18]), the
+   inverse bind matrices (3x4, [+0x20]), the smooth count (u16 +0x3a) and the rigid count (u16 +0x3c); obj+0x20 points at
+   the bones' world matrices (64 bytes, four columns). Each smooth matrix i: row j = A0 M0[j] + A1 M1[j] + A2 M2[j]
+   (FMUL by element, two FMLA) then + (0, 0, 0, M3[j]); each rigid one the world matrix's 3x4 rows, by moves. The kernel
+   writes the 48-byte matrices to scratch (room bytes) and their size to *bytes, for the caller to copy to out; 0:
+   declined (memory, an overlap of out with anything read, the float rule, more than room). */
+int anim_skin_palette(AnimMem mem, uint64_t obj, uint64_t out, uint8_t *scratch, size_t room, uint32_t *bytes);
 #endif

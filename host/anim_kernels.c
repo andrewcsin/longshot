@@ -741,3 +741,66 @@ int anim_bone_curves(AnimMem mem, uint64_t anim, uint64_t result, uint64_t cache
     return 0;
 #endif
 }
+
+/* ---- f_81500200's loops: the skinning matrix palette ---- */
+int anim_skin_palette(AnimMem mem, uint64_t obj, uint64_t out, uint8_t *scratch, size_t room, uint32_t *bytes) {
+#if ANIM_HAVE_KERNELS
+    *bytes = 0;
+    const uint8_t *o = (const uint8_t *)mem(obj, 0x28);
+    if (!o) return 0;
+    const uint64_t res = u64at(o), world = u64at(o + 0x20);
+    const uint8_t *r = (const uint8_t *)mem(res + 0x18, 0x26);   /* (+0x18 the indices, +0x20 the inverse binds, +0x3a, +0x3c) */
+    if (!r) return 0;
+    const uint64_t idxa = u64at(r), ibma = u64at(r + 8);
+    const uint32_t smooth = u16at(r + 0x22), rigid = u16at(r + 0x24), n = smooth + rigid;
+    if ((uint64_t)n * 48 > room) return 0;
+    const uint8_t *idx = n ? (const uint8_t *)mem(idxa, 2ull * n) : NULL;
+    const uint8_t *ibm = smooth ? (const uint8_t *)mem(ibma, 48ull * smooth) : NULL;
+    if ((n && !idx) || (smooth && !ibm)) return 0;
+    /* what the loops write may not land on anything they (or the code after them, up to the label) read: the object's two
+       words, the resource's words, the indices, the inverse binds, any world matrix read */
+    const uint64_t wn = 48ull * n;
+    if (n && (over(out, wn, obj, 8) || over(out, wn, obj + 0x20, 8) || over(out, wn, res + 0x18, 0x26) ||
+              over(out, wn, idxa, 2ull * n) || (smooth && over(out, wn, ibma, 48ull * smooth))))
+        return 0;
+    Checks k;
+    checks_init(&k);
+    for (uint32_t i = 0; i < n; i++) {
+        const int16_t b = (int16_t)u16at(idx + 2u * i);
+        const uint64_t ma = world + (uint64_t)((int64_t)b * 64);
+        const float *m = (const float *)mem(ma, 64);
+        if (!m || over(out, wn, ma, 64)) return 0;
+        const __m128 M0 = _mm_loadu_ps(m), M1 = _mm_loadu_ps(m + 4), M2 = _mm_loadu_ps(m + 8), M3 = _mm_loadu_ps(m + 12);
+        float *d = (float *)(scratch + 48u * i);
+        if (i >= smooth) {   /* (rigid: the world matrix's 3x4 rows, by moves; no float operation) */
+            __m128 a = M0, bb = M1, c = M2, e = M3;
+            _MM_TRANSPOSE4_PS(a, bb, c, e);
+            _mm_storeu_ps(d, a), _mm_storeu_ps(d + 4, bb), _mm_storeu_ps(d + 8, c);
+            continue;
+        }
+        /* smooth: row j = A0 M0[j], then FMLA A1 M1[j], FMLA A2 M2[j] (each one rounding), then (0, 0, 0, M3[j]) + that */
+        const float *a = (const float *)(ibm + 48u * i);
+        const __m128 A0 = _mm_loadu_ps(a), A1 = _mm_loadu_ps(a + 4), A2 = _mm_loadu_ps(a + 8);
+        ACC(&k, M0), ACC(&k, M1), ACC(&k, M2), ACC(&k, M3), ACC(&k, A0), ACC(&k, A1), ACC(&k, A2);
+#define ROW(j, at)                                                                                                       \
+        do {                                                                                                             \
+            __m128 p = mul(&k, A0, _mm_shuffle_ps(M0, M0, _MM_SHUFFLE(j, j, j, j)));                                     \
+            p = fma4(&k, A1, _mm_shuffle_ps(M1, M1, _MM_SHUFFLE(j, j, j, j)), p);                                        \
+            p = fma4(&k, A2, _mm_shuffle_ps(M2, M2, _MM_SHUFFLE(j, j, j, j)), p);                                        \
+            const __m128 t = _mm_add_ps(_mm_blend_ps(_mm_setzero_ps(), _mm_shuffle_ps(M3, M3, _MM_SHUFFLE(j, j, j, j)), 8), p); \
+            ACC(&k, t);                                                                                                  \
+            _mm_storeu_ps(d + (at), t);                                                                                  \
+        } while (0)
+        ROW(0, 0);
+        ROW(1, 4);
+        ROW(2, 8);
+#undef ROW
+    }
+    if (checks_fail(&k)) return 0;
+    *bytes = (uint32_t)wn;
+    return 1;
+#else
+    (void)mem, (void)obj, (void)out, (void)scratch, (void)room, (void)bytes;
+    return 0;
+#endif
+}

@@ -6,7 +6,7 @@ Sprint module's apply_sprint_layout cut out of gpu/vk/menu/sprint.cpp (C++), aga
 install's defaults are the ones from before Sprint (Shift B, the left stick's press LS) and give Sprint nothing; the row
 turned on gives it Shift and the press (B to V, LS keeping its other input) and turned off puts them back; a player who
 rebound B, Shift or the press, or whose V is taken, or who bound Sprint, keeps theirs. The sources are checked for the
-rest: read_input reads Sprint's key and gamepad input, npad_states hands sprint_step the stick only with the row on, the
+rest: read_input reads Sprint's key and gamepad input (and a test run's SPRINT, which never reaches the game), npad_states hands sprint_step the stick only with the row on, the
 module's row is on the Gameplay tab and lays the controls out as it changes, the Controls page has Sprint's line, writes
 its pad_ line and lays them out again as it resets.
 sprint_step is compiled alone: A only while steered, the key held, the gamepad input a toggle that ends when Link stops and
@@ -130,6 +130,17 @@ class SprintTests(unittest.TestCase):
                       "npad_states does not give Sprint the buttons as the game will get them")
         self.assertLess(npad.index("const int steered ="), npad.index("sprint_step("),
                         "Sprint must see the stick before it lets it go")
+        # (a script's or the bridge's SPRINT: Sprint's key for a test run, never a button the game or the cheats see)
+        self.assertIn('{"SPRINT", B_SPRINT}', test_bound_keys.block(hid, "static int parse_presses(const char *s, int64_t base_ms, int live) {"),
+                      "HOS_INPUT_SCRIPT has no SPRINT")
+        control = (ROOT / "host" / "control.c").read_text(encoding="utf-8")
+        self.assertIn('{"SPRINT", 48, 0, 0}', control, "the control bridge has no SPRINT")
+        self.assertIn("enum { B_SPRINT = 48 };", hid, "the bridge's SPRINT bit is not nn_hid.c's")
+        took = npad.index("if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;")
+        self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), took)
+        self.assertLess(took, npad.index("buttons &= ~(1ULL << B_SPRINT);"))
+        self.assertLess(npad.index("buttons &= ~(1ULL << B_SPRINT);"), npad.index("hos_hid_buttons = buttons;"),
+                        "SPRINT reaches the game's buttons or the cheats")
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         row = test_bound_keys.block(module, "MENU_MODULE(sprint)")

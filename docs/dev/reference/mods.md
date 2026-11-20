@@ -237,6 +237,22 @@ mods' `log.debug` lines.
   thread, the debounce, the reloads, the hold, a mod added and removed, through the loader) and `tests/test_mods_hot.py`
   (the rescan and the list, through `host/mods.c`) check it.
 
+### What it costs
+
+Measured on this Linux PC (2026-11-20, `python -I -B tests/test_mods_watch.py --measure` through the queue, `timing-cpu`;
+Windows and the sandboxes unmeasured, for a game run):
+
+| What | Number |
+|---|---|
+| The thread idle, 1000 folders watched, nothing changing, 10 s | 0 notices, 1 return (the test's own timeout; the game's wait has none), 9 µs of CPU |
+| Memory of the watch's tables | 100 folders: 70 KB (its 64 KiB read buffer); 1000: 95 KB; 5000: 258 KB (about 50 bytes a folder past the buffer), plus the kernel's ~1 KiB an inotify watch |
+| Watching the tree at the start (`inotify_add_watch` a folder) | 100 folders 0.7 ms, 1000 folders 7.8 ms, 5000 folders 33 ms, on the watching thread |
+| The RomFS readers' count, an open (`hos_romfs_resolve`, 20000 paths) | one thread: 99.7 ns without, 103.8 ns with (+4 ns); four threads opening back to back: 105.8 ns, 178.6 ns (+73 ns, the counter's cache line shared) |
+
+A load opens hundreds to a few thousand files, so the count is well under a millisecond a load even at the contended
+figure; how many a load opens is for a game run to count. With no mod nothing is watched and nothing counts; with
+`HOS_MODS_WATCH=0` the count is off too.
+
 ## Mods that change the game's code: the warning
 
 A mod's `exefs` patches and code modules are built into the game's code, where nothing checks or limits them: they run

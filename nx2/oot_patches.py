@@ -415,7 +415,7 @@ def patch_zstd_frames(source):
 VIS_GATES = ("80029240", "808226e0")
 VIS_GATE = ("    if (__builtin_expect(hos_vis_on_%s, 0) && hos_vis_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_VISIBILITY, host/oot_visibility.c) */\n")
-VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *c, A64Fn lifted);\n"
+VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
 VIS_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (split_giants.py cuts a giant function into pieces)
 
 

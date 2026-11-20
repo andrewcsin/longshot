@@ -565,7 +565,7 @@ def main():
         # written before f_<addr>, which must still name it)
         fwd = oot_patches.VIS_FWD % f
         assert out.count(fwd) == 1 and out.index(fwd) < out.index(head), "f_%s is not declared before its head" % f
-    assert "hos_vis_" not in out[out.index("void f_800292f0("):out.index("void f_808226e0(")], "another function was gated"
+    assert "hos_vis_" not in out[out.index("void f_800292f0(Ctx *__restrict A64_NOESC c) {"):out.index("void f_808226e0(Ctx *__restrict A64_NOESC c) {")], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and counts2["visibility gates"] == 2, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)

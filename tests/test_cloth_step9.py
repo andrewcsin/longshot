@@ -34,7 +34,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec")
 
 KFIX = r'''
 #include <math.h>
@@ -658,7 +658,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",

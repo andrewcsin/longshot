@@ -46,7 +46,7 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec")
 
 
 def lifted_text(skip_label=None):
@@ -65,7 +65,8 @@ def lifted_text(skip_label=None):
             fn("81b5a3c0", ["L_81b5a638", "L_81b5a674", "L_81b5a75c"]) +
             fn("81cdff40", ["L_81ce190c"]) +
             fn("81c66a60", ["L_81c66ec8", "L_81c66f00", "L_81c670b0"]) +
-            fn("81b8c000", ["L_81b8c39c", "L_81b918bc", "L_81b918e8", "L_81b9d068"]))
+            fn("81b8c000", ["L_81b8c39c", "L_81b918b4", "L_81b918bc", "L_81b918e8", "L_81b9d068"]) +
+            fn("81c1a240", ["L_81c1a59c", "L_81c1f84c", "L_81c1f854", "L_81c2acac"]))
 
 
 def check_patches():
@@ -659,7 +660,7 @@ def main():
         (tmp / "fixture.c").write_text(FIXTURE.replace("static int lifted_calls", "static int mode_is_check;\nstatic int lifted_calls")
                                        + FIXTURE_MAIN, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []

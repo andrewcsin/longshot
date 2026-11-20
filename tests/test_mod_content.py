@@ -637,8 +637,11 @@ def source_checks():
     check('"longshot"' in cut and '"longshot/log"' in cut and '"longshot/content"' in cut and cut.count("strcmp") == 3,
           "runtime.c: the content module imports more than longshot, longshot/log and longshot/content")
     mods = (ROOT / "host/mods.c").read_text(encoding="utf-8")
-    loop = mods[mods.index("if (m->held) continue;"):]
-    check(loop.index("modrt_content(") < loop.index("index_romfs(dir"), "mods.c: the content stage runs after the mod's files are indexed")
+    loop = mods[mods.index("static void index_layers(int again) {"):]
+    loop = loop[loop.index("if (m->held) continue;"):]
+    # (the start's stage, or dev mode's run of it again: either way before the mod's own files are indexed)
+    check(loop.index("modrt_content_again : modrt_content)(") < loop.index("index_romfs(dir"),
+          "mods.c: the content stage runs after the mod's files are indexed")
     api = (ROOT / "modapi/schema/api.toml").read_text(encoding="utf-8")
     check('name = "content"' in api and 'name = "content.add"' in api, "api.toml: no content context or content.add")
     print("ok: the sources: the content module's imports, the stage before the index, the schema's context")

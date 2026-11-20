@@ -15,6 +15,10 @@ semaphore and the message queue. The virtual cores are left out (hos_vcore_away 
 - timed waits (20-200 us) racing the signals: every signal taken, the list empty once they are done.
 - a semaphore (2 releasers, 3 acquirers) and a message queue of 2 (3 senders that block when it is full, 2 receivers):
   nothing lost or made up.
+- HOS_CV_PARK=1: no alert is left for a thread by a wake of one of its park sleeps (asked before and after every sleep:
+  a wait for an alert that returns at once). Windows' WaitOnAddress returns at the first alert its thread gets, its
+  wait block still on the address's list, and the next wake of that address reads the block where the thread's stack
+  has moved on: the game's job barriers wait that way on the same threads (host/oot_barrier.c).
 Controls that must fail (HOS_CV_PARK=1): an event's signal that wakes one of several sleepers, and a park wake that
 makes no alert.
 
@@ -78,6 +82,21 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 }
 static volatile LONG alerts;
 @PARK@
+/* (an alert still pending for this thread: a wake of one of its earlier park sleeps sent it after the sleep had gone on.
+   Windows' next wait for an alert on the thread, a WaitOnAddress, takes it for its own) */
+static volatile LONG alerts_left;
+static void alert_left(void) {
+    LARGE_INTEGER now;
+    now.QuadPart = 0;
+    while (park_on() && park_wait((void *)&alerts_left, &now) != 0x102 /* STATUS_TIMEOUT */) InterlockedIncrement(&alerts_left);
+}
+static int probed_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
+    alert_left();
+    const int r = hos_park_sleep(cv, lk, ms, spun);
+    alert_left();
+    return r;
+}
+#define hos_park_sleep probed_park_sleep
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL };
 static volatile int hos_chain_on;
 static void hos_chain_note(int kind, uint64_t key, uint64_t lr) { (void)kind, (void)key, (void)lr; }
@@ -321,6 +340,11 @@ static DWORD WINAPI run(void *a) {
     test_manual();
     test_auto(1);
     test_sema_queue();
+    if (alerts_left) {
+        fprintf(stderr, "FAIL: %ld alerts were left for a thread by a wake of an earlier park sleep\n", (long)alerts_left);
+        fflush(stderr);
+        ExitProcess(1);
+    }
     return 0;
 }
 int main(void) {
@@ -397,8 +421,9 @@ def main():
         r = run(build("no-alert", text.replace(ALERT, "(void)tid;")), HOS_CV_PARK="1", T_SPIN_NS="0")
         check(r.returncode != 0 and "FAIL" in r.stderr, "a park wake without its alert passes")
     print("PASS: unset, events, semaphores and queues sleep on Windows' condition variable; HOS_CV_PARK=1, on the park, "
-          "which times out, wakes oldest first and loses no wake (events, semaphore, queue); an event's signal wakes one "
-          "sleeper when one sleeps, all of them otherwise (a manual-clear one all), either way; the controls fail")
+          "which times out, wakes oldest first, loses no wake (events, semaphore, queue) and leaves no alert for a thread; "
+          "an event's signal wakes one sleeper when one sleeps, all of them otherwise (a manual-clear one all), either way; "
+          "the controls fail")
 
 
 if __name__ == "__main__":

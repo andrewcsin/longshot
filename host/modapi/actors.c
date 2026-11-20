@@ -19,6 +19,8 @@
 #include <string.h>
 
 #include "game/actors.h"
+#include "game/player.h"
+#include "game/rules.h"
 
 static lsapi_lift_state lift_state(int s);
 
@@ -355,17 +357,56 @@ static void on_dropped(void *user, const GameActor *a, int fell) {
     lsapi_fire_actors_dropped(&e);
 }
 
+/* (actors.damaged: a running mod with actors.read listens; then the rules' table notes every hit: host/game/rules.h) */
+static int damage_listened(void) {
+    for (int k = 0; k < modrt_nrunning; k++) {
+        const ModRt *m = modrt_running[k];
+        if (!holds(m, LSAPI_PERM_ACTORS_READ)) continue;
+        for (int i = 0; i < m->nsubs; i++)
+            if (m->subs[i].event == LSAPI_EVENT_ACTORS_DAMAGED && !JS_IsUndefined(m->subs[i].fn)) return 1;
+    }
+    return 0;
+}
+
+/* the hits noted since the last frame, each told as its actor in the list (one the list does not have is left out) */
+static void fire_damage(void) {
+    static GameDamage d[64];
+    static char key[KEY_CAP];
+    int n;
+    while ((n = game_rules_damage_take(d, (int)(sizeof d / sizeof d[0]))) > 0) {
+        for (int i = 0; i < n; i++) {
+            const GameActor *a = game_actors_by_life(d[i].target);
+            if (!a) continue;
+            lsapi_actor_damage e;
+            memset(&e, 0, sizeof e);
+            e.actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
+            e.key = key_of(a, key);
+            e.type = (lsapi_str){a->type, strlen(a->type)};
+            e.amount = d[i].hit, e.life = d[i].life;
+            if (d[i].from == GAME_RULE_FROM_PLAYER || d[i].from == GAME_RULE_FROM_OTHER)
+                e.has_source_kind = true,
+                e.source_kind = d[i].from == GAME_RULE_FROM_PLAYER ? LSAPI_DAMAGE_SOURCE_KIND_PLAYER : LSAPI_DAMAGE_SOURCE_KIND_OTHER;
+            e.frame = modrt_frame_no;
+            lsapi_fire_actors_damaged(&e);
+        }
+        if (n < (int)(sizeof d / sizeof d[0])) break;
+    }
+}
+
 void modrt_actors_frame(void) {
     int read = 0;
     for (int k = 0; k < modrt_nrunning; k++) read |= holds(modrt_running[k], LSAPI_PERM_ACTORS_READ);
     const int watch = read && (game_actors_features() & GAME_ACTORS_LIST);
     if (watch != game_actors_watching()) game_actors_watch(watch);
+    const int damage = watch && (game_rules_features() & GAME_RULES_DAMAGE) && damage_listened();
+    if (damage != game_rules_damage_watching()) game_rules_damage_watch(damage);   /* (0: tried again next frame) */
     if (!watch) return;
     /* (the poll reports removed first, then spawned, then died, then lifted, thrown and dropped: the events' own order,
-       actors.toml) */
+       actors.toml); then the frame's hits, damaged */
     static const GameActorsSink sink = {on_spawned, on_removed, on_died, on_lifted, on_thrown, on_dropped};
     game_actors_poll(&sink, NULL, modrt_frame_no);
     polls++;   /* (list()'s snapshots are of this poll's list from now: snapshots) */
+    if (game_rules_damage_watching()) fire_damage();
 }
 
 /* ---- writes (actors.write): setLife and setPosition ----
@@ -381,6 +422,7 @@ void modrt_actors_frame(void) {
 
 typedef struct {
     ModRt *mod;
+    lsapi_permission perm;   /* what the write needs when it is made: actors.write, or state.write for Link's move */
     GameActorWrite w;
 } QueuedWrite;
 static QueuedWrite queued[WRITES_FRAME];
@@ -393,11 +435,12 @@ static int in_play(lsapi_ctx *ctx) {
 }
 
 /* the frame's write for this actor, merged into one queued before (the same mod's or another's), or a new one */
-static lsapi_status queue_write(lsapi_ctx *ctx, lsapi_handle actor, const GameActorWrite *w) {
+static lsapi_status queue_write_as(lsapi_ctx *ctx, lsapi_permission perm, const GameActorWrite *w) {
     int mine = 0;
     for (int i = 0; i < nqueued; i++) {
         mine += queued[i].mod == ctx->mod;
-        if (queued[i].w.id == actor.id && queued[i].w.generation == actor.generation && queued[i].mod == ctx->mod) {
+        if (queued[i].w.id == w->id && queued[i].w.generation == w->generation && queued[i].w.address == w->address &&
+            queued[i].mod == ctx->mod && queued[i].perm == perm) {
             GameActorWrite *q = &queued[i].w;
             if (w->what & GAME_ACTOR_WRITE_LIFE) q->what |= GAME_ACTOR_WRITE_LIFE, q->life = w->life;
             if (w->what & GAME_ACTOR_WRITE_POS) q->what |= GAME_ACTOR_WRITE_POS, memcpy(q->pos, w->pos, sizeof q->pos);
@@ -412,9 +455,15 @@ static lsapi_status queue_write(lsapi_ctx *ctx, lsapi_handle actor, const GameAc
         return LSAPI_E_LIMIT;
     }
     queued[nqueued].mod = ctx->mod;
+    queued[nqueued].perm = perm;
     queued[nqueued].w = *w;
     nqueued++;
     return LSAPI_OK;
+}
+
+static lsapi_status queue_write(lsapi_ctx *ctx, lsapi_handle actor, const GameActorWrite *w) {
+    (void)actor;   /* (w names it: id and generation) */
+    return queue_write_as(ctx, LSAPI_PERM_ACTORS_WRITE, w);
 }
 
 lsapi_status lsapi_impl_actors_set_life(lsapi_ctx *ctx, lsapi_handle actor, int64_t life, bool *out) {
@@ -450,6 +499,30 @@ lsapi_status lsapi_impl_actors_set_position(lsapi_ctx *ctx, lsapi_handle actor, 
     w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_POS;
     for (int k = 0; k < 3; k++) w.pos[k] = (float)v[k];
     const lsapi_status st = queue_write(ctx, actor, &w);
+    *out = st == LSAPI_OK;
+    return st;
+}
+
+/* player.setPosition (state.write): Link's actor as the player service has it now, moved by his character controller's
+   method at his next update, as setPosition moves any character (the site actors.write; host/game/actors.h). Not
+   through the list: no actors.read is needed, and the write is queued by his address, checked a GameActor with his
+   components when it is published and again when his update takes it */
+lsapi_status lsapi_impl_player_set_position(lsapi_ctx *ctx, const lsapi_vec3 *position, bool *out) {
+    *out = false;
+    const double v[3] = {position->x, position->y, position->z};
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(v[k]) || fabs(v[k]) > POSITION_LIMIT) {
+            modrt_message(ctx, "a position is finite and within %.0f m of the origin on each axis", POSITION_LIMIT);
+            return LSAPI_E_ARGUMENT;
+        }
+    const uint64_t link = game_player_actor();
+    if (!link || !in_play(ctx) || !(game_actors_features() & GAME_ACTORS_WRITE_POS) || !game_actor_controller(link))
+        return LSAPI_OK;
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.address = link, w.what = GAME_ACTOR_WRITE_POS;
+    for (int k = 0; k < 3; k++) w.pos[k] = (float)v[k];
+    const lsapi_status st = queue_write_as(ctx, LSAPI_PERM_STATE_WRITE, &w);
     *out = st == LSAPI_OK;
     return st;
 }
@@ -505,11 +578,34 @@ lsapi_status lsapi_impl_actors_set_visible(lsapi_ctx *ctx, lsapi_handle actor, b
     return queue_checked(ctx, actor, &w, out);
 }
 
+/* actors.light (actors.write): checked at the call (in play, listed, a Shootable component), queued for the frame and
+   handed to the actor service with the writes, which tells the bomb's tree it is lit for a few frames (the site
+   actors.lights; host/game/actors.h) */
+static struct { ModRt *mod; lsapi_handle actor; } lights[GAME_ACTOR_LIGHTS_MAX];
+static int nlights;
+
+lsapi_status lsapi_impl_actors_light(lsapi_ctx *ctx, lsapi_handle actor, bool *out) {
+    *out = false;
+    if (!in_play(ctx) || !game_actor_can_light(actor.id, actor.generation)) return LSAPI_OK;
+    for (int i = 0; i < nlights; i++)
+        if (lights[i].actor.id == actor.id && lights[i].actor.generation == actor.generation) return *out = true, LSAPI_OK;
+    if (nlights >= GAME_ACTOR_LIGHTS_MAX) return LSAPI_OK;
+    lights[nlights].mod = ctx->mod, lights[nlights].actor = actor;
+    nlights++;
+    *out = true;
+    return LSAPI_OK;
+}
+
 void modrt_actor_writes_flush(void) {
+    for (int i = 0; i < nlights; i++)
+        if (!lights[i].mod->stopped && holds(lights[i].mod, LSAPI_PERM_ACTORS_WRITE))
+            game_actors_light(lights[i].actor.id, lights[i].actor.generation);
+    nlights = 0;
+    game_actors_lights_frame();   /* (nothing lit: nothing done) */
     static GameActorWrite w[WRITES_FRAME];
     int n = 0;
     for (int i = 0; i < nqueued; i++)
-        if (!queued[i].mod->stopped && holds(queued[i].mod, LSAPI_PERM_ACTORS_WRITE)) w[n++] = queued[i].w;
+        if (!queued[i].mod->stopped && holds(queued[i].mod, queued[i].perm)) w[n++] = queued[i].w;
     nqueued = 0;
     static int told;
     if (n && !told++) hos_log_at(MODRT_LOG_INFO, "script runtime: a mod wrote to an actor: made at the "
@@ -518,6 +614,10 @@ void modrt_actor_writes_flush(void) {
 }
 
 void modrt_actor_writes_mod_gone(ModRt *m) {
+    int j = 0;
+    for (int i = 0; i < nlights; i++)
+        if (lights[i].mod != m) lights[j++] = lights[i];
+    nlights = j;
     int k = 0;
     for (int i = 0; i < nqueued; i++)
         if (queued[i].mod != m) queued[k++] = queued[i];

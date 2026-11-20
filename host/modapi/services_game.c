@@ -22,15 +22,17 @@
                                                                        (Sequence_CurrentBanc): Longshot's name list,
                                                                        which the schema's doc names, does not exist yet
      GameState.age                  .child (GAME_STATE_AGE)            (game.state)
-     GameState.timeOfDay            none (GAME_STATE_TIME_OF_DAY)      game.state.timeOfDay: absent, the host reads no clock
+     GameState.timeOfDay            .hours (GAME_STATE_TIME_OF_DAY)    game.state.timeOfDay: the world's clock, as the
+                                                                       game's QueryWorldGetCurrentTime reads it (null on
+                                                                       the title, or when it cannot be read)
      player.state() is null         .present (GAME_PLAYER_PRESENT)     player.state
      PlayerState.position           .pos (GAME_PLAYER_POS)             player.state.position
-     PlayerState.velocity           none (GAME_PLAYER_VEL)             player.state.velocity: absent, the host knows no
-                                                                       velocity
+     PlayerState.velocity           .vel (GAME_PLAYER_VEL)             player.state.velocity: his character controller's
+                                                                       body's (0 in a frame it cannot be read)
      PlayerState.life, maxLife      .life, .max_life                   player.state.life, player.state.maxLife
      PlayerState.rupees             .rupees                            player.state.rupees
-     PlayerState.maxRupees          none (GAME_PLAYER_WALLET)          player.state.maxRupees: absent, the host reads no
-                                                                       wallet size
+     PlayerState.maxRupees          .wallet (GAME_PLAYER_WALLET)       player.state.maxRupees: the Int flag the pouch's
+                                                                       caps name for rupees (0 before the game sets it)
 
    While Link is not present (the title screen, loading) player.state() is null: the service reads life and rupees from
    the flags in menus too, which are left out here for that. A feature that is absent makes has() say false and a
@@ -44,7 +46,9 @@
 
      game.flags.set             the game's Bool setter in this build (game_has): without it a switch could only be
                                 written in place, which the save does not keep (host/hos_main.c oot_teleport)
-     player.set                 Link's life, heart containers and rupees read (the fields it writes, and life's bound) */
+     player.set                 Link's life, heart containers and rupees read (the fields it writes, and life's bound)
+     player.setPosition         Link's actor (the player service) and the controller's ChangePosition in this build
+                                (game_actors_features' GAME_ACTORS_WRITE_POS): made by actors.c's writes */
 #include "modrt_internal.h"
 
 #include <string.h>
@@ -89,6 +93,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_SET:
         return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
                (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);
+    /* (Link moved by his controller's method, made by the site actors.write as actors.setPosition: host/modapi/actors.c) */
+    case LSAPI_FEATURE_PLAYER_SET_POSITION:
+        return (player & GAME_PLAYER_PRESENT) && (game_actors_features() & GAME_ACTORS_WRITE_POS);
     /* items (host/modapi/items.c over host/game/items.h): checks need the game's flags, granted the pouch's add (its sites),
        grant and pending the event action that gives, held the pouch's count */
     case LSAPI_FEATURE_ITEMS: return items != 0;
@@ -99,11 +106,14 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
     /* data rules (host/modapi/rules.c over host/game/rules.h): the damage path their sites are at */
     case LSAPI_FEATURE_RULES:
-    case LSAPI_FEATURE_RULES_REMOVE:
+    case LSAPI_FEATURE_RULES_REMOVE: return game_rules_features() != 0;
     case LSAPI_FEATURE_RULES_DAMAGE_TAKEN:
     case LSAPI_FEATURE_RULES_DAMAGE_TAKEN_ADD:
     case LSAPI_FEATURE_RULES_DAMAGE_DEALT:
-    case LSAPI_FEATURE_RULES_DAMAGE_DEALT_ADD: return game_rules_features() != 0;
+    case LSAPI_FEATURE_RULES_DAMAGE_DEALT_ADD: return (game_rules_features() & GAME_RULES_DAMAGE) != 0;
+    /* (actor-life rules: the life component's set-up their sites are in) */
+    case LSAPI_FEATURE_RULES_ACTOR_LIFE:
+    case LSAPI_FEATURE_RULES_ACTOR_LIFE_ADD: return (game_rules_features() & GAME_RULES_SPAWN) != 0;
     /* rewards (host/game/rewards.h): the drop reader whose callers their sites are after */
     case LSAPI_FEATURE_RULES_REWARDS:
     case LSAPI_FEATURE_RULES_REWARDS_ADD: return game_rewards_features() != 0;
@@ -121,6 +131,11 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ACTORS_SET_ROTATION: return (game_actors_features() & GAME_ACTORS_WRITE_ROT) != 0;
     case LSAPI_FEATURE_ACTORS_SET_VELOCITY: return (game_actors_features() & GAME_ACTORS_WRITE_VEL) != 0;
     case LSAPI_FEATURE_ACTORS_SET_VISIBLE: return (game_actors_features() & GAME_ACTORS_WRITE_SHOWN) != 0;
+    /* (a bomb lit by its own tree: the site actors.lights at QueryShootableGetState's answer) */
+    case LSAPI_FEATURE_ACTORS_LIGHT: return (game_actors_features() & GAME_ACTORS_LIGHT) != 0;
+    /* (each hit: the damage rules' site, noted while a mod listens) */
+    case LSAPI_FEATURE_ACTORS_DAMAGED:
+        return (game_actors_features() & GAME_ACTORS_LIFE) && (game_rules_features() & GAME_RULES_DAMAGE);
     /* (the liftables' events: the liftable component's state, read by the list's poll) */
     case LSAPI_FEATURE_ACTORS_LIFTED:
     case LSAPI_FEATURE_ACTORS_THROWN:

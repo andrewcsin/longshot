@@ -23,6 +23,15 @@
 #define GAME_FLAG_LIFE 0x31ab5580u         /* PlayerStatus.Life (Int), quarter hearts */
 #define GAME_FLAG_MAX_LIFE 0xfbe01da1u     /* PlayerStatus.MaxLife (Int), quarter hearts */
 #define GAME_FLAG_RUPEES 0xa77921d7u       /* PlayerStatus.CurrentRupee (Int) */
+#define GAME_FLAG_MAX_RUPEES 0xe0010a50u   /* the Int flag the pouch's caps' struct names for its member Rupee: the wallet's
+                                              size, what QueryIsRupeeMax (f_80a876a0) compares the rupees with */
+/* Link's velocity: his character controller (his components +0x50 -> +0x20 -> +0x10 -> +0x08, its class's +0xe8 the
+   game's ChangePosition, as host/game/actors.h game_actor_controller finds it), its body at +0x20, the linear velocity
+   at +0xe0 (what the controller's +0x120, QueryPhysicsCctGetLinearVelocity's getter f_838b3f40, reads) */
+#define GAME_PLAYER_CCT_METHOD 0x806d2530ULL
+#define GAME_PLAYER_CCT_SLOT 0xe8
+#define GAME_PLAYER_CCT_BODY_AT 0x20
+#define GAME_PLAYER_CCT_VELOCITY_AT 0xe0
 #define GAME_PLAYER_VTABLE 0x84b45e18ULL   /* Link's actor's (hos_oot_lift_player) */
 #define GAME_PLAYER_COMPONENTS_AT 624         /* his components; their +800 his movement, whose +24 is him again */
 #define GAME_PLAYER_POS_AT 0x31c              /* his position, three floats in metres (hos_main.c's actor + 796) */
@@ -31,11 +40,11 @@
 enum {
     GAME_PLAYER_PRESENT = 1u << 0,
     GAME_PLAYER_POS = 1u << 1,
-    GAME_PLAYER_VEL = 1u << 2,      /* never: the host knows no velocity of Link's (it would need his controller's) */
+    GAME_PLAYER_VEL = 1u << 2,      /* his controller's body's linear velocity (GAME_PLAYER_CCT_*) */
     GAME_PLAYER_LIFE = 1u << 3,
     GAME_PLAYER_MAX_LIFE = 1u << 4,
     GAME_PLAYER_RUPEES = 1u << 5,
-    GAME_PLAYER_WALLET = 1u << 6,   /* never: the wallet's size is not read by the host (only its item, through the pouch) */
+    GAME_PLAYER_WALLET = 1u << 6,   /* the wallet's size: the Int flag GAME_FLAG_MAX_RUPEES, when above 0 */
     GAME_PLAYER_FACING = 1u << 7,
 };
 
@@ -43,9 +52,9 @@ typedef struct {
     unsigned have;      /* GAME_PLAYER_* read this time; a field not in it is 0 */
     int present;        /* Link is in play: updated within GAME_PLAYER_PRESENT_NS, and his actor still his */
     float pos[3];       /* metres, the game's axes */
-    float vel[3];       /* never read (GAME_PLAYER_VEL) */
+    float vel[3];       /* metres a second (GAME_PLAYER_VEL) */
     int64_t life, max_life;   /* quarter hearts */
-    int64_t rupees, wallet;   /* (wallet never read) */
+    int64_t rupees, wallet;   /* (wallet: how many rupees it holds) */
     double facing;      /* degrees in [-180, 180): 0 toward +z, 90 toward +x */
 } GamePlayer;
 
@@ -56,12 +65,18 @@ unsigned game_player_features(void);
    the game's flags whenever they exist (they hold the save's values in menus and loads too). */
 int game_player_read(GamePlayer *p);
 
+/* Link's actor while he is present (as game_player_read tells it: updated within GAME_PLAYER_PRESENT_NS, his vtable,
+   his movement pointing back at him), else 0. For host code that queues a write to him (host/game/actors.h
+   GameActorWrite.address: player.setPosition); bounded reads, any thread */
+uint64_t game_player_actor(void);
+
 /* Link's update (host/hos_main.c hos_oot_lift_player, after its checks): his actor, and when (hos_now_ns). */
 void game_player_seen(uint64_t actor);
 int64_t game_player_seen_ns(void);   /* 0 never */
 
 /* One field each, for host code that has Link's actor in hand (the bridge's samples, in his update). 0 when not read. */
 int game_player_pos(uint64_t actor, float pos[3]);
+int game_player_vel(uint64_t actor, float vel[3]);   /* his controller's body's: finite, within 1e4 m/s */
 int game_player_facing(uint64_t mgr, double *degrees);
 int game_player_number(uint64_t mgr, uint32_t flag, int64_t *v);   /* an Int flag: GAME_FLAG_LIFE, _MAX_LIFE, _RUPEES */
 

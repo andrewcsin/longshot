@@ -136,6 +136,17 @@ TABLE_CALL = (
     "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
     "if (_t) %(fn)s(c, _t, %(call)s); "
     "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
+# (a rule over a table whose host function answers a register's new value: %(fn)s the host function, %(params)s its
+# parameters' C types after the context and the table, %(call)s its arguments, %(out)s the register's argument name. Off,
+# one relaxed load of the pointer; on, the reader count around the call, as TABLE_CALL)
+TABLE_ANSWER = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern uint32_t %(fn)s(Ctx *, const void *, %(params)s); "
+    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) c->x[%%(%(out)s)s] = (uint64_t)%(fn)s(c, _t, %(call)s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
 # The data rules' templates: (the host value's C type, {argument name: register letter}, the C, with %(sym)s the value's
 # symbol and %(<argument>)s each register's number). Each is the compiler's own C: a table names a template, never C
 RULES = {
@@ -169,6 +180,24 @@ RULES = {
     # reader's second argument, the dropping actor at +0x40), with the mods' rewards: a table. Off, one relaxed load; on,
     # the host's C (host/game/rewards.c hos_rewards_drop) writes the reward's item in place of the drop's name when the
     # actor's placement id has one (docs/dev/reference/items.md)
+    # A query's answer about to be stored for its node (slot: the register holding the node's +0x20, the answer's
+    # pointer; state: the answer, a u32), with the mods' lit bombs: a table. Off, one relaxed load; on, the host's C
+    # (host/game/actors.c hos_actor_lights) answers the state for the node's actor: 2 (lit) for an actor a mod lit in
+    # the last frames, the game's own answer for every other (docs/dev/reference/actors.md#bombs)
+    "actor_lights": ("table", {"slot": "x", "state": "w"},
+                     TABLE_ANSWER % {"fn": "hos_actor_lights", "params": "uint64_t, uint32_t", "out": "state",
+                                     "call": "c->x[%(slot)s], (uint32_t)c->x[%(state)s]"}),
+    # An actor's life component about to store the maximum (and then the life) its data gives it, as the actor is set
+    # up (target: the component; cell: the parameter written; value: the game's), with the mods' actor-life rules: a
+    # table. Off, one relaxed load; on, the host's C (host/game/rules.c hos_rules_spawn_max, hos_rules_spawn_life)
+    # answers the value to store (docs/dev/reference/actors.md#an-actors-life-at-spawn)
+    "spawn_rules_max": ("table", {"target": "x", "cell": "x", "value": "w"},
+                        TABLE_ANSWER % {"fn": "hos_rules_spawn_max", "params": "uint64_t, uint64_t, uint32_t", "out": "value",
+                                        "call": "c->x[%(target)s], c->x[%(cell)s], (uint32_t)c->x[%(value)s]"}),
+    "spawn_rules_life": ("table", {"target": "x", "cell": "x", "value": "w"},
+                         TABLE_ANSWER % {"fn": "hos_rules_spawn_life", "params": "uint64_t, uint64_t, uint32_t",
+                                         "out": "value",
+                                         "call": "c->x[%(target)s], c->x[%(cell)s], (uint32_t)c->x[%(value)s]"}),
     "reward_rules_drop": ("table", {"drop": "x", "info": "x"},
                           TABLE_CALL % {"fn": "hos_rewards_drop", "params": "uint64_t, uint64_t",
                                         "call": "c->x[%(drop)s], c->x[%(info)s]"}),

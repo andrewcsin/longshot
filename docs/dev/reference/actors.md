@@ -30,7 +30,10 @@ The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/
 | Its rotation, scale, velocity, ground, visibility? | Rotation: a 3x3 by rows at `+0x328`; scale `+0x34c`; velocity the main rigid body's `+0xe0`; ground and visibility from the controller and the model controller ([below](#the-actors-other-fields)) | Per field, below |
 | Turning it, its velocity, hiding it? | The controller's rotation method (`+0x110`, `f_806d8910`, `OneShotCctChangeRotation`'s) and velocity method (`+0x78`, `f_80559cd0`, `ExecutePhysicsCctSetLinearVelocityMps`'s); for a rigid body its transform and velocity setters (`f_806d21c0`, `f_8014dbe0`); the model controller's shown byte as `OneShotSetModelVisible` sets it | Medium (read from the code; not run) |
 | Lifting, carrying, throwing? | The **liftable** component (`components[+0x2c0]`): an active bit at `+0x28`, its state at `+0x2c`, the game's queries name the states; the thrown velocity at `+0x17c`. Read at the poll; its changes are the events | Medium-high ([below](#lifting-and-throwing)) |
-| A bomb lit, its fuse? | **Not found** as a field: the bomb's own behaviour keeps it ([below](#bombs)) | — |
+| A bomb lit, its fuse? | **Lit through its own behaviour**: the site `actors.lights` answers its tree's query `QueryShootableGetState` (`f_82b03400`) with 2 for a few frames, and the tree lights the fuse ([below](#bombs)). The fuse's time left: **not found** | Medium-high for the site (read from the code; the notes saw the answer light a fuse on screen, on their build); none for a fuse read |
+| Each hit, as an event? | **Yes**: `actors.damaged`, noted where the damage rules apply (`rules.lifeHit`) while a mod listens, told at the next acquire phase ([below](#each-hit-actorsdamaged)) | High for where (the rules' site); medium for one note per hit (a failed compare-and-swap's second pass is folded) |
+| An actor's life at spawn? | **Yes**: `f_808f8c50` sets a life component's maximum and life from its data at the actor's creation and at its reset; the sites `rules.lifeInitMax` and `rules.lifeInit` are inline rules there ([below](#an-actors-life-at-spawn)) | High for the function (read plainly); medium that every actor's life is set only there |
+| Link moved? | **Yes**: `player.setPosition` queues a write by Link's address, made by `actors.write` through his controller's `ChangePosition` (`f_806d2530`), the method the Debug tab's flight calls every frame ([below](#links-position-playersetposition)) | High (the flight's call, and the notes "confirmed on screen"); the site's entry rather than his movement update is a run's to confirm |
 
 ## How it was found
 
@@ -222,15 +225,77 @@ called from the main thread, so not offered.
 
 ### Bombs
 
-Whether a bomb is lit and its fuse's time left were not found as fields. The bomb's explosion is the **chemical**
-component's (`components[+0x198]`, `QueryChecmicalGetState`, `f_808f7df0`: its `IsBurning`, `IsBurnt`, `IsExplode` come
-from a per-body function, `f_808f80f0`, with virtual calls: not a field to read), and the fuse lives in the bomb's
-behaviour tree (its parameters `ExplodeTime`, `IgnitionFrame` are resource data). The notes light a fuse by answering
-`QueryShootableGetState` (`f_82b03400` on their build) with 2 for a few ticks, so that the bomb's own tree lights it;
-that replaces a query's answer on a worker thread, which the [worker-outcome rule](hooks.md#who-may-change-the-outcome)
-allows only as an engine feature or an inline rule, and the query's site was not set up here. So bombs are **read
-only** for now, through the liftable (`thrown`, `fell`) and the list (`Weapon_Bomb` actors appear and go); `bomb.light()`
-and a fuse read are left for a spike on that query.
+**Lighting one: `actors.light`.** Writing a bomb's Shootable component froze its logic (the notes); answering its
+behaviour tree's query lights it. `QueryShootableGetState`'s execute, `f_82b03400` on this build too (the notes' address):
+
+- the node is `x0`; its actor is `node +8 -> +8 -> +0x1f0` (the notes: the same chain), whose components' `+0x3d0` is
+  the Shootable component: an active bit (byte `+0x20`, bit 0) and its state (u32 `+0x24`, 6 read as 0);
+- every path ends at one store, `str w19, [x8]` at `+0xa4`, through the node's answer pointer (`[node+0x20] & ~3`);
+  `x0` is the node plus 0x20 there, on every path (the two pre-indexed loads `ldr x8, [x0, #0x20]!` at `+0x34` and
+  `+0x8c`, the site's guards);
+- the site `actors.lights` is an **inline table rule** before that store (`actor_lights`, `nx2/hooks.py` `TABLE_ANSWER`):
+  with no light published, one relaxed load; with one, `hos_actor_lights` (`host/game/actors.c`) reads the node's actor
+  with bounded reads and answers 2 for an actor in the table (its components where they were when it was lit), the
+  game's own answer for every other. That is the [worker-outcome rule](hooks.md#who-may-change-the-outcome)'s inline rule:
+  the outcome is the compiler's C over a table the main thread published, never a mod's callback;
+- `actors.light(actor)` checks at the call (in play, listed, a GameActor with a Shootable component), is queued for
+  the frame and handed over after the update listeners; the service publishes the lit actors for
+  `GAME_ACTOR_LIGHT_FRAMES` (4) frames, then takes the table back. "A few ticks" is the notes'; 4 frames is a choice a
+  run confirms (too few may miss a tree that asks only every other frame; the countdown is the bomb's own either way).
+
+Which other actors have a Shootable component and what their trees do when told 2 (a torch? a Deku stick?) is theirs:
+the API says so. **Not found: the fuse's time left.** The explosion is the **chemical** component's
+(`components[+0x198]`, `QueryChecmicalGetState`, `f_808f7df0`: `IsBurning`, `IsBurnt`, `IsExplode` from a per-body
+function with virtual calls), and the countdown lives in the bomb's tree (its parameters `ExplodeTime`, `IgnitionFrame`
+are resource data, the elapsed time a node's own): no field to read was found, so `fuse` is not offered.
+
+### Each hit: `actors.damaged`
+
+The damage rules' site (`rules.lifeHit`) already reaches every write that lowers an actor's life with the hit in hand.
+While a running mod with `actors.read` listens to `actors.damaged`, `host/game/rules.c` publishes its table even with no
+rule, with a flag to note (`game_rules_damage_watch`); `hos_rules_life` then notes each lowering write after the rules
+(the life component, the life before, the life the rules wrote, the hit after the rules, the source bit) into a ring of
+256 notes, a sequence lock per note: no lock, no call, no allocation on the game's thread. At the acquire phase, after
+the list's poll, `host/modapi/actors.c` takes the notes and names each by its life component in the list
+(`game_actors_by_life`); one the list does not have (not yet seen, or unwatched) is left out. With no listener the flag
+is off and the table is the rules' alone, as before (gate 5).
+
+- **One note per hit.** A failed compare-and-swap goes through the site again with the same hit: a per-thread record
+  (the component, the hit, the take's epoch) folds the second pass. Two real hits of the same size on one actor
+  between two takes on one thread would fold too; the game applies an actor's hits once a frame, summed, so that needs
+  two game frames between two acquire phases.
+- **For Link**, the amount is the hit after the mods' rules, before the Debug tab's Damage taken (which scales it after,
+  at the same write).
+- **Lost**: past 256 notes between two takes the oldest go (counted, `game_rules_damage_lost`).
+
+### An actor's life at spawn
+
+`f_808f8c50` sets a life component's maximum and life from the actor's data. Its two callers are the component class's
+own methods (vtable `0x84b6c460`): its set-up at the actor's creation (`f_82e63210`, after it makes the two parameter
+cells at `+0x1c10` and `+0x1c18`) and its reset (`f_808f9310`, unless a Bool of its resource says to keep the life). In it
+(`x19` the component):
+
+1. a component synced with the save (u32 `+0x1d1c` is 1: Link's) reaches neither store;
+2. the maximum: the placement's own Int parameter when above 0, else its LifeParam resource's, plus a bonus parameter;
+   stored with `str w8, [x9, #8]` at `+0x19c`, `x9` the maximum's cell;
+3. the life: the placement's `Life_InitLife` when 0 or more, else 0 by a Bool, else the maximum loaded again from its
+   cell (so the ruled one); stored with `str w8, [x9, #8]` at `+0x35c`, `x9` the life's cell.
+
+The sites `rules.lifeInitMax` and `rules.lifeInit` are inline table rules before those stores, over the table
+`rules.spawn` (the `rules.actorLife` rules: side `GAME_RULE_SPAWN` of the one rule list, published apart). The maximum
+is ruled as the damage rules rule a hit (scales, adds, the largest min, the smallest max), at least 1; the life's store
+that follows on the same thread, for the same component, is held to the ruled maximum when above it (a placement's own
+life below it stays). Both check the cell is the component's own and leave Link out (his class and the name `Player`).
+
+### Link's position: `player.setPosition`
+
+The actor writes take an address as well as a handle (`GameActorWrite.address`, id 0: host code that holds the actor,
+checked a GameActor there when queued and again by the site). `player.setPosition` (permission `state.write`) queues
+Link's actor (`game_player_actor`: the player service's, while he is present) with a position; `actors.write` at his
+per-frame method's entry calls his controller's `ChangePosition` there, as `setPosition` does for any character. No
+`actors.read` is needed and the list is not involved. The notes make the same call in his movement update
+(`f_82c415e0`, where the Debug tab's flight calls it every frame): the method is a request the controller applies at its
+next step, so either point of his frame should do; a run confirms it lands where aimed.
 
 ### Torn and half-built actors
 
@@ -250,6 +315,8 @@ written near guest address 0; it is checked now. Names stay a word of letters, d
 | `rules.lifeHit` | `f_804bd8c0`, before `+0x438` (the damage's compare-and-swap) | the inline table rule `life_rules_hit`: for a write that lowers the life while a table is published, `w12` (the life to write) is what `hos_rules_life` answers for the component `x19`, the address `x13`, the life `w11`, the game's new life `w12` and the hit `x9` |
 | `actors.update` | `f_82c3d740`, entry | a callback (off until watched): `x0`, the actor, added to a lock-free set |
 | `actors.write` | `f_82c3d740`, entry, after `actors.update` | the inline table rule `actor_writes`: while a table of writes is published, `hos_actor_writes` makes the actor's (`x0`) write, if it has one ([above](#writes-to-actors)) |
+| `actors.lights` | `f_82b03400` (`QueryShootableGetState`), before `+0xa4` (the store of its answer) | the inline table rule `actor_lights`: while lights are published, `w19` (the answer) is 2 for a lit actor's node ([above](#bombs)) |
+| `rules.lifeInitMax`, `rules.lifeInit` | `f_808f8c50`, before `+0x19c` and `+0x35c` (the maximum's and the life's stores) | the inline table rules `spawn_rules_max`, `spawn_rules_life` over `rules.spawn`: `w8` the ruled maximum, then the life held to it ([above](#an-actors-life-at-spawn)) |
 
 `rules.lifeHit` uses the same signature as the hook conversions' `player.lifeHit` (the Debug tab's), at the same
 instruction: both run there, the mods' rule first (it comes first in the table, and several `before` sites at one
@@ -369,3 +436,13 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     spawned with a new key).
 14. **Parity (gate 5)**: as 5; the new fields add bounded reads to the poll only while a mod holds `actors.read`, and no
     site.
+15. **Link moved**: `player.setPosition` to a point a few metres ahead (Kokiri Forest) lands him there, as the Debug
+    tab's Return does, and `player.state().position` shows it within two frames; to a point in the air, he falls.
+16. **A bomb lit**: `actors.light` on a bomb on the ground (a `Weapon_Bomb` from `actors.list`): its fuse lights, it
+    counts down and goes off as a lit bomb does; on a bomb in Link's hand; and that 4 frames of the answer are enough
+    (and not too many: one light, one blast).
+17. **Each hit**: a mod logging `actors.damaged` in a fight with a Deku Baba: one event per hit Link deals (the amount
+    the sword's, `sourceKind` `player`) and per hit he takes (an enemy's, `other`), none at a heal, none twice for one hit.
+18. **actorLife**: `rules.actorLife.add({ scale: 2, where: { target: "Enemy_Octorok" } })` before entering a map with
+    Octoroks: `actors.list` shows their `maxLife` doubled and their `life` full; other actors unchanged; Link unchanged.
+

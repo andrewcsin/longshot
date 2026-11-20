@@ -23,6 +23,17 @@
 #define GAME_FLAG_LOADING_BANC 0xef2b60c2u     /* Sequence_IsLoadingBanc (Bool) */
 #define GAME_FLAG_CHILDHOOD 0xcea220d3u        /* Sequence_IsChildhood (Bool) */
 #define GAME_EVENTMGR_SLOT 0x84c9e090ULL       /* EventMgr's holder (as SeqOneShotRequestEvent loads it); +104 the event playing */
+/* the world's clock, as the AI query QueryWorldGetCurrentTime (f_82b22d10) reads it: the world manager (the pointer at
+   holder at GAME_WORLD_SLOT points at: the one hos_main.c oot_set_time's ExecuteWmSetTime call is given), its clock at
+   +0x578, whose vtable
+   +0x30 answers the seconds since midnight. Read here as that method (GAME_WORLD_CLOCK_TIME) reads them, only while the
+   clock's class has that method: its record at +0xd48, and the s32 at +8 of the record plus 0x20 (0x50 when the
+   record's byte +9 has bit 1). docs/dev/reference/game-events.md#the-time-of-day */
+#define GAME_WORLD_SLOT 0x84c9e898ULL
+#define GAME_WORLD_CLOCK_AT 0x578
+#define GAME_WORLD_CLOCK_TIME 0x802c8de0ULL    /* the clock's vtable +0x30, every class the build has with the default +0x38 */
+#define GAME_WORLD_CLOCK_SLOT 0x30
+#define GAME_WORLD_TIME_AT 0xd48
 
 /* (times, in ns of hos_now_ns, the host's rules before this service) */
 #define GAME_PLAYER_PRESENT_NS 250000000LL     /* Link updated within it: he is in play (hos_main.c hos_oot_player_seen) */
@@ -35,7 +46,7 @@ enum {
     GAME_STATE_MODE = 1u << 0,
     GAME_STATE_MAP = 1u << 1,
     GAME_STATE_AGE = 1u << 2,
-    GAME_STATE_TIME_OF_DAY = 1u << 3,   /* never: the host reads no clock (it only sets one, hos_main.c oot_set_time) */
+    GAME_STATE_TIME_OF_DAY = 1u << 3,   /* the world's clock, as QueryWorldGetCurrentTime reads it (GAME_WORLD_*) */
     GAME_STATE_LOADING = 1u << 4,
     GAME_STATE_PAUSED = 1u << 5,
     GAME_STATE_EVENT = 1u << 6,
@@ -47,7 +58,7 @@ typedef struct {
     GameMode mode;
     char map[64];    /* the game's own name of the map (Sequence_CurrentBanc), "" when none */
     int child;       /* Link's age: 1 the child, 0 the adult */
-    double hours;    /* the time of day, 0 up to 24 (never read: GAME_STATE_TIME_OF_DAY) */
+    double hours;    /* the time of day, 0 up to 24 (GAME_STATE_TIME_OF_DAY: the world's clock, whole seconds) */
     int loading;     /* a map is loading */
     int paused;      /* the mode is GAME_MODE_PAUSED */
     int event;       /* an event (a cutscene, a map change's) is playing */
@@ -76,5 +87,6 @@ int game_state_map(uint64_t mgr, char *buf, size_t size);   /* "" in buf when no
 int game_state_loading(uint64_t mgr, int *loading);
 int game_state_child(uint64_t mgr, int *child);
 int game_state_event(int *playing);
+int game_state_hours(double *hours);   /* the world's clock: 0 up to 24 */
 
 #endif

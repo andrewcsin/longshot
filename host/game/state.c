@@ -17,7 +17,23 @@ int hos_movie_playing(void);   /* (host/nn_vi.c) */
 unsigned game_state_features(void) {
     if (hos_game_is_mkw()) return 0;
     return GAME_STATE_MODE | GAME_STATE_MAP | GAME_STATE_AGE | GAME_STATE_LOADING | GAME_STATE_PAUSED | GAME_STATE_EVENT |
-        GAME_STATE_MOVIE;
+        GAME_STATE_MOVIE | GAME_STATE_TIME_OF_DAY;
+}
+
+int game_state_hours(double *hours) {
+    uint64_t holder = 0, world = 0, clock = 0, vtable = 0, method = 0, record = 0;
+    uint8_t flags = 0;
+    int32_t seconds = 0;
+    if (!game_peek(GAME_WORLD_SLOT, &holder, 8) || !game_peek(holder, &world, 8) || !world || (world & 7) ||
+        !game_peek_at(world, GAME_WORLD_CLOCK_AT, &clock, 8) || !clock || (clock & 7) || !game_peek(clock, &vtable, 8) ||
+        !game_peek_at(vtable, GAME_WORLD_CLOCK_SLOT, &method, 8) || method != GAME_WORLD_CLOCK_TIME ||
+        !game_peek_at(clock, GAME_WORLD_TIME_AT, &record, 8) || !record || (record & 7) ||
+        !game_peek_at(record, 9, &flags, 1) || !game_peek_at(record, 8 + ((flags & 2) ? 0x50 : 0x20), &seconds, 4))
+        return 0;
+    /* (seconds since midnight; the query takes them modulo a day, as here) */
+    const int64_t day = 86400, s = ((int64_t)seconds % day + day) % day;
+    *hours = (double)s / 3600.0;
+    return 1;
 }
 
 int game_state_map(uint64_t mgr, char *buf, size_t size) {
@@ -48,6 +64,7 @@ int game_state_read(GameState *s) {
     if (game_state_child(mgr, &s->child)) s->have |= GAME_STATE_AGE;
     if (game_state_loading(mgr, &s->loading)) s->have |= GAME_STATE_LOADING;
     if (game_state_event(&s->event)) s->have |= GAME_STATE_EVENT;
+    if (game_state_hours(&s->hours)) s->have |= GAME_STATE_TIME_OF_DAY;
     s->movie = hos_movie_playing() != 0;
     s->have |= GAME_STATE_MOVIE | GAME_STATE_PAUSED;
 
@@ -60,8 +77,8 @@ int game_state_read(GameState *s) {
     else s->mode = GAME_MODE_PAUSED;
     s->paused = s->mode == GAME_MODE_PAUSED;
     if (s->mode == GAME_MODE_TITLE) {   /* (no map and no Link there: the flags keep the last save's, which are not now's) */
-        s->have &= ~(unsigned)(GAME_STATE_MAP | GAME_STATE_AGE);
-        s->map[0] = 0, s->child = 0;
+        s->have &= ~(unsigned)(GAME_STATE_MAP | GAME_STATE_AGE | GAME_STATE_TIME_OF_DAY);
+        s->map[0] = 0, s->child = 0, s->hours = 0;
     }
     return 1;
 }

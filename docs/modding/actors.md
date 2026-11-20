@@ -105,6 +105,7 @@ that takes its place. Handles are not compared with `===` (two snapshots of one 
 | `spawned` | an actor appeared: the first frame the game updated it |
 | `died` | an actor's life went from above 0 to 0 (once, until it comes back above 0) |
 | `lifted`, `thrown`, `dropped` | something liftable was picked up, thrown, or left the hand ([below](#lifting-and-throwing)) |
+| `damaged` | an actor was hit: once a hit, with `amount` (after the mods' [rules](rules.md)), the `life` it left and `sourceKind` (`player`, `other` or null) |
 
 The first three carry `{ actor, key, type, frame }`, and every event takes a filter instead of options:
 `spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only, `died.on(fn, { key })` for one actor (every
@@ -142,8 +143,15 @@ The events are that state's changes, seen once a frame at the serial point:
 | `dropped` | it was bound and is neither bound nor `thrown` now | `how`: `"put"` (put down or away) or `"fell"` (dropped by the game) |
 
 A change that comes and goes within one frame is not seen. **Who** lifted it is not read yet (the liftable keeps a link
-to its lifter that Longshot does not follow); in practice it is Link. Bombs: whether one is lit and the time left on its
-fuse are not offered yet (they live in the bomb's own behaviour, not found as a field: [docs/dev/reference/actors.md](../dev/reference/actors.md#bombs)).
+to its lifter that Longshot does not follow); in practice it is Link. **Bombs**: `light(bomb)` (`actors.write`) lights its fuse
+the way fire would: for a few frames the bomb's own behaviour is told it is lit, and it lights itself; the countdown and
+the blast are the game's. It answers false for an actor that cannot be lit this way. How long a fuse has left is not
+read ([docs/dev/reference/actors.md](../dev/reference/actors.md#bombs)).
+
+```js
+import { light, list } from "longshot/actors";
+for (const b of list({ type: "Weapon_Bomb", nearest: true, limit: 1 })) light(b.actor);   // (the nearest bomb)
+```
 
 ## Writes
 
@@ -203,9 +211,8 @@ velocity?, visible? }`).
 ## Not yet
 
 - **Spawning and removing actors** (the spec's 18): [above](#writes).
-- **Bombs**: lit, the fuse's time left, lighting one: [Lifting and throwing](#lifting-and-throwing).
+- **Bombs**: the fuse's time left: [Lifting and throwing](#lifting-and-throwing).
 - **Who lifted something**, an actor's behaviour state, target and alertness: [What an actor reads](#what-an-actor-reads).
 - **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
   each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
-- **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with
-  [rules](rules.md), and sees their result in `life`.
+- **Who dealt a hit** (`damaged`'s attacker): only its kind is read (`sourceKind`).

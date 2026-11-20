@@ -10,7 +10,8 @@ fake game with `longshot-mod test`.
 > **Status:** the schema, the generator and the fake game (pieces 1 and 2), and in the game the QuickJS-ng runtime and
 > the loader of script mods (pieces 3 to 5: `host/modapi/`, below). `game.flags`, `game.state` and `player` read M3's
 > game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
-> theirs, and the fields no service reads yet (`timeOfDay`, `velocity`, `maxRupees`) have their features absent.
+> theirs; a field no service reads has its feature absent (`timeOfDay`, `velocity` and `maxRupees` are read since
+> 2026-11-20, from the game's code: [game-events.md](../dev/reference/game-events.md#the-time-of-day-the-wallet-and-links-velocity)).
 > `longshot/storage` is the host's own (`host/modapi/storage.c`): three namespaces binding one interface, `Store`.
 > Writes (M7 piece 1: `game.flags.set` and `player.set`, behind `state.write`) are `host/modapi/writes.c`'s, checked at
 > the call and made after `update`, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).

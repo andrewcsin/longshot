@@ -96,10 +96,10 @@ static void feature_case(void) {
     const unsigned s = game_state_features(), p = game_player_features();
     CHECK(s & GAME_STATE_MODE && s & GAME_STATE_MAP && s & GAME_STATE_AGE && s & GAME_STATE_LOADING && s & GAME_STATE_PAUSED);
     CHECK(s & GAME_STATE_EVENT && s & GAME_STATE_MOVIE);
-    CHECK(!(s & GAME_STATE_TIME_OF_DAY));   /* (the host reads no clock) */
+    CHECK(s & GAME_STATE_TIME_OF_DAY);
     CHECK(p & GAME_PLAYER_PRESENT && p & GAME_PLAYER_POS && p & GAME_PLAYER_LIFE && p & GAME_PLAYER_MAX_LIFE);
     CHECK(p & GAME_PLAYER_RUPEES && p & GAME_PLAYER_FACING);
-    CHECK(!(p & GAME_PLAYER_VEL) && !(p & GAME_PLAYER_WALLET));   /* (not known to the host: absent, not guessed) */
+    CHECK(p & GAME_PLAYER_VEL && p & GAME_PLAYER_WALLET);
     mkw = 1;
     GameState g;
     GamePlayer pl;
@@ -108,7 +108,7 @@ static void feature_case(void) {
     CHECK(!game_player_read(&pl) && !pl.have && !pl.present);
     mkw = 0;
     puts("PASS: the features: mode, map, age, loading, paused, event, movie; Link present, pos, life, rupees, facing; "
-         "no time of day, velocity or wallet; nothing on another game");
+         "time of day, velocity, wallet; nothing on another game");
 }
 
 static void title_case(void) {
@@ -121,6 +121,44 @@ static void title_case(void) {
     CHECK(s.mode == GAME_MODE_TITLE && s.have & GAME_STATE_MODE && !(s.have & (GAME_STATE_MAP | GAME_STATE_AGE)) && !s.map[0]);
     CHECK(s.have & GAME_STATE_LOADING && !s.loading && !s.paused);
     puts("PASS: the title before the game's flags and before Link's first update, with no map or age");
+}
+
+/* the world's clock (state.h GAME_WORLD_*): the holder, the world, its clock of the class with the game's method, the
+   record and the seconds at +8 plus 0x20 (0x50 with the record's bit) */
+static uint64_t clock_record, clock_vt, clock_world;
+static void make_clock(void) {
+    const uint64_t whold = alloc(16), clock = alloc(0xe00);
+    clock_world = alloc(0x600), clock_vt = alloc(0x40), clock_record = alloc(0x80);
+    w64(GAME_WORLD_SLOT, whold), w64(whold, clock_world), w64(clock_world + GAME_WORLD_CLOCK_AT, clock), w64(clock, clock_vt);
+    w64(clock_vt + GAME_WORLD_CLOCK_SLOT, GAME_WORLD_CLOCK_TIME), w64(clock + GAME_WORLD_TIME_AT, clock_record);
+    w32(clock_record + 8 + 0x20, 6 * 3600 + 30 * 60);   /* 6:30 */
+    w32(clock_record + 8 + 0x50, 21 * 3600);            /* (the other half's: 21:00) */
+}
+static void clock_case(void) {
+    GameState s = state();
+    CHECK(!(s.have & GAME_STATE_TIME_OF_DAY) && s.hours == 0);   /* (no clock yet) */
+    make_clock();
+    s = state();
+    CHECK(s.mode == GAME_MODE_PLAY && s.have & GAME_STATE_TIME_OF_DAY && fabs(s.hours - 6.5) < 1e-9);
+    w8(clock_record + 9, 2);
+    CHECK(fabs(state().hours - 21.0) < 1e-9);
+    w32(clock_record + 8 + 0x50, (uint32_t)-3600);      /* (before midnight, taken modulo a day as the query does) */
+    CHECK(fabs(state().hours - 23.0) < 1e-9);
+    w32(clock_record + 8 + 0x50, 86400 + 1800);
+    CHECK(fabs(state().hours - 0.5) < 1e-9);
+    w64(clock_vt + GAME_WORLD_CLOCK_SLOT, 0x1234);      /* (a clock of another class: not read) */
+    CHECK(!(state().have & GAME_STATE_TIME_OF_DAY));
+    w64(clock_vt + GAME_WORLD_CLOCK_SLOT, GAME_WORLD_CLOCK_TIME);
+    const uint64_t clock = r64(clock_world + GAME_WORLD_CLOCK_AT);
+    w64(clock_world + GAME_WORLD_CLOCK_AT, 0x7000000000ull);   /* (out of the window) */
+    CHECK(!(state().have & GAME_STATE_TIME_OF_DAY));
+    w64(clock_world + GAME_WORLD_CLOCK_AT, clock);
+    now += GAME_IN_MAP_NS;   /* (at the title: no time of day, as no map) */
+    s = state();
+    CHECK(s.mode == GAME_MODE_TITLE && !(s.have & GAME_STATE_TIME_OF_DAY) && s.hours == 0);
+    game_player_seen(actor);
+    puts("PASS: the time of day from the world's clock, either half of its record, modulo a day; another class, an "
+         "unreadable clock or the title left out");
 }
 
 static void mode_case(void) {
@@ -174,10 +212,32 @@ static void player_case(void) {
     memset(&p, 0x5a, sizeof p);
     CHECK(game_player_read(&p) == 1 && p.present);
     CHECK(p.have == (GAME_PLAYER_PRESENT | GAME_PLAYER_POS | GAME_PLAYER_FACING | GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE |
-                     GAME_PLAYER_RUPEES));
+                     GAME_PLAYER_RUPEES));   /* (no controller, no wallet flag yet) */
     CHECK(p.pos[0] == -20.1f && p.pos[1] == 0.5f && p.pos[2] == 6.8f);
     CHECK(fabs(p.facing - 108.57) < 1e-3);   /* (-71.43 on the map's rotation: + 180) */
     CHECK(p.life == 10 && p.max_life == 12 && p.rupees == 99 && !p.wallet && !p.vel[0] && !p.vel[1] && !p.vel[2]);
+    {   /* his wallet (its flag, above 0) and his velocity (his controller's body, the class with the game's method) */
+        const uint64_t wallet = flag(mgr, GAME_FLAG_INT, GAME_FLAG_MAX_RUPEES);
+        w32(wallet, 0);
+        CHECK(game_player_read(&p) && !(p.have & GAME_PLAYER_WALLET) && !p.wallet);   /* (0: not set yet) */
+        w32(wallet, 200);
+        CHECK(game_player_read(&p) && p.have & GAME_PLAYER_WALLET && p.wallet == 200);
+        const uint64_t comps = r64(actor + GAME_PLAYER_COMPONENTS_AT), a = alloc(64), b = alloc(64), d = alloc(64),
+                       cct = alloc(64), vt = alloc(0x100), body = alloc(0x100);
+        w64(comps + 0x50, a), w64(a + 0x20, b), w64(b + 0x10, d), w64(d + 0x08, cct), w64(cct, vt);
+        w64(vt + GAME_PLAYER_CCT_SLOT, GAME_PLAYER_CCT_METHOD), w64(cct + GAME_PLAYER_CCT_BODY_AT, body);
+        wf(body + GAME_PLAYER_CCT_VELOCITY_AT, 1.5f), wf(body + GAME_PLAYER_CCT_VELOCITY_AT + 4, -9.0f);
+        wf(body + GAME_PLAYER_CCT_VELOCITY_AT + 8, 0.25f);
+        CHECK(game_player_read(&p) && p.have & GAME_PLAYER_VEL && p.vel[0] == 1.5f && p.vel[1] == -9.0f && p.vel[2] == 0.25f);
+        wf(body + GAME_PLAYER_CCT_VELOCITY_AT + 4, NAN);
+        CHECK(game_player_read(&p) && !(p.have & GAME_PLAYER_VEL) && !p.vel[0]);
+        wf(body + GAME_PLAYER_CCT_VELOCITY_AT + 4, -9.0f);
+        w64(vt + GAME_PLAYER_CCT_SLOT, 0x1234);   /* (a controller of another class) */
+        CHECK(game_player_read(&p) && !(p.have & GAME_PLAYER_VEL));
+        w64(vt + GAME_PLAYER_CCT_SLOT, GAME_PLAYER_CCT_METHOD);
+        w64(comps + 0x50, 0);
+        w32(wallet, 0);
+    }
     wf(rot, 179.0f);
     CHECK(game_player_read(&p) && fabs(p.facing - -1.0) < 1e-3);
     wf(rot, -180.0f);
@@ -220,7 +280,7 @@ static void player_case(void) {
     CHECK(!game_player_read(&p) && p.have == GAME_PLAYER_PRESENT);   /* (no GameDataMgr: no flag) */
     w64(GAME_FLAGS_SLOT, holder);
     puts("PASS: Link: present while updated and his actor still his, position finite and bounded, facing turned, life "
-         "and rupees from the flags in menus too; velocity and wallet never");
+         "and rupees from the flags in menus too; the wallet from its flag, velocity from his controller");
 }
 
 int main(void) {
@@ -228,6 +288,8 @@ int main(void) {
     make_game();
     title_case();
     mode_case();
+    game_player_seen(actor);
+    clock_case();
     player_case();
     CHECK(!marks);   /* (read-only: nothing written into the game) */
     return 0;

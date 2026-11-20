@@ -59,6 +59,7 @@ typedef int (*HosSiteFn)(Ctx *A64_NOESC c);
 int hos_site_set(const char *name, HosSiteFn fn);
 int hos_table_publish(const char *name, const void *table);
 extern const void *volatile hos_rules_life_table;
+extern const void *volatile hos_rules_spawn_table;
 '''
 
 
@@ -94,7 +95,24 @@ def source_checks():
     rules = (ROOT / "host/game/rules.c").read_text(encoding="utf-8")
     check("uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t life, uint32_t old, uint32_t next,"
           in rules and "const void *volatile hos_rules_life_table;" in rules, "host/game/rules.c: the sites' function and table")
-    check('hos_table_publish("rules.life"' in block(rules, "int game_rules_life_set("), "the rules are published by name")
+    check('hos_table_publish("rules.life"' in block(rules, "static int publish(") and
+          'hos_table_publish("rules.spawn"' in block(rules, "static int publish_spawn("), "the rules are published by name")
+    # the actor-life rules: before the set-up's two stores, inline rules over their own table
+    for name, off, rule_, fn in (("rules.lifeInitMax", 0x19c, "spawn_rules_max", "hos_rules_spawn_max"),
+                                 ("rules.lifeInit", 0x35c, "spawn_rules_life", "hos_rules_spawn_life")):
+        t = table.get(name)
+        check(t is not None and t.function == "f_808f8c50" and t.at == "before" and t.offset == off and
+              list(t.args) == ["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"],
+              "%s: before f_808f8c50's store at +%#x, x19 the component, x9 the cell, w8 the value" % (name, off))
+        check(t.rule == rule_ and t.value == "rules.spawn" and t.shape == "data" and t.thread == "worker",
+              "%s: the inline rule %s over rules.spawn, on the game's threads" % (name, rule_))
+        text = hooks.line(t, values)
+        check("hos_site_" not in text and text.index("__atomic_load_n(&hos_rules_spawn_table, __ATOMIC_RELAXED)")
+              < text.index("c->x[8] = (uint64_t)%s(c, _t, c->x[19], c->x[9], (uint32_t)c->x[8]);" % fn),
+              "%s: load, then the value from the host's C" % name)
+        lines[name] = text
+    check(values.get("rules.spawn") == ("rules_spawn", "table", "hos_rules_spawn_table"),
+          "host/game/sites.def has no HOS_TABLE line for rules.spawn")
     return lines
 
 
@@ -110,7 +128,9 @@ def main():
         (tmp / "game" / "sites.h").write_text(SITES_H, encoding="utf-8")
         for name in ("flags.c", "flags.h", "game.h", "rules.c", "rules.h"):
             (tmp / "game" / name).write_text((ROOT / "host" / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
-        (tmp / "hooks_lines.h").write_text("static void hook_hit(Ctx *c) {\n%s\n}\n" % lines["rules.lifeHit"],
+        (tmp / "hooks_lines.h").write_text("static void hook_hit(Ctx *c) {\n%s\n}\nstatic void hook_init_max(Ctx *c) {\n%s\n}\n"
+                                           "static void hook_init_life(Ctx *c) {\n%s\n}\n"
+                                           % (lines["rules.lifeHit"], lines["rules.lifeInitMax"], lines["rules.lifeInit"]),
                                            encoding="utf-8")
         exe = tmp / ("game_rules_test.exe" if os.name == "nt" else "game_rules_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),

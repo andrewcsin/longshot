@@ -78,11 +78,46 @@ false), so `has()` is false and subscribing is `NotAvailableError`. What was fou
      setter of a text box's string (not found), or a buffer of the host's that the pane is pointed at for the text's
      life (its lifetime is not known).
   3. *Telling a message box from the other animated panes*, so that only message texts are filtered.
+- **Found since (2026-11-20, a read of the code, nothing run):**
+  - *The pane's setter*, `f_80459680` (x0 the pane, x1 the text, w2 its length, w3 the page or -1): it stores the
+    pointer at `+0xf0` and the length at `+0x124` (with a page, that page's start and length, cut from the whole text by
+    `f_8156b360`), then sets `0x20000` in the status at `+8` and bit `0x200` at `+0x180`. It **never copies the text**:
+    the pane keeps the caller's pointer, so there is no room to respect; a longer text works by pointing at a buffer of
+    the host's that lives until the pane's next text (a bounded pool from `hos_sys_alloc`). Its other callers
+    (`f_8152aca0` through `f_81514300`, `f_8152e1d0`) re-apply a layout's texts, not one message.
+  - *The animated panes' set-text*, `f_8078a390`: slot `+0x38` of the `LetterAnimControl` vtable `0x84c41470` (whose
+    `+0x28` is `text.letterStep`'s function and `+0x30` the animation's reset): it sets the pane's string through
+    `f_8078a460` (which calls the setter), keeps the pointer at `+0x30` and the length at `+0x68` of the control, and
+    restarts the animation. Only "LetterAnimOn" panes have such a control. Its callers are virtual: the message
+    window that calls it was not found. A site at its entry is unique (`f9401400 aa0403e6 2a0303e4 d10013a3 52800025
+    2a0203f3` at `+0x18`), args `x0` control, `x1` text, `w2` length, `w3` page.
+  - The text: UTF-8 with control codes (`0x0E`, a group, a tag and a size, then the data: a page break is group 0,
+    tag 4; `0x0F` 5 bytes). A replacement has to keep them, and be keyed by the whole text, since pages are cut from it.
+- **Still missing**, so `has("game.textShown")` stays false: (1) a run showing dialogue, signs and Navi go through
+  `f_8078a390`; (2) telling a message box from other animated panes (the pane's layout was not read); (3) the thread:
+  no evidence it is the main thread, so it is taken as a worker and a filter can only work through the hold below;
+  (4) a run showing a step time of 0 at `text.letterStep` keeps the letters hidden while the text is replaced; (5) an
+  API decision on how the control codes (colour, the player's name, the button icons `host/prompts.c` rewrites) appear in
+  a draft: raw, stripped, or as placeholders.
 - **The plan** when they are found: the worker-thread site records each new text (its hash and pane) and holds its
   animation; at the acquire phase `lsapi_filter_game_text_shown` runs the filters (an outcome-changing site on a worker
   thread changes the outcome only through what a serial point set: spec 8.2's rule); the result is published as an
   inline table by the text's hash, which the site reads on the next step to swap the text in and mark the pane to be
   laid out again. Each step needs a game run.
+
+## The time of day, the wallet and Link's velocity
+
+Three fields of `game.state()` and `player.state()` that read `null` before (their features absent) are read since
+2026-11-20, each from the game's own code (nothing run):
+
+| Field | Read | From | Confidence |
+|---|---|---|---|
+| `timeOfDay` | the world manager (the pointer the holder `0x84c9e898` points at, as `oot_set_time` finds it), its clock at `+0x578`, while the clock's class has `f_802c8de0` at vtable `+0x30`; that method's read: the record at `+0xd48`, the s32 at `+8` of it plus 0x20 (0x50 when its byte `+9` has bit 1), seconds since midnight, modulo a day | the AI query `QueryWorldGetCurrentTime` (`f_82b22d10`), which calls exactly that method and divides by 86,400 and 3,600; the clock's setter (`f_834722d0`, `ExecuteWmSetTime`'s) writes a request applied later, so the read is the clock's, not the request's | High for the chain (read plainly); medium that it is the clock on screen |
+| `maxRupees` | the Int flag `0xe0010a50`, when above 0 | `QueryIsRupeeMax` (`f_82a5a550`) compares the rupees with `f_80a876a0`, which resolves the Struct flag `0xf80f8077`'s member `Rupee` (the pouch's caps: Bomb, Arrow, DekuStick and DekuNut beside it) to that Int flag; the pouch's add uses the same struct | Medium-high: the game's own cap; the Int container's override layer (vtable `+0x20`) is not read, as for every flag the host reads |
+| `velocity` | Link's character controller (as `actors.setPosition` finds it: the class with `ChangePosition` at `+0xe8`), its body at `+0x20`, three floats at `+0xe0`, finite and within 1e4 m/s | the controller's `+0x120`, `f_838b3f40`, `QueryPhysicsCctGetLinearVelocity`'s getter | Medium-high |
+
+A field the read cannot make in a frame reads `null` (`timeOfDay`) or 0 (`velocity`, `maxRupees`: their records'
+fields are not nullable). `game.flags`' rupee range stays 999: the wallet is read, not made the bound.
 
 ## What a game run must confirm
 
@@ -92,3 +127,7 @@ false), so `has()` is false and subscribing is `NotAvailableError`. What was fou
    turns off; and that it comes before the slot's `progress.sav` is closed (the storage's commit).
 3. `flagChanged` on `PlayerStatus.Life` when Link is hit, and on a switch the game sets (a chest's), with the right
    `previous`; and that a mod with no listener leaves the frame time as without mods (gate 5).
+4. The time of day: `game.state().timeOfDay` against the clock the game shows, and after the Debug tab sets an hour.
+5. The wallet: `player.state().maxRupees` 99, 200 and 500 with each wallet.
+6. Link's velocity: about 0 standing, several m/s running, negative `y` falling.
+

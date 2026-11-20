@@ -37,9 +37,18 @@ int hos_site_set(const char *name, HosSiteFn fn) {
 }
 extern const void *volatile hos_actor_writes_table;   /* (host/game/actors.c's: the table the site reads) */
 volatile uint32_t hos_table_readers_actors_writes;
+extern const void *volatile hos_actor_lights_table;   /* (and the lights') */
+volatile uint32_t hos_table_readers_actors_lights;
+static int nlights_published, nlights_null;
 static const void *published_tables[64];   /* (kept, never freed here: a test reads an old one after it was replaced) */
 static int npublished, nnull;
 int hos_table_publish(const char *name, const void *table) {
+    if (!strcmp(name, "actors.lights")) {   /* (kept, never freed here) */
+        __atomic_store_n(&hos_actor_lights_table, table, __ATOMIC_SEQ_CST);
+        if (table) nlights_published++;
+        else nlights_null++;
+        return 1;
+    }
     if (strcmp(name, "actors.writes")) return 1;   /* (rules.c's table, linked for the actors' types: unused here) */
     __atomic_store_n(&hos_actor_writes_table, table, __ATOMIC_SEQ_CST);
     if (table && npublished < 64) published_tables[npublished++] = table;
@@ -49,7 +58,7 @@ int hos_table_publish(const char *name, const void *table) {
 int game_has(uint64_t fn) {
     return fn == GAME_ACTOR_UPDATE || fn == GAME_RULES_LIFE_APPLY || fn == GAME_CCT_CHANGE_POSITION ||
            fn == GAME_CCT_CHANGE_ROTATION || fn == GAME_CCT_SET_VELOCITY || fn == GAME_BODY_SET_VELOCITY ||
-           fn == GAME_BODY_SET_TRANSFORM;
+           fn == GAME_BODY_SET_TRANSFORM || fn == GAME_QUERY_SHOOTABLE_STATE;
 }
 /* (the game's methods, recorded: what host/game/actors.c's writes called them with; v the floats x1 points at) */
 static struct { int n; uint64_t fn, sp, x0, x1, x2; int nargs; float v[12]; Ctx *c; } called;
@@ -147,7 +156,8 @@ static GameActorWrite pos_write(int i, float x, float y, float z) {
 
 int main(void) {
     CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE | GAME_ACTORS_WRITE_POS |
-                                     GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN));
+                                     GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN |
+                                     GAME_ACTORS_LIGHT));
     game_actors_watch(1);
     actor(1, "Enemy_Octorok", 8, 8, 1);
     actor(2, "Enemy_Keese", 4, 4, 0);
@@ -337,6 +347,80 @@ int main(void) {
     CHECK(called.n == before_calls);
     game_actors_writes(NULL, 0);
     CHECK(!hos_actor_writes_table);
-    puts("PASS: the writes to actors, queued, taken once by the actor's own update, handed on and dropped");
+
+    /* a write by address (player.setPosition's: Link's actor, held by the player service, not by a handle): made by his
+       own update through his controller; an address that is no GameActor, or not 8-aligned, is left out */
+    put64(ACTOR(3) + 0x3400 + GAME_CCT_CHANGE_POSITION_SLOT, GAME_CCT_CHANGE_POSITION);   /* (his controller back) */
+    GameActorWrite link;
+    memset(&link, 0, sizeof link);
+    link.address = ACTOR(3), link.what = GAME_ACTOR_WRITE_POS, link.pos[0] = 10, link.pos[1] = 20, link.pos[2] = 30;
+    GameActorWrite stray = link, odd = link;
+    stray.address = ACTOR(9), odd.address = ACTOR(3) + 4;   /* (memory with no GameActor; misaligned) */
+    GameActorWrite by_address[3] = {link, stray, odd};
+    CHECK(game_actors_writes(by_address, 3) == 1 && hos_actor_writes_table);
+    before_calls = called.n;
+    updated(3);
+    CHECK(called.n == before_calls + 1 && called.fn == GAME_CCT_CHANGE_POSITION && called.x0 == CONTROLLER(3) &&
+          called.v[0] == 10.0f && called.v[1] == 20.0f && called.v[2] == 30.0f);
+    game_actors_writes(NULL, 0);
+    CHECK(!hos_actor_writes_table);
+
+    /* lights: an actor with a Shootable component (components +0x3d0) only; the query's answer at its store, for a node
+       whose actor (node +8 -> +8 -> +0x1f0) was lit, is lit for GAME_ACTOR_LIGHT_FRAMES frames, every other the game's */
+    physics(6, "Weapon_Bomb");
+    put64(ACTOR(6) + 0x1000 + GAME_ACTOR_SHOOTABLE_AT, ACTOR(6) + 0x3800);
+    updated(6);
+    poll();
+    const GameActor *bomb = of(6);
+    CHECK(bomb && game_actor_can_light(bomb->id, bomb->generation));
+    CHECK(!game_actor_can_light(of(1)->id, of(1)->generation) && !game_actor_can_light(bomb->id, bomb->generation + 1));
+    /* (two query nodes in the heap: one of the bomb's tree, one of the Octorok's; the site's x0 is a node + 0x20) */
+    const uint64_t node_bomb = HEAP + 0x90000, node_oct = HEAP + 0x90100, answer = HEAP + 0x90200;
+    put64(node_bomb + 8, HEAP + 0x90300), put64(HEAP + 0x90300 + 8, HEAP + 0x90400),
+        put64(HEAP + 0x90400 + GAME_QUERY_NODE_ACTOR_AT, ACTOR(6));
+    put64(node_oct + 8, HEAP + 0x90500), put64(HEAP + 0x90500 + 8, HEAP + 0x90600),
+        put64(HEAP + 0x90600 + GAME_QUERY_NODE_ACTOR_AT, ACTOR(1));
+    put64(node_bomb + GAME_QUERY_ANSWER_AT, answer), put64(node_oct + GAME_QUERY_ANSWER_AT, answer);
+    Ctx q;
+    memset(&q, 0, sizeof q);
+    /* nothing lit: nothing published, the site's C its relaxed load, the game's answer stays */
+    game_actors_lights_frame();
+    CHECK(!nlights_published && !hos_actor_lights_table);
+    q.x[0] = node_bomb + GAME_QUERY_ANSWER_AT, q.x[19] = 0;
+    hook_light(&q);
+    CHECK(q.x[19] == 0);
+    CHECK(game_actors_light(bomb->id, bomb->generation) && !game_actors_light(of(1)->id, of(1)->generation));
+    CHECK(!hos_actor_lights_table);   /* (published by the frame, after the mods' update) */
+    for (int f = 0; f < GAME_ACTOR_LIGHT_FRAMES; f++) {
+        game_actors_lights_frame();
+        CHECK(hos_actor_lights_table);
+        q.x[0] = node_bomb + GAME_QUERY_ANSWER_AT, q.x[19] = 5;
+        hook_light(&q);
+        CHECK(q.x[19] == GAME_SHOOTABLE_LIT);
+        q.x[0] = node_oct + GAME_QUERY_ANSWER_AT, q.x[19] = 5;
+        hook_light(&q);
+        CHECK(q.x[19] == 5);   /* (another actor's query: the game's) */
+    }
+    CHECK(nlights_published == 1);   /* (one table for its frames: nothing changed between) */
+    game_actors_lights_frame();
+    CHECK(!hos_actor_lights_table && nlights_null == 1);
+    q.x[0] = node_bomb + GAME_QUERY_ANSWER_AT, q.x[19] = 0;
+    hook_light(&q);
+    CHECK(q.x[19] == 0);
+    game_actors_lights_frame();   /* (nothing lit: nothing more done) */
+    CHECK(nlights_null == 1);
+    /* another actor in the bomb's memory (its components elsewhere) while lit: the game's answer */
+    CHECK(game_actors_light(bomb->id, bomb->generation));
+    game_actors_lights_frame();
+    const void *held = hos_actor_lights_table;
+    put64(ACTOR(6) + GAME_ACTOR_COMPONENTS_AT, ACTOR(6) + 0x1800);
+    q.x[0] = node_bomb + GAME_QUERY_ANSWER_AT, q.x[19] = 1;
+    CHECK(hos_actor_lights(&q, held, q.x[0], 1) == 1);
+    /* a torn node (its chain 0xff...): the game's answer, nothing read where a wrap would land */
+    put64(node_bomb + 8, ~0ULL);
+    put64(ACTOR(6) + GAME_ACTOR_COMPONENTS_AT, ACTOR(6) + 0x1000);
+    CHECK(hos_actor_lights(&q, held, node_bomb + GAME_QUERY_ANSWER_AT, 3) == 3);
+    CHECK(hos_actor_lights(&q, held, 0x10, 3) == 3);
+    puts("PASS: the writes to actors, queued, taken once by the actor's own update, handed on and dropped; the lights");
     return 0;
 }

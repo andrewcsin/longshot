@@ -17,6 +17,7 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 |---|---|---|
 | `flags.set(name, value)` (`longshot/game`) | any flag that is a switch or a counter, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; a flag with a [range](#ranges) within it |
 | `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
+| `player.setPosition(position)` (`longshot/player`) | where Link stands in his map: his character controller is asked to go there at his next update, as the Debug tab's Mark and Return move him | metres, finite, within 1,000 km of the origin |
 
 Both return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
 written (see [When](#when-a-write-lands)). A rule a write breaks whenever it is asked (the deny list, a kind no mod
@@ -105,7 +106,7 @@ saved", and why a mod that changes progression should say so in its description.
 | Flag | Values | Why |
 |---|---|---|
 | `PlayerStatus.Life` | 0 to `PlayerStatus.MaxLife` now | quarter hearts, never more than the hearts Link has |
-| `PlayerStatus.CurrentRupee` | 0 to 999 | should be his wallet's size, but Longshot does not read the wallet yet (`player.state.maxRupees` is absent); 999 until it does |
+| `PlayerStatus.CurrentRupee` | 0 to 999 | not the wallet's size: `player.state().maxRupees` reads that, and a count above it is the game's to handle (whether it clamps it is not checked yet) |
 
 Every switch is 0 or 1, and every counter fits 32 bits (−2,147,483,648 to 2,147,483,647), as the game keeps them.
 
@@ -155,9 +156,9 @@ error each one gets.
 
 | What | Why not yet |
 |---|---|
-| Link's position | Longshot moves Link only by a map change through the game's own event (the Debug tab's teleport); it has no safe way to set where he stands, and none was invented for this |
-| Link's velocity | Not read either (`player.state.velocity` is absent): the host knows nothing of his movement's state |
-| The wallet | Not read (`player.state.maxRupees`), so the rupee range is 999 rather than the wallet's size |
+| Link's position as a flag | Not a flag: `player.setPosition` moves him through his character controller's own method, as the Debug tab's Mark and Return do, within his map (a change of map is the game's own event's) |
+| Link's velocity | Read (`player.state().velocity`, his controller's), not written |
+| The wallet | Read (`player.state().maxRupees`), not written; the rupee range stays 999 |
 | Heart containers | Progress the game gives with its items: `items.grant` (M7, piece 3) |
 | Options, floats, texts and other kinds of flag | Their meanings are not known well enough to check a value; refused with `WriteRefusedError` (`reason` `"kind"`) |
 

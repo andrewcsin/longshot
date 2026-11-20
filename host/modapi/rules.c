@@ -59,6 +59,26 @@ static int type_name_ok(lsapi_str s) {
     return 1;
 }
 
+/* a rule checked: into a free slot, the mod's at most RULES_PER_MOD of every kind, RULES_MAX in all */
+static lsapi_status add_rule(lsapi_ctx *ctx, const GameLifeRule *g, lsapi_handle *out) {
+    if (mod_rules(ctx->mod) >= RULES_PER_MOD) {
+        modrt_message(ctx, "a mod may have %d rules at once (remove one first)", RULES_PER_MOD);
+        return LSAPI_E_LIMIT;
+    }
+    int slot = 0;
+    while (slot < RULES_MAX && slots[slot].mod) slot++;
+    if (slot == RULES_MAX) {
+        modrt_message(ctx, "the mods together have %d rules: no more can be added now", RULES_MAX);
+        return LSAPI_E_LIMIT;
+    }
+    slots[slot] = (Slot){ctx->mod, ++added, *g};
+    if (!++uses[slot]) uses[slot] = 1;
+    dirty = 1;
+    out->id = (uint32_t)slot + 1;
+    out->generation = uses[slot];
+    return LSAPI_OK;
+}
+
 lsapi_status lsapi_impl_damage_rules_add(lsapi_ctx *ctx, lsapi_damage_rules_binding binding, const lsapi_damage_rule *r,
                                          lsapi_handle *out) {
     GameLifeRule g;
@@ -116,22 +136,52 @@ lsapi_status lsapi_impl_damage_rules_add(lsapi_ctx *ctx, lsapi_damage_rules_bind
             if (d->has_max) g.has_damage_max = 1, g.damage_max = (int32_t)d->max;
         }
     }
-    if (mod_rules(ctx->mod) >= RULES_PER_MOD) {
-        modrt_message(ctx, "a mod may have %d rules at once (remove one first)", RULES_PER_MOD);
-        return LSAPI_E_LIMIT;
+    return add_rule(ctx, &g, out);
+}
+
+/* rules.actorLife.add: the same slots and table order as the damage rules, side GAME_RULE_SPAWN (host/game/rules.h: the
+   game's side keeps them in a table of their own) */
+lsapi_status lsapi_impl_rules_actor_life_add(lsapi_ctx *ctx, const lsapi_actor_life_rule *r, lsapi_handle *out) {
+    GameLifeRule g;
+    memset(&g, 0, sizeof g);
+    g.side = GAME_RULE_SPAWN;
+    if (r->has_scale) {
+        if (!(r->scale >= 0 && r->scale <= RULE_LIMIT)) {
+            modrt_message(ctx, "a rule's scale is 0 to %d, not %g", RULE_LIMIT, r->scale);
+            return LSAPI_E_ARGUMENT;
+        }
+        g.has_scale = 1, g.scale = r->scale;
     }
-    int slot = 0;
-    while (slot < RULES_MAX && slots[slot].mod) slot++;
-    if (slot == RULES_MAX) {
-        modrt_message(ctx, "the mods together have %d rules: no more can be added now", RULES_MAX);
-        return LSAPI_E_LIMIT;
+    if (r->has_add) {
+        if (r->add < -RULE_LIMIT || r->add > RULE_LIMIT) {
+            modrt_message(ctx, "a rule's add is -%d to %d, not %lld", RULE_LIMIT, RULE_LIMIT, (long long)r->add);
+            return LSAPI_E_ARGUMENT;
+        }
+        g.has_add = 1, g.add = (int32_t)r->add;
     }
-    slots[slot] = (Slot){ctx->mod, ++added, g};
-    if (!++uses[slot]) uses[slot] = 1;
-    dirty = 1;
-    out->id = (uint32_t)slot + 1;
-    out->generation = uses[slot];
-    return LSAPI_OK;
+    if (r->has_min) {
+        if (r->min < 1 || r->min > RULE_LIMIT) {
+            modrt_message(ctx, "an actor-life rule's min is 1 to %d, not %lld", RULE_LIMIT, (long long)r->min);
+            return LSAPI_E_ARGUMENT;
+        }
+        g.has_min = 1, g.min = (int32_t)r->min;
+    }
+    if (r->has_max) {
+        if (r->max < 1 || r->max > RULE_LIMIT) {
+            modrt_message(ctx, "an actor-life rule's max is 1 to %d, not %lld", RULE_LIMIT, (long long)r->max);
+            return LSAPI_E_ARGUMENT;
+        }
+        g.has_max = 1, g.max = (int32_t)r->max;
+    }
+    if (r->has_where && r->where.has_target) {
+        if (!type_name_ok(r->where.target)) {
+            modrt_message(ctx, "a rule's where.target is an actor's type, a word of up to %d letters, digits and _ "
+                          "(as `Enemy_Octorok`)", TYPE_MAX);
+            return LSAPI_E_ARGUMENT;
+        }
+        g.has_target = 1, g.target_hash = game_flag_hash(r->where.target.ptr, r->where.target.len);
+    }
+    return add_rule(ctx, &g, out);
 }
 
 static int reward_remove(ModRt *m, lsapi_handle rule);

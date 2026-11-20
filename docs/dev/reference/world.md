@@ -22,6 +22,35 @@ places, among them its AI's ray queries, which run on job workers. The host woul
 guest stack and call the executor with `game_call` (`host/game/game.h`) at the acquire phase, as `host/game/items.c`
 calls the game's pouch.
 
+## The lock, read from the code (2026-11-20)
+
+A second read (no run) settled what the lock is, and showed it is **not provably safe** at the acquire phase:
+
+- **What it is** (high): the game's own reader/writer lock on the world, not an nn::os one: a mutex at world `+0x88`, a
+  condition variable at `+0xa8`, a 64-bit state at `+0xb0` (bits 16 and up the writer thread with a recursion count,
+  the low bits the readers). The executor (`f_80e86730`) takes it **shared**: a reader waits only while a writer holds
+  it, never on other readers. (World vt `+0x18`/`+0x20`, `f_81211350`/`f_81213110`; the exclusive lock vt `+0x28`/`+0x30`.)
+- **Who writes** (high for these): the **physics step** holds it exclusively for the whole step (the manager's
+  vt `+0x20`/`+0x28`, `f_838cffb0`/`f_838d0080`, around `hknpWorld::stepCollide` and `stepSolve`, whose tasks run on
+  Havok's thread pool); and body operations (`f_804f1f70`, `f_807fd9e0`, `f_80979260`, `f_80979600`, `f_838cd010`,
+  `f_803b6970`: likely adds, removes and transforms from the actor create/delete threads, which run through the
+  acquire phase).
+- **The gap**: which thread runs the step, and that it never waits on the main thread while holding the lock, were not
+  traced (the step is reached through a virtual call on an object not followed). If any writer waits on the main thread
+  while it holds the lock, a ray at the acquire phase deadlocks the game; if none does, a ray can still stall for up to
+  a whole physics step. So `has("world.ray")` stays false.
+- **Thread context** (medium-high): no worker id is needed: the lock caches the thread through the game's TLS slot or
+  asks nn::os, and `castRay`'s path makes its per-thread Havok context on first use (under its own mutex).
+- **A way that never blocks** (not checked against the code): a try-read (`TryLockMutex` on `+0x88`, and only with no
+  writer in the state word add a reader), else answer "no world" that frame. Its interplay with the writer's
+  compare-and-swap loop needs its own review before it is wired.
+
+The query, if a run shows it safe: the 0x180-byte object `f_80e865e0` builds on its stack (vtable `0x8499fb90 + 0x10`;
+start at `+0x08`, end at `+0x14`; the filter at `+0x128`, its hit mask at `+0x138` from the preset table
+`[[[0x84c9df00]]+0x18]+0x48`, bits 14 and 15 cleared; outputs: hit `+0x20`, position `+0x24`, normal `+0x30`, fraction
+`+0x3c`, distance `+0x40`). The scenery preset: `QueryPhysicsRayCastDistanceToGround` uses 48 (33 with its Bool), the
+"ground under a point" check `f_80e865e0` uses 50 with the ray's layer 3; 48 is the best guess, for a run to confirm.
+
 ## What a build needs before `has("world.ray")` says true
 
 1. **The lock.** The executor takes the physics world's lock. Whether the main thread may take it at the acquire phase

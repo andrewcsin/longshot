@@ -600,7 +600,7 @@ VkPipeline astc_pipe = VK_NULL_HANDLE;
 bool astc_on_cpu() {
     static const bool on = [] {
         const bool v = dev.policy.astc_on_cpu;   // (device_policy.h: off by default, then RX_VK_ASTC_CPU)
-        if (v) logf("vk: ASTC decoded on the CPU (RX_VK_ASTC_CPU=0: by the GPU)");
+        if (v) logf("vk: ASTC decoded on the CPU (RX_VK_ASTC_CPU=1; unset: by the GPU)");
         return v;
     }();
     return on;
@@ -1185,6 +1185,8 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         }
         const uint64_t max_layers = std::min<uint64_t>(dev.props.limits.maxComputeWorkGroupCount[2],
                                                       1 + (limit - bytes) / stride);
+        // (a level over the chunk bound takes one layer a dispatch, so a flush can fall between its layers: astc_level_view
+        // views one layer, and the cost is a few more dispatches on every GPU, never a longer submission)
         const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
                          (!chunk_texels || tl_seg_index >= 0 || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
         const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;

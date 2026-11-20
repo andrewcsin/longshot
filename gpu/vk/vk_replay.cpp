@@ -7146,8 +7146,11 @@ bool replay_flush_upload(VkCommandBuffer cur) {
     if (!r) return false;
     full_barrier(cur, "barrier (upload chunk)");
     const VkResult end_res = vkEndCommandBuffer(cur);
-    if (end_res == VK_ERROR_DEVICE_LOST) device_lost();
-    if (end_res == VK_SUCCESS) {
+    if (end_res != VK_SUCCESS) {
+        static int failures;
+        if (failures++ < 8) logf("vk: upload chunk end failed (%d)", (int)end_res);
+        if (end_res == VK_ERROR_DEVICE_LOST) device_lost();
+    } else {
         VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbi.commandBuffer = cur;
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};

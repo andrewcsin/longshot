@@ -75,4 +75,15 @@ export default {
     await game.frames(2);
     assert.ok(game.logs.some((l) => l.text === `${BRAVE} gone: it fled 1 time`), JSON.stringify(game.logs));
   },
+  "a Brave Octorok appears 8 m from Link 3 s after a map is entered": async (game, assert) => {
+    await game.start();
+    game.enterMap("HyruleField_Child").setPlayer({ position: { x: 2, y: 0, z: 5 } });
+    await game.frames(1);
+    game.enterMap("KokiriForest_Child");   // (mapLoaded at the next frame)
+    await game.frames(3 * 60 + 5);
+    const [b] = game.spawned.live;
+    assert.equal(b.type, BRAVE);
+    assert.deepEqual(b.position, { x: 10, y: 0, z: 5 });
+    assert.ok(game.logs.some((l) => l.text === `a Brave Octorok appears (${b.key})`), JSON.stringify(game.logs));
+  },
 } satisfies Tests;

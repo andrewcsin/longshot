@@ -94,7 +94,7 @@ class PortHooks(unittest.TestCase):
         for off, what in ((WIDE, "widescreen (nx2/oot_wide.py)"), (FOV + 4, "the field of view (nx2/oot_fov.py)"),
                           (JITTER, "the upscalers' camera jitter (nx2/oot_jitter.py)")):
             more = {0x100 + i: b for i, b in enumerate(struct.pack("<I", 0xD503201F))}
-            f = entry(self.main, dict(word_at(off, 0xD503201F), **more))
+            f = entry(self.main, {**word_at(off, 0xD503201F), **more})
             g = dict(entry(self.main, word_at(0x200, 0xD503201F)), file="q.ips")      # (the same mod's other file: harmless)
             h = dict(entry(self.main, word_at(0x300, 0xD503201F)), mod="Other")       # (another mod: kept)
             hits, lines = self.run_on(f, g, h)
@@ -116,7 +116,7 @@ class PortHooks(unittest.TestCase):
             self.assertIn("Other\tp.ips\t0\tcode\t", text)
 
     def test_two_places(self):
-        f = entry(self.main, dict(word_at(WIDE, 0xD503201F), **word_at(JITTER, 0xD503201F)))
+        f = entry(self.main, {**word_at(WIDE, 0xD503201F), **word_at(JITTER, 0xD503201F)})
         hits, lines = self.run_on(f)
         self.assertEqual((f["kind"], len(hits), len(lines)), ("unsupported", 1, 1))
         self.assertTrue(f["note"].endswith("(and 1 more such place): the whole mod is left out, Longshot's hook stays"), f["note"])

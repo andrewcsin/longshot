@@ -650,10 +650,9 @@ static void cv_reserve(Obj *cv) {
     cv->cv_owed_mutex[cv->cv_owed++] = cv->cv_mutex;
     __atomic_add_fetch(&cv->cv_mutex->reserved, 1, __ATOMIC_SEQ_CST);
 }
-static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
-    HosThread *self = hos_self();
-    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) { m->count++; return; }
-    if (mutex_take(m, self)) { m->count = 1; return; }
+/* mutex_lock's way when another thread holds the mutex: its spin, then its sleep. Out of line and cold, so the uncontended
+   lock below does not save registers and set up a stack frame for this part */
+static __attribute__((noinline, cold)) void mutex_lock_wait(Obj *m, HosThread *self, uint64_t guest, Ctx *c) {
     spin_until_free(m);
     if (mutex_take(m, self)) { m->count = 1; return; }
     /* HOS_MUTEX_TRACE=<ms> (diagnostic): waits longer than that are logged with the thread that held the mutex */
@@ -693,6 +692,12 @@ static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
             hos_log("mutex %#llx: waited %.1f ms (lr %#llx); held by %s", (unsigned long long)guest, waited / 1e6,
                     (unsigned long long)(c ? c->x[30] : 0), hos_thread_name(holder));
     }
+}
+static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
+    HosThread *self = hos_self();
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) { m->count++; return; }
+    if (mutex_take(m, self)) { m->count = 1; return; }
+    mutex_lock_wait(m, self, guest, c);
 }
 
 static int mutex_unlock(Obj *m) {   /* returns the count it had */

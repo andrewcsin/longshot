@@ -93,7 +93,7 @@ export interface DiscordActivity {
   details?: string;
   state?: string;
   timestamps?: { start: number };
-  assets: { large_image: string; large_text?: string };
+  assets: { large_image: string; large_text?: string; small_image?: string; small_text?: string };
 }
 
 export function discordActivity(a: Activity): DiscordActivity {
@@ -104,6 +104,11 @@ export function discordActivity(a: Activity): DiscordActivity {
   if (Number.isFinite(a.startTimestamp)) out.timestamps = { start: a.startTimestamp };
   out.assets = { large_image: imageOk(a.largeImage) ? a.largeImage : "longshot" };
   if (utf8(largeText).length >= 2) out.assets.large_text = largeText;
+  if (a.smallImage && imageOk(a.smallImage)) {   // (another mod's slot: its small picture, and its text with it)
+    out.assets.small_image = a.smallImage;
+    const smallText = line(a.smallText ?? "");
+    if (utf8(smallText).length >= 2) out.assets.small_text = smallText;
+  }
   return out;
 }
 

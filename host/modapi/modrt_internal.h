@@ -868,6 +868,11 @@ const ModManifest *modrt_manifest(const char *id);
 /* The manifest of a mod the resolver loads (the version it chose), or NULL: what an import "mod:<id>" links against */
 const ModManifest *modrt_loaded_manifest(const char *id);
 
+/* (longshot) The manifest of a system mod the build's table trusts (host/modapi/system.c), whether it loads this run or not
+   (switched off): its exports are known, so a mod's optional dependency on it imports them, and its calls are refused
+   (not-running) while it is off. NULL for any other id */
+const ModManifest *modrt_system_manifest(const char *id);
+
 /* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated
    (malloc'd); NULL with why */
 char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len, char *why, size_t why_cap);

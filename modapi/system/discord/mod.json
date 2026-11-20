@@ -2,13 +2,14 @@
   "id": "system/discord",
   "name": "Discord status",
   "author": "Longshot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "GPL-3.0-or-later",
   "api": "0.1",
   "runtime": "js",
   "entry": "dist/main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read", "ipc"],
+  "exports": ["setActivity", "clearActivity"],
   "ipc": [
     "unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}",
     "unix:$XDG_RUNTIME_DIR/app/com.discordapp.Discord/discord-ipc-{0-9}",
@@ -22,9 +23,6 @@
     "pipe:discord-ipc-{0-9}"
   ],
   "settings": [
-    { "id": "enabled", "type": "toggle", "label": "Show what I am playing", "default": true, "scope": "global",
-      "legacyOption": "discord_status",
-      "help": "Shows \"Playing Longshot\", the time played and where you are in your Discord status, while Discord runs on this PC." },
     { "id": "text", "type": "text", "label": "Status text", "scope": "global", "maxLength": 1024,
       "default": "{location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }{skulltulas|🕷️ {skulltulas} · }{heart_pieces|💗 {heart_pieces}}}{!location|{version} {build}{!version| {commit}}}",
       "legacyOption": "discord_text",
@@ -37,7 +35,9 @@
       "help": "The picture's hover text, a template as the status text's." },
     { "id": "appId", "type": "text", "label": "Discord application id", "scope": "global", "maxLength": 20,
       "default": "1570559772111933578", "legacyOption": "discord_app_id",
-      "help": "The Discord application the status is shown as (\"Playing <its name>\"): its Application ID, digits." }
+      "help": "The Discord application the status is shown as (\"Playing <its name>\"): its Application ID, digits." },
+    { "id": "modsMaySet", "type": "toggle", "label": "Let mods set my Discord status", "default": true, "scope": "global",
+      "help": "Other mods may put their own lines in your status (a fishing tally, a speedrun's split): the highest priority one shows, and yours again when none does. The game's log says which mod sets it." }
   ],
-  "system": { "enabled": "always", "required": false }
+  "system": { "enabled": "always", "required": false, "legacySwitch": "discord_status" }
 }

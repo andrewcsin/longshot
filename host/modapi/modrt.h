@@ -39,15 +39,16 @@ const char *modrt_found(const char *path, const char *rel, int package);
 /* (longshot) The system mods (docs/modding/system-mods.md, host/modapi/system.c): those of the table this build compiled in
    (host/modapi/system_mods.h) that are installed in <game_dir>system_mods/<name>/, each checked against the build's hash
    of its files; add() is told of each one there, trusted or refused (its id "system/<name>", its folder, whether its manifest
-   has it on by default and whether the player may switch it off), in the table's order. player_mods: the mods of the
+   has it on by default, whether the player may switch it off, and the longshot_options.ini key whose line was its switch
+   before it was a mod, "system"."legacySwitch", or NULL), in the table's order. player_mods: the mods of the
    player's found in the mods folder; with none, only a system mod that loads in a game with no mods ("always") is looked
    at, and with no such mod nothing is read. A folder there that is not in the table is named in the log and never read.
    Returns how many add() was told of. Before modrt_listed */
-int modrt_system_scan(const char *game_dir, int player_mods,
-                      void (*add)(const char *id, const char *path, int on, int required));
+typedef void ModRtSystemAdd(const char *id, const char *path, int on, int required, const char *legacy_switch);
+int modrt_system_scan(const char *game_dir, int player_mods, ModRtSystemAdd *add);
 /* (longshot) Safe start's (HOS_NO_MODS=1): modrt_system_scan for the system mods that load in a game with no mods
    ("always") alone, none other and none of the player's; a folder no build installed is not even named */
-int modrt_system_scan_always(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required));
+int modrt_system_scan_always(const char *game_dir, ModRtSystemAdd *add);
 /* (longshot) 1 when the id is a system mod's that the build's table trusts (any thread, after modrt_system_scan) */
 int modrt_is_system(const char *id);
 /* The game has started (host/hos_main.c, once, as the game run starts): longshot/time gameStarted()'s value, Unix seconds

@@ -13,6 +13,10 @@ list before and after. Checked:
 - HOS_MODS_LIST=<path> (the launcher's list for an instance): that file is read and written ahead of the settings file's
   folder (HOS_OPTIONS_FILE's too); nothing is carried into it (not the game folder's list, not longshot_mods.txt, which is
   left as it is) and no note is left for the build;
+- a system mod's switch (docs/modding/system-mods.md#on-off-and-required): mods.json's entry, with or without mods of the
+  player's and in Safe start (read there, never written); without an entry, its "system"."legacySwitch" line of
+  longshot_options.ini once (system/discord's discord_status=0), written then as its entry when it is not the default; the
+  line not read again once there is an entry (the stub of the loader tells host/mods.c of one, T_SYSTEM_MOD);
 - HOS_NO_MODS=1 (the launcher's Safe start): no mod is loaded, the log says so in one line, the list is not read or
   written and nothing is counted as changed; =0 is as unset;
 - a mod with code (ExeFS patch files, code modules exefs/subsdk*) is off when found and asks first: the Mods tab's warning
@@ -629,6 +633,52 @@ def safe_start(built, tmp):
     start, end, log = g.run(HOS_NO_MODS="0", HOS_MODS_LIST=str(named))
     need(start == [("a", False), ("b", True)] and "HOS_NO_MODS" not in log, "HOS_NO_MODS=0: %r\n%s" % (start, log))
     print("ok: HOS_NO_MODS starts with no mods and leaves the list as it is")
+
+
+def system_switch(built, tmp):
+    """A system mod's one switch: mods.json's entry, else its legacySwitch's line once, else its default"""
+    sysmod = {"T_SYSTEM_MOD": "system/discord 1 discord_status"}
+    for players in ([], ["a"]):
+        g = Game(built, tmp / ("system-%d" % len(players)), players)
+        ini = g.dir / "longshot_options.ini"
+        ini.write_text("game_frame_rate_cap=2\ndiscord_status=0\n", encoding="utf-8")
+        start, end, log = g.run(**sysmod)
+        what = "%s mods of the player's" % ("with" if players else "no")
+        need(start[:1] == [("system/discord", False)], "legacySwitch (%s): discord_status=0 is not its switch: %r\n%s"
+             % (what, start, log))
+        need(any("discord_status=0, its switch before it was a mod, carried over once" in l for l in log.splitlines()),
+             "legacySwitch (%s): the log does not say it was carried over:\n%s" % (what, log))
+        listed = [e for e in read(g.dir / "mods.json")["mods"] if e["id"] == "system/discord"]
+        need(listed == [{"id": "system/discord", "enabled": False}], "legacySwitch (%s): not written once as its entry: %r"
+             % (what, read(g.dir / "mods.json")))
+        ini.write_text("discord_status=1\n", encoding="utf-8")   # (changed since: mods.json's entry is the switch now)
+        start, end, log = g.run(**sysmod)
+        need(start[:1] == [("system/discord", False)] and "carried over" not in log,
+             "legacySwitch (%s): the line is read again over mods.json's entry: %r" % (what, start))
+        start, end, log = g.run(ops=["edit", 0, 1], **sysmod)   # (the Mods tab's switch, then the next start)
+        start, end, log = g.run(**sysmod)
+        need(start[:1] == [("system/discord", True)], "the system mod's switch (%s) is not mods.json's at the next start: %r"
+             % (what, start))
+    # the default (discord_status=1, a mod on by default): nothing written; no legacySwitch: the line means nothing
+    for env, line in ((sysmod, "discord_status=1"), ({"T_SYSTEM_MOD": "system/discord 1 -"}, "discord_status=0")):
+        g = Game(built, tmp / ("system-default-" + env["T_SYSTEM_MOD"][-1]), [])
+        (g.dir / "longshot_options.ini").write_text(line + "\n", encoding="utf-8")
+        start, end, log = g.run(**env)
+        need(start == [("system/discord", True)] and not (g.dir / "mods.json").exists(),
+             "%s with %s: %r, mods.json %s" % (line, env, start, (g.dir / "mods.json").exists()))
+    # Safe start: mods.json's switch is read, nothing is written; the line taken for this start alone
+    g = Game(built, tmp / "system-safe", ["a"])
+    (g.dir / "longshot_options.ini").write_text("discord_status=0\n", encoding="utf-8")
+    start, end, log = g.run(HOS_NO_MODS="1", ops=["edit", 0, 1], **sysmod)
+    need(start == [("system/discord", False)] and not (g.dir / "mods.json").exists(),
+         "Safe start, no mods.json: %r, written %s" % (start, (g.dir / "mods.json").exists()))
+    (g.dir / "mods.json").write_text(json.dumps({"mods": [{"id": "system/discord", "enabled": True}]}), encoding="utf-8")
+    was = (g.dir / "mods.json").read_bytes()
+    start, end, log = g.run(HOS_NO_MODS="1", ops=["edit", 0, 0], **sysmod)
+    need(start == [("system/discord", True)] and (g.dir / "mods.json").read_bytes() == was,
+         "Safe start: mods.json's switch not read, or written: %r" % start)
+    print("ok: a system mod's switch is mods.json's (with or without mods, Safe start reading it only); its legacySwitch "
+          "line taken once, written as its entry")
 
 
 def fnv32(raw):
@@ -1531,6 +1581,7 @@ def main():
         no_mods(built, tmp)
         named_list(built, tmp)
         safe_start(built, tmp)
+        system_switch(built, tmp)
         code_mods(built, tmp)
         code_migration(built, tmp)
         forged_lines(built, tmp)

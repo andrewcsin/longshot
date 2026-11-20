@@ -568,6 +568,7 @@ typedef struct { char *name; int enabled; } Synced;
 static Synced *synced;   /* the Mods tab's order and switches when the list was last read or written: what differs is this run's change */
 static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
+static int list_read_only;              /* (longshot) Safe start: mods.json is read for the system mods' switches, never written */
 static char old_state_path[MAX_PATH];   /* longshot_mods.txt in the game folder: the list of builds before mods.json */
 static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
 static char note_game_dir[MAX_PATH];    /* the game folder note_state_file was given: write_state notes a list it makes */
@@ -1221,7 +1222,7 @@ static void put_granted(ModsListMod *m) {
 }
 
 static int write_state(void) {
-    if (!state_path[0]) return 0;
+    if (!state_path[0] || list_read_only) return 0;
     const DWORD at = GetFileAttributesA(state_path);
     if (at != INVALID_FILE_ATTRIBUTES) {
         size_t len = 0;
@@ -2379,24 +2380,49 @@ static void native_start(void) {
 /* (longshot) The system mods (docs/modding/system-mods.md): those the loader found in the game folder's system_mods/ and the
    build's table trusts or refused (host/modapi/system.c), kept here until the list is read, then put first in it. Their files
    are never named in mods.json; their switch is, once the player changes it (written_entry), else the manifest's default */
-typedef struct { const char *id; char path[MAX_PATH]; int on, required; } SystemFound;
+typedef struct { const char *id; char path[MAX_PATH]; int on, required; char legacy[72]; } SystemFound;
 static SystemFound *systems;
 static int nsystems;
-static void system_add(const char *id, const char *path, int on, int required) {
+static void system_add(const char *id, const char *path, int on, int required, const char *legacy_switch) {
     SystemFound *grown = (SystemFound *)realloc(systems, sizeof *grown * (size_t)(nsystems + 1));
     if (!grown) return;
     systems = grown;
     SystemFound *f = &systems[nsystems++];
     f->id = id, f->on = on, f->required = required;
     snprintf(f->path, sizeof f->path, "%s", path);
+    snprintf(f->legacy, sizeof f->legacy, "%s", legacy_switch ? legacy_switch : "");
 }
-/* (after read_state) the system mods first in the tab's list, each on as mods.json says, else as its manifest does */
+
+/* (longshot) A system mod's "system"."legacySwitch" (docs/modding/system-mods.md#a-switch-that-was-an-options-line): the
+   longshot_options.ini line "<key>=0|1|false|true" that was its switch before it was a mod: 0 or 1, or -1 when the file has
+   no such line or it is not one of those */
+static int legacy_switch(const char *key) {
+    const char *path = hos_options_file();
+    FILE *f = key[0] && path && path[0] ? fopen(path, "rb") : NULL;
+    if (!f) return -1;
+    const size_t kl = strlen(key);
+    char line[256];
+    int got = -1;
+    while (got < 0 && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            char *v = line + kl + 1;
+            v[strcspn(v, "\r\n")] = 0;
+            got = !strcmp(v, "0") || !strcmp(v, "false") ? 0 : !strcmp(v, "1") || !strcmp(v, "true") ? 1 : -2;
+        }
+    fclose(f);
+    return got < 0 ? -1 : got;
+}
+
+/* (after read_state) the system mods first in the tab's list, each on as mods.json says; else, once, as its legacySwitch's
+   line of longshot_options.ini says (an entry is written then, when that is not the default: from then on mods.json's entry
+   is its switch); else as its manifest does */
 static void put_systems(void) {
     if (!nsystems) return;
     Mod *grown = (Mod *)realloc(mods, sizeof *mods * (size_t)(nmods + nsystems));
     if (!grown) return;
     mods = grown, cap_mods = nmods + nsystems;
     memmove(&mods[nsystems], &mods[0], sizeof *mods * (size_t)nmods);
+    int carried[64], ncarried = 0;
     for (int k = 0; k < nsystems; k++) {
         Mod *m = &mods[k];
         memset(m, 0, sizeof *m);
@@ -2404,15 +2430,43 @@ static void put_systems(void) {
         snprintf(m->name, MAX_PATH, "%s", systems[k].id);
         m->id = systems[k].id, m->system = 1, m->required = systems[k].required;
         m->enabled = systems[k].on;
+        int listed = 0;
         for (int e = 0; e < list.nmods && !m->required; e++)
             if (!strcmp(list.mods[e].id, m->id)) {
                 m->enabled = list.mods[e].enabled;
+                listed = 1;
                 break;
             }
+        if (!listed && !m->required && systems[k].legacy[0]) {
+            const int was = legacy_switch(systems[k].legacy);
+            if (was >= 0 && was != m->enabled) {
+                m->enabled = was;
+                if (ncarried < (int)(sizeof carried / sizeof *carried)) carried[ncarried++] = k;
+                hos_log("mods: %s is %s: longshot_options.ini's %s=%d, its switch before it was a mod, carried over once%s",
+                        m->name, was ? "on" : "off", systems[k].legacy, was,
+                        list_read_only ? " (not written in Safe start: read again at the next start)" : "");
+            }
+        }
         if (m->required) m->enabled = 1;
     }
     nmods += nsystems;
     sync_tab();   /* (their switches as read: a change from here on is the player's, and only then written) */
+    if (ncarried && !list_read_only) {
+        for (int c = 0; c < ncarried; c++)   /* (a switch the line set counts as changed, so its entry is written now) */
+            if (carried[c] < nsynced) synced[carried[c]].enabled = !mods[carried[c]].enabled;
+        write_state();
+    }
+}
+
+/* (longshot) mods.json read for the system mods' switches alone, with no mod of the player's (a game with none, or Safe
+   start): nothing else of it is used, and nothing is carried or imported into it */
+static void read_system_switches(void) {
+    if (!state_path[0] || !path_exists(state_path)) return;
+    size_t len = 0;
+    const char *why = "";
+    char *text = read_bytes(state_path, MODS_LIST_MAX, &len, &why);
+    if (text && !mods_list_parse(&list, text, len, &why)) memset(&list, 0, sizeof list);
+    free(text);
 }
 
 /* (longshot) longshot/mods setEnabled (a system mod's mods.control: host/modapi/inspect.c), as the Mods tab switches it */
@@ -2514,6 +2568,7 @@ static void systems_only(void) {
     }
     modrt_grants_hook(grants_save, grants_enable);
     modrt_control_hook(control_set);
+    read_system_switches();   /* (the player's switch of a system mod is mods.json's, with or without mods of theirs) */
     put_systems();
     resolve_manifests();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled, mods[i].start_index = i, mod_text(&mods[i]);
@@ -2546,6 +2601,7 @@ void hos_mods_init(const char *image_path) {
         if (!game_folder(safe_dir, sizeof safe_dir)) return;
         snprintf(cache_dir, sizeof cache_dir, "%smodcache/", safe_dir);   /* (named for the resolver; nothing is made there) */
         modrt_system_scan_always(safe_dir, system_add);
+        if (nsystems) state_file(safe_dir), list_read_only = 1;   /* (the system mods' switches read, never written) */
         if (nsystems) systems_only();
         return;
     }

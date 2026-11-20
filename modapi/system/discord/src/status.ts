@@ -72,6 +72,9 @@ export interface Activity {
   readonly largeImage: string;
   readonly largeText: string;
   readonly startTimestamp: number;
+  /** (another mod's slot, mods.ts) the small picture and its text; never the status's own */
+  readonly smallImage?: string;
+  readonly smallText?: string;
 }
 
 export const DEFAULT_TEXT = "{location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }"

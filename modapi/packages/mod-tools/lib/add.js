@@ -12,11 +12,14 @@
 //    "types" when it has an include list without it;
 //  - longshot-lock.json records the version, the package's and the declarations' hashes and the registry.
 //
+// A system mod (system/<name>) is Longshot's own, installed with every build: only mod.json's entry is written (no
+// version unless one is asked for), nothing is fetched or locked, and its declarations are @longshot/api's already.
+//
 // types/ and longshot-lock.json are the author's, not the mod's: pack leaves them out.
 
 import fs from "node:fs";
 import path from "node:path";
-import { schema } from "./fake-game.js";
+import { schema, systemModFolder } from "./fake-game.js";
 import { chooseRelease, openRegistry, parseDependencyFull, PortalNotThereError, registryLocation, sha256 } from "./registry.js";
 
 export const LOCK_FILE = "longshot-lock.json";
@@ -77,6 +80,26 @@ export async function add({ spec, modDir = ".", registry, optional = false, hidd
   if (dep.id === manifest.id) {
     print(`longshot-mod add: ${dep.id} is this mod`);
     return 1;
+  }
+  // (a system mod, system/<name>: Longshot's own, installed with every build, never fetched. Its declarations are in
+  //  @longshot/api already, so nothing is downloaded, locked or written beside the mod but mod.json's entry)
+  if (dep.id.startsWith("system/")) {
+    const folder = systemModFolder(dep.id.slice(7));
+    let sys = null;
+    try {
+      sys = folder ? JSON.parse(fs.readFileSync(path.join(folder, "mod.json"), "utf8")) : null;
+    } catch { /* (said below) */ }
+    if (!sys)
+      print(`(no ${dep.id} in this checkout: added as named; the game resolves it against the system mods its build ships)`);
+    const prefix = dep.prefix || (hidden ? "(?)" : optional ? "?" : "");
+    const entry = `${prefix ? prefix + " " : ""}${dep.id}${dep.op ? ` ${dep.op} ${dep.version.join(".")}` : ""}`;
+    const list = (Array.isArray(manifest.dependencies) ? manifest.dependencies : [])
+      .filter((d) => parseDependencyFull(d)?.id !== dep.id);
+    list.push(entry);
+    fs.writeFileSync(manifestFile, setTopLevelArray(text, "dependencies", list));
+    print(`mod.json: "dependencies": "${entry}" (a system mod: it comes with Longshot, nothing to download; its types `
+      + `are @longshot/api's "mod:${dep.id}"${sys && !(sys.exports ?? []).length ? ", and it exports nothing" : ""})`);
+    return 0;
   }
   const where = registryLocation(modDir, registry);
   if (!where) {

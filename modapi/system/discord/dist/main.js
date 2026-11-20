@@ -8,17 +8,24 @@
 // It starts in every game ("always"), so what it does while Discord is not running is kept to a timer: every 15 s it
 // tries Discord's endpoints once, and nothing else; no look at the game. Once a Discord client answers the handshake it
 // looks every 2 s and at each map loaded (status.ts says what), and sends a change at once, but never sooner than 15 s
-// after the last send (then when those 15 s are up), and the last one again every 60 s (the keep-alive). Its switch and its texts are its settings
-// (mod.json), the Insert menu's Discord status row and longshot_options.ini's discord_*= lines before it: each setting's
-// legacyOption carries a player's old line over once.
-import { version } from "longshot";
+// after the last send (then when those 15 s are up), and the last one again every 60 s (the keep-alive). Its texts are
+// its settings (mod.json), longshot_options.ini's discord_*= lines before it: each setting's legacyOption carries a
+// player's old line over once. Its switch is its switch in the Mods tab, the one every mod has (mods.json); the old
+// discord_status= line is that switch's "system"."legacySwitch", which the engine carries over once.
+//
+// Other mods set the status through its exports, setActivity and clearActivity (mods.ts: a slot each, the highest
+// priority shows), while the player's setting modsMaySet lets them. A call runs here, with this mod's permissions: the
+// caller never holds ipc for it.
+import { ArgumentError, ContextError, LimitError, version } from "longshot";
 import game from "longshot/game";
 import ipc from "longshot/ipc";
 import log from "longshot/log";
+import { caller, running } from "longshot/mods";
 import player from "longshot/player";
 import settings from "longshot/settings";
 import { after, every, gameStarted } from "longshot/time";
-import { Frames, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG, appIdOk, frame, handshake, setActivity } from "./discord.js";
+import { Frames, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG, appIdOk, frame, handshake, setActivity as setActivityJson } from "./discord.js";
+import { CALL_WINDOW_S, CALLS_PER_WINDOW, slotOf, winner } from "./mods.js";
 import { activity, IN_MAP_MS } from "./status.js";
 /** Seconds between sweeps of Discord's endpoints while none answers, and the least between two activities sent */
 const RETRY_S = 15;
@@ -49,7 +56,97 @@ let map = null; // the map Link was last in, and his age there
 let age = null;
 let seenAt = null; // when player.state() last had Link
 let stats = { life: null, maxLife: null, rupees: null, skulltulas: null, heartPieces: null };
-let current = null;
+let own = null; // the status's own activity at the last look
+let current = null; // what is sent: its own, or another mod's slot over it
+// ---- other mods' slots (setActivity, clearActivity) ----
+const slots = new Map();
+let seq = 0;
+const calls = new Map(); // calls each mod made in this window
+let callWindow = null;
+let shownBy = null; // the mod whose slot was last made the status, for the log
+/** The slot that shows now, or null: none, or the player keeps the status to itself. A stopped mod's slot goes */
+function shownSlot() {
+    for (const id of [...slots.keys()])
+        if (!running(id))
+            slots.delete(id);
+    return settings.get("modsMaySet") ? winner(slots.values()) : null;
+}
+/** current made again from the status's own and the slot that shows, said in the log when the mod showing it changes */
+function compose() {
+    const s = shownSlot();
+    if ((s?.mod ?? null) !== shownBy) {
+        shownBy = s?.mod ?? null;
+        log.info(s ? `Discord: the status is ${s.mod}'s now (priority ${s.priority})` : "Discord: the status is its own again");
+    }
+    if (!own || !s) {
+        current = own;
+        return;
+    }
+    current = { ...own, details: s.details, state: s.state, smallImage: s.smallImage, smallText: s.smallText,
+        startTimestamp: s.startTimestamp ?? own.startTimestamp };
+}
+/** A call counted against its mod's CALLS_PER_WINDOW (LimitError past it); the window starts at the first call */
+function count(mod) {
+    const n = calls.get(mod) ?? 0;
+    if (n >= CALLS_PER_WINDOW)
+        throw new LimitError(`system/discord: ${mod} called it ${CALLS_PER_WINDOW} times in ${CALL_WINDOW_S} s, the most a mod `
+            + "may (Discord shows a change every 15 s at most)");
+    calls.set(mod, n + 1);
+    callWindow ??= after(CALL_WINDOW_S, () => {
+        callWindow = null;
+        calls.clear();
+    });
+}
+/** Why mod's slot is not what Discord shows (or will at the next send), or null when it is */
+function reasonFor(mod) {
+    if (!settings.get("modsMaySet"))
+        return "disabled-by-player";
+    if (!appIdOk(settings.get("appId")))
+        return "off";
+    if (!conn)
+        return "discord-not-running";
+    return shownSlot()?.mod === mod ? null : "lower-priority";
+}
+/** The caller of an export, or ContextError when the mod calls its own */
+function callerOf(what) {
+    const mod = caller();
+    if (mod === null)
+        throw new ContextError(`system/discord ${what}: for other mods to call (it is keyed by the caller)`);
+    return mod;
+}
+/** A change of the slots: the status made again and offered to Discord, while connected */
+function changed() {
+    compose();
+    if (conn)
+        offer();
+}
+/**
+ * Sets the calling mod's Discord status: its two lines (details over state), a small picture with its text, and the
+ * time it counts from. One status a mod: a call replaces the last. Of the mods that set one, the highest priority
+ * (0 to 100, 50 when not given) shows, the latest set on a tie; with none, Longshot's own status (the place and the
+ * hearts). A line is cut to Discord's 128 bytes and left out under 2. The large picture and its text and the
+ * application stay the player's. At most 10 calls in 10 s a mod (LimitError past that); Discord shows a change every
+ * 15 s at most. The answer says whether this status is the one shown, and why not.
+ */
+export function setActivity(activity) {
+    const mod = callerOf("setActivity");
+    const slot = slotOf(mod, activity, ++seq);
+    if (typeof slot === "string")
+        throw new ArgumentError(slot);
+    count(mod);
+    slots.set(mod, slot);
+    changed();
+    const why = reasonFor(mod);
+    return why ? { shown: false, reason: why } : { shown: true };
+}
+/** Clears the calling mod's Discord status: the next slot, or Longshot's own status, shows. Counted as setActivity is */
+export function clearActivity() {
+    const mod = callerOf("clearActivity");
+    count(mod);
+    if (slots.delete(mod))
+        changed();
+    return { shown: false };
+}
 function look() {
     const s = game.state();
     if (s.map)
@@ -60,9 +157,10 @@ function look() {
         stats = { life: p.life, maxLife: p.maxLife, rupees: p.rupees, skulltulas: p.skulltulas, heartPieces: p.heartPieces };
     }
     const inMap = map !== null && seenAt !== null && clock - seenAt < IN_MAP_MS;
-    current = activity({ map, inMap, age, ...stats, version: version.longshot,
+    own = activity({ map, inMap, age, ...stats, version: version.longshot,
         options: { text: settings.get("text"), image: settings.get("image"), imageText: settings.get("imageText"),
             gameStarted: gameStarted() } });
+    compose();
 }
 // ---- the connection ----
 let conn = null;
@@ -92,9 +190,9 @@ function appId() {
     saidNoApp = true;
     return null;
 }
-/** The next sweep, RETRY_S on (none while the status is off, or one is under way) */
+/** The next sweep, RETRY_S on (none while one is under way) */
 function schedule() {
-    if (sweepTimer || sweeping || conn || !settings.get("enabled"))
+    if (sweepTimer || sweeping || conn)
         return;
     sweepTimer = after(RETRY_S, () => {
         sweepTimer = null;
@@ -122,7 +220,7 @@ function candidates() {
 const baseOf = (endpoint) => endpoint.startsWith("pipe:") ? "pipe" : UNIX_BASES.find((b) => endpoint.startsWith(`unix:${b}/`)) ?? "";
 /** Tries Discord's endpoints one after another until one answers the handshake with a frame (Ready) */
 function sweep() {
-    if (conn || sweeping || !settings.get("enabled"))
+    if (conn || sweeping)
         return;
     const id = appId();
     if (!id)
@@ -131,10 +229,6 @@ function sweep() {
     const list = candidates();
     let at = 0;
     const next = () => {
-        if (!settings.get("enabled")) {
-            sweeping = false;
-            return;
-        }
         while (at < list.length) { // (a base found missing, or another unix base chosen, since the list was made)
             const b = baseOf(list[at]);
             if (!unavailable.has(b) && (b === "pipe" || unixBase === null || b === unixBase))
@@ -267,7 +361,7 @@ function send() {
     if (!conn || !current)
         return;
     const json = JSON.stringify(current);
-    if (!conn.send(frame(OP_FRAME, setActivity(current, ++nonce, ipc.pid))))
+    if (!conn.send(frame(OP_FRAME, setActivityJson(current, ++nonce, ipc.pid))))
         return disconnected("the connection broke");
     if (json !== sent)
         log.info(`Discord: the status: ${current.details || "-"} / ${current.state || "-"}`);
@@ -285,22 +379,10 @@ function send() {
         send();
     });
 }
-// ---- the switch, and the texts ----
+// ---- the texts, and whether other mods may set the status ----
 settings.changed.on((e) => {
-    if (e.id === "enabled") {
-        if (sweepTimer)
-            sweepTimer.off(), sweepTimer = null;
-        if (settings.get("enabled")) {
-            saidNoClient = false;
-            sweep();
-        }
-        else {
-            if (conn)
-                conn.close();
-            conn = null;
-            stopPending();
-            log.info("Discord: the status is off (its setting)");
-        }
+    if (e.id === "modsMaySet") {
+        changed(); // (another mod's slot shown, or the status's own again: sent now, or 15 s after the last send)
     }
     else if (e.id === "appId") {
         saidNoApp = false;

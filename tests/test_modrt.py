@@ -2686,31 +2686,35 @@ def check_discord_idle(exe, tmp, c):
         c.true("discord: idle, a frame with nothing due costs under 20 us of its CPU on average", int(costs[1][3]) < 20000,
                " ".join(costs[1]))
 
-    # a player's old discord_status=0 (longshot_options.ini): its setting enabled takes it once, and no connection is
-    # tried; the store wins after
+    # a player's old lines (longshot_options.ini): discord_text= its setting text takes once (legacyOption), the store
+    # winning after; discord_status= is no setting of its now but its switch's legacySwitch, which the table hands to
+    # host/mods.c with the mod (tests/test_mods_list.py carries it over), so the mod has no setting "enabled"
     ini = tmp / "longshot_options.ini"
     ini.write_text("game_frame_rate_cap=2\ndiscord_status=0\ndiscord_text={map}\n", encoding="utf-8")
+    legacy = ["user %s" % (tmp / "user"), "systrust discord %s 3 discord_status" % tree_hash(folder)] + boot[2:]
     sock = short_dir()
     try:
-        lines = drive(exe, ["optionsfile %s" % ini] + boot + sweep + ["setting system/discord 0", "setting system/discord 1",
-                                                                       "setting system/discord 2", "flush"],
+        lines = drive(exe, ["optionsfile %s" % ini] + legacy + sweep + ["setting system/discord 0", "setting system/discord 1",
+                                                                         "setting system/discord 4", "flush"],
                       timeout=120, env={"XDG_RUNTIME_DIR": sock})
         ini.write_text("discord_status=1\ndiscord_text={rupees}\n", encoding="utf-8")   # (changed since: not read again)
-        again = drive(exe, ["optionsfile %s" % ini] + boot + ["frames 2", "setting system/discord 0",
-                                                              "setting system/discord 1"], timeout=60,
+        again = drive(exe, ["optionsfile %s" % ini] + boot + ["frames 2", "setting system/discord 0"], timeout=60,
                       env={"XDG_RUNTIME_DIR": sock})
     finally:
         shutil.rmtree(sock, ignore_errors=True)
-    logs = mod_lines(lines, "system/discord")
     sets = [l for l in lines if l.startswith("setting ")]
-    c.true("discord: discord_status=0 carried over: off, and no sweep", sets and sets[0].endswith(" false") and
-           not any("no Discord client" in l for l in logs), "\n".join(sets + logs))
-    c.true("discord: discord_text= carried over as its text", len(sets) > 1 and sets[1].endswith("{map}"), "\n".join(sets))
-    c.true("discord: a line not there (discord_image=) leaves its default", len(sets) > 2 and sets[2].endswith("longshot"),
+    c.true("discord: its legacySwitch is told to mods.c with the mod (host/modapi/system_mods.h's legacy_switch)",
+           "sysadd system/discord 1 0 discord_status" in lines, "\n".join(lines[:20]))
+    c.true("discord: discord_text= carried over as its text", len(sets) > 0 and " text " in sets[0] and
+           sets[0].endswith("{map}"), "\n".join(sets))
+    c.true("discord: a line not there (discord_image=) leaves its default", len(sets) > 1 and sets[1].endswith("longshot"),
            "\n".join(sets))
+    c.true("discord: Let mods set my Discord status, on by default; no setting enabled",
+           len(sets) > 2 and " modsMaySet " in sets[2] and sets[2].endswith(" true") and
+           not any(" enabled " in l for l in sets), "\n".join(sets))
     sets = [l for l in again if l.startswith("setting ")]
     c.true("discord: carried over once: what was stored then wins over the line at the next start",
-           len(sets) == 2 and sets[0].endswith(" false") and sets[1].endswith("{map}"), "\n".join(again[-10:]))
+           len(sets) == 1 and sets[0].endswith("{map}"), "\n".join(again[-10:]))
 
 
 # ---- the unsafe tier: longshot/memory, longshot/romfs, longshot/hooks (host/modapi/memory.c, hooks.c) ----

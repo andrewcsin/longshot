@@ -1,5 +1,5 @@
 {
- "about": "Shared test vectors for mod.json and the dependency resolver (docs/modding/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked.",
+ "about": "Shared test vectors for mod.json and the dependency resolver (docs/modding/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked. A case's \"system\" lists the build's system mods (system/<name>, docs/modding/system-mods.md): installed as the rest are, from the game folder's system_mods/ (the game) or the build's table (the launcher), never fetched; the list gives each its switch (mods.json's entry, else its legacySwitch line, else its manifest's default).",
  "cases": [
   {
    "name": "dependencies first, then the list's order",
@@ -2530,6 +2530,242 @@
     "local/example-dependent@1.0.0"
    ],
    "off": []
+  },
+  {
+   "name": "system mods: a dependency on a system mod that is on: it loads first, as any library",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [
+    {
+     "id": "system/discord",
+     "name": "Discord status",
+     "version": "0.3.0",
+     "api": "0.3",
+     "runtime": "js",
+     "entry": "dist/main.js",
+     "exports": [
+      "setActivity",
+      "clearActivity"
+     ]
+    }
+   ],
+   "installed": [
+    {
+     "id": "a/fishing",
+     "name": "fishing",
+     "version": "1.0.0",
+     "dependencies": [
+      "system/discord"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "a/fishing",
+     "enabled": true
+    },
+    {
+     "id": "system/discord",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "system/discord@0.3.0",
+    "a/fishing@1.0.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "system mods: a required dependency on a system mod the player switched off: the dependent does not load",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [
+    {
+     "id": "system/discord",
+     "name": "Discord status",
+     "version": "0.3.0",
+     "api": "0.3",
+     "runtime": "js",
+     "entry": "dist/main.js",
+     "exports": [
+      "setActivity",
+      "clearActivity"
+     ]
+    }
+   ],
+   "installed": [
+    {
+     "id": "a/fishing",
+     "name": "fishing",
+     "version": "1.0.0",
+     "dependencies": [
+      "system/discord"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "system/discord",
+     "enabled": false
+    },
+    {
+     "id": "a/fishing",
+     "enabled": true
+    }
+   ],
+   "order": [],
+   "off": [
+    {
+     "id": "a/fishing",
+     "reason": "dependency-disabled",
+     "other": "system/discord"
+    }
+   ]
+  },
+  {
+   "name": "system mods: an optional dependency on a system mod switched off is no reason",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [
+    {
+     "id": "system/discord",
+     "name": "Discord status",
+     "version": "0.3.0",
+     "api": "0.3",
+     "runtime": "js",
+     "entry": "dist/main.js",
+     "exports": [
+      "setActivity",
+      "clearActivity"
+     ]
+    }
+   ],
+   "installed": [
+    {
+     "id": "a/fishing",
+     "name": "fishing",
+     "version": "1.0.0",
+     "dependencies": [
+      "? system/discord"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "system/discord",
+     "enabled": false
+    },
+    {
+     "id": "a/fishing",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "a/fishing@1.0.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "system mods: a range is against the system mod's own version",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [
+    {
+     "id": "system/discord",
+     "name": "Discord status",
+     "version": "0.3.0",
+     "api": "0.3",
+     "runtime": "js",
+     "entry": "dist/main.js",
+     "exports": [
+      "setActivity",
+      "clearActivity"
+     ]
+    }
+   ],
+   "installed": [
+    {
+     "id": "a/fishing",
+     "name": "fishing",
+     "version": "1.0.0",
+     "dependencies": [
+      "system/discord >= 0.3.0"
+     ]
+    },
+    {
+     "id": "a/newer",
+     "name": "newer",
+     "version": "1.0.0",
+     "dependencies": [
+      "? system/discord >= 1.0.0"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "system/discord",
+     "enabled": true
+    },
+    {
+     "id": "a/fishing",
+     "enabled": true
+    },
+    {
+     "id": "a/newer",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "system/discord@0.3.0",
+    "a/fishing@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "a/newer",
+     "reason": "dependency-version",
+     "other": "system/discord"
+    }
+   ]
+  },
+  {
+   "name": "system mods: one this build does not ship is missing, never fetched",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [],
+   "installed": [
+    {
+     "id": "a/fishing",
+     "name": "fishing",
+     "version": "1.0.0",
+     "dependencies": [
+      "system/weather"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "a/fishing",
+     "enabled": true
+    }
+   ],
+   "order": [],
+   "off": [
+    {
+     "id": "a/fishing",
+     "reason": "dependency-missing",
+     "other": "system/weather"
+    }
+   ]
   }
  ]
 }

@@ -196,6 +196,14 @@ static int dep_kind(const ModRt *m, const char *id) {
     return -1;
 }
 
+/* (longshot) What an import or a call of id links against: the manifest the resolver loads; else, for a system mod of the
+   build's table switched off this run, its own (its exports known, its calls refused not-running: an optional dependency
+   on it imports them) */
+static const ModManifest *exports_of(const char *id) {
+    const ModManifest *man = modrt_loaded_manifest(id);
+    return man ? man : modrt_system_manifest(id);
+}
+
 static int exports_has(const ModManifest *man, const char *name) {
     for (int i = 0; man && i < man->nexports; i++)
         if (!strcmp(man->exports[i], name)) return 1;
@@ -336,7 +344,7 @@ static JSValue call_export(ModRt *m, const char *id, const char *name, int argc,
     if (kind < 0 || kind == MOD_DEP_INCOMPATIBLE)
         return rejected_now(m, promise, pid, modrt_make_error(m, LSAPI_E_MOD_CALL, id, "refused", "%s is not one of %s's "
                             "dependencies: a mod calls only the mods its manifest names", id, m->id));
-    const ModManifest *man = modrt_loaded_manifest(id);
+    const ModManifest *man = exports_of(id);
     if (!exports_has(man, name))
         return rejected_now(m, promise, pid, modrt_make_error(m, LSAPI_E_MOD_CALL, id, "no-export", "%s exports no "
                             "\"%s\" (its manifest's exports)", id, name));
@@ -1236,17 +1244,20 @@ int modtogether_import_ok(JSContext *cx, ModRt *m, const char *id) {
         return 0;
     }
     const int kind = dep_kind(m, id);
-    if (kind == MOD_DEP_OPTIONAL || kind == MOD_DEP_HIDDEN) {
+    /* (longshot) an optional dependency on a system mod is imported: it is always there (the build's), so its exports are
+       known even while it is off, and a call is refused (not-running) then. Any other optional one may not be there */
+    const int system_optional = (kind == MOD_DEP_OPTIONAL || kind == MOD_DEP_HIDDEN) && modrt_system_manifest(id);
+    if ((kind == MOD_DEP_OPTIONAL || kind == MOD_DEP_HIDDEN) && !system_optional) {
         JS_ThrowReferenceError(cx, "import \"mod:%s\": an optional dependency is not imported (it may not be there): "
                                "use `await load(\"%s\")` of \"longshot/mods\", which gives its exports or null", id, id);
         return 0;
     }
-    if (kind != MOD_DEP_REQUIRED && kind != MOD_DEP_UNORDERED) {
+    if (kind != MOD_DEP_REQUIRED && kind != MOD_DEP_UNORDERED && !system_optional) {
         JS_ThrowReferenceError(cx, "import \"mod:%s\": %s is not one of %s's dependencies (its manifest's "
                                "\"dependencies\" names the mods it imports)", id, id, m->id);
         return 0;
     }
-    if (!modrt_loaded_manifest(id)) {
+    if (!(system_optional ? modrt_system_manifest(id) : modrt_loaded_manifest(id))) {
         JS_ThrowReferenceError(cx, "import \"mod:%s\": %s does not load", id, id);
         return 0;
     }
@@ -1256,7 +1267,7 @@ int modtogether_import_ok(JSContext *cx, ModRt *m, const char *id) {
 static int import_init(JSContext *cx, JSModuleDef *def) {
     JSValue idv = JS_GetModulePrivateValue(cx, def);
     const char *id = JS_ToCString(cx, idv);
-    const ModManifest *man = id ? modrt_loaded_manifest(id) : NULL;
+    const ModManifest *man = id ? exports_of(id) : NULL;
     int ok = id != NULL;
     for (int i = 0; ok && man && i < man->nexports; i++) {
         JSValue data[2] = {JS_DupValue(cx, idv), JS_NewString(cx, man->exports[i])};
@@ -1273,7 +1284,7 @@ static int import_init(JSContext *cx, JSModuleDef *def) {
 JSModuleDef *modtogether_module(JSContext *cx, ModRt *m, const char *name) {
     (void)m;
     const char *id = name + 4;
-    const ModManifest *man = modrt_loaded_manifest(id);
+    const ModManifest *man = exports_of(id);   /* (modtogether_import_ok said which is taken: a system mod's only as optional) */
     if (!man) {
         JS_ThrowReferenceError(cx, "import \"%s\": %s does not load", name, id);
         return NULL;

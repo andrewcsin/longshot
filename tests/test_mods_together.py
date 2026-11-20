@@ -405,6 +405,75 @@ def check_registries(exe, tmp, c):
            "\n".join(got))
 
 
+# ---- a system mod as a library (docs/modding/mods-together.md#system-mods-as-libraries): trusted by the build's table
+# (tests/modrt_test.c's systrust), it exports as any library; a player's mod calls it, and the call runs with the system
+# mod's permissions, never the caller's; off, a required dependent does not load and an optional one imports it all the
+# same, its calls refused ----
+
+SYSLIB = r"""
+import { caller, guard, inspect } from "longshot/mods";
+export function peek() { return { by: caller(), mods: inspect().mods.length }; }
+export const guarded = guard("mods.inspect", () => "ran");
+"""
+
+SYSAPP = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { inspect, running, load } from "longshot/mods";
+import { peek, guarded } from "mod:system/slib";
+let once = false;
+const said = (what, e) => log.info(what + " " + e.name + " " + (e.permission || e.reason || ""));
+update.on(async () => {
+  if (once) return;
+  once = true;
+  try { log.info("peek " + JSON.stringify(await peek())); } catch (e) { said("peek", e); }
+  try { log.info("guarded " + (await guarded())); } catch (e) { said("guarded", e); }
+  try { inspect(); log.info("inspected"); } catch (e) { said("inspect", e); }
+  log.info("running " + running("system/slib") + " load " + ((await load("system/slib")) === null ? "null" : "exports"));
+});
+"""
+
+
+def check_system_lib(exe, tmp, c):
+    game, mods, cache = tmp / "game", tmp / "mods", tmp / "cache"
+    lib = write(game / "system_mods" / "slib", {"id": "system/slib", "permissions": ["mods.inspect"],
+                                                "exports": ["peek", "guarded"], "system": {"enabled": "with-mods"}},
+                {"main.js": SYSLIB})
+    write(mods / "local" / "req", {"id": "local/req", "permissions": ["state.read"],
+                                   "dependencies": ["system/slib >= 1.0.0"]}, {"main.js": SYSAPP})
+    write(mods / "local" / "opt", {"id": "local/opt", "permissions": ["state.read"],
+                                   "dependencies": ["? system/slib"]}, {"main.js": SYSAPP})
+    trust = ["systrust slib %s 1" % modrt.tree_hash(lib), "sysscan %s/ 2" % game]
+
+    def run(on):
+        return modrt.drive(exe, trust + ["found %s local/req 0" % (mods / "local" / "req"),
+                                         "found %s local/opt 0" % (mods / "local" / "opt"),
+                                         "listed system/slib %d - -" % on, 'listed local/req 1 - ["state.read"]',
+                                         'listed local/opt 1 - ["state.read"]', "resolve %s" % cache, "start",
+                                         "frames 8", "tab local/req", "tab local/opt"])
+
+    lines = run(1)
+    all_ = "\n".join(lines)
+    for mid in ("local/req", "local/opt"):
+        got = modrt.mod_lines(lines, mid)
+        c.eq("system lib: %s calls its export; caller() is the player's mod, the export runs with the system mod's "
+             "mods.inspect; a guard on it and the caller's own inspect() are PermissionError" % mid, got,
+             ['peek {"by":"%s","mods":3}' % mid, "guarded PermissionError mods.inspect",
+              "inspect PermissionError mods.inspect", "running true load exports"])
+    c.true("system lib: no fault, and the system mod is not blamed", not any("fault" in l for l in lines), all_)
+
+    lines = run(0)
+    all_ = "\n".join(lines)
+    c.true("system lib switched off: a required dependent does not load, and says why",
+           not modrt.mod_lines(lines, "local/req") and
+           any(l.startswith("tab ") and "Not loaded: a mod it needs is off (dependency-disabled: system/slib)" in l
+               for l in lines), all_)
+    c.eq("system lib switched off: an optional dependent loads and imports it all the same; its calls are refused "
+         "(not-running), load() is null", modrt.mod_lines(lines, "local/opt"),
+         ["peek ModCallError not-running", "guarded ModCallError not-running", "inspect PermissionError mods.inspect",
+          "running false load null"])
+
+
 def check_sources(c):
     loader = (ROOT / "host/modapi/loader.c").read_text(encoding="utf-8")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
@@ -435,7 +504,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-together-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_exports, check_workers, check_net, check_net_grants, check_game_data, check_registries):
+            for check in (check_exports, check_workers, check_net, check_net_grants, check_game_data, check_registries,
+                          check_system_lib):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:

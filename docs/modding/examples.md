@@ -11,8 +11,8 @@ packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-
 rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
-save-tally, rupee-rain, item-tracker, check-gift, turbo-remap, photo-mode, damage-tuner, enemy-hud, enemy-names, minimap
-and sepia-photo are plain JavaScript (each a mod with no build), link-hud is TSX
+save-tally, rupee-rain, item-tracker, check-gift, seven-rupee, turbo-remap, photo-mode, damage-tuner, enemy-hud,
+enemy-names, minimap and sepia-photo are plain JavaScript (each a mod with no build), link-hud is TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
 JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
 
@@ -41,6 +41,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [rupee-alarm](../../modapi/examples/rupee-alarm) | [Declared settings](settings.md) of every type, read with `longshot/settings` and heard with `changed` (typed by `longshot-mod types`), an optional permission asked for with `permissions.request` and awaited, timers in real time (`time.every`) and game time (`game.after`), and `dev.keep` across a [hot reload](dev.md) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-alarm` |
 | [echo-client](../../modapi/examples/echo-client) | [The network](net.md): a server declared in `"net"` (the permission `net:wss://echo.example.org`), `connect()` and a `Socket`'s `message` and `closed`, waiting longer before each new try, a refused permission never retried, a `LimitError` for a line over 1 MiB; tests against the fake game's `game.net.server(origin)` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/echo-client` |
 | [worker-sum](../../modapi/examples/worker-sum) | [Workers](workers.md): `start()` of `longshot/worker`, messages both ways, a throw in the worker heard as `error`, the worker's log lines its mod's | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/worker-sum` |
+| [seven-rupee](../../modapi/examples/seven-rupee) | Adding to the game ([Content](content.md)): a content module declaring a new item (a copy of the blue rupee, worth seven, in the purple frame, named in three languages), a new actor (a pot) placed in Kokiri Forest to drop it, and `grant(":Rupee7", { key })` by the item's id; its tests read `game.content`'s names and files | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/seven-rupee` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [damage-tuner](../../modapi/examples/damage-tuner) | [Data rules](rules.md): `damageTaken.add` and `damageDealt.add` with a scale, a cap and a `where` (`sourceKind`, `damage`), `Rule` handles removed and put back when a declared setting changes (`useSetting`, with its default on a build without mods' settings), rules reaching the game at the frame's end and going with the mod | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-tuner` |
 | [enemy-hud](../../modapi/examples/enemy-hud) | [Actors](actors.md): `list()` read in `useGame` with an equality of its own, an actor's `key` as a list's key, `died` counted once, and a filtered event (`spawned.on(fn, { type })`), on a HUD | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-hud` |
@@ -70,9 +71,9 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
 - **The spec's other permissions.** API 0.1 has `state.read`, `storage` (save-tally), `state.write` (rupee-rain,
-  damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `input.read`, `input.write` (turbo-remap),
-  `camera.write` (photo-mode), `actors.read` (enemy-hud), `actors.write` (pack-heal, spin-lift), the UI's, and the network's
-  `net:<origin>` (echo-client), `net:*` and `net.lan`.
+  damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `content.add` (seven-rupee), `input.read`,
+  `input.write` (turbo-remap), `camera.write` (photo-mode), `actors.read` (enemy-hud), `actors.write` (pack-heal,
+  spin-lift), the UI's, and the network's `net:<origin>` (echo-client), `net:*` and `net.lan`.
 - **Labels drawn inside the world.** enemy-names puts a `World` label over each enemy, drawn over the picture and hidden
   when its point is behind the scene (`occlude`, [World](ui.md#world-labels-over-the-world)); one cut by a wall's edge,
   drawn in the scene itself, waits for the world layer.

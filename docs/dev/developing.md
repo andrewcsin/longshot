@@ -115,8 +115,9 @@ commit:
 python -I scripts/dev.py update --game <folder>     # once: names the folder (remembered), and builds it
 python -I scripts/dev.py update                     # later: builds again only when main moved
 python -I scripts/dev.py update --pick 1874,1880    # your folder's commit plus only those merged pull requests
+python -I scripts/dev.py update --with 1913,1925    # open pull requests merged on top, to try them before they land
 python -I scripts/dev.py update --logs              # its logs, crash records and settings in one zip, for a report
-python -I scripts/dev.py update --gui               # all of it in a window: the merged PRs to tick, the build log
+python -I scripts/dev.py update --gui               # all of it in a window: merged and open PRs to tick, searchable
 ```
 
 - **What it builds:** main's newest commit, from a worktree of its own (`update/tree` in your development folder): your
@@ -133,6 +134,9 @@ python -I scripts/dev.py update --gui               # all of it in a window: the
 - **Picking:** `--pick` (or unticking pull requests in the window) builds the folder's commit with only the picked
   pull requests merged since, cherry-picked in their order. One that needs a pull request you left out is refused and
   named; pick that too, or update to everything.
+- **Open pull requests:** `--with` (or ticking them in the window) merges each one's head onto the build, after the
+  main commit or your picks; one that conflicts is refused and named before your folder is touched. The list comes from
+  the forge without signing in. An update without `--with` leaves out the open ones your build had, and says so.
 - **Logs:** `--logs` zips `logs/`, `bug-reports/` (never `bug-reports/local-only/`: its minidumps hold game and private
   data), the settings files and the last build's log into `update/logs/`. Logs can name your user folder: read them
   before you share them.

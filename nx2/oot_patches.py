@@ -1250,11 +1250,12 @@ def patch_cloth_solve(s):
 
 
 # The game's effect and sound trigger routines that host/oot_fxtriggers.c answers natively, bit for bit
-# (HOS_NATIVE_FXTRIGGERS, off by default; host/fxt_kernels.c): the effect link's "set the emitter's matrix" (0x8012ba70,
-# a leaf that only computes). Each gets a gate first in its lifted function: hos_fxt_on_<addr> is 1 until the first call
+# (HOS_NATIVE_FXTRIGGERS, off by default; host/fxt_kernels.c): the effect link's "set the emitter's matrix" (0x8012ba70)
+# and the per-sound update's "angle against an axis as a fraction between two limits" (0x806fe5f0), both leaves that
+# only compute. Each gets a gate first in its lifted function: hos_fxt_on_<addr> is 1 until the first call
 # has read the switch, then 0 unless it is on (one load and an untaken branch when off); hos_fxt_<addr>(c, f_<addr>)
 # returns 1 when it answered.
-FXT_GATES = ("8012ba70",)
+FXT_GATES = ("8012ba70", "806fe5f0")
 FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
 FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *c, A64Fn lifted);\n"

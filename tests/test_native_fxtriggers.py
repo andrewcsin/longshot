@@ -826,8 +826,8 @@ def main():
         g = oot_patches.FXT_GATE % ((addr,) * 3)
         assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_%s's first statement" % addr
         assert out.count(oot_patches.FXT_DECL % (addr, addr)) == 1
-    between = out[out.index("void f_8012bbd0("):out.index("void f_806fe5f0(")]
-    assert "hos_fxt_" not in between and "hos_fxt_" not in out[out.index("void f_806feb40("):], "another function was gated"
+    between = out[out.index("void f_8012bbd0(Ctx *__restrict A64_NOESC c) {"):out.index("void f_806fe5f0(Ctx *__restrict A64_NOESC c) {")]
+    assert "hos_fxt_" not in between and "hos_fxt_" not in out[out.index("void f_806feb40(Ctx *__restrict A64_NOESC c) {"):], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and counts2["fxtriggers gates"] == 2, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)

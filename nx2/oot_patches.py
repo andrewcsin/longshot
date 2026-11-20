@@ -1266,7 +1266,8 @@ REVERB_DECL = ("extern volatile int hos_reverb_on_%s;\n"
                "void f_8372af30(Ctx *__restrict A64_NOESC c);\n")
 FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
-FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *c, A64Fn lifted);\n"
+FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
+FXT_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the effect and reverb gates' own function: split_giants.py's pieces)
 
 
 def patch_fxtriggers(source):
@@ -1284,7 +1285,7 @@ def patch_fxtriggers(source):
             if gate in out:   # (made before: a lift patched again)
                 continue
             at = start + len(head)
-            out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + decl_text % (addr, addr), 1)
+            out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + decl_text % (addr, addr) + FXT_FWD % addr, 1)
     return (out, found) if found else None
 
 

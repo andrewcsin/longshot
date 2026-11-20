@@ -28,7 +28,6 @@ checked locally, not here (longshot-dev notes of the fxtriggers session).
 """
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -657,7 +656,7 @@ def main():
     g = oot_patches.REVERB_GATE % (("8372a5a0",) * 3)
     assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_8372a5a0's first statement"
     assert out.count(oot_patches.REVERB_DECL % ("8372a5a0", "8372a5a0")) == 1
-    assert "hos_reverb_" not in out[out.rindex("void f_8372af30("):], "another function was gated"
+    assert "hos_reverb_" not in out[out.index("void f_8372af30(Ctx *__restrict A64_NOESC c) {"):], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and counts2["fxtriggers gates"] == 1, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)

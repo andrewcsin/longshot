@@ -14,7 +14,7 @@ delivers the events at the frame event, calls the mods' requestFlush functions a
 builds the snapshot after the reap, the host table gives the renderer
 modui_host_snapshot and modui_host_post in MkwVkHost's last two places at version 38, the snapshot's one relaxed load with
 nothing new, and the renderer's hooks: its tick before the menu reads keys, nothing drawn and no ImGui frame for it while
-no mod shows anything, the game's input held back while a mod window has the focus, the menu's text input left to a mod's
+no mod shows anything, a World root's drawing drawing its children (its label), the game's input held back while a mod window has the focus, the menu's text input left to a mod's
 field while it has the keyboard; and the window model: a window takes the focus only when its mod asks (the host's default
 and the renderer's opening), the mouse let go for the menu and the mod windows from one place (menu_tick, never
 modui_tick), a click tested against every window drawn (its close box closing it with or without the focus, one outside
@@ -152,6 +152,14 @@ def source_checks():
     shown = block(modui, "bool modui_shown() {")
     check(shown[shown.index("{") + 1:].lstrip().startswith("if (!snap) return false;"),
           "gpu/vk/vk_modui.cpp: modui_shown does more than a pointer check with no snapshot")
+    # a World root is a container (modui_layout.cpp leaf() leaves it out): drawing it draws its children, the label over
+    # its point. Grouped with the leaves that draw nothing, it showed no label over any enemy (enemy-names' first run)
+    draw = block(modui, "void draw_node(Draw& d, int node, ImU32 ink, bool bare) {")
+    check("case MKWVK_UI_WORLD:" in draw, "gpu/vk/vk_modui.cpp: draw_node names no branch for a World root")
+    world = draw[draw.index("case MKWVK_UI_WORLD:"):]
+    world = world[:world.index("break;")]
+    check("draw_children(d, node," in world,
+          "gpu/vk/vk_modui.cpp: draw_node draws nothing of a World root: its label (its children) is never shown")
     replay = read("gpu/vk/vk_replay.cpp")
     check("id == 1 ? menu_is_open() || modui_captures_input() :" in replay,
           "gpu/vk/vk_replay.cpp: option 1 does not hold the game's input back while a mod window has the focus")

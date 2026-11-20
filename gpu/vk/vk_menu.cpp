@@ -211,9 +211,14 @@ constexpr const char* kMicLevelHelp =
     "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
     "At 100% gain they match. Increasing gain also raises noise and can clip the signal.";
 namespace dm = display_modes;
+Out output_preview_target{};
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool row_fixed(const int* value) {
+    // Output and the settings that can change its shape or invalidate the preview path wait for the trial.
+    if (output_preview_target.w && (value == &opts.output_res || value == &opts.ultrawide ||
+        value == &opts.handheld || value == &opts.preset || value == &opts.vsync || value == &opts.framegen ||
+        value == &opts.hdr || value == &opts.reflex || value == &opts.dlss)) return true;
     return module_locked(value) || (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
            (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI"));   // (host/hos_wide_ui.c's, first)
@@ -847,7 +852,6 @@ std::string restart_list(const char* last) {
     return mr::names(tr_names(), restart_state.n, restart_pending(), ", ", last);
 }
 int ask_sel = 0;   // (the safe answer is first in both confirmation dialogs)
-Out output_preview_target{};
 int output_preview_countdown{};
 std::mutex options_save_mu;
 
@@ -1399,6 +1403,10 @@ bool size_text(const char* t, unsigned* w, unsigned* h) {
 /// Enter on Custom output size: the Output resolution row on the size typed (one it offers, or the player's own), or, emptied,
 /// none of the player's own; saved. nullptr when taken, else why not
 const char* output_field_apply() {
+    if (output_preview_target.w) {
+        output_field_show();
+        return nullptr;
+    }
     unsigned w = 0, h = 0;
     if (output_field.len) {
         if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
@@ -4136,6 +4144,28 @@ int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
+// The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
+void menu_output_rebuilt(uint32_t width, uint32_t height) {
+    std::lock_guard lk(menu_mu);
+    const Out saved_custom = custom_output;
+    output_started = output_choice_of(width, height);
+    if (output_started == custom_index() && (saved_custom.w != width || saved_custom.h != height)) {
+        output_extras.push_back({width, height});
+        custom_output = saved_custom;
+        output_started = last_choice();
+    }
+    for (Row& r : rows) {
+        if (r.value != &opts.output_res) continue;
+        r.hi = last_choice();
+        const int slot = restart_slot_of(r);
+        const int running = (int)(width << 16 | height);
+        restart_state.restart_value(slot, running);
+        if (restart_changed(r)) restart_state.later = false;
+        break;
+    }
+    menu_refresh = true;
+}
+
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
     present_sizes.store(c(picture_w) << 48 | c(picture_h) << 32 | c(window_w) << 16 | c(window_h), std::memory_order_relaxed);
@@ -4406,9 +4436,6 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     Row& r = rows[i];
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
     const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
-    if (output_preview_target.w && (r.value == &opts.output_res || r.value == &opts.vsync ||
-        r.value == &opts.framegen || r.value == &opts.hdr || r.value == &opts.reflex || r.value == &opts.dlss))
-        return bridge_fill(i, out), -1;
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
         // (a size of another shape: the Aspect ratio moves to it first, as a player would, which takes the Output resolution

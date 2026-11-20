@@ -5135,6 +5135,7 @@ static std::mutex output_trial_mu;
 static std::atomic<uint64_t> output_trial_generation;
 static std::atomic<uint64_t> output_kept_generation;
 static std::atomic<bool> output_preview_path;
+static std::atomic<bool> output_preview_rebuilt;
 static uint64_t output_trial_sequence;
 static TrialClock::time_point output_preview_queued_until;
 static bool output_preview_activated;
@@ -5178,6 +5179,7 @@ static int output_trial_phase(uint64_t serial, int cancel) {
     const auto& trial = output_trial;
     if (!trial.request.generation || trial.request.targets[0].serial != serial) return OUTPUT_TRIAL_EXPIRED;
     if (cancel) {
+        if (trial.kept && trial.request.from_menu) output_preview_rebuilt.store(true, std::memory_order_release);
         released = clear_output_trial();
         return OUTPUT_TRIAL_EXPIRED;
     }
@@ -6213,6 +6215,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                  // made ones: the start-up screen (no src) is drawn at the window's own size, which made the row read "Not
                  // needed" while the game's output was another size; until the first frame the size is not known: needed)
         const bool cropped = crop && crop[2] > 0 && crop[3] > 0;
+        if (!trial.native_generation && output_preview_rebuilt.load(std::memory_order_acquire)) {
+            output_preview_rebuilt.store(false, std::memory_order_relaxed);
+            menu_output_rebuilt(sw, sh);
+        }
         menu_note_present_sizes(cropped ? (uint32_t)crop[2] : sw, cropped ? (uint32_t)crop[3] : sh, dev.swap_extent.width,
                                 dev.swap_extent.height);
     }

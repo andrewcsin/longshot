@@ -145,8 +145,9 @@ static int set_item_key(Ctx *c, uint64_t screen, const char *key) {
     peek(screen + 840, &mode, 4);
     const size_t n = strlen(key);
     A64Fn fn = a64_lookup(0x833fda00ULL);
-    if (!fn || !buf || buf + n + 1 > HOS_GUEST_SPACE || room <= (int32_t)n || mode != 0) return 0;
-    memcpy(GP(buf), key, n + 1);
+    void *to = buf ? hos_guest_range(buf, n + 1) : NULL;   /* (longshot: buf + n + 1 wrapped for a buf near 2^64) */
+    if (!fn || !to || room <= (int32_t)n || mode != 0) return 0;
+    memcpy(to, key, n + 1);
     const Ctx saved = *c;
     c->x[0] = screen, c->x[1] = screen + 760, c->x[30] = 0;
     fn(c);
@@ -821,7 +822,7 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
 }
 #else
 void hos_input_clear_toggles(void);
-/* The pause page's focus hook also runs on Linux, even without mouse menu navigation. */
+/* Every menu screen's pane-focus hook runs on Linux too, without mouse menu navigation. */
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c, (void)screen, (void)pane, (void)lr;
     hos_input_clear_toggles();

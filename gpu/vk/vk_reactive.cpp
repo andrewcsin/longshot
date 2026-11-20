@@ -2,9 +2,7 @@
 // at the upscale with what its target holds then (shaders/reactive_mask.comp). See vk_reactive.h.
 //
 // One copy is kept, the last made: the draws after it are the scene's last run of transparent ones (reactive_policy.h).
-// The copy and the mask are recorded in the frame's order, so with the parallel replay (RX_VK_PARALLEL), where a frame is
-// recorded in pieces at once, what this file remembers of the copy may be a piece ahead or behind: the mask is then of
-// another copy of the same target, or left out for a frame, never of another image.
+// The copy and the mask are recorded in the frame's order.
 #include "vk_reactive.h"
 
 #include <algorithm>
@@ -17,6 +15,7 @@
 #include "vk_texture.h"
 #include "vk_temporal.h"
 
+#include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/reactive_mask_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -149,7 +148,8 @@ bool make_pipeline() {
     pi.setLayoutCount = 1, pi.pSetLayouts = &s.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &s.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof REACTIVE_MASK_COMP_SPV, mi.pCode = REACTIVE_MASK_COMP_SPV;
+    const auto spv = BUILTIN_SPV(REACTIVE_MASK_COMP_SPV);
+    mi.codeSize = spv.size, mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r;
     {

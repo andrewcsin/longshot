@@ -4,73 +4,74 @@ sampling the game's memory and the system's, and write what it saw. For a report
 and the swap fills" (or for a change that should move it): one command, and numbers that two PCs, or two builds, can
 compare.
 
-    python -I scripts/memtour.py GAME_DIR --save SAVE_FOLDER [--slot NN] [--out DIR]
+    python -I scripts/memtour.py GAME_DIR (--save SAVE_FOLDER [--slot NN] | --repo-save NAME) [--out DIR]
         [--dests 13,1,2,3,0,7,9,11 | all] [--dwell 40] [--laps 1] [--settle 20] [--interval 2]
         [--env NAME=VALUE ...] [--exe FILE] [--image FILE --romfs DIR] [--wrapper '["admission", "command"]']
 
-It uses `scripts/longshot_ctl.py` (docs/control.md): `launch --profile test` (headless, a copy of the save, the game
+It uses the control bridge's client, `scripts/longshot_bridge.py` (docs/dev/reference/control-bridge.md): a run with
+the test profile, as `longshot_ctl.py launch --profile test` (headless, a copy of the save, the game
 folder's own options), A pressed until the save is loaded, the OoT debug teleport to each destination (`longshot_ctl.py
 teleport` lists them; `all` takes every one) with a walk and camera swings for DWELL seconds in each, and a clean quit.
 A first start prepares shaders before the first frame: give it `--launch-timeout`, or run the game once first.
 
-Written to OUT (default `work/memtour-<time>`, a new folder):
+Written to OUT (default `runs/memtour-<time>` in the development folder, `dev.py paths runs`; a new folder):
     mem.csv      one row every INTERVAL seconds: the game's RssAnon, RssShmem, swap (anonymous and shared), the sum
-                 `game_total` (resident + swapped, file pages left out: they can be dropped), MemAvailable, swap in use
+                 `game_total` (resident + swapped, file pages left out: they can be dropped), MemAvailable, swap in use;
+                 then the renderer's newest `vk: budget:` line of the run's log (every 600 presents, gpu/vk/mem_account.h):
+                 the VRAM its pools hold, the driver's allowance and count and what no pool reports, the RAM they hold,
+                 the process's private memory, and a column for each pool (MB; empty until the first line, and
+                 `vram_unaccounted` empty where the driver gives no count)
     marks.csv    the tour's events with wall times (in_play, each teleport, arrival, dwell)
     summary.md   the peaks and each area's peak, end value and lowest MemAvailable
     run/         the control run's folder (manifest, log.txt, shots/)
 
-On Windows mem.csv has other columns (WIN_COLUMNS): the game's commit charge (`private`, what counts against RAM plus
-the page file) split by where it is in the game's address space, from VirtualQueryEx: `guest` (the guest window's
-committed pages), `write_combined` (committed private memory mapped write-combined: on NVIDIA every device-local
-allocation, the VRAM blocks, is charged to the process this way, using no RAM) and `other` (the rest: the host's and the
-driver's heaps), with the working set, the system's commit and its limit, and the RAM available.
+On Windows mem.csv's memory columns are others (WIN_COLUMNS), with the same budget columns after them: the game's
+commit charge (`private`, what counts against RAM plus the page file) split by where it is in the game's address
+space, from VirtualQueryEx: `guest` (the guest window's committed pages), `write_combined` (committed private memory
+mapped write-combined: on NVIDIA every device-local allocation, the VRAM blocks, is charged to the process this way,
+using no RAM) and `other` (the rest: the host's and the driver's heaps), with the working set, the system's commit and
+its limit, and the RAM available. `--image` and `--romfs` run it on a development build that has no image beside it.
 
-Linux and Windows. The numbers are observations of one run: a change is shown by runs in turn, on the same
+Linux (/proc) and Windows. The numbers are observations of one run: a change is shown by runs in turn, on the same
 PC, the same scene and the same settings, not by one run each way. Standard library only."""
 import argparse
 import csv
-import importlib.util
 import json
 import os
+import re
 import sys
 import threading
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import longshot_bridge  # noqa: E402
+from tours.memory import proc_mb  # noqa: E402
+
 DEFAULT_DESTS = "13,1,2,3,0,7,9,11"
+# (the renderer's pools by the ledger they can be in, as gpu/vk/vk_texture.cpp and vk_memory.cpp register them:
+# tests/test_mem_account.py checks that every registered name is here)
+BUDGET_VRAM = ["textures", "sparse textures", "target pool", "dead images", "dead buffers", "other images", "blocks free",
+               "mirrors", "shadows", "staging", "captures", "capture spares", "imports", "retired imports", "other buffers"]
+BUDGET_RAM = ["imports", "retired imports", "retired records", "captures", "capture spares", "capture staging spares",
+              "capture table", "staging", "textures in RAM", "target pool", "dead images", "dead buffers", "other images",
+              "other buffers"]
+BUDGET_COLUMNS = (["vram_sum", "vram_allowed", "vram_driver", "vram_unaccounted"]
+                  + ["vram_" + n.replace(" ", "_") for n in BUDGET_VRAM] + ["vram_others", "ram_sum", "ram_private"]
+                  + ["ram_" + n.replace(" ", "_") for n in BUDGET_RAM] + ["ram_others"])
 COLUMNS = ["t", "wall", "pid", "rss", "anon", "shmem", "file", "vmswap", "swap_all", "shmem_swapped", "game_total",
-           "memavail", "swapused", "sys_shmem"]
-
-
-def load_ctl(path=None):
-    spec = importlib.util.spec_from_file_location("longshot_ctl", path or HERE / "longshot_ctl.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-def kv_mb(path, keys):
-    """{key: MB} for the `Key:   N kB` lines of a /proc file, or None when it can't be read (the process went away)"""
-    out = {}
-    try:
-        with open(path) as f:
-            for line in f:
-                k, _, v = line.partition(":")
-                if k in keys:
-                    out[k] = int(v.split()[0]) // 1024
-    except (OSError, ValueError, IndexError):
-        return None
-    return out
+           "memavail", "swapused", "sys_shmem"] + BUDGET_COLUMNS
+# ("unaccounted n/a": the driver gives no count of its own, so there is nothing to take the sum from: an empty cell)
+BUDGET_LINE = re.compile(r"vk: budget: VRAM (\d+) of (\d+) MB \((\d+) MB by the driver, (?:(-?\d+) MB unaccounted|unaccounted "
+                         r"n/a)\): (.*); RAM (\d+) MB \(the process's private memory (\d+) MB\): (.*)$")
 
 
 def sample(pid, proc="/proc"):
     """One row of memory numbers (MB) for process `pid`, or None. game_total = RssAnon + RssShmem + smaps Swap: what the
     game holds in RAM and in swap, shared memory included (VmSwap counts only the anonymous swap entries)."""
-    st = kv_mb(f"{proc}/{pid}/status", ("VmRSS", "RssAnon", "RssShmem", "RssFile", "VmSwap"))
-    sm = kv_mb(f"{proc}/{pid}/smaps_rollup", ("Swap",))
-    mi = kv_mb(f"{proc}/meminfo", ("MemAvailable", "SwapTotal", "SwapFree", "Shmem"))
+    st = proc_mb(f"{proc}/{pid}/status", ("VmRSS", "RssAnon", "RssShmem", "RssFile", "VmSwap"))
+    sm = proc_mb(f"{proc}/{pid}/smaps_rollup", ("Swap",))
+    mi = proc_mb(f"{proc}/meminfo", ("MemAvailable", "SwapTotal", "SwapFree", "Shmem"))
     if not st or sm is None or not mi or "RssAnon" not in st or "MemAvailable" not in mi:
         return None
     swap_all, vmswap = sm.get("Swap", 0), st.get("VmSwap", 0)
@@ -80,8 +81,26 @@ def sample(pid, proc="/proc"):
                 swapused=mi.get("SwapTotal", 0) - mi.get("SwapFree", 0), sys_shmem=mi.get("Shmem", 0))
 
 
+def parse_budget(line):
+    """{column: MB} for a log line with the renderer's `vk: budget:` in it (every BUDGET_COLUMNS key), or None. A pool
+    the line leaves out holds nothing: 0. A pool this script has no column for is added to its ledger's others."""
+    m = BUDGET_LINE.search(line.rstrip("\r\n"))
+    if not m:
+        return None
+    out = dict.fromkeys(BUDGET_COLUMNS, 0)
+    out.update(vram_sum=int(m[1]), vram_allowed=int(m[2]), vram_driver=int(m[3]),
+               vram_unaccounted="" if m[4] is None else int(m[4]), ram_sum=int(m[6]), ram_private=int(m[7]))
+    for ledger, known, pools in (("vram_", BUDGET_VRAM, m[5]), ("ram_", BUDGET_RAM, m[8])):
+        for item in pools.split(", "):
+            name, _, mb = item.rpartition(" ")
+            if not name or not mb.isdigit():   # ("none", or a list the log cut short)
+                continue
+            out[ledger + (name.replace(" ", "_") if name in known else "others")] += int(mb)
+    return out
+
+# (Windows' rows: the commit charge split by where it is, then the same budget columns from the log)
 WIN_COLUMNS = ["t", "wall", "pid", "private", "working_set", "guest", "write_combined", "other", "commit", "commit_limit",
-               "ram_avail"]
+               "ram_avail"] + BUDGET_COLUMNS
 GUEST_BASE = 0x100000000000   # (A64_HOST_BASE, third_party/a64-kit/rt/a64.h: the guest window's reservation)
 MEM_COMMIT, MEM_PRIVATE, PAGE_WRITECOMBINE = 0x1000, 0x20000, 0x400
 
@@ -174,7 +193,8 @@ def win_api():
 
 
 def win_sample(pid, api=None):
-    """One WIN_COLUMNS row (MB) for process `pid` on Windows, or None when it is gone. `api`: win_api()'s three"""
+    """One row of WIN_COLUMNS' memory numbers (MB) for process `pid` on Windows, or None when it is gone. `api`:
+    win_api()'s three"""
     regions, counters, system = api or win_api()
     c = counters(pid)
     r = regions(pid) if c else None
@@ -185,13 +205,42 @@ def win_sample(pid, api=None):
                 ram_avail=s[2])
 
 
-class Sampler(threading.Thread):
-    """Writes a row to `path` every `interval` seconds until stopped or the process is gone. Linux reads `proc`; on
-    Windows (`windows`, the default there) the rows are win_sample's, WIN_COLUMNS, and `api` stands in for win_api()"""
+class BudgetLog:
+    """The newest `vk: budget:` line of a log that is still being written: newest() reads what was added since the
+    last call and returns parse_budget's columns for the last such line so far ({} before the first, or with no log)"""
 
-    def __init__(self, pid, path, interval=2.0, proc="/proc", windows=None, api=None):
+    def __init__(self, path):
+        self.path, self.at, self.rest, self.last = path, 0, b"", {}
+
+    def newest(self):
+        if not self.path:
+            return self.last
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.at)
+                data = self.rest + f.read()
+                self.at = f.tell()
+        except OSError:
+            return self.last
+        lines = data.split(b"\n")
+        self.rest = lines.pop()   # (a line still being written: read whole at the next call)
+        for line in reversed(lines):   # (the pools' line, not the arbiter's "vk: budget: gave back ..." ones)
+            row = parse_budget(line.decode("utf-8", "replace")) if b"vk: budget: VRAM" in line else None
+            if row:
+                self.last = row
+                break
+        return self.last
+
+
+class Sampler(threading.Thread):
+    """Writes a row to `path` every `interval` seconds until stopped or the process is gone. `log`: the game's log,
+    for the budget columns (none: they stay empty). Linux reads `proc`; on Windows (`windows`, the default there) the
+    rows are win_sample's, WIN_COLUMNS, and `api` stands in for win_api()"""
+
+    def __init__(self, pid, path, interval=2.0, proc="/proc", log=None, windows=None, api=None):
         super().__init__(daemon=True)
         self.pid, self.path, self.interval, self.proc = pid, path, interval, proc
+        self.budget = BudgetLog(log)
         self.windows = os.name == "nt" if windows is None else windows
         self.api = api
         self.columns = WIN_COLUMNS if self.windows else COLUMNS
@@ -218,7 +267,8 @@ class Sampler(threading.Thread):
                     break
                 if row:
                     row.update(t=round(now - t0, 1), wall=round(now, 1))
-                    w.writerow([row[c] for c in self.columns])
+                    row.update(self.budget.newest())
+                    w.writerow([row.get(c, "") for c in self.columns])
                 self.stop_event.wait(max(0.0, self.interval - (time.time() - now)))
 
     def stop(self):
@@ -251,7 +301,7 @@ WALK = [("L", 0, 1, 150), ("R", 0.6, 0, 60), ("L", 0.7, 0.7, 120), ("R", -0.6, 0
 
 
 class Tour:
-    """The tour itself, against a control bridge `b` (longshot_ctl.Bridge or anything with its request()) and the
+    """The tour itself, against a control bridge `b` (longshot_bridge.Bridge or anything with its request()) and the
     client module `ctl` (for Failed and check)"""
 
     def __init__(self, ctl, b, mark, clock=time.time, sleep=time.sleep):
@@ -296,6 +346,12 @@ class Tour:
                 r = self.request("teleport", to=d, timeout=15)
             except self.ctl.Failed as e:
                 self.mark("teleport_error", f"{d} {e}")
+                if "event is playing" in str(e):
+                    # a text box (the owl, a first visit's words) waits for A, not for time
+                    try:
+                        self.request("press", buttons="A", frames=8, timeout=30)
+                    except self.ctl.Failed as pe:
+                        self.mark("input_error", pe)
                 self.sleep(3)
                 continue
             if r.get("sent"):
@@ -329,7 +385,8 @@ class Tour:
 
 def read_rows(path):
     with open(path, newline="") as f:
-        return [{k: float(v) for k, v in r.items()} for r in csv.DictReader(f)]
+        # (an empty cell: a budget column before the renderer's first line, or with no log)
+        return [{k: float(v) if v != "" else float("nan") for k, v in r.items()} for r in csv.DictReader(f)]
 
 
 def areas(marks):
@@ -375,7 +432,6 @@ def summarize(rows, marks, header=""):
                        f"{min(col('memavail', rs)):,.0f} | {max(col('swapused', rs)):,.0f} |")
     return "\n".join(out) + "\n"
 
-
 def summarize_windows(rows, marks, header=""):
     """summarize for Windows' rows (WIN_COLUMNS): the commit charge and its parts, the working set, the system's commit"""
     col = lambda k, rs=rows: [r[k] for r in rs]
@@ -409,9 +465,11 @@ def summarize_windows(rows, marks, header=""):
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("game_dir")
-    ap.add_argument("--save", required=True, help="a save folder: a copy is the run's save, the source is only read")
+    where = ap.add_mutually_exclusive_group(required=True)
+    where.add_argument("--save", help="a save folder: a copy is the run's save, the source is only read")
+    where.add_argument("--repo-save", help="a repository save (assets/saves/NAME, longshot_ctl.py saves --repo) instead")
     ap.add_argument("--slot")
-    ap.add_argument("--out", help="a new or empty folder (default work/memtour-<time>)")
+    ap.add_argument("--out", help="a new or empty folder (default runs/memtour-<time> in the development folder)")
     ap.add_argument("--dests", default=DEFAULT_DESTS, help="teleport indices, comma separated, or all")
     ap.add_argument("--dwell", type=float, default=40, help="seconds in each area")
     ap.add_argument("--laps", type=int, default=1)
@@ -419,7 +477,7 @@ def parse(argv):
     ap.add_argument("--interval", type=float, default=2.0, help="seconds between memory samples")
     ap.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--exe")
-    ap.add_argument("--image", help="the game image, for a development build (work/sa/build) that has none beside it")
+    ap.add_argument("--image", help="the game image, for a development build that has none beside it")
     ap.add_argument("--romfs", help="the romfs folder, with --image")
     ap.add_argument("--wrapper", help="a JSON array: an admission command the game starts behind")
     ap.add_argument("--launch-timeout", type=float, default=900)
@@ -435,7 +493,6 @@ def main(argv=None):
         print("memtour: memory is sampled from /proc on Linux and with VirtualQueryEx on Windows: neither here",
               file=sys.stderr)
         return 2
-    ctl = load_ctl()
     env = {}
     for kv in a.env:
         k, sep, v = kv.partition("=")
@@ -443,7 +500,7 @@ def main(argv=None):
             print("memtour: --env NAME=VALUE", file=sys.stderr)
             return 2
         env[k] = v
-    out = Path(a.out or "work/memtour-" + time.strftime("%Y%m%d-%H%M%S")).absolute()
+    out = Path(a.out or longshot_bridge.dev_home() / "runs" / ("memtour-" + time.strftime("%Y%m%d-%H%M%S"))).absolute()
     if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         print(f"memtour: {out} is not a new or empty folder", file=sys.stderr)
         return 2
@@ -452,17 +509,18 @@ def main(argv=None):
     mark = Marks(out / "marks.csv")
     code = 0
     try:
-        session = ctl.start_session(a.game_dir, run=str(out / "run"), exe=a.exe, image=a.image, romfs=a.romfs, save=a.save, slot=a.slot,
-                                    profile="test", env=env, timeout=a.launch_timeout,
+        session = longshot_bridge.start_session(a.game_dir, run=str(out / "run"), exe=a.exe, image=a.image, romfs=a.romfs, save=a.save,
+                                    slot=a.slot,
+                                    repo_save=a.repo_save, profile="test", env=env, timeout=a.launch_timeout,
                                     wrapper=json.loads(a.wrapper) if a.wrapper else None)
         info = session.info()
         mark("started", f'pid {info["pid"]}')
-        sampler = Sampler(info["pid"], out / "mem.csv", a.interval)
+        sampler = Sampler(info["pid"], out / "mem.csv", a.interval, log=info.get("log"))
         sampler.start()
-        bridge = ctl.Bridge(info["socket"], 10)
-        tour = Tour(ctl, bridge, mark)
+        bridge = longshot_bridge.Bridge(info["socket"], 10)
+        tour = Tour(longshot_bridge, bridge, mark)
         tour.run(tour.destinations(a.dests), a.dwell, a.laps, a.settle)
-    except ctl.Failed as e:
+    except longshot_bridge.Failed as e:
         mark("error", e)
         print(f"memtour: {e}", file=sys.stderr)
         code = e.code if isinstance(e.code, int) and e.code else 1
@@ -480,7 +538,7 @@ def main(argv=None):
         mark.close()
         if bridge:
             bridge.close()
-    header = f"# Memory tour of {a.game_dir}\n\nsave {a.save}, dests {a.dests}, dwell {a.dwell} s, laps {a.laps}, " \
+    header = f"# Memory tour of {a.game_dir}\n\nsave {a.save or 'repo ' + a.repo_save}, dests {a.dests}, dwell {a.dwell} s, laps {a.laps}, " \
              f"settle {a.settle} s, env {env or '-'}, {time.strftime('%Y-%m-%d %H:%M')}"
     if (out / "mem.csv").is_file():
         text = summarize(read_rows(out / "mem.csv"), mark.rows, header)

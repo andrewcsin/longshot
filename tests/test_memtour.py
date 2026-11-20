@@ -1,7 +1,8 @@
-"""scripts/memtour.py without a game: the memory sampler against a made-up /proc and against made-up Windows regions
-and counters (the commit split into the guest window, write-combined memory and the rest), the tour against a fake control bridge
-(what it presses, in which order, how it copes with a refused teleport and with a save that never loads), and the summary
-(peaks, and each area's numbers cut out by the tour's marks).
+"""scripts/memtour.py (and the /proc reading it shares with the pipeline tour, scripts/tours/memory.py) without a game:
+the memory sampler against a made-up /proc, the tour against a fake control bridge (what it presses, in which order, how
+it copes with a refused teleport and with a save that never loads), and the summary (peaks, and each area's numbers cut
+out by the tour's marks), and on Windows the sampler against made-up regions and counters
+(the commit charge split into the guest window, write-combined memory and the rest).
 
 python -I -B tests/test_memtour.py
 """
@@ -23,7 +24,7 @@ def load(name):
     return m
 
 
-ctl = load("longshot_ctl")
+ctl = load("longshot_bridge")
 mt = load("memtour")
 
 
@@ -112,17 +113,20 @@ class WindowsSampling(unittest.TestCase):
         r = mt.win_sample(42, FakeWindows().api())
         self.assertEqual(r, dict(pid=42, private=6800, working_set=5100, guest=6000, write_combined=64, other=704,
                                  commit=40000, commit_limit=70000, ram_avail=30000))
-        self.assertEqual(set(r) | {"t", "wall"}, set(mt.WIN_COLUMNS))
+        self.assertEqual(set(r) | {"t", "wall"} | set(mt.BUDGET_COLUMNS), set(mt.WIN_COLUMNS))
 
     def test_a_process_that_is_gone_gives_no_row(self):
         w = FakeWindows()
         w.gone = True
         self.assertIsNone(mt.win_sample(42, w.api()))
 
-    def test_the_sampler_writes_windows_rows_and_stops_with_the_process(self):
+    def test_the_sampler_writes_windows_rows_with_the_budget_and_stops_with_the_process(self):
         w = FakeWindows()
         with tempfile.TemporaryDirectory() as d:
-            s = mt.Sampler(42, Path(d) / "mem.csv", 0.05, windows=True, api=w.api())
+            log = Path(d) / "log.txt"
+            log.write_text("[hos host] vk: budget: VRAM 900 of 9000 MB (1000 MB by the driver, 100 MB unaccounted): "
+                           "textures 800, mirrors 100; RAM 300 MB (the process's private memory 6800 MB): imports 300\n")
+            s = mt.Sampler(42, Path(d) / "mem.csv", 0.05, log=str(log), windows=True, api=w.api())
             s.start()
             time.sleep(0.3)
             w.gone = True
@@ -132,6 +136,7 @@ class WindowsSampling(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 2)
         self.assertEqual(list(rows[0]), mt.WIN_COLUMNS)
         self.assertEqual((rows[0]["guest"], rows[0]["write_combined"]), (6000, 64))
+        self.assertEqual((rows[0]["vram_sum"], rows[0]["vram_textures"], rows[0]["ram_imports"]), (900, 800, 300))
 
     def test_the_summary_names_the_parts(self):
         rows = [dict(t=0, wall=100, pid=1, private=9000, working_set=6000, guest=5000, write_combined=2000, other=2000,
@@ -157,9 +162,9 @@ class WindowsSampling(unittest.TestCase):
 class Bridge:
     """A fake control bridge: replies by command, writes the requests down, and moves a clock the tour reads"""
 
-    def __init__(self, clock, loaded_after=2, refuse=0):
+    def __init__(self, clock, loaded_after=2, refuse=0, event=0):
         self.requests, self.clock, self.presses = [], clock, 0
-        self.loaded_after, self.refuse = loaded_after, refuse
+        self.loaded_after, self.refuse, self.event = loaded_after, refuse, event
 
     def request(self, cmd, **args):
         self.requests.append((cmd, args))
@@ -174,6 +179,9 @@ class Bridge:
         if cmd == "teleport" and args.get("to") is None:
             return {"ok": True, "destinations": [{"index": 0}, {"index": 5}]}
         if cmd == "teleport":
+            if self.event:
+                return {"ok": False, "error": "refused",
+                        "message": "the game refused the teleport: an event is playing (a cutscene, a map change's)"}
             if self.refuse:
                 self.refuse -= 1
                 return {"ok": True, "sent": False, "refused": "busy"}
@@ -222,6 +230,25 @@ class Touring(unittest.TestCase):
         t.run([7], dwell=0, laps=1, settle=0)
         self.assertEqual(sum(e == "teleport_not_sent" for e, _ in marks), 2)
         self.assertEqual(sum(e == "teleport" for e, _ in marks), 1)
+
+    def test_an_event_refusal_presses_a_until_the_text_box_closes(self):
+        class Text(Bridge):
+            def request(self, cmd, **args):
+                if cmd == "press" and self.event:
+                    self.event -= 1
+                return super().request(cmd, **args)
+        clock, marks = Clock(), []
+        b = Text(clock, loaded_after=0, event=2)
+        t = mt.Tour(ctl, b, lambda e, d="": marks.append((e, str(d))), clock, sleep=lambda s: None)
+        t.run([7], dwell=0, laps=1, settle=0)
+        self.assertEqual(sum(e == "teleport_error" for e, _ in marks), 2)
+        self.assertEqual(b.presses, 2)
+        self.assertEqual([d for e, d in marks if e == "teleport"], ["0:7:Map7"])
+
+    def test_a_busy_refusal_presses_nothing(self):
+        t, b, marks = self.tour(loaded_after=0, refuse=2)
+        t.run([7], dwell=0, laps=1, settle=0)
+        self.assertEqual(b.presses, 0)
 
     def test_a_teleport_that_is_always_refused_is_marked_failed_and_skipped(self):
         t, b, marks = self.tour(loaded_after=0, refuse=99)

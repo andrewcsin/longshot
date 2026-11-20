@@ -159,7 +159,7 @@ int main(void) {
     memset(vc_owner, 0, sizeof vc_owner);
     check(vc_free_for(&t) == 1, "the cached core is taken while it is free");
     thread(&other, "holder", 16, 2);
-    vc_owner[1] = &other;   /* the cached core is taken: another free core */
+    vc_owner[1].t = &other;   /* the cached core is taken: another free core */
     check(vc_free_for(&t) == 0, "contention moves the thread to another free core");
     memset(vc_owner, 0, sizeof vc_owner);
 
@@ -167,7 +167,7 @@ int main(void) {
     thread(&t, "force", 16, 2);
     memset(vc_owner, 0, sizeof vc_owner);
     vc_nq = 0;
-    vc_owner[0] = &t;
+    vc_owner[0].t = &t;
     cur = &t;
     t.vc_held = 1, t.vc_kick = 0, t.vc_last = 1, t.ctx.poll = 0;
     vc_note_mask_change(&t);
@@ -231,11 +231,11 @@ int main(void) {
     t.tls_slots[0] = 2;   /* the guest cached core 1 */
     vc_nq = 0;
     memset(vc_owner, 0, sizeof vc_owner);
-    vc_owner[0] = &t;
+    vc_owner[0].t = &t;
     check(vc_allowed(&t) == (1u << hos_thread_core(&t)), "a mask outside the virtual cores stays pinned");
-    vc_owner[0] = &other;
+    vc_owner[0].t = &other;
     check(vc_free_for(&t) == -1, "a pinned out-of-range mask does not float to another core");
-    vc_owner[0] = &t;
+    vc_owner[0].t = &t;
     vc_note_mask_change(&t);
     check(t.vc_kick == 0, "an out-of-range mask change does not queue a move");
     vc_take(&t, 0);
@@ -251,14 +251,14 @@ int main(void) {
     memset(vc_owner, 0, sizeof vc_owner);
     cur = &t;
     hos_vcore_back();
-    check(t.vc_held == 2 && vc_owner[1] == &t && t.tls_slots[0] == 2, "a mask-0 thread takes the core it cached while it is free");
-    check(hos_vcore_away() == 1 && !vc_owner[1], "and gives it up for a block");
-    vc_owner[1] = &other;
+    check(t.vc_held == 2 && vc_holder(1) == &t && t.tls_slots[0] == 2, "a mask-0 thread takes the core it cached while it is free");
+    check(hos_vcore_away() == 1 && !vc_holder(1), "and gives it up for a block");
+    vc_owner[1].t = &other;
     hos_vcore_back();
-    check(t.vc_held == 1 && vc_owner[0] == &t && t.tls_slots[0] == 1,
+    check(t.vc_held == 1 && vc_holder(0) == &t && t.tls_slots[0] == 1,
           "its cached core held by another thread: a free one, and the cell follows the core it holds");
     hos_vcore_away();
-    vc_owner[1] = NULL;
+    vc_owner[1].t = NULL;
 
     /* HOS_VCORE_FAST: a mask change that lands after the take chose its core, and before it took it, sees no core held
        (vc_note_mask_change asks nobody to move); the take reads the mask again after it and asks itself */
@@ -273,7 +273,7 @@ int main(void) {
         check(!wrapper_hook && t.vc_held == 1 && t.vc_kick == 2 && t.ctx.poll == 1,
               "a mask change between a take's choice and its take is not lost: the take asks itself to move");
         hos_vcore_checkpoint();
-        check(t.vc_held == 2 && vc_owner[1] == &t && !vc_owner[0] && t.tls_slots[0] == 2,
+        check(t.vc_held == 2 && vc_holder(1) == &t && !vc_holder(0) && t.tls_slots[0] == 2,
               "and its next checkpoint moves it to the core the new mask allows");
         hos_vcore_away();
     }

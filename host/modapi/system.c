@@ -16,7 +16,8 @@
    player installs, or copies in, passing for one of Longshot's own.
 
    Paths are UTF-8 (the W functions on Windows). Runs on host/mods.c's thread at the start (modrt_system_scan), and on the main thread at a start (modrt_system_verify).
-   With no mod of the player's and no system mod that loads without one ("always"), nothing here reads a file. */
+   With no mod of the player's and no system mod that loads without one ("always", or the Discord status's "with-presence"
+   while HOS_DISCORD lets it run), nothing here reads a file. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -31,6 +32,9 @@
 #include "modrt.h"
 #include "mod_archive.h"
 #include "system_mods.h"
+#ifndef LONGSHOT_ENV_H   /* (env_on_or: the switches' one rule) */
+#include "../../gpu/vk/compat/longshot_env.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -261,10 +265,43 @@ static int name_extra(const char *n, int kind, void *user) {
     return 1;
 }
 
+/* (longshot) the Discord status may run this game: HOS_DISCORD unset or on (host/discord_rpc.c hos_discord_wanted's rule;
+   the parity gates' runs set it 0) */
+static int presence_wanted(void) { return env_on_or("HOS_DISCORD", 1); }
+
+/* whether the table's entry e is looked at this start: with a mod of the player's, every one; with none, one that loads
+   without ("always"), and the Discord status's while it may run ("with-presence": found here, started only while a
+   Discord client answers, host/discord_rpc.c) */
+static int looked_at(const ModRtSystemMod *e, int player_mods) {
+    if (!e->name) return 0;
+    if (e->flags & MODRT_SYSTEM_PRESENCE) return presence_wanted();
+    return player_mods || (e->flags & MODRT_SYSTEM_ALWAYS);
+}
+
+int modrt_system_presence(const char *id) {
+    if (!id || strncmp(id, "system/", 7)) return 0;
+    const ModRtSystemMod *e = entry_of(id + 7);
+    return e && (e->flags & MODRT_SYSTEM_PRESENCE) && modrt_is_system(id);
+}
+
+static int scan(const char *game_dir, int player_mods, int presence_only,
+                void (*add)(const char *id, const char *path, int on, int required));
+
 int modrt_system_scan(const char *game_dir, int player_mods,
                       void (*add)(const char *id, const char *path, int on, int required)) {
+    return scan(game_dir, player_mods, 0, add);
+}
+
+int modrt_system_scan_presence(const char *game_dir, void (*add)(const char *id, const char *path, int on, int required)) {
+    return scan(game_dir, 0, 1, add);
+}
+
+/* presence_only: Safe start's, the Discord status's mods alone (and nothing said of a folder no build installed) */
+static int scan(const char *game_dir, int player_mods, int presence_only,
+                void (*add)(const char *id, const char *path, int on, int required)) {
+#define LOOKED(e) (looked_at((e), player_mods) && (!presence_only || ((e)->flags & MODRT_SYSTEM_PRESENCE)))
     int wanted = 0;
-    for (int i = 0; i < COUNT; i++) wanted |= TABLE[i].name && (player_mods || (TABLE[i].flags & MODRT_SYSTEM_ALWAYS));
+    for (int i = 0; i < COUNT; i++) wanted |= LOOKED(&TABLE[i]);
     if (!wanted) return 0;   /* (a game with no mods of the player's: nothing is read, nothing logged; gate 5) */
     char base[1100];
     const size_t gl = strlen(game_dir);
@@ -273,10 +310,10 @@ int modrt_system_scan(const char *game_dir, int player_mods,
         if (*p == '\\') *p = '/';
     int told = 0;
     /* what the folder holds that no build installed: named, never read */
-    if (is_dir(base)) list_dir(base, name_extra, NULL);
+    if (is_dir(base) && !presence_only) list_dir(base, name_extra, NULL);
     for (int i = 0; i < COUNT; i++) {
         const ModRtSystemMod *e = &TABLE[i];
-        if (!e->name || !(player_mods || (e->flags & MODRT_SYSTEM_ALWAYS))) continue;
+        if (!LOOKED(e)) continue;
         char folder[1200], why[400];
         snprintf(folder, sizeof folder, "%s/%s", base, e->name);
         if (!is_dir(folder)) {
@@ -291,4 +328,5 @@ int modrt_system_scan(const char *game_dir, int player_mods,
         told++;
     }
     return told;
+#undef LOOKED
 }

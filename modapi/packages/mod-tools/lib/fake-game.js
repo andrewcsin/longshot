@@ -36,6 +36,7 @@ import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeNative } from "./fake-native.js";
 import { FakeAudio } from "./fake-audio.js";
+import { FakePresence } from "./fake-presence.js";
 import { SourceMaps } from "./source-maps.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
@@ -319,6 +320,9 @@ export class FakeGame {
     this.camera = new FakeCamera(this);
     /** The mod's screen effects (lib/fake-gfx.js): what the renderer would draw, and report() to play the renderer. */
     this.gfx = new FakeGfx(this);
+    /** longshot/presence (system/discord's): what the host would send Discord now (activity), every call (calls), what
+     *  options() gives (setOptions), and whether a Discord client is connected (connected): lib/fake-presence.js */
+    this.presence = new FakePresence();
     /** The unsafe tier (lib/fake-unsafe.js): the game's memory and files (the world's), the mod's own sites. */
     this.memory = new FakeMemory();
     this.romfs = new FakeRomfs();

@@ -1156,9 +1156,6 @@ static void oot_teleport_followup(Ctx *c) {
 static SRWLOCK oot_map_lock = SRWLOCK_INIT;
 static char oot_map[80];
 static int oot_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
-/* (with the map, for the Discord status: Link's life and its most in quarter hearts, his rupees, his Gold Skulltula
-   tokens, his pieces of heart; -1 not known) */
-static int oot_stats[5] = {-1, -1, -1, -1, -1};
 static void oot_map_refresh(Ctx *c, int64_t now) {
     static int64_t next;
     if (now < next) return;
@@ -1172,37 +1169,27 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     if (!game_flag_bool(mgr, 0xcea220d3u, &child)) child = 0;       /* Sequence_IsChildhood */
     const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
     const int flags = (events && recomp_load64(c, events + 104) ? 1 : 0) | (loading ? 2 : 0) | (child ? 4 : 0);
-    int stats[5] = {-1, -1, -1, -1, -1};
-    static const uint32_t hashes[3] = {0x31ab5580u, 0xfbe01da1u, 0xa77921d7u};   /* PlayerStatus.Life, .MaxLife, .CurrentRupee */
-    for (int i = 0; i < 3; i++) {
+    int stats[2] = {-1, -1};
+    static const uint32_t hashes[2] = {0x31ab5580u, 0xfbe01da1u};   /* PlayerStatus.Life, .MaxLife (his most, for the pieces) */
+    for (int i = 0; i < 2; i++) {
         int64_t v;
         if (game_flag_number(mgr, GAME_FLAG_INT, hashes[i], &v) && v >= 0 && v < 100000) stats[i] = (int)v;
     }
-    /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms; the
-       Discord status changes at most every 15 s) */
-    static int tokens = -1, pieces = -1;
+    /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms;
+       for player.state()'s skulltulas and heartPieces, host/game/player.h game_player_progress, which the Discord status
+       (system/discord) shows) */
     static unsigned refreshes;
     if (refreshes++ % 8 == 0) {
-        tokens = oot_pouch_count(c, "Item_Token_Gold");
+        const int tokens = oot_pouch_count(c, "Item_Token_Gold");
         /* (the pieces of heart he found: from those he holds, 0-3, Pouch_Heart_Piece's pouch content by its actor name,
            his most life and the boss containers he took; -1 until host/oot_heart_containers.c has their ids) */
-        pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
+        const int pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
+        game_player_progress(tokens, pieces);
     }
-    stats[3] = tokens, stats[4] = pieces;
     AcquireSRWLockExclusive(&oot_map_lock);
     memcpy(oot_map, map, sizeof oot_map);
     oot_flags = flags;
-    memcpy(oot_stats, stats, sizeof oot_stats);
     ReleaseSRWLockExclusive(&oot_map_lock);
-}
-/* (with the map, host/discord_rpc.c) Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces
-   of heart, each -1 when not known; 0 before any */
-int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces) {
-    AcquireSRWLockShared(&oot_map_lock);
-    const int have = oot_flags >= 0;
-    *life = oot_stats[0], *max_life = oot_stats[1], *rupees = oot_stats[2], *tokens = oot_stats[3], *pieces = oot_stats[4];
-    ReleaseSRWLockShared(&oot_map_lock);
-    return have;
 }
 /* (with the map) whether an event (a cutscene, a map change's) is playing, a map is loading, Link is the child: 0 before any */
 int hos_oot_state(int *event, int *loading, int *child) {
@@ -1557,10 +1544,6 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
 }
 #endif
-
-/* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
-   he has been seen lately. The player service keeps it (host/game/player.c game_player_seen) */
-int64_t hos_oot_player_seen_ns(void) { return game_player_seen_ns(); }
 
 int hos_oot_player_seen(void) {
     const int64_t seen = game_player_seen_ns();

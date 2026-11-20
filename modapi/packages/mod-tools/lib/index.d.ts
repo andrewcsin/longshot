@@ -557,6 +557,20 @@ export interface FakeNative {
 }
 
 /** The mod's sounds (longshot/audio): nothing is heard, every play is recorded and a voice lasts its sound's length. */
+/** longshot/presence in the fake game (system mods only): Discord's own rules applied, as host/discord_activity.c applies
+ *  them (each text cut to 128 bytes at a whole character and left out under 2; a picture that is no art asset's key nor an
+ *  https:// link is "longshot"). Nothing is sent. */
+export interface FakePresence {
+  /** What the host would send now; null before any set(), and after clear() */
+  readonly activity: null | { details?: string; state?: string; largeImage: string; largeText?: string; startTimestamp?: number };
+  /** Every call, in order */
+  readonly calls: readonly { frame: number; op: "set" | "clear"; activity?: FakePresence["activity"] }[];
+  /** Whether a Discord client is connected: what set() answers (true until set) */
+  connected: boolean;
+  /** What presence.options() gives: the player's lines of longshot_options.ini (null when not there) and the game's start */
+  setOptions(partial: { text?: string | null; image?: string | null; imageText?: string | null; gameStarted?: number }): void;
+}
+
 export interface FakeAudio {
   /** Every voice the mod started, in order. `at` is a playAt's or moveTo's point, `actor` a playOn's actor (its setActor key). */
   readonly plays: ReadonlyArray<{ readonly frame: number; readonly sound: string; readonly volume: number;
@@ -609,6 +623,9 @@ export declare class FakeGame {
   readonly native: FakeNative;
   /** The mod's sounds (longshot/audio). */
   readonly audio: FakeAudio;
+  /** (a system mod's longshot/presence, the Discord status: lib/fake-presence.js) What the host would send Discord now,
+   *  every call, what options() gives (setOptions), and whether a Discord client is connected (what set() answers). */
+  readonly presence: FakePresence;
   /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
   readonly claims: { readonly [claim: string]: string };
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */

@@ -63,7 +63,8 @@ How to do one thing, each starting with an example:
 - [The tools](tools.md): `longshot-mod dev`, `lint`, `add`, `publish` and `sites port`.
 - [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
-- [System mods](system-mods.md): the mods that ship with Longshot, and the mod inspector (F8).
+- [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8) and the Discord status
+  (`longshot/presence`).
 
 ## Reference
 

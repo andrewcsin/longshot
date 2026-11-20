@@ -483,7 +483,8 @@ the build without starting it. For mods, three lines side by side:
   counts, dot files too, and a link, a device, a mod's folder with no file, more than 256 files,
   more than 8 folders deep or a file over 4 MB means the game does not trust it. `<flags>` is the decimal sum of
   `MODRT_SYSTEM_*`: 1 on unless the player switched it off, 2 it loads in a game with no mod of the player's too, 4
-  required (no switch). A game with no system mod has the line with nothing after `=`; a folder built before the line
+  required (no switch), 8 the Discord status's ("with-presence": found while `HOS_DISCORD` lets the status run, mods or
+  none, and started by the game only while a Discord client answers; never the player's to switch in the Mods tab). A game with no system mod has the line with nothing after `=`; a folder built before the line
   has none, and the launcher then decides nothing from it. A system mod's row the launcher shows as trusted only when
   its folder hashes to the line's hash; one in `system_mods/` the line does not name, the game never reads.
 

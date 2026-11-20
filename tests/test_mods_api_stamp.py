@@ -69,8 +69,10 @@ class SystemModsStamp(unittest.TestCase):
             for (name, digest, flags), (_, folder) in zip(trust, mods):
                 self.assertEqual(digest, system_mods.tree_hash(folder), name)
                 self.assertEqual(digest, system_mods.tree_hash(os.path.join(out, system_mods.INSTALLED, name)), name)
-                self.assertIn(flags, range(8), name)
+                self.assertIn(flags, range(16), name)
                 self.assertFalse(flags & 4 and not flags & 1, "%s: required, and off" % name)
+                # (8, the Discord status's "with-presence": started by its transport alone, never on, always or required)
+                self.assertFalse(flags & 8 and flags & 7, "%s: with-presence, and another way to be on" % name)
 
     def test_a_header_of_two_none_and_a_broken_one(self):
         a, b = "a" * 64, "0123456789abcdef" * 4

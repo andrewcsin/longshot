@@ -166,6 +166,8 @@ typedef struct {
     int package;                            /* (longshot) a manifest mod that is a .lsmod or .zip file */
     int system, required;                   /* (longshot) a system mod (system_mods/, host/modapi/system.c): first in the
                                                list, never moved; required: never off (docs/modding/system-mods.md) */
+    int presence;                           /* (longshot) the Discord status's system mod ("with-presence"): off at the
+                                               start, switched by host/discord_rpc.c alone, never by the tab */
     /* (longshot, the unsafe tier: nx2/mod_sites.py) a manifest mod folder with its own hook sites (sites.toml): its code, hashed
        and accepted as an ExeFS patch is, and built into the game; held back whole while the game is not built with it */
     int sites;
@@ -2397,6 +2399,7 @@ static void put_systems(void) {
         snprintf(m->path, MAX_PATH, "%s", systems[k].path);
         snprintf(m->name, MAX_PATH, "%s", systems[k].id);
         m->id = systems[k].id, m->system = 1, m->required = systems[k].required;
+        m->presence = modrt_system_presence(m->id);
         m->enabled = systems[k].on;
         for (int e = 0; e < list.nmods && !m->required; e++)
             if (!strcmp(list.mods[e].id, m->id)) {
@@ -2404,6 +2407,7 @@ static void put_systems(void) {
                 break;
             }
         if (m->required) m->enabled = 1;
+        if (m->presence) m->enabled = 0;   /* (its transport starts it while Discord answers: modrt_presence_switch) */
     }
     nmods += nsystems;
     sync_tab();   /* (their switches as read: a change from here on is the player's, and only then written) */
@@ -2458,7 +2462,7 @@ static void index_layers(int again) {
     for (int i = 0; i < nmods; i++) {
         Mod *m = &mods[i];
         if (!m->start_enabled) {
-            if (!again) hos_log("mods: %s: off (the Mods tab)", m->name);
+            if (!again && !m->presence) hos_log("mods: %s: off (the Mods tab)", m->name);
             continue;
         }
         if (m->hot_gone) continue;   /* (removed while the game runs: its files are not there to serve) */
@@ -2497,6 +2501,34 @@ static char hot_game_dir[MAX_PATH];
 static void hot_begin(int root_there);
 static void hot_begin_empty(void);
 
+/* (longshot) no mod of the player's, and only system mods that load without one: the Discord status's (system/discord,
+   "with-presence"), found while HOS_DISCORD lets it run. Their rows and their manifests, and nothing of the file layers,
+   the size table, mods.json or modcache/: a system mod serves no file. Each starts when its own switch says so (the
+   Discord status's: host/discord_rpc.c, while a Discord client answers). Also Safe start's, with that mod alone */
+static void systems_only(void) {
+    if (!mods_frozen) {   /* (as hot_begin: the array never moves once a runtime runs, for the first mods hot reload finds) */
+        Mod *g = (Mod *)realloc(mods, sizeof *mods * (size_t)(nmods + MODS_LATER));
+        if (g) mods = g, cap_mods = nmods + MODS_LATER;
+        mods_frozen = 1;
+    }
+    modrt_grants_hook(grants_save, grants_enable);
+    modrt_control_hook(control_set);
+    put_systems();
+    resolve_manifests();
+    for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled, mods[i].start_index = i, mod_text(&mods[i]);
+    start_key = state_key();
+    modrt_start();   /* (nothing pending: no phase is hooked until one is switched on) */
+}
+
+/* the game's folder, with its separator, into out: 0 when it has none */
+static int game_folder(char *out, size_t cap) {
+    hos_game_path_a(out, (DWORD)cap);
+    char *slash = (char *)last_sep(out);
+    if (!slash) return 0;
+    slash[1] = 0;
+    return 1;
+}
+
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
@@ -2506,13 +2538,18 @@ void hos_mods_init(const char *image_path) {
     if (no_mods && no_mods[0] && strcmp(no_mods, "0")) {
         hos_log("mods: off for this start (HOS_NO_MODS): no mod files or cheats are loaded and the list is left as it is; "
                 "ExeFS patches already built into the game stay in it");
+        /* (longshot) but the Discord status, a setting of every player's that only became a mod: system/discord alone,
+           under its own rules (HOS_DISCORD, the Insert menu's row, a Discord client), no other system mod and none of the
+           player's; mods.json is neither read nor written */
+        char safe_dir[MAX_PATH];
+        if (!game_folder(safe_dir, sizeof safe_dir)) return;
+        snprintf(cache_dir, sizeof cache_dir, "%smodcache/", safe_dir);   /* (named for the resolver; nothing is made there) */
+        modrt_system_scan_presence(safe_dir, system_add);
+        if (nsystems) systems_only();
         return;
     }
     char game_dir[MAX_PATH];
-    hos_game_path_a(game_dir, sizeof game_dir);
-    char *slash = (char *)last_sep(game_dir);
-    if (!slash) return;
-    slash[1] = 0;
+    if (!game_folder(game_dir, sizeof game_dir)) return;
     if (getenv("HOS_MODS")) snprintf(root_dir, sizeof root_dir, "%s", getenv("HOS_MODS"));
     else snprintf(root_dir, sizeof root_dir, "%smods", game_dir);
     state_file(game_dir);
@@ -2528,13 +2565,14 @@ void hos_mods_init(const char *image_path) {
     /* (longshot) the system mods: with no mod of the player's, only one that loads in a game with no mods, and with none of
        those nothing is read here (gate 5: a game with no mods starts nothing of the mod system) */
     modrt_system_scan(game_dir, nmods, system_add);
-    if (!nmods && !nsystems) {
+    if (!nmods) {
         if (root_there)
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
         snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
-        if (modrt_tests_on()) modrt_start();   /* (a test run with nothing to test still ends, saying so) */
-        else hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
+        if (nsystems) systems_only();   /* (the Discord status's mod alone: no mod of the player's) */
+        else if (modrt_tests_on()) modrt_start();   /* (a test run with nothing to test still ends, saying so) */
+        hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
     }
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
@@ -2801,7 +2839,8 @@ static int control_set(const char *id, int on) {
     while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
     for (int i = 0; i < nmods && !done; i++) {
         if (!mods[i].id || strcmp(mods[i].id, id)) continue;
-        if ((!on && mods[i].required) || (on && mods[i].asks)) break;   /* (a code mod's warning is the player's to accept) */
+        if ((!on && mods[i].required) || (on && mods[i].asks) || mods[i].presence) break;   /* (a code mod's warning is the
+                                                                                                player's to accept) */
         edit_one(i, on != 0);
         done = 1;   /* (switched; or, a mod that lacks a grant, the prompt asks first, as for the tab's switch) */
     }
@@ -2816,6 +2855,10 @@ static void edit_one(int i, int op) {
         return;
     if (op == 0 && mods[i].required) {
         hos_log("mods: %s is required: it stays on", mods[i].name);
+        return;
+    }
+    if ((op == 0 || op == 1) && mods[i].presence) {   /* (the Discord status's: its switch is the Insert menu's row) */
+        hos_log("mods: %s is switched by the Insert menu's Gameplay > Discord status, and runs while Discord does", mods[i].name);
         return;
     }
     if (op == 1 && mods[i].asks) {
@@ -3495,7 +3538,7 @@ static void hot_first_mods(void) {
         cap_mods = mods ? MODS_LATER : 0;
     }
     mods_frozen = 1;
-    start_mods = 0;
+    start_mods = nmods;   /* (0, or the system mods a start with none of the player's ran: systems_only) */
     modrt_reserve();
     modrt_cache_root(cache_dir);
     modrt_grants_hook(grants_save, grants_enable);

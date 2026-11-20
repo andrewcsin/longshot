@@ -76,6 +76,8 @@ host/modapi/loader.c                     manifests, the resolver, grants, packag
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 host/modapi/memory.c, hooks.c           the unsafe tier: longshot/memory and longshot/romfs, longshot/hooks over the mods' own
                                          site slots (host/game/modsites.c; docs/modding/unsafe.md)
+host/modapi/presence.c                   longshot/presence: the Discord status's activity, handed to host/discord_rpc.c (system
+                                         mods only: system-mods.md#the-discord-status)
 host/modapi/together.c, together.h,     longshot/mods (exports, events, registries), claims, longshot/worker and longshot/net's
   claims.c, worker.c, net.c, together_js.h  game side (mods-together.md, workers.md, net.md; together_js.h generated)
 host/broker_net.c, broker_net.h,         the network engine longshot/net uses, and its messages (docs/dev/reference/broker-net.md)

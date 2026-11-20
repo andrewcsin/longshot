@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "861cadb9b3c199ebda6a3fa27bfde5e317b795812ed21776a09f9d9704b1abf0",
+ "schemaSha256": "7130a8cb0b81dfad9124450fe3e6935413b65d3b20593c65212b7832159dc415",
  "version": "0.1",
  "modules": [
   {
@@ -174,6 +174,13 @@
   {
    "name": "longshot/audio",
    "namespace": "audio",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/presence",
+   "namespace": "presence",
    "reserved": false,
    "js": false,
    "source": null
@@ -551,6 +558,14 @@
    "since": "0.1",
    "host": "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)",
    "system": false
+  },
+  {
+   "name": "presence",
+   "risk": "low",
+   "told": "Can show what you are playing in your Discord status",
+   "since": "0.1",
+   "host": null,
+   "system": true
   }
  ],
  "features": [
@@ -991,6 +1006,10 @@
    "kind": "function"
   },
   {
+   "name": "player.state.heartPieces",
+   "kind": "field"
+  },
+  {
    "name": "player.state.life",
    "kind": "field"
   },
@@ -1011,8 +1030,28 @@
    "kind": "field"
   },
   {
+   "name": "player.state.skulltulas",
+   "kind": "field"
+  },
+  {
    "name": "player.state.velocity",
    "kind": "field"
+  },
+  {
+   "name": "presence",
+   "kind": "namespace"
+  },
+  {
+   "name": "presence.clear",
+   "kind": "function"
+  },
+  {
+   "name": "presence.options",
+   "kind": "function"
+  },
+  {
+   "name": "presence.set",
+   "kind": "function"
   },
   {
    "name": "romfs",
@@ -2850,6 +2889,26 @@
       "kind": "int"
      },
      "feature": "player.state.maxRupees"
+    },
+    {
+     "name": "skulltulas",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": "player.state.skulltulas"
+    },
+    {
+     "name": "heartPieces",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": "player.state.heartPieces"
     }
    ]
   },
@@ -4651,6 +4710,90 @@
      "name": "language",
      "type": {
       "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PresenceActivity",
+   "options": true,
+   "fields": [
+    {
+     "name": "details",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "state",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "largeImage",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "largeText",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "startTimestamp",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PresenceOptions",
+   "options": false,
+   "fields": [
+    {
+     "name": "text",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "image",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "imageText",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "gameStarted",
+     "type": {
+      "kind": "int"
      },
      "feature": null
     }
@@ -9801,6 +9944,114 @@
      "filterRequired": false
     }
    ]
+  },
+  {
+   "name": "presence",
+   "module": "longshot/presence",
+   "parent": null,
+   "member": "presence",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "set",
+     "path": "presence.set",
+     "permission": "presence",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "presence.set",
+     "params": [
+      {
+       "name": "activity",
+       "type": {
+        "kind": "record",
+        "name": "PresenceActivity"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PresenceActivity",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "clear",
+     "path": "presence.clear",
+     "permission": "presence",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "presence.clear",
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "options",
+     "path": "presence.options",
+     "permission": "presence",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "presence.options",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "PresenceOptions"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
   }
  ],
  "writes": {

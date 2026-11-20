@@ -10,6 +10,8 @@
 #define MODRT_SYSTEM_ON 1u        /* on unless the player switched it off */
 #define MODRT_SYSTEM_ALWAYS 2u    /* loads with no mod of the player's too (else: only beside one) */
 #define MODRT_SYSTEM_REQUIRED 4u  /* the player cannot switch it off */
+#define MODRT_SYSTEM_PRESENCE 8u  /* the Discord status's: found while it may run (HOS_DISCORD), started and stopped
+                                     by host/discord_rpc.c while a Discord client answers and its row is on */
 
 typedef struct ModRtSystemMod {
     const char *name;     /* modapi/system/<name>, installed as <game>/system_mods/<name> */
@@ -17,8 +19,9 @@ typedef struct ModRtSystemMod {
     unsigned flags;       /* MODRT_SYSTEM_* */
 } ModRtSystemMod;
 
-#define MODRT_SYSTEM_MODS 1
+#define MODRT_SYSTEM_MODS 2
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
+    {"discord", "1f7f17933fd5ba52893982dcb1a8a000b294d1ae97b2e02f4d1db41696c1ad92", 8u},   /* "enabled": "with-presence" */
     {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u},   /* "enabled": "with-mods" */
 };

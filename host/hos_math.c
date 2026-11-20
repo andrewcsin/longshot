@@ -7,7 +7,7 @@
    place). The kernels are host/hos_math_kernels.c. Changes from Hookshot's: the entry gates are nx2/oot_patches.py's
    (patch_math_gates, on the supported build) rather than hashes of the lifted text; the unit Hookshot answers through a
    pointer (0x81a040bc: a64_lookup_replaced, which nothing in Hookshot's runtime calls) has a gate like the others; every
-   byte the native path writes is marked for the GPU mirror (HOS_WRITTEN); the switches are read at the first call, after
+   byte the native path writes is marked for the GPU mirror with the lifted store's A64_MARK filter; the switches are read at the first call, after
    longshot_env.txt; Hookshot's subIntegrateLastStep check (0x8182dc20, nothing native there yet) is not ported.
 
    Units (names for HOS_MATH_UNITS):
@@ -455,7 +455,7 @@ static int run(Unit *u, Ctx *c) {
         return 1;
     }
     memcpy(GP(out), mine, 32);
-    HOS_WRITTEN(GP(out), 32);
+    A64_MARK(out, 32);
     COUNT(&u->answered);
     return 1;
 }
@@ -664,7 +664,7 @@ static int run_body(Unit *u, Ctx *c) {
         int j = i;
         while (j < 192 && plan.out.written[j]) j++;
         memcpy(body + i, mine + i, j - i);
-        HOS_WRITTEN(body + i, j - i);
+        A64_MARK(c->x[4] + (uint64_t)i, j - i);
         i = j;
     }
     for (int i = 0; i < plan.appends; i++) {
@@ -672,8 +672,8 @@ static int run_body(Unit *u, Ctx *c) {
         uint8_t *at = (uint8_t *)GP(a->block);
         memcpy(at + a->a.at, a->a.rec, a->a.len);
         memcpy(at, &a->a.header, 4);
-        HOS_WRITTEN(at + a->a.at, a->a.len);
-        HOS_WRITTEN(at, 4);
+        A64_MARK(a->block + a->a.at, a->a.len);
+        A64_MARK(a->block, 4);
     }
     COUNT(&u->answered);
     return 1;

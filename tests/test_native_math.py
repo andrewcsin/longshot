@@ -11,7 +11,7 @@ guest memory (no game data):
   lifted code's gate is one load and a branch from then on); with HOS_MATH=1 each unit reads its function's arguments where
   the function has them (x0..x5, SP; the relative vertex array, the model's descriptor single and several, the global bias
   object, the body's thread streams) and writes what the kernel computes, every byte it changes marked for the GPU mirror
-  (HOS_WRITTEN), FPSR and the registers left as they were; an FPCR with any bit but FZ (the host's inhibit bit too), FPSR.IXC
+  (A64_MARK, with the lifted store's watched-page filter), FPSR and the registers left as they were; an FPCR with any bit but FZ (the host's inhibit bit too), FPSR.IXC
   clear, no vertex array, no sphere record, no thread context are left to the lifted function, writing nothing; HOS_MATH_UNITS picks units; another game build turns
   every unit off;
 - the check (HOS_MATH_CHECK=1): the lifted function (a stand-in here) runs and its bytes are what the game keeps, a
@@ -60,6 +60,7 @@ void tm_mark(const void *p, size_t n);
 #define G64(a) (*(uint64_t *)GP(a))
 #define G32(a) (*(uint32_t *)GP(a))
 #define HOS_WRITTEN(p, n) tm_mark((p), (n))
+#define A64_MARK(a, n) tm_mark(GP(a), (n))
 A64Fn a64_lookup(uint64_t addr);
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
@@ -1182,7 +1183,7 @@ int main(int argc, char **argv) {
 
 # (old, new) faults the checks must see
 BROKEN_MID = ("hos_math_kernels.c", "!= 0.0) hm_fail(g, HOS_MATH_WHY_FMA_MIDPOINT", "!= 0.0 && 0) hm_fail(g, HOS_MATH_WHY_FMA_MIDPOINT")
-BROKEN_MARK = ("hos_math.c", "    HOS_WRITTEN(GP(out), 32);\n", "")
+BROKEN_MARK = ("hos_math.c", "    A64_MARK(out, 32);\n", "")
 BROKEN_CHECK = ("hos_math.c", "        compare(u, c, out, mine);\n        return 1;", "        compare(u, c, out, mine);\n"
                 "        memcpy(GP(out), mine, 32);\n        return 1;")
 RUNS = (("kernels", {}), ("off", {}), ("on", {"HOS_MATH": "1"}), ("units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "sphere"}),

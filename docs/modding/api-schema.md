@@ -667,7 +667,8 @@ compiler. `longshot-mod build` writes `dist/` from `src/` and links the result w
 `tsc --noEmit`, and `pack` builds and writes the `.lsmod` after checking its names against `host/mod_archive.c`'s
 rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's
 `requires`. For a library (a manifest with `exports`) `build` also writes `dist/mod.d.ts`, its exports' types with every
-return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The other commands of the spec (`dev`, `lint`, `publish`) answer "not yet".
+return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). `dev`, `lint`, `add`, `publish` and `sites port` are the rest of the spec's loop ([the tools](tools.md)); `lint` reads
+which permission each member needs from `lib/schema.json`'s namespaces (`lib/scan.js`).
 
 ## Adding to the API
 

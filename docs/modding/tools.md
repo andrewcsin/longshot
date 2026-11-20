@@ -1,0 +1,189 @@
+# The tools: dev, lint, add, publish and sites port
+
+`longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`build`,
+`test`, `check`, `pack`, `types`) and these five, which take a mod from your editor into the game and out to players.
+None of them sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
+[plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
+says so and stops.
+
+Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
+`.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:
+
+```json
+{ "game": "../Longshot-runtime", "registry": "../my-registry" }
+```
+
+## dev
+
+```sh
+longshot-mod dev --game /path/to/the/game/folder
+```
+
+Watches the mod's folder; at each change it builds a TypeScript mod, checks its types (`tsc --noEmit`, with the mod's
+`typescript`), and copies what a package of the mod would hold (`mod.json`, `dist/`, your assets: the same files as
+[pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. Start the game with
+`HOS_MODS_DEV=1` ([dev mode](dev.md)) and it reloads the mod by itself: the game walks a folder mod's files every half
+second and reloads it once they have been still for 0.3 s, so the copy is the signal. A build error or a type error is
+printed, and nothing is copied until it is fixed. Lines of the game's log that name the mod (`logs/longshot_log.txt`:
+its `log.info` lines, its faults, its reloads) are printed as they come.
+
+| Option | |
+|---|---|
+| `--game DIR` | The game's folder (a runtime, with `longshot_version.txt`); the copy goes into its `mods` folder. Else `LONGSHOT_GAME`, else `"game"` in `.longshot-mod.json` |
+| `--mods DIR` | The mods folder itself, for a game started with `HOS_MODS=<dir>` |
+| `--once` | One round (build, types, copy) and stop: for a script, or to put the mod in place before the game starts |
+| `--no-types` | Build and copy without the type check |
+| `--reload` | With `--once`: when nothing changed, touch the copy's `mod.json`, so the game reloads the mod anyway |
+| `--no-log` | Do not print the game's log lines |
+
+What to know:
+
+- **Only what changed is written**, each file through a dot file renamed over the old one, so the game never reads half
+  a file; files gone from the mod are removed from the copy. A build that changes nothing copies nothing and the game
+  does not reload.
+- **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports or dependencies
+  change, `dev` says that the change takes a restart of the game; a reload runs the new code with the old manifest.
+- **A mod new to the game** is found at its next start, and is off until you turn it on in the Mods tab (and grant what
+  it asks for), like any mod found for the first time.
+- The copy has a `.longshot-dev` file in it. `dev` replaces only such a folder, or one holding the same mod; a folder
+  of another mod, or of files that are no mod, at that place is left alone and named.
+- The folder copy wins over a packed `.lsmod` of the same id in the mods folder, which is what development wants.
+- Not there yet: the control bridge's `mod.reload` and `mod.eval` (spec 13), so `dev` cannot ask a running game to
+  reload; it relies on dev mode's watch.
+
+## lint
+
+```sh
+longshot-mod lint
+```
+
+What the game, the launcher and the portal would say of the mod, without running any of it. `not ok` lines fail it
+(exit 1); `warning` and `hint` lines do not.
+
+- **The manifest**, by the rules of the game's reader ([manifest](manifest.md)): every problem at once, each with what
+  to change. First among them: a mod with **`state.write` or `items.grant` whose `"multiplayer"` is `"local"`, or
+  left out (its default)**, is refused by the game's loader and stays off. A mod that changes the game everyone in a
+  room shares cannot be one player's own choice: say `"multiplayer": "all"` (every player needs it) or `"host"`.
+  Also the portal's: a `license`, a three-part `version`, an id that is not `longshot/...`.
+- **Permissions used against declared.** `lint` follows each `import` of a `longshot/...` module and the members you
+  call on what it imports (`player.set(...)`, `flags.get(...)`, `damageTaken.add(...)`, `update.on(...)`, a `Hud`
+  mounted from `longshot/ui`, `connect` of `longshot/net`), and looks up the permission each needs in the API's schema.
+  One used and not in `permissions` or `optionalPermissions` is an error (the call throws `PermissionError` in the
+  game); one declared and never seen used is a warning, since the player is asked for it before the mod starts. It is
+  a reading, not a type checker: a binding copied to another name is not followed.
+- **Other mods.** An `import ... from "mod:<id>"` of a mod `dependencies` does not name is an error; of an optional one,
+  a warning (a static import needs it there: `load()` of `longshot/mods` takes an optional one).
+- **The network.** A `wss://` or `https://` address written in the code whose origin is not in `net` is a warning; a
+  `ws://` or `http://` one too, since the game reaches only the encrypted ones.
+- **The game's own files.** A file in one of the game's formats (by its first bytes: SARC, Yaz0, BNTX, BFRES, BYML,
+  MSBT, Zstandard, NSO and more; or by its name) outside `romfs/` is an error: a package carries scripts, typed patches,
+  text and assets you made, never the game's files or anything made from them. In `romfs/` it is a warning: the portal
+  holds every release with replacement files for a person's approval.
+- **Budget hints** ([the limits](scripting.md)): a package's scripts over 2 MB is an error (the most a mod may bundle);
+  code on every frame (`frame`, `useFrame`), an `actors.list()` with no query, and a loop with no end condition are
+  hints.
+
+## add
+
+```sh
+longshot-mod add mooki/item-names
+longshot-mod add "mooki/item-names >= 2.0" --optional
+```
+
+Adds another mod as a dependency. From the registry it takes the newest **published** release (not one waiting for
+review, not a withdrawn one) that is for your mod's `api` and fits the version you asked for, then:
+
+- `mod.json`'s `dependencies` gets `mooki/item-names >= <that version>` (or your constraint; `?` with `--optional`,
+  `(?)` with `--hidden`), in place of any entry for the same mod. The rest of the file stays as you wrote it;
+- `package.json`'s `longshotDependencies` gets `"mooki/item-names": "<version>"`, the version your tools took (npm
+  ignores the field; `mod.json` stays what the game reads);
+- a library's published declarations (its `dist/mod.d.ts`) go to `types/mooki/item-names.d.ts`, checked against the
+  registry's hash, so `import { name } from "mod:mooki/item-names"` is typed; `tsconfig.json`'s `include` gets
+  `"types"` when it has an include list without it;
+- `longshot-lock.json` records the version, the package's and the declarations' hashes and the registry.
+
+`types/` and `longshot-lock.json` are yours, not the mod's: `pack` leaves them out. Your tests stand the library in with
+`game.fakeMod(id, { exports })` ([mods together](mods-together.md)), so `add` never downloads its code.
+
+### The registry
+
+Until the portal exists, the registry is **a local index**: `--registry <folder or file>`, else
+`LONGSHOT_MOD_REGISTRY`, else `"registry"` in `.longshot-mod.json`. With none, `add` says the portal is not there
+yet. An `https://` address is the portal's client, which refuses for now (no network is used).
+
+The index is the one the portal's index repository will publish (spec 15.2), `index.json`:
+
+```json
+{ "format": 1,
+  "mods": {
+    "mooki/item-names": {
+      "releases": [
+        { "version": "2.1.0", "api": "0.1",
+          "package": "packages/mooki.item-names_2.1.0.lsmod", "sha256": "<64 hex digits>", "size": 12345,
+          "types": "types/mooki/item-names/2.1.0/mod.d.ts", "typesSha256": "<64 hex digits>",
+          "manifest": { "id": "mooki/item-names", "version": "2.1.0", "exports": ["name"] },
+          "review": "published" } ] } } }
+```
+
+Paths are relative to the index's folder. `review` is `published`, `waiting` (for a person) or `withdrawn`. The
+portal's index will be signed; a local one is your own and carries no signature, so none is checked.
+
+## publish
+
+```sh
+longshot-mod publish --dry-run
+```
+
+Makes a release as the portal will take it (spec 15.3, 15.4), on this PC:
+
+1. `lint`: a release with a problem is not made;
+2. `pack`, into `.longshot/publish/<owner>.<name>_<version>.lsmod`;
+3. the release record beside it, `<owner>.<name>_<version>.release.json`: the entry the index will hold (version, API,
+   package, sha256, size, the files, the manifest, a library's declarations and their hash), and what the portal's
+   checks will make of it: the permissions and what changed since the registry's last release, and whether it goes out
+   on the automatic checks alone or waits for a person;
+4. the upload: **refused**, saying why. The portal and its signing keys do not exist yet (M12).
+
+`--dry-run` stops before the upload and exits 0. `--registry` (as for `add`) lets it check the version against the
+registry's last release (a version is published once) and show the permissions' change.
+
+It refuses a release whose id is `local/...` (a published mod's owner is the account that publishes it), one with no
+`license`, and an unsafe one (sites, ExeFS patches, code modules) whose licence is not GPL-compatible.
+
+Who approves, as the portal will decide it: a person approves every release with replacement game files (`romfs/` or
+`romfs.provide`), every unsafe release, and a release that adds `net:*`, `net.lan` or a permission of medium risk or
+more (`state.write`, `items.grant`, `input.write`) that the last one did not have. Anything else goes out on the
+automatic checks.
+
+## sites port
+
+```sh
+longshot-mod sites port --to ../Longshot/work/sa/image --from ../old-work/sa/image
+```
+
+For an **unsafe** mod with its own hook sites (`sites.toml`, spec 8.3): finds each site again in another game build,
+from its signature, and says which need a person. `--to` (and `--from`) is the image a lift made of that build on
+this PC: `<work>/sa/image` (or the `<work>` folder), from the player's own dump. Nothing is sent anywhere, and nothing
+of the game is written but what a site table already holds: names, offsets and masked instruction words.
+
+Per site:
+
+- **found**: its signature is in that build exactly once (or several times, and the site's `builds` names this build's
+  place among them), and its guards hold. `--write` puts the function's name into the site's `builds` table for that
+  build (`builds = { <build id> = "f_80b1e140" }`), next to the builds it already names;
+- **needs a person**: not there, or there several times. With `--from` (a build the site is known in), it offers a
+  longer signature where one makes the site unique: the site's words and the ones after them in the old build, up to
+  the 16 words a signature may have. Check what it found before you take it.
+
+Exit 0 when every site is found, 1 when some need a person, 2 when it could not run. `--json` prints the results as
+JSON.
+
+The search is the lift's own (`nx2/hooks.py`), so a site `sites port` finds is one the build finds: the command runs
+`nx2/mod_sites_port.py` of a Longshot checkout with Python 3.11 or newer (`--longshot <folder>`, else `LONGSHOT_DIR`,
+else the checkout `@longshot/mod-tools` sits in; `LONGSHOT_PYTHON` names the Python).
+
+## What a run in the game must still confirm
+
+These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`). In the game, one run
+should confirm that a mod `longshot-mod dev --game <runtime>` copies is reloaded by a game started with
+`HOS_MODS_DEV=1` when a source changes, once per build, and that its log lines reach the terminal.

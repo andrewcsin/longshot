@@ -1,7 +1,7 @@
 {
   "name": "@longshot/mod-tools",
   "version": "0.1.0",
-  "description": "The longshot-mod command: builds a TypeScript mod to the JavaScript the game loads, runs its tests against the fake game (no game, no dump), checks its types and packs it. Later: dev, lint, publish.",
+  "description": "The longshot-mod command: builds a TypeScript mod to the JavaScript the game loads, runs its tests against the fake game (no game, no dump), checks its types and packs it; the dev loop with the game, lint, add, publish and sites port.",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",

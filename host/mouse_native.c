@@ -30,6 +30,7 @@
    and right. The game's own camera inversion turns the right stick around, which the mouse is not here, and so do the
    menu's Invert camera X and Y (a pad's stick): these two rows are the mouse's. */
 #include "hos.h"
+#include "game/pad.h"   /* (a script mod's pointer capture has the mouse: game_pointer_held) */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -194,7 +195,7 @@ void hos_mouse_camera(uint64_t cam) {
     int moved = 0;
     if (movie == 1) {
         moved = mc.moved, dyaw = mc.dyaw, dpitch = mc.dpitch;
-    } else {
+    } else if (!game_pointer_held()) {   /* (a mod holds the pointer: the motion is its, not the camera's) */
         int32_t dx, dy, sx, sy;
         int captured = hos_mouse_take(&dx, &dy);
         if (hos_script_mouse_take(&sx, &sy)) captured = 1, dx += sx, dy += sy;   /* (a test's motion: MX=, MY=) */

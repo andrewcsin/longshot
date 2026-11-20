@@ -1,7 +1,6 @@
 /* The controller between the player and the game, for mods: host/game/pad.h. The game reads the controller on several
    threads (its main thread and its job workers) while the acquire phase sets what mods want: each side copies whole records
-   under a sequence count (a writer on one thread, the acquire phase's; readers retry a torn copy), so no lock is taken on
-   the game's read. */
+   under a sequence count (one writer at a time; readers retry a torn copy), so no lock is taken on the game's read. */
 #include "pad.h"
 
 #include <string.h>
@@ -9,7 +8,7 @@
 int64_t hos_now_ns(void);
 
 static int active;                 /* anything watched, set or pressed: the hook does its work */
-static int watching;
+static int watching, set_any, pointer_held;
 static unsigned last_seq;          /* (odd while written) */
 static GamePad last;
 static int have_last;
@@ -18,17 +17,18 @@ static struct {
     int replace;
     GamePad pad;
     uint32_t consume;
+    int64_t at_ns;
 } set;
 static int64_t press_until[GAME_PAD_BUTTONS];
 
+/* (any thread: atomics only) */
 static void update_active(void) {
-    int on = __atomic_load_n(&watching, __ATOMIC_RELAXED);
-    unsigned s = __atomic_load_n(&set_seq, __ATOMIC_RELAXED);
-    (void)s;
-    on |= set.replace || set.consume;
-    for (int i = 0; i < GAME_PAD_BUTTONS; i++) on |= __atomic_load_n(&press_until[i], __ATOMIC_RELAXED) != 0;
+    int on = __atomic_load_n(&watching, __ATOMIC_RELAXED) || __atomic_load_n(&set_any, __ATOMIC_RELAXED);
+    for (int i = 0; i < GAME_PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_RELAXED) != 0;
     __atomic_store_n(&active, on, __ATOMIC_RELEASE);
 }
+
+int game_pad_active(void) { return __atomic_load_n(&active, __ATOMIC_ACQUIRE); }
 
 void game_pad_watch(int on) {
     __atomic_store_n(&watching, on != 0, __ATOMIC_RELAXED);
@@ -49,7 +49,7 @@ int game_pad_last(GamePad *out) {
         *out = copy;
         return 1;
     }
-    return 0;
+    return -1;
 }
 
 void game_pad_set(int replace, const GamePad *pad, uint32_t consume) {
@@ -57,7 +57,9 @@ void game_pad_set(int replace, const GamePad *pad, uint32_t consume) {
     set.replace = replace != 0;
     if (replace && pad) set.pad = *pad;
     set.consume = consume;
+    set.at_ns = hos_now_ns();
     __atomic_add_fetch(&set_seq, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&set_any, replace || consume, __ATOMIC_RELAXED);
     update_active();
 }
 
@@ -67,8 +69,17 @@ void game_pad_press(int button, int64_t until_ns) {
     while (was < until_ns &&
            !__atomic_compare_exchange_n(&press_until[button], &was, until_ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
     }
-    __atomic_store_n(&active, 1, __ATOMIC_RELEASE);
+    update_active();
 }
+
+void game_pad_press_set(int button, int64_t until_ns) {
+    if (button < 0 || button >= GAME_PAD_BUTTONS) return;
+    __atomic_store_n(&press_until[button], until_ns > 0 ? until_ns : 0, __ATOMIC_RELAXED);
+    update_active();
+}
+
+void game_pointer_hold(int on) { __atomic_store_n(&pointer_held, on != 0, __ATOMIC_RELAXED); }
+int game_pointer_held(void) { return __atomic_load_n(&pointer_held, __ATOMIC_RELAXED); }
 
 void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
     if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE)) return;
@@ -84,27 +95,31 @@ void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
         }
     }
     if (!connected) return;
-    for (int tries = 0; tries < 64; tries++) {
-        const unsigned a = __atomic_load_n(&set_seq, __ATOMIC_ACQUIRE);
-        if (a & 1u) continue;
-        const int replace = set.replace;
-        const GamePad pad = set.pad;
-        const uint32_t consume = set.consume;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&set_seq, __ATOMIC_RELAXED) != a) continue;
-        if (replace) {
-            *buttons = (*buttons & ~(uint64_t)0xffffu) | pad.buttons;
-            memcpy(stick, pad.stick, sizeof pad.stick);
-        }
-        *buttons &= ~(uint64_t)consume;
-        break;
-    }
     const int64_t now = hos_now_ns();
+    if (__atomic_load_n(&set_any, __ATOMIC_RELAXED))
+        for (int tries = 0; tries < 64; tries++) {
+            const unsigned a = __atomic_load_n(&set_seq, __ATOMIC_ACQUIRE);
+            if (a & 1u) continue;
+            const int replace = set.replace;
+            const GamePad pad = set.pad;
+            const uint32_t consume = set.consume;
+            const int64_t at = set.at_ns;
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&set_seq, __ATOMIC_RELAXED) != a) continue;
+            if (now - at > GAME_PAD_SET_LIVE_NS) break;   /* (lapsed: the acquire phase no longer runs) */
+            if (replace) {
+                *buttons = (*buttons & ~(uint64_t)0xffffu) | pad.buttons;
+                memcpy(stick, pad.stick, sizeof pad.stick);
+            }
+            *buttons &= ~(uint64_t)consume;
+            break;
+        }
     for (int i = 0; i < GAME_PAD_BUTTONS; i++) {
-        const int64_t until = __atomic_load_n(&press_until[i], __ATOMIC_RELAXED);
+        int64_t until = __atomic_load_n(&press_until[i], __ATOMIC_RELAXED);
         if (!until) continue;
         if (now < until) *buttons |= 1ull << i;
-        else __atomic_compare_exchange_n(&press_until[i], (int64_t[]){until}, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        else if (__atomic_compare_exchange_n(&press_until[i], &until, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            update_active();   /* (the last press gone: the hook is one load again) */
     }
 }
 

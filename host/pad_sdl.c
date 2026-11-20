@@ -85,13 +85,13 @@ static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibratio
 static int64_t rumble_test_until;
 void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns() + 400000000LL, __ATOMIC_RELAXED); }
 /* (a script mod's input.rumble, host/modapi/services_input.c) a rumble at a level (0..65535, before the player's Vibration
-   strength) until when: over the game's own, which comes back after it */
-static int64_t rumble_mod_until;
-static volatile LONG rumble_mod_level;
+   strength) until when (ms of hos_now_ns), in one word so the poll never reads one's level with another's end: over the
+   game's own, which comes back after it. ms 0 ends it (the mod stopped) */
+static uint64_t rumble_mod;   /* until_ms << 16 | level; 0 none */
 void hos_sdl_rumble_mod(double strength, int ms) {
     const double s = strength < 0 ? 0 : strength > 1 ? 1 : strength;
-    __atomic_store_n(&rumble_mod_level, (LONG)(s * 65535.0), __ATOMIC_RELAXED);
-    __atomic_store_n(&rumble_mod_until, hos_now_ns() + (int64_t)(ms < 0 ? 0 : ms) * 1000000LL, __ATOMIC_RELAXED);
+    const uint64_t until_ms = ms > 0 ? (uint64_t)(hos_now_ns() / 1000000LL + ms) : 0;
+    __atomic_store_n(&rumble_mod, until_ms ? until_ms << 16 | (uint64_t)(s * 65535.0) : 0, __ATOMIC_RELAXED);
 }
 /* the game's own vibration values per side (0 left, 1 right: {amp_low, freq_low, amp_high, freq_high}), for the pads
    that play HD rumble; silence until the game sends one */
@@ -543,8 +543,9 @@ static void pads_poll(void) {
         /* (RenHDrum's backends: the test, a side gone quiet, the strength, and the Controls page's DualSense HD Haptics) */
         rh_tick(now, testing, strength, strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,
                 rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);
-        const int modding = !testing && now < __atomic_load_n(&rumble_mod_until, __ATOMIC_RELAXED);
-        const uint16_t mod_level = (uint16_t)__atomic_load_n(&rumble_mod_level, __ATOMIC_RELAXED);
+        const uint64_t mod_word = __atomic_load_n(&rumble_mod, __ATOMIC_RELAXED);
+        const int modding = !testing && mod_word && now / 1000000LL < (int64_t)(mod_word >> 16);
+        const uint16_t mod_level = (uint16_t)(mod_word & 0xffffu);
         rumble_strength(testing ? 0xC000 : modding ? mod_level : (uint16_t)rumble_low,
                         testing ? 0xC000 : modding ? mod_level : (uint16_t)rumble_high, strength, motors);
         uint8_t side[3][4];   /* (the HD rumble pads': each side's bytes, then both merged for a single Joy-Con) */

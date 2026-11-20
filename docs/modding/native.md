@@ -56,6 +56,9 @@ my-mod/
 - The only include path is [`longshot_native.h`](../../modapi/native/longshot_native.h) and your own `native/` folder.
   Nothing else of Longshot is linked: everything you call is in the table the game hands your entry. The library exports
   `lsn_mod_main` alone (`-fvisibility=hidden`); an undefined symbol fails the link.
+- Every file of `native/` is your mod's code and is in its hash, whatever it is, but for names starting with `.` (an
+  editor's files). A mod is never accepted, so never built, when `native/` has no file at all, is more than 8 folders deep
+  or holds more than 1024 files, or when a name in it is not UTF-8 text or holds a tab or a line break.
 
 ```c
 #include "longshot_native.h"

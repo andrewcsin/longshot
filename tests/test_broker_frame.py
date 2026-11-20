@@ -26,7 +26,8 @@ running:
   shared code here): a path payload taken (empty, a NUL, too long refused); a download's request put and taken back (show,
   the name, the path), a name not Longshot's refused on both sides, a show past 1, a name's length past the payload, no
   path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
-- MkwVkHost's version 36: the broker's three functions last, in the struct and in host/rx_backend.c's table;
+- MkwVkHost's version 36: the broker's three functions after the render-target recipes, then the world layer's two last,
+  in the struct and in host/rx_backend.c's table;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]

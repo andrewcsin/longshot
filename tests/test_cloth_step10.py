@@ -519,7 +519,7 @@ def evaluator(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h"] + \
+    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + \
             [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")

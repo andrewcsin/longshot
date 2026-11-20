@@ -660,7 +660,7 @@ def main():
         (tmp / "fixture.c").write_text(FIXTURE.replace("static int lifted_calls", "static int mode_is_check;\nstatic int lifted_calls")
                                        + FIXTURE_MAIN, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []

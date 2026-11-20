@@ -53,7 +53,7 @@ typedef struct ClothLrCtrl {   /* (base, table: each group's jump table, base + 
     uint64_t target[4][15], base[4], table[4];
     uint16_t disp[4][2];   /* each group's dispatch: the RL range of its br target, run only when its check finds a contact */
 } ClothLrCtrl;
-typedef struct ClothLrProg {
+typedef struct ClothLrProg {   /* (pf, rl, st: NULL, the code has them; loc kept for the tests' sticky check) */
     const ClothLrPf *pf;
     uint16_t npf, npf0;
     const ClothLrSh *sh;
@@ -65,6 +65,7 @@ typedef struct ClothLrProg {
     const ClothLrCtrl *ctrl;
     uint16_t lane_off[2];   /* the frame offsets of the two per-lane vector constants (eps, one; 0: none) */
     uint16_t frame;         /* the frame bytes the record reads and writes (from sp) */
+    uint16_t nrl;           /* RL values */
 } ClothLrProg;
 
 extern const ClothLrProg cloth_lr_81b8c000;   /* the capsule */

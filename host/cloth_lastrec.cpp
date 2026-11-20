@@ -1,6 +1,8 @@
-/* (longshot) The batch kernels' last record of 16 particles with its whole exit state (see cloth_lastrec.h): an evaluator
-   of the tables step10_gen.py read from the routine's instructions (cloth_lastrec_tables.h). Built with -ffp-contract=off
-   (the pragmas below hold it).
+/* (longshot) The batch kernels' last record of 16 particles with its whole exit state (see cloth_lastrec.h): the tables
+   step10_gen.py read from the routine's instructions (cloth_lastrec_tables.h), run as the straight-line code it writes
+   from them (cloth_lastrec_code.inc: a statement a node, no dispatch; this file has the operations, the checks and the
+   order: phase 0, the header's values and branches, phase 1 and the taken cases, the class check, the stores, the
+   locations). Built with -ffp-contract=off (the pragmas below hold it).
 
    Two ways to run one algorithm: an SSE4.1 vector (a node's value for a group of four particles in one register) and a
    plain lane-by-lane vector (the reference, and what a build without SSE4.1 runs). Both take the same records and give the
@@ -29,13 +31,6 @@ using kc::fb;
 
 constexpr uint32_t QNAN = 0x7fc00000u;
 enum { MAX_PF = 320, MAX_RL = 8192, MAX_SH = 64, MAX_ST = 64 };
-/* PF ops (step10_gen.py PF_CODE) */
-enum { P_P, P_Q, P_R, P_F, P_EPS, P_ONE, P_SH, P_C, P_FADD, P_FSUB, P_FMUL, P_FMAX, P_FMIN, P_FRSQRTS, P_FRSQRTE, P_FCMGE,
-       P_FCMLT0, P_BIC, P_AND, P_ORR };
-/* RL ops (RL_CODE) */
-enum { R_PF, R_IDX, R_IN, R_SH, R_C, R_LSL, R_ADD, R_ZX32, R_ZX16, R_CAT64, R_LD, R_ADDV, R_ORR, R_AND, R_FADD, R_FSUB,
-       R_FMUL, R_LO32, R_HI32 };
-
 inline uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 inline uint32_t canon1(uint32_t u) { return (u & 0x7fffffffu) > 0x7f800000u ? QNAN : u; }
 inline uint32_t flush1(uint32_t u, int fz) { return fz && !(u & 0x7f800000u) ? (u & 0x80000000u) : u; }
@@ -65,6 +60,11 @@ struct OpsS {
     static V set1(uint32_t a) { return make(a, a, a, a); }
     static V load(const uint8_t *p) { V v; memcpy(v.u, p, 16); return v; }
     static void put(uint32_t *p, const V &v) { memcpy(p, v.u, 16); }
+    static void transpose(V &a, V &b, V &c, V &d) {
+        const V x = a, y = b, z = c, w = d;
+        const V *s[4] = {&x, &y, &z, &w};
+        for (int i = 0; i < 4; i++) a.u[i] = s[i]->u[0], b.u[i] = s[i]->u[1], c.u[i] = s[i]->u[2], d.u[i] = s[i]->u[3];
+    }
     void check(const V &v) {
         for (int i = 0; i < 4; i++) {
             const uint32_t a = (v.u[i] & 0x7fffffffu) - 1u;
@@ -141,6 +141,7 @@ struct OpsV {
     static V set1(uint32_t a) { return _mm_castsi128_ps(_mm_set1_epi32((int)a)); }
     static V load(const uint8_t *p) { return _mm_loadu_ps((const float *)(const void *)p); }
     static void put(uint32_t *p, const V &v) { _mm_storeu_ps((float *)(void *)p, v); }
+    static void transpose(V &a, V &b, V &c, V &d) { _MM_TRANSPOSE4_PS(a, b, c, d); }
     static V canon(const V &v) { return _mm_blendv_ps(v, set1(QNAN), _mm_cmpunord_ps(v, v)); }
     void check(const V &v) {
         const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
@@ -214,15 +215,67 @@ struct OpsV {
 #endif
 
 /* the evaluator's buffers (a thread's: the game's cloth runs on several workers) */
-alignas(16) thread_local uint32_t t_val[MAX_PF][4][4];   /* PF node, group, lane */
-thread_local uint64_t t_rl[MAX_RL];
+alignas(16) thread_local uint32_t cloth_lr_val[MAX_PF][4][4];   /* PF node, group, lane */
+thread_local uint64_t cloth_lr_rl[MAX_RL];
 
-template <class O> int eval(ClothLr *r) {
-    using V = typename O::V;
+/* what the generated code (cloth_lastrec_code.inc) reads and writes */
+struct LrX {
+    const uint32_t *idx;              /* the 16 indices */
+    const uint32_t *sh;               /* the shared words */
+    const uint64_t *x;                /* the loop's registers */
+    const uint8_t *frame, *pos, *prev, *rad, *fric;
+    uint8_t *wframe;                  /* (the frame, written) */
+    void *(*mem)(uint64_t a, uint64_t n);
+    uint64_t *rl;                     /* RL values */
+    uint32_t (*tv)[4][4];             /* PF values: node, group, lane */
+    uint32_t smn;                     /* (the RL float operations' tiny check) */
+    int fz;
+    int memfail;
+};
+/* an RL float operation (0 add, 1 sub, 2 mul) on the low words: IEEE, the NaN made the default one, the tiny check */
+inline uint64_t lr_f(int op, uint64_t a, uint64_t b, uint32_t &smn) {
+    const float p = bf((uint32_t)a), q = bf((uint32_t)b);
+    const uint32_t u = canon1(fb(op == 0 ? p + q : op == 1 ? p - q : p * q));
+    const uint32_t m = (u & 0x7fffffffu) - 1u;
+    if (m < smn) smn = m;
+    return u;
+}
+/* an RL load of guest memory (the dispatch's table, a cell's pointer) */
+inline bool lr_ld(LrX &x, uint64_t a, unsigned sz, uint64_t &out) {
+    const uint8_t *q = (const uint8_t *)x.mem(a, sz);
+    if (!q) return x.memfail = 1, false;
+    out = 0;
+    memcpy(&out, q, sz);
+    return true;
+}
+inline void lr_put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+/* the stores, checked before any is made */
+struct LrStores {
+    ClothLr *r;
+    uint8_t *p[MAX_ST];
+    uint32_t v[MAX_ST][4];
+    int n;
+    bool add(LrX &x, uint64_t a, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+        (void)x;
+        uint8_t *h;
+        if (r->span < 16) return false;
+        if (a - r->gpos <= r->span - 16) h = r->pos + (a - r->gpos);
+        else if (a - r->gprev <= r->span - 16) h = r->prev + (a - r->gprev);
+        else return false;
+        if (n == MAX_ST) return false;
+        p[n] = h, v[n][0] = (uint32_t)v0, v[n][1] = (uint32_t)v1, v[n][2] = (uint32_t)v2, v[n][3] = (uint32_t)v3;
+        n++;
+        return true;
+    }
+};
+
+#include "cloth_lastrec_code.inc"
+
+template <class O, class G> int eval(ClothLr *r) {
     const ClothLrProg *p = r->p;
     const int fz = r->fz;
     r->why = CLOTH_LR_OK, r->contact = 0, r->xset = 0, r->vset = 0;
-    if (p->npf > MAX_PF || p->nsh > MAX_SH || p->ctrl->disp[3][1] > MAX_RL) return r->why = CLOTH_LR_MEMORY, 0;
+    if (p->npf > MAX_PF || p->nsh > MAX_SH || p->nrl > MAX_RL) return r->why = CLOTH_LR_MEMORY, 0;
     uint32_t idx[16];
     for (int j = 0; j < 16; j++) idx[j] = kc::ld16(r->idx + 2 * j);
     for (int j = 1; j < 16; j++)
@@ -242,111 +295,25 @@ template <class O> int eval(ClothLr *r) {
             sh[k] = ld32(q);
         }
     }
+    LrX x;
+    x.idx = idx, x.sh = sh, x.x = r->x, x.frame = r->frame, x.pos = r->pos, x.prev = r->prev, x.rad = r->rad;
+    x.fric = r->fric, x.wframe = r->frame, x.mem = r->mem, x.fz = fz, x.smn = 0xffffffffu, x.memfail = 0;
+    x.rl = cloth_lr_rl, x.tv = cloth_lr_val;   /* (the thread's buffers, looked up once: emulated TLS costs a call) */
     O o;
     o.reset();
-    uint32_t smn = 0xffffffffu;   /* (the RL float operations' tiny check) */
-    auto pf_range = [&](int lo, int hi, unsigned groups) {
-        for (int i = lo; i < hi; i++) {
-            const ClothLrPf &n = p->pf[i];
-            for (int g = 0; g < 4; g++) {
-                if (!(groups >> g & 1)) continue;
-                V v;
-                switch (n.op) {
-                case P_P: case P_Q: {
-                    const uint8_t *base = n.op == P_P ? r->pos : r->prev;
-                    v = O::make(ld32(base + 16 * (size_t)idx[4 * g] + 4 * n.k), ld32(base + 16 * (size_t)idx[4 * g + 1] + 4 * n.k),
-                                ld32(base + 16 * (size_t)idx[4 * g + 2] + 4 * n.k), ld32(base + 16 * (size_t)idx[4 * g + 3] + 4 * n.k));
-                    break;
-                }
-                case P_R: v = O::load(r->rad + 16 * g); break;
-                case P_F: v = O::load(r->fric + 16 * g); break;
-                case P_EPS: v = O::load(r->frame + p->lane_off[0]); break;
-                case P_ONE: v = O::load(r->frame + p->lane_off[1]); break;
-                case P_SH: v = O::set1(sh[n.k]); break;
-                case P_C: v = O::set1(n.k); break;
-                default: {
-                    V a, b;
-                    memcpy(&a, t_val[n.a][g], 16), memcpy(&b, t_val[n.b][g], 16);
-                    switch (n.op) {
-                    case P_FADD: v = O::add(a, b); break;
-                    case P_FSUB: v = O::sub(a, b); break;
-                    case P_FMUL: v = O::mul(a, b); break;
-                    case P_FMAX: v = O::fmax(a, b); break;
-                    case P_FMIN: v = O::fmin(a, b); break;
-                    case P_FRSQRTS: v = o.rsqrts(a, b); break;
-                    case P_FRSQRTE: v = o.rsqrte(a); break;
-                    case P_FCMGE: v = O::cmpge(a, b, fz); break;
-                    case P_FCMLT0: v = O::cmplt0(a, fz); break;
-                    case P_BIC: v = O::bic(a, b); break;
-                    case P_AND: v = O::band(a, b); break;
-                    default: v = O::bor(a, b); break;
-                    }
-                }
-                }
-                if (n.chk) {
-                    if (n.op <= P_SH) o.read(v);
-                    else o.check(v);
-                }
-                memcpy(t_val[i][g], &v, 16);
-            }
-        }
-    };
-    auto rl_range = [&](int lo, int hi) -> bool {
-        for (int i = lo; i < hi; i++) {
-            const ClothLrRl &n = p->rl[i];
-            uint64_t v;
-            switch (n.op) {
-            case R_PF: v = t_val[n.a][n.k >> 2][n.k & 3]; break;
-            case R_IDX: v = idx[n.k]; break;
-            case R_IN: v = r->x[n.k]; break;
-            case R_SH: v = sh[n.aux]; break;
-            case R_C: v = n.aux; break;
-            case R_LSL: v = t_rl[n.a] << n.k; break;
-            case R_ADD: v = t_rl[n.a] + t_rl[n.b]; break;
-            case R_ZX32: case R_LO32: v = t_rl[n.a] & 0xffffffffu; break;
-            case R_HI32: v = t_rl[n.a] >> 32; break;
-            case R_ZX16: v = t_rl[n.a] & 0xffffu; break;
-            case R_CAT64: v = (t_rl[n.a] & 0xffffffffu) | t_rl[n.b] << 32; break;
-            case R_LD: {
-                const uint64_t a = t_rl[n.a] + (n.k == 16 ? 4 * n.aux : 0);
-                const unsigned sz = n.k == 16 ? 4 : n.k;
-                const uint8_t *q = (const uint8_t *)r->mem(a, sz);
-                if (!q) return r->why = CLOTH_LR_MEMORY, false;
-                v = 0;
-                memcpy(&v, q, sz);
-                break;
-            }
-            case R_ADDV: v = (t_rl[n.a] + t_rl[n.b] + t_rl[n.c] + t_rl[n.d]) & 0xffffffffu; break;
-            case R_ORR: v = t_rl[n.a] | t_rl[n.b]; break;
-            case R_AND: v = t_rl[n.a] & t_rl[n.b]; break;
-            default: {   /* R_FADD, R_FSUB, R_FMUL on the low words */
-                const float a = bf((uint32_t)t_rl[n.a]), b = bf((uint32_t)t_rl[n.b]);
-                const float x = n.op == R_FADD ? a + b : n.op == R_FSUB ? a - b : a * b;
-                const uint32_t u = canon1(fb(x));
-                const uint32_t m = (u & 0x7fffffffu) - 1u;
-                if (m < smn) smn = m;
-                v = u;
-                break;
-            }
-            }
-            t_rl[i] = v;
-        }
-        return true;
-    };
     /* phase 0 for every group, the header's table and the branches */
-    pf_range(0, p->npf0, 15);
+    G::pf0(o, x, 15);
     const ClothLrTab *T = p->tab;
-    if (!rl_range(T[0].rl_lo, T[0].rl_hi)) return 0;
+    if (!G::rl(0, x)) return r->why = CLOTH_LR_MEMORY, 0;
     const ClothLrCtrl *ct = p->ctrl;
-    auto test = [&](int k) { const uint64_t v = t_rl[ct->node[k]]; return ct->bits[k] == 32 ? (uint32_t)v != 0 : v != 0; };
+    auto test = [&](int k) { const uint64_t v = x.rl[ct->node[k]]; return ct->bits[k] == 32 ? (uint32_t)v != 0 : v != 0; };
     int ms[4] = {0, 0, 0, 0};
     const int any = test(0);
-    unsigned g1 = 0;
     if (any) {
         for (int g = 0; g < 4; g++) {
             if (!test(1 + 2 * g)) continue;
-            if (!rl_range(ct->disp[g][0], ct->disp[g][1])) return 0;   /* (the dispatch: only with a contact in the group) */
-            const uint64_t tg = t_rl[ct->node[2 + 2 * g]];
+            if (!G::rl(65 + g, x)) return r->why = CLOTH_LR_MEMORY, 0;   /* (the dispatch: only with a contact in the group) */
+            const uint64_t tg = x.rl[ct->node[2 + 2 * g]];
             int m = 0;
             for (int e = 0; e < 15; e++)
                 if (ct->target[g][e] == tg) { m = e + 1; break; }
@@ -354,55 +321,38 @@ template <class O> int eval(ClothLr *r) {
             ms[g] = m;
             r->contact |= (uint16_t)(m << (4 * g));
         }
+        unsigned g1 = 0;
         for (int g = 0; g < 4; g++) g1 |= T[1 + 16 * g + ms[g]].groups;
-        pf_range(p->npf0, p->npf, g1);
+        G::pf1(o, x, g1);
         for (int g = 0; g < 4; g++)
-            if (!rl_range(T[1 + 16 * g + ms[g]].rl_lo, T[1 + 16 * g + ms[g]].rl_hi)) return 0;
+            if (!G::rl(1 + 16 * g + ms[g], x)) return r->why = CLOTH_LR_MEMORY, 0;
     }
-    if (!o.ok(fz) || (fz && smn < 0x00800000u)) return r->why = CLOTH_LR_VALUES, 0;
+    if (!o.ok(fz) || (fz && x.smn < 0x00800000u)) return r->why = CLOTH_LR_VALUES, 0;
     /* the stores' slots (before anything is written) */
-    uint8_t *sp_[MAX_ST];
-    uint32_t sv[MAX_ST][4];
-    int ns = 0;
+    LrStores s;
+    s.r = r, s.n = 0;
     const int ntab = any ? 5 : 1;
     int tabs[5] = {0, 0, 0, 0, 0};
     for (int g = 0; g < 4; g++) tabs[1 + g] = 1 + 16 * g + ms[g];
     for (int t = 0; t < ntab; t++)
-        for (int s = T[tabs[t]].st_lo; s < T[tabs[t]].st_hi; s++) {
-            const ClothLrSt &st = p->st[s];
-            const uint64_t a = t_rl[st.addr];
-            uint8_t *h;
-            if (a - r->gpos <= r->span - 16 && r->span >= 16) h = r->pos + (a - r->gpos);
-            else if (a - r->gprev <= r->span - 16 && r->span >= 16) h = r->prev + (a - r->gprev);
-            else return r->why = CLOTH_LR_MEMORY, 0;
-            if (ns == MAX_ST) return r->why = CLOTH_LR_MEMORY, 0;
-            for (int l = 0; l < 4; l++) sv[ns][l] = (uint32_t)t_rl[st.v[l]];
-            sp_[ns++] = h;
-        }
-    for (int s = 0; s < ns; s++) memcpy(sp_[s], sv[s], 16);
-    for (int t = 0; t < ntab; t++)
-        for (int l = T[tabs[t]].loc_lo; l < T[tabs[t]].loc_hi; l++) {
-            const ClothLrLoc &e = p->loc[l];
-            if (!r->regs && !(e.pf & 2)) continue;   /* (not the last record: the frame words only some records write) */
-            const uint64_t v = e.pf & 1 ? (uint64_t)t_val[e.src][e.j >> 2][e.j & 3] : t_rl[e.src];
-            if (e.dest < 31) {
-                r->xo[e.dest] = v, r->xset |= 1u << e.dest;
-            } else if (e.dest < 256) {
-                const int q = e.dest - 32;
-                r->vo[q >> 2][q & 3] = (uint32_t)v, r->vset |= 1u << (q >> 2);
-            } else {
-                const uint32_t w = (uint32_t)v;
-                memcpy(r->frame + 4 * (e.dest - 256), &w, 4);
-            }
-        }
+        if (!G::st(tabs[t], x, s)) return r->why = CLOTH_LR_MEMORY, 0;
+    for (int k = 0; k < s.n; k++) memcpy(s.p[k], s.v[k], 16);
+    for (int t = 0; t < ntab; t++) G::loc(tabs[t], x, r, r->regs);
     return 1;
+}
+
+template <class O> int run(ClothLr *r) {
+    if (r->p == &cloth_lr_81b8c000) return eval<O, LrGen_81b8c000<O>>(r);
+    if (r->p == &cloth_lr_81c1a240) return eval<O, LrGen_81c1a240<O>>(r);
+    r->why = CLOTH_LR_MEMORY;
+    return 0;
 }
 
 }  // namespace
 
-extern "C" int cloth_lastrec_scalar(ClothLr *r) { return eval<OpsS>(r); }
+extern "C" int cloth_lastrec_scalar(ClothLr *r) { return run<OpsS>(r); }
 #if KC_SIMD
-extern "C" int cloth_lastrec(ClothLr *r) { return eval<OpsV>(r); }
+extern "C" int cloth_lastrec(ClothLr *r) { return run<OpsV>(r); }
 #else
-extern "C" int cloth_lastrec(ClothLr *r) { return eval<OpsS>(r); }
+extern "C" int cloth_lastrec(ClothLr *r) { return run<OpsS>(r); }
 #endif

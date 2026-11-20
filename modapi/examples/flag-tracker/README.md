@@ -19,7 +19,9 @@ without `state.read`.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
 [recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies. `dist/` is not committed: the tests compile `src/` themselves, and `npm run build` makes it.
+`package.json`'s devDependencies. Its `dist/` is committed, built from `src/` (each file's first line says so): what
+the game loads from this folder. After changing `src/`, run `npm run build` and commit `dist/` with it;
+`longshot-mod build --check` says whether they still match.
 
 In this folder, after `npm install`:
 

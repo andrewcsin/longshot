@@ -48,7 +48,7 @@ modapi/                                  the modding API, apart from the game's 
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
   ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
-                                         TypeScript (src/, test/*.test.ts) but misbehaving, plain JavaScript on purpose
+                                         all TypeScript (src/, .tsx for a UI; test/*.test.ts; dist/ committed)
 host/modapi/longshot_api.h               the host's bindings (generated)
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
 host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
@@ -657,11 +657,12 @@ it:
 3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
    command adds itself). Only the API's modules and relative imports inside the mod's folder resolve, as in the game;
    a manifest whose `api` is not the fake game's is refused before the mod's code is read. A TypeScript mod
-   (`src/**/*.ts`, `"entry": "dist/main.js"`) runs from its sources: `dist/main.js` is `src/main.ts`, an import of
-   `./format.js` from a source is `./format.ts` until the build, and each is compiled in memory by `lib/compile.js`
-   with the compiler `longshot-mod build` uses (the mod's own `typescript` package, file by file with
-   `transpileModule`; else Node's `module.stripTypeScriptTypes`, erasable syntax only; else exit 77 saying what to
-   install). Nothing is downloaded and mod-tools has no dependencies.
+   (`src/**/*.ts` or `.tsx`, `"entry": "dist/main.js"`) runs from its sources: `dist/main.js` is `src/main.ts` (or
+   `src/main.tsx`), an import of `./format.js` from a source is `./format.ts` until the build, a content module's
+   `dist/content.js` is `src/content.ts`, and each is compiled in memory by `lib/compile.js` with the compiler
+   `longshot-mod build` uses (the mod's own `typescript` package, file by file with `transpileModule`, TSX to
+   `longshot/ui/jsx-runtime`; else Node's `module.stripTypeScriptTypes`, erasable syntax only and no JSX; else exit 77
+   saying what to install). Nothing is downloaded and mod-tools has no dependencies.
 4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
    `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
    listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises

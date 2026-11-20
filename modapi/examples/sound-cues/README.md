@@ -10,7 +10,12 @@ voice played before its sound is ready waits for it. The game adds a Sound volum
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sound-cues
 ```
 
-Permissions: `audio`, `actors.read` (the enemies' deaths), `input.read` (the key). Plain JavaScript: no build.
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
+
+Permissions: `audio`, `actors.read` (the enemies' deaths), `input.read` (the key).
 
 The two sounds were made for this example with FFmpeg's sine generator (a two-tone chime and a short ping, faded out):
 nothing in them comes from the game.

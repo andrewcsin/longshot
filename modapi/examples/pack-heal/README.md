@@ -12,12 +12,17 @@ What it shows:
   actor's next update, on the game's thread for it, and the next frame's `list()` shows it;
 - `died` with `list({ type })`, an actor's snapshot (`info()`) after its death, and `key` to tell actors apart.
 
-Its tests ([test/heal.test.js](test/heal.test.js)) place enemies with the fake game's `setActor`, defeat one with
-`damage()`, and read `actorWrites`. Run them from the root of a Longshot checkout (Node 22 or later):
+Its tests ([test/heal.test.ts](test/heal.test.ts)) place enemies with the fake game's `setActor`, defeat one with
+`damage()`, and read `actorWrites`. Run them from the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test` here after `npm install`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/pack-heal
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
 
 In the game, the write is made where GameActor's per-frame method begins, before that frame's hits; this has not been
 run in the game yet ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#writes-to-actors)).

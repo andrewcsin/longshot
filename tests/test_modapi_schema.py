@@ -4,12 +4,12 @@ the fake game's schema.json, the reference, the permission table and the guide's
 without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md). The generator's check also compares
 the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, every example mod's tests run in
 the fake game (`longshot-mod test` in each folder of modapi/examples with a mod.json, docs/modding/examples.md); without
-it that part is skipped and says so. The examples are TypeScript (but misbehaving): `longshot-mod test` compiles them on
-the fly with the example's own typescript (after `npm install` in its folder) or Node's type stripping (Node 22.13 or
-later), and an example it cannot compile is skipped, saying so (exit 77). An example with a committed dist/ (heart-log,
-which tests/test_modrt.py runs in the real runtime, and lib-and-dependent's two, which tests/test_mod_examples.py packs)
-must match a fresh build of its src/ (`longshot-mod build --check`), compared byte for byte when the compiler that made it
-is the one here.
+it that part is skipped and says so. The examples are all TypeScript (a UI in TSX): `longshot-mod test` compiles them on
+the fly with the example's own typescript (after `npm install` in its folder, or one Node finds on NODE_PATH, which this
+passes on) or Node's type stripping (Node 22.13 or later; it has no JSX), and an example it cannot compile is skipped,
+saying so (exit 77). Each example commits its dist/ (what the game, tests/test_modrt.py and the other checks load with no
+compiler), which must match a fresh build of its src/ (`longshot-mod build --check`), compared byte for byte when the
+compiler that made it is the one here.
 
 python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
 """

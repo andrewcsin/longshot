@@ -4,13 +4,13 @@
 //
 // - resolve: a relative import from a .ts file that names a built file (`../src/format.js`) is that file when it
 //   exists, else its source (`../src/format.ts`), as the build will make it;
-// - load: a .ts or .mts file is compiled and loaded as an ES module.
+// - load: a .ts, .tsx or .mts file is compiled and loaded as an ES module.
 
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compileFile, resolveSourceImport } from "./compile.js";
 
-const isTs = (url) => url.startsWith("file:") && /\.m?ts$/.test(new URL(url).pathname) && !/\.d\.m?ts$/.test(url);
+const isTs = (url) => url.startsWith("file:") && /\.(m?ts|tsx)$/.test(new URL(url).pathname) && !/\.d\.m?ts$/.test(url);
 
 export async function resolve(specifier, context, nextResolve) {
   const parent = context.parentURL;

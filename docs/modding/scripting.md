@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `03c1ee5c352ffc94`).
+This guide describes API **0.1** (schema sha256 `73aff9947be5f23b`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -206,8 +206,11 @@ declare module "longshot" {
 npm run build        # longshot-mod build: src/ to dist/
 ```
 
-`longshot-mod build [folder]` compiles every `src/**/*.ts` (and `.mts`) to `dist/**/*.js` (and `.mjs`), one ES module
-per file, with your imports as you wrote them; a `.js` file in `src/` is copied as it is. It bundles nothing, within
+`longshot-mod build [folder]` compiles every `src/**/*.ts` (and `.mts`, and `.tsx` for a [UI in TSX](ui.md)) to
+`dist/**/*.js` (and `.mjs`), one ES module per file, with your imports as you wrote them; a `.js` file in `src/` is
+copied as it is. A `.tsx` compiles to `longshot/ui`'s JSX runtime (`"jsx": "react-jsx"`, `"jsxImportSource":
+"longshot/ui"`, the defaults when your `tsconfig.json` names none). A content module (`mod.json`'s `"content"`,
+[Content](content.md)) is built the same way: `src/content.ts` to `dist/content.js`, which `"content"` names. It bundles nothing, within
 the mod or across mods. Each built file's first line says what it was built from and with. `dist/` belongs to the
 build: it is replaced every time. Then it links the built modules as the game will, without running them, so an import
 of a file the build did not make, or of a name a module does not export, fails here and not in the game.
@@ -219,7 +222,8 @@ The compiler is, in this order:
    warned about, since the game's language is ES2023).
 2. **Node's own type stripping** (`module.stripTypeScriptTypes`, Node 22.13 or later, or 23.2 or later), when the mod
    has no `typescript`. It only erases types, so it refuses an `enum`, a `namespace` or a parameter property
-   (`constructor(private x: number)`), saying so; `"erasableSyntaxOnly": true` above keeps you from writing them.
+   (`constructor(private x: number)`), saying so; `"erasableSyntaxOnly": true` above keeps you from writing them. It
+   has no JSX either: a mod with a `.tsx` needs its own `typescript`.
 3. Neither: the command stops with exit code 77 and says what to install.
 
 Type checking is not the build's job: `longshot-mod check` runs `tsc --noEmit` with your `tsconfig.json` (and checks
@@ -233,9 +237,9 @@ A mod can be plain JavaScript and skip all of the above: `mod.json`, a `main.js`
 tests in `test/*.test.js`. Nothing is built; the game loads `main.js` as it is, `longshot-mod test` runs it as it is,
 and `longshot-mod pack` packs the folder. Write the same code without the types. To have the editor check it anyway,
 use the `tsconfig.json` above with `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and
-give types in JSDoc (`/** @type {number | null} */`). The example
-[`misbehaving`](../../modapi/examples/misbehaving) is plain JavaScript on purpose: it passes the API wrong types,
-which TypeScript would mark.
+give types in JSDoc (`/** @type {number | null} */`). Every example is TypeScript, even
+[`misbehaving`](../../modapi/examples/misbehaving), which passes the API wrong types on purpose: each such call carries
+a `// @ts-expect-error`, so `tsc` checks that the types still refuse it and the build hands it to the game as written.
 
 ## Testing with the fake game
 

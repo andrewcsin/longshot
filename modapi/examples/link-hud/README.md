@@ -9,9 +9,9 @@ it with its close box or Esc (or F7 while the game has the input).
 
 What it shows:
 
-- TSX with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` ([tsconfig.json](tsconfig.json)); `tsc`
-  compiles [src/main.tsx](src/main.tsx) to [main.js](main.js), the file the game runs (both are committed: run
-  `npm run build`, or the TypeScript compiler on this folder, after changing the source);
+- TSX with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` ([tsconfig.json](tsconfig.json));
+  `longshot-mod build` compiles [src/main.tsx](src/main.tsx) to `dist/main.js`, the file the game runs (both are
+  committed: run `npm run build` after changing the source, and commit `dist/` with it);
 - a custom hook over `useGame`, which reads `player.state()` at each `update` and renders again only when the hearts or
   the rupees change, so an idle HUD sends nothing;
 - `mount()` of a `Hud` and of a `Window` (closed at the start: its tree renders and keeps its state, so changes made
@@ -24,16 +24,17 @@ What it shows:
 - `requires` for the three fields it reads and the action, and `longshot-env.d.ts` (`longshot-mod types`) so their types
   drop `null`.
 
-Its tests ([test/hud.test.js](test/hud.test.js)) read the HUD and the window from the fake game's tree, check that an
+Its tests ([test/hud.test.ts](test/hud.test.ts)) read the HUD and the window from the fake game's tree, check that an
 idle frame sends no batch and a change sends one op, open and close the window by its key (`game.input.holdKey("F7")`),
 check that the game keeps its input while the window is open until the player clicks it (`game.ui.click`) and gets it
 back by a click outside (`game.ui.clickOutside`), press the window's buttons and the list's items, and close the window
 as the player (then the key opens it again).
 
-Run them from the root of a Longshot checkout (Node 22 or later):
+Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
+`typescript`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud
 ```
 
-or, in this folder after `npm install`, `npm test` (which compiles first).
+or, in this folder after `npm install`, `npm test` (which compiles `src/` and `test/` on the fly).

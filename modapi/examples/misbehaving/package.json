@@ -4,10 +4,14 @@
   "description": "A test mod that breaks the modding API's rules on purpose. Never publish it.",
   "type": "module",
   "scripts": {
-    "test": "longshot-mod test"
+    "build": "longshot-mod build",
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "pack": "longshot-mod pack"
   },
   "devDependencies": {
     "@longshot/api": "file:../../packages/api",
-    "@longshot/mod-tools": "file:../../packages/mod-tools"
+    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "typescript": "6.0.3"
   }
 }

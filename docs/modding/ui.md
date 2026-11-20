@@ -19,15 +19,19 @@ no DOM, no CSS, no class components, no context, no portals, no suspense, and no
 `mod.json` (the HUD reads Link, so it needs `state.read`):
 
 ```json
-{ "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+{ "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "dist/main.js",
   "permissions": ["state.read"], "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"] }
 ```
 
-`tsconfig.json` makes TSX compile to `longshot/ui`'s JSX runtime:
+`tsconfig.json` is [the guide's](scripting.md#typescript-settings), with two lines more that make TSX compile to
+`longshot/ui`'s JSX runtime (`longshot-mod build` uses them too, and takes them as its default for a `.tsx`):
 
 ```json
-{ "compilerOptions": { "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "strict": true,
-    "jsx": "react-jsx", "jsxImportSource": "longshot/ui", "rootDir": "src", "outDir": "." } }
+{ "compilerOptions": { "target": "ES2023", "lib": ["ES2023"], "module": "NodeNext", "moduleResolution": "NodeNext",
+    "moduleDetection": "force", "types": ["@longshot/api"], "strict": true, "isolatedModules": true,
+    "verbatimModuleSyntax": true, "erasableSyntaxOnly": true, "noEmit": true,
+    "jsx": "react-jsx", "jsxImportSource": "longshot/ui" },
+  "include": ["src", "test", "longshot-env.d.ts"] }
 ```
 
 `src/main.tsx`:
@@ -57,8 +61,9 @@ function LinkHud() {
 mount(<LinkHud />);
 ```
 
-`tsc` writes `main.js`, which is what the game runs. The whole example, with a window, a list and its tests, is
-[link-hud](../../modapi/examples/link-hud).
+`longshot-mod build` writes `dist/main.js`, which is what the game runs (`longshot-mod test` compiles `src/` on the fly;
+a `.tsx` needs the mod's own `typescript`, since Node's type stripping has no JSX). The whole example, with a window, a
+list and its tests, is [link-hud](../../modapi/examples/link-hud); every example with a UI is TSX.
 
 **Without a compiler**, `h(type, props, ...children)` makes the same elements (TSX compiles to exactly this shape):
 

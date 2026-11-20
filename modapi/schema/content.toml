@@ -36,6 +36,8 @@ export type ContentActor = {
 export type ContentItem = ContentActor & {
   readonly name?: ContentLocalized;
   readonly description?: ContentLocalized;
+  /** The get box's line when Link gets it (its `_GetMessage`): its name when left out. */
+  readonly getMessage?: ContentLocalized;
   /** Paths in its row of the pouch's table (`PouchActorInfo`) and their values: `{ BundleActorNum: 7 }`. */
   readonly pouch?: { readonly [path: string]: Value };
 };

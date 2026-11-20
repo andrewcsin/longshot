@@ -1,6 +1,6 @@
 // longshot-mod build: a TypeScript mod's src/ to the JavaScript the game loads, in dist/ (spec 7.2, 13).
 //
-// Every src/**/*.ts and .mts (not .d.ts) becomes dist/**/*.js and .mjs, one ES module per file, with relative imports
+// Every src/**/*.ts, .tsx and .mts (not .d.ts) becomes dist/**/*.js and .mjs (a .tsx's JSX for longshot/ui's runtime), one ES module per file, with relative imports
 // as written: a source imports `./format.js`, the name of the built file. A .js or .mjs in src/ is copied as it is.
 // Nothing is bundled, within the mod or across mods. dist/ belongs to the build: it is replaced each time.
 //
@@ -26,9 +26,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { readManifest, schema } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
 import { modDeclarations } from "./declarations.js";
-import { compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
-
-const builtName = (rel) => rel.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs");
+import { builtName, compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
 
 /**
  * Compiles a TypeScript mod in memory.
@@ -50,7 +48,7 @@ export function compileMod(modDir, { sourceMaps = false } = {}) {
   const files = new Map();
   for (const file of listFiles(srcDir)) {
     const rel = path.relative(srcDir, file).split(path.sep).join("/");
-    if (/\.test\.m?[jt]s$/.test(rel) || /\.d\.m?ts$/.test(rel))
+    if (/\.test\.m?[jt]sx?$/.test(rel) || /\.d\.m?ts$/.test(rel))
       continue;   // (tests and declarations are not the mod's code)
     const sourceRel = `src/${rel}`;
     if (isTypeScript(file) && sourceMaps) {
@@ -84,7 +82,8 @@ export function apiExports(specifier) {
   const names = specifier === "longshot" ? schema.errors.map((e) => e.name) : [];
   for (const n of schema.namespaces) {
     if (n.name === m.namespace)
-      names.push(...n.constants.map((c) => c.name), ...n.functions.map((f) => f.name), ...n.events.map((e) => e.name));
+      names.push(...n.constants.map((c) => c.name), ...n.functions.map((f) => f.name), ...(n.filters ?? []).map((f) => f.name),
+        ...n.events.map((e) => e.name));   // (filters too: game.textShown is an export of "longshot/game")
     else if (n.parent === m.namespace)
       names.push(n.member);
   }
@@ -155,7 +154,7 @@ export async function linkCheck(modDir, files, entryRel) {
     if (!specifier.startsWith("./") && !specifier.startsWith("../"))
       throw new Error(`dist/${from} imports "${specifier}": a mod imports the API's modules ("longshot/game"), its own `
         + "files by relative path and other mods as \"mod:owner/name\"; nothing else resolves in the game (spec 7.2)");
-    if (/\.m?ts$/.test(specifier))
+    if (/\.(m?ts|tsx)$/.test(specifier))
       throw new Error(`dist/${from} imports "${specifier}": name the built file (${builtName(specifier)}), which is `
         + "what the game finds");
     const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));
@@ -190,6 +189,13 @@ export async function build({ modDir = ".", check = false, sourceMaps, print = (
     print(`warning: ${w}`);
   const entryRel = path.relative(path.join(modDir, "dist"), path.join(modDir, manifest.entry)).split(path.sep).join("/");
   await linkCheck(modDir, files, entryRel);
+  if (typeof manifest.content === "string") {   // (and the content module, a module of its own: "dist/content.js")
+    const contentRel = path.relative(path.join(modDir, "dist"), path.join(modDir, manifest.content)).split(path.sep).join("/");
+    if (!files.has(contentRel))
+      throw new Error(`mod.json's "content" is "${manifest.content}", which the build does not make. A TypeScript mod's `
+        + "content module is the built file: \"dist/content.js\" for src/content.ts");
+    await linkCheck(modDir, files, contentRel);
+  }
   const distDir = path.join(modDir, "dist");
   if (check)
     return compareDist(modDir, compiler, files, print);

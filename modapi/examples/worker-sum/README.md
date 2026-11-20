@@ -16,8 +16,8 @@ What it shows:
 Its tests ([test/sum.test.ts](test/sum.test.ts)) check the answers, the error, and that the worker's log lines are
 the mod's, marked with the worker's number.
 
-It is TypeScript; `dist/` is not committed. From the root of a Longshot checkout with no install, on Node 22.13 or
-later:
+It is TypeScript; `dist/` is committed, built from `src/` (`npm run build` after a change). From the root of a Longshot
+checkout with no install, on Node 22.13 or later:
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/worker-sum

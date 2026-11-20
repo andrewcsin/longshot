@@ -17,11 +17,16 @@ What it shows:
 Its permissions: `actors.read` for the actors, `state.read` for Link (and the `update` event), `gfx.world` for the
 shapes.
 
-Its tests ([test/hitboxes.test.js](test/hitboxes.test.js)) place Link and enemies with the fake game's `setPlayer` and
-`setActor`, and read `game.gfx.world.shapes` (the shapes as the mod set them) and `game.gfx.world.items()` (what the host
-hands the renderer: a box as its 12 edges at its enemy's place). Run them from the root of a Longshot checkout (Node 22
-or later):
+Its tests ([test/hitboxes.test.ts](test/hitboxes.test.ts)) place Link and enemies with the fake game's `setPlayer` and
+`setActor`, and read `game.gfx.world.shapes` (the shapes as the mod set them) and `game.gfx.world.items()` (what the
+host hands the renderer: a box as its 12 edges at its enemy's place). Run them from the root of a Longshot checkout
+(Node 22.13 or later, which compiles TypeScript itself; or `npm test` here after `npm install`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/debug-hitboxes
 ```
+
+It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.

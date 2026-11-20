@@ -18,8 +18,8 @@ line per change, starting again after the title screen, and that the mod cannot 
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
 [recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies. Its `dist/main.js` is committed, built from the source (its first line says so): Longshot's own checks run it in
-the game's real runtime (tests/test_modrt.py), where no compiler is. After changing `src/`, run `npm run build` and
+`package.json`'s devDependencies. Its `dist/main.js` is committed, built from the source (its first line says so), as
+every example's is: Longshot's own checks run it in the game's real runtime (tests/test_modrt.py), where no compiler is. After changing `src/`, run `npm run build` and
 commit `dist/` with it; `longshot-mod build --check` says whether they still match.
 
 In this folder, after `npm install`:

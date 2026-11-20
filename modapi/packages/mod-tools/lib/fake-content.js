@@ -15,6 +15,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
+import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 
 export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content"]);
 const ID_MAX = 24;
@@ -496,9 +497,14 @@ export class FakeContentStage {
   async run(inside, limitMs) {
     const { context, realm } = this._makeRealm(`content ${this.manifest.id}`, (op, a, b) => this._bridge(op, a, b));
     const modules = new Map();
+    // (a TypeScript mod's content module is its source, compiled on the fly as the entry is: "dist/content.js" is
+    //  src/content.ts until the build)
+    const typescript = isTypeScriptMod(this.modDir);
     const load = (file) => {
-      if (!modules.has(file))
-        modules.set(file, new vm.SourceTextModule(fs.readFileSync(file, "utf8"), { context, identifier: pathToFileURL(file).href }));
+      if (!modules.has(file)) {
+        const source = isTypeScript(file) ? compileFile(file, this.modDir) : fs.readFileSync(file, "utf8");
+        modules.set(file, new vm.SourceTextModule(source, { context, identifier: pathToFileURL(file).href }));
+      }
       return modules.get(file);
     };
     const linker = async (specifier, referencing) => {
@@ -516,9 +522,11 @@ export class FakeContentStage {
       }
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
         throw new Error(`import "${specifier}" in the content module: it imports the API's three modules and its mod's own files`);
-      return load(inside(this.modDir, path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier)));
+      const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
+      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
     };
-    const entry = load(inside(this.modDir, path.join(this.modDir, this.manifest.content)));
+    const contentFile = path.join(this.modDir, this.manifest.content);
+    const entry = load(inside(this.modDir, typescript ? sourceOfBuilt(this.modDir, contentFile) ?? contentFile : contentFile));
     try {
       await entry.link(linker);
       await entry.evaluate({ timeout: limitMs });

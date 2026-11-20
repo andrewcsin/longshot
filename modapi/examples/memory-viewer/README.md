@@ -11,9 +11,15 @@ What it shows:
   refused;
 - the Mods tab marks it **Unsafe**.
 
-Its tests ([test/viewer.test.js](test/viewer.test.js)) map made-up memory in the fake game (`game.memory.map`, `poke`).
-Run them from the root of a Longshot checkout (Node 22 or later):
+Its tests ([test/viewer.test.ts](test/viewer.test.ts)) map made-up memory in the fake game (`game.memory.map`, `poke`).
+Run them from the root of a Longshot checkout (Node 22 or later, after `npm install` in this folder: TSX needs its
+`typescript`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/memory-viewer
 ```
+
+It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.

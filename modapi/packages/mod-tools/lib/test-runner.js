@@ -56,7 +56,7 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
     print(`no tests: put *.test.ts (or *.test.js) files in ${path.join(modDir, "test")}`);
     return 1;
   }
-  if (isTypeScriptMod(modDir) || files.some((f) => /\.m?ts$/.test(f))) {
+  if (isTypeScriptMod(modDir) || files.some((f) => /\.(m?ts|tsx)$/.test(f))) {
     try {
       const compiler = compilerFor(modDir);
       print(`TypeScript compiled on the fly with ${compiler.name}`);

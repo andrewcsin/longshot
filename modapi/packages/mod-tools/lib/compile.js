@@ -1,12 +1,13 @@
-// TypeScript for script mods (spec 7.2): the game runs JavaScript only, so a mod's src/**/*.ts is compiled before it
-// reaches the game, one file at a time, to ES modules in dist/. `longshot-mod build` writes them; `longshot-mod test`
+// TypeScript for script mods (spec 7.2): the game runs JavaScript only, so a mod's src/**/*.ts (and .tsx, a UI in TSX)
+// is compiled before it reaches the game, one file at a time, to ES modules in dist/. `longshot-mod build` writes them; `longshot-mod test`
 // and the fake game compile the same files with the same compiler on the fly, in memory.
 //
 // The compiler, in this order:
 //   1. the mod's own `typescript` package (a devDependency, resolved from the mod's folder): its transpileModule, one
 //      file at a time (what isolatedModules allows), with the mod's tsconfig.json for the language level;
 //   2. Node's own module.stripTypeScriptTypes (Node 22.13 or later, 23.2 or later): erasable syntax only, so enums,
-//      namespaces and parameter properties are refused, with a message saying so;
+//      namespaces and parameter properties are refused, with a message saying so; it has no JSX, so a mod with a .tsx
+//      is NoCompilerError here, as with no compiler;
 //   3. neither: NoCompilerError, whose message says exactly what to install.
 // No bundling, nothing downloaded: relative imports stay as written, naming the built file (`./format.js`).
 
@@ -17,8 +18,12 @@ import * as nodeModule from "node:module";
 
 /** Raised when a TypeScript file must be compiled and no compiler is there. Exit code 77 (skipped) in the commands. */
 export class NoCompilerError extends Error {
-  constructor(modDir) {
-    super(`no TypeScript compiler for ${modDir}: the mod has no "typescript" package and this Node (${process.version}) `
+  constructor(modDir, { tsx = false } = {}) {
+    super(tsx
+      ? `no TSX compiler for ${modDir}: the mod has a .tsx file and no "typescript" package, and Node's type stripping `
+        + "has no JSX. Install the mod's devDependencies (in the mod's folder: npm install, or npm install --save-dev "
+        + "typescript)"
+      : `no TypeScript compiler for ${modDir}: the mod has no "typescript" package and this Node (${process.version}) `
       + "has no module.stripTypeScriptTypes (Node 22.13 or later, or 23.2 or later). Either install the mod's "
       + "devDependencies (in the mod's folder: npm install, or npm install --save-dev typescript), or use a newer Node");
     this.name = "NoCompilerError";
@@ -26,8 +31,11 @@ export class NoCompilerError extends Error {
   }
 }
 
-/** Is this a TypeScript source the build compiles (not a declaration file)? */
-export const isTypeScript = (file) => /\.m?ts$/.test(file) && !/\.d\.m?ts$/.test(file);
+/** Is this a TypeScript source the build compiles (.ts, .mts or .tsx; not a declaration file)? */
+export const isTypeScript = (file) => /\.(m?ts|tsx)$/.test(file) && !/\.d\.m?ts$/.test(file);
+
+/** The built file's name of a source: .ts and .tsx -> .js, .mts -> .mjs. */
+export const builtName = (rel) => rel.replace(/\.tsx?$/, ".js").replace(/\.mts$/, ".mjs");
 
 /** The first line of every file `longshot-mod build` writes. */
 export function header(sourceRel, compilerName) {
@@ -73,6 +81,11 @@ function tsOptions(ts, modDir) {
   }
   const es2023 = ts.ScriptTarget.ES2023 ?? ts.ScriptTarget.ES2022;
   const warnings = [];
+  // TSX: the game's own JSX runtime, longshot/ui/jsx-runtime (spec 11.2), unless the tsconfig.json says otherwise
+  if (options.jsx === undefined)
+    options.jsx = ts.JsxEmit.ReactJSX;
+  if (options.jsxImportSource === undefined && (options.jsx === ts.JsxEmit.ReactJSX || options.jsx === ts.JsxEmit.ReactJSXDev))
+    options.jsxImportSource = "longshot/ui";
   if (options.target === undefined)
     options.target = es2023;
   else if (options.target > es2023 && options.target !== ts.ScriptTarget.JSON)
@@ -151,7 +164,7 @@ export function compilerFor(modDir) {
         return { code, map: JSON.parse(out.sourceMapText) };
       },
     };
-  } else if (typeof nodeModule.stripTypeScriptTypes === "function") {
+  } else if (typeof nodeModule.stripTypeScriptTypes === "function" && !hasTsx(modDir)) {
     compiler = {
       name: `node ${process.version} strip-types`,
       kind: "node",
@@ -177,7 +190,7 @@ export function compilerFor(modDir) {
       },
     };
   } else {
-    const err = new NoCompilerError(modDir);
+    const err = new NoCompilerError(modDir, { tsx: hasTsx(modDir) });
     compilers.set(modDir, err);
     throw err;
   }
@@ -213,11 +226,17 @@ export function identityMap(code, source) {
       }
     return segs.join(",");
   });
-  return { version: 3, file: source.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs"), sources: [source], names: [],
+  return { version: 3, file: builtName(source), sources: [source], names: [],
     mappings: lines.join(";") };
 }
 
-/** Whether a mod is written in TypeScript: src/ holds a .ts or .mts file. */
+/** Whether src/ holds a .tsx file (which only the typescript package compiles). */
+function hasTsx(modDir) {
+  const src = path.join(modDir, "src");
+  return fs.existsSync(src) && listFiles(src).some((f) => f.endsWith(".tsx"));
+}
+
+/** Whether a mod is written in TypeScript: src/ holds a .ts, .mts or .tsx file. */
 export function isTypeScriptMod(modDir) {
   const src = path.join(modDir, "src");
   if (!fs.existsSync(src))
@@ -257,7 +276,8 @@ export function compileFile(file, modDir = modRootOf(file) ?? path.dirname(file)
 }
 
 /**
- * Where a built path's source is, for a TypeScript mod: dist/a/b.js -> src/a/b.ts (or .js copied as is), .mjs -> .mts.
+ * Where a built path's source is, for a TypeScript mod: dist/a/b.js -> src/a/b.ts or .tsx (or .js copied as is), .mjs
+ * -> .mts.
  * Returns the source's absolute path, or null when `file` is not under dist/ or has no source.
  */
 export function sourceOfBuilt(modDir, file) {
@@ -267,7 +287,7 @@ export function sourceOfBuilt(modDir, file) {
   const m = /^(.*)\.(m?)js$/.exec(rel);
   if (!m)
     return null;
-  for (const candidate of [`${m[1]}.${m[2]}ts`, rel]) {
+  for (const candidate of [`${m[1]}.${m[2]}ts`, ...(m[2] ? [] : [`${m[1]}.tsx`]), rel]) {
     const p = path.join(modDir, "src", candidate);
     if (fs.existsSync(p))
       return p;
@@ -277,7 +297,8 @@ export function sourceOfBuilt(modDir, file) {
 
 /**
  * How an import written in a TypeScript source resolves before it is built: it names the built file (`./format.js`),
- * which is the source `./format.ts` until the build. Returns the file to load, or null when neither is there.
+ * which is the source `./format.ts` (or `./format.tsx`) until the build. Returns the file to load, or null when none is
+ * there.
  */
 export function resolveSourceImport(target) {
   if (fs.existsSync(target))
@@ -285,5 +306,7 @@ export function resolveSourceImport(target) {
   const m = /^(.*)\.(m?)js$/.exec(target);
   if (m && fs.existsSync(`${m[1]}.${m[2]}ts`))
     return `${m[1]}.${m[2]}ts`;
+  if (m && !m[2] && fs.existsSync(`${m[1]}.tsx`))
+    return `${m[1]}.tsx`;
   return null;
 }

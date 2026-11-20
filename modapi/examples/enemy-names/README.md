@@ -23,13 +23,18 @@ What it shows:
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
 the labels (a World is drawn with the HUD, over the picture).
 
-Its tests ([test/names.test.js](test/names.test.js)) place enemies with the fake game's `setActor`, move and hit them,
-and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a
-Longshot checkout (Node 22 or later):
+Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
+and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a Longshot
+checkout (Node 22 or later, after `npm install` in this folder: TSX needs its `typescript`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-names
 ```
+
+It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
+[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
+first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
+`dist/` with it.
 
 In the game a label is hidden while the point above its enemy is behind a wall or a hill (`occlude`, "hide" by
 default; docs/modding/ui.md, World). An enemy's position is where it stands; the label

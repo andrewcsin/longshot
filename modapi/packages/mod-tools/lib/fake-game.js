@@ -410,8 +410,10 @@ export class FakeGame {
     /** Dev mode: dev.enabled(), dev.keep's values across hotReload(), and how many reloads */
     this.devMode = options.dev ?? false;
     /** The content stage (spec 6.2; lib/fake-content.js): the fake RomFS, and what the mod's content module declared and
-     *  the files made of it, after start(): { names, results, plan, outputs, problems, error } (null: no content module) */
-    this.romfs = { ...DEFAULT_ROMFS, ...(options.romfs ?? {}) };
+     *  the files made of it, after start(): { names, results, plan, outputs, problems, error } (null: no content module).
+     *  The fake RomFS is the unsafe tier's too (game.romfs.add, made above): its file names for the content stage are set
+     *  on it, not put in its place (a plain object here left longshot/romfs and game.romfs.add() without its files) */
+    Object.assign(this.romfs, DEFAULT_ROMFS, options.romfs ?? {});
     this.content = null;
     this._kept = new Map();
     this.reloads = 0;
@@ -809,6 +811,16 @@ export class FakeGame {
   /** The rewards the game applies now (those of the last frame's table): {id: item}, by placement id. */
   get rewards() {
     return Object.fromEntries(this._rewardsTable);
+  }
+
+  /** The save slot the playthrough is in (what storage.save.slot() answers a script), or null on the title screen. */
+  get saveSlot() {
+    return this._storage.slot;
+  }
+
+  /** The mod's grants (items.grant) as the game's queue keeps them: {item, count, key, state: "queued"|"given"|"saved"}. */
+  get grants() {
+    return structuredClone(this._grants);
   }
 
   /** The writes to actors made so far (setLife, setPosition at the actor's next update): {key, life?, position?}. */
@@ -1217,9 +1229,9 @@ export class FakeGame {
           + `("longshot/game"), its own files by relative path ("./x.js"), and nothing else (spec 7.2). Bundle npm `
           + "packages first");
       const from = path.dirname(fileURLToPath(referencing.identifier));
-      if (/\.m?ts$/.test(specifier))
+      if (/\.(m?ts|tsx)$/.test(specifier))
         throw new Error(`import "${specifier}" in ${referencing.identifier}: name the built file (`
-          + `${specifier.replace(/ts$/, "js")}), which is what the game finds`);
+          + `${specifier.replace(/tsx?$/, "js")}), which is what the game finds`);
       const target = path.join(from, specifier);
       return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
     };

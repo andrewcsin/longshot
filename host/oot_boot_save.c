@@ -14,14 +14,14 @@
    The change is made only for a slot the save list could pick (its progress.sav and caption.sav there): once the graph
    is changed there is no title to fall back to, so a pick that cannot be made is "failed", and the game loads whatever
    the list last held. Every whole read of the graph is changed until the pick is made (the game may read it more than
-   once at its start), and later ones are left alone; once the player is seen, each copy changed is put back as it was,
-   so a title the game opens again (Back to title) is the title. A start that never gets there gives up: the graph never
-   read whole within GIVE_UP_NS of the game's first controller read (the title shows: "refused", and presses take over),
-   or the pick not made within GIVE_UP_NS of the change ("failed").
+   once at its start), and later ones are left alone. The copies the game keeps stay changed: with the switch set there
+   is no title, and Back to title loads the save again. (NormalTitle is not put back once in play: its save branch's
+   selector still runs then, turns to the title screen and holds the picture and the input.) A start that never gets
+   there gives up: the graph never read whole within GIVE_UP_NS of the game's first controller read (the title shows:
+   "refused", and presses take over), or the pick not made within GIVE_UP_NS of the change ("failed").
 
    Threads: the file hook runs on the game's loader threads, the tick on whichever thread reads the controllers (more
-   than one may), the state on the control bridge's. Shared values are atomics; the graphs' list is published with a
-   release store of its count and read with acquire. */
+   than one may), the state on the control bridge's. Shared values are atomics. */
 #include "oot_boot_save.h"
 #include "oot_autoload.h"
 #include "oot_title_graph.h"
@@ -35,9 +35,8 @@ extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int hos_oot_boot_save_write(unsigned slot);   /* (host/hos_main.c: 1 written, 0 not yet, -1 cannot) */
 extern int hos_oot_title_opened(void);   /* (host/hos_main.c: 1 once the title's graph has started) */
-extern int hos_oot_player_seen(void);   /* (host/hos_main.c: the lifted player's movement ran lately) */
 
-enum { SLOTS = 6, GRAPHS = 4 };   /* (the game's own slots, slot_00 to slot_05; Master Quest's are 06 to 11) */
+enum { SLOTS = 6 };   /* (the game's own slots, slot_00 to slot_05; Master Quest's are 06 to 11) */
 #define GIVE_UP_NS 90000000000LL
 
 static int slot_chosen = -2;   /* (-2 not yet read; -1 off) */
@@ -45,13 +44,8 @@ static int slot_chosen = -2;   /* (-2 not yet read; -1 off) */
    to make), LOADED (picked), FAILED (changed, but no pick made: no title, an unknown save loads), REFUSED (the graph never
    changed: the title shows). A change that loses the race with a refusal is undone at once, so the two never meet. */
 enum { NONE, CHANGED, LOADED, FAILED, REFUSED };
-static int stage, restored, graphs_n;
+static int stage;
 static int64_t first_tick_ns, opened_ns;
-/* (each copy of the title's graph changed, in guest memory, and the node its save branch had) */
-static struct { uint8_t *data; size_t size; uint32_t title_node; } graphs[GRAPHS];
-static int graphs_lock;   /* (the list's: two loader threads may add at once, and the restore reads it whole) */
-static void graphs_take(void) { while (__atomic_exchange_n(&graphs_lock, 1, __ATOMIC_ACQUIRE)) {} }
-static void graphs_give(void) { __atomic_store_n(&graphs_lock, 0, __ATOMIC_RELEASE); }
 
 #define LOAD(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 #define STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
@@ -63,9 +57,8 @@ static int move(int from, int to) {
 
 void hos_oot_boot_save_reset(void) {
     STORE(slot_chosen, -2);
-    stage = restored = graphs_n = 0;
+    stage = 0;
     first_tick_ns = opened_ns = 0;
-    memset(graphs, 0, sizeof graphs);
 }
 
 /* The NN of the last "slot_NN" folder in path, or -1. */
@@ -161,7 +154,7 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
     if (offset != 0 || !hos_oot_boot_save_wants(guest_path)) return;
     const int at = LOAD(stage);
     if (at != NONE && at != CHANGED) {
-        /* (the start is made, or given up: a title the game opens again later, Back to title, is the title) */
+        /* (the start is made, or given up: a later read is the game's own) */
         hos_log("boot save: %s read again: left as it is", guest_path);
         return;
     }
@@ -169,13 +162,6 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
         hos_log("boot save: %s was read in parts (%llu of %llu bytes): left as it is", guest_path, (unsigned long long)got,
                 (unsigned long long)file_size);
         if (move(NONE, REFUSED)) hos_log("boot save: the title screen stays");
-        return;
-    }
-    graphs_take();
-    const int room = graphs_n < GRAPHS;
-    graphs_give();
-    if (!room) {   /* (a copy that could not be put back later is not changed) */
-        hos_log("boot save: %s: more copies of the title's graph than %d: left as it is", guest_path, GRAPHS);
         return;
     }
     char why[200];
@@ -190,27 +176,7 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
         /* (given up meanwhile: the title it chose must show, so this copy is undone at once) */
         if (ok == 1) hos_oot_title_graph_unpatch(data, (size_t)got, was);
         hos_log("boot save: %s: the start was given up meanwhile: undone", guest_path);
-        return;
     }
-    if (ok == 1) {   /* (ours: kept to put back once in play; a file that came changed is not ours to undo) */
-        graphs_take();
-        if (graphs_n < GRAPHS) graphs[graphs_n].data = data, graphs[graphs_n].size = (size_t)got, graphs[graphs_n++].title_node = was;
-        graphs_give();
-    }
-}
-
-/* Each copy of the graph changed, put back once in play (only where its bytes are still that graph with the change in
-   it, so memory the game has given to something else is never written). Once, by whichever thread gets there first. */
-static void restore(void) {
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&restored, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    graphs_take();
-    const int n = graphs_n;
-    int undone = 0;
-    for (int i = 0; i < n; i++) undone += hos_oot_title_graph_unpatch(graphs[i].data, graphs[i].size, graphs[i].title_node);
-    graphs_give();
-    hos_log("boot save: in play: %d of %d copies of the title's graph as the game shipped them again%s", undone, n,
-            undone < n ? " (the others no longer where they were read: left alone)" : "");
 }
 
 int hos_oot_boot_save_tick(void) {
@@ -224,9 +190,7 @@ int hos_oot_boot_save_tick(void) {
     }
     switch (LOAD(stage)) {
     case REFUSED: return 0;
-    case LOADED: case FAILED:
-        if (hos_oot_player_seen()) restore();
-        return 1;
+    case LOADED: case FAILED: return 1;
     case NONE: {
         /* (the title's graph started and its file was never changed: read some other way than whole through the host's
            file reads; or it never came. The title shows, so the start is given back: the Skip title row and a test's

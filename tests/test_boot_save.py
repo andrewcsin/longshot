@@ -6,7 +6,8 @@ the file describes (no game file: the shapes only) and compiles the change again
 other byte; a second run finds it done; a graph with no such selector, with two load sequences, of another version or
 cut short anywhere is left alone. host/oot_boot_save.c is compiled with a fake of the game's side
 (hos_oot_boot_save_write) against a temporary save tree: the slot it chooses (the newest, slot_NN, none, Master Quest's),
-that only a whole read of the title's graph is changed, and that it carries the start (the Skip title row's presses
+that only whole reads of the title's graph are changed and only until the start is made (the copies the game keeps
+stay changed in play), and that it carries the start (the Skip title row's presses
 stand down) only while the change is made or to come. The host's other parts are checked in their source.
 
     python -I -B tests/test_boot_save.py [--cc gcc]
@@ -248,7 +249,7 @@ int main(int argc, char **argv) {
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", d, n, 0, n);
     CHECK(u32(d, true_at) == 5);
     CHECK(!strcmp(hos_oot_boot_save_state(), "picked"));
-    uint8_t *copy2 = malloc(n);   /* (a second whole read before the pick: changed too, and put back too) */
+    uint8_t *copy2 = malloc(n);   /* (a second whole read before the pick: changed too) */
     memcpy(copy2, before, n);
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", copy2, n, 0, n);
     CHECK(u32(copy2, true_at) == 5);
@@ -267,15 +268,15 @@ int main(int argc, char **argv) {
         free(again);
     }
     CHECK(!strcmp(hos_oot_boot_save_state(), "loaded"));
-    /* in play: the graph the game keeps is as it shipped again (a later title from it is the title), once */
-    CHECK(u32(d, true_at) == 5);
+    /* in play: the copies the game keeps stay changed (put back, the live selector would turn to the title screen and hold
+       the picture and the input); with the switch set there is no title, and Back to title loads the save again */
     player = 1;
-    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && !memcmp(copy2, before, n));
-    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && writes == 2);
+    CHECK(hos_oot_boot_save_tick() == 1 && u32(d, true_at) == 5 && u32(copy2, true_at) == 5 && writes == 2);
+    CHECK(hos_oot_boot_save_tick() == 1 && u32(d, true_at) == 5 && writes == 2);
     player = 0, title_opened = 0;
     free(copy2);
 
-    /* a file that came changed (a mod's): the start goes on, and nothing of it is "put back" (not ours) */
+    /* a file that came changed (a mod's): the start goes on, the file as it came */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = 1;
     {
         size_t pn;
@@ -287,13 +288,12 @@ int main(int argc, char **argv) {
         hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", modded, pn, 0, pn);
         title_opened = 1;
         CHECK(!strcmp(hos_oot_boot_save_state(), "picked") && hos_oot_boot_save_tick() == 1 && writes == 1);
-        player = 1;
-        CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(modded, as_shipped, pn));   /* (not ours: never put back) */
-        player = 0, title_opened = 0;
+        CHECK(!memcmp(modded, as_shipped, pn));
+        title_opened = 0;
         free(modded), free(as_shipped);
     }
 
-    /* more copies than it can put back: the fifth is left as it is */
+    /* every whole read before the pick is changed, however many */
     SET("1"), hos_oot_boot_save_reset(), writes = 0;
     {
         uint8_t *copies[5];
@@ -302,8 +302,7 @@ int main(int argc, char **argv) {
             memcpy(copies[k], before, n);
             hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", copies[k], n, 0, n);
         }
-        for (int k = 0; k < 4; k++) CHECK(u32(copies[k], true_at) == 5);
-        CHECK(!memcmp(copies[4], before, n));
+        for (int k = 0; k < 5; k++) CHECK(u32(copies[k], true_at) == 5);
         for (int k = 0; k < 5; k++) free(copies[k]);
     }
 

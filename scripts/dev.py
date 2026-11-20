@@ -18,9 +18,10 @@ Routes, input recordings for tests and dev.py ab (scripts/devtools/routes.py):
     dev.py route record --save NAME --name ROUTE    play it once from a repository save: to assets/routes/
     dev.py route check | list               a route holds only what a route may; the routes
 The mods' tests in the real game, through the queue (scripts/devtools/gametests.py):
-    dev.py game-tests [MOD_OR_SUITE] [--save NAME] [--runtime DIR] [--dry-run]
-                                            tests/game-features/ (or a mod) built, run in the game's test mode from a
-                                            repository save, the results printed and kept
+    dev.py game-tests [MOD_OR_SUITE] [--save NAME] [--runtime DIR] [--window] [--dry-run]
+                                            tests/game-features/ (or a mod) run as it is (nothing built: the game
+                                            compiles its TypeScript) in the game's test mode from a repository save,
+                                            headless unless --window, the results printed and kept
 The PC's job queue (scripts/devtools/jobqueue.py):
     dev.py queue run NAME [--mode MODE] -- CMD...   CMD when the queue lets it
     dev.py queue status | history | cancel JOB

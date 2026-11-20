@@ -353,6 +353,14 @@ export declare class FakeGame {
   hotReload(options?: { reason?: "files" | "request" }): Promise<this>;
   /** The hot reloads made so far. */
   readonly reloads: number;
+  /** The player turns the mod off in the Mods tab while the game runs: lifecycle.stopping ({ reason, mod }), then it stops
+   *  as at any stop (what it made ends, its listener's writes are not made). Storage and settings stay. reason
+   *  "dependency" names the mod it needs that was turned off. */
+  turnOff(options?: { reason?: "disabled" | "dependency"; mod?: string }): Promise<this>;
+  /** The player turns it on again: its entry module runs afresh in a new realm. */
+  turnOn(): Promise<this>;
+  /** It was stopped by turnOff() (not by its faults or stop()). */
+  readonly turnedOff: boolean;
   /** Items (docs/dev/reference/items.md): each is reported to the mod at the next frame, as the game's own are. A save
    *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */
   checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;

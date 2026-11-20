@@ -324,10 +324,12 @@ export const events = {
   "storage.save.loaded": (game) => (game._loaded && game._loaded.frame === game.frame
     ? { slot: game._loaded.slot } : undefined),
   "items.checked": (game) => game._itemsNow.checked,
-  // (the mod's own events: what changed since the last frame, one payload each; dev.reloading only from hotReload())
+  // (the mod's own events: what changed since the last frame, one payload each; dev.reloading only from hotReload(),
+  // lifecycle.stopping only from turnOff())
   "settings.changed": (game) => takeChanges(game),
   "permissions.changed": (game) => game._permChanges.splice(0),
   "dev.reloading": () => undefined,
+  "lifecycle.stopping": () => undefined,
   "items.granted": (game) => game._itemsNow.granted,
   // (the frame's poll of the actors a test placed, as host/game/actors.c reports it: game._actorsPoll)
   "actors.removed": (game) => game._actorEvents.removed,

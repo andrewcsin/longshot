@@ -24,7 +24,7 @@ the end of a frame:
 1. `dev.reloading` fires (order 13, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
-3. the mod stops as when it is turned off: every subscription and timer ends, its UI is unmounted, its Promises stay
+3. the mod stops as when it is turned off ([lifecycle](lifecycle.md), without `lifecycle.stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
    pending for ever, and what the `dev.reloading` listener asked to write is not made;
 4. its entry module runs again from its files, in a new runtime, at the next frame, with
    `script runtime: <id>: reloading (its files changed)` in the log.

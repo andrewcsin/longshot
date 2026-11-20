@@ -45,6 +45,8 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_TIME:
     case LSAPI_FEATURE_TIME_AFTER:
     case LSAPI_FEATURE_TIME_EVERY:
+    case LSAPI_FEATURE_LIFECYCLE:            /* (the loader's own: the Mods tab's switches, host/modapi/loader.c) */
+    case LSAPI_FEATURE_LIFECYCLE_STOPPING:
     case LSAPI_FEATURE_MODS:      /* (longshot/mods and longshot/worker are the host's own: host/modapi/together.c) */
     case LSAPI_FEATURE_WORKER:
         return true;

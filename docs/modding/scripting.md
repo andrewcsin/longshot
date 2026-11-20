@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `49f9628935a28b98`).
+This guide describes API **0.1** (schema sha256 `e4e7babd2646c6b8`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -368,6 +368,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/camera` | The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`. | `state`, `override` | `camera.write`, `state.read` | [longshot/camera](reference.md#longshotcamera) |
 | `longshot/rules` | Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a script call on a hot path. | `remove`, `damageTaken`, `damageDealt` | `state.write` | [longshot/rules](reference.md#longshotrules) |
 | `longshot/actors` | The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events. | `list`, `info`, `alive`, `removed`, `spawned`, `died` | `actors.read` | [longshot/actors](reference.md#longshotactors) |
+| `longshot/lifecycle` | The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it. | `stopping` | `none` | [longshot/lifecycle](reference.md#longshotlifecycle) |
 | `longshot/mods` | Other mods (spec 9.8): their exports (`import . | [mods-together.md](mods-together.md) | (none) | [longshot/mods](reference.md#longshotmods) |
 | `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network broker; what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
 | `longshot/worker` | Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk by messages. | [workers.md](workers.md) | (none) | [longshot/worker](reference.md#longshotworker) |
@@ -491,7 +492,9 @@ A subscription is disposable too, so one that should last only while a block run
 }                         // off() here, however the block is left
 ```
 
-When the mod is stopped (disabled, updated, reloaded), every subscription it made ends by itself.
+When the mod is stopped (disabled, updated, reloaded), every subscription it made ends by itself. The player turns a
+script mod off and on in the Mods tab while playing: `stopping` from `longshot/lifecycle` is its last callback, and
+storage and settings are kept ([When the player turns your mod off](lifecycle.md)).
 
 ### Logging
 
@@ -607,6 +610,7 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `changed.on(listener)` | `longshot/settings` | at the `acquire` phase | main | 8 | `none` | [SettingChanged](reference.md#settingchanged-record) |
 | `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 9 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
 | `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 13 | `none` | [Reloading](reference.md#reloading-record) |
+| `stopping.on(listener)` | `longshot/lifecycle` | at the `acquire` phase | main | 14 | `none` | [Stopping](reference.md#stopping-record) |
 <!-- /generated:events -->
 
 What that means for you:
@@ -633,7 +637,7 @@ TypeScript catches a typo; at run time `has()` takes any text and says `false` f
 have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
-`actors`, `actors.alive`, `actors.died`, `actors.info`, `actors.list`, `actors.removed`, `actors.spawned`, `camera`, `camera.override`, `camera.state`, `camera.state.fov`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.pause`, `game.state`, `game.state.timeOfDay`, `game.update`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `mods`, `net`, `net.connect`, `net.fetch`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `rules`, `rules.damageDealt`, `rules.damageDealt.add`, `rules.damageTaken`, `rules.damageTaken.add`, `rules.remove`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`, `worker`
+`actors`, `actors.alive`, `actors.died`, `actors.info`, `actors.list`, `actors.removed`, `actors.spawned`, `camera`, `camera.override`, `camera.state`, `camera.state.fov`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.pause`, `game.state`, `game.state.timeOfDay`, `game.update`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `lifecycle`, `lifecycle.stopping`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `mods`, `net`, `net.connect`, `net.fetch`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `rules`, `rules.damageDealt`, `rules.damageDealt.add`, `rules.damageTaken`, `rules.damageTaken.add`, `rules.remove`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`, `worker`
 <!-- /generated:features -->
 
 ```js

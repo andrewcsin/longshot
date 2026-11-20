@@ -38,6 +38,18 @@ static int charge(ModRtHeap *h, size_t n) {
 }
 static void uncharge(ModRtHeap *h, size_t n) { __atomic_sub_fetch(h->shared ? &h->shared->used : &h->used, n, __ATOMIC_RELAXED); }
 
+/* (together.c, worker.c) what the host keeps for a mod outside its interpreter, charged to the same counter: 1, or 0 when
+   the mod's heap has no room for it (the refusal is not marked: the caller throws LimitError itself) */
+int modrt_heap_charge(ModRtHeap *h, size_t n) {
+    ModRtHeap *c = h->shared ? h->shared : h;
+    if (n > (size_t)-1 / 2) return 0;
+    const size_t now = __atomic_add_fetch(&c->used, n, __ATOMIC_RELAXED);
+    if (now >= n && now <= c->limit) return 1;
+    __atomic_sub_fetch(&c->used, n, __ATOMIC_RELAXED);
+    return 0;
+}
+void modrt_heap_uncharge(ModRtHeap *h, size_t n) { uncharge(h, n); }
+
 static void *heap_malloc(void *opaque, size_t size) {
     ModRtHeap *h = (ModRtHeap *)opaque;
     if (size > (size_t)-1 - sizeof(Head) || !charge(h, size + HEAD_COST)) return NULL;
@@ -444,13 +456,15 @@ void modrt_free_values(ModRt *m) {
 
 void modrt_destroy(ModRt *m) {
     if (!m) return;
-    if (!m->parent) modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
-    modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
-    modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
-    modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
-    modrt_claims_gone(m);
+    if (!m->parent) {   /* (a worker holds none of these; and it may be destroyed on a pool thread) */
+        modui_mod_gone(m);     /* (its UI first: the function it registered for its events is the context's) */
+        modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
+        modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
+        modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
+        modrt_claims_gone(m);
+        modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
+    }
     modtogether_gone(m);   /* (its listens, entries, calls, workers and sockets: they hold the context's values) */
-    modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
     if (m->cx) {
         modrt_free_values(m);
         JS_FreeContext(m->cx);
@@ -586,6 +600,15 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
 }
 
 void modrt_fault(ModRt *m, const char *where, const char *what) {
+    if (m->fault_to) {   /* (an export's call: its fault is the caller's, who made the call and pays for its time) */
+        ModRt *to = m->fault_to;
+        m->fault_to = NULL;
+        char w[200];
+        snprintf(w, sizeof w, "a call to %.129s: %s", m->id, where);
+        modrt_fault(to, w, what);
+        snprintf(m->last_fault, sizeof m->last_fault, "fault in %s: %s (charged to its caller)", where, what);
+        return;
+    }
     const int64_t now = hos_now_ns();
     m->faults_total++;
     memmove(&m->fault_at[1], &m->fault_at[0], sizeof m->fault_at[0] * (MODRT_FAULTS - 1));

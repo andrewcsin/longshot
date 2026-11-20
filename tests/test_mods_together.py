@@ -225,6 +225,118 @@ def check_net(exe, tmp, c):
            any("waits for the player to grant: net:https://api.example.org" in l for l in lines), "\n".join(lines))
 
 
+RAW_LIB = r"""
+import { event, registry } from "longshot/mods";
+const leak = event("leak");
+export function f() { return { secret: 1 }; }
+export function g() { throw new Error("secret text"); }
+export function ping() { leak.emit({ secret: 2 }); registry("markers").add({ secret: 3 }); return 1; }
+export function spin() { for (;;) {} }
+"""
+
+RAW_APP = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { f, g, ping } from "mod:local/raw";
+import { event, registry } from "longshot/mods";
+event("local/raw:leak").on((d) => log.info("heard " + JSON.stringify(d)));
+let once = false;
+update.on(async () => {
+  if (once) return;
+  once = true;
+  for (const call of [f, g, ping]) {
+    try { log.info("answer " + JSON.stringify(await call())); }
+    catch (e) { log.info(e.name + ":" + e.reason + ":" + e.message.includes("secret")); }
+  }
+  log.info("entries " + registry("markers").list().length);
+});
+"""
+
+PLAIN_APP = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { f, spin } from "mod:local/raw";
+import { registry } from "longshot/mods";
+let once = false;
+update.on(async () => {
+  if (once) return;
+  once = true;
+  log.info("answer " + JSON.stringify(await f()));
+  try { await spin(); } catch (e) { log.info("spin " + e.name + ":" + e.reason); }
+  log.info("entries " + registry("markers").list().length);
+});
+"""
+
+
+def check_game_data(exe, tmp, c):
+    """Spec 12.5: nothing of a mod with raw game data reaches a mod holding the network, errors included"""
+    mods, cache = tmp / "mods", tmp / "cache"
+    write(mods / "local" / "raw", {"id": "local/raw", "exports": ["f", "g", "ping", "spin"]}, {"main.js": RAW_LIB})
+    write(mods / "local" / "netapp", {"id": "local/netapp", "permissions": ["state.read"], "net": ["https://api.example.org"],
+                                      "dependencies": ["local/raw"]}, {"main.js": RAW_APP})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/raw", None),
+                                                     ("local/netapp", ["state.read", "net:https://api.example.org"])],
+                                       ["frames 1", "raw local/raw", "frames 8"]))
+    c.eq("game data: refused to a mod with the network, answers and errors alike, with nothing of the callee's",
+         modrt.mod_lines(lines, "local/netapp"),
+         ["ModCallError:refused:false", "ModCallError:refused:false", "ModCallError:refused:false", "entries 0"])
+    # the same calls from a mod without the network: answered; and an export that runs over its time is its caller's fault
+    write(mods / "local" / "plain", {"id": "local/plain", "permissions": ["state.read"], "dependencies": ["local/raw"]},
+          {"main.js": PLAIN_APP})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/raw", None), ("local/plain", ["state.read"])],
+                                       ["frames 1", "raw local/raw", "frames 8", "faults"]))
+    c.eq("game data: a mod without the network gets the answer", modrt.mod_lines(lines, "local/plain"),
+         ['answer {"secret":1}', "spin ModCallError:threw", "entries 0"])
+    faults = sorted(l for l in lines if l.startswith("faults"))
+    c.eq("together: an export run over its time is a fault of the caller's, not the callee's", faults,
+         ["faults local/plain 1 0", "faults local/raw 0 0"])
+
+
+REG_OWNER = r"""
+import log from "longshot/log";
+import { registry } from "longshot/mods";
+export function make() { registry("targets").add({ n: 1 }); return true; }
+"""
+
+REG_USER = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { make } from "mod:local/owner";
+import { registry } from "longshot/mods";
+const tryit = (what, fn) => { try { fn(); log.info(what + " ok"); } catch (e) { log.info(what + " " + e.name); } };
+tryit("before its owner", () => registry("local/owner:targets").add({ n: 2 }));
+let once = false;
+update.on(async () => {
+  if (once) return;
+  once = true;
+  await make();
+  tryit("after its owner", () => registry("local/owner:targets").add({ n: 2 }));
+  log.info("list " + registry("local/owner:targets").list().map((e) => e.mod + "=" + e.entry.n).join(","));
+  for (let i = 0; i < 16; i++) registry("mine" + i).add(i);
+  tryit("a seventeenth of its own", () => registry("mine16").add(16));
+  const big = "x".repeat(60000);
+  let n = 0;
+  try { for (; n < 40; n++) registry("hud").add(big); } catch (e) { log.info("bytes " + e.name + " after " + n); }
+});
+"""
+
+
+def check_registries(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    write(mods / "local" / "owner", {"id": "local/owner", "exports": ["make"]}, {"main.js": REG_OWNER})
+    write(mods / "local" / "user", {"id": "local/user", "permissions": ["state.read"], "dependencies": ["local/owner"]},
+          {"main.js": REG_USER})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/owner", None), ("local/user", ["state.read"])], ["frames 6"]))
+    got = modrt.mod_lines(lines, "local/user")
+    # (16 of its own made, plus local/owner's and hud not its own: the 17th of its own is refused; 1 MiB of entries in
+    #  all: the 64 KB entries stop at the 17th, its other entries counted)
+    c.eq("registries: another mod's exists once its owner made it; caps per mod",
+         got[:4], ["before its owner ArgumentError", "after its owner ok", "list local/owner=1,local/user=2",
+                   "a seventeenth of its own LimitError"])
+    c.true("registries: a mod's entries stop at 1 MiB in all", len(got) == 5 and got[4].startswith("bytes LimitError after 1"),
+           "\n".join(got))
+
+
 def check_sources(c):
     loader = (ROOT / "host/modapi/loader.c").read_text(encoding="utf-8")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
@@ -255,7 +367,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-together-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_exports, check_workers, check_net):
+            for check in (check_exports, check_workers, check_net, check_game_data, check_registries):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:

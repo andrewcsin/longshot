@@ -46,7 +46,10 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   a value is refused with `ModCallError` (reason `value`). A trailing `undefined` argument is left out, so optional
   parameters work; an answer of `undefined` arrives as `null`.
 - **Time is the caller's.** The library's time in the call counts against the calling mod's frame budget (spec 7.5).
-  The call itself has the 5 ms a callback has.
+  The call itself has the 5 ms a callback has; a call that runs over it, or out of memory, is a fault of the caller's,
+  not the library's (the caller made the call), and the caller's promise rejects (`threw`).
+- **Memory is the sender's.** What waits in the host for another mod (a call's arguments, an answer, an event's data)
+  counts against the 64 MB heap of the mod it belongs to (the caller, or the emitter) until it is delivered.
 - **Only declared dependencies are imported.** `import ... from "mod:x/y"` resolves only when `x/y` is in the importer's
   `dependencies` as a required dependency (`"x/y >= 1.0.0"`) or an unordered one (`"~ x/y"`). An optional one is refused
   at the import: it may not be there, so use `load()` (below). Only the names in the library's `exports` can be
@@ -140,9 +143,11 @@ markers.changed.on(() => redraw());
   In this version they are lists mods share; the engine's menus that resolve them (the keybind conflicts, the command
   palette, the map layer) come with their own pieces.
 - A short name (`"targets"`) is the mod's own registry, which others name `"<its id>:targets"`; a full name is another
-  mod's. Any mod can add to any registry.
+  mod's. A mod's registry exists once that mod adds to it or watches it: adding to another mod's registry before then is
+  `ArgumentError` ("no such registry"). Any mod can add to a registry that exists, and to Longshot's own.
 - `changed` is heard at the next serial phase after an entry was added or removed.
-- Limits: 128 registries in all, 256 entries a mod in one registry.
+- Limits: a mod makes at most 16 registries of its own; it has at most 256 entries in one registry and 1 MB of entries in
+  all registries together (`LimitError` past each).
 
 ## Claims
 
@@ -157,10 +162,17 @@ claim, or else declares it (or `null`), and `claims()` lists the claims this mod
 
 ## Game data stays on the PC
 
-A mod holding raw game data (`romfs.read`, `memory.read`) never sends a value to a mod holding the network (any `net`
-permission): its calls and answers are refused (`ModCallError`, reason `refused`), its events are not delivered to such
-a mod, and its registry entries are not listed to one (spec 12.5). Neither raw permission is in this API version yet, so
-the rule is in place before its first user.
+Raw game data (`romfs.read`, `memory.read`) and a way off the PC (any `net` permission, `net.lan`, `session`) are never
+held by one mod: such a manifest is refused. And a mod holding raw game data (in either permission list) never sends
+anything to a mod granted the network (spec 12.5): its answers and its errors alike are refused (`ModCallError`, reason
+`refused`, with no text or field of the callee's), a call from it to such a mod is refused, its events are not delivered
+to such a mod, and its registry entries are not listed to one. Neither raw permission is in this API version yet, so the
+rule is in place before its first user.
+
+What the rule does not cover, stated plainly: a value can be passed on by a third mod that holds neither (the raw mod
+calls a mod without the network, which then calls one with it), and a mod can signal a bit at a time through what every
+mod can see (whether it holds a claim, whether a registry changed, its timing). The guard against both is review: the
+portal flags a mod with raw-data permissions that exports functions or emits events.
 
 ## Testing it
 

@@ -32,7 +32,10 @@ typedef struct Msg {
     struct Msg *next;
     char *json;
     size_t len;
+    ModRtHeap *heap;   /* the mod's heap, which pays for it while it waits (its workers go before it does) */
 } Msg;
+
+#define MODWORKER_QUEUE_BYTES ((size_t)8 << 20)   /* JSON waiting each way, a worker */
 
 typedef struct Note {   /* a fault the mod hears about */
     struct Note *next;
@@ -50,6 +53,8 @@ typedef struct Worker {
     int nin;
     Msg *out, **out_tail;    /* worker -> mod */
     int nout;
+    size_t in_bytes, out_bytes;   /* JSON waiting each way (MODWORKER_QUEUE_BYTES) */
+    uint64_t last_turn;      /* when it last had a turn: the pool takes the one that waited longest */
     Note *notes, **notes_tail;
     int started, busy, stop, done;   /* done: it will run no more (stopped, failed or finished): reaped by the main thread */
     int told_done;
@@ -59,6 +64,7 @@ static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE work = CONDITION_VARIABLE_INIT, idle = CONDITION_VARIABLE_INIT;
 static Worker *workers;
 static int threads;
+static uint64_t turns;
 
 static char *dupstr(const char *s) {
     const size_t n = strlen(s) + 1;
@@ -70,6 +76,7 @@ static char *dupstr(const char *s) {
 static void msgs_free(Msg *m) {
     while (m) {
         Msg *n = m->next;
+        if (m->heap) modrt_heap_uncharge(m->heap, m->len + sizeof *m);
         free(m->json);
         free(m);
         m = n;
@@ -140,20 +147,24 @@ static DWORD WINAPI pool_main(void *arg) {
     (void)arg;
     AcquireSRWLockExclusive(&lock);
     for (;;) {
-        Worker *w = workers;
-        for (; w; w = w->next)
-            if (!w->busy && !w->done && !w->stop && (!w->started || w->nin)) break;
+        /* (round robin: of the workers with a turn to run, the one whose last turn is oldest, so a mod's busy worker
+           cannot starve another's) */
+        Worker *w = NULL;
+        for (Worker *x = workers; x; x = x->next)
+            if (!x->busy && !x->done && !x->stop && (!x->started || x->nin) && (!w || x->last_turn < w->last_turn)) w = x;
         if (!w) {
             SleepConditionVariableSRW(&work, &lock, INFINITE, 0);
             continue;
         }
         w->busy = 1;
+        w->last_turn = ++turns;
         Msg *msg = NULL;
         if (w->started && w->in) {
             msg = w->in;
             w->in = msg->next;
             if (!w->in) w->in_tail = &w->in;
             w->nin--;
+            w->in_bytes -= msg->len;
             msg->next = NULL;
         }
         w->started = 1;
@@ -310,10 +321,17 @@ static JSValue n_post(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     } else if (w->nin >= MODWORKER_QUEUE) {
         r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "worker post(): %d messages wait for the worker already",
                         MODWORKER_QUEUE);
+    } else if (w->in_bytes + len > MODWORKER_QUEUE_BYTES) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "worker post(): the messages waiting for the worker would pass %zu "
+                        "bytes", MODWORKER_QUEUE_BYTES);
+    } else if (!modrt_heap_charge(&m->heap, len + sizeof *msg)) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "worker post(): the message does not fit in the mod's heap");
     } else {
+        msg->heap = &m->heap;
         *w->in_tail = msg;
         w->in_tail = &msg->next;
         w->nin++;
+        w->in_bytes += len;
         msg = NULL;
         WakeAllConditionVariable(&work);
     }
@@ -368,10 +386,17 @@ static JSValue n_parent_post(JSContext *cx, JSValueConst this_val, int argc, JSV
     } else if (w->nout >= MODWORKER_QUEUE) {
         r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "parent.post(): %d messages wait for the mod already (it hears "
                         "them once a frame)", MODWORKER_QUEUE);
+    } else if (w->out_bytes + len > MODWORKER_QUEUE_BYTES) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/worker parent.post(): the messages waiting for the mod would "
+                        "pass %zu bytes", MODWORKER_QUEUE_BYTES);
+    } else if (!modrt_heap_charge(&w->mod->heap, len + sizeof *msg)) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "parent.post(): the message does not fit in the mod's heap");
     } else {
+        msg->heap = &w->mod->heap;
         *w->out_tail = msg;
         w->out_tail = &msg->next;
         w->nout++;
+        w->out_bytes += len;
         msg = NULL;
     }
     ReleaseSRWLockExclusive(&lock);
@@ -413,7 +438,7 @@ void modworker_frame(void) {
         Worker *w = *pp;
         /* what it posted and what went wrong, taken now and delivered outside the lock */
         Msg *out = w->out;
-        w->out = NULL, w->out_tail = &w->out, w->nout = 0;
+        w->out = NULL, w->out_tail = &w->out, w->nout = 0, w->out_bytes = 0;
         Note *notes = w->notes;
         w->notes = NULL, w->notes_tail = &w->notes;
         const int done = (w->done || w->stop) && !w->busy;

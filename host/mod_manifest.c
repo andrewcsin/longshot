@@ -833,6 +833,30 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         }
     }
 
+    /* every origin together (net, net: permissions and optional ones) fits the network's grant of one mod */
+    int origins = 0;
+    for (int i = 0; i < m->npermissions; i++) origins += !strncmp(m->permissions[i], "net:", 4);
+    for (int i = 0; i < m->noptional_permissions; i++) origins += !strncmp(m->optional_permissions[i], "net:", 4);
+    if (origins > MOD_NET_MAX) return bad(e, "net", "more than %d origins with the net: permissions", MOD_NET_MAX);
+
+    /* game data stays on the PC (spec 12.5): raw game data and a way off the PC are never held together */
+    {
+        static const char *const raw[] = {"romfs.read", "memory.read"};
+        const char *held_raw = NULL, *held_out = NULL;
+        for (int list = 0; list < 2; list++) {
+            char **l = list ? m->optional_permissions : m->permissions;
+            const int n = list ? m->noptional_permissions : m->npermissions;
+            for (int i = 0; i < n; i++) {
+                for (int k = 0; k < 2; k++)
+                    if (!strcmp(l[i], raw[k])) held_raw = l[i];
+                if (!strncmp(l[i], "net:", 4) || !strcmp(l[i], "net.lan") || !strcmp(l[i], "session")) held_out = l[i];
+            }
+        }
+        if (held_raw && held_out)
+            return bad(e, "permissions", "%s cannot be held together with %s (game data stays on the PC, spec 12.5)",
+                       held_raw, held_out);
+    }
+
     m->multiplayer = MOD_MP_LOCAL;
     if ((s = str_of(e, root, "multiplayer", 0, &ok))) {
         if (!strcmp(s, "local")) m->multiplayer = MOD_MP_LOCAL;

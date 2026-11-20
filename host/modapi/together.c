@@ -235,14 +235,26 @@ typedef struct Queued {
                                        PermissionError stays one), or 0 for a ModCallError */
     char *f0, *f1;                  /* (status) that error's fields */
     int raw;                        /* the value came from a mod with raw game data */
+    ModRt *owner;                   /* the mod whose heap pays for json (the caller: its arguments, or its answer), or NULL;
+                                       every queued item of a caller goes before the caller does (modtogether_gone) */
+    size_t charged;
 } Queued;
 
 static Queued *q_head, **q_tail = &q_head;
 
 static void q_free(Queued *q) {
+    if (q->owner && q->charged) modrt_heap_uncharge(&q->owner->heap, q->charged);
     free(q->caller), free(q->callee), free(q->name), free(q->json), free(q->message), free(q->f0), free(q->f1);
     free(q);
 }
+/* q's text charged to the caller's heap (spec 7.5: what a mod keeps waiting counts as its memory): 1, or 0 (no room) */
+static int q_charge(Queued *q, ModRt *caller) {
+    if (!caller || !q->len) return 1;
+    if (!modrt_heap_charge(&caller->heap, q->len + sizeof *q)) return 0;
+    q->owner = caller, q->charged = q->len + sizeof *q;
+    return 1;
+}
+
 static void q_push(Queued *q) {
     q->next = NULL;
     *q_tail = q;
@@ -262,6 +274,9 @@ static void answer_error(const char *caller, const char *callee, uint32_t promis
     q->caller = dupstr(caller), q->callee = dupstr(callee), q->message = dupstr(msg);
     q->promise = promise;
     snprintf(q->reason, sizeof q->reason, "%s", reason);
+    /* (an error's text and fields are the callee's data too: spec 12.5 holds for them, run_answer) */
+    const ModRt *from = modtogether_running(callee);
+    q->raw = from ? from->raw_data : 0;
     if (!q->caller || !q->callee || !q->message) {
         q_free(q);
         return;
@@ -385,6 +400,11 @@ static JSValue call_export(ModRt *m, const char *id, const char *name, int argc,
         q->json = buf, q->len = len;
         q->promise = pid;
         q->raw = m->raw_data;
+        if (!q_charge(q, m)) {
+            q_free(q);
+            return rejected_now(m, promise, pid, modrt_make_error(m, LSAPI_E_LIMIT, NULL, NULL, "a call to %s's %s: its "
+                                "arguments do not fit in the mod's heap (%zu MB)", id, name, m->heap.limit >> 20));
+        }
     }
     if (!q || !q->caller || !q->callee || !q->name) {
         if (q) q_free(q);
@@ -426,6 +446,12 @@ static void answer_value(ModRt *callee, const char *caller, const char *name, ui
         return;
     }
     q->kind = Q_ANSWER, q->ok = 1, q->json = t, q->len = tl, q->promise = promise, q->raw = callee->raw_data;
+    if (!q_charge(q, modtogether_running(caller))) {
+        q_free(q);
+        answer_error(caller, callee->id, promise, "value", "%s's %s answered with more than the caller's heap has room for",
+                     callee->id, name);
+        return;
+    }
     q_push(q);
 }
 
@@ -497,11 +523,13 @@ static void run_call(Queued *q) {
     snprintf(where, sizeof where, "its export %.64s, called by %.129s", q->name, q->caller);
     const char *saved = callee->caller;
     callee->caller = q->caller;
+    callee->fault_to = caller;   /* (a fault of the call, out of time or memory, is the caller's: modrt_fault) */
     JSValue result = JS_UNDEFINED, thrown = JS_UNDEFINED;
     const int64_t t0 = hos_now_ns();
     const int ok = modrt_call_ex(callee, fn, JS_UNDEFINED, (int)n, argv, where, MODTG_EXPORT_NS, &result, &thrown);
     const int64_t took = hos_now_ns() - t0;
     callee->caller = saved;
+    callee->fault_to = NULL;
     /* (the caller's budget pays for it: spec 9.8) */
     callee->frame_ns -= took;
     caller->frame_ns += took;
@@ -555,12 +583,13 @@ static void run_call(Queued *q) {
 static void run_answer(Queued *q) {
     ModRt *caller = modtogether_running(q->caller);
     if (!caller) return;
-    if (q->ok && q->raw && modtogether_has_net(caller)) {
+    if (q->raw && modtogether_has_net(caller)) {   /* (an answer or an error: nothing of the callee's crosses) */
         q->ok = 0;
+        q->status = 0;
         snprintf(q->reason, sizeof q->reason, "refused");
         free(q->message);
-        q->message = dupstr("the answer came from a mod with raw game data, and this mod holds the network: no value "
-                            "crosses between them (spec 12.5)");
+        q->message = dupstr("the answer came from a mod with raw game data, and this mod holds the network: nothing of it "
+                            "crosses (spec 12.5)");
     }
     JS_UpdateStackTop(caller->rt);
     JSValue v;
@@ -606,7 +635,15 @@ typedef struct Emit {
     char *json;
     size_t len;
     int raw;
+    ModRt *owner;        /* the emitter, whose heap pays for json until it is heard (its emits go before it does) */
+    size_t charged;
 } Emit;
+
+static void emit_free(Emit *e) {
+    if (e->owner && e->charged) modrt_heap_uncharge(&e->owner->heap, e->charged);
+    free(e->from), free(e->name), free(e->json);
+    free(e);
+}
 static Emit *e_head, **e_tail = &e_head;
 
 static int listens(const ModRt *m, const char *full) {
@@ -617,12 +654,15 @@ static int listens(const ModRt *m, const char *full) {
 }
 
 static void deliver_emit(const Emit *e) {
+    ModRt *from = modtogether_running(e->from);
     for (int k = 0; k < modrt_nrunning; k++) {
         ModRt *m = modrt_running[k];
         if (m->stopped || !listens(m, e->name)) continue;
         if (e->raw && modtogether_has_net(m)) continue;   /* (spec 12.5: not delivered) */
         JS_UpdateStackTop(m->rt);
+        const int64_t t0 = hos_now_ns();
         JSValue args[3] = {JS_NewString(m->cx, e->name), modrt_json_parse(m, e->json, e->len), JS_NewString(m->cx, e->from)};
+        if (from) from->frame_ns += hos_now_ns() - t0;   /* (copying it to each listener is the emitter's cost) */
         if (JS_IsException(args[1])) {
             JS_FreeValue(m->cx, JS_GetException(m->cx));
             JS_FreeValue(m->cx, args[0]);
@@ -651,10 +691,17 @@ typedef struct {
     int nwatchers;
     uint32_t next_id;
     int dirty;
+    char owner[136];   /* the mod that made it ("" for Longshot's own): only a mod makes its own registries */
 } Registry;
 
 static Registry *registries;
 static int nregistries;
+
+static int built_in_registry(const char *name) {
+    for (size_t i = 0; i < sizeof BUILT_IN_REGISTRIES / sizeof *BUILT_IN_REGISTRIES; i++)
+        if (!strcmp(name, BUILT_IN_REGISTRIES[i])) return 1;
+    return 0;
+}
 
 static Registry *registry_of(const char *name, int make) {
     for (int i = 0; i < nregistries; i++)
@@ -667,6 +714,35 @@ static Registry *registry_of(const char *name, int make) {
     memset(r, 0, sizeof *r);
     if (!(r->name = dupstr(name))) return NULL;
     nregistries++;
+    return r;
+}
+
+/* The registry m adds to or watches: an existing one, one of Longshot's, or one of m's own made now ("<m>:<name>"); a
+   registry of another mod exists once that mod made it. NULL with the exception thrown */
+static Registry *registry_for(ModRt *m, const char *name) {
+    Registry *r = registry_of(name, 0);
+    if (r) return r;
+    if (!built_in_registry(name)) {
+        const size_t idl = strrchr(name, ':') ? (size_t)(strrchr(name, ':') - name) : 0;
+        if (idl != strlen(m->id) || strncmp(name, m->id, idl)) {
+            modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "registry \"%s\": no such registry (%.*s has not made it: a mod's "
+                        "registry exists once that mod adds to it or watches it)", name, (int)idl, name);
+            return NULL;
+        }
+        int made = 0;
+        for (int i = 0; i < nregistries; i++) made += !strcmp(registries[i].owner, m->id);
+        if (made >= MODTG_REGS_A_MOD) {
+            modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "registry \"%s\": a mod may create %d registries", name,
+                        MODTG_REGS_A_MOD);
+            return NULL;
+        }
+    }
+    if (!(r = registry_of(name, 1))) {
+        modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "registry \"%s\": there may be %d registries in all", name,
+                    MODTG_REGISTRIES);
+        return NULL;
+    }
+    if (!built_in_registry(name)) snprintf(r->owner, sizeof r->owner, "%s", m->id);
     return r;
 }
 
@@ -920,6 +996,13 @@ static JSValue n_emit(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
             e = NULL;
             r = JS_ThrowOutOfMemory(cx);
         }
+        if (e && !modrt_heap_charge(&m->heap, len + sizeof *e)) {
+            free(e->from), free(e->name), free(e), free(text);
+            e = NULL;
+            r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "event \"%s\" emit(): its data does not fit in the mod's heap", full);
+        } else if (e) {
+            e->owner = m, e->charged = len + sizeof *e;
+        }
         if (e) {
             e->json = text, e->len = len, e->raw = m->raw_data;
             *e_tail = e;
@@ -959,10 +1042,16 @@ static JSValue n_reg_add(JSContext *cx, JSValueConst this_val, int argc, JSValue
                         (size_t)MODTG_ENTRY_BYTES);
         goto out;
     }
-    if (!(reg = registry_of(name, 1))) {
-        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "there may be %d registries in all", MODTG_REGISTRIES);
+    size_t all = len;   /* (every entry of this mod's, in every registry: host memory, capped per mod) */
+    for (int i = 0; i < nregistries; i++)
+        for (int j = 0; j < registries[i].n; j++)
+            if (!strcmp(registries[i].entries[j].mod, m->id)) all += registries[i].entries[j].len;
+    if (all > MODTG_REG_BYTES) {
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "registry \"%s\" add(): a mod's entries are at most %zu bytes in all",
+                        name, (size_t)MODTG_REG_BYTES);
         goto out;
     }
+    if (!(reg = registry_for(m, name))) goto out;
     for (int i = 0; i < reg->n; i++) mine += !strcmp(reg->entries[i].mod, m->id);
     if (mine >= MODTG_REG_ENTRIES) {
         r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "a mod may have %d entries in one registry", MODTG_REG_ENTRIES);
@@ -1058,7 +1147,11 @@ static JSValue n_reg_watch(JSContext *cx, JSValueConst this_val, int argc, JSVal
     if (!name) return JS_EXCEPTION;
     const int on = argc > 1 && JS_ToBool(cx, argv[1]) > 0;
     JSValue r = JS_UNDEFINED;
-    Registry *reg = registry_ok(name) ? registry_of(name, on) : NULL;
+    Registry *reg = !registry_ok(name) ? NULL : on ? registry_for(m, name) : registry_of(name, 0);
+    if (on && !reg) {
+        JS_FreeCString(cx, name);
+        return JS_EXCEPTION;
+    }
     if (reg) {
         int at = -1;
         for (int i = 0; i < reg->nwatchers; i++)
@@ -1243,8 +1336,7 @@ void modtogether_gone(ModRt *m) {
         next = e->next;
         e->next = NULL;
         if (!strcmp(e->from, m->id)) {
-            free(e->from), free(e->name), free(e->json);
-            free(e);
+            emit_free(e);
         } else {
             *et = e, et = &e->next;
         }
@@ -1285,8 +1377,7 @@ void modtogether_frame(void) {
         for (Emit *e = list, *next; e; e = next) {
             next = e->next;
             deliver_emit(e);
-            free(e->from), free(e->name), free(e->json);
-            free(e);
+            emit_free(e);
         }
         for (int i = 0; i < nregistries; i++) {
             Registry *r = &registries[i];

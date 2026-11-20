@@ -40,7 +40,8 @@ typedef struct NetMod {
 } NetMod;
 
 static BNetLink *link_;
-static int link_failed;
+static int64_t retry_at;   /* (hos_now_ns) when the link may be opened again after it failed or the engine went */
+#define NET_RETRY_NS 10000000000LL
 static Conn *conns;
 static NetMod *nmods;
 static uint32_t next_conn, next_mod;
@@ -85,10 +86,10 @@ static void conn_drop(Conn *c) {
 
 /* The link, opened at the first use; the mod's grant sent before its first connection. 0 when there is no engine */
 static int ready(ModRt *m, NetMod *n) {
-    if (!link_ && !link_failed) {
+    if (!link_ && hos_now_ns() >= retry_at) {
         link_ = bnet_link_open();
         if (!link_) {
-            link_failed = 1;
+            retry_at = hos_now_ns() + NET_RETRY_NS;   /* (asked again at a use 10 s on, not every frame) */
             hos_log_at(MODRT_LOG_WARN, "mods' network: no engine (%s): longshot/net refuses every connection",
                        bnet_available() ? "it could not start" : "no TLS library with WebSockets here");
         } else {
@@ -582,10 +583,10 @@ void modnet_frame(void) {
                 }
                 conn_drop(c);
             }
-            for (NetMod *n = nmods; n; n = n->next) n->granted = 0;
-            bnet_link_close(link_);
+            for (NetMod *n = nmods; n; n = n->next) n->granted = 0;   /* (sent again on the next link) */
+            bnet_link_close(link_);   /* (never waits: the engine's threads end on their own, host/broker_net.h) */
             link_ = NULL;
-            link_failed = 1;
+            retry_at = hos_now_ns() + NET_RETRY_NS;   /* (the next connect or fetch, 10 s on, opens a new one) */
             return;
         }
         on_event(&ev);

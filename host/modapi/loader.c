@@ -401,6 +401,11 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     }
     r->listed = 1;
     r->enabled = enabled;
+    /* (listed again: its grants are mods.json's now, not added to the last) */
+    r->granted = 0;
+    for (int i = 0; i < r->ngranted_net; i++) free(r->granted_net[i]);
+    free(r->granted_net);
+    r->granted_net = NULL, r->ngranted_net = 0;
     r->had_granted = granted_json != NULL;
     modrt_perms_listed(id, granted_json);   /* (host/modapi/perms.c: what the page shows and the prompt adds to) */
     char why[128];
@@ -458,8 +463,14 @@ static int permission_of(const char *name) {
 /* Whether the player granted this manifest permission: a bit, or for net:<origin> that very origin */
 static int row_granted(const Row *r, uint32_t have, const char *name, int p) {
     if (p != LSAPI_PERM_NET_ORIGIN) return (int)(have >> p & 1u);   /* (have: perms.c's, mods.json's and the answers since) */
-    for (int i = 0; i < r->ngranted_net; i++)
+    /* (compared as origins: "net:wss://x.org:443" granted is "net:wss://x.org" declared, as the engine compares them) */
+    char want[300], got[300];
+    const char *rest = NULL;
+    const int norm = bnet_origin_of(name + 4, want, sizeof want, &rest) && !*rest;
+    for (int i = 0; i < r->ngranted_net; i++) {
         if (!strcmp(r->granted_net[i], name)) return 1;
+        if (norm && bnet_origin_of(r->granted_net[i] + 4, got, sizeof got, &rest) && !*rest && !strcmp(got, want)) return 1;
+    }
     return 0;
 }
 
@@ -742,6 +753,10 @@ static int start_pending(void) {
             m->man = man;
             for (int p = 0; p < man->npermissions; p++)
                 if (!strcmp(man->permissions[p], "romfs.read") || !strncmp(man->permissions[p], "memory.read", 11))
+                    m->raw_data = 1;
+            for (int p = 0; p < man->noptional_permissions; p++)   /* (one it may be granted later counts the same) */
+                if (!strcmp(man->optional_permissions[p], "romfs.read") ||
+                    !strncmp(man->optional_permissions[p], "memory.read", 11))
                     m->raw_data = 1;
             if (r->nstart_origins) {
                 m->origins = r->start_origins, m->norigins = r->nstart_origins;

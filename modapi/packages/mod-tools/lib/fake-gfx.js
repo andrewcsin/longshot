@@ -155,8 +155,9 @@ export class FakeGfx {
       if (!p)
         throw new ApiError("ArgumentError", `${where}: the shader has no param "${name}" (it has ${
           shape.length ? shape.map((x) => x.name).join(", ") : "none"})`);
-      const list = typeof v === "number" ? [v] : v;
-      if (!Array.isArray(list) || list.length !== p.components || !list.every((x) => typeof x === "number" && Number.isFinite(x)))
+      // (a float takes a number, never a list; a vector a list of exactly its size, never a number)
+      const list = p.components === 1 ? (typeof v === "number" ? [v] : null) : (Array.isArray(v) ? v : null);
+      if (!list || list.length !== p.components || !list.every((x) => typeof x === "number" && Number.isFinite(x)))
         throw new ApiError("ArgumentError", `${where}: param "${name}" is ${p.components === 1 ? "a number" :
           `a list of ${p.components} numbers`}`);
       into[name] = list.slice();

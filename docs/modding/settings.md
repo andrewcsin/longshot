@@ -82,7 +82,7 @@ settings.set("badge", false);    // the mod changes one; null puts back its defa
   Mods tab, and tells `changed`. A value that is not one of the setting's is `ArgumentError`, never clamped.
   `NewerDataError` when a newer version of the mod wrote the scope's settings, `QuotaError` past the scope's quota.
 - `changed` fires once for each setting that changed since its last firing, after `update` and the items' events
-  (order 8 of the [acquire phase](scripting.md#when-your-code-runs-phases-and-threads)): the player's changes the
+  (order 11 of the [acquire phase](scripting.md#when-your-code-runs-phases-and-threads)): the player's changes the
   frame after they make them, the mod's own the same frame when it set them before then. `by` says who: `player`
   (the Mods tab, or the launcher), `mod` (`set`, or a SettingsPage's `useSetting`), `save` (a setting of scope `save`
   took a loaded save's value, or the game went back to the title screen).

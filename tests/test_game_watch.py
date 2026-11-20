@@ -80,18 +80,19 @@ def source_checks():
     check(start >= 0 and "modrt_game_events_frame();" in alone,
           "with no mod running, on_update does not turn the watches off")
     rest = update[update.find("return;", start):]
-    check(0 <= rest.find("modrt_dev_frame();") < rest.find("modrt_game_events_frame();") < rest.find("modrt_frame_end();"),
-          "the game's moments are not fired after dev.reloading, before the frame's end")
+    check(0 <= rest.find("modrt_dev_frame();") < rest.find("switch_frame();") < rest.find("modrt_game_events_frame();")
+          < rest.find("modrt_frame_end();"),
+          "the game's moments are not fired after dev.reloading and lifecycle.stopping, before the frame's end")
     # (the schema's orders: the four moments after every other event of the phase, in the order watch.c reports them)
     game = tomllib.loads((ROOT / "modapi/schema/game.toml").read_text(encoding="utf-8"))
     orders = {e["name"]: e["order"] for e in game["event"]}
-    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged")] == [20, 21, 22, 23],
-          "game.toml's moments are not orders 20 to 23")
+    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged")] == [18, 19, 20, 21],
+          "game.toml's moments are not orders 18 to 21")
     moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged"}
     others = [e["order"] for f in (ROOT / "modapi/schema").glob("*.toml")
               for e in tomllib.loads(f.read_text(encoding="utf-8")).get("event", [])
               if e.get("phase") == "acquire" and not (f.name == "game.toml" and e["name"] in moments)]
-    check(max(others) < 20, "an event is ordered after the game's moments but fired before them")
+    check(max(others) < 18, "an event is ordered after the game's moments but fired before them")
     check(next(e for e in game["event"] if e["name"] == "flagChanged").get("filter_required") is True,
           "flagChanged watches flags nobody named: its filter is not required")
 

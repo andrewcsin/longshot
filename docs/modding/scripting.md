@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `be9fe6afb148407e`).
+This guide describes API **0.1** (schema sha256 `7b5a64024fa47079`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -589,7 +589,7 @@ mount(<Badge />);
   `true` when it is granted already and `false` when the player said no to it earlier in this session (the game asks
   once) or this Longshot does not have it. A name the manifest does not list is `ArgumentError`. A mod may have 4
   requests waiting at once, and all mods together 32 (`LimitError`).
-- `changed` fires (order 9) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
+- `changed` fires (order 12) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
   in the prompt or the Mods tab. A permission taken back stops what needed it from the next call: its events are no
   longer delivered and its calls throw `PermissionError`.
 
@@ -637,10 +637,10 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 12 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
 | `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 16 | `none` | [Reloading](reference.md#reloading-record) |
 | `stopping.on(listener)` | `longshot/lifecycle` | at the `acquire` phase | main | 17 | `none` | [Stopping](reference.md#stopping-record) |
-| `mapLoading.on(listener)` | `longshot/game` | at the `acquire` phase | main | 20 | `state.read` | [MapLoading](reference.md#maploading-record) |
-| `mapLoaded.on(listener)` | `longshot/game` | at the `acquire` phase | main | 21 | `state.read` | [MapLoaded](reference.md#maploaded-record) |
-| `saveWriting.on(listener)` | `longshot/game` | at the `acquire` phase | main | 22 | `state.read` | [SaveWriting](reference.md#savewriting-record) |
-| `flagChanged.on(listener)` | `longshot/game` | at the `acquire` phase | main | 23 | `state.read` | [FlagChange](reference.md#flagchange-record) |
+| `mapLoading.on(listener)` | `longshot/game` | at the `acquire` phase | main | 18 | `state.read` | [MapLoading](reference.md#maploading-record) |
+| `mapLoaded.on(listener)` | `longshot/game` | at the `acquire` phase | main | 19 | `state.read` | [MapLoaded](reference.md#maploaded-record) |
+| `saveWriting.on(listener)` | `longshot/game` | at the `acquire` phase | main | 20 | `state.read` | [SaveWriting](reference.md#savewriting-record) |
+| `flagChanged.on(listener)` | `longshot/game` | at the `acquire` phase | main | 21 | `state.read` | [FlagChange](reference.md#flagchange-record) |
 <!-- /generated:events -->
 
 What that means for you:

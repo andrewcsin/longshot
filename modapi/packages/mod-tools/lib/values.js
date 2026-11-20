@@ -28,8 +28,13 @@ export function checkValue(schema, type, value, where) {
       // (a lone surrogate has no UTF-8 form: the C bindings refuse it, so the fake does too)
       return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)
         ? where + " must be well-formed text (it has a lone surrogate)" : null;
-    case "bytes":
-      return Object.prototype.toString.call(value) === "[object Uint8Array]" ? null : where + " must be a Uint8Array";
+    case "bytes": {
+      // (a Uint8Array or an ArrayBuffer, of the realm's or the fake game's: by its tag, as the realms differ)
+      const tag = Object.prototype.toString.call(value);
+      if (tag !== "[object Uint8Array]" && tag !== "[object ArrayBuffer]")
+        return where + " must be a Uint8Array or an ArrayBuffer";
+      return value.byteLength > 4194304 ? where + " is more than 4194304 bytes" : null;
+    }
     case "value": {
       // A structured value (api.toml [value]): JSON's data, refused rather than changed, within the limits. (Log's
       // parts are a variadic `value` the prelude turns into text first, so they never reach here.) The C adapter

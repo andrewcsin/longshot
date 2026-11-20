@@ -78,6 +78,23 @@
      settingset <id> <k> <json>   modrt_setting_set, as the player: "settingset 0|1"
      reload <id>                  modrt_dev_request (HOS_MODS_DEV=1 in the environment): "reload 0|1"
 
+   The unsafe tier (host/modapi/memory.c and hooks.c, over this file's fake guest memory, RomFS and site slots in place of
+   host/hos_mem.c, host/romfs_layers.c and host/game/modsites.c; tests/test_modrt.py check_unsafe):
+
+     part <addr> <size> <kind>    the fake memory has a part there (kind code, readOnly, data, heap, region or system),
+                                  zeroed; at most 8
+     poke <addr> <hex>            bytes written into the fake memory, as the game would
+     peek <addr> <n>              "peek <hex>" of the fake memory
+     romfs <dir>                  the dump's RomFS folder (hos_romfs_dir); nothing is a mod's layer
+     sites <path>                 modrt_sites_read of that mod_sites.txt: "sites <rows>"
+     built <id> <hash>            modrt_sites_built: "built 1" or "built 0 <why>"
+     visit <slot> <serial|worker> <v>...   the site of that slot reached, its argument values (decimal or 0x hex; a float
+                                  as its bits): on the main thread (serial) or as another thread would (worker: recorded,
+                                  told at the next frame). "visit <answer> <write-back 0|1> <v>..." of the main thread's;
+                                  "visit off" when its slot is off
+     slot <k>                     "slot <on> <value bits>": the flag and the value the lifted code reads
+     hold <id> <why...>           modrt_hold, as host/mods.c holds back a mod whose sites the game was not built with
+
    Logs come out as "LOG <level> <text>". */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -106,8 +123,56 @@ uint64_t modrt_fx_generation(void);
 int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
+#include "game/modsites.h"
 
 /* ---- the host's ---- */
+
+/* (the unsafe tier's: host/hos_mem.c's parts of guest memory, host/romfs_layers.c and host/nn_fs.c's RomFS, and the site slots
+   of host/game/modsites.c, as fakes: `part`, `poke`, `peek`, `romfs`, `visit`, `slot`) */
+typedef struct { uint64_t addr, size; int kind; uint8_t *bytes; } FakePart;
+static FakePart fake_parts[8];
+static int nfake_parts;
+int hos_mem_part(uint64_t addr, uint64_t n) {
+    if (!n || addr + n < addr) return HOS_MEM_PART_NONE;
+    for (int i = 0; i < nfake_parts; i++)
+        if (addr >= fake_parts[i].addr && addr + n <= fake_parts[i].addr + fake_parts[i].size) return fake_parts[i].kind;
+    return HOS_MEM_PART_NONE;
+}
+int hos_mem_parts(uint64_t *start, uint64_t *size, int *kind, int cap) {
+    int n = 0;
+    for (int i = 0; i < nfake_parts; i++) {
+        if (fake_parts[i].kind == HOS_MEM_PART_SYSTEM) continue;
+        if (n < cap) start[n] = fake_parts[i].addr, size[n] = fake_parts[i].size, kind[n] = fake_parts[i].kind;
+        n++;
+    }
+    return n;
+}
+static uint8_t *fake_at(uint64_t a) {
+    for (int i = 0; i < nfake_parts; i++)
+        if (a >= fake_parts[i].addr && a < fake_parts[i].addr + fake_parts[i].size) return fake_parts[i].bytes + (a - fake_parts[i].addr);
+    return NULL;
+}
+void hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) { memcpy(dst, fake_at(a), (size_t)n); }
+void hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) { memcpy(fake_at(a), src, (size_t)n); }
+const char *hos_romfs_dir;
+static char romfs_dir[1024];
+int hos_romfs_resolve(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
+volatile uint8_t hos_modsite_on[HOS_MODSITES];
+volatile uint32_t hos_modsite_value[HOS_MODSITES];
+static HosModsiteFn site_handler;
+static int site_nargs[HOS_MODSITES];
+int hos_modsite_define(uint32_t slot, int nargs, const HosModsiteArg *args) {
+    (void)args;
+    if (slot >= HOS_MODSITES || nargs < 0 || nargs > HOS_MODSITE_ARGS) return 0;
+    site_nargs[slot] = nargs;
+    return 1;
+}
+void hos_modsite_handler(HosModsiteFn fn) { site_handler = fn; }
+void hos_modsite_enable(uint32_t slot, int on) { if (slot < HOS_MODSITES) hos_modsite_on[slot] = (uint8_t)(on != 0); }
+void hos_modsite_value_set(uint32_t slot, float v) {
+    if (slot < HOS_MODSITES) memcpy((void *)&hos_modsite_value[slot], &v, 4);
+}
+static int visit_worker;   /* (`visit ... worker`: game_phase_on_thread answers 0 for it) */
 
 /* (noengine) the network engine kept off: an allowed connection fails before anything is started */
 static int no_engine;
@@ -158,7 +223,7 @@ void game_phase_run(GamePhase phase, uint64_t frame) {
     (void)phase;
     for (int i = 0; i < nphases; i++) phases[i].fn(phases[i].user, frame);
 }
-int game_phase_on_thread(GamePhase phase) { (void)phase; return 1; }
+int game_phase_on_thread(GamePhase phase) { (void)phase; return !visit_worker; }
 
 /* ---- the scripted game (services_game.c's place) ---- */
 
@@ -611,6 +676,7 @@ static void step(void) {
     lsapi_fire_game_update(&fe);
     modrt_items_frame();
     modrt_actors_frame();
+    modrt_hooks_frame();
     modrt_settings_fire();
     modrt_perms_fire();
     if (modrt_nrunning) modrt_input_frame();   /* (as on_update: none with no mod running) */
@@ -618,6 +684,7 @@ static void step(void) {
     modui_update_end();
     modrt_writes_apply();
     modrt_actor_writes_flush();
+    modrt_memory_apply();
     modrt_rules_frame();
     modrt_dev_frame();
     modrt_frame_end();
@@ -895,6 +962,63 @@ int main(void) {
         } else if (!strcmp(c, "flush")) {
             modstore_flush(5000000000LL);
             printf("flushed\n");
+        } else if (!strcmp(c, "part") && argc == 4 && nfake_parts < 8) {
+            static const char *const kinds[] = {"none", "code", "readOnly", "data", "heap", "region", "system"};
+            FakePart *fp = &fake_parts[nfake_parts];
+            fp->addr = strtoull(argv[1], NULL, 0), fp->size = strtoull(argv[2], NULL, 0), fp->kind = 0;
+            for (int k = 1; k < 7; k++)
+                if (!strcmp(argv[3], kinds[k])) fp->kind = k;
+            if (fp->kind && fp->size && fp->size <= (1u << 20) && (fp->bytes = (uint8_t *)calloc(1, (size_t)fp->size))) nfake_parts++;
+        } else if (!strcmp(c, "poke") && argc == 3) {
+            const uint64_t a = strtoull(argv[1], NULL, 0);
+            for (size_t k = 0; argv[2][2 * k] && argv[2][2 * k + 1]; k++) {
+                uint8_t *at = fake_at(a + k);
+                unsigned b = 0;
+                sscanf(argv[2] + 2 * k, "%2x", &b);
+                if (at) *at = (uint8_t)b;
+            }
+        } else if (!strcmp(c, "peek") && argc == 3) {
+            const uint64_t a = strtoull(argv[1], NULL, 0), n = strtoull(argv[2], NULL, 0);
+            printf("peek ");
+            for (uint64_t k = 0; k < n; k++) {
+                const uint8_t *at = fake_at(a + k);
+                printf("%02x", at ? *at : 0);
+            }
+            printf("\n");
+        } else if (!strcmp(c, "romfs") && argc == 2) {
+            snprintf(romfs_dir, sizeof romfs_dir, "%s", argv[1]);
+            hos_romfs_dir = romfs_dir;
+        } else if (!strcmp(c, "sites") && argc == 2) {
+            printf("sites %d\n", modrt_sites_read(argv[1]));
+        } else if (!strcmp(c, "built") && argc == 3) {
+            char why[400];
+            const int b = modrt_sites_built(argv[1], argv[2], why, sizeof why);
+            printf("built %d%s%s\n", b, b ? "" : " ", b ? "" : why);
+        } else if (!strcmp(c, "visit") && argc >= 3) {
+            HosModsiteVisit v;
+            memset(&v, 0, sizeof v);
+            v.slot = (uint32_t)atoi(argv[1]);
+            v.nargs = v.slot < HOS_MODSITES ? site_nargs[v.slot] : 0;
+            for (int k = 3; k < argc && k - 3 < HOS_MODSITE_ARGS; k++) v.v[k - 3] = strtoull(argv[k], NULL, 0);
+            if (v.slot >= HOS_MODSITES || !hos_modsite_on[v.slot] || !site_handler) {
+                printf("visit off\n");
+            } else {
+                int wb = 0;
+                visit_worker = !strcmp(argv[2], "worker");
+                const int answer = site_handler(&v, &wb);
+                visit_worker = 0;
+                printf("visit %d %d", answer, wb);
+                for (int k = 0; k < v.nargs; k++) printf(" %llu", (unsigned long long)v.v[k]);
+                printf("\n");
+            }
+        } else if (!strcmp(c, "hold") && argc >= 3) {
+            char why[400] = "";
+            for (int k = 2; k < argc; k++)
+                snprintf(why + strlen(why), sizeof why - strlen(why), "%s%s", k > 2 ? " " : "", argv[k]);
+            modrt_hold(argv[1], why);
+        } else if (!strcmp(c, "slot") && argc == 2) {
+            const int k = atoi(argv[1]);
+            if (k >= 0 && k < HOS_MODSITES) printf("slot %d %u\n", hos_modsite_on[k], (unsigned)hos_modsite_value[k]);
         } else if (!strcmp(c, "raw") && argc == 2) {
             for (int i = 0; i < modrt_nrunning; i++)
                 if (!strcmp(modrt_running[i]->id, argv[1])) modrt_running[i]->raw_data = 1;

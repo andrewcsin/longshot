@@ -72,6 +72,11 @@ void hos_log_at(int level, const char *fmt, ...);
 int64_t hos_now_ns(void);
 const char *hos_version(void);          /* host/hos_main.c: "<release> (source <fingerprint>)" */
 extern const char hos_main_build_id[];  /* gen/hos_image.c: the game's main build id, hex */
+/* (the unsafe tier: memory.c, hooks.c) the game's memory by parts (host/hos_mem.c), the RomFS the game is served
+   (host/romfs_layers.c, host/nn_fs.c), and the mods' site slots (host/game/modsites.c, through host/game/modsites.h) */
+#include "hos_mem_part.h"
+extern const char *hos_romfs_dir;
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);
 
 /* The calling thread's CPU time in ns (what the budgets count: Linux CLOCK_THREAD_CPUTIME_ID; Windows QueryThreadCycleTime,
    scaled by the time stamp counter's rate, which runtime.c measures against the wall clock in the first 100 ms; until
@@ -688,6 +693,21 @@ void modrt_game_hud_frame(void);
 void modrt_rules_frame(void);
 /* A runtime goes (runtime.c modrt_destroy): its rules with it, from the next table on */
 void modrt_rules_mod_gone(ModRt *m);
+
+/* ---- the unsafe tier: longshot/memory, longshot/romfs (memory.c) and longshot/hooks (hooks.c) ---- */
+
+/* After update and the flags' writes, at the acquire phase: the frame's memory writes, in the order of the calls, each
+   checked again (a range unmapped since is dropped and logged) */
+void modrt_memory_apply(void);
+/* A runtime goes: its queued writes with it */
+void modrt_memory_gone(ModRt *m);
+/* At the acquire phase, after the actors' events: what the worker sites recorded since the last frame, told to their
+   listeners in the order the visits came, and the listeners whose subscription ended let go (their slots off) */
+void modrt_hooks_frame(void);
+/* A runtime goes: its listeners and its data rules' values with it (their slots off, the values 0) */
+void modrt_hooks_gone(ModRt *m);
+/* (bindings.c) A kept callback's function: a new reference, or JS_UNDEFINED when it is gone */
+JSValue modrt_callback_fn(ModRt *m, uint32_t cb);
 
 /* ---- actors (actors.c) ---- */
 

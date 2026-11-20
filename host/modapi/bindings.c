@@ -106,7 +106,7 @@ static int as_text(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
 }
 
 /* One argument in the value model. Strings are UTF-8 (a lone surrogate comes out as bytes the thunks refuse: ArgumentError),
-   a number the engine holds as a whole int32 is an int and any other a number, a Uint8Array is bytes, a handle object a
+   a number the engine holds as a whole int32 is an int and any other a number, a Uint8Array or ArrayBuffer is bytes, a handle object a
    handle; anything else (undefined, objects, functions, symbols, BigInts) is its text, which only a `value` parameter
    takes. 0 with the script's exception pending */
 static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
@@ -149,9 +149,11 @@ static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
             out->as.handle = *h;
             return 1;
         }
-        if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_UINT8) {
+        /* (a bytes argument: a Uint8Array, or an ArrayBuffer whole; longshot/memory's write) */
+        const int whole = JS_IsArrayBuffer(v);
+        if (whole || JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_UINT8) {
             size_t size = 0;
-            uint8_t *p = JS_GetUint8Array(m->cx, &size, v);
+            uint8_t *p = whole ? JS_GetArrayBuffer(m->cx, &size, v) : JS_GetUint8Array(m->cx, &size, v);
             if (!p && JS_HasException(m->cx)) return 0;   /* (a detached buffer) */
             /* copied now: converting a later argument runs the script's code (display()), which could detach or shrink
                this buffer before the call reads it */
@@ -565,7 +567,14 @@ static JSValue from_value(ModRt *m, const lsapi_value *v, int frozen) {
     case LSAPI_V_NUMBER: return JS_NewFloat64(m->cx, v->as.n);
     case LSAPI_V_STRING:
     case LSAPI_V_TEXT: return JS_NewStringLen(m->cx, v->as.s.ptr ? v->as.s.ptr : "", v->as.s.len);
-    case LSAPI_V_BYTES: return JS_NewUint8ArrayCopy(m->cx, v->as.bytes.ptr, v->as.bytes.len);
+    case LSAPI_V_BYTES: {   /* (a bytes result: a fresh ArrayBuffer of the mod's, frozen; a view of it reads it) */
+        JSValue b = JS_NewArrayBufferCopy(m->cx, v->as.bytes.ptr ? v->as.bytes.ptr : (const uint8_t *)"", v->as.bytes.len);
+        if (!JS_IsException(b) && JS_FreezeObject(m->cx, b) < 0) {
+            JS_FreeValue(m->cx, b);
+            return JS_EXCEPTION;
+        }
+        return b;
+    }
     case LSAPI_V_HANDLE: return new_handle(m, v->as.handle);
     case LSAPI_V_RECORD: return record_to_js(m, v->as.record.desc, v->as.record.data, frozen);
     case LSAPI_V_JSON: {   /* (a fresh copy, as JSON.parse makes it; the text was checked by the thunk) */
@@ -1099,6 +1108,11 @@ static void slot_free(ModRt *m, uint32_t id) {
 }
 
 int modrt_callback_live(const ModRt *m, uint32_t cb) { return callback_slot(m, cb) >= 0; }
+
+JSValue modrt_callback_fn(ModRt *m, uint32_t cb) {
+    const int slot = callback_slot(m, cb);
+    return slot < 0 || m->stopped ? JS_UNDEFINED : JS_DupValue(m->cx, m->subs[slot].fn);
+}
 
 void modrt_callback_release(ModRt *m, uint32_t cb) {
     if (callback_slot(m, cb) >= 0) slot_free(m, cb);

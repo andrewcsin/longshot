@@ -1,0 +1,53 @@
+# The module "longshot/hooks": the mod's own sites (spec 8.3), the unsafe tier. A mod declares them in its sites.toml; the
+# build resolves them like the engine's (nx2/mod_sites.py over nx2/hooks.py), and the game says which it was built with
+# (mod_sites.txt in the game folder). Host: host/modapi/hooks.c over host/game/modsites.c; the fake game: lib/fake-game.js
+# game.sites. The rule of who may change the outcome (docs/dev/reference/hooks.md): a listener runs only at a serial site; a
+# worker site's listener hears what was recorded at the next frame, and a data rule's value is the mod's to set.
+
+[namespace]
+name = "hooks"
+since = "0.1"
+doc = """The mod's own hook sites: places in the game's code its `sites.toml` names, built into the game by Rebuild for \
+mods. A listener at a serial site runs there and then, inside the game's code on its main thread, under the callback \
+budget: as an event it reads the site's arguments; as a filter it may change them and answer. A worker site's listener \
+is called at the next frame's serial point with what each visit recorded (at most 256 a frame; more are counted and \
+dropped). A data rule site has no listener: `setValue` sets what the game applies."""
+
+[[function]]
+name = "listen"
+since = "0.1"
+permission = "hooks.unsafe"
+contexts = ["mod"]
+doc = """Listens to one of the mod's sites. The listener gets the site's named arguments (`args` in `sites.toml`): a \
+frozen object for an event, a sealed draft for a filter, whose writable fields are written back to the game's \
+registers. A filter's answer (true or false) is the site's for forms that ask one (`can_return`, `branch`, `allow`, \
+`jump`). 64-bit integers come as BigInt, pointers as numbers. One listener a site."""
+params = [
+  { name = "site", type = "string", doc = "The site's name, as the mod's `sites.toml` gives it." },
+  { name = "fn", type = "callback", ts = "(args: Record<string, number | bigint | boolean>) => boolean | void", doc = "The listener." },
+]
+returns = { type = "subscription", doc = "Stops listening." }
+throws = ["UnknownNameError", "LimitError"]
+unknown_name = { list = "sites", param = "site" }
+
+[[function]]
+name = "sites"
+since = "0.1"
+permission = "hooks.unsafe"
+contexts = ["mod"]
+doc = "The mod's own sites as this game was built with them: which resolved, and why the others did not."
+returns = { type = "list<SiteInfo>", doc = "Each site of its `sites.toml`, in its order." }
+
+[[function]]
+name = "setValue"
+since = "0.1"
+permission = "hooks.unsafe"
+contexts = ["mod"]
+doc = """Sets the value a data rule site applies (`rule = "mul_f32"` or `"scale_f32"` in `sites.toml`), from the next \
+time the game reaches it, on any thread. 0 turns the rule off; the mod's stop sets it back to 0."""
+params = [
+  { name = "site", type = "string", doc = "The site's name." },
+  { name = "value", type = "number", doc = "The factor, a finite number." },
+]
+throws = ["UnknownNameError"]
+unknown_name = { list = "sites", param = "site" }

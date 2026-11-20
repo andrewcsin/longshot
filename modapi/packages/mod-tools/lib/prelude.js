@@ -275,6 +275,10 @@
           const err = checkValue(schema, fixed[i].type, args[i], name + "'s " + fixed[i].name);
           if (err)
             throw makeError("ArgumentError", err);
+          if (fixed[i].type.kind === "bytes") {   // (copied now, as the game's adapter copies it)
+            sent.push({ $bytes: Array.from(new Uint8Array(args[i])) });
+            continue;
+          }
           sent.push(args[i]);
         }
         if (variadic)
@@ -321,6 +325,8 @@
         }
         if (!f.returns)
           return undefined;
+        if (f.returns.kind === "bytes")   // (a fresh ArrayBuffer of the mod's, frozen, as the game's adapter makes it)
+          return Object.freeze(new Uint8Array(value.$bytes).buffer);
         if (f.returns.kind === "handle")   // (an id; one given as { $handle, ... } is an object already: fromWire)
           return typeof value === "number" ? makeHandle(f.returns.name, value) : value;
         if (f.returns.kind === "list" && f.returns.of.kind === "record") {
@@ -812,7 +818,59 @@
     return JSON.stringify({ faults, draft, cancelled: false });
   }
 
+  // A listener of one of the mod's sites (longshot/hooks, host/modapi/hooks.c): its arguments a frozen object, or a filter's
+  // sealed draft read back field by field (a value of another type: a fault, nothing written back). 64-bit integers cross
+  // as decimal text, and are BigInt here
+  const SITE_RANGE = { ptr: [0, 2 ** 53 - 1], u32: [0, 4294967295], i32: [-2147483648, 2147483647], u16: [0, 65535],
+    i16: [-32768, 32767], u8: [0, 255], i8: [-128, 127] };
+  function siteCall(p) {
+    const fn = callbacks.get(p.id);
+    if (!fn)
+      return JSON.stringify({ gone: true, faults: [] });
+    const o = {};
+    for (const [name, type] of p.types) {
+      const v = p.args[name];
+      o[name] = type === "u64" || type === "i64" ? BigInt(v) : v;
+    }
+    if (p.draft)
+      Object.seal(o);
+    else
+      Object.freeze(o);
+    let r;
+    try {
+      r = fn(o);
+    } catch (err) {
+      return JSON.stringify({ faults: [describe(err)], args: null, answer: false });
+    }
+    if (!p.draft)
+      return JSON.stringify({ faults: [], args: null, answer: false });
+    const back = {};
+    for (const [name, type] of p.types) {
+      const v = o[name];
+      let ok;
+      if (type === "bool")
+        ok = typeof v === "boolean";
+      else if (type === "u64")
+        ok = typeof v === "bigint" && v >= 0n && v < 2n ** 64n;
+      else if (type === "i64")
+        ok = typeof v === "bigint" && v >= -(2n ** 63n) && v < 2n ** 63n;
+      else if (type === "f32" || type === "f64")
+        ok = Number.isFinite(v);
+      else
+        ok = Number.isInteger(v) && v >= SITE_RANGE[type][0] && v <= SITE_RANGE[type][1];
+      if (!ok)
+        return JSON.stringify({ faults: [{ name: "Fault", message: "its draft came back with a field of another type (or "
+          + "not finite): nothing is written back", stack: "" }], args: null, answer: false });
+      back[name] = typeof v === "bigint" ? String(v) : type === "f32" ? Math.fround(v) : v;
+    }
+    return JSON.stringify({ faults: [], args: back, answer: r === true || (r !== undefined && r !== null && !!r) });
+  }
+
   function dispatch(path, payloadText) {
+    if (path === "callback:site")
+      return siteCall(JSON.parse(payloadText));
+    if (path === "callback:live")
+      return JSON.stringify({ live: callbacks.has(JSON.parse(payloadText).id) });
     if (path === "callback:fire") {
       const p = JSON.parse(payloadText);
       const fn = callbacks.get(p.id);

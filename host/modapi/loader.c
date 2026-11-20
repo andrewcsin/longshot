@@ -241,7 +241,8 @@ typedef struct {
     int system;             /* (longshot) a system mod the build's table trusts (host/modapi/system.c): modrt_found_system */
 } Found;
 
-enum { ROW_OFF, ROW_BROKEN, ROW_NOT_LOADED, ROW_CONTENT, ROW_WAITS, ROW_CANNOT, ROW_PENDING, ROW_RUNNING, ROW_FAILED, ROW_STOPPED };
+enum { ROW_OFF, ROW_BROKEN, ROW_NOT_LOADED, ROW_CONTENT, ROW_WAITS, ROW_CANNOT, ROW_PENDING, ROW_RUNNING, ROW_FAILED, ROW_STOPPED,
+       ROW_HELD };
 
 typedef struct {
     char *id;
@@ -260,6 +261,7 @@ typedef struct {
     int nstart_origins;
     char why[320];          /* what the state says: written before the state */
     int load_order;         /* its place in the resolver's load order (dependencies first): mods start in it */
+    char held[320];         /* (modrt_hold) why it is held back this start, "" not */
     ModRt *rt;
     ModRtStats stats;       /* its runtime's numbers at the last frame's end, for the menu's thread (stats_lock) */
     /* (longshot) the Mods tab's switch while the game runs (Modding API spec 7.6; "Switched while the game runs" below) */
@@ -529,6 +531,20 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
         mod_json_free(g);
     }
     free(system_json);
+}
+
+void modrt_hold(const char *id, const char *why) {
+    Row *r = row_of(id);
+    if (!r) {   /* (before its modrt_listed: the row is made here, and listed then) */
+        Row *grown = (Row *)realloc(rows, sizeof *grown * (size_t)(nrows + 1));
+        if (!grown) return;
+        rows = grown;
+        r = &rows[nrows];
+        memset(r, 0, sizeof *r);
+        if (!(r->id = dupstr(id))) return;
+        nrows++;
+    }
+    snprintf(r->held, sizeof r->held, "%s", why && *why ? why : "held back");
 }
 
 /* ---- deciding ---- */
@@ -801,6 +817,11 @@ void modrt_resolve(const char *cache_dir) {
             set_state(r, ROW_OFF, NULL);
             continue;
         }
+        if (r->held[0]) {   /* (the unsafe tier: its sites are not the game's build of them; host/mods.c) */
+            set_state(r, ROW_HELD, "%s", r->held);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->held);
+            continue;
+        }
         list[nlist++] = (ModListEntry){r->id, 1, r->version};
     }
     ModResolveResult out;
@@ -852,7 +873,7 @@ int modrt_loads(const char *id) {
     const Row *r = row_of(id);
     if (!r || !r->chosen) return 0;
     const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
-    return s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED;
+    return s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED && s != ROW_HELD;
 }
 
 /* (longshot) The folder a loading mod's own files are read from, for what the host itself takes from a mod (a texture pack's
@@ -1059,6 +1080,7 @@ static void on_update(void *user, uint64_t frame) {
     lsapi_fire_game_update(&frame_payload);
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
     modrt_actors_frame();   /* (actors.removed, spawned and died, orders 5 to 7: after the items'; host/modapi/actors.c) */
+    modrt_hooks_frame();    /* (what the mods' worker sites recorded since the last frame: host/modapi/hooks.c) */
     modrt_settings_fire();  /* (settings.changed, order 8: host/modapi/settings.c) */
     modrt_perms_fire();     /* (permissions.changed, order 9: host/modapi/perms.c) */
     modrt_input_frame();    /* (the actions' and the pointer's events, orders 10 to 12, then the pad's filters: input.c) */
@@ -1066,6 +1088,7 @@ static void on_update(void *user, uint64_t frame) {
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_actor_writes_flush();   /* (the frame's writes to actors, to the game's table: host/modapi/actors.c) */
+    modrt_memory_apply();   /* (the frame's memory writes, after the flags': host/modapi/memory.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
     modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
     switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod
@@ -1492,6 +1515,14 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
         else ADD(detail, detail_cap, "%s: mod.json cannot be read.", f->package ? "A package" : "A folder");
     } else {
         const ModManifest *m = &f->man;
+        /* (the unsafe tier, in the same words everywhere: spec 12.4. A permission of risk "unsafe" in its manifest, or its own
+           sites: memory.*, hooks.unsafe) */
+        int unsafe = 0;
+        for (int i = 0; i < m->npermissions + m->noptional_permissions && !unsafe; i++) {
+            const int p = permission_of(i < m->npermissions ? m->permissions[i] : m->optional_permissions[i - m->npermissions]);
+            unsafe = p && lsapi_permissions[p].risk == LSAPI_RISK_UNSAFE;
+        }
+        if (unsafe) ADD(detail, detail_cap, "Unsafe: full access to the running game, only for mods you trust. ");
         ADD(detail, detail_cap, "%s %u.%u.%u%s. ", m->name ? m->name : m->id, m->version.major, m->version.minor,
             m->version.patch, f->package ? " (package)" : "");
         if (m->runtime) ADD(detail, detail_cap, "Script: %s. ", m->entry ? m->entry : "?");
@@ -1508,6 +1539,7 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     switch (s) {
     case ROW_BROKEN: ADD(note, note_cap, "Not loaded: %s.", r->why); break;
     case ROW_NOT_LOADED: ADD(note, note_cap, "Not loaded: %s.", r->why); break;
+    case ROW_HELD: ADD(note, note_cap, "Not loaded: %s.", r->why); break;
     case ROW_WAITS: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_CANNOT: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_PENDING: ADD(note, note_cap, "Starts at the first frame."); break;

@@ -171,6 +171,18 @@ const JS_MEMBERS = new Map([
   ["longshot/ui", new Map([["hideGameHud", "camera.write"], ["project", "state.read"], ["useGame", "state.read"]])],
   ["longshot/net", new Map([["connect", "net"], ["fetch", "net"]])],
 ]);
+// A handle's method does what the namespace function of its name does with the handle as its first argument
+// (Actor.setLife is actors.setLife: actors.write). A handle comes back from a call (actors.list's .actor, an event's), not
+// from an import, so lint cannot tell what a .setLife( is called on: in a file that imports longshot/*, such a call only
+// keeps a declared permission from being called unused (handleUses), never makes one needed
+const HANDLE_METHODS = new Map();   // method name -> permission
+for (const h of schema.handles ?? [])
+  for (const m of h.methods ?? [])
+    for (const ns of schema.namespaces)
+      for (const fn of ns.functions ?? [])
+        if (fn.name === m.name && fn.permission && fn.permission !== "none" && fn.params?.[0]?.type?.kind === "handle"
+            && fn.params[0].type.name === h.name)
+          HANDLE_METHODS.set(m.name, fn.permission);
 // A mount() of a root needs the permission of its surface (host/modapi/ui.c)
 const UI_SURFACES = new Map([["Hud", "ui.hud"], ["World", "ui.hud"], ["Window", "ui.window"], ["SettingsPage", "ui.settings"]]);
 
@@ -199,7 +211,8 @@ export function sourceFiles(modDir, listFiles, isTypeScriptMod) {
 }
 
 /**
- * What one file uses: {imports: [{spec, line, typeOnly}], uses: [{path, permission, line}], frameUses, unfilteredLists,
+ * What one file uses: {imports: [{spec, line, typeOnly}], uses: [{path, permission, line}], handleUses (permissions a
+ * handle's method may need), frameUses, unfilteredLists,
  * endless, urls}. permission "net" stands for any of net:*, net:<origin>, net.lan or a "net" entry.
  */
 export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
@@ -238,6 +251,11 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
   };
   let frameUses = 0;
   const unfilteredLists = [];
+  const handleUses = new Set();
+  if (bindings.some((b) => b.module.startsWith("longshot")))
+    for (const [name, permission] of HANDLE_METHODS)
+      if (new RegExp(`\\.\\s*${name}\\s*\\(`).test(stripped))
+        handleUses.add(permission);
   for (const b of bindings) {
     const prefix = MODULE_PREFIX.get(b.module);
     const js = JS_MEMBERS.get(b.module);
@@ -275,5 +293,5 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
     endless.push(lineOf(stripped, m.index));
   const urls = strings.filter((s) => /^(wss|https|ws|http):\/\//i.test(s.value))
     .map((s) => ({ url: s.value, line: lineOf(code, s.start) }));
-  return { imports, uses, frameUses, unfilteredLists, endless, urls };
+  return { imports, uses, handleUses, frameUses, unfilteredLists, endless, urls };
 }

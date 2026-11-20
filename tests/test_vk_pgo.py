@@ -159,7 +159,7 @@ def check_release():
     check("the AppImage builds no renderer of its own (every player's build compiles it, with the profile)",
           "RX_VK_ONLY" not in appimage and "RX_VK_PGO" not in appimage)
     check("the AppImage carries assets/ (the committed profile, for every player's own renderer)",
-          "cp -a nx2 host scripts LICENSE README.md assets tools.lock" in appimage)
+          "cp -a nx2 game host scripts LICENSE README.md assets tools.lock" in appimage)
     flow = (ROOT / ".forgejo" / "workflows" / "build-linux.yml").read_text(encoding="utf-8")
     step = flow[flow.index("- name: longshot_vk.so (build check)"):flow.index("- name: longshot_vk.so with AMD FSR 4")]
     check("CI's renderer build check takes the profile as a player's build does: the checkout's, else the committed one",

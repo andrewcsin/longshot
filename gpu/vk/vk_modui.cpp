@@ -87,6 +87,34 @@ std::unordered_map<uint64_t, std::pair<float, float>> layout_sent;   // (the siz
 std::vector<std::string> window_order;           // (back to front)
 std::unordered_map<std::string, uint64_t> window_opened;   // (each window's opening last seen: a new one comes to the front)
 std::unordered_map<std::string, int> cascade_slot;         // (each window's place among the cascade's, from its first opening)
+/// A window's place and size as the player left them (dragged by its title bar, resized by its grip): the renderer's until
+/// the mod gives another (its x, y, width or height props changed from the ones last seen), as a text field's text is while
+/// it is typed into; the mod hears where it was dropped (onMove) and its new size (onResize) and can keep them
+struct WinPlace {
+    bool moved = false, sized = false;
+    float x = 0, y = 0, w = 0, body_h = 0;                  // (virtual px: its frame's top-left; its width and body's height)
+    uint8_t mod_placed = 0;
+    float mod_x = 0, mod_y = 0, mod_w = -1, mod_h = -1;     // (the props last seen; -1 none)
+};
+std::unordered_map<std::string, WinPlace> win_place;
+struct Drag {
+    std::string wk;   // ("" none)
+    int part = 0;     // (modui::kTitle: moving it; modui::kResize: resizing it)
+    float gx = 0, gy = 0;   // (the pointer from its frame's top-left, or from its bottom-right corner, virtual px)
+    bool changed = false;
+};
+Drag drag;
+/// A Canvas of the focused window that hears the pointer (onPointer): where it is drawn (pixels), and what of it shows
+struct CanvasHit {
+    uint64_t key;
+    Rect r, hit;
+};
+std::vector<CanvasHit> canvases;
+uint64_t hover_canvas = 0;       // (the Canvas the pointer is over: 0 none)
+float hover_x = 0, hover_y = 0;  // (where on it, its own virtual px)
+bool hover_pending = false;      // (a move not sent yet: the cap's)
+int64_t hover_sent = 0;
+constexpr int64_t kPointerEvery = 33000000;   // (ns: a Canvas's pointer moves at most 30 a second)
 std::unordered_set<std::string> closing;         // (closed by the player: hidden until the host's snapshot hides it)
 std::string focus_win;                           // (the window with the focus: "" none)
 uint64_t focus_node = 0;                         // (the focused control's key; 0: choose one at the next drawing)
@@ -122,8 +150,10 @@ std::vector<Scrollable> scrollables;   // (the focused window's: the wheel's)
 struct DrawnWindow {
     std::string wk;
     modui::WindowFrame px;   // (its frame, title bar, close box and body as drawn, pixels)
+    modui::WindowFrame vf;   // (the same, virtual px)
 };
 std::vector<DrawnWindow> drawn;        // (every window drawn, back to front: the mouse's clicks find them there)
+float drawn_ox = 0, drawn_oy = 0;      // (where the virtual space's (0, 0) was, pixels, as last drawn)
 float drawn_w = 0, drawn_h = 0;        // (the picture they were drawn on, pixels)
 std::vector<int64_t> rects_told;       // (the windows' places last told to the window's thread: post_rects)
 bool settings_focused = false;         // (the focusables are the settings page's, drawn focused: modui_settings_input)
@@ -250,6 +280,9 @@ void adopt() {
     for (auto it = window_opened.begin(); it != window_opened.end();) it = gone(it->first) ? window_opened.erase(it) : std::next(it);
     for (auto it = closing.begin(); it != closing.end();) it = gone(*it) ? closing.erase(it) : std::next(it);
     for (auto it = cascade_slot.begin(); it != cascade_slot.end();) it = gone(it->first) ? cascade_slot.erase(it) : std::next(it);
+    for (auto it = win_place.begin(); it != win_place.end();) it = gone(it->first) ? win_place.erase(it) : std::next(it);
+    if (!drag.wk.empty() && gone(drag.wk)) drag = Drag{};
+    if (hover_canvas && node_of(hover_canvas) < 0) hover_canvas = 0, hover_pending = false;
     // the renderer's state of nodes no longer in the snapshot: let go, so it never grows past the mods' nodes
     for (auto it = scroll_px.begin(); it != scroll_px.end();) it = by_key.count(it->first) ? std::next(it) : scroll_px.erase(it);
     for (auto it = tab_sel.begin(); it != tab_sel.end();) it = by_key.count(it->first) ? std::next(it) : tab_sel.erase(it);
@@ -623,6 +656,7 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
     }
     case MKWVK_UI_CANVAS:   // (its draw list, the mod's commands: cut to its box)
         if (n.draw) draw_canvas(d, *n.draw, r, ink);
+        if (d.collect && (n.events & MKWVK_UI_WANT_POINTER)) canvases.push_back(CanvasHit{key, r, modui::intersect(r, clip)});
         break;
     case MKWVK_UI_SPACER:
         break;
@@ -1009,6 +1043,71 @@ void focus_to(const Focusable& f) {
     }
 }
 
+/// The window being dragged follows the pointer (vx, vy, virtual px): its frame's top-left, or its bottom-right corner
+void drag_to(float vx, float vy) {
+    WinPlace& wp = win_place[drag.wk];
+    const DrawnWindow* dw = nullptr;
+    for (const DrawnWindow& w : drawn)
+        if (w.wk == drag.wk) dw = &w;
+    if (!dw) return;
+    if (drag.part == modui::kTitle) {
+        const float x = vx - drag.gx, y = vy - drag.gy;
+        if (!wp.moved || x != wp.x || y != wp.y) wp.moved = true, wp.x = x, wp.y = y, drag.changed = true;
+    } else {
+        float w = vx - drag.gx - dw->vf.frame.x, body_h = vy - drag.gy - dw->vf.frame.y - modui::kTitleBar;
+        modui::window_size_clamp(Rect{0, 0, drawn_w / drawn_scale, drawn_h / drawn_scale}, &w, &body_h);
+        if (!wp.sized || w != wp.w || body_h != wp.body_h) wp.sized = true, wp.w = w, wp.body_h = body_h, drag.changed = true;
+        if (!wp.moved) wp.moved = true, wp.x = dw->vf.frame.x, wp.y = dw->vf.frame.y;   // (its corner moves, not its place)
+    }
+}
+
+/// The drag over: the mod hears where the window was dropped (onMove: its frame's top-left as drawn, kept on the screen)
+/// or its new size (onResize: its width and its body's height)
+void drag_end() {
+    const Drag d = drag;
+    drag = Drag{};
+    const MkwVkUiSurface* sf = window_surface(d.wk);
+    if (!d.changed || !sf) return;
+    const DrawnWindow* dw = nullptr;
+    for (const DrawnWindow& w : drawn)
+        if (w.wk == d.wk) dw = &w;
+    if (!dw) return;
+    const uint64_t rk = key_of(sf->root);
+    WinPlace& wp = win_place[d.wk];
+    wp.x = dw->vf.frame.x, wp.y = dw->vf.frame.y;   // (where it is drawn: on the screen)
+    if (d.part == modui::kTitle) {
+        if (wants(rk, MKWVK_UI_WANT_MOVE)) post(rk, MKWVK_UI_EVENT_MOVE, MKWVK_UI_VALUE_POINT, wp.x, wp.y);
+    } else if (wants(rk, MKWVK_UI_WANT_RESIZE)) {
+        post(rk, MKWVK_UI_EVENT_RESIZE, MKWVK_UI_VALUE_SIZE, wp.w, wp.body_h);
+    }
+}
+
+/// The pointer over the Canvas `over` (0: none) at (x, y), its own virtual px, with the mouse's presses and held buttons:
+/// "leave" to the one it left, "move" at most 30 a second (the last place kept for the next), "down" and "up" of the left
+/// button, each after the move it was at
+void canvas_pointer(uint64_t over, float x, float y, uint32_t pressed, uint32_t held) {
+    static const std::string kMove = "move", kDown = "down", kUp = "up", kLeave = "leave";
+    static bool was_held = false;
+    const bool released = was_held && !(held & HOS_MOUSE_LEFT);
+    was_held = (held & HOS_MOUSE_LEFT) != 0;
+    if (hover_canvas && hover_canvas != over) {
+        if (wants(hover_canvas, MKWVK_UI_WANT_POINTER))
+            post(hover_canvas, MKWVK_UI_EVENT_POINTER, MKWVK_UI_VALUE_POINTER, hover_x, hover_y, &kLeave);
+        hover_canvas = 0, hover_pending = false;
+    }
+    if (!over || !wants(over, MKWVK_UI_WANT_POINTER)) return;
+    if (over != hover_canvas || x != hover_x || y != hover_y) hover_pending = true;
+    hover_canvas = over, hover_x = x, hover_y = y;
+    const int64_t t = prof_now();
+    const bool button = (pressed & HOS_MOUSE_LEFT) || released;
+    if (hover_pending && (button || t - hover_sent >= kPointerEvery)) {
+        post(over, MKWVK_UI_EVENT_POINTER, MKWVK_UI_VALUE_POINTER, x, y, &kMove);
+        hover_sent = t, hover_pending = false;
+    }
+    if (pressed & HOS_MOUSE_LEFT) post(over, MKWVK_UI_EVENT_POINTER, MKWVK_UI_VALUE_POINTER, x, y, &kDown);
+    if (released) post(over, MKWVK_UI_EVENT_POINTER, MKWVK_UI_VALUE_POINTER, x, y, &kUp);
+}
+
 /// wk given the input ("" none: the game has it back), brought to the front
 void focus_window(const std::string& wk) {
     if (wk == focus_win) return;
@@ -1077,7 +1176,8 @@ void modui_tick() {
             snap_serial = 0;
             by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
             image_at.clear(), textures_keep(nullptr);
-            window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear();
+            window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear(), win_place.clear();
+            drag = Drag{}, canvases.clear(), hover_canvas = 0, hover_pending = false;
             focus_win.clear(), focus_node = 0, focus_item = -1, focus_fkey.clear();
         }
         drawn.clear();
@@ -1093,6 +1193,8 @@ void modui_tick() {
     post_rects(menu_open);
     if (menu_open) {   // (the menu has every input, and the mouse: a window keeps its focus for after)
         captures.store(false, std::memory_order_relaxed);
+        if (!drag.wk.empty()) drag_end();
+        canvas_pointer(0, 0, 0, 0, 0);
         if (editing) end_edit(false);
         listening = false;
         return;
@@ -1118,14 +1220,43 @@ void modui_tick() {
             } else if (part == modui::kClose && (ptr.pressed & HOS_MOUSE_LEFT)) {
                 close_window(wk);
                 click_taken = true;
-            } else if (wk != focus_win) {
-                focus_window(wk);
-                click_taken = true;
+            } else {
+                if ((part == modui::kTitle || part == modui::kResize) && (ptr.pressed & HOS_MOUSE_LEFT)) {
+                    // (its title bar drags it, its grip resizes it: the pointer's offset from what it holds)
+                    const modui::WindowFrame& f = drawn[(size_t)at].vf;
+                    const float vx = ((float)mx - drawn_ox) / drawn_scale, vy = ((float)my - drawn_oy) / drawn_scale;
+                    drag = Drag{wk, part, part == modui::kTitle ? vx - f.frame.x : vx - (f.frame.x + f.frame.w),
+                                part == modui::kTitle ? vy - f.frame.y : vy - (f.frame.y + f.frame.h), false};
+                    click_taken = true;
+                }
+                if (wk != focus_win) {
+                    focus_window(wk);
+                    click_taken = true;
+                }
             }
+        }
+    }
+    if (!drag.wk.empty()) {   // (a drag goes on while the left button is held, then the mod hears where it ended)
+        if (pointer && (ptr.held & HOS_MOUSE_LEFT) && window_surface(drag.wk) && !closing.count(drag.wk)) {
+            drag_to(((float)mx - drawn_ox) / drawn_scale, ((float)my - drawn_oy) / drawn_scale);
+            click_taken = true;
+        } else {
+            drag_end();
         }
     }
     const bool want = !focus_win.empty();
     captures.store(want, std::memory_order_relaxed);
+    {   // a Canvas's pointer: the one it is over in the focused window, while nothing else has the pointer
+        uint64_t over = 0;
+        float cx = 0, cy = 0;
+        if (want && pointer && !click_taken)
+            for (auto it = canvases.rbegin(); it != canvases.rend(); ++it)   // (the last drawn: the one in front)
+                if (mx >= it->hit.x && mx < it->hit.x + it->hit.w && my >= it->hit.y && my < it->hit.y + it->hit.h) {
+                    over = it->key, cx = ((float)mx - it->r.x) / drawn_scale, cy = ((float)my - it->r.y) / drawn_scale;
+                    break;
+                }
+        canvas_pointer(over, cx, cy, pointer ? ptr.pressed : 0u, pointer ? ptr.held : 0u);
+    }
     if (!want) {
         if (editing) end_edit(false);
         listening = false;
@@ -1376,25 +1507,39 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         }
     }
     // the windows, back to front: a frame with the game's title bar (the mod's name, never the mod's own), its body scrolling
-    focusables.clear(), scrollables.clear();
+    focusables.clear(), scrollables.clear(), canvases.clear();
     settings_focused = false;   // (a settings page drawn focused after this, by the menu, takes them: modui_draw_settings)
     drawn.clear();
     drawn_w = c.w, drawn_h = c.h;
+    drawn_ox = scr.ox, drawn_oy = scr.oy;
     for (const std::string& wk : window_order) {
         const MkwVkUiSurface* sf = window_surface(wk);
         if (!sf || closing.count(wk)) continue;
         const MkwVkUiNode& root = snap->nodes[sf->root];
         const uint64_t rkey = key_of(sf->root);
         const float most_w = scr.v.w - 80, most_h = scr.v.h - 80;
-        const float w = std::min(most_w, (root.flags & MKWVK_UI_FLAG_HAS_WIDTH) ? root.width : modui::kWindowW);
+        // (the mod's size and place adopted when they change: a window the player moved or resized keeps that until then)
+        WinPlace& wp = win_place[wk];
+        const float mw = (root.flags & MKWVK_UI_FLAG_HAS_WIDTH) ? root.width : -1;
+        const float mh = (root.flags & MKWVK_UI_FLAG_HAS_HEIGHT) ? root.height : -1;
+        if (mw != wp.mod_w || mh != wp.mod_h) wp.mod_w = mw, wp.mod_h = mh, wp.sized = false;
+        if (sf->placed != wp.mod_placed || sf->x != wp.mod_x || sf->y != wp.mod_y)
+            wp.mod_placed = sf->placed, wp.mod_x = sf->x, wp.mod_y = sf->y, wp.moved = false;
+        float w = wp.sized ? wp.w : std::min(most_w, mw >= 0 ? mw : modui::kWindowW);
+        float sized_h = wp.body_h;
+        if (wp.sized) modui::window_size_clamp(scr.v, &w, &sized_h);
         float cw = 0, ch = 0;
         lay.measure(sf->root, w, -1, &cw, &ch);
-        const float body_h = std::min(most_h - modui::kTitleBar, (root.flags & MKWVK_UI_FLAG_HAS_HEIGHT) ? root.height : ch);
-        // (its place: its cascade place, from when it opened, never its place in the order, so a click does not move it)
+        const float body_h = wp.sized ? sized_h : std::min(most_h - modui::kTitleBar, mh >= 0 ? mh : ch);
+        // (its place: its x and y props, or where the player dropped it, kept on the screen; else its cascade place, from
+        // when it opened, never its place in the order, so a click does not move it)
         const auto slot = cascade_slot.find(wk);
-        const modui::WindowFrame vf = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
+        const modui::WindowFrame cascade = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
+        const float x = wp.moved ? wp.x : (sf->placed & MKWVK_UI_PLACED_X) ? sf->x : cascade.frame.x;
+        const float y = wp.moved ? wp.y : (sf->placed & MKWVK_UI_PLACED_Y) ? sf->y : cascade.frame.y;
+        const modui::WindowFrame vf = modui::window_frame_at(scr.v, x, y, w, body_h, sf->resizable != 0);
         const Rect frame = vf.frame, body = vf.body;
-        drawn.push_back(DrawnWindow{wk, modui::scaled(vf, scr.scale, scr.ox, scr.oy)});   // (the mouse's: modui_tick)
+        drawn.push_back(DrawnWindow{wk, modui::scaled(vf, scr.scale, scr.ox, scr.oy), vf});   // (the mouse's: modui_tick)
         float& sc = scroll_px[rkey];
         sc = std::clamp(sc, 0.0f, std::max(0.0f, ch - body_h));
         const bool focused = wk == focus_win && !menu_open;
@@ -1431,6 +1576,14 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             const float y0 = bp.y + bp.h * sc / ch, y1 = bp.y + bp.h * std::min(1.0f, (sc + body_h) / ch);
             c.d->AddRectFilled(ImVec2(fb.x - 6 * s, bp.y), ImVec2(fb.x - 2 * s, bp.y + bp.h), ui::rgba(0, 0, 0, 140), 2 * s);
             c.d->AddRectFilled(ImVec2(fb.x - 6 * s, y0), ImVec2(fb.x - 2 * s, y1), ui::kAccent, 2 * s);
+        }
+        if (vf.grip.w > 0) {   // (a resizable window's corner: three short lines across it)
+            const Rect gp = px_rect(d, vf.grip);
+            for (int i = 1; i <= 3; i++) {
+                const float k = gp.w * 0.25f * (float)i;
+                c.d->AddLine(ImVec2(gp.x + gp.w - k, gp.y + gp.h - 3 * s), ImVec2(gp.x + gp.w - 3 * s, gp.y + gp.h - k),
+                             ui::alpha(ui::kInk, 0.55f), std::max(1.0f, 1.5f * s));
+            }
         }
         if (!focused) {   // (a window without the input sits back, over its body too: a click gives it the input)
             c.d->AddRectFilled(fa, fb, ui::rgba(0, 0, 0, 70));
@@ -1577,7 +1730,7 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     lay.place(sf->root, Rect{0, -sc, w, std::max(ch, h)}, Rect{0, 0, w, h});
     /* (focused: its controls are the input's, as a focused window's; no window has it while the menu is open) */
     const bool take = focused && focus_win.empty();
-    if (take) focusables.clear(), scrollables.clear();
+    if (take) focusables.clear(), scrollables.clear(), canvases.clear();
     Draw d{c, scr, &lay, take, take};
     d.k.s = c.s;
     draw_node(d, sf->root, ui::kInk, false);

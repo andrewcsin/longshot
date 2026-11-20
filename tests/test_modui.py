@@ -171,6 +171,17 @@ def source_checks():
     world = world[:world.index("break;")]
     check("draw_children(d, node," in world,
           "gpu/vk/vk_modui.cpp: draw_node draws nothing of a World root: its label (its children) is never shown")
+    # (6) a Canvas's pointer: only the focused window's canvases, its moves capped, never while the menu is open; a window
+    # the player drags or resizes is told to its mod when the drag ends, if it listens
+    check("if (d.collect && (n.events & MKWVK_UI_WANT_POINTER)) canvases.push_back(" in modui and
+          "constexpr int64_t kPointerEvery = 33000000;" in modui and "if (want && pointer && !click_taken)" in tick,
+          "gpu/vk/vk_modui.cpp: a Canvas hears the pointer outside the focused window, or its moves are not capped")
+    menu_branch = tick[tick.index("if (menu_open) {"):tick.index("MkwVkPointer ptr{};")]
+    check("canvas_pointer(0, 0, 0, 0, 0);" in menu_branch and "drag_end();" in menu_branch,
+          "gpu/vk/vk_modui.cpp: the menu opening leaves a Canvas hovered or a window being dragged")
+    end_drag = block(modui, "void drag_end() {")
+    check("wants(rk, MKWVK_UI_WANT_MOVE)" in end_drag and "wants(rk, MKWVK_UI_WANT_RESIZE)" in end_drag,
+          "gpu/vk/vk_modui.cpp: a window's move or resize is posted to a mod that does not listen")
     replay = read("gpu/vk/vk_replay.cpp")
     check("id == 1 ? menu_is_open() || modui_captures_input() :" in replay,
           "gpu/vk/vk_replay.cpp: option 1 does not hold the game's input back while a mod window has the focus")

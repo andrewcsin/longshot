@@ -1051,7 +1051,7 @@
   // ---- the frame: events in, one batch out ----
 
   const HANDLER_OF = { press: "onPress", change: "onChange", submit: "onSubmit", focus: "onFocus", blur: "onBlur",
-    close: "onClose", layout: "onLayout" };
+    close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer" };
 
   /** The host's events of the last frame: [[nodeId, eventName, payload], ...], each to the handler it holds */
   function onEvents(list) {

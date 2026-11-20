@@ -277,6 +277,7 @@ typedef struct {
     int system, required;
     int kept_faults;
     char kept_fault[200], kept_cost[400];
+    ModRtSlow kept_slow;
 } Row;
 
 static Found *found;
@@ -1005,7 +1006,7 @@ static int start_pending(void) {
             return 1;
         }
         r->rt = m;
-        r->kept_faults = 0, r->kept_fault[0] = 0, r->kept_cost[0] = 0;
+        r->kept_faults = 0, r->kept_fault[0] = 0, r->kept_cost[0] = 0, memset(&r->kept_slow, 0, sizeof r->kept_slow);
         modtogether_started(m);   /* (its claims: longshot/mods claimant()) */
         set_state(r, ROW_RUNNING, NULL);
         hos_log_at(MODRT_LOG_INFO, "script runtime: started %s %u.%u.%u (%.1f ms, %zu KB of its %zu MB heap, %d "
@@ -1025,6 +1026,7 @@ static void on_gone(const ModRt *m) {
             rows[i].kept_faults = m->faults_total;
             snprintf(rows[i].kept_fault, sizeof rows[i].kept_fault, "%s", m->last_error);
             snprintf(rows[i].kept_cost, sizeof rows[i].kept_cost, "%s", m->last_cost);
+            rows[i].kept_slow = m->slow;
             while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
             memset(&rows[i].stats, 0, sizeof rows[i].stats);
             __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
@@ -1672,8 +1674,10 @@ int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version
     out->rt = r->rt && !r->rt->stopped ? r->rt : NULL;
     if (r->rt) {
         out->faults = r->rt->faults_total, out->last_fault = r->rt->last_error, out->last_cost = r->rt->last_cost;
+        out->slow = &r->rt->slow;
     } else {
         out->faults = r->kept_faults, out->last_fault = r->kept_fault, out->last_cost = r->kept_cost;
+        out->slow = &r->kept_slow;
     }
     return 1;
 }

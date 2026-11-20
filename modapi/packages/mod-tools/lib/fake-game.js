@@ -527,7 +527,7 @@ export class FakeGame {
   /**
    * (a system mod's inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod of this game, over what
    * the fake game knows itself (its state, faults, log): { frameMs, averageMs, maxMs, history, warnings, heapBytes, gcMs,
-   * gcRuns, subscriptions, ui: { nodes, ops }, claims, lastBreakdown, native }; and for a stand-in (fakeMod) the
+   * gcRuns, subscriptions, ui: { nodes, ops }, claims, lastBreakdown, lastSlow, native }; and for a stand-in (fakeMod) the
    * lines logs() gives, logs: [{ frame, level, text }]. The fake game times nothing: these are 0 until set.
    */
   modStats(id, stats) {

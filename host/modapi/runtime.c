@@ -226,6 +226,26 @@ void modrt_cost_say(const ModRtCost *now, const ModRtCost *before, char *out, si
              (double)host / 1e6, calls, tops, (double)gc / 1e6, gcs, gcs == 1 ? "" : "s", gcs_s, (double)own / 1e6, faults);
 }
 
+void modrt_slow_keep(ModRtSlow *out, const ModRtCost *c, int64_t frame, int faulted) {
+    memset(out, 0, sizeof *out);
+    out->frame = frame, out->faulted = faulted;
+    out->cpu_ns = c->cpu_ns, out->wall_ns = c->wall_ns, out->host_ns = c->host_ns, out->gc_ns = c->gc_ns;
+    out->own_ns = c->wall_ns - c->host_ns - c->gc_ns;
+    if (out->own_ns < 0) out->own_ns = 0;
+    out->major_faults = c->major_faults;
+    out->gcs = c->gcs, out->host_calls = c->host_calls;
+    /* (the costliest MODRT_SLOW_CALLS by name, most first: an insertion into a short list) */
+    for (int i = 0; i < c->nnames; i++) {
+        int at = out->ncalls < MODRT_SLOW_CALLS ? out->ncalls : MODRT_SLOW_CALLS;
+        while (at > 0 && out->calls[at - 1].ns < c->names[i].ns) at--;
+        if (at >= MODRT_SLOW_CALLS) continue;
+        const int last = out->ncalls < MODRT_SLOW_CALLS ? out->ncalls : MODRT_SLOW_CALLS - 1;
+        memmove(&out->calls[at + 1], &out->calls[at], (size_t)(last - at) * sizeof out->calls[0]);
+        out->calls[at].name = c->names[i].name, out->calls[at].ns = c->names[i].ns, out->calls[at].calls = c->names[i].calls;
+        if (out->ncalls < MODRT_SLOW_CALLS) out->ncalls++;
+    }
+}
+
 /* ---- the interrupt handler and the promise tracker ---- */
 
 static int on_interrupt(JSContext *cx, void *opaque) {
@@ -914,7 +934,10 @@ void modrt_frame_end(void) {
         m->hist_t[m->hist_at] = now;
         m->hist_at = (m->hist_at + 1) % MODRT_HISTORY;
         if (m->hist_n < MODRT_HISTORY) m->hist_n++;
-        if (spent > MODRT_MOD_FRAME_WARN_NS) m->warnings_total++;
+        if (spent > MODRT_MOD_FRAME_WARN_NS) {   /* (a slow frame: where its time went, kept as numbers for inspect()) */
+            m->warnings_total++;
+            modrt_slow_keep(&m->slow, &m->cost, (int64_t)modrt_frame_no, m->frame_faulted || m->frame_ns > MODRT_MOD_FRAME_FAULT_NS);
+        }
         m->gc_last_ns = m->cost.gc_ns;
         modrt_log_tick(m, now);
         if (m->stopped) continue;

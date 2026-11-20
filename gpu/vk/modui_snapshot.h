@@ -16,10 +16,12 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 5   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 6   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
-                                         5: MkwVkUiSurface.billboard and metres_px) */
+                                         5: MkwVkUiSurface.billboard and metres_px;
+                                         6: a window's place and resizing (MkwVkUiSurface.placed, x, y, resizable), and the
+                                            move, resize and pointer events) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -67,7 +69,8 @@ enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTI
 
 /* The events a node wants (its on* props): MkwVkUiNode.events */
 enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT = 4, MKWVK_UI_WANT_FOCUS = 8,
-       MKWVK_UI_WANT_BLUR = 16, MKWVK_UI_WANT_CLOSE = 32, MKWVK_UI_WANT_LAYOUT = 64 };
+       MKWVK_UI_WANT_BLUR = 16, MKWVK_UI_WANT_CLOSE = 32, MKWVK_UI_WANT_LAYOUT = 64, MKWVK_UI_WANT_MOVE = 128,
+       MKWVK_UI_WANT_RESIZE = 256, MKWVK_UI_WANT_POINTER = 512 };
 /* MkwVkUiNode.flags */
 enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OUTLINE = 4, MKWVK_UI_FLAG_WRAP = 8,
        MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
@@ -171,7 +174,14 @@ typedef struct MkwVkUiSurface {
        the same view: smaller the farther it is). The renderer scales the root to it about its point; 0: its own size */
     uint8_t billboard;
     float metres_px;
+    /* (6) Window: its x and y props as given (MKWVK_UI_PLACED_X, _Y: each one given), its frame's top-left in the virtual
+       space; the renderer keeps it on the screen, and a window the player dragged stays where it was dropped until the mod
+       gives another place. resizable: the player may resize it by its corner (its width and height are then the renderer's
+       until the mod gives others) */
+    uint8_t placed, resizable;
+    float x, y;
 } MkwVkUiSurface;
+enum { MKWVK_UI_PLACED_X = 1, MKWVK_UI_PLACED_Y = 2 };
 enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE };
 
 typedef struct MkwVkUiMod {
@@ -195,17 +205,23 @@ typedef struct MkwVkUiSnapshot {
 
 /* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns. OCCLUDED is the host's
    own (a World root's point went behind the scene's depth, value bool true, or came out, false; its node the root's): it
-   keeps the count for the "mods: world:" line and never reaches the mod */
+   keeps the count for the "mods: world:" line and never reaches the mod. (6) MOVE: a window dropped where the player dragged
+   it (its root's node; value point: a, b its frame's top-left, virtual px); RESIZE: resized by the player (value size: its
+   width and its body's height); POINTER: the pointer over a Canvas (value pointer: a, b in the canvas's own virtual px, and
+   the text "move", "down", "up" or "leave"), only while its window has the input, its moves at most 30 a second */
 enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
-       MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_COUNT };
-enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE };
+       MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_MOVE, MKWVK_UI_EVENT_RESIZE,
+       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_COUNT };
+enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE,
+       MKWVK_UI_VALUE_POINT, MKWVK_UI_VALUE_POINTER };
 typedef struct MkwVkUiEvent {
     uint32_t mod;             /* MkwVkUiMod.serial */
     uint32_t node;            /* MkwVkUiNode.id */
     uint8_t kind;             /* MKWVK_UI_EVENT_* */
-    uint8_t value_kind;       /* MKWVK_UI_VALUE_*: number (a, an index too), bool (a != 0), text, size (a wide, b high) */
+    uint8_t value_kind;       /* MKWVK_UI_VALUE_*: number (a, an index too), bool (a != 0), text, size (a wide, b high), point
+                                 (a, b), pointer (a, b and the text) */
     double a, b;
-    const char *text;         /* MKWVK_UI_VALUE_TEXT: UTF-8, text_len bytes */
+    const char *text;         /* MKWVK_UI_VALUE_TEXT, _POINTER: UTF-8, text_len bytes */
     uint32_t text_len;
 } MkwVkUiEvent;
 

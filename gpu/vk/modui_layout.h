@@ -154,13 +154,22 @@ std::vector<Rect> hud_stack(int region, Rect cell, const std::vector<Rect>& size
 /// area (the title bar's height square at its right end: larger than the box drawn in it) and its body
 struct WindowFrame {
     Rect frame, title, close, body;
+    Rect grip;   // (a resizable window's corner, inside its body's bottom right: empty when it is not resizable)
 };
 constexpr int kCascadeSlots = 6;         // (windows open together are offset 40 px each, from the middle, in 6 places)
 /// A window of width w and body height body_h in the screen's virtual space v, at its cascade slot (0 to 5: kept from
 /// when it opened, never from the windows' order, so a window brought to the front by a click does not move)
 WindowFrame window_frame(const Rect& v, float w, float body_h, int slot);
-/// The parts of a window a point can be on
-enum WindowPart { kOutside = 0, kBody = 1, kTitle = 2, kClose = 3 };
+/// A window of width w and body height body_h with its frame's top-left at (x, y) (its x and y props, or where the player
+/// dropped it), kept on the screen v: moved in so its title bar is all inside (a frame larger than the screen at its
+/// top-left). resizable: with its grip
+WindowFrame window_frame_at(const Rect& v, float x, float y, float w, float body_h, bool resizable);
+constexpr float kGrip = 28;              // (a resizable window's corner, square)
+constexpr float kWindowMinW = 320, kWindowMinBody = 120;   // (the smallest a player resizes a window to)
+/// A window resized by the player to (w, body_h): kept between the smallest and the screen's room (v less 80 px each way)
+void window_size_clamp(const Rect& v, float* w, float* body_h);
+/// The parts of a window a point can be on (kResize: a resizable window's grip)
+enum WindowPart { kOutside = 0, kBody = 1, kTitle = 2, kClose = 3, kResize = 4 };
 /// The front window under (x, y) among frames, back to front, and the part of it there (part may be null): its index, or
 /// -1 (and kOutside) when the point is on none
 int window_at(const std::vector<WindowFrame>& frames, float x, float y, int* part);

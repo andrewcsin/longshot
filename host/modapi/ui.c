@@ -52,6 +52,7 @@ enum {
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
     P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
+    P_X, P_Y, P_RESIZABLE, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER,
     P_COUNT
 };
 
@@ -134,7 +135,16 @@ static const Prop props_table[P_COUNT] = {
     [P_ON_BLUR] = {"onBlur", K_EVENT, -1, MKWVK_UI_WANT_BLUR, 0, NULL, E_INPUTS},
     [P_ON_CLOSE] = {"onClose", K_EVENT, -1, MKWVK_UI_WANT_CLOSE, 0, NULL, E(WINDOW)},
     [P_ON_LAYOUT] = {"onLayout", K_EVENT, -1, MKWVK_UI_WANT_LAYOUT, 0, NULL, E_ELEMENTS | E_SURFACES},
+    /* (a window's place, its frame's top-left in the virtual space, and whether the player may resize it: the renderer
+       keeps it on the screen; onMove and onResize tell the mod where the player dragged it, and to what size) */
+    [P_X] = {"x", K_NUM, -1, 0, 8192, NULL, E(WINDOW)},
+    [P_Y] = {"y", K_NUM, -1, 0, 8192, NULL, E(WINDOW)},
+    [P_RESIZABLE] = {"resizable", K_BOOL, -1, 0, 0, NULL, E(WINDOW)},
+    [P_ON_MOVE] = {"onMove", K_EVENT, -1, MKWVK_UI_WANT_MOVE, 0, NULL, E(WINDOW)},
+    [P_ON_RESIZE] = {"onResize", K_EVENT, -1, MKWVK_UI_WANT_RESIZE, 0, NULL, E(WINDOW)},
+    [P_ON_POINTER] = {"onPointer", K_EVENT, -1, MKWVK_UI_WANT_POINTER, 0, NULL, E(CANVAS)},
 };
+_Static_assert(P_COUNT <= 64, "UiProps.has holds a bit a prop");
 
 #define OPTIONS_MAX 64            /* a Choice's options */
 #define OPTION_BYTES 128          /* one option's text */
@@ -168,6 +178,8 @@ typedef struct UiProps {
     uint8_t occlude;          /* World (P_OCCLUDE): MKWVK_UI_OCCLUDE_* */
     uint8_t billboard;        /* World (P_BILLBOARD): it faces the camera (the only way a World root is drawn yet) */
     float metres;             /* World (P_METRES): its height in the world, metres; 0 its own size on the screen */
+    float x, y;               /* Window (P_X, P_Y): its frame's top-left, virtual px */
+    uint8_t resizable;        /* Window (P_RESIZABLE) */
     ModUiImage *image;        /* Image (P_SRC): one of the tree's references to its image (ui_images.h) */
 } UiProps;
 
@@ -479,6 +491,9 @@ static void clear_prop(UiProps *p, int k) {
     case P_OCCLUDE: p->occlude = 0; break;
     case P_BILLBOARD: p->billboard = 0; break;
     case P_METRES: p->metres = 0; break;
+    case P_X: p->x = 0; break;
+    case P_Y: p->y = 0; break;
+    case P_RESIZABLE: p->resizable = 0; break;
     case P_FIT: n->fit = MKWVK_UI_FIT_CONTAIN; break;
     case P_TINT: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
     default:
@@ -554,6 +569,8 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_MAX_DISTANCE: p->max_distance = (float)v->num; break;
         case P_FADE: p->fade = (float)v->num; break;
         case P_METRES: p->metres = (float)v->num; break;
+        case P_X: p->x = (float)v->num; break;
+        case P_Y: p->y = (float)v->num; break;
         }
         break;
     case K_AT:
@@ -585,6 +602,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_DISABLED: bit = MKWVK_UI_FLAG_DISABLED; break;
         case P_AUTO_FOCUS: bit = MKWVK_UI_FLAG_AUTOFOCUS; break;
         case P_BILLBOARD: p->billboard = (uint8_t)on; break;
+        case P_RESIZABLE: p->resizable = (uint8_t)on; break;
         }
         if (d->kind == K_EVENT) n->events = on ? n->events | (uint32_t)d->lo : n->events & ~(uint32_t)d->lo;
         else n->flags = on ? n->flags | bit : n->flags & ~bit;
@@ -1711,7 +1729,7 @@ void modui_mod_gone(ModRt *m) {
 
 const char *modui_event_name(int kind) {
     static const char *const names[MKWVK_UI_EVENT_COUNT] = {"", "press", "change", "submit", "focus", "blur", "close", "layout",
-                                                            "occluded"};
+                                                            "occluded", "move", "resize", "pointer"};
     return kind > 0 && kind < MKWVK_UI_EVENT_COUNT ? names[kind] : "";
 }
 
@@ -1734,7 +1752,14 @@ static void unlock(void) { __atomic_clear(&ring_lock, __ATOMIC_RELEASE); }
 void modui_host_post(const MkwVkUiEvent *e) {
     if (!e || e->kind < MKWVK_UI_EVENT_PRESS || e->kind >= MKWVK_UI_EVENT_COUNT) return;
     char *text = NULL;
-    if (e->value_kind == MKWVK_UI_VALUE_TEXT) {
+    if (e->value_kind == MKWVK_UI_VALUE_POINTER) {   /* (a pointer's kind: one of four words, else not an event) */
+        static const char *const kinds[] = {"move", "down", "up", "leave"};
+        int ok = 0;
+        for (int i = 0; i < 4 && !ok; i++)
+            ok = e->text && e->text_len == strlen(kinds[i]) && !memcmp(e->text, kinds[i], e->text_len);
+        if (!ok || e->kind != MKWVK_UI_EVENT_POINTER) return;
+    }
+    if (e->value_kind == MKWVK_UI_VALUE_TEXT || e->value_kind == MKWVK_UI_VALUE_POINTER) {
         const uint32_t n = e->text && e->text_len <= MODUI_TEXT_BYTES ? e->text_len : 0;
         if (!(text = (char *)malloc(n + 1))) return;
         if (n) memcpy(text, e->text, n);
@@ -1790,6 +1815,16 @@ void modui_frame_begin(void) {
             taken[i].e.kind = 0;   /* (from a window closed by then: dropped) */
         }
     }
+    /* a Canvas's pointer moves: only the last of a frame for each node (the renderer sends at most 30 a second; a frame
+       that waited gets one) */
+    for (int i = 0; i < n; i++)
+        if (taken[i].e.kind == MKWVK_UI_EVENT_POINTER && taken[i].text && !strcmp(taken[i].text, "move"))
+            for (int j = i + 1; j < n; j++)
+                if (taken[j].e.kind == MKWVK_UI_EVENT_POINTER && taken[j].e.mod == taken[i].e.mod &&
+                    taken[j].e.node == taken[i].e.node) {
+                    if (taken[j].text && !strcmp(taken[j].text, "move")) taken[i].e.kind = 0;
+                    break;   /* (a down, up or leave between keeps the move before it) */
+                }
     /* each mod's events, in load order, in the order they came */
     ModUiEvent evs[MODUI_EVENTS];
     for (int r = 0; r < modrt_nrunning; r++) {
@@ -2048,6 +2083,11 @@ static void surfaces_of(Build *bd, int kind) {
                 const char *title = mt->title ? mt->title : p && p->s[S_TITLE] ? p->s[S_TITLE] : "";
                 s.key = pool(bd, mt->key, strlen(mt->key));
                 s.title = pool(bd, title, strlen(title));
+                const int win_el = u->nodes[mt->node].type == MKWVK_UI_WINDOW && p;
+                s.placed = (uint8_t)(win_el ? ((p->has >> P_X & 1) ? MKWVK_UI_PLACED_X : 0) |
+                                              ((p->has >> P_Y & 1) ? MKWVK_UI_PLACED_Y : 0) : 0);
+                s.x = win_el ? p->x : 0, s.y = win_el ? p->y : 0;
+                s.resizable = (uint8_t)(win_el && p->resizable);
             }
             bd->surfaces[bd->nsurfaces++] = s;
         }
@@ -2325,6 +2365,16 @@ static void js_sink(ModRt *m, const ModUiEvent *evs, int n, void *user) {
             if (!JS_IsException(payload)) {
                 JS_DefinePropertyValueStr(cx, payload, "width", JS_NewFloat64(cx, e->a), JS_PROP_C_W_E);
                 JS_DefinePropertyValueStr(cx, payload, "height", JS_NewFloat64(cx, e->b), JS_PROP_C_W_E);
+            }
+            break;
+        case MKWVK_UI_VALUE_POINT:     /* (a window's move: { x, y }) */
+        case MKWVK_UI_VALUE_POINTER:   /* (a Canvas's pointer: { x, y, kind }, its kind the event's text) */
+            payload = JS_NewObject(cx);
+            if (!JS_IsException(payload)) {
+                JS_DefinePropertyValueStr(cx, payload, "x", JS_NewFloat64(cx, e->a), JS_PROP_C_W_E);
+                JS_DefinePropertyValueStr(cx, payload, "y", JS_NewFloat64(cx, e->b), JS_PROP_C_W_E);
+                if (e->value_kind == MKWVK_UI_VALUE_POINTER)
+                    JS_DefinePropertyValueStr(cx, payload, "kind", JS_NewStringLen(cx, e->text, e->text_len), JS_PROP_C_W_E);
             }
             break;
         }

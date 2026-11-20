@@ -376,6 +376,24 @@ int main() {
         const WindowFrame p = scaled(a, scr.scale, scr.ox, scr.oy);
         CHECK(near(p.frame.x, 400) && near(p.frame.w, 480) && near(p.close.w, kTitleBar * 2 / 3));
         CHECK(window_at({p}, p.close.x + 2, p.close.y + 2, &part) == 0 && part == kClose);
+        CHECK(a.grip.w == 0 && window_at({a}, a.frame.x + a.frame.w - 3, a.frame.y + a.frame.h - 3, &part) == 0 && part == kBody);
+        /* (6) its place given (x, y props, or dropped there), kept on the screen; a resizable one's grip in its corner */
+        const WindowFrame g = window_frame_at(v, 100, 50, 600, 400, true);
+        CHECK(near(g.frame.x, 100) && near(g.frame.y, 50) && near(g.body.y, 50 + kTitleBar) && near(g.close.x, 100 + 600 - kTitleBar));
+        CHECK(near(g.grip.x, 100 + 600 - kGrip) && near(g.grip.y, 50 + kTitleBar + 400 - kGrip) && near(g.grip.w, kGrip));
+        CHECK(window_at({g}, g.grip.x + 2, g.grip.y + 2, &part) == 0 && part == kResize);
+        CHECK(window_at({g}, g.body.x + 2, g.body.y + 2, &part) == 0 && part == kBody);
+        const WindowFrame off = window_frame_at(v, 5000, 5000, 600, 400, false);   /* (past the screen: brought in) */
+        CHECK(near(off.frame.x, 1920 - 600) && near(off.frame.y, 1080 - kTitleBar - 400) && off.grip.w == 0);
+        const WindowFrame big = window_frame_at(v, 300, 300, 2400, 1200, false);   /* (larger than it: at its top-left) */
+        CHECK(near(big.frame.x, 0) && near(big.frame.y, 0));
+        CHECK(near(scaled(g, scr.scale, scr.ox, scr.oy).grip.w, kGrip * 2 / 3) && scaled(a, 1, 0, 0).grip.w == 0);
+        float rw = 100, rh = 50;   /* (a resize: kept between the smallest and the screen's room) */
+        window_size_clamp(v, &rw, &rh);
+        CHECK(near(rw, kWindowMinW) && near(rh, kWindowMinBody));
+        rw = 5000, rh = 5000;
+        window_size_clamp(v, &rw, &rh);
+        CHECK(near(rw, 1920 - 80) && near(rh, 1080 - 80 - kTitleBar));
     }
     {   /* an Image: its picture's own size; a side given, the other in proportion; no wider than its room; 64 loading */
         static const unsigned char px[4] = {0, 0, 0, 255};

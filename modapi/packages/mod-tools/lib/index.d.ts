@@ -228,6 +228,15 @@ export interface FakeUi {
   layout(target: UiQuery | UiNode, size: { width: number; height: number }): this;
   /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
   close(windowId: string): this;
+  /** The player drags a window by its title bar and drops it at `at` (its frame's top-left, kept on the 1920x1080 screen):
+   *  it has the input, and its onMove hears where next frame. */
+  move(windowId: string, at: { x: number; y: number }): this;
+  /** The player resizes a resizable window by its corner (its width and its body's height, kept between 320 x 120 and the
+   *  screen): its onResize hears it next frame. */
+  resize(windowId: string, size: { width: number; height: number }): this;
+  /** The pointer over a Canvas of the window with the input, in its own virtual px: its onPointer hears it next frame
+   *  (kind "move" when left out). */
+  pointer(target: UiQuery | UiNode | undefined, at: { x: number; y: number; kind?: "move" | "down" | "up" | "leave" }): this;
   /** The player clicks a window: it has the focus (the player's input) until closed or a click outside. */
   click(windowId: string): this;
   /** The player clicks outside every window: the game has its input back; the windows stay open. */
@@ -667,6 +676,11 @@ export declare class FakeGame {
     frameMs?: number; averageMs?: number; maxMs?: number; history?: number[]; warnings?: number; faults?: number;
     heapBytes?: number; gcMs?: number; gcRuns?: number; subscriptions?: number; ui?: { nodes?: number; ops?: number };
     claims?: string[]; lastFault?: string; lastBreakdown?: string;
+    /** Its last slow frame (inspect()'s lastSlow): what is left out is worked out as the host does (the API's time the calls'
+     *  sum, its own JavaScript the rest of the wall clock) */
+    lastSlow?: { frame?: number; faulted?: boolean; cpuMs?: number; wallMs?: number; apiMs?: number; apiCalls?: number;
+      calls?: { name: string; ms: number; count?: number }[]; gcMs?: number; gcRuns?: number; ownMs?: number;
+      pageFaults?: number | null };
     /** A stand-in's (fakeMod's) log, what logs(id) gives: a mod the test runs has its own */
     logs?: { frame: number; level: "error" | "warn" | "info" | "debug"; text: string }[];
     /** A native mod's time (inspect()'s `native`; unset: null, no native code) */
@@ -677,6 +691,8 @@ export declare class FakeGame {
   readonly controls: readonly { op: "restart" | "setEnabled" | "reload"; id: string; on?: boolean }[];
   /** One of Longshot's system mods (its folder is modapi/system/<name>): it may hold mods.inspect and mods.control. */
   readonly system: boolean;
+  /** The permissions the mod holds now (its manifest's, as the player granted them; a system mod's all of them). */
+  readonly granted: ReadonlySet<string>;
   grant(...permissions: (Permission | `net:${string}`)[]): this;
   revoke(...permissions: (Permission | `net:${string}`)[]): this;
   removeFeature(...features: Feature[]): this;

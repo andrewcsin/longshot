@@ -107,6 +107,12 @@ const P = {
   onBlur: ["event", 0, 0, INPUTS],
   onClose: ["event", 0, 0, set("Window")],
   onLayout: ["event", 0, 0, union(ELEMENTS, SURFACES)],
+  x: ["num", 0, 8192, set("Window")],
+  y: ["num", 0, 8192, set("Window")],
+  resizable: ["bool", 0, 0, set("Window")],
+  onMove: ["event", 0, 0, set("Window")],
+  onResize: ["event", 0, 0, set("Window")],
+  onPointer: ["event", 0, 0, set("Canvas")],
 };
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");
@@ -324,7 +330,8 @@ function fits(p, c) {
 }
 
 const HANDLER = { press: "onPress", change: "onChange", submit: "onSubmit", focus: "onFocus", blur: "onBlur",
-  close: "onClose", layout: "onLayout" };
+  close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer" };
+const POINTER_KINDS = new Set(["move", "down", "up", "leave"]);
 
 /**
  * A node of the mod's tree: {id, type, props, text, children, parent, slot}. Read only: what the host holds.
@@ -1077,6 +1084,59 @@ export class FakeUi {
       this._focused = 0;
     this._events.push([m.node, "close", null]);
     return this;
+  }
+
+  /** The player drags a window by its title bar and drops it: at { x, y }, its frame's top-left as the game keeps it on
+   *  the 1920x1080 screen (its own size inside), heard by its onMove next frame */
+  move(windowId, at) {
+    const m = this._openWindow(windowId);
+    const n = this._nodes.get(m.node);
+    const w = n.props.width ?? 720, h = n.props.height ?? 400;
+    const x = Math.max(0, Math.min(at.x, 1920 - w)), y = Math.max(0, Math.min(at.y, 1080 - (54 + h)));
+    this._focused = m.node;   // (a drag starts with a click: it has the input)
+    if (n.props.onMove)
+      this._events.push([m.node, "move", { x, y }]);
+    return this;
+  }
+
+  /** The player resizes a resizable window by its corner to { width, height } (its body's height), kept between 320 x 120
+   *  and the screen's room, heard by its onResize next frame */
+  resize(windowId, size) {
+    const m = this._openWindow(windowId);
+    const n = this._nodes.get(m.node);
+    if (!n.props.resizable)
+      throw new Error(`the window "${windowId}" is not resizable: the player cannot resize it`);
+    const width = Math.max(320, Math.min(size.width, 1840)), height = Math.max(120, Math.min(size.height, 1000 - 54));
+    this._focused = m.node;
+    if (n.props.onResize)
+      this._events.push([m.node, "resize", { width, height }]);
+    return this;
+  }
+
+  /** The pointer over a Canvas in a window with the input: { x, y } in its own virtual px, kind "move" (the default),
+   *  "down", "up" or "leave", heard by its onPointer next frame */
+  pointer(target, at) {
+    const kind = at.kind ?? "move";
+    if (!POINTER_KINDS.has(kind))
+      throw new Error(`pointer(): kind is "move", "down", "up" or "leave", not ${JSON.stringify(kind)}`);
+    const n = this._raw(typeof target === "object" && target !== null && "id" in target ? target : this.find(target ?? { type: "Canvas" }));
+    if (n.type !== "Canvas")
+      throw new Error(`node ${n.id} is a ${n.type}, not a Canvas`);
+    let root = n;
+    while (root.parent)
+      root = this._nodes.get(root.parent);
+    if (this._focused !== root.id)
+      throw new Error(`the Canvas (node ${n.id}) is not in the window with the input: the game sends a pointer only there `
+        + "(game.ui.click(windowId) gives a window the input)");
+    this._post(n, "pointer", { x: at.x, y: at.y, kind });
+    return this;
+  }
+
+  _openWindow(windowId) {
+    const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === windowId);
+    if (!m || m.closed)
+      throw new Error(`no window "${windowId}" is open`);
+    return m;
   }
 
   /** The player clicks a window (its body or title bar): it has the focus, the game's input, from now on */

@@ -178,6 +178,23 @@ last. A still scene costs nothing a frame. To animate, render it each frame (`us
 draw only on real change, make what it draws with `useGame` and an equality of its own, as the
 [minimap example](../../modapi/examples/minimap) does with its dots rounded to the pixel.
 
+**The pointer.** `onPointer(e)` hears the mouse over the canvas, in its own virtual px (`e.x`, `e.y`), while its window
+has the input: `e.kind` is `"move"` (at most 30 a second; a frame gets the last one), `"down"` and `"up"` of the left
+button, and `"leave"` as it goes off the canvas (or the window loses the input). Show the value under the pointer, or let a
+click pick a point; the HUD and World roots take no input, so a canvas there hears nothing. A controller has no pointer:
+give the same choice a `Slider` or a `List` too (the [mod inspector](system-mods.md#the-mod-inspector)'s graphs have a
+"Frames ago" slider beside the hover). Keep what a hover changes in a small component of its own, so a move renders it
+alone:
+
+```tsx
+function Graph({ values }: { values: number[] }) {
+  const [at, setAt] = useState(-1);
+  return <Canvas width={400} height={120}
+    onPointer={(e) => setAt(e.kind === "leave" ? -1 : Math.floor(e.x / (400 / values.length)))}
+    onDraw={(d) => { /* bars... */ if (at >= 0) d.text(String(values[at]), { x: 4, y: 4 }); }} />;
+}
+```
+
 **Caps.** 10,000 commands a canvas and 20,000 a mod's canvases together; 1,024 points a path and 40,000 a canvas; 1 KiB
 a text and 64 KiB a canvas's texts; coordinates from -16,384 to 16,384. Past a canvas's commands, a path's points or the
 clips' depth, the `d` call throws at once, naming the cap; an `onDraw` that throws is a fault of the component around the
@@ -247,6 +264,20 @@ D-pad) move between its controls, Enter (and the button A is bound to) presses, 
 windows open beside it, and Esc (and B's button, a right click) closes it. A click outside every window gives the input
 back to the game; the window stays open, dimmed, until the player clicks it again. The Insert menu (F1, Insert, the
 controller's menu button) is over everything and has every input while it is open.
+
+**Its place and size.** A window opens in the game's place for it (a cascade from the middle) unless it gives `x` and `y`,
+its frame's top-left in virtual px; the game keeps it on the screen either way. The player drags it by its title bar, and
+with `resizable` resizes it by its bottom-right corner (no smaller than 320 x 120). Where the player drops it, and its new
+size, are the game's until the mod gives other `x`, `y`, `width` or `height` props; `onMove({ x, y })` and
+`onResize({ width, height })` (its body's height, as the `height` prop) tell the mod once, as the drag ends, so it can keep
+them and open the window there next time:
+
+```tsx
+const [view, setView] = useState(() => storage.global.get("window") ?? { x: 100, y: 80, width: 900, height: 600 });
+const save = (v) => { setView(v); storage.global.set("window", v); };
+<Window id="main" title="Notes" x={view.x} y={view.y} width={view.width} height={view.height} resizable
+  onMove={(at) => save({ ...view, ...at })} onResize={(size) => save({ ...view, ...size })}>
+```
 
 **The player closing a window always closes it.** Its close box, Esc while it has the focus, or the controller's back
 on it hides it at once, as the game draws it (nothing waits for the mod); the game keeps it hidden and hands it no input;
@@ -483,6 +514,8 @@ export default {
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
+| `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame |
+| `pointer(target, { x, y, kind })` | the pointer over a Canvas (the one shown when target is undefined) of the window with the input, in its own virtual px; `kind` `"move"` (the default), `"down"`, `"up"` or `"leave"` |
 | `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |
 | `canvas(target?)` | a Canvas's draw list as the game draws it, its commands as objects in order (`{ op: "circle", x, y, r, fill, stroke, lineWidth }`...); the one Canvas shown when no target |
 | `image(target?)`, `images()` | an image as the game would show it, read from the mod's folder with the game's caps: `{ src, state: "ready" or "failed", width, height, bytes, why }`; by an Image node, a query or its src |

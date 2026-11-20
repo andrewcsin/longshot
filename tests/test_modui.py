@@ -73,7 +73,7 @@ def source_checks():
     check("doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer" in ui[:ui.index("const MkwVkUiSnapshot *modui_host_snapshot")][-200:],
           "host/modapi/ui.c: modui_host_snapshot lost its doc: anchor")
     end = block(ui, "void modui_frame_end(void) {")
-    check(end.index("free_retired();") < end.index("if (!dirty) return;"),
+    check(end.index("free_retired();") < end.index("if (!dirty && !moved) return;"),
           "host/modapi/ui.c: the snapshots the renderer let go are not freed at every frame's end")
 
     api = read("gpu/vk/vk_api.h")

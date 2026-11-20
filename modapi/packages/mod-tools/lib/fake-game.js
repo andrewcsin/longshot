@@ -31,6 +31,7 @@ import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
+import { FakeGfx } from "./fake-gfx.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
 
@@ -289,6 +290,8 @@ export class FakeGame {
     /** The controller and the camera (lib/fake-input.js): what the player holds, what the game reads, the view. */
     this.input = new FakeInput(this);
     this.camera = new FakeCamera(this);
+    /** The mod's screen effects (lib/fake-gfx.js): what the renderer would draw, and report() to play the renderer. */
+    this.gfx = new FakeGfx(this);
 
     /** Game frames so far. */
     this.frame = 0;
@@ -1226,6 +1229,7 @@ export class FakeGame {
   _stopMod() {
     this.input._gone();
     this.camera._gone();
+    this.gfx._gone();
     for (const [claim, holder] of Object.entries(this.claims))
       if (holder === this.manifest.id)
         delete this.claims[claim];

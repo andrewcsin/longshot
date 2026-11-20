@@ -553,7 +553,7 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
    as a texture gone. A view still resolved to an image let go would sample freed memory.
 5. **The game's thread never waits for a pack, and a pack's images are in the budget.** Images are decoded by the host on the
    renderer's `lsmod-texdec` thread (a PNG, size capped: `host/png_decode.c`); until one is ready its textures sample their
-   own image. At most `kPackFrameBytes` (64 MB) of them go to the GPU a frame, the rest the next. One image serves every
+   own image (a KTX2 file, uncompressed 8-bit, is read the same way: `host/ktx2_decode.c`). At most `kPackFrameBytes` (64 MB) of them go to the GPU a frame, the rest the next. One image serves every
    texture with those bytes; while held its bytes count in the texture cache's (`total_bytes`), and the ones no texture uses
    are kept up to `kPackKeep` (512 MB), then let go oldest first, once the GPU is done with them. In a parallel replay an
    image is sampled only by the segment whose uploads filled it and later ones.
@@ -565,6 +565,55 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
    also over the replaced sizes the slack reaches), then `python -I nx2/texture_index.py --check-log <log 1> <log 2> --index
    <game folder> --romfs <romfs>`. It reports how many uploads the files' data knows by signature (how many through the
    slack), how many of those have the file's full hash, and how many hashes the two runs share.
+
+## Screen effects
+
+Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding API spec's 10.3; an author reads
+[docs/modding/gfx.md](../../modding/gfx.md)). The template is `gpu/vk/fx_spirv.h` (plain C, no Vulkan), the host's list
+`host/modapi/gfx.c`, the renderer's passes `gpu/vk/vk_effects.cpp`; `tests/test_gfx_effects.py` checks them.
+
+1. **No effect, nothing runs.** The host's `fx_generation` (MkwVkHost version 41) is 0 until a mod makes an effect, and
+   `fx_poll` (once a present, beside `temporal_idle`) returns on it. The dispatch path asks `fx_any()`, one relaxed load,
+   before it looks for the upscale's picture or input; `upscale_picture` is looked for only with FSR 3.1 interpolation or an
+   effect on. `RX_VK_FX=0` keeps every effect off for an A/B.
+2. **Nothing but checked SPIR-V reaches a driver.** The host checks a shader against the template when the mod makes the
+   effect (so the mod gets the reason), and the renderer checks the same words again before `vkCreateShaderModule`. The
+   template allows one fragment entry point, the picture at set 0 binding 0, uv at location 0, one vec4 output, a push
+   constant block of float vectors (the params, read by name from the module), and nothing else: no buffer, storage image,
+   specialization constant, discard, atomic, barrier or pointer cast; every loop a counted one (constant start, bound and
+   step, the counter left alone by the body), at most 1,024 turns through loops inside each other and calls; back edges only
+   from a loop's continue block; no recursion. The renderer never compiles GLSL: `longshot-mod shaders` does, with the
+   pinned glslang, and `-g` keeps the source, which the host compares with the mod's `.glsl`.
+3. **The points are the gameplay upscale's.** Before it: the network's input (`fx_run(..., MKWVK_FX_BEFORE_UPSCALE)` ahead of
+   every stand-in in the dispatch path), square-root encoded, decoded for the shader and encoded again. After it:
+   `upscale_written`, on every path that writes the picture (FSR 3.1's, the temporal chain's, the TAAU stand-in's, the
+   network's own dispatch, the upscale stub's), **before** `framegen_hud_before`, so frame generation's HUD-less copy and its
+   made frames carry the effect. `beforeHud` is the same moment in OoT (its HUD is drawn right after the upscale), after the
+   `afterUpscale` effects. The input is not written where the network reads it in another format than the image's (the
+   fixed shares' RGB9E5 bits in a B10G11R11 image) or on the stub's path: the effect is told `unsupported`.
+4. **The passes are the renderer's own images, the game's picture written once.** `fx_load.comp` copies the picture into an
+   RGBA16F image of the effects' own (one pair per size: render, output), each effect draws one full-screen triangle from
+   one into the other (dynamic rendering, push descriptors, the params as push constants), and `fx_store.comp` writes the
+   last back in the picture's format, finite and not below 0 (the float outputs rule above). Full barriers around them,
+   `texture_written` after, and the draw path's binds made again (`bound().reset()`, `descriptors_disturbed`).
+5. **GPU time is measured and capped.** Two timestamps around each effect's pass, read back at the present without waiting
+   (a ring of 4 a effect); over `MKWVK_FX_BUDGET_US` (2 ms, `RX_VK_FX_BUDGET_US`) averaged over 8 frames, or 8 times it in
+   one frame, the effect is stopped for the session and the host told why (`fx_note`, which the mod reads with `info()`).
+   Its pipeline is let go on the GPU timeline, as everything retired is.
+
+## Render-target recipes
+
+A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`
+([docs/modding/textures.md](../../modding/textures.md#recipes)); `host/modapi/recipes.c` reads it at the mods' start, the
+renderer asks `gfx_recipe` (MkwVkHost version 41).
+
+1. **Only the renderer's own list.** `gpu/vk/mod_gfx.h` lists the scalable targets and their sizes; each is a target the
+   renderer or the host already sizes for a setting, and a recipe picks one of those sizes (the largest not over the scale
+   asked). `sunShadow` is the Shadow resolution row's sizes (host/oot_shadow.c: the game's own 1600, 2200, 3072). Adding
+   a target means one more setting that sizes it through code already proven, never a new size the game's code was not
+   run with.
+2. **The player's setting wins.** `menu_shadow_res` takes the recipe only where the row is Auto.
+3. **No recipe, nothing read**: one file looked for in each `gfx.textures` mod's folder at the start.
 
 ## The Insert menu
 

@@ -100,6 +100,12 @@
 #include "game/phases.h"
 #include "game/rewards.h"
 #include "game/rules.h"
+#include "../gpu/vk/mod_gfx.h"
+/* (host/modapi/gfx.c's side for the renderer, as host/rx_backend.c declares it) */
+uint64_t modrt_fx_generation(void);
+int modrt_fx_list(MkwVkEffect *out, int cap);
+size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
+void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 
 /* ---- the host's ---- */
 
@@ -745,6 +751,30 @@ int main(void) {
             camera_live = 1;
             for (int i = 0; i < 3; i++) camera_eye[i] = atof(argv[1 + i]), camera_target[i] = atof(argv[4 + i]);
             camera_fov = atof(argv[7]);
+        } else if (!strcmp(c, "fx")) {   /* the renderer's view of the screen effects (host/modapi/gfx.c, MkwVkHost 41) */
+            MkwVkEffect e[MKWVK_FX_MAX];
+            const int n = modrt_fx_list(e, MKWVK_FX_MAX);
+            printf("fx gen %llu n %d\n", (unsigned long long)modrt_fx_generation(), n);
+            for (int i = 0; i < n; i++) {
+                const float *p = (const float *)e[i].params;
+                static uint32_t words[1 << 16];
+                printf("fx %u %s point %d on %d rev %u bytes %u params %g %g %g %g %g words %zu\n", e[i].id, e[i].mod,
+                       e[i].point, e[i].on, e[i].revision, e[i].push_bytes, p[0], p[1], p[2], p[3], p[4],
+                       modrt_fx_code(e[i].id, words, 1 << 16));
+            }
+        } else if (!strcmp(c, "fxnote") && argc >= 4) {   /* fxnote <id> <state> <us> [why...] */
+            char why[300] = "";
+            for (int i = 4; i < argc; i++) snprintf(why + strlen(why), sizeof why - strlen(why), "%s%s", i > 4 ? " " : "", argv[i]);
+            modrt_fx_note((uint32_t)atoi(argv[1]), atoi(argv[2]), (uint32_t)atoi(argv[3]), why[0] ? why : NULL);
+        } else if (!strcmp(c, "recipe") && argc == 3) {   /* recipe <id> <file>: host/modapi/recipes.c on that text */
+            FILE *f = fopen(argv[2], "rb");
+            char text[8192];
+            const size_t k = f ? fread(text, 1, sizeof text, f) : 0;
+            if (f) fclose(f);
+            const char *mod = NULL;
+            printf("recipe taken %d\n", modrt_recipe_read(argv[1], text, k));
+            const int level = modrt_gfx_recipe(MKWVK_TARGET_SUN_SHADOW, &mod);
+            printf("recipe sunShadow %d %s\n", level, level >= 0 ? mod : "-");
         } else if (!strcmp(c, "nocamera")) {
             camera_live = 0;
         } else if (!strcmp(c, "cameramatrix") && argc == 13) {   /* the game's view matrix, 12 numbers row by row */

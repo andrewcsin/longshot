@@ -594,6 +594,7 @@ void modrt_destroy(ModRt *m) {
         modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
         modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
         modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
+        modrt_gfx_gone(m);     /* (its screen effects: off the renderer's list from the next frame; gfx.c) */
         modrt_claims_gone(m);
         modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
         modrt_actor_writes_mod_gone(m);   /* (its writes to actors not handed over yet: actors.c) */

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "a3fa8d1eaaa4bc14a8f7695033151dfb230f678717427202efe369a00f7a6aeb",
+ "schemaSha256": "b5e5164cef68c33ad286d770d5035488bd7b969e6ceabe2eb63402d1bafa8b32",
  "version": "0.1",
  "modules": [
   {
@@ -125,6 +125,13 @@
   {
    "name": "longshot/world",
    "namespace": "world",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/gfx",
+   "namespace": "gfx",
    "reserved": false,
    "js": false,
    "source": null
@@ -375,6 +382,14 @@
    "system": false
   },
   {
+   "name": "gfx.shader",
+   "risk": "medium",
+   "told": "Can run its own graphics effects on your GPU",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "net:<origin>",
    "risk": "medium",
    "told": "Can talk to <origin>",
@@ -551,6 +566,14 @@
   {
    "name": "game.update",
    "kind": "event"
+  },
+  {
+   "name": "gfx",
+   "kind": "namespace"
+  },
+  {
+   "name": "gfx.effect",
+   "kind": "function"
   },
   {
    "name": "input",
@@ -1033,6 +1056,23 @@
     "dpadRight",
     "dpadDown"
    ]
+  },
+  {
+   "name": "EffectPoint",
+   "values": [
+    "beforeUpscale",
+    "afterUpscale",
+    "beforeHud"
+   ]
+  },
+  {
+   "name": "EffectState",
+   "values": [
+    "waiting",
+    "running",
+    "stopped",
+    "unsupported"
+   ]
   }
  ],
  "interfaces": [
@@ -1410,6 +1450,141 @@
      ],
      "interface": null,
      "handle": "GamePause",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [],
+   "dispose": null
+  },
+  {
+   "name": "Effect",
+   "release": "release",
+   "functions": [
+    {
+     "name": "set",
+     "path": "effect.set",
+     "permission": "gfx.shader",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "params",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Effect",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setEnabled",
+     "path": "effect.setEnabled",
+     "permission": "gfx.shader",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "enabled",
+       "type": {
+        "kind": "bool"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Effect",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "info",
+     "path": "effect.info",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "EffectInfo"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Effect",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "release",
+     "path": "effect.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "Effect",
      "method": null,
      "dispose": false
     }
@@ -2806,6 +2981,55 @@
      "name": "distance",
      "type": {
       "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "EffectInfo",
+   "options": false,
+   "fields": [
+    {
+     "name": "at",
+     "type": {
+      "kind": "enum",
+      "name": "EffectPoint"
+     },
+     "feature": null
+    },
+    {
+     "name": "enabled",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "state",
+     "type": {
+      "kind": "enum",
+      "name": "EffectState"
+     },
+     "feature": null
+    },
+    {
+     "name": "reason",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "gpuMs",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "number"
+      }
      },
      "feature": null
     }
@@ -6071,6 +6295,59 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "gfx",
+   "module": "longshot/gfx",
+   "parent": null,
+   "member": "gfx",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "effect",
+     "path": "gfx.effect",
+     "permission": "gfx.shader",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.effect",
+     "params": [
+      {
+       "name": "options",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Effect"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null,
      "handle": null,

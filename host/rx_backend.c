@@ -482,6 +482,12 @@ void hos_texture_replacement_free(void *pixels);
 int hos_mod_live(int i);
 int hos_mod_dependents(int i, const char **names);
 int hos_mod_restart(int i);
+/* (longshot, version 41) script mods' screen effects (host/modapi/gfx.c) and render-target recipes (host/modapi/recipes.c) */
+uint64_t modrt_fx_generation(void);
+int modrt_fx_list(MkwVkEffect *out, int cap);
+size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
+void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
+int modrt_gfx_recipe(int target, const char **mod);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -542,6 +548,8 @@ static const MkwVkHost vk_host = {
     modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 39: host/modapi/modrt.h) */
     hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 40: texture packs) */
     hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 41: script mods switched while the game runs) */
+    modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 41: screen effects, host/modapi/gfx.c) */
+    modrt_gfx_recipe,   /* (version 41: render-target recipes, host/modapi/recipes.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

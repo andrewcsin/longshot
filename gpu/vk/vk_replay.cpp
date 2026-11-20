@@ -30,6 +30,7 @@
 #include <unordered_set>
 
 #include "vk_temporal.h"
+#include "vk_effects.h"   // (longshot: fx_poll, once a present)
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
@@ -5409,6 +5410,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
     if (reshade::needs_tick.load(std::memory_order_relaxed)) reshade::tick();
+    fx_poll();   // (longshot: script mods' screen effects, the host's list and their GPU times; nothing with none)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;

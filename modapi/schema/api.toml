@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "world", "lifecycle"]
+              "world", "gfx", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -110,6 +110,11 @@ doc = "The mod's own life in the game: `stopping`, before the player's switch in
 [[module]]
 name = "longshot/world"
 doc = "The game's world (spec 9): a ray against its own collision. No game build answers it yet (`has(\"world.ray\")`)."
+
+[[module]]
+name = "longshot/gfx"
+doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the \
+upscaler (docs/modding/gfx.md)."""
 
 [[module]]
 name = "longshot/mods"
@@ -379,6 +384,16 @@ risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
 host = "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+
+[[permission]]
+name = "gfx.shader"
+risk = "medium"
+told = "Can run its own graphics effects on your GPU"
+since = "0.1"
+# (spec 10.3, 12.4.) Medium, as the spec has it, and not high: a shader sees the picture and its own params only, writes
+# only the picture, and nothing reads its output back into a script (no copy of the screen leaves it). What it adds is
+# the driver's compiler running the mod's SPIR-V, checked first against the template (gpu/vk/fx_spirv.h) as a browser
+# checks WebGL's, and GPU time, which the renderer measures and caps (docs/modding/gfx.md).
 
 [[permission]]
 name = "net:<origin>"

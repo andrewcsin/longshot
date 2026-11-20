@@ -591,6 +591,8 @@ int modrt_hud_hide(ModRt *m, uint32_t *gen, char *why, size_t why_cap);
 void modrt_hud_show(ModRt *m, uint32_t id, uint32_t gen);
 /* After update (modrt_input_frame): while a hide is held, the game's HUD kept hidden */
 void modrt_hud_frame(void);
+/* (gfx.c) A mod's screen effects off the renderer's list (runtime.c modrt_destroy) */
+void modrt_gfx_gone(ModRt *m);
 /* (loader.c) The keybind setting of a mod's manifest: 1 with its key (the setting's value: the default until a settings
    service keeps the player's) and its controller buttons ("pad", "" none); 0 when the manifest has no such setting; -1 when
    it has one of another type */

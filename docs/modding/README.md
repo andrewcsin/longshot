@@ -50,7 +50,9 @@ For script mod authors:
   inspector (F8).
 - [The network](net.md): WebSockets and HTTPS to the servers a manifest declares and the player grants.
 - [Workers](workers.md): heavy work on a thread of its own, by messages.
-- [The example mods](examples.md): eighteen examples with their tests, eight in TypeScript, from
+- [Screen effects](gfx.md): a mod's own GLSL fragment shader over the picture (`longshot/gfx`), before or after the
+  upscaler: the template, `longshot-mod shaders`, the points, the GPU time budget and the permission `gfx.shader`.
+- [The example mods](examples.md): nineteen examples with their tests, eight in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that calls it, a
   WebSocket client, a worker, a TSX HUD, and test mods that break every rule.
 

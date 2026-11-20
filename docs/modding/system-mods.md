@@ -102,18 +102,20 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 
 | Member | Permission | Gives |
 |---|---|---|
-| `inspect()` | `mods.inspect` | A frozen `ModsSnapshot`: every mod the game has a row of (system mods first), each with its state, its script's time (the last frame, over a second, the most, the budget used, its last 120 frames), faults and warnings, the last fault and where its time went, heap and collector, subscriptions, its UI's nodes and ops, and its claims; and `native`, a native mod's time (its main-thread callbacks' CPU time in the last frame, over a second and the most, its hook sites' time and count, all of it since the start; `null` without native code), with the snapshot's `nativeMs`, every native mod's last frame together. There is one snapshot per frame: the same object for the rest of that frame |
+| `inspect()` | `mods.inspect` | A frozen `ModsSnapshot`: every mod the game has a row of (system mods first), each with its state, its script's time (the last frame, over a second, the most, the budget used, its last 120 frames), faults and warnings, the last fault and where its time went, `lastSlow` (its last frame over the 2 ms warning, warned or faulted, as numbers: `frame`, `faulted`, `cpuMs`, `wallMs`, `apiMs`, `apiCalls`, `calls` (the costliest 8 of the API's calls by name: `{ name, ms, count }`), `gcMs`, `gcRuns`, `ownMs`, `pageFaults` (null where not counted); null before one), heap and collector, subscriptions, its UI's nodes and ops, and its claims; and `native`, a native mod's time (its main-thread callbacks' CPU time in the last frame, over a second and the most, its hook sites' time and count, all of it since the start; `null` without native code), with the snapshot's `nativeMs`, every native mod's last frame together. There is one snapshot per frame: the same object for the rest of that frame |
 | `logs(id)` | `mods.inspect` | That mod's last 50 lines: its log, its faults, its stop (`{ frame, level, text }`) |
 | `restart(id)` | `mods.control` | Starts again a mod that was stopped by its faults, or whose entry failed (true), at the next frame |
 | `setEnabled(id, on)` | `mods.control` | The Mods tab's switch, kept in `mods.json`. It returns false for a required system mod switched off, and for a mod whose code waits for the player's acceptance. A mod that lacks a grant gets the prompt first, as from the tab |
 | `reload(id)` | `mods.control` | A dev-mode reload of a folder mod (true when there is one to make) |
 
 An id that is no mod's is `ArgumentError`. A call without the permission is `PermissionError`. The types are in
-`@longshot/api` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`).
+`@longshot/api` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`, `SlowFrame`).
 
 **What it costs.** The numbers are counters the runtime keeps anyway at each frame's end (`host/modapi/runtime.c`):
 a ring of the last 120 frames' times, the frames over the warning, the collector's time, and the last fault's breakdown.
-A native mod's time is what its loader measures anyway to warn about slow callbacks (`host/modapi/native_core.c`),
+`lastSlow` is that frame's cost
+counters (`ModRtCost`, which the budget keeps to say where a slow moment's time went), copied at the frame's end only when
+the frame was over the warning (`runtime.c` `modrt_slow_keep`). A native mod's time is what its loader measures anyway to warn about slow callbacks (`host/modapi/native_core.c`),
 summed at each frame point. Nothing more is measured. `inspect()` builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
 
@@ -124,17 +126,18 @@ another in its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#
 and keeps Shift+F8, its reload of every folder mod). The window opens without the focus, so the game keeps its input
 and F8 closes it again; a click on it gives it the keyboard and the controller (the arrows or the D-pad move between
 its controls, Enter or A presses, Esc or B closes it). Its header says the mods' time this frame and over a second, and
-has **Pause**, which holds the numbers still to read a spike, and **Size** (Compact, Normal, Large). It has four tabs:
+has **Pause**, which holds the numbers still to read a spike, and **Size** (Compact, Normal, Large; Custom once resized).
+The player drags it by its title bar and resizes it by its corner. It has four tabs:
 
 | Tab | Shows |
 |---|---|
 | **Overview** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first); again turns the order round; again is the load order. Choosing a row opens its Mod tab |
-| **Mod** | one mod (its picker moves to another): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its numbers (this frame, over a second, the most, the budget used, heap, collector, subscriptions, UI nodes and ops, faults, frames over the warning, claims, its switch); its native code's time (a native mod); its last fault, and where the time of its last fault for time went as bars (the costliest API call by name, the API's other calls, the collector, its own JavaScript; CPU, wall clock and major page faults); its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
+| **Mod** | one mod (its picker moves to another): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; the mouse over the graph reads the frame under it, and a click marks it; for the keyboard and the controller, **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its numbers (this frame, over a second, the most, the budget used, heap, collector, subscriptions, UI nodes and ops, faults, frames over the warning, claims, its switch); its native code's time (a native mod); its last fault, and its last slow frame (`lastSlow`: over the warning or a fault for time) as bars: each of the API's costliest calls by name, the API's other calls, the collector, its own JavaScript, with its CPU and wall-clock time and major page faults; its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
 | **Log** | every mod's last lines together by frame (the newest 200; each mod keeps its last 50), with **Mod** and **Show** filters |
-| **Frame** | every mod's last 120 frames stacked, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; **Frames ago** marks a frame, and each mod's time in it is listed |
+| **Frame** | every mod's last 120 frames stacked, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; the mouse reads a frame's total, a click or **Frames ago** marks one, and each mod's time in it is listed |
 
-The window remembers its tab, size, sort, the mod shown and the filters, in its own `storage.global` (the key `view`).
-The window's place is the game's (windows open in a cascade from the middle): a mod cannot move it.
+The window remembers its place, size, tab, sort, the mod shown and the filters, in its own `storage.global` (the key
+`view`), and opens where the player left it (the game's cascade place until then).
 
 Its setting **Corner line** shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
@@ -144,20 +147,23 @@ second), and `logs()` only for the tab that shows them; only the tab shown has i
 made from the snapshot's history at each read, a command a frame and a mod at most (some 130 for the Mod tab's, under
 860 for the Frame tab's seven series), sent only when they changed. Sizes are virtual px of the 1920x1080 screen, scaled
 to the picture, so the window takes the same share of a 4K screen and reads the same. Its source is
-[`modapi/system/mod-inspector/main.js`](../../modapi/system/mod-inspector/main.js), plain JavaScript, and its tests are
-in `test/`, against the fake game.
+[`modapi/system/mod-inspector/src/main.ts`](../../modapi/system/mod-inspector/src/main.ts), TypeScript built to
+`dist/main.js` (committed: the game build installs it, with no Node), and its tests are in `test/`, against the fake game.
 
 ## Making a system mod
 
-1. Put it in `modapi/system/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its JavaScript,
-   and `test/`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`, `package-lock.json`,
-   `tsconfig.json` and names starting with `.`. A TypeScript one ships its built files.
+1. Put it in `modapi/system/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
+   `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `@longshot/api`, no npm
+   install), and `test/`. `longshot-mod build` writes `dist/`, which is committed and is what ships; `mod.json`'s
+   `entry` is `dist/main.js`. Everything is shipped but the top-level `test/`, `src/`, `node_modules/`, `package.json`,
+   `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`.
 2. Test it with `longshot-mod test` in its folder. The fake game trusts a mod as a system mod by its folder
    (`modapi/system/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
-   and a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`).
+   a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
+   worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
    `tests/test_modapi_schema.py` runs every system mod's tests with the examples'.
-3. Run `python -I modapi/generate.py`. Every change to a system mod's files changes its hash in
+3. Run `longshot-mod build` (a changed `src/`), then `python -I modapi/generate.py`. Every change to a system mod's files changes its hash in
    `host/modapi/system_mods.h`, and `--check` fails until the header is written again. The header is part of the game
    build, so testing a change in the game takes a pack (`dev.py pack`, `dev.py rt`), as any change of `host/` does.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.

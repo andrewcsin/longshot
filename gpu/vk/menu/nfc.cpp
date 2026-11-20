@@ -50,6 +50,8 @@ const char* hn_nfc(int, int variant) {
 }
 /* The Scan row: what the scan is doing, or did (variant 0: the longest) */
 const char* nfc_scan_says(int variant) {
+    // Startup measures hint variants until nullptr; only -1 asks for the live scan state.
+    if (variant > 0) return nullptr;
     static char b[200];
     static const char* const looking = "Hold the tag to the controller: on the logo in the middle of a Switch 2 Pro Controller, for up to ten seconds.";
     if (variant == 0 || !host || !host->nfc_scan) return looking;

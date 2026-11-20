@@ -152,15 +152,25 @@ static void *occ_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
 static void occ_mark(void *p, uint64_t n, void *ctx) { (void)ctx, HOS_WRITTEN(p, (size_t)n); }
 
 /* (check mode: the regions the host wrote, kept to compare with the lifted routine's) */
-typedef struct OccCopy { int n; struct { uint8_t *p; uint64_t len; uint8_t *mine; } r[16]; } OccCopy;
+typedef struct OccRegion { uint8_t *p; uint64_t len; uint8_t *mine; } OccRegion;
+typedef struct OccCopy { int n, cap; OccRegion *r; } OccCopy;
 static void occ_keep(void *p, uint64_t n, void *ctx) {
     OccCopy *k = (OccCopy *)ctx;
-    if (k->n == 16) return;
+    if (k->n == k->cap) {
+        const int cap = k->cap ? 2 * k->cap : 32;
+        OccRegion *r = (OccRegion *)realloc(k->r, (size_t)cap * sizeof *r);
+        if (!r) return;
+        k->r = r, k->cap = cap;
+    }
     uint8_t *mine = (uint8_t *)malloc((size_t)n);
     if (!mine) return;
     memcpy(mine, p, (size_t)n);
     k->r[k->n].p = (uint8_t *)p, k->r[k->n].len = n, k->r[k->n].mine = mine;
     k->n++;
+}
+static void occ_free(OccCopy *k) {
+    for (int i = 0; i < k->n; i++) free(k->r[i].mine);
+    free(k->r);
 }
 
 int hos_vis_808226e0(Ctx *c, A64Fn lifted) {
@@ -170,10 +180,10 @@ int hos_vis_808226e0(Ctx *c, A64Fn lifted) {
     if (!RECOMP_FPX_OPEN(c)) return vis_count(st, WHY_FLOAT_MODE), 0;
     static const int why_of[VIS_OCC_REASONS] = {WHY_TAKEN, WHY_PATH, WHY_RANGE, WHY_INPUT, WHY_FLOAT_MODE};
     if (vis_mode == VIS_CHECK) {
-        OccCopy keep = {0};
+        OccCopy keep = {0, 0, 0};
         const int r = vis_occlusion_808226e0(c->x[0], c->x[1], occ_range, occ_keep, &keep, 1);
         if (r != VIS_OCC_OK) {
-            for (int i = 0; i < keep.n; i++) free(keep.r[i].mine);
+            occ_free(&keep);
             return vis_count(st, why_of[r]), 0;
         }
         vis_inside = 1;
@@ -195,7 +205,7 @@ int hos_vis_808226e0(Ctx *c, A64Fn lifted) {
         } else {
             vis_count(st, WHY_TAKEN);
         }
-        for (int i = 0; i < keep.n; i++) free(keep.r[i].mine);
+        occ_free(&keep);
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     const int r = vis_occlusion_808226e0(c->x[0], c->x[1], occ_range, occ_mark, 0, 0);

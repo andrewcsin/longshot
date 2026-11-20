@@ -439,6 +439,8 @@ static void step(void) {
         game_phase_run(GAME_PHASE_ACQUIRE, frame_no);
         return;
     }
+    /* (a direct mod's frame: host/modapi/loader.c's on_frame and on_update, in their order, docs/modding/api-schema.md's
+       "The frame's order"; only the start queue is the test's own) */
     modstore_frame();
     modrt_perms_frame();
     modrt_frame_begin((int64_t)frame_no);
@@ -449,14 +451,16 @@ static void step(void) {
     modstore_fire_loaded();
     modrt_timers_frame(fe.dt);
     lsapi_fire_game_update(&fe);
+    modrt_items_frame();
     modrt_actors_frame();
     modrt_settings_fire();
     modrt_perms_fire();
-    if (modrt_nrunning) modrt_input_frame();   /* (as host/modapi/loader.c on_update: none with no mod running) */
+    if (modrt_nrunning) modrt_input_frame();   /* (as on_update: none with no mod running) */
     modtogether_frame();
     modui_update_end();
     modrt_writes_apply();
     modrt_rules_frame();
+    modrt_dev_frame();
     modrt_frame_end();
     modrt_reap(gone);
     modrt_input_settle();

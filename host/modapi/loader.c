@@ -334,9 +334,18 @@ static int room(void **p, int *cap, int n, size_t size) {
 }
 void modrt_reserve(void) {
     if (frozen) return;
-    void *g = realloc(found, sizeof *found * (size_t)(nfound + LATER));
-    if (g) found = (Found *)g, capfound = nfound + LATER;
-    g = realloc(rows, sizeof *rows * (size_t)(nrows + LATER));
+    /* (found moved by hand, not realloc'd: the start resolved before this, and each row's chosen points into it. Each is
+       moved with it while the old places are still there to count from; a realloc that moved them left every chosen in
+       freed memory, read at the first frame's start) */
+    Found *g_found = (Found *)malloc(sizeof *found * (size_t)(nfound + LATER));
+    if (g_found) {
+        if (nfound) memcpy(g_found, found, sizeof *found * (size_t)nfound);
+        for (int i = 0; i < nrows; i++)
+            if (rows[i].chosen) rows[i].chosen = g_found + (rows[i].chosen - found);
+        free(found);
+        found = g_found, capfound = nfound + LATER;
+    }
+    void *g = realloc(rows, sizeof *rows * (size_t)(nrows + LATER));
     if (g) rows = (Row *)g, caprows = nrows + LATER;
     frozen = 1;
 }

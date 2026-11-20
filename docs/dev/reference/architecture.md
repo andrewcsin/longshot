@@ -736,7 +736,8 @@ MENU_MODULE(hdr) {
 
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
-panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. Checks:
+panel: `Custom` items in the model, `bespoke_row`); the Mods tab's pages (the list, a mod's page, its Permissions) are
+drawn by `draw_mods` from the host's functions, not the model ([the Mods tab](mods.md#the-mods-tab)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`), and
 `tests/test_settings_table.py` compares the menu as built with the settings table in

@@ -13,7 +13,7 @@ algorithm, a library written in C, a hook whose work cannot wait for the next fr
 
 ## For players
 
-A native mod is marked **Unsafe, native code** in the Mods tab. It is off when it is found; turning it on shows its warning:
+A native mod is marked **Unsafe, native code** in the Mods tab (its line on the list says "unsafe"). It is off when it is found; turning it on shows its warning:
 
 > This mod brings native code: C or C++ that the build compiles on this PC and the game runs. It runs as you, with full
 > access to your PC: your files, your network, your other programs, and the game. Longshot cannot check, limit or stop

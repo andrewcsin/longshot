@@ -76,7 +76,7 @@ new interpreter at the next frame, one mod a frame in load order. A mod that can
 and its line says why ("Not loaded: a mod it needs is off"); it starts by itself once that changes, for example when
 the player turns its library back on.
 
-A mod stopped for its faults can be started again from the Mods tab (its **Start again** line): the same fresh
+A mod stopped for its faults can be started again from the Mods tab (the **Start again** line of its page): the same fresh
 start.
 
 ## Testing it

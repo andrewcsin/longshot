@@ -486,8 +486,9 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
 """)
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
-             "true true true true after,flags,frame,state,update ArgumentError,ContextError,HostError,LimitError,LongshotError,"
-             "NewerDataError,NotAvailableError,PermissionError,QuotaError,UnknownNameError,WriteRefusedError,has,version "
+             "true true true true after,flags,frame,pause,state,update ArgumentError,ClaimError,ContextError,HostError,"
+             "LimitError,LongshotError,NewerDataError,NotAvailableError,PermissionError,QuotaError,StaleHandleError,"
+             "UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
     lines = run_direct(exe, tmp, "events", r"""
@@ -927,7 +928,7 @@ pad.intercept((d) => {
 
 INFINITE = 'pad.intercept((d) => { d.left.x = Infinity; });\n'
 
-STATE_ONLY = 'game.update.on((f) => log.info("state " + f.frame + " " + pad.state().connected + " " + pad.state().buttons.a));\n'
+STATE_ONLY = 'game.frame.on((f) => log.info("state " + f.frame + " " + pad.state().connected + " " + pad.state().buttons.a));\n'
 
 # a mod whose filter faults every frame (stopped at its third), with a press held and a pointer capture: all given back
 STOPPING = r"""
@@ -977,7 +978,7 @@ def check_input(exe, tmp, c):
     c.true("camera: state() is the game's view", "camera 1 5 0 50 false" in said, "\n".join(said))
     c.true("camera: a handle is frozen, its dispose its release", "frozen true dispose true" in said, "\n".join(said))
     c.eq("camera: the override is published from the game's view, then each change",
-         [l for l in lines if l.startswith("CAMERA")][:3],
+         [l for l in lines if l.startswith("CAMERA ") and "watch" not in l][:3],
          ["CAMERA on 0.00 2.00 5.00 -> 0.00 2.00 0.00 fov 70.0", "CAMERA on 1.00 2.00 3.00 -> 0.00 2.00 0.00 fov 70.0",
           "CAMERA on 1.00 2.00 3.00 -> 1.00 2.00 0.00 fov 70.0"])
     c.eq("camera: a bad fov, a target on the eye, a Vec3 short of a field are ArgumentError; a second override a ContextError",
@@ -994,14 +995,14 @@ def check_input(exe, tmp, c):
     # this one's; pad.state() alone keeps the game's reads watched
     lines = run_direct(exe, tmp, "traps", INPUT_IMPORT + DRAFT_TRAPS, grant=grant, before=["pad 1 0 0 0 0"],
                        after=["frames 4", "faults"])
-    joined = "\n".join(lines)
+    joined, traps = "\n".join(lines), lines
     c.true("draft: a getter is refused, not run", "its draft's left.x is a getter or setter" in joined, joined)
     c.true("draft: a Proxy is refused, its traps never run", "its draft's right is not a plain object" in joined, joined)
     lines = run_direct(exe, tmp, "infinite", INPUT_IMPORT + INFINITE, grant=grant, before=["pad 1 0 0 0 0"],
                        after=["frames 1"])
     c.true("draft: an infinity is refused", any("its draft's left.x was given a value of another type (or not finite)" in l
                                                for l in lines), "\n".join(lines))
-    pads = [l for l in lines if l.startswith("PAD publish")]
+    pads = [l for l in traps if l.startswith("PAD publish")]   # (the traps' run's: frame 4's draft)
     c.eq("draft: an old draft's cancel() is not this one's", pads[-1] if pads else None,
          "PAD publish 1 0x5 0.00 0.00 0.00 0.00 consume 0")
     lines = run_direct(exe, tmp, "stateonly", INPUT_IMPORT + STATE_ONLY, grant=("input.read",), before=["pad 1 0 0 0 0"],
@@ -1048,15 +1049,15 @@ def check_input(exe, tmp, c):
     write_mod(mods / "local" / "con", CONSUMER, {"id": "local/con", "permissions": ["input.read", "input.write"],
                                                  "settings": [{"id": "GO", "type": "keybind", "default": "F7", "pad": "L+R"}]},
               imports=False)
-    write_mod(mods / "local" / "ca", INPUT_IMPORT + CLAIM_A, {"id": "local/ca", "permissions": ["camera.write"]})
+    write_mod(mods / "local" / "ca", INPUT_IMPORT + CLAIM_A, {"id": "local/ca", "permissions": ["state.read", "camera.write"]})
     write_mod(mods / "local" / "cb", INPUT_IMPORT + CLAIM_B,
-              {"id": "local/cb", "permissions": ["camera.write", "input.write"]})
+              {"id": "local/cb", "permissions": ["state.read", "camera.write", "input.write"]})
     lines = drive(exe, ["found %s local/act 0" % (mods / "local" / "act"), "listed local/act 1 - [\"input.read\"]",
                         "found %s local/con 0" % (mods / "local" / "con"),
                         "listed local/con 1 - [\"input.read\",\"input.write\"]",
-                        "found %s local/ca 0" % (mods / "local" / "ca"), "listed local/ca 1 - [\"camera.write\"]",
+                        "found %s local/ca 0" % (mods / "local" / "ca"), "listed local/ca 1 - [\"state.read\",\"camera.write\"]",
                         "found %s local/cb 0" % (mods / "local" / "cb"),
-                        "listed local/cb 1 - [\"camera.write\",\"input.write\"]",
+                        "listed local/cb 1 - [\"state.read\",\"camera.write\",\"input.write\"]",
                         "camera 0 2 5 0 2 0 50", "resolve %s" % cache, "start", "frames 4", "keys F6 F7", "frames 1",
                         "keys", "frames 1", "pad 30 0 0 0 0", "frames 1", "pad 10 0 0 0 0", "frames 1",
                         "tab local/ca", "tab local/cb"])

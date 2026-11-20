@@ -328,7 +328,7 @@ beside a game in dev mode to try it there, `longshot-mod lint` before you share 
 
 | Command | Does |
 |---|---|
-| `longshot-mod build [folder] [--check]` | `src/` to `dist/` ([Building](#building)). `--check`: compare `dist/` with a fresh build instead of writing it |
+| `longshot-mod build [folder] [--check] [--source-maps]` | `src/` to `dist/` ([Building](#building)). `--check`: compare `dist/` with a fresh build instead of writing it. `--source-maps` (or tsconfig's `sourceMap`): a `.js.map` beside each built file ([source maps](dev.md#source-maps)) |
 | `longshot-mod test [folder] [--filter TEXT] [--echo]` | The tests in the fake game, TypeScript compiled on the fly |
 | `longshot-mod check [folder]` | `mod.json` and its entry, then `tsc --noEmit` with the mod's `typescript` |
 | `longshot-mod pack [folder] [--out FILE] [--with-source] [--no-build]` | Builds a TypeScript mod, then packs `<owner>.<name>_<version>.lsmod` |
@@ -346,8 +346,10 @@ stamps, so the same files make the same package).
 
 In the game, [dev mode](dev.md) (`HOS_MODS_DEV=1`) reloads a folder mod when its files change, keeps what you ask it to
 across the reload (`dev.keep`), and shows each mod's frame time, heap and faults (F8); `longshot-mod dev` is the other
-half of that loop, and prints the game's log lines that name your mod. The game does not read source maps yet, so the
-build writes none.
+half of that loop, and prints the game's log lines that name your mod. With `longshot-mod build --source-maps` (or
+`"sourceMap": true` in your `tsconfig.json`) the build writes a `.js.map` beside each built file, and a fault's line and
+a warning or error you log with an error's stack then name your source first: `at tick (src/main.ts:12:5
+(dist/main.js:40:3))` ([source maps](dev.md#source-maps)). A map from tsc or esbuild works the same.
 
 ## The API
 

@@ -36,6 +36,7 @@ import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeNative } from "./fake-native.js";
 import { FakeAudio } from "./fake-audio.js";
+import { SourceMaps } from "./source-maps.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
 
@@ -2518,13 +2519,23 @@ export class FakeGame {
 
   // (worker: the number of the worker that logged it; its lines count against its mod's 100 a second)
   _pushLog(level, text, worker) {
+    if ((level === "warn" || level === "error") && typeof text === "string" && text.includes("file://"))
+      text = this._sourceMaps().text(text);   // (a stack's frames named by the mod's source maps, as host/modapi/services.c)
     const line = worker === undefined ? { level, text, frame: this.frame } : { level, text, frame: this.frame, worker };
     this.logs.push(line);
     if (this.echo)
       console.log(`  [${this.manifest.id} ${level}] ${line.text}`);
   }
 
+  // The mod's source maps (lib/source-maps.js), made at the first stack that needs them
+  _sourceMaps() {
+    this._srcmaps ??= new SourceMaps(this.modDir, (line) => this._pushLog("warn", line));
+    return this._srcmaps;
+  }
+
   _fault(where, fault) {
+    if (fault && typeof fault.stack === "string" && fault.stack.includes("file://"))
+      fault = { ...fault, stack: this._sourceMaps().text(fault.stack) };   // (host/modapi/runtime.c modrt_describe's)
     this.faults.push({ frame: this.frame, time: this.time, where, ...fault });
     if (this.strict)
       return;

@@ -640,6 +640,7 @@ void modrt_destroy(ModRt *m) {
     free(m->timers);
     free(m->kept);
     free(m->callback_json);
+    modrt_srcmap_free(m);
     for (int i = 0; i < m->norigins; i++) free(m->origins[i]);
     free(m->origins);
     free(m->id);
@@ -675,9 +676,13 @@ void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap) {
         const char *n = JS_IsString(name) ? JS_ToCString(m->cx, name) : NULL;
         const char *s = JS_IsString(msg) ? JS_ToCString(m->cx, msg) : NULL;
         const char *st = JS_IsString(stack) ? JS_ToCString(m->cx, stack) : NULL;
-        /* the stack's first frame: "    at f (/main.js:3:9)" */
+        /* the stack's first frame: "    at f (/main.js:3:9)", named by the module's source map when it has one
+           ("at f (src/main.ts:2:5 (main.js:3:9))": sourcemap.c) */
         const char *at = st ? strstr(st, "at ") : NULL;
         size_t at_len = at ? strcspn(at, "\n") : 0;
+        char mapped[480];
+        const size_t ml = at ? modrt_srcmap_text(m, at, at_len, mapped, sizeof mapped) : 0;
+        if (ml) at = mapped, at_len = ml;
         snprintf(out, cap, "%s: %s%s%.*s%s", n ? n : "Error", s ? s : "", at ? " (" : "", (int)at_len, at ? at : "",
                  at ? ")" : "");
         JS_FreeCString(m->cx, n), JS_FreeCString(m->cx, s), JS_FreeCString(m->cx, st);

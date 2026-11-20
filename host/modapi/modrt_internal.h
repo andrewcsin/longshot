@@ -59,6 +59,7 @@
 #define MODRT_STACK ((size_t)1 << 20)
 #define MODRT_SUBSCRIPTIONS 1024   /* a mod's subscriptions (their slots), all events together */
 #define MODRT_MODULE_MAX ((size_t)8 << 20)   /* bytes of one module's source */
+#define MODRT_SRCMAP_MAX ((size_t)8 << 20)   /* bytes of one module's source map (sourcemap.c) */
 #define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
 #define MODRT_REJECTIONS_KEPT 32   /* unhandled rejections a call keeps to describe; more are counted */
 #define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
@@ -175,6 +176,7 @@ typedef struct {
 struct ModRt {
     char *id;             /* the manifest's id */
     char *root;           /* the mod's folder: modules are read from it only */
+    struct ModRtSrcMaps *srcmaps;   /* its modules' source maps, read at the first stack line that needs one (sourcemap.c) */
     lsapi_ctx api;
     uint32_t granted;     /* 1u << lsapi_permission, for each permission the player granted and the manifest declares */
     ModRtHeap heap;
@@ -319,6 +321,12 @@ void modrt_fault(ModRt *m, const char *where, const char *what);
 void modrt_stop(ModRt *m, const char *why);
 /* The exception as one line of text (its name, message and where), into out */
 void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap);
+/* (sourcemap.c) text[0..len) with each frame of the mod's own modules ("/dist/main.js:40:3") named by its source map first
+   ("src/main.ts:12:5 (dist/main.js:40:3)"), into out (NUL-terminated, cut at cap): its length, or 0 when no frame was
+   mapped (out then untouched). Reads a module's map at its first frame, once; main thread or the mod's worker */
+size_t modrt_srcmap_text(ModRt *m, const char *text, size_t len, char *out, size_t cap);
+/* the maps read for m freed (its destroy) */
+void modrt_srcmap_free(ModRt *m);
 
 /* The running mods, in load order: lsapi_host_fire calls them in this order */
 extern ModRt **modrt_running;

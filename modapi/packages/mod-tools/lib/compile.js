@@ -141,6 +141,15 @@ export function compilerFor(modDir) {
           }).join("\n"));
         return out.outputText;
       },
+      // (the same with its source map: {code, map}, the map's one source the file's name; the code without the
+      // compiler's own sourceMappingURL line, which the build writes)
+      compileMap(source, file) {
+        const out = ts.transpileModule(source, { fileName: file, reportDiagnostics: true,
+          compilerOptions: { ...options, sourceMap: true, inlineSources: false } });
+        this.compile(source, file);   // (its errors thrown as compile's, with their places)
+        const code = out.outputText.replace(/\n?\/\/# sourceMappingURL=\S*\s*$/, "\n");
+        return { code, map: JSON.parse(out.sourceMapText) };
+      },
     };
   } else if (typeof nodeModule.stripTypeScriptTypes === "function") {
     compiler = {
@@ -161,6 +170,11 @@ export function compilerFor(modDir) {
           throw err;
         }
       },
+      // (type stripping keeps every line and column: a map of each token's start to itself)
+      compileMap(source, file) {
+        const code = this.compile(source, file);
+        return { code, map: identityMap(code, path.basename(file)) };
+      },
     };
   } else {
     const err = new NoCompilerError(modDir);
@@ -169,6 +183,38 @@ export function compilerFor(modDir) {
   }
   compilers.set(modDir, compiler);
   return compiler;
+}
+
+const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function vlq(v) {
+  v = v < 0 ? (-v << 1) | 1 : v << 1;
+  let out = "";
+  do {
+    let d = v & 31;
+    v >>>= 5;
+    if (v)
+      d |= 32;
+    out += VLQ[d];
+  } while (v);
+  return out;
+}
+
+/** A source map of code onto a source with the same lines and columns: a segment at each token's start (a run of
+ *  characters after white space or punctuation), so a stack's column maps to its own column. */
+export function identityMap(code, source) {
+  let prevLine = 0, prevCol = 0;
+  const lines = code.split("\n").map((text, line) => {
+    const segs = [];
+    let genCol = 0;
+    for (let i = 0; i < text.length; i++)
+      if (!/\s/.test(text[i]) && (i === 0 || /[\s(){}\[\],;.=]/.test(text[i - 1]))) {
+        segs.push(vlq(i - genCol) + vlq(0) + vlq(line - prevLine) + vlq(i - prevCol));
+        genCol = i, prevLine = line, prevCol = i;
+      }
+    return segs.join(",");
+  });
+  return { version: 3, file: source.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs"), sources: [source], names: [],
+    mappings: lines.join(";") };
 }
 
 /** Whether a mod is written in TypeScript: src/ holds a .ts or .mts file. */

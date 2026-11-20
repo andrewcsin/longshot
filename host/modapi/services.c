@@ -233,6 +233,12 @@ static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const 
     while (o && o == sizeof line - 1 && ((unsigned char)line[o - 1] & 0xC0) == 0x80) o--;
     if (o && o == sizeof line - 1 && (unsigned char)line[o - 1] >= 0xC0) o--;
     line[o] = 0;
+    /* (a warning or an error with a stack in it: its frames named by the mods' source maps, sourcemap.c; a line with no
+       frame of the mod's own, or a mod with no map, is as it was) */
+    if (level <= MODRT_LOG_WARN && strstr(line, ".js:")) {
+        char mapped[LINE_MAX_BYTES];
+        if (modrt_srcmap_text(m, line, o, mapped, sizeof mapped)) memcpy(line, mapped, sizeof line);
+    }
     /* (longshot) its last lines, for a system mod's longshot/mods logs() (host/modapi/inspect.c): a worker's are its mod's */
     modinspect_log(m->parent ? m->parent->id : m->id, level, line);
     if (level == MODRT_LOG_DEBUG)   /* (dev mode's: at info, marked, so the game's log level does not hide it) */

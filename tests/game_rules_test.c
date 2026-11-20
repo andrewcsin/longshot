@@ -1,8 +1,9 @@
 /* The mods' damage rules on the game's side (host/game/rules.c) over made-up guest memory, for tests/test_game_rules.py:
-   the rules' arithmetic (game_rules_life_apply), the table published and taken back (game_rules_life_set), and the two
-   sites' inline C as nx2/hooks.py emits it (hooks_lines.h, written by the test) calling hos_rules_life on a life
+   the rules' arithmetic (game_rules_life_apply), the table published and taken back (game_rules_life_set), and the
+   site's inline C as nx2/hooks.py emits it (hooks_lines.h, written by the test) calling hos_rules_life on a life
    component of its own: Link's and an enemy's, with their resources' names and their life and maximum. Nothing of the
-   game: the layout is the one host/game/rules.h names. */
+   game. The components are built from the offsets written out here (docs/actors.md's), not from rules.h's names, so an
+   offset wrong there fails here. */
 #include "hos.h"
 #include "game/flags.h"
 #include "game/game.h"
@@ -39,38 +40,44 @@ int game_has(uint64_t fn) { return fn == GAME_RULES_LIFE_APPLY; }
 /* the sites' inline C, as the lift emits it (tests/test_game_rules.py writes it) */
 #include "hooks_lines.h"
 
-/* ---- a life component: its class, its resource's name, its life and maximum ---- */
+/* ---- a life component: its class (0x84b6c460), its resource (+0x10) and the name in it (+0x58), its life's and its
+   maximum's parameters (+0x1c10, +0x1c18: the value at +8 of each), this frame's hit's source (+0x1370, bit 0) ---- */
 #define LINK (HEAP + 0x1000)
 #define ENEMY (HEAP + 0x10000)
 static void component(uint64_t at, const char *name, uint32_t life, uint32_t max, int from_player) {
-    put64(at, GAME_LIFE_VTABLE);
-    put64(at + GAME_LIFE_RESOURCE_AT, at + 0x8000);
-    memset(hos_guest_range(at + 0x8000 + GAME_RESOURCE_NAME_AT, 64), 0, 64);
-    memcpy(hos_guest_range(at + 0x8000 + GAME_RESOURCE_NAME_AT, strlen(name)), name, strlen(name));
-    put64(at + GAME_LIFE_CURRENT_AT, at + 0x9000);
+    put64(at, 0x84b6c460ull);
+    put64(at + 0x10, at + 0x8000);
+    memset(hos_guest_range(at + 0x8000 + 0x58, 64), 0, 64);
+    memcpy(hos_guest_range(at + 0x8000 + 0x58, strlen(name)), name, strlen(name));
+    put64(at + 0x1c10, at + 0x9000);
     put32(at + 0x9000 + 8, life);
-    put64(at + GAME_LIFE_MAX_AT, at + 0x9100);
+    put64(at + 0x1c18, at + 0x9100);
     put32(at + 0x9100 + 8, max);
-    put8(at + GAME_LIFE_FROM_PLAYER_AT, (uint8_t)from_player);
+    put8(at + 0x1370, (uint8_t)from_player);
+    put8(at + 0x18b8, (uint8_t)!from_player);   /* (the last frame's copy: never what the rule reads) */
 }
 
-/* a hit as the game makes it at the first site: next = min(old - hit, max), 0 when below */
+/* a write as the game makes it at the site: next = min(old - hit, max), 0 when below; twice, the second as after a
+   failed compare-and-swap (the game computes w12 from w9 again and reaches the site again): the same life both times */
+static uint32_t write_at(uint64_t comp, uint32_t old, uint32_t next, uint32_t hit) {
+    uint32_t out[2];
+    for (int k = 0; k < 2; k++) {
+        Ctx c;
+        memset(&c, 0, sizeof c);
+        c.x[19] = comp, c.x[13] = comp + 0x9000 + 8, c.x[11] = old, c.x[12] = next, c.x[9] = hit;
+        hook_hit(&c);
+        CHECK(c.x[19] == comp && c.x[11] == old && c.x[9] == hit);   /* (the rule writes the new life only) */
+        out[k] = (uint32_t)c.x[12];
+    }
+    CHECK(out[0] == out[1]);
+    return out[0];
+}
 static uint32_t hit_site(uint64_t comp, uint32_t old, uint32_t hit) {
-    Ctx c;
-    memset(&c, 0, sizeof c);
+    const uint32_t max = *(const uint32_t *)hos_guest_range(comp + 0x9100 + 8, 4);
     int64_t next = (int64_t)old - hit;
     if (next < 0) next = 0;
-    c.x[19] = comp, c.x[13] = comp + 0x9000 + 8, c.x[11] = old, c.x[12] = (uint64_t)next, c.x[9] = hit;
-    hook_hit(&c);
-    CHECK(c.x[19] == comp && c.x[11] == old && c.x[9] == hit);   /* (the rule writes the new life only) */
-    return (uint32_t)c.x[12];
-}
-static uint32_t write_site(uint64_t comp, uint32_t old, uint32_t next) {
-    Ctx c;
-    memset(&c, 0, sizeof c);
-    c.x[19] = comp, c.x[13] = comp + 0x9000 + 8, c.x[11] = old, c.x[12] = next;
-    hook_write(&c);
-    return (uint32_t)c.x[12];
+    if (next > max) next = max;
+    return write_at(comp, old, (uint32_t)next, hit);
 }
 
 static GameLifeRule rule(int side) {
@@ -149,13 +156,19 @@ int main(void) {
     CHECK(game_rules_life_set(t, 2) && published == 1 && hos_rules_life_table);
     t[0].scale = 4;   /* (copied: the caller's array is its own) */
     CHECK(hit_site(LINK, 12, 3) == 10);                                       /* Link: taken, halved */
+    CHECK(hos_rules_hit(LINK, 12, 3) == 2 && hos_rules_hit(LINK, 12, 3) == 3);   /* the ruled hit, once; then the game's */
+    CHECK(hit_site(LINK, 12, 3) == 10 && hos_rules_hit(LINK, 11, 3) == 3);  /* (another life: not this write's) */
     CHECK(hit_site(LINK, 2, 3) == 0);                                         /* (a lethal 3 halved is 2, 0 left) */
-    CHECK(write_site(LINK, 12, 8) == 10);                                     /* the other write: its difference */
-    CHECK(write_site(LINK, 8, 12) == 12);                                     /* a heal there, untouched */
+    CHECK(hit_site(LINK, 2, 9) == 0 && hos_rules_hit(LINK, 2, 9) == 5);     /* (lethal: the ruled hit whole, 9 halved) */
+    /* every actor's life is written every frame, with a hit of 0 most frames: the same life, untouched */
+    CHECK(write_at(LINK, 12, 12, 0) == 12 && hos_rules_hit(LINK, 12, 0) == 0);
+    /* a hit of 0 that lowers a life above its maximum (the game's clamp), and a heal: untouched */
+    CHECK(write_at(LINK, 14, 12, 0) == 12);
+    CHECK(write_at(LINK, 8, 12, 0) == 12);
     CHECK(hit_site(ENEMY, 8, 2) == 4);                                        /* Link's hit on an Octorok, doubled */
-    put8(ENEMY + GAME_LIFE_FROM_PLAYER_AT, 0);
+    put8(ENEMY + 0x1370, 0);
     CHECK(hit_site(ENEMY, 8, 2) == 6);                                        /* not Link's: as the game had it */
-    put8(ENEMY + GAME_LIFE_FROM_PLAYER_AT, 1);
+    put8(ENEMY + 0x1370, 1);
     CHECK(hos_table_readers_rules_life == 0);                                  /* every reader left */
     {   /* a write that is not the component's life (another field the same code writes): untouched */
         Ctx c;
@@ -169,17 +182,26 @@ int main(void) {
         CHECK(hit_site(ENEMY + 0x20000, 8, 2) == 6);                          /* (dealt's rule is the Octorok's only) */
         put64(LINK, 0x1234);   /* (a component of another class named Player: not Link either) */
         CHECK(hit_site(LINK, 12, 3) == 9);
-        put64(LINK, GAME_LIFE_VTABLE);
+        put64(LINK, 0x84b6c460ull);
     }
-    {   /* a name that is not a word (a torn record) reads as no type */
+    {   /* a name that is not a word (a torn record) reads as no type, and its hit is left as the game had it, even by a
+           rule that names no type: never taken for another actor */
         char name[8];
-        memcpy(hos_guest_range(ENEMY + 0x8000 + GAME_RESOURCE_NAME_AT, 4), "a b", 4);
+        GameLifeRule all[2] = {scale(GAME_RULE_TAKEN, 0.5), scale(GAME_RULE_DEALT, 0.5)};
+        CHECK(game_rules_life_set(all, 2));
+        memcpy(hos_guest_range(ENEMY + 0x8000 + 0x58, 4), "a b", 4);
         CHECK(game_life_type(ENEMY, name, sizeof name) == 0 && !name[0]);
+        CHECK(hit_site(ENEMY, 8, 4) == 4);
+        memcpy(hos_guest_range(LINK + 0x8000 + 0x58, 4), "P\x01y", 4);
+        CHECK(hit_site(LINK, 12, 4) == 8);
+        memcpy(hos_guest_range(LINK + 0x8000 + 0x58, 7), "Player", 7);
+        CHECK(hit_site(LINK, 12, 4) == 10);
         CHECK(game_life_type(LINK, name, sizeof name) == game_flag_hash("Player", 6) && !strcmp(name, "Player"));
         CHECK(game_life_type(0, NULL, 0) == 0);
     }
-    CHECK(game_rules_life_set(NULL, 0) && published == 2 && !hos_rules_life_table);   /* taken back */
+    CHECK(game_rules_life_set(NULL, 0) && published == 3 && !hos_rules_life_table);   /* taken back */
     CHECK(hit_site(LINK, 12, 3) == 9);
+    CHECK(hos_rules_hit(LINK, 12, 3) == 3);   /* (no table: the game's hit for the Debug tab) */
     puts("PASS: the damage rules' arithmetic, their table, and the sites' inline C over made-up life components");
     return 0;
 }

@@ -45,7 +45,7 @@ HOS_SITE(items_pouchAdd, "items.pouchAdd")
 HOS_SITE(items_pouchAdded, "items.pouchAdded")
 HOS_SITE(save_load, "save.load")
 
-/* The mods' damage rules: one table host/game/rules.c publishes (rules.lifeHit and rules.lifeWrite read it inline) */
+/* The mods' damage rules: one table host/game/rules.c publishes (rules.lifeHit reads it inline) */
 HOS_TABLE(rules_life, "rules.life", hos_rules_life_table)
 
 /* The actors: host/game/actors.c, on while something watches the actors (game_actors_watch) */

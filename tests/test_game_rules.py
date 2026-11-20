@@ -1,15 +1,19 @@
 """The mods' damage rules on the game's side, without a game (host/game/rules.c; docs/actors.md, docs/modding/rules.md).
 
-Source checks: the two inline sites (rules.lifeHit, rules.lifeWrite in game/<build>/sites.toml) are where the Debug tab's
-Damage taken is (f_804bd8c0, before its two compare-and-swaps), read the table host/game/sites.def's HOS_TABLE line names,
-and their C as nx2/hooks.py emits it costs one relaxed load while no table is published (the reader count's adds only
-inside the test of the pointer), and calls nothing but the host's C.
+Source checks: the inline site rules.lifeHit (game/<build>/sites.toml) is where the Debug tab's Damage taken is
+(f_804bd8c0, before its first compare-and-swap; the other two only add to a life), reads the table host/game/sites.def's
+HOS_TABLE line names, and its C as nx2/hooks.py emits it tests that the write lowers the life first (every actor's life
+is written every frame, a hit of 0 most frames), then loads the pointer (relaxed), and only then counts itself a reader
+and calls the host's C, never script.
 
-tests/game_rules_test.c then compiles host/game/rules.c with that emitted C and checks, over made-up life components (the
-layout host/game/rules.h names, nothing of the game): the rules' arithmetic (scales in order, then adds, then the clamp,
-never a heal, at most the maximum), each `where` (the target's type, the source's kind, the hit's size), Link told from
-the other actors by his component's class and name, a write to another field left alone, and the table published, copied
-and taken back.
+tests/game_rules_test.c then compiles host/game/rules.c with that emitted C and checks, over made-up life components
+(built from the offsets written out, not rules.h's names, nothing of the game): the rules' arithmetic (scales in order,
+then adds, then the clamp, never a heal, at most the maximum), each `where` (the target's type, the source's kind from
+this frame's flag at +0x1370 and not the last frame's copy, the hit's size), Link told from the other actors by his
+component's class and name, an unreadable type left as the game had it, a write to another field, a hit of 0 (every
+frame's write, and the game's clamp of a life above its maximum) and a heal left alone, a failed compare-and-swap giving
+the same life, the ruled hit handed to the Debug tab once (hos_rules_hit), and the table published, copied and taken
+back. tests/test_rules_debug_damage.py has the rule and the Debug tab's guard together.
 
     python -I tests/test_game_rules.py [--cc gcc]
 """
@@ -65,31 +69,27 @@ def check(cond, what):
 
 def source_checks():
     table = {s.name: s for s in hooks.load(BUILD)}
-    hit, write = table.get("rules.lifeHit"), table.get("rules.lifeWrite")
-    check(hit and write, "game/<build>/sites.toml has no rules.lifeHit or rules.lifeWrite")
-    check(hit.function == write.function == "f_804bd8c0" and hit.at == write.at == "before",
-          "the rules' sites are before f_804bd8c0's two compare-and-swaps")
-    check((hit.offset, write.offset) == (0x438, 0x610), "the rules' sites are at the compare-and-swaps (0x438, 0x610)")
-    check(hit.rule == "life_rules_hit" and write.rule == "life_rules" and hit.value == write.value == "rules.life",
-          "the rules' sites are the table templates over rules.life")
-    check(hit.shape == write.shape == "data" and hit.thread == write.thread == "worker", "data rules, on any thread")
+    hit = table.get("rules.lifeHit")
+    check(hit is not None and "rules.lifeWrite" not in table, "game/<build>/sites.toml: rules.lifeHit, and no rule at the "
+          "heals' compare-and-swaps")
+    check(hit.function == "f_804bd8c0" and hit.at == "before" and hit.offset == 0x438,
+          "rules.lifeHit is before f_804bd8c0's first compare-and-swap (0x438)")
+    check(hit.rule == "life_rules_hit" and hit.value == "rules.life", "rules.lifeHit is the table template over rules.life")
+    check(hit.shape == "data" and hit.thread == "worker", "a data rule, on any thread")
     values = hooks.host_values()
     check(values.get("rules.life") == ("rules_life", "table", "hos_rules_life_table"),
           "host/game/sites.def has no HOS_TABLE line for rules.life: %r" % (values.get("rules.life"),))
-    lines = {n: hooks.line(table[n], values) for n in ("rules.lifeHit", "rules.lifeWrite")}
-    for name, text in lines.items():
-        check("hos_site_" not in text, "%s: an inline rule has no flag or callback" % name)
-        # off: one relaxed load of the pointer, and the reader count's adds only once it is not NULL
-        check(text.index("__atomic_load_n(&hos_rules_life_table, __ATOMIC_RELAXED)")
-              < text.index("__atomic_add_fetch(&hos_table_readers_rules_life")
-              < text.index("hos_rules_life(c, _t,") < text.index("__atomic_sub_fetch(&hos_table_readers_rules_life"),
-              "%s: the rule's C is not load, enter, apply, leave" % name)
-        check("c->x[12] = hos_rules_life(c, _t, c->x[19], c->x[13], (uint32_t)c->x[11], (uint32_t)c->x[12]," in text,
-              "%s: the rule writes w12 from x19, x13, w11 and w12" % name)
-    check(lines["rules.lifeHit"].rstrip().endswith("(uint32_t)c->x[9]); __atomic_sub_fetch(&hos_table_readers_rules_life, "
-                                                   "1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule rules.lifeHit) */"),
-          "rules.lifeHit's hit is x9, the whole hit")
-    check("(uint32_t)c->x[11] - (uint32_t)c->x[12])" in lines["rules.lifeWrite"], "rules.lifeWrite's hit is the difference")
+    text = hooks.line(hit, values)
+    lines = {"rules.lifeHit": text}
+    check("hos_site_" not in text, "an inline rule has no flag or callback")
+    # a write that does not lower the life: one compare; then the pointer (relaxed); the reader count only once it is set
+    check(text.index("if ((uint32_t)c->x[12] < (uint32_t)c->x[11] && __atomic_load_n(&hos_rules_life_table, "
+                     "__ATOMIC_RELAXED))")
+          < text.index("__atomic_add_fetch(&hos_table_readers_rules_life")
+          < text.index("hos_rules_life(c, _t,") < text.index("__atomic_sub_fetch(&hos_table_readers_rules_life"),
+          "the rule's C is not compare, load, enter, apply, leave")
+    check("c->x[12] = hos_rules_life(c, _t, c->x[19], c->x[13], (uint32_t)c->x[11], (uint32_t)c->x[12], "
+          "(uint32_t)c->x[9]);" in text, "the rule writes w12 from x19, x13, w11, w12 and the hit x9, and never x9")
     # the host's apply is the one the template names, and the table its symbol
     rules = (ROOT / "host/game/rules.c").read_text(encoding="utf-8")
     check("uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t life, uint32_t old, uint32_t next,"
@@ -110,9 +110,8 @@ def main():
         (tmp / "game" / "sites.h").write_text(SITES_H, encoding="utf-8")
         for name in ("flags.c", "flags.h", "game.h", "rules.c", "rules.h"):
             (tmp / "game" / name).write_text((ROOT / "host" / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
-        (tmp / "hooks_lines.h").write_text(
-            "static void hook_hit(Ctx *c) {\n%s\n}\nstatic void hook_write(Ctx *c) {\n%s\n}\n"
-            % (lines["rules.lifeHit"], lines["rules.lifeWrite"]), encoding="utf-8")
+        (tmp / "hooks_lines.h").write_text("static void hook_hit(Ctx *c) {\n%s\n}\n" % lines["rules.lifeHit"],
+                                           encoding="utf-8")
         exe = tmp / ("game_rules_test.exe" if os.name == "nt" else "game_rules_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
                         str(ROOT / "tests" / "game_rules_test.c"), str(tmp / "game" / "flags.c"),

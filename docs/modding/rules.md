@@ -22,7 +22,7 @@ settings.
 
 | | Its hits | Where the game applies it |
 |---|---|---|
-| `rules.damageTaken` | Link's: every hit that lowers his life | where the game writes his life, as the Debug tab's Damage taken (which applies after the mods' rules, and its heart protection last) |
+| `rules.damageTaken` | Link's: every hit that lowers his life | where the game writes his life, as the Debug tab's Damage taken, which scales the hit the mods' rules made (Half of a hit a rule halved is a quarter), and its heart protection last |
 | `rules.damageDealt` | every other actor's: an enemy, a boss, a character with health | the same place, for that actor |
 
 Each has one function, `add(rule)`, which returns a `Rule`. A `Rule` is a handle: `remove()` takes it out (it returns
@@ -36,8 +36,8 @@ false when it was already removed), and so does the end of a `using` block. A mo
 | `add` | -1000 to 1000 quarter hearts | added after the scales (negative takes off) |
 | `min`, `max` | 0 to 1000 quarter hearts | the hit is at least `min` and at most `max` |
 | `where.target` | an actor's type | only hits on that type (`Enemy_Octorok`; the types `longshot/actors` shows). Link is `Player` |
-| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (**unconfirmed in the game**: [docs/actors.md](../actors.md)) |
-| `where.damage` | `{ min?, max? }` | only hits of that size, before any rule changed them |
+| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/actors.md](../actors.md)) |
+| `where.damage` | `{ min?, max? }` | only hits of that size, the game's own, before any rule changed them |
 
 Every field may be left out, and every field of `where` given must hold for a hit to be changed. A rule is checked when
 it is added: a value out of range is an `ArgumentError`, and so is a field the API does not have. Rules are data only:
@@ -55,13 +55,15 @@ The rules of every running mod that match a hit apply together, always the same 
    wins. A hit is never below 0: a rule never heals.
 4. The life written is the life before minus that hit, at least 0 and at most the actor's maximum.
 
-A hit that does not lower a life (a heal) is never changed. A rule that matches nothing changes nothing.
+A write that does not lower a life (a heal) is never changed, nor a hit of 0 (the game lowering a life that is above its
+maximum to it). A rule that matches nothing changes nothing.
 
 ## When a rule applies
 
 A rule added (or removed) during a frame reaches the game at that frame's serial point, after `update` and the writes:
 the hits of the next frame see it. A mod that stops takes its rules with it from the next frame. While no mod has a
-rule, the game's two places cost what they cost without mods (a load and a branch).
+rule, the place costs a compare at each life write (the game writes every actor's life each frame) and a load more at
+one that lowers a life.
 
 ## Testing rules
 

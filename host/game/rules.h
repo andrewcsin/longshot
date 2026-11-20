@@ -2,11 +2,16 @@
    actor's life, never by script (the Modding API spec's 8.2: a data rule). The script API's `longshot/rules`
    (host/modapi/rules.c) builds the table from the running mods' rules and publishes it here at the acquire phase.
 
-   Where it applies: the two inline sites rules.lifeHit and rules.lifeWrite (game/<build>/sites.toml, template
-   life_rules_hit and life_rules of nx2/hooks.py) read the table published as "rules.life" (host/game/sites.def's
-   HOS_TABLE line) and, while one is published, call hos_rules_life with the actor's life component, the life loaded,
-   the life the game is about to write and the hit. With no table published the sites cost one load each. What the damage
-   path is, and how sure each part is: docs/actors.md.
+   Where it applies: the inline site rules.lifeHit (game/<build>/sites.toml, template life_rules_hit of nx2/hooks.py),
+   before the damage's compare-and-swap, reads the table published as "rules.life" (host/game/sites.def's HOS_TABLE line)
+   and, for a write that lowers a life while one is published, calls hos_rules_life with the actor's life component, the
+   life loaded, the life the game is about to write and the hit. A write that does not lower a life (every actor's, every
+   frame, most frames) costs one compare; one that does, with no table, a load more. What the damage path is, and how
+   sure each part is: docs/actors.md.
+
+   The Debug tab's Damage taken, at the same write after the rule (nx2/oot_patches.py patch_life), scales the hit the
+   rules made, not the game's: hos_rules_hit gives it that hit (the rules first, then the Debug tab's scale, then its
+   heart protection).
 
    How the rules combine, for one hit (the mods' doc, docs/modding/rules.md, says the same):
 
@@ -19,7 +24,8 @@
         never below 0 (a rule never heals);
      5. the life written is the life loaded minus that hit, at least 0 and at most the actor's maximum.
 
-   A hit that does not lower the life (a heal, a write of the same life) is never changed. */
+   A write that does not lower the life (a heal, the same life) and a hit of 0 (the game lowering a life that is above its
+   maximum, a clamp) are never changed. */
 #ifndef LONGSHOT_GAME_RULES_H
 #define LONGSHOT_GAME_RULES_H
 #include <stdint.h>
@@ -31,9 +37,11 @@
 #define GAME_LIFE_CURRENT_AT 0x1c10   /* a pointer to the life's parameter; the life is the int at +8 */
 #define GAME_LIFE_MAX_AT 0x1c18       /* the same for the maximum */
 #define GAME_LIFE_RESOURCE_AT 0x10    /* the actor's resource record; its name, inline, at +0x58 ("Player") */
-#define GAME_LIFE_FROM_PLAYER_AT 0x18b8   /* (unconfirmed) bit 0: the last hit came from Link
-                                             (QueryGetLastInternalDamageIsDamagedFromPlayer reads it) */
+#define GAME_LIFE_FROM_PLAYER_AT 0x1370   /* bit 0: this frame's hit came from Link (set before the damage's write; the
+                                             apply copies it to +0x18b8 after the write, which
+                                             QueryGetLastInternalDamageIsDamagedFromPlayer reads: docs/actors.md) */
 #define GAME_RESOURCE_NAME_AT 0x58
+#define GAME_RULE_TYPE_NAME 64        /* an actor type's name read, its NUL included */
 #define GAME_LIFE_VTABLE 0x84b6c460ULL    /* the life component's class (Link's and the others') */
 
 enum { GAME_RULE_TAKEN, GAME_RULE_DEALT };            /* GameLifeRule.side */
@@ -65,9 +73,16 @@ int game_rules_life_set(const GameLifeRule *rules, int n);
    Pure: tests/game_rules_test.c calls it over made-up hits */
 uint32_t game_rules_life_apply(const GameLifeRule *rules, int n, int player, uint32_t type, int from, uint32_t old,
                                uint32_t next, uint32_t hit, int64_t cap);
+/* Steps 1 to 3's hit alone: the hit the rules make of hit (0 or more), or -1 when no rule applies to it (or hit is 0) */
+int64_t game_rules_hit(const GameLifeRule *rules, int n, int player, uint32_t type, int from, uint32_t hit);
 
 /* The type hash of an actor's life component (its resource's name, game_flag_hash), 0 when it cannot be read; name, when
    not NULL, gets the name (cap bytes, NUL included). Bounded reads: any thread */
 uint32_t game_life_type(uint64_t component, char *name, int cap);
+
+/* (the Debug tab's guard at the same write, after the rule: nx2/oot_patches.py patch_life) The hit to scale: the one the
+   rules made of this write's hit, when they ran for this component, this life and this hit on this thread just before
+   (and a table is published), else the game's hit. Read once: the record is spent */
+uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit);
 
 #endif

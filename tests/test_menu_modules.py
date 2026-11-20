@@ -73,7 +73,7 @@ int main() {
     opts.reshade = 3;
     CHECK(order("graphics", true).find("reshade_preset reshade_user_pick reshade_rescan #detail") != std::string::npos);
     const auto* preset = menu::find("reshade_preset");
-    CHECK(preset && preset->hi == 23 && preset->choices.size() == 24);
+    CHECK(preset && preset->hi == 26 && preset->choices.size() == 27);
     CHECK(value_of("graphics", "reshade_preset") == "User");
     opts.reshade = 4;
     CHECK(value_of("graphics", "reshade_preset") == "Serfrost (Recommended)");

@@ -89,6 +89,12 @@ def main():
             raise SystemExit(f"Built-in effects failed: {result.stderr}")
         print("Built-in presets compile their fullscreen shader and supply the expected uniforms")
 
+        example = probe_source / "examples" / "TintedHighlights.fx"
+        result = subprocess.run([exe, example], check=True, text=True, capture_output=True, encoding="utf-8")
+        if "technique TintedHighlights 2" not in result.stdout.splitlines() or result.stdout.count("bindings 1 1") != 2:
+            raise SystemExit(f"TintedHighlights: unexpected pass bindings:\n{result.stdout}")
+        print("TintedHighlights: both graphics passes compile with their texture bindings")
+
         def chunk(kind, data):
             return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 

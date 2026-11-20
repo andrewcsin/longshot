@@ -8,7 +8,10 @@ namespace mkwvk::reshade {
 
 inline constexpr int user_preset = 3;
 inline constexpr int first_clarity_preset = user_preset + 1;
-inline constexpr int last_builtin_preset = first_clarity_preset + static_cast<int>(clarity_presets.size()) - 1;
+inline constexpr int hdr_preset = first_clarity_preset + static_cast<int>(clarity_presets.size());
+inline constexpr int depth_view_preset = hdr_preset + 1;
+inline constexpr int depth_haze_preset = depth_view_preset + 1;
+inline constexpr int last_builtin_preset = depth_haze_preset;
 
 inline constexpr const char* color_fx = R"FX(
 texture BackBuffer : COLOR;
@@ -41,6 +44,63 @@ inline constexpr const char* color_presets[] = {
     "Techniques=LongshotColor@LongshotColor.fx\n[LongshotColor.fx]\nTint=0.95,1.0,1.04\nSaturation=0.88\n",
 };
 
+inline constexpr const char* hdr_fx = R"FX(
+texture Scene : COLOR;
+sampler SceneSampler { Texture = Scene; };
+
+void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
+{
+    uv = float2((id << 1) & 2, id & 2);
+    position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float4 color = tex2D(SceneSampler, uv);
+    float luma = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+    float lowest = min(color.r, min(color.g, color.b));
+    float amount = min(0.12, max(0.0, lowest) / max(luma - lowest, 0.00001));
+    color.rgb += (color.rgb - luma.xxx) * amount;
+    return color;
+}
+
+technique LongshotHDRVibrance
+{
+    pass { VertexShader = Fullscreen; PixelShader = Grade; }
+}
+)FX";
+
+inline constexpr const char* depth_fx = R"FX(
+texture Scene : COLOR;
+texture SceneDepth : DEPTH;
+sampler SceneSampler { Texture = Scene; };
+sampler DepthSampler { Texture = SceneDepth; MinFilter = POINT; MagFilter = POINT; };
+
+void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0)
+{
+    uv = float2((id << 1) & 2, id & 2);
+    position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+float4 DepthView(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float d = tex2D(DepthSampler, uv).r;
+    float shade = pow(saturate(d), 20.0);
+    return float4(shade, shade, shade, 1.0);
+}
+
+float4 DepthHaze(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float d = tex2D(DepthSampler, uv).r;
+    float4 scene = tex2D(SceneSampler, uv);
+    scene.rgb = lerp(scene.rgb, float3(0.57, 0.68, 0.77), 0.19 * smoothstep(0.985, 1.0, d));
+    return scene;
+}
+
+technique LongshotDepthView { pass { VertexShader = Fullscreen; PixelShader = DepthView; } }
+technique LongshotDepthHaze { pass { VertexShader = Fullscreen; PixelShader = DepthHaze; } }
+)FX";
+
 struct BuiltinPreset {
     const char* shader;
     std::string ini;
@@ -48,7 +108,10 @@ struct BuiltinPreset {
 
 inline BuiltinPreset builtin_preset(int choice) {
     if (choice == 1 || choice == 2) return {color_fx, color_presets[choice - 1]};
-    if (choice < first_clarity_preset || choice > last_builtin_preset) return {nullptr, {}};
+    if (choice == hdr_preset) return {hdr_fx, "LongshotColorSpace=LinearHDR\nTechniques=LongshotHDRVibrance@LongshotHDR.fx\n"};
+    if (choice == depth_view_preset) return {depth_fx, "Techniques=LongshotDepthView@LongshotDepth.fx\n"};
+    if (choice == depth_haze_preset) return {depth_fx, "Techniques=LongshotDepthHaze@LongshotDepth.fx\n"};
+    if (choice < first_clarity_preset || choice >= hdr_preset) return {nullptr, {}};
     const auto& preset = clarity_presets[choice - first_clarity_preset];
     return {clarity_fx, std::string("Techniques=LongshotClarity@LongshotClarity.fx\n[LongshotClarity.fx]\n") + preset.settings};
 }

@@ -22,15 +22,19 @@ static int probe(const std::filesystem::path& path) {
             const auto preset = parse_preset(included.ini, error);
             if (!preset || preset->techniques.size() != 1) return 1;
             const auto& tech = preset->techniques[0];
-            const auto fx = compile_builtin_fx(included.shader, options, error, tech.shader);
+            const FxCompileOptions target = preset->linear_hdr ? FxCompileOptions{1920, 1080, 60000, 2, 10, 16} : options;
+            const auto fx = compile_builtin_fx(included.shader, target, error, tech.shader);
             if (!fx) {
                 std::cerr << error;
                 return 1;
             }
-            if (fx->module.techniques.size() != 1 || fx->module.techniques[0].name != tech.name ||
-                fx->module.techniques[0].passes.size() != 1 || fx->shaders.size() != 2) return 1;
+            const auto technique = std::ranges::find(fx->module.techniques, tech.name, &reshadefx::technique::name);
+            if (technique == fx->module.techniques.end() || technique->passes.size() != 1 || fx->shaders.size() < 2) return 1;
             const auto section = preset->shader_options.find(tech.shader);
-            if (section == preset->shader_options.end() || section->second.empty()) return 1;
+            if (section == preset->shader_options.end()) {
+                if (!fx->module.uniforms.empty()) return 1;
+                continue;
+            }
             for (const auto& [name, value] : section->second) {
                 const auto uniform = std::ranges::find(fx->module.uniforms, name, &reshadefx::uniform::name);
                 if (uniform == fx->module.uniforms.end() || uniform->type.rows != 1 + std::ranges::count(value, ',')) return 1;

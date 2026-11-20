@@ -6,10 +6,26 @@
 #include "fx_files.h"
 
 #include <cstring>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace ls::reshade {
+namespace {
+
+struct CachedEffect {
+    std::string source;
+    FxEffect effect;
+    std::string diagnostics;
+};
+
+struct EffectCache {
+    std::mutex mutex;
+    std::list<CachedEffect> entries;
+};
+constexpr size_t cache_entries = 8;
+constexpr size_t max_cached_source = 256 * 1024;
 
 static std::optional<FxEffect> compile(const std::filesystem::path& path, std::optional<std::string> source,
                                        std::span<const std::filesystem::path> include_paths,
@@ -40,6 +56,8 @@ static std::optional<FxEffect> compile(const std::filesystem::path& path, std::o
             return std::nullopt;
         }
     }
+    // The game's depth runs from near 0 to far 1. A preset may still supply its own interpretation.
+    preprocessor.add_macro_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", "0");
     for (const auto& path : include_paths) preprocessor.add_include_path(path);
 
     const bool preprocessed = source ? preprocessor.append_string(std::move(*source), path) : preprocessor.append_file(path);
@@ -48,11 +66,23 @@ static std::optional<FxEffect> compile(const std::filesystem::path& path, std::o
         if (diagnostics.empty()) diagnostics = "Could not open the ReShade FX source\n";
         return std::nullopt;
     }
+    const auto& expanded = preprocessor.output();
+    static EffectCache cache;
+    if (expanded.size() <= max_cached_source) {
+        std::lock_guard lock(cache.mutex);
+        for (auto entry = cache.entries.begin(); entry != cache.entries.end(); ++entry) {
+            if (entry->source != expanded) continue;
+            diagnostics += entry->diagnostics;
+            cache.entries.splice(cache.entries.begin(), cache.entries, entry);
+            return cache.entries.front().effect;
+        }
+    }
 
     std::unique_ptr<reshadefx::codegen> codegen(reshadefx::create_codegen_spirv(
         /*vulkan_semantics=*/true, /*debug_info=*/false, /*uniforms_to_spec_constants=*/false));
     reshadefx::parser parser;
-    const bool parsed = parser.parse(preprocessor.output(), codegen.get());
+    const auto compile_diagnostics = diagnostics.size();
+    const bool parsed = parser.parse(expanded, codegen.get());
     diagnostics += parser.errors();
     if (!parsed) return std::nullopt;
 
@@ -70,8 +100,19 @@ static std::optional<FxEffect> compile(const std::filesystem::path& path, std::o
         effect.shaders.push_back(std::move(shader));
     }
     effect.module = std::move(codegen->module());
+    if (expanded.size() <= max_cached_source) {
+        size_t shader_bytes = 0;
+        for (const auto& shader : effect.shaders) shader_bytes += shader.spirv.size() * sizeof(uint32_t);
+        if (shader_bytes <= max_cached_source) {
+            std::lock_guard lock(cache.mutex);
+            cache.entries.push_front({expanded, effect, diagnostics.substr(compile_diagnostics)});
+            if (cache.entries.size() > cache_entries) cache.entries.pop_back();
+        }
+    }
     return effect;
 }
+
+}  // namespace
 
 std::optional<FxEffect> compile_fx(const std::filesystem::path& source,
                                   std::span<const std::filesystem::path> include_paths,

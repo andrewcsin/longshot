@@ -2,11 +2,13 @@
 
 #include "fx_builtin.h"
 #include "fx_files.h"
+#include "fx_pipeline_cache.h"
 #include "fx_preset.h"
 #include "fx_texture.h"
 #include "vk_draw.h"
 #include "vk_gprof.h"
 #include "vk_paths.h"
+#include "vk_temporal.h"
 #include "vk_texture.h"
 
 #include <algorithm>
@@ -25,6 +27,7 @@ namespace mkwvk::reshade {
 
 std::atomic<bool> enabled{false};
 std::atomic<bool> needs_tick{false};
+std::atomic<bool> depth_requested{false};
 
 namespace {
 
@@ -32,12 +35,14 @@ namespace fs = std::filesystem;
 using namespace ls::reshade;
 constexpr VkFormat sdr_format = VK_FORMAT_R8G8B8A8_SRGB;
 constexpr VkFormat code_format = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr VkFormat hdr_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkShaderStageFlags graphics = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 constexpr VkImageSubresourceLayers color_layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 
 struct Scene {
     uint32_t width, height;
     VkFormat format;
+    bool hdr;
     bool operator==(const Scene&) const = default;
 };
 
@@ -45,6 +50,7 @@ struct Image {
     VkImage image{};
     VmaAllocation allocation{};
     VkImageView code{}, srgb{};
+    VkFormat code_view_format = code_format;
     uint32_t width = 0, height = 0;
 
     ~Image() {
@@ -56,11 +62,11 @@ struct Image {
     Image(const Image&) = delete;
     Image& operator=(const Image&) = delete;
 
-    bool make(uint32_t width, uint32_t height, VkImageUsageFlags usage) {
+    bool make(uint32_t width, uint32_t height, VkImageUsageFlags usage, bool fp16 = false) {
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        if (!fp16) ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         ci.imageType = VK_IMAGE_TYPE_2D;
-        ci.format = sdr_format;
+        ci.format = fp16 ? hdr_format : sdr_format;
         ci.extent = {width, height, 1};
         this->width = width;
         this->height = height;
@@ -73,8 +79,9 @@ struct Image {
         vi.image = image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vi.format = code_format;
+        code_view_format = vi.format = fp16 ? hdr_format : code_format;
         if (vkCreateImageView(dev.device, &vi, nullptr, &code) != VK_SUCCESS) return false;
+        if (fp16) return true;
         vi.format = sdr_format;
         return vkCreateImageView(dev.device, &vi, nullptr, &srgb) == VK_SUCCESS;
     }
@@ -100,6 +107,7 @@ struct Binding {
     uint32_t binding;
     VkSampler sampler;
     bool srgb;
+    bool depth;
     const Image* image;  // null for this pass's COLOR input
 };
 
@@ -110,6 +118,8 @@ struct Pass {
     VkPipeline pipeline{};
     VkDescriptorSet uniforms{};
     bool srgb_write = false;
+    bool copy_scene = false;
+    VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_CLEAR;
     Image* target = nullptr;  // null for the ping-pong scene buffer
 
     ~Pass() {
@@ -130,6 +140,7 @@ struct Program {
     Scene scene{};
     Image scene_ping[2];
     bool initialized = false;
+    bool depth = false;
     uint64_t uploaded_at = 0;
     size_t resource_bytes = 0;
     VkDescriptorSetLayout uniforms{};
@@ -199,15 +210,34 @@ bool blend_or_mask(const reshadefx::pass& pass) {
     return pass.blend_enable[0] || pass.render_target_write_mask[0] != 0xf;
 }
 
-bool sdr_pass(const reshadefx::pass& pass, const Scene& scene) {
+bool graphics_pass(const reshadefx::pass& pass, const Scene& scene) {
     const bool scene_target = pass.render_target_names[0].empty();
     return pass.cs_entry_point.empty() && !pass.vs_entry_point.empty() && !pass.ps_entry_point.empty() &&
            pass.num_vertices == 3 && pass.topology == reshadefx::primitive_topology::triangle_list &&
-           pass.storage_bindings.empty() && !pass.stencil_enable && !blend_or_mask(pass) &&
+           pass.storage_bindings.empty() && !pass.stencil_enable &&
            std::all_of(std::begin(pass.render_target_names) + 1, std::end(pass.render_target_names),
                        [](const auto& name) { return name.empty(); }) &&
            (!scene_target || ((!pass.viewport_width || pass.viewport_width == scene.width) &&
                               (!pass.viewport_height || pass.viewport_height == scene.height)));
+}
+
+VkBlendFactor blend_factor(reshadefx::blend_factor factor) {
+    constexpr VkBlendFactor factors[] = {
+        VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
+        VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+        VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+        VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+    };
+    const auto index = static_cast<unsigned>(factor);
+    return index < std::size(factors) ? factors[index] : VK_BLEND_FACTOR_MAX_ENUM;
+}
+
+VkBlendOp blend_op(reshadefx::blend_op op) {
+    constexpr VkBlendOp ops[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT,
+                                 VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
+    const auto index = static_cast<unsigned>(op) - 1;
+    return index < std::size(ops) ? ops[index] : VK_BLEND_OP_MAX_ENUM;
 }
 
 template<class T>
@@ -290,21 +320,26 @@ using Resources = std::map<std::string, Resource*, std::less<>>;
 Resource* make_resource(Program& p, Resources& resources, const reshadefx::texture& tex,
                         const fs::path& root, std::string& error) {
     if (auto it = resources.find(tex.unique_name); it != resources.end()) return it->second;
+    const bool fp16 = tex.format == reshadefx::texture_format::rgba16f;
     if (!tex.semantic.empty() || tex.type != reshadefx::texture_type::texture_2d || tex.levels != 1 || tex.storage_access ||
-        tex.format != reshadefx::texture_format::rgba8 || !tex.width || !tex.height || tex.width > 4096 || tex.height > 4096) {
-        error = "Unsupported texture format or dimensions for " + tex.name + " (requires a 2D RGBA8 texture)";
+        (!fp16 && tex.format != reshadefx::texture_format::rgba8) ||
+        !tex.width || !tex.height || tex.width > 4096 || tex.height > 4096) {
+        error = "Unsupported texture format or dimensions for " + tex.name + " (requires 2D RGBA8 or RGBA16F)";
         return nullptr;
     }
     const auto source = std::ranges::find(tex.annotations, "source", &reshadefx::annotation::name);
-    const auto bytes = size_t(tex.width) * tex.height * 4;
+    const auto bytes = size_t(tex.width) * tex.height * (fp16 ? 8 : 4);
     if (p.resources.size() >= 24 || p.resource_bytes + bytes > 128 * 1024 * 1024) {
-        error = "ReShade resources exceed the SDR preset limit";
+        error = "ReShade resources exceed the preset limit";
         return nullptr;
     }
     auto res = std::make_unique<Resource>();
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT;
     if (source != tex.annotations.end()) {
-        if (tex.render_target) return nullptr;
+        if (tex.render_target || fp16) {
+            error = "PNG sources require a read-only RGBA8 texture";
+            return nullptr;
+        }
         const auto pixels = load_png(root, fs::u8path(source->value.string_data), error);
         if (!pixels) return nullptr;
         if (pixels->width != tex.width || pixels->height != tex.height) {
@@ -321,7 +356,13 @@ Resource* make_resource(Program& p, Resources& resources, const reshadefx::textu
         error = "Texture " + tex.name + " requires a PNG source or a render pass";
         return nullptr;
     }
-    if (!res->image.make(tex.width, tex.height, usage)) return nullptr;
+    if (fp16) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(dev.physical, hdr_format, &properties);
+        constexpr auto required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if ((properties.optimalTilingFeatures & required) != required) return nullptr;
+    }
+    if (!res->image.make(tex.width, tex.height, usage, fp16)) return nullptr;
     auto* resource = res.get();
     p.resource_bytes += bytes;
     p.resources.push_back(std::move(res));
@@ -336,8 +377,18 @@ bool make_bindings(Program& program, Pass& out, const FxEffect& effect, const re
     for (const auto& binding : in.sampler_bindings) {
         const auto& s = effect.module.samplers.at(binding.index);
         const auto tex = std::ranges::find(effect.module.textures, s.texture_name, &reshadefx::texture::unique_name);
-        if (tex == effect.module.textures.end() || (!tex->semantic.empty() && tex->semantic != "COLOR")) {
+        if (tex == effect.module.textures.end() || (!tex->semantic.empty() && tex->semantic != "COLOR" && tex->semantic != "DEPTH")) {
             error = "Unsupported texture input " + (tex == effect.module.textures.end() ? s.texture_name : tex->semantic);
+            return false;
+        }
+        const bool depth = tex->semantic == "DEPTH";
+        if (depth && s.srgb) {
+            error = "Depth is a linear scalar texture";
+            return false;
+        }
+        program.depth |= depth;
+        if (program.scene.hdr && tex->semantic == "COLOR" && s.srgb) {
+            error = "Linear HDR COLOR cannot be sampled as sRGB";
             return false;
         }
         const Image* image = nullptr;
@@ -345,6 +396,10 @@ bool make_bindings(Program& program, Pass& out, const FxEffect& effect, const re
             auto* resource = make_resource(program, resources, *tex, root, error);
             if (!resource) return false;
             image = &resource->image;
+            if (s.srgb && !image->srgb) {
+                error = "RGBA16F texture " + tex->name + " cannot be sampled as sRGB";
+                return false;
+            }
             if (!resource->ready || image == out.target) {
                 error = "Pass reads " + tex->name + " before it has a separate output to sample";
                 return false;
@@ -353,15 +408,15 @@ bool make_bindings(Program& program, Pass& out, const FxEffect& effect, const re
         if (s.filter == reshadefx::filter_mode::anisotropic) return false;
         const auto filter = static_cast<unsigned>(s.filter);
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        si.minFilter = (filter & 0x10) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-        si.magFilter = (filter & 0x4) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-        si.mipmapMode = (filter & 1) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.minFilter = (!depth && (filter & 0x10)) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        si.magFilter = (!depth && (filter & 0x4)) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        si.mipmapMode = (!depth && (filter & 1)) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.addressModeU = address(s.address_u);
         si.addressModeV = address(s.address_v);
         si.addressModeW = address(s.address_w);
         VkSampler sampler{};
         if (vkCreateSampler(dev.device, &si, nullptr, &sampler) != VK_SUCCESS) return false;
-        out.bindings.push_back({binding.entry_point_binding, sampler, s.srgb, image});
+        out.bindings.push_back({binding.entry_point_binding, sampler, s.srgb, depth, image});
         bindings.push_back({binding.entry_point_binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, graphics, nullptr});
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -371,7 +426,8 @@ bool make_bindings(Program& program, Pass& out, const FxEffect& effect, const re
     return vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &out.samples) == VK_SUCCESS;
 }
 
-bool make_pipeline(Program& p, Pass& pass, const FxEffect& effect, const reshadefx::pass& in) {
+bool make_pipeline(Program& p, Pass& pass, const FxEffect& effect, const reshadefx::pass& in,
+                   VkPipelineCache cache, unsigned& cache_hits) {
     const VkDescriptorSetLayout sets[] = {p.uniforms, pass.samples};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.setLayoutCount = 2;
@@ -408,7 +464,17 @@ bool make_pipeline(Program& p, Pass& pass, const FxEffect& effect, const reshade
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineColorBlendAttachmentState blend{};
-    blend.colorWriteMask = 0xf;
+    blend.colorWriteMask = in.render_target_write_mask[0] & 0xf;
+    blend.blendEnable = in.blend_enable[0];
+    blend.srcColorBlendFactor = blend_factor(in.source_color_blend_factor[0]);
+    blend.dstColorBlendFactor = blend_factor(in.dest_color_blend_factor[0]);
+    blend.colorBlendOp = blend_op(in.color_blend_op[0]);
+    blend.srcAlphaBlendFactor = blend_factor(in.source_alpha_blend_factor[0]);
+    blend.dstAlphaBlendFactor = blend_factor(in.dest_alpha_blend_factor[0]);
+    blend.alphaBlendOp = blend_op(in.alpha_blend_op[0]);
+    if (blend.srcColorBlendFactor == VK_BLEND_FACTOR_MAX_ENUM || blend.dstColorBlendFactor == VK_BLEND_FACTOR_MAX_ENUM ||
+        blend.srcAlphaBlendFactor == VK_BLEND_FACTOR_MAX_ENUM || blend.dstAlphaBlendFactor == VK_BLEND_FACTOR_MAX_ENUM ||
+        blend.colorBlendOp == VK_BLEND_OP_MAX_ENUM || blend.alphaBlendOp == VK_BLEND_OP_MAX_ENUM) return false;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &blend;
@@ -416,12 +482,22 @@ bool make_pipeline(Program& p, Pass& pass, const FxEffect& effect, const reshade
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dynamics;
-    const VkFormat format = pass.srgb_write ? sdr_format : code_format;
+    const auto& output = pass.target ? *pass.target : p.scene_ping[0];
+    const VkFormat format = pass.srgb_write ? sdr_format : output.code_view_format;
+    if (blend.blendEnable) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(dev.physical, format, &properties);
+        if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return false;
+    }
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ri.colorAttachmentCount = 1;
     ri.pColorAttachmentFormats = &format;
     VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    gi.pNext = &ri;
+    VkPipelineCreationFeedback feedback{};
+    VkPipelineCreationFeedbackCreateInfo feedback_info{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
+    feedback_info.pNext = &ri;
+    feedback_info.pPipelineCreationFeedback = &feedback;
+    gi.pNext = &feedback_info;
     gi.stageCount = 2;
     gi.pStages = stages;
     gi.pVertexInputState = &vi;
@@ -432,7 +508,9 @@ bool make_pipeline(Program& p, Pass& pass, const FxEffect& effect, const reshade
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &ds;
     gi.layout = pass.layout;
-    return extern_guarded_graphics(VK_NULL_HANDLE, &gi, &pass.pipeline) == VK_SUCCESS;
+    const bool made = extern_guarded_graphics(cache, &gi, &pass.pipeline) == VK_SUCCESS;
+    if (made && (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT)) ++cache_hits;
+    return made;
 }
 
 bool make_targets(Program& p, size_t effects) {
@@ -440,14 +518,15 @@ bool make_targets(Program& p, size_t effects) {
     vkGetPhysicalDeviceFormatProperties(dev.physical, p.scene.format, &properties);
     constexpr auto blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     if ((properties.optimalTilingFeatures & blit) != blit || !dev.push_descriptor) return false;
-    vkGetPhysicalDeviceFormatProperties(dev.physical, sdr_format, &properties);
+    vkGetPhysicalDeviceFormatProperties(dev.physical, p.scene.hdr ? hdr_format : sdr_format, &properties);
     constexpr auto color = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     if ((properties.optimalTilingFeatures & (blit | color)) != (blit | color)) return false;
-    vkGetPhysicalDeviceFormatProperties(dev.physical, code_format, &properties);
+    vkGetPhysicalDeviceFormatProperties(dev.physical, p.scene.hdr ? hdr_format : code_format, &properties);
     if ((properties.optimalTilingFeatures & color) != color) return false;
     for (auto& image : p.scene_ping) {
         if (!image.make(p.scene.width, p.scene.height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        p.scene.hdr)) return false;
     }
     VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, graphics, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -464,6 +543,7 @@ bool make_targets(Program& p, size_t effects) {
 
 Prepared prepare(Request request, Scene scene) {
     helper_thread_start();
+    const auto start = std::chrono::steady_clock::now();
     Prepared result{request.revision, scene, {}, {}};
     try {
         const auto included = builtin_preset(request.preset);
@@ -473,6 +553,11 @@ Prepared prepare(Request request, Scene scene) {
         const auto preset = builtin ? parse_preset(included.ini, result.message) :
                                        load_preset(root / "presets", fs::u8path(request.name), result.message);
         if (!preset) return result;
+        if (preset->linear_hdr != scene.hdr) {
+            result.message = scene.hdr ? "Select HDR Vibrance or a LinearHDR preset for Native HDR" :
+                                         "This preset requires active Native HDR";
+            return result;
+        }
         if (preset->techniques.empty() || preset->techniques.size() > 32) {
             result.message = "Select a preset with 1 to 32 enabled techniques";
             return result;
@@ -480,12 +565,15 @@ Prepared prepare(Request request, Scene scene) {
         auto program = std::make_unique<Program>();
         program->scene = scene;
         if (!make_targets(*program, preset->techniques.size())) {
-            result.message = "Cannot make the ReShade SDR targets on this device";
+            result.message = "Cannot make the ReShade targets on this device";
             return result;
         }
-        const FxCompileOptions options{scene.width, scene.height, 60000, 1, 28, 8};
+        const FxCompileOptions options{scene.width, scene.height, 60000, scene.hdr ? 2u : 1u,
+                                       scene.hdr ? 10u : 28u, scene.hdr ? 16u : 8u};
         struct Compiled { FxEffect effect; VkDescriptorSet uniforms; Resources resources; };
         std::map<std::string, Compiled, std::less<>> compiled;
+        const PipelineCache cache;
+        unsigned cache_hits = 0;
         for (auto id : preset->techniques) {
             const bool unnamed_file = id.shader.empty();
             if (unnamed_file) id.shader = id.name + ".fx";
@@ -518,8 +606,12 @@ Prepared prepare(Request request, Scene scene) {
                 return result;
             }
             for (const auto& source : tech->passes) {
-                if (!sdr_pass(source, scene) || program->passes.size() >= 64) {
-                    result.message = "Unsupported pass in " + id.name + " (requires a fullscreen SDR graphics pass)";
+                if (!graphics_pass(source, scene) || program->passes.size() >= 64) {
+                    result.message = "Unsupported pass in " + id.name + " (requires a fullscreen graphics pass)";
+                    return result;
+                }
+                if (scene.hdr && source.render_target_names[0].empty() && source.srgb_write_enable) {
+                    result.message = "Linear HDR output cannot use SRGBWriteEnable";
                     return result;
                 }
                 auto pass = std::make_unique<Pass>();
@@ -535,9 +627,17 @@ Prepared prepare(Request request, Scene scene) {
                     if (!target || target->upload || (source.viewport_width && source.viewport_width != target->image.width) ||
                         (source.viewport_height && source.viewport_height != target->image.height)) return result;
                     pass->target = &target->image;
+                    if (pass->srgb_write && !target->image.srgb) {
+                        result.message = "RGBA16F target " + tex->name + " cannot use SRGBWriteEnable";
+                        return result;
+                    }
+                }
+                if (!source.clear_render_targets && blend_or_mask(source)) {
+                    pass->copy_scene = !target;
+                    if (!target || target->ready) pass->load = VK_ATTACHMENT_LOAD_OP_LOAD;
                 }
                 if (!make_bindings(*program, *pass, info.effect, source, info.resources, root / "textures", result.message) ||
-                    !make_pipeline(*program, *pass, info.effect, source)) return result;
+                    !make_pipeline(*program, *pass, info.effect, source, cache.handle(), cache_hits)) return result;
                 if (target) target->ready = true;
                 program->passes.push_back(std::move(pass));
             }
@@ -546,8 +646,12 @@ Prepared prepare(Request request, Scene scene) {
             result.message = "The preset does not write to the gameplay scene";
             return result;
         }
+        cache.save();
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        logf("vk: ReShade: prepared in %.1f ms, Vulkan pipeline cache %u/%zu hits", elapsed.count(),
+             cache_hits, program->passes.size());
         result.program = std::move(program);
-        result.message = "Ready for SDR gameplay";
+        result.message = scene.hdr ? "Ready for linear HDR gameplay" : "Ready for SDR gameplay";
     } catch (const std::exception& e) {
         result.message = e.what();
     }
@@ -564,7 +668,7 @@ void blit(VkCommandBuffer cmd, VkImage from, VkImage to, const Scene& scene) {
     vkCmdBlitImage(cmd, from, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &region, VK_FILTER_NEAREST);
 }
 
-void render(VkCommandBuffer cmd, Program& p, VkImage image) {
+void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
     GprofSpan profile(cmd, "ReShade FX");
     if (!p.initialized) {
         std::vector<VkImageMemoryBarrier2> barriers;
@@ -595,7 +699,8 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image) {
         }
         if (p.uploaded_at) needs_tick.store(true, std::memory_order_release);
         p.initialized = true;
-        logf("vk: ReShade: recording %zu pass(es) at %ux%u before the HUD", p.passes.size(), p.scene.width, p.scene.height);
+        logf("vk: ReShade: recording %zu pass(es) at %ux%u before the HUD (%s%s)", p.passes.size(),
+             p.scene.width, p.scene.height, p.scene.hdr ? "linear HDR" : "SDR", p.depth ? ", gameplay depth" : "");
     }
     full_barrier(cmd, "ReShade input");
     blit(cmd, image, p.scene_ping[0].image, p.scene);
@@ -605,10 +710,15 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image) {
         const auto& input = p.scene_ping[read];
         const auto& output = pass->target ? *pass->target : p.scene_ping[read ^ 1];
         const auto width = output.width, height = output.height;
+        if (pass->copy_scene) {
+            const VkImageCopy copy{color_layers, {}, color_layers, {}, {width, height, 1}};
+            vkCmdCopyImage(cmd, input.image, VK_IMAGE_LAYOUT_GENERAL, output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+            full_barrier(cmd, "ReShade blend destination");
+        }
         VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         attachment.imageView = pass->srgb_write ? output.srgb : output.code;
         attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachment.loadOp = pass->load;
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
         ri.renderArea.extent = {width, height};
@@ -627,7 +737,7 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image) {
         for (size_t i = 0; i < pass->bindings.size(); ++i) {
             const auto& b = pass->bindings[i];
             const auto& texture = b.image ? *b.image : input;
-            images[i] = {b.sampler, b.srgb ? texture.srgb : texture.code, VK_IMAGE_LAYOUT_GENERAL};
+            images[i] = {b.sampler, b.depth ? depth : b.srgb ? texture.srgb : texture.code, VK_IMAGE_LAYOUT_GENERAL};
             auto& w = writes[i];
             w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstBinding = b.binding;
@@ -655,8 +765,9 @@ void select(int preset) {
     const auto name = preset == user_preset ? read_selection() : std::string{};
     std::lock_guard lock(s.mutex);
     s.request = {preset, name, s.request.revision + 1};
-    s.message = preset ? "Waiting for the SDR gameplay scene" : "Off";
+    s.message = preset ? "Waiting for the gameplay scene" : "Off";
     enabled.store(preset != 0, std::memory_order_release);
+    if (!preset) depth_requested.store(false, std::memory_order_release);
     needs_tick.store(true, std::memory_order_release);
 }
 
@@ -708,6 +819,7 @@ void tick() {
             if (done.program) {
                 retire(s);
                 s.active = std::move(done.program);
+                depth_requested.store(s.active->depth, std::memory_order_release);
             }
             logf("vk: ReShade: %s", s.message.c_str());
         }
@@ -724,12 +836,12 @@ void tick() {
                      std::memory_order_release);
 }
 
-bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
+bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool native_hdr) {
     constexpr auto transfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (!picture || !picture->image || level || picture->layers != 1 || picture->type != VK_IMAGE_TYPE_2D ||
         picture->samples != VK_SAMPLE_COUNT_1_BIT || (picture->usage & transfer) != transfer ||
-        picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;
-    const Scene scene{picture->width, picture->height, picture->format};
+        (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(native_hdr && picture->format == hdr_format))) return false;
+    const Scene scene{picture->width, picture->height, picture->format, native_hdr};
     auto& s = state();
     std::lock_guard lock(s.mutex);
     if (!s.request.preset) return false;
@@ -745,7 +857,9 @@ bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
         }
     }
     if (!s.active || s.active->scene != scene) return false;
-    render(cmd, *s.active, picture->image);
+    const auto depth = s.active->depth ? temporal_reshade_depth(scene.width, scene.height) : VK_NULL_HANDLE;
+    if (s.active->depth && !depth) return false;
+    render(cmd, *s.active, picture->image, depth);
     return true;
 }
 

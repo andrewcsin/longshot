@@ -13,6 +13,9 @@ int user_pick = 0;
 std::vector<const char*> preset_choices() {
     std::vector<const char*> choices{"Off", "Warm", "Cool", "User"};
     for (const auto& preset : reshade::clarity_presets) choices.push_back(preset.name);
+    choices.push_back("HDR Vibrance");
+    choices.push_back("Depth View");
+    choices.push_back("Depth Haze");
     return choices;
 }
 
@@ -41,7 +44,6 @@ std::string filename(int choice) {
 const char* preset_hint(int v, int variant) {
     static thread_local std::string hint;
     if (!v || variant >= 0) return nullptr;
-    if (opts.hdr || opts.framegen) return "ReShade SDR needs HDR and Frame generation set to Off.";
     hint = reshade::status();
     return hint.empty() ? nullptr : hint.c_str();
 }
@@ -53,7 +55,7 @@ MENU_MODULE(reshade) {
     menu::tab("graphics")
         .heading("post_processing", "Post-processing", menu::before("detail"))
         .row({.key = "reshade_preset", .label = "ReShade preset",
-              .help = "Apply a ReShade FX preset to the SDR gameplay scene before the HUD.",
+              .help = "Apply a ReShade FX preset to the gameplay scene before the HUD.",
               .value = &opts.reshade, .lo = 0, .hi = reshade::last_builtin_preset, .choices = preset_choices(),
               .preset_exempt = true, .hint = MENU_HOOK(preset_hint), .on_change = MENU_HOOK(reshade::select)})
         .row({.key = "reshade_user_pick", .label = "User preset file",

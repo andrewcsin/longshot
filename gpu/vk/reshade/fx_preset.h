@@ -14,6 +14,7 @@ struct FxTechnique {
 
 using FxPresetSection = std::map<std::string, std::string, std::less<>>;
 struct FxPreset {
+    bool linear_hdr = false;
     std::vector<FxTechnique> techniques;
     FxDefinitions definitions;
     std::map<std::string, FxPresetSection, std::less<>> shader_options;

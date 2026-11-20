@@ -1,7 +1,7 @@
 # ReShade FX presets
 
 Open **Graphics → Post-processing** in the Insert menu. The **ReShade preset** row offers Off, Warm, Cool, User and
-twenty Clarity presets adapted to Zelda's SDR gameplay scene.
+twenty Clarity presets adapted to Zelda's SDR gameplay scene, HDR Vibrance, Depth View and Depth Haze.
 Warm and Cool are built-in SDR grades. The renderer prepares an effect after it sees the gameplay scene at its
 current size. The row shows the preparation result. If an import fails, the last working preset can continue at
 the same scene size until you select Off or another preset.
@@ -41,19 +41,41 @@ Techniques=Daltonize@Daltonize.fx
 Type=0
 ```
 
-Copy `Daltonize.fx` and `ReShade.fxh` from reshade-shaders into the shader folder. If shaders in different
+Copy `Daltonize.fx` and `ReShade.fxh` from the reshade-shaders repository into the shader folder. If shaders in different
 subfolders share a file name, give the relative file path in `Techniques`. An older bare technique name can resolve
 to a shader with the same name. The menu and the run log report missing FX files, includes, texture files and
-unsupported pass features.
+unsupported pass features. [Upstream ReShade shaders](https://github.com/crosire/reshade-shaders)
+
+Try **TintedHighlights** for an example with two passes. The first makes a half-size RGBA16F highlight mask.
+The second samples the mask and blends its tint over the gameplay scene. Use the same import steps with
+[TintedHighlights.ini](../scripts/reshade/examples/TintedHighlights.ini) and [TintedHighlights.fx](../scripts/reshade/examples/TintedHighlights.fx).
 
 ## Supported effects
 
-The first implementation targets fullscreen SDR graphics passes with a `COLOR` input, numeric scalar and vector
-uniforms, single-level RGBA8 render targets and PNG textures. It runs after gameplay upscaling and before the game's
-HUD. HDR and frame generation suspend it. Menus and movies have no gameplay scene on which to run the effect.
-Effects that require depth, compute, mip chains, blending, stencil, multiple render targets or dynamic sources such
-as timers and input are outside this implementation. Imported includes and textures must resolve within the shader
-and texture folders. Paths containing a parent component or a drive name are refused.
+ReShade FX 6.0 presets can use fullscreen graphics passes, `COLOR`, `DEPTH`, numeric scalar and vector uniforms,
+PNG textures, single-level RGBA8 or RGBA16F render targets, blending and color write masks. Targets can be sampled
+after an earlier pass fills them. The runtime supports up to 32 techniques, 64 passes and 24 auxiliary textures
+per preset. Compute, frame-to-frame effect history, mip chains, stencil, multiple render targets in one pass and
+dynamic uniform sources such as timers and input are outside the supported subset.
+
+**Depth View** shows the gameplay depth buffer and **Depth Haze** applies a distance tint. Imported effects see
+the game's normalized depth, from 0 at the near plane to 1 at the far plane. Effects that need linear depth handle
+linearization in their own shader. When a matching depth attachment is unavailable, Longshot leaves the gameplay
+scene untouched for that frame.
+
+**Expanded HDR** uses the SDR presets before Longshot's HDR expansion. **Native HDR** expects effects explicitly
+written for linear light, such as **HDR Vibrance**. Add `LongshotColorSpace=LinearHDR` in the global section of an
+imported INI to opt in. The scene input and output stay linear, including values above 1.0, using RGBA16F
+intermediates. Use linear samplers and output; the runtime rejects sRGB conversion on the Native HDR scene.
+The display and driver must expose an HDR10 surface to Longshot for Native HDR to activate.
+
+Effects run after the gameplay upscaler, before the HUD and before frame generation consumes the scene. The
+available frame-generation modes follow Longshot's support for the platform, driver and active settings.
+Menus and movies have no gameplay scene on which to run the effect.
+
+The FX compiler rereads includes and definitions at each reload. An in-process cache reuses identical preprocessed
+FX, and the Vulkan cache persists pipelines for the matching GPU and driver. Imported includes and textures resolve
+within their respective folders. Paths containing a parent component or a drive name are refused.
 
 Off performs no asset scan, shader compilation or extra GPU work. GPU resources from a previous active preset
 are retired after their submissions complete.

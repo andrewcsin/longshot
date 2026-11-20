@@ -9815,8 +9815,8 @@ static void route_network_drawn(const NvnState& s, const Program& p) {
 }
 
 static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
-    if (picture && reshade::enabled.load(std::memory_order_relaxed) && !opts.hdr && !opts.framegen &&
-        reshade::record(cmd, picture, level)) bound().reset();
+    if (picture && reshade::enabled.load(std::memory_order_relaxed) &&
+        reshade::record(cmd, picture, level, dev.hdr && opts.hdr == 2)) bound().reset();
     framegen_hud_before(cmd, picture, level);
 }
 /// (longshot) The same for an upscale network that did not translate on this GPU (upscale_stub found its input, the largest

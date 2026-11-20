@@ -15,6 +15,7 @@ namespace reshade {
 // Tested only at the gameplay scene boundary. No state is allocated with Off.
 extern std::atomic<bool> enabled;
 extern std::atomic<bool> needs_tick;
+extern std::atomic<bool> depth_requested;
 
 void select(int preset);
 void select_user(std::string name);
@@ -22,7 +23,7 @@ std::vector<std::string> user_presets();
 std::string user_selection();
 std::string status();
 void tick();
-bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level);
+bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool native_hdr);
 
 }  // namespace reshade
 }  // namespace mkwvk

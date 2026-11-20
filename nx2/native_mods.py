@@ -119,7 +119,8 @@ def package_entries(path):
             mode = i.external_attr >> 16
             if i.flag_bits & 1 or i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise NativeError("its package has an entry that is encrypted or compressed another way (%r)" % i.filename)
-            if i.create_system == 3 and mode and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            kind = stat.S_IFMT(mode)   # (host/mod_archive.c's rule: no file type at all is a file; else a file or a folder)
+            if kind and not (kind == stat.S_IFREG or (kind == stat.S_IFDIR and i.is_dir())):
                 raise NativeError("its package has a link or a special file (%r)" % i.filename)
         try:
             man = z.getinfo("mod.json")

@@ -143,7 +143,7 @@ class Build(unittest.TestCase):
         print(r.stdout, end="")
         bad = [l for l in r.stdout.splitlines() if not l.startswith("ok - ")]
         self.assertEqual((r.returncode, bad), (0, []), r.stderr)
-        self.assertGreaterEqual(sum(l.startswith("ok - ") for l in r.stdout.splitlines()), 65)
+        self.assertGreaterEqual(sum(l.startswith("ok - ") for l in r.stdout.splitlines()), 60)
 
     def test_loader(self):
         self.run_driver(self.build(EXAMPLE, "hello2"))

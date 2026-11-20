@@ -1,0 +1,5 @@
+# node_modules from npm install. dist/ is committed: the game build installs system mods without Node
+# (nx2/system_mods.py), and longshot-mod build --check compares it with src/ (tests/test_modapi_schema.py).
+node_modules/
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts

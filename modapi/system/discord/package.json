@@ -4,10 +4,13 @@
   "description": "Longshot's built-in Discord status (a system mod: docs/modding/system-mods.md#the-discord-status).",
   "type": "module",
   "scripts": {
+    "build": "longshot-mod build",
+    "check": "longshot-mod check",
     "test": "longshot-mod test"
   },
   "devDependencies": {
     "@longshot/api": "file:../../packages/api",
-    "@longshot/mod-tools": "file:../../packages/mod-tools"
+    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "typescript": "6.0.3"
   }
 }

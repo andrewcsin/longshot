@@ -1,5 +1,5 @@
 /* (longshot) The pieces of heart Link has found: player.state()'s heartPieces (host/modapi/services_game.c), which the
-   Discord status shows ({heart_pieces}: modapi/system/discord/status.js).
+   Discord status shows ({heart_pieces}: modapi/system/discord/src/status.ts).
 
    The game keeps the pieces Link holds, 0 to 3 (four make a heart: host/hos_main.c counts them in his pouch), and nothing
    that counts the ones he found. The total comes from his hearts instead: he starts with 3, each boss heart container he

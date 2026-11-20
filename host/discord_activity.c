@@ -2,8 +2,8 @@
 
    Discord shows the application's name in bold ("Playing Longshot": the Discord application of discord_app_id=, its
    name and its art; host/discord_rpc.c), and under it the status's two lines. What those say is system/discord's
-   (modapi/system/discord/status.js: the player's template of longshot_options.ini filled in with the place Link is, his
-   age, his hearts and the version), handed over through longshot/presence (host/modapi/presence.c). This file reads the
+   (modapi/system/discord/src/status.ts: the player's template of longshot_options.ini filled in with the place Link is,
+   his age, his hearts and the version), handed over through longshot/presence (host/modapi/presence.c). This file reads the
    player's lines for the mod, and makes Discord's frame of what the mod chose:
      discord_text=        the two lines, a template (the mod's DEFAULT_TEXT when the line is not there)
      discord_image=       the large picture: an art asset's key of the Discord application, or an https:// link to a

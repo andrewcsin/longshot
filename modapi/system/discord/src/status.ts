@@ -1,5 +1,5 @@
 // What the Discord status says (system/discord, docs/modding/system-mods.md#the-discord-status): the player's template
-// filled in with the place Link is, his age, his hearts and the version. Plain functions of their inputs, no API: main.js
+// filled in with the place Link is, his age, his hearts and the version. Plain functions of their inputs, no API: main.ts
 // gathers the inputs from the game and hands the result to longshot/presence. This was the engine's own C
 // (host/discord_activity.c and oot_area_names.c) until the status became a system mod; it is the same rules, byte for
 // byte, and test/golden.json holds what that C said for a table of states.
@@ -22,6 +22,50 @@
 //
 // Everything works on UTF-8 bytes, as the C did: the limits (128 bytes a line, the C's buffers) are bytes.
 
+import type { Age, PresenceOptions } from "longshot";
+
+/** UTF-8 bytes, one number (0 to 255) each */
+type Bytes = number[];
+
+/** A template's values by field name ("location", "hearts"...): "" or null (or left out) when not known */
+export type Fields = { readonly [name: string]: string | null | undefined };
+
+/** Longshot's version in the parts a template names */
+export interface VersionParts {
+  version: string;
+  build: string;
+  commit: string;
+  release: string;
+}
+
+/** What activity() makes of the game's state now */
+export interface Now {
+  /** the map Link was last in (game.state().map, the last one known), null none yet */
+  readonly map: string | null;
+  /** a map known and Link seen within IN_MAP_MS (main.ts inMap) */
+  readonly inMap: boolean;
+  readonly age: Age | null;
+  /** quarter hearts; maxLife, rupees, skulltulas, heartPieces: null when not known */
+  readonly life: number | null;
+  readonly maxLife: number | null;
+  readonly rupees: number | null;
+  readonly skulltulas: number | null;
+  readonly heartPieces: number | null;
+  /** longshot.version.longshot */
+  readonly version: string;
+  /** presence.options() */
+  readonly options: PresenceOptions;
+}
+
+/** The activity handed to presence.set() (a longshot PresenceActivity with every field there) */
+export interface Activity {
+  readonly details: string;
+  readonly state: string;
+  readonly largeImage: string;
+  readonly largeText: string;
+  readonly startTimestamp: number;
+}
+
 export const DEFAULT_TEXT = "{location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }"
   + "{skulltulas|🕷️ {skulltulas} · }{heart_pieces|💗 {heart_pieces}}}{!location|{version} {build}{!version| {commit}}}";
 export const DEFAULT_IMAGE = "longshot";
@@ -36,8 +80,8 @@ const FIELDS = ["location", "map", "age", "version", "build", "commit", "release
 // ---- UTF-8 ----
 
 /** A string as its UTF-8 bytes (a lone surrogate as U+FFFD, as the host's conversion makes it) */
-export function utf8(s) {
-  const out = [];
+export function utf8(s: string): Bytes {
+  const out: Bytes = [];
   for (let i = 0; i < s.length; i++) {
     let c = s.charCodeAt(i);
     if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
@@ -56,7 +100,7 @@ export function utf8(s) {
 }
 
 /** Bytes as a string (a malformed sequence as U+FFFD: none is made here, every cut being at a whole letter) */
-export function text(b) {
+export function text(b: readonly number[]): string {
   let s = "";
   for (let i = 0; i < b.length;) {
     const c = b[i];
@@ -78,15 +122,16 @@ export function text(b) {
   return s;
 }
 
-const isAlnum = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-const isAlpha = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-const isDigit = (c) => c >= 48 && c <= 57;
-const isXdigit = (c) => isDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
-const ascii = (s) => [...s].map((ch) => ch.charCodeAt(0));
-const same = (b, at, s) => s.length <= b.length - at && s.every((c, k) => b[at + k] === c);
+const isAlnum = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isAlpha = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isDigit = (c: number): boolean => c >= 48 && c <= 57;
+const isXdigit = (c: number): boolean => isDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+const ascii = (s: string): Bytes => [...s].map((ch) => ch.charCodeAt(0));
+const same = (b: readonly number[], at: number, s: readonly number[]): boolean =>
+  s.length <= b.length - at && s.every((c, k) => b[at + k] === c);
 
 /** (a cut that does not split a UTF-8 letter: back to the start of the letter at n) */
-function utf8Cut(b, n) {
+function utf8Cut(b: readonly number[], n: number): number {
   while (n && (b[n] & 0xc0) === 0x80) n--;
   return n;
 }
@@ -94,7 +139,7 @@ function utf8Cut(b, n) {
 // ---- the template ----
 
 /** The field called name (bytes t[a..e)): its value's bytes ([] when unknown), null when no field has that name */
-function field(f, t, a, e) {
+function field(f: Fields, t: Bytes, a: number, e: number): Bytes | null {
   const name = text(t.slice(a, e));
   const k = FIELDS.indexOf(name);
   if (k < 0) return null;
@@ -104,7 +149,7 @@ function field(f, t, a, e) {
 }
 
 /** where the "}" that closes a {name|...} whose text starts at t[i] is, or n (host/discord_activity.c closing) */
-function closing(t, i, n, depth) {
+function closing(t: Bytes, i: number, n: number, depth: number): number {
   while (i < n) {
     if (t[i] === 123) {   // {
       if (i + 1 < n && t[i + 1] === 123) {
@@ -135,12 +180,12 @@ function closing(t, i, n, depth) {
 
 const FILL_CAP = 1200;   // (the C's buffer: 1,199 bytes at most)
 
-function add(buf, s) {
+function add(buf: Bytes, s: readonly number[]): void {
   for (let k = 0; k < s.length && buf.length + 1 < FILL_CAP; k++) buf.push(s[k]);
 }
 
 /** t[0..n) filled into buf: {name} its value, {name|text} text when name's value is not empty, {{ and }} braces */
-function fill(t, from, n, f, buf, depth) {
+function fill(t: Bytes, from: number, n: number, f: Fields, buf: Bytes, depth: number): void {
   for (let i = from; i < n;) {
     if ((t[i] === 123 || t[i] === 125) && i + 1 < n && t[i + 1] === t[i]) {
       add(buf, [t[i]]);
@@ -173,8 +218,8 @@ function fill(t, from, n, f, buf, depth) {
 }
 
 /** One line, bytes s, cleaned and cut (host/discord_activity.c tidy): its bytes */
-function tidy(s) {
-  const buf = [];
+function tidy(s: Bytes): Bytes {
+  const buf: Bytes = [];
   for (let r = 0; r < s.length && buf.length + 1 < 600;) {   // ("[]", "()" and "[ ]" go, runs of spaces become one)
     const open = s[r];
     if (open === 91 || open === 40) {
@@ -215,13 +260,13 @@ function tidy(s) {
 /**
  * A template filled in as the status's two lines: [first, second] (second "" when there is no {break}). Each line
  * cleaned of what empty parts leave, cut to Discord's 128 bytes at a whole letter.
- * @param {string | null} template
- * @param {Record<string, string | null | undefined>} fields  location, map, age, version, build, commit, release,
- *   hearts, max_hearts, rupees, skulltulas, heart_pieces: "" or null when not known
+ * @param template  null as ""
+ * @param fields  location, map, age, version, build, commit, release, hearts, max_hearts, rupees, skulltulas,
+ *   heart_pieces: "" or null when not known
  */
-export function lines(template, fields) {
+export function lines(template: string | null, fields: Fields): [string, string] {
   const t = utf8(template ?? "");
-  const buf = [];
+  const buf: Bytes = [];
   fill(t, 0, t.length, fields, buf, 0);
   const brk = buf.indexOf(BREAK);
   if (brk < 0) return [text(tidy(buf)), ""];
@@ -232,30 +277,31 @@ export function lines(template, fields) {
 // ---- the parts ----
 
 /** Life in quarter hearts as hearts, in plain digits: 12 "3", 11 "2.75", 2 "0.5"; "" for a negative or none */
-export function heartsText(quarters) {
+export function heartsText(quarters: number | null | undefined): string {
   if (quarters === null || quarters === undefined || quarters < 0) return "";
   return String(Math.trunc(quarters / 4)) + ["", ".25", ".5", ".75"][quarters % 4];
 }
 
 const CAP = 63;   // (each of the version's parts: the C's 64-byte buffers)
-const capped = (b) => text(b.slice(0, CAP));   // (snprintf's cut: whole bytes, as the C made it)
+const capped = (b: Bytes): string => text(b.slice(0, CAP));   // (snprintf's cut: whole bytes, as the C made it)
 
 /** (a pre-release's name made readable: "rc.7" "RC7", "beta.2" "Beta 2", "nightly-70" "N70") */
-function prettyBuild(s) {
-  const word = [], num = [];
+function prettyBuild(s: Bytes): Bytes {
+  const word: Bytes = [], num: Bytes = [];
   let i = 0;
   while (i < s.length && isAlpha(s[i]) && word.length + 1 < 32) word.push(s[i++]);
   while (i < s.length && (s[i] === 46 || s[i] === 45 || s[i] === 95)) i++;
   while (i < s.length && isDigit(s[i]) && num.length + 1 < 32) num.push(s[i++]);
   if (!word.length || i !== s.length) return s.slice();
   const w = word.length;
-  const up = (c) => (c >= 97 && c <= 122 ? c - 32 : c), low = (c) => (c >= 65 && c <= 90 ? c + 32 : c);
+  const up = (c: number): number => (c >= 97 && c <= 122 ? c - 32 : c);
+  const low = (c: number): number => (c >= 65 && c <= 90 ? c + 32 : c);
   const shaped = word.map((c, k) => (w <= 2 ? up(c) : k ? low(c) : up(c)));
   if (num.length && text(shaped) === "Nightly") return [78, ...num];
   return [...shaped, ...(num.length && w > 2 ? [32] : []), ...num];
 }
 
-function isHex(s, from, to) {
+function isHex(s: Bytes, from: number, to: number): boolean {
   if (to <= from) return false;
   for (let i = from; i < to; i++)
     if (!isXdigit(s[i])) return false;
@@ -267,10 +313,9 @@ function isHex(s, from, to) {
  * "v3.0.0", build "RC7" (rc.7 and rc7 alike; "beta.2" "Beta 2"; none on a release), commit "25-g7a029028-dirty" (none on
  * the release's own commit), release the whole before " (source". A name that is not v<numbers>: all of it the version
  * (a nightly, "nightly-486-09a20cd6": build "N486", commit "09a20cd6"), or a bare hash the commit.
- * @returns {{version: string, build: string, commit: string, release: string}}
  */
-export function versionParts(raw) {
-  const out = { version: "", build: "", commit: "", release: "" };
+export function versionParts(raw: string | null | undefined): VersionParts {
+  const out: VersionParts = { version: "", build: "", commit: "", release: "" };
   if (raw === null || raw === undefined) return out;
   const all = utf8(raw);
   let cut = all.findIndex((c) => c === 32 || c === 43);   // ("v3.0.0-rc.7 (source ...)": the release alone)
@@ -294,7 +339,7 @@ export function versionParts(raw) {
     }
   }
   const dirtyTag = dirty ? ascii("-dirty") : [];
-  let commit = [];
+  let commit: Bytes = [];
   if (tail < n) commit = [...s.slice(tail + 1, n), ...dirtyTag];
   else if (dirty) commit = ascii("dirty");
   n = tail;
@@ -302,7 +347,7 @@ export function versionParts(raw) {
   if (v < n && s[v] === 118) v++;
   const digitsAt = v;
   while (v < n && (isDigit(s[v]) || s[v] === 46)) v++;
-  let version = [], build = [];
+  let version: Bytes = [], build: Bytes = [];
   if (v > digitsAt && isDigit(s[digitsAt]) && s.slice(digitsAt, v).includes(46)) {
     version = [...(s[0] === 118 ? [] : [118]), ...s.slice(0, v)];
     if (v < n && s[v] === 45) build = prettyBuild(s.slice(v + 1, n));
@@ -340,7 +385,7 @@ export function versionParts(raw) {
 // Master Quest as a suffix (_Child, _Adult, _Alternative, _MQ): the suffixes are taken off and the rest looked up; a few
 // places are named by the age (the market's ruins). The bosses' rooms and the fights inside a dungeon are maps of their
 // own (GohmaStage): they get the fight's name. The names are the places' usual English ones.
-const AREAS = new Map([
+const AREAS = new Map<string, string>([
   // (exact names first: a place named by the age or state)
   ["Market_Adult", "Market Ruins"], ["KakarikoVillage_Adult_Alternative", "Kakariko Village"],
   ["ZoraDomain_Adult_Alternative", "Zora's Domain (frozen)"],
@@ -380,11 +425,11 @@ const AREAS = new Map([
  * The place a map is (the game's own name, game.state().map: "KakarikoVillage_Adult"), in English ("Kakariko Village").
  * A map the table does not know is spelt out from its name ("SomeNewPlace_Child": "Some New Place"). "" for none.
  */
-export function areaName(map) {
+export function areaName(map: string | null | undefined): string {
   if (!map) return "";
   let key = utf8(map);
   if (key.length > 95) key = key.slice(0, 95);   // (the C's 96-byte key)
-  const strip = (suffix) => {
+  const strip = (suffix: string): boolean => {
     const m = suffix.length;
     if (key.length <= m || !same(key, key.length - m, ascii(suffix))) return false;
     key = key.slice(0, key.length - m);
@@ -398,7 +443,7 @@ export function areaName(map) {
   }
   if (name !== undefined) return name + (mq ? " (Master Quest)" : "");
   // (not in the table: its name spelt out, a space before each capital that follows a small letter, _ as a space)
-  const out = [];
+  const out: Bytes = [];
   for (let p = 0; p < key.length && out.length + 2 < 128; p++) {
     const c = key[p] === 95 ? 32 : key[p];
     if (p > 0 && c >= 65 && c <= 90 && key[p - 1] >= 97 && key[p - 1] <= 122 && out.length + 3 < 128) out.push(32);
@@ -410,23 +455,12 @@ export function areaName(map) {
 
 // ---- the status ----
 
-/**
- * The activity for what the game is doing now.
- * @param {object} now
- * @param {string | null} now.map      the map Link was last in (game.state().map, the last one known), null none yet
- * @param {boolean} now.inMap          a map known and Link seen within IN_MAP_MS (main.js inMap)
- * @param {"child" | "adult" | null} now.age
- * @param {number | null} now.life     quarter hearts; maxLife, rupees, skulltulas, heartPieces: null when not known
- * @param {string} now.version         longshot.version.longshot
- * @param {{text: string | null, image: string | null, imageText: string | null, gameStarted: number}} now.options
- *   presence.options()
- * @returns {{details: string, state: string, largeImage: string, largeText: string, startTimestamp: number}}
- */
-export function activity(now) {
+/** The activity for what the game is doing now. */
+export function activity(now: Now): Activity {
   const v = versionParts(now.version);
-  const known = (x) => x !== null && x !== undefined && x >= 0;
+  const known = (x: number | null | undefined): x is number => x !== null && x !== undefined && x >= 0;
   const inMap = !!(now.inMap && now.map);
-  const f = {
+  const f: Record<string, string | null> = {
     location: inMap ? areaName(now.map) : "", map: inMap ? now.map : "",
     age: inMap && now.age ? (now.age === "child" ? "Child" : "Adult") : "",
     version: v.version, build: v.build, commit: v.commit, release: v.release,

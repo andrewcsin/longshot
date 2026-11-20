@@ -111,12 +111,24 @@ class Scenes(unittest.TestCase):
             ab.scene_of("nowhere")
 
     def test_options_keys_in_source(self):
-        with open(os.path.join(ROOT, "gpu", "vk", "vk_menu.cpp"), encoding="utf-8") as f:
-            menu = f.read()
-        for key, row in ((ab.SKIP_TITLE, '"Skip title screen", &opts.skip_title'), (ab.FRAMEGEN_OFF, '"Frame generation", &opts.framegen'),
-                         (ab.VSYNC_OFF, '"V-Sync", &opts.vsync')):
-            self.assertIn(row, menu, key)
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        from menu_model_fixture import menu_sources
+        menu = menu_sources(ROOT)   # (vk_menu.cpp and the modules of gpu/vk/menu/, whose rows name their keys, #1633)
+        for (key, _), label in ((ab.SKIP_TITLE, "Skip title screen"), (ab.FRAMEGEN_OFF, "Frame generation"),
+                                (ab.VSYNC_OFF, "V-Sync")):
+            self.assertIn('.key = "%s",\n              .label = "%s"' % (key, label), menu, key)
         self.assertIn('{"Auto", "On", "Off"}', menu)   # (vsync=2: Off)
+
+    def test_title_skipped_by_the_game_waits(self):
+        # (the bench's skip_title_screen=1 is the row's own key, and the row goes through host/oot_autoload.c's one entry,
+        # which presses as the game waits on the title, its list and its check where the build has the sites)
+        self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))
+        with open(os.path.join(ROOT, "host", "oot_autoload.c"), encoding="utf-8") as f:
+            autoload = f.read()
+        self.assertIn("hooked = hos_oot_button_wait_sites();", autoload)
+        self.assertIn('"Title_00", "SystemLoadList_00", "SystemSaveLoad_00"', autoload)
+        with open(ab.__file__, encoding="utf-8") as f:
+            self.assertIn("menu.buttonWait", f.read())
 
 
 class Trace(unittest.TestCase):

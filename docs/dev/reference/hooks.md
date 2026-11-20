@@ -17,6 +17,7 @@ is the output size's eight edits, exact texts looked for in each whole file ([No
 | The damage rules' (`rules.lifeHit`: an inline rule over a table) and the actors' (`actors.update`; `actors.write`, an inline rule over the mods' writes) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
 | The rewards' (`rewards.drop`, `rewards.dropOther`: inline rules over a table) | `host/game/rewards.c`; how they were found: [items.md](items.md#what-a-placement-gives) |
 | The lit bombs' (`actors.lights`) and the actor-life rules' (`rules.lifeInitMax`, `rules.lifeInit`): inline rules over a table | `host/game/actors.c`, `host/game/rules.c`; [actors.md](actors.md#bombs) |
+| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `host/oot_autoload.c`, `host/oot_sites.c`; how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no folder gets no hooks, as today an

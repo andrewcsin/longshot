@@ -494,10 +494,10 @@ out_of_memory:
 
 /* (longshot) A trusted system mod's grants: every permission its manifest lists, required and optional, as mods.json's
    "granted" text (no prompt: it ships with Longshot). NULL when the id is no trusted system mod's */
-static char *system_granted(const char *id) {
+static char *manifest_granted(const char *id, int system) {
     const Found *f = NULL;
     for (int i = 0; i < nfound && !f; i++)
-        if (found[i].system && !strcmp(found[i].id, id)) f = &found[i];
+        if ((!system || found[i].system) && !strcmp(found[i].id, id)) f = &found[i];
     if (!f) return NULL;
     size_t cap = 3, k = 0;
     for (int i = 0; i < f->man.npermissions; i++) cap += strlen(f->man.permissions[i]) + 3;
@@ -531,8 +531,11 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     r->enabled = enabled;
     r->start_enabled = enabled, r->switch_on = enabled;
     /* (longshot) a system mod: granted what its manifest lists, whatever mods.json says, and never pinned to a version */
-    char *system_json = system_granted(id);
+    char *system_json = manifest_granted(id, 1);
     r->system = system_json != NULL;
+    /* (the game's test mode, host/modapi/testing.c: a mod tested is granted what its manifest lists, as the run asks; the
+       list is the run's own, never the player's mods.json) */
+    if (!r->system && modrt_tests_on()) system_json = manifest_granted(id, 0), granted_json = system_json;
     if (r->system) {
         granted_json = system_json, version_json = NULL;
         for (int i = 0; i < nfound; i++)
@@ -1133,6 +1136,7 @@ static void on_frame(void *user, uint64_t frame) {
     modstore_frame();   /* (the game's save moments since the last frame, before any script sees storage.save) */
     modrt_perms_frame();   /* (the player's answers: a mod that waited for a grant may start now, below) */
     if (want_start) want_start = start_pending();
+    modrt_tests_frame();   /* (the game's test mode: a mod's test runner started or ended, testing.c; nothing without it) */
     if (!modrt_nrunning) return;
     const int64_t now = hos_now_ns();
     frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
@@ -1213,7 +1217,8 @@ static int hook_phases(void) {
 void modrt_start(void) {
     int waits = 0;   /* (a mod that waits for the player's grant may start once the prompt is answered) */
     for (int i = 0; i < nrows; i++) waits |= __atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE) == ROW_WAITS;
-    if ((!npending && !waits) || phase_frame) return;
+    /* (the game's test mode runs at the phases whatever starts: its end, results and exit, are made there) */
+    if ((!npending && !waits && !modrt_tests_on()) || phase_frame) return;
     if (hook_phases()) return;
     for (int i = 0; i < nrows; i++)
         if (rows[i].state == ROW_PENDING) set_state(&rows[i], ROW_FAILED, "the frame's phase table is full");
@@ -1763,6 +1768,16 @@ const ModManifest *modrt_manifest(const char *id) {
     for (int i = 0; i < nfound; i++)   /* (not loaded: the first one found, as the Mods tab names it) */
         if (found[i].ok && !strcmp(found[i].id, id)) return &found[i].man;
     return NULL;
+}
+
+int modrt_tests_row(int k, const char **id, const char **root, const char **why) {
+    for (int i = 0; i < nrows; i++) {
+        if (rows[i].system || k--) continue;
+        *id = rows[i].id, *root = rows[i].root[0] ? rows[i].root : rows[i].chosen ? rows[i].chosen->path : "", *why = rows[i].why;
+        const int st = __atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE);
+        return st == ROW_RUNNING || st == ROW_CONTENT ? 1 : st == ROW_PENDING ? 0 : -1;   /* (a mod with no script: its files) */
+    }
+    return -2;
 }
 
 int modrt_runs(const char *id) {

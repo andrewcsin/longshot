@@ -1,0 +1,18 @@
+{
+  // As modapi/examples/heart-log's: tsc only checks (noEmit); longshot-mod build compiles src/ to dist/, and
+  // longshot-mod test --game (or dev.py game-tests) test/ to dist/test/.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleDetection": "force",
+    "moduleResolution": "NodeNext",
+    "types": ["@longshot/api"],
+    "strict": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true
+  },
+  "include": ["src", "test", "longshot-env.d.ts"]
+}

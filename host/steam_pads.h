@@ -63,6 +63,26 @@ static inline int steam_pads_deck_builtin(unsigned vendor, unsigned product, uns
     return vendor == STEAM_PADS_VALVE && product == STEAM_PADS_DECK && !steam_handle;
 }
 
+/* How many entries SDL's ignore list has, and in *deck how many of them are the Steam Deck's built-in controls (the
+   log's before and after, host/pad_sdl.c) */
+static inline int steam_pads_count(const char *list, int *deck) {
+    int n = 0;
+    *deck = 0;
+    for (const char *p = list; p && *p;) {
+        const char *end = strchr(p, ',');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        char *after;
+        const unsigned long vendor = strtoul(p, &after, 16);
+        if (after != p && after < p + len && *after == '/') {
+            n++;
+            *deck += vendor == STEAM_PADS_VALVE && strtoul(after + 1, NULL, 16) == STEAM_PADS_DECK;
+        }
+        p += len;
+        if (*p == ',') p++;
+    }
+    return n;
+}
+
 /* Whether a pad gives its motion only: a real Valve pad (vendor 0x28de and no Steam Input handle) while a Steam
    stand-in pad (one with a handle) is open */
 static inline int steam_pads_motion_only(unsigned vendor, unsigned long long steam_handle, int stand_in_open) {

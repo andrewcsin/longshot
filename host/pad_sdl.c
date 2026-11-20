@@ -148,6 +148,19 @@ static int pads_start(void) {
             else if (dropped > 0)
                 hos_log("hid: %s taken out of Steam's ignore list (%d of its entries), for their motion sensors", which,
                         dropped);
+            /* (what SDL reads back after it: a list it never got told apart from a pad it opened with its sensors off) */
+            if (dropped != -1) {
+                const char *now = hos_sdl_hint_value("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+                int deck_was, deck_now;
+                const int was = steam_pads_count(list, &deck_was), is = steam_pads_count(now, &deck_now);
+                if (now)
+                    hos_log("hid: SDL's controller ignore list: Steam's %zu characters, %d entries (the Steam Deck's %d); "
+                            "now %zu characters, %d entries (the Steam Deck's %d)", cap - 1, was, deck_was, strlen(now),
+                            is, deck_now);
+                else
+                    hos_log("hid: SDL's controller ignore list: Steam's %zu characters, %d entries (the Steam Deck's %d); "
+                            "this SDL can't say what it reads now", cap - 1, was, deck_was);
+            }
             free(kept);
         }
     }

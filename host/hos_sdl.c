@@ -34,7 +34,7 @@ static struct {
     void *PadOpen, *PadClose, *PadConnected, *PadsUpdate, *PadButton, *PadAxis, *PadName, *PadRumble;
     void *PadType, *PadEffect;   /* (optional: HD rumble, host/pad_sdl.c) */
     void *PadHasSensor, *PadSensorEnable, *PadSensorData;   /* (motion: optional, NULL in an SDL without them) */
-    void *PadVendor, *PadProduct, *PadSteamHandle, *SetHintPriority;   /* (Steam's stand-in pads: optional, host/steam_pads.h; PadProduct also for vibration.h's Steam Controller (2026)) */
+    void *PadVendor, *PadProduct, *PadSteamHandle, *SetHintPriority, *GetHint;   /* (Steam's stand-in pads: optional, host/steam_pads.h; PadProduct also for vibration.h's Steam Controller (2026)) */
     void *JoystickGUID, *PadMapping;   /* (optional connection diagnostics: no serial number or device path) */
     void *PadWireless;   /* (optional: a pad's transport, SDL_GetJoystickConnectionState) */
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
@@ -101,6 +101,7 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.PadProduct = GetProcAddress(m, three ? "SDL_GetGamepadProduct" : "SDL_GameControllerGetProduct");
     *(FARPROC *)&f.PadSteamHandle = GetProcAddress(m, three ? "SDL_GetGamepadSteamHandle" : "SDL_GameControllerGetSteamHandle");
     *(FARPROC *)&f.SetHintPriority = GetProcAddress(m, "SDL_SetHintWithPriority");
+    *(FARPROC *)&f.GetHint = GetProcAddress(m, "SDL_GetHint");
     *(FARPROC *)&f.JoystickGUID = GetProcAddress(m, three ? "SDL_GetJoystickGUID" : "SDL_JoystickGetGUID");
     *(FARPROC *)&f.PadMapping = GetProcAddress(m, three ? "SDL_GetGamepadMapping" : "SDL_GameControllerMapping");
     /* (longshot: the Insert menu's text fields; without them a field takes nothing from the keyboard here) */
@@ -178,6 +179,11 @@ int hos_sdl_hint_override(const char *name, const char *value) {
     if (!hos_sdl_load() || !f.SetHintPriority) return 0;
     if (version == 3) return CALL(_Bool (*)(const char *, const char *, int), SetHintPriority)(name, value, 2);
     return CALL(int (*)(const char *, const char *, int), SetHintPriority)(name, value, 2) != 0;
+}
+/* (longshot) a hint as SDL reads it (the environment's, unless a hint was set over it); NULL when unset or the SDL can't
+   say */
+const char *hos_sdl_hint_value(const char *name) {
+    return hos_sdl_load() && f.GetHint ? CALL(const char *(*)(const char *), GetHint)(name) : NULL;
 }
 void hos_sdl_identity(const char *name, const char *app_id) {
     if (!hos_sdl_load()) return;

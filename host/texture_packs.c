@@ -11,7 +11,7 @@
    its own images and nothing of the game's. Making it reads each .bntx.zs file's first few KB only (its header), once: the
    index holds each folder's time, and is made again when one changed. No index is made without a pack.
 
-   At the start, for each texture a pack replaces, the file the game is served for it (the game's, or a mod's: hos_mods_romfs)
+   At the start, for each texture a pack replaces, the file the game is served for it (the game's, or a mod's: hos_romfs_resolve)
    is decompressed, the texture's data found by its name, and its size, signature and full hash taken (gpu/vk/texture_pack.h's,
    the same numbers in C below), kept in modcache/texture_hashes.txt by the file's size and time so a later start reads only
    what changed. The renderer looks each first upload up by them (MkwVkHost's texture_replacement) and asks for an image the
@@ -36,7 +36,7 @@ void hos_log_at(int level, const char *fmt, ...);
 enum { HOS_LOG_WARN = 1 };   /* (hos.h's HOS_LOG_WARN) */
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *total);
-int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);   /* romfs_layers.c */
 extern const char *hos_romfs_dir;   /* nn_fs.c */
 
 #define PERMISSION "gfx.textures"
@@ -616,7 +616,7 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
     for (int o = 0; o < norder; o++) {
         const Ix *e = &ix[order[o]];
         char path[MAX_PATH];
-        if (!hos_mods_romfs(e->file, path, sizeof path)) snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", e->file);
+        if (!hos_romfs_resolve(e->file, path, sizeof path)) snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", e->file);
         fwd(path);
         uint64_t fsize = 0;
         long long mtime = 0;

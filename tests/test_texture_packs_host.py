@@ -72,7 +72,7 @@ uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *
     printf("prefix: %s %zu\n", path, want);
     return b;
 }
-int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel, (void)out, (void)cap; return 0; }
+int hos_romfs_resolve(const char *rel, char *out, size_t cap) { (void)rel, (void)out, (void)cap; return 0; }
 const char *hos_romfs_dir;
 /* the loader: argv's mods, "<id>=<folder>" for a pack (gfx.textures listed), "<id>" for one without */
 static char **mod_args;

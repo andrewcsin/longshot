@@ -1606,6 +1606,75 @@ PLANNED = {}   # (src, obj) -> the object key plan_jobs worked out, so compile_o
 DEPFILE_JOBS = {}   # (a back-end or host object -> the folders' blob, the folders, its other deps: renderer_deps, rekey_depfiles)
 
 
+# (longshot) How well the play profile (RX_PGO) fits the hot pieces. A lifted function whose shape changed since the profile was
+# recorded (a translator change, another game version) is built without its counts, and with -Wno-everything clang says
+# nothing: a build with a profile left in a work folder from another translation looks like one whose profile works.
+# clang's own count is asked for at the hot pieces' compile, one line a file ("of N functions, M have mismatched data"), with
+# two warning flags given after the job's own and left out of the flags its object key hashes: they change no byte of the
+# object but a COFF header's time stamp, which every Windows compile writes anew (tests/test_pgo_fit.py compiles both ways
+# when there is a clang). The counts are kept by object key in
+# <work>/pgo_fit.json, so a build that takes the pieces from its cache says them again; a piece compiled before this, or by
+# another work folder (the object store), is said to be not known.
+PGO_FIT_FLAGS = ["-Wprofile-instr-out-of-date", "-Wprofile-instr-missing"]
+PGO_FIT = {}   # (object key -> [functions, mismatched, without counts])
+PGO_FIT_LOCK = threading.Lock()
+
+
+def pgo_fit_wanted(src, fl):
+    return os.path.basename(src).startswith("code_hot") and any(f.startswith("-fprofile-instr-use=") for f in fl)
+
+
+def pgo_fit(diagnostics):
+    """A profile-use compile's diagnostics as [functions, mismatched, without counts]; all 0 when clang said nothing, which is
+    every function's counts fitting"""
+    fit = [0, 0, 0]
+    for kind, total, n in re.findall(r"profile data may be (out of date|incomplete): of (\d+) functions?, (\d+) ha(?:s|ve) ",
+                                     diagnostics or ""):
+        fit[0] = max(fit[0], int(total))
+        fit[1 if kind == "out of date" else 2] += int(n)
+    return fit
+
+
+def pgo_fit_load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            PGO_FIT.update({k: v for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 3})
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def pgo_fit_save(path):
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(dict(list(PGO_FIT.items())[-512:]), f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+
+
+def pgo_fit_lines(keys):
+    """What the build says of the play profile's fit to the hot pieces with these object keys; nothing with no such piece"""
+    known = [PGO_FIT[k] for k in keys if k in PGO_FIT]
+    if not keys:
+        return []
+    if not known:
+        return ["build: the play profile's fit to the %d hot pieces is not known: they were compiled before it was noted" % len(keys)]
+    before = "; %d of the %d pieces were compiled before this was noted" % (len(keys) - len(known), len(keys)) \
+        if len(known) < len(keys) else ""
+    total, mismatched, none = (sum(f[i] for f in known) for i in range(3))
+    if not mismatched and not none:
+        return ["build: the play profile fits the hot pieces: every function's counts match" + before]
+    lines = ["build: the play profile and the hot pieces: %d functions no longer match it and are built without their counts, "
+             "%d have none; %d of the %d functions in the pieces that have such are built with it%s"
+             % (mismatched, none, total - mismatched - none, total, before)]
+    # (of the functions it has counts for, most no longer match: a profile of another translation. One with few functions
+    # in it but all of them matching is a short recording, not an old one)
+    if mismatched * 2 > total - none:
+        lines.append("build: the play profile is out of date for this translation: most of the functions it has counts for are "
+                     "built without them. Record it again (assets/profiles/README.md)")
+    return lines
+
+
 def rekey_depfiles(jobs):
     """After the compile: each back-end object stamped and cached by the key its own depfile gives (renderer_deps), the only key
     that vouches for it. An object compiled now is stamped DEPFILE_PENDING by compile_one when its planned key came from the last
@@ -1675,9 +1744,14 @@ def compile_one(job):
         import split_giants
         c_src = split_giants.compile_copy(src, obj, fl)
     lease = GATE.enter(c_src) if GATE else None
+    # (after the job's own command, which the compile database names, and not in its key: see PGO_FIT_FLAGS. pgo_fit_wanted's
+    # test written out: checks cut compile_one out of this file with no other function of it)
+    fit = PGO_FIT_FLAGS if os.path.basename(src).startswith("code_hot") and any(
+        f.startswith("-fprofile-instr-use=") for f in fl) else []
     t = time.time()
     try:
-        with subprocess.Popen([cc] + fl + ["-c", c_src, "-o", obj], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+        with subprocess.Popen([cc] + fl + ["-c", c_src, "-o", obj] + fit, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as p:
             no_throttle(getattr(p, "_handle", None))
             if GATE:
                 GATE.started(lease, p)
@@ -1691,6 +1765,9 @@ def compile_one(job):
     if r.returncode:
         failure = r.stderr or r.stdout or "Compiler exited with status %d without diagnostics." % r.returncode
         return src, time.time() - t, failure[-4000:]
+    if fit:
+        with PGO_FIT_LOCK:
+            PGO_FIT[key] = pgo_fit(r.stderr)
     if deps.startswith(DEPFILE_DEPS):
         # (keyed by the last compile's depfile: this source may read headers that one did not, so the key does not vouch for the
         # object. rekey_depfiles stamps and caches it by the key its own new depfile gives; a build that stops before that leaves
@@ -2189,6 +2266,7 @@ def main():
     if CHUNK_OPT_O2 is not None:   # (the chunks are at LONGSHOT_CHUNK_LEVEL; the line names the levels in use)
         shown = shown.replace("-O1", "-" + chunk_level())
     print("%d files, %d jobs, %s" % (len(jobs), a.jobs, shown), flush=True)
+    pgo_fit_load(os.path.join(kit.WORK, "pgo_fit.json"))
     t0, failed = time.time(), []
     vk_job_objects = {j[2] for j in vk_jobs}
     compile_seconds = {"host and game": 0.0, "renderer": 0.0}
@@ -2241,6 +2319,11 @@ def main():
           (compile_seconds["host and game"], compile_seconds["renderer"]), flush=True)
     if still:
         return 1
+    hot_keys = [PLANNED[(j[1], j[2])] for j in jobs if pgo_fit_wanted(j[1], j[3]) and (j[1], j[2]) in PLANNED]
+    if hot_keys:   # (RX_PGO=<profile>: how many of the hot pieces' functions it still fits)
+        pgo_fit_save(os.path.join(kit.WORK, "pgo_fit.json"))
+        for line in pgo_fit_lines(hot_keys):
+            print(line, flush=True)
     if a.third_party_objects:   # (the release's set: these objects and their keys, nothing linked)
         made = third_party_objects.write(a.third_party_objects, [(PLANNED[(j[1], j[2])], j[2], j[1]) for j in jobs], tp_stamp)
         print("the third-party objects: %d in %s (%d MB), stamp %s" % (

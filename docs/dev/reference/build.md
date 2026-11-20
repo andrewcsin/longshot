@@ -66,7 +66,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `RX_VK_ONLY=1` | The renderer alone |
 | `RX_GAME_ONLY=1` | The game alone, the renderer neither compiled nor linked (`dev.py pack` sets it when a change can't reach the renderer; compile only: not in the lift key) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title (`make_game.py` sets it) |
-| `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer |
+| `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer. After the compile, a build with a pieces profile says how well it fits (`build: the play profile ...`): how many of the pieces' functions no longer match it and are built without their counts, how many have none, and that it is out of date when most of the functions it has counts for no longer match (the counts kept in `<work>/pgo_fit.json`; `tests/test_pgo_fit.py`) |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=0` or `<dir>` | The prebuilt third-party objects a release ships (`0`: compile them) |
 | `LONGSHOT_TRACY=1` | A Tracy build ([profiling](profiling.md#tracy)) |
 | `LONGSHOT_NGX_SDK=<dir>`, `LONGSHOT_FSR=1` | Build with NVIDIA DLSS, AMD FSR 4 ([setup](../setup.md#upscaler-sdks-optional)) |

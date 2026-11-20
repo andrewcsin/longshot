@@ -48,9 +48,44 @@ values = [
   { name = "adult", doc = "Adult Link." },
 ]
 
+[[enum]]
+name = "LiftState"
+since = "0.1"
+doc = """What a liftable actor (a pot, a rock, a bomb) is doing, as its liftable component keeps it: docs/modding/actors.md#lifting-and-throwing."""
+values = [
+  { name = "free", doc = "On its own: not held, thrown or falling from a hand (also while the component is not active)." },
+  { name = "lifting", doc = "Being lifted." },
+  { name = "carried", doc = "Held up, carried." },
+  { name = "puttingDown", doc = "Being put down." },
+  { name = "putDown", doc = "Just put down." },
+  { name = "thrown", doc = "Thrown, in the air." },
+  { name = "fell", doc = "Dropped by the game from the hand (a bomb that went off while held, a hit)." },
+  { name = "puttingAway", doc = "Being put away." },
+  { name = "putAway", doc = "Put away (a bomb back in the bag: the game keeps it, hidden, to use again)." },
+]
+
+[[enum]]
+name = "DropKind"
+since = "0.1"
+doc = "How a held actor left the hand, as `actors.dropped` says."
+values = [
+  { name = "put", doc = "Put down or put away." },
+  { name = "fell", doc = "Dropped by the game (the liftable's `fell`)." },
+]
+
 # ---- records ----
 # A field may name a feature: on a build without it, the field reads null (never 0). A field's feature is the path of
 # the function whose record it is, then the field's name (`player.state.life`).
+
+[[record]]
+name = "Rotation"
+since = "0.1"
+doc = """Which way something faces, in degrees: `yaw` turns it about the world's up axis (y), 0 facing +z and 90 facing +x; `pitch` tips its front up (positive) or down, from -90 to 90; `roll` turns it about its own front. Each from -180 up to 180. The game keeps a 3x3 rotation: these are made from it, and back (docs/modding/actors.md#rotation)."""
+fields = [
+  { name = "yaw", type = "Degrees", doc = "About the up axis: 0 facing +z, 90 facing +x." },
+  { name = "pitch", type = "Degrees", doc = "Its front up (positive) or down." },
+  { name = "roll", type = "Degrees", doc = "About its own front." },
+]
 
 [[record]]
 name = "Vec3"
@@ -430,7 +465,29 @@ fields = [
   { name = "position", type = "Vec3?", doc = "Where it is, in metres; null when it could not be read." },
   { name = "life", type = "QuarterHearts?", doc = "Its health; null for an actor that has none, or when it could not be read." },
   { name = "maxLife", type = "QuarterHearts?", doc = "Its most health; null as for life." },
+  { name = "rotation", type = "Rotation?", doc = "Which way it faces (its transform's rotation); null when it could not be read." },
+  { name = "scale", type = "Vec3?", doc = "Its size along its own axes, 1 the resource's own; null when it could not be read." },
+  { name = "velocity", type = "Vec3?", doc = "How it moves, in metres a second: its physics body's linear velocity. Null for an actor without one." },
+  { name = "speed", type = "number?", doc = "The length of `velocity`, in metres a second; null with it." },
+  { name = "onGround", type = "bool?", doc = "Whether its character controller stands on the ground; null for an actor without one." },
+  { name = "visible", type = "bool?", doc = "Whether its model is shown (the flag `setVisible` sets); null for an actor without a model." },
+  { name = "lift", type = "LiftState?", doc = "What it is doing as a liftable thing; null for an actor that cannot be lifted." },
   { name = "frame", type = "int", doc = "The game frame this snapshot is of." },
+]
+
+[[record]]
+name = "ActorLiftEvent"
+since = "0.1"
+doc = "What `actors.lifted`, `actors.thrown` and `actors.dropped` carry."
+fields = [
+  { name = "actor", type = "Actor", doc = "The actor lifted, thrown or dropped." },
+  { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name (`Weapon_Bomb`); empty when it could not be read." },
+  { name = "lift", type = "LiftState", doc = "Its liftable state now." },
+  { name = "velocity", type = "Vec3?", doc = "For `thrown`: the velocity the game threw it with, in metres a second; null otherwise or when it could not be read." },
+  { name = "how", type = "DropKind?", doc = "For `dropped`: put down or away, or dropped by the game; null otherwise." },
+  { name = "position", type = "Vec3?", doc = "Where it is, in metres; null when it could not be read." },
+  { name = "frame", type = "int", doc = "The game frame it was seen at." },
 ]
 
 [[record]]
@@ -730,7 +787,7 @@ name = "pressed"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 10
+order = 13
 payload = "ActionEvent"
 doc = "The action went down this frame (its key or its buttons, whichever came first)."
 
@@ -739,7 +796,7 @@ name = "released"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 11
+order = 14
 payload = "ActionEvent"
 doc = "The action went up this frame."
 
@@ -762,7 +819,7 @@ name = "moved"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 12
+order = 15
 payload = "PointerMoved"
 doc = "The mouse moved since the last frame, while the capture applies (not while the Insert menu is open)."
 

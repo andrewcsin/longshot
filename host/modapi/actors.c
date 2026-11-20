@@ -19,6 +19,8 @@
 
 #include "game/actors.h"
 
+static lsapi_lift_state lift_state(int s);
+
 static int holds(const ModRt *m, lsapi_permission p) { return !m->stopped && (m->granted >> p & 1u); }
 
 /* an actor's key: its handle as text, "<slot>.<generation>" (the same for every snapshot and event of it) */
@@ -41,6 +43,18 @@ static void snapshot(const GameActor *a, lsapi_actor_info *out, char *key) {
     }
     if (a->have & GAME_ACTOR_HAS_LIFE) out->has_life = true, out->life = a->life;
     if (a->have & GAME_ACTOR_HAS_MAX_LIFE) out->has_max_life = true, out->max_life = a->max_life;
+    if ((a->have & GAME_ACTOR_ROT) &&
+        game_rotation_to_angles(a->rot, &out->rotation.yaw, &out->rotation.pitch, &out->rotation.roll))
+        out->has_rotation = true;
+    if (a->have & GAME_ACTOR_SCALE) out->has_scale = true, out->scale = (lsapi_vec3){a->scale[0], a->scale[1], a->scale[2]};
+    if (a->have & GAME_ACTOR_VEL) {
+        out->has_velocity = out->has_speed = true;
+        out->velocity = (lsapi_vec3){a->vel[0], a->vel[1], a->vel[2]};
+        out->speed = sqrt((double)a->vel[0] * a->vel[0] + (double)a->vel[1] * a->vel[1] + (double)a->vel[2] * a->vel[2]);
+    }
+    if (a->have & GAME_ACTOR_GROUND) out->has_on_ground = true, out->on_ground = a->on_ground != 0;
+    if (a->have & GAME_ACTOR_SHOWN) out->has_visible = true, out->visible = a->shown != 0;
+    if (a->have & GAME_ACTOR_LIFT) out->has_lift = true, out->lift = lift_state(a->lift);
     out->frame = modrt_frame_no;
 }
 
@@ -286,14 +300,60 @@ static void on_died(void *user, const GameActor *a) {
     lsapi_fire_actors_died(&e);
 }
 
+/* (the liftable component's state, GAME_LIFT_*, as a LiftState: set up is free, as the game's queries take it) */
+static lsapi_lift_state lift_state(int s) {
+    switch (s) {
+    case GAME_LIFT_LIFTING: return LSAPI_LIFT_STATE_LIFTING;
+    case GAME_LIFT_CARRIED: return LSAPI_LIFT_STATE_CARRIED;
+    case GAME_LIFT_PUTTING_DOWN: return LSAPI_LIFT_STATE_PUTTING_DOWN;
+    case GAME_LIFT_PUT_DOWN: return LSAPI_LIFT_STATE_PUT_DOWN;
+    case GAME_LIFT_THROWN: return LSAPI_LIFT_STATE_THROWN;
+    case GAME_LIFT_FELL: return LSAPI_LIFT_STATE_FELL;
+    case GAME_LIFT_PUTTING_AWAY: return LSAPI_LIFT_STATE_PUTTING_AWAY;
+    case GAME_LIFT_PUT_AWAY: return LSAPI_LIFT_STATE_PUT_AWAY;
+    default: return LSAPI_LIFT_STATE_FREE;
+    }
+}
+static lsapi_actor_lift_event lift_event_of(const GameActor *a) {
+    static char key[KEY_CAP];
+    lsapi_actor_lift_event e;
+    memset(&e, 0, sizeof e);
+    e.actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
+    e.key = key_of(a, key);
+    e.type = (lsapi_str){a->type, strlen(a->type)};
+    e.lift = lift_state(a->lift);
+    if (a->have & GAME_ACTOR_POS) e.has_position = true, e.position = (lsapi_vec3){a->pos[0], a->pos[1], a->pos[2]};
+    e.frame = modrt_frame_no;
+    return e;
+}
+static void on_lifted(void *user, const GameActor *a) {
+    (void)user;
+    const lsapi_actor_lift_event e = lift_event_of(a);
+    lsapi_fire_actors_lifted(&e);
+}
+static void on_thrown(void *user, const GameActor *a) {
+    (void)user;
+    lsapi_actor_lift_event e = lift_event_of(a);
+    if (a->thrown[0] || a->thrown[1] || a->thrown[2])   /* (all 0: not read) */
+        e.has_velocity = true, e.velocity = (lsapi_vec3){a->thrown[0], a->thrown[1], a->thrown[2]};
+    lsapi_fire_actors_thrown(&e);
+}
+static void on_dropped(void *user, const GameActor *a, int fell) {
+    (void)user;
+    lsapi_actor_lift_event e = lift_event_of(a);
+    e.has_how = true, e.how = fell ? LSAPI_DROP_KIND_FELL : LSAPI_DROP_KIND_PUT;
+    lsapi_fire_actors_dropped(&e);
+}
+
 void modrt_actors_frame(void) {
     int read = 0;
     for (int k = 0; k < modrt_nrunning; k++) read |= holds(modrt_running[k], LSAPI_PERM_ACTORS_READ);
     const int watch = read && (game_actors_features() & GAME_ACTORS_LIST);
     if (watch != game_actors_watching()) game_actors_watch(watch);
     if (!watch) return;
-    /* (the poll reports removed first, then spawned, then died: the events' own order, actors.toml) */
-    static const GameActorsSink sink = {on_spawned, on_removed, on_died};
+    /* (the poll reports removed first, then spawned, then died, then lifted, thrown and dropped: the events' own order,
+       actors.toml) */
+    static const GameActorsSink sink = {on_spawned, on_removed, on_died, on_lifted, on_thrown, on_dropped};
     game_actors_poll(&sink, NULL, modrt_frame_no);
     polls++;   /* (list()'s snapshots are of this poll's list from now: snapshots) */
 }
@@ -331,6 +391,9 @@ static lsapi_status queue_write(lsapi_ctx *ctx, lsapi_handle actor, const GameAc
             GameActorWrite *q = &queued[i].w;
             if (w->what & GAME_ACTOR_WRITE_LIFE) q->what |= GAME_ACTOR_WRITE_LIFE, q->life = w->life;
             if (w->what & GAME_ACTOR_WRITE_POS) q->what |= GAME_ACTOR_WRITE_POS, memcpy(q->pos, w->pos, sizeof q->pos);
+            if (w->what & GAME_ACTOR_WRITE_ROT) q->what |= GAME_ACTOR_WRITE_ROT, memcpy(q->rot, w->rot, sizeof q->rot);
+            if (w->what & GAME_ACTOR_WRITE_VEL) q->what |= GAME_ACTOR_WRITE_VEL, memcpy(q->vel, w->vel, sizeof q->vel);
+            if (w->what & GAME_ACTOR_WRITE_SHOWN) q->what |= GAME_ACTOR_WRITE_SHOWN, q->shown = w->shown;
             return LSAPI_OK;
         }
     }
@@ -381,6 +444,57 @@ lsapi_status lsapi_impl_actors_set_position(lsapi_ctx *ctx, lsapi_handle actor, 
     return st;
 }
 
+#define ANGLE_LIMIT 3600.0     /* degrees (the schema's doc) */
+#define VELOCITY_LIMIT 100.0   /* metres a second on each axis */
+
+/* the checks every write but setLife shares: in play, the actor listed and able to take it now; then queued */
+static lsapi_status queue_checked(lsapi_ctx *ctx, lsapi_handle actor, const GameActorWrite *w, bool *out) {
+    *out = false;
+    if (!game_actors_find(actor.id, actor.generation) || !in_play(ctx) ||
+        !game_actor_can_write(actor.id, actor.generation, w->what))
+        return LSAPI_OK;
+    const lsapi_status st = queue_write(ctx, actor, w);
+    *out = st == LSAPI_OK;
+    return st;
+}
+
+lsapi_status lsapi_impl_actors_set_rotation(lsapi_ctx *ctx, lsapi_handle actor, const lsapi_rotation *rotation, bool *out) {
+    *out = false;
+    const double v[3] = {rotation->yaw, rotation->pitch, rotation->roll};
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(v[k]) || fabs(v[k]) > ANGLE_LIMIT) {
+            modrt_message(ctx, "a rotation's angles are finite and within %.0f degrees", ANGLE_LIMIT);
+            return LSAPI_E_ARGUMENT;
+        }
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_ROT;
+    game_rotation_from_angles(v[0], v[1], v[2], w.rot);
+    return queue_checked(ctx, actor, &w, out);
+}
+
+lsapi_status lsapi_impl_actors_set_velocity(lsapi_ctx *ctx, lsapi_handle actor, const lsapi_vec3 *velocity, bool *out) {
+    *out = false;
+    const double v[3] = {velocity->x, velocity->y, velocity->z};
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(v[k]) || fabs(v[k]) > VELOCITY_LIMIT) {
+            modrt_message(ctx, "a velocity is finite and within %.0f m/s on each axis", VELOCITY_LIMIT);
+            return LSAPI_E_ARGUMENT;
+        }
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_VEL;
+    for (int k = 0; k < 3; k++) w.vel[k] = (float)v[k];
+    return queue_checked(ctx, actor, &w, out);
+}
+
+lsapi_status lsapi_impl_actors_set_visible(lsapi_ctx *ctx, lsapi_handle actor, bool visible, bool *out) {
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation, w.what = GAME_ACTOR_WRITE_SHOWN, w.shown = visible ? 1 : 0;
+    return queue_checked(ctx, actor, &w, out);
+}
+
 void modrt_actor_writes_flush(void) {
     static GameActorWrite w[WRITES_FRAME];
     int n = 0;
@@ -388,7 +502,7 @@ void modrt_actor_writes_flush(void) {
         if (!queued[i].mod->stopped && holds(queued[i].mod, LSAPI_PERM_ACTORS_WRITE)) w[n++] = queued[i].w;
     nqueued = 0;
     static int told;
-    if (n && !told++) hos_log_at(MODRT_LOG_INFO, "script runtime: a mod wrote to an actor (life or position): made at the "
+    if (n && !told++) hos_log_at(MODRT_LOG_INFO, "script runtime: a mod wrote to an actor: made at the "
                                  "actor's next update");
     game_actors_writes(w, n);   /* (n 0 with nothing pending: nothing done) */
 }

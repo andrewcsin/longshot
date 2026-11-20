@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "d2dfb7f478efc52e2ce61069993a3769bae9dc06e5e05291e159dcab4b86083c",
+ "schemaSha256": "b2c9a93c5c752a6a61ac5afa5298fb0af08ab3d7401d10f10be6f179f688cc50",
  "version": "0.1",
  "modules": [
   {
@@ -298,7 +298,7 @@
   {
    "name": "actors.write",
    "risk": "high",
-   "told": "Can change the characters and enemies around you: their health, and where they stand",
+   "told": "Can change the characters, enemies and things around you: their health, where they are, which way they face, how they move and whether they are seen",
    "since": "0.1",
    "host": null,
    "system": false
@@ -422,8 +422,16 @@
    "kind": "event"
   },
   {
+   "name": "actors.dropped",
+   "kind": "event"
+  },
+  {
    "name": "actors.info",
    "kind": "function"
+  },
+  {
+   "name": "actors.lifted",
+   "kind": "event"
   },
   {
    "name": "actors.list",
@@ -442,7 +450,23 @@
    "kind": "function"
   },
   {
+   "name": "actors.setRotation",
+   "kind": "function"
+  },
+  {
+   "name": "actors.setVelocity",
+   "kind": "function"
+  },
+  {
+   "name": "actors.setVisible",
+   "kind": "function"
+  },
+  {
    "name": "actors.spawned",
+   "kind": "event"
+  },
+  {
+   "name": "actors.thrown",
    "kind": "event"
   },
   {
@@ -899,6 +923,27 @@
    ]
   },
   {
+   "name": "LiftState",
+   "values": [
+    "free",
+    "lifting",
+    "carried",
+    "puttingDown",
+    "putDown",
+    "thrown",
+    "fell",
+    "puttingAway",
+    "putAway"
+   ]
+  },
+  {
+   "name": "DropKind",
+   "values": [
+    "put",
+    "fell"
+   ]
+  },
+  {
    "name": "SettingSource",
    "values": [
     "player",
@@ -1027,6 +1072,18 @@
     {
      "name": "setPosition",
      "path": "actors.setPosition"
+    },
+    {
+     "name": "setRotation",
+     "path": "actors.setRotation"
+    },
+    {
+     "name": "setVelocity",
+     "path": "actors.setVelocity"
+    },
+    {
+     "name": "setVisible",
+     "path": "actors.setVisible"
     }
    ],
    "dispose": null
@@ -1106,7 +1163,7 @@
      "path": "action.pressed",
      "permission": "none",
      "phase": "acquire",
-     "order": 10,
+     "order": 13,
      "payload": "ActionEvent"
     },
     {
@@ -1114,7 +1171,7 @@
      "path": "action.released",
      "permission": "none",
      "phase": "acquire",
-     "order": 11,
+     "order": 14,
      "payload": "ActionEvent"
     }
    ],
@@ -1156,7 +1213,7 @@
      "path": "pointerCapture.moved",
      "permission": "none",
      "phase": "acquire",
-     "order": 12,
+     "order": 15,
      "payload": "PointerMoved"
     }
    ],
@@ -1348,6 +1405,45 @@
   }
  ],
  "records": [
+  {
+   "name": "Rotation",
+   "options": false,
+   "fields": [
+    {
+     "name": "yaw",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pitch",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "roll",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
   {
    "name": "Vec3",
    "options": false,
@@ -2107,6 +2203,156 @@
        "of": {
         "kind": "int"
        }
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "rotation",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Rotation"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "scale",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "velocity",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "speed",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "onGround",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "bool"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "visible",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "bool"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "lift",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "LiftState"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorLiftEvent",
+   "options": false,
+   "fields": [
+    {
+     "name": "actor",
+     "type": {
+      "kind": "handle",
+      "name": "Actor"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "lift",
+     "type": {
+      "kind": "enum",
+      "name": "LiftState"
+     },
+     "feature": null
+    },
+    {
+     "name": "velocity",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "how",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "DropKind"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
       }
      },
      "feature": null
@@ -4363,7 +4609,7 @@
      "path": "settings.changed",
      "permission": "none",
      "phase": "acquire",
-     "order": 8,
+     "order": 11,
      "payload": "SettingChanged",
      "feature": "settings.changed",
      "scope": "mod",
@@ -4464,7 +4710,7 @@
      "path": "permissions.changed",
      "permission": "none",
      "phase": "acquire",
-     "order": 9,
+     "order": 12,
      "payload": "PermissionChanged",
      "feature": "permissions.changed",
      "scope": "mod",
@@ -4564,7 +4810,7 @@
      "path": "dev.reloading",
      "permission": "none",
      "phase": "acquire",
-     "order": 13,
+     "order": 16,
      "payload": "Reloading",
      "feature": "dev.reloading",
      "scope": "mod",
@@ -5486,6 +5732,161 @@
      "handle": null,
      "method": "Actor",
      "dispose": false
+    },
+    {
+     "name": "setRotation",
+     "path": "actors.setRotation",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.setRotation",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "rotation",
+       "type": {
+        "kind": "record",
+        "name": "Rotation"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Rotation",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "setVelocity",
+     "path": "actors.setVelocity",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.setVelocity",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "velocity",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "setVisible",
+     "path": "actors.setVisible",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.setVisible",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "visible",
+       "type": {
+        "kind": "bool"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
     }
    ],
    "filters": [],
@@ -5522,6 +5923,39 @@
      "feature": "actors.died",
      "scope": "all",
      "filter": "ActorFilter"
+    },
+    {
+     "name": "lifted",
+     "path": "actors.lifted",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 8,
+     "payload": "ActorLiftEvent",
+     "feature": "actors.lifted",
+     "scope": "all",
+     "filter": "ActorFilter"
+    },
+    {
+     "name": "thrown",
+     "path": "actors.thrown",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 9,
+     "payload": "ActorLiftEvent",
+     "feature": "actors.thrown",
+     "scope": "all",
+     "filter": "ActorFilter"
+    },
+    {
+     "name": "dropped",
+     "path": "actors.dropped",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 10,
+     "payload": "ActorLiftEvent",
+     "feature": "actors.dropped",
+     "scope": "all",
+     "filter": "ActorFilter"
     }
    ]
   },
@@ -5540,7 +5974,7 @@
      "path": "lifecycle.stopping",
      "permission": "none",
      "phase": "acquire",
-     "order": 14,
+     "order": 17,
      "payload": "Stopping",
      "feature": "lifecycle.stopping",
      "scope": "mod",

@@ -115,6 +115,23 @@ const PROMPTS = 4;   // (a mod's requests waiting at once: host/modapi/perms.c P
 const KEEP_KEY_BYTES = 256;
 
 /** A member as the messages name it: "longshot/game flags.get()" (the C bindings' words). */
+// (the liftable states, docs/modding/actors.md#lifting-and-throwing)
+const LIFT_STATES = ["free", "lifting", "carried", "puttingDown", "putDown", "thrown", "fell", "puttingAway", "putAway"];
+
+// A rotation as the game keeps it and gives it back (host/game/actors.c game_rotation_from_angles, _to_angles): yaw and
+// roll from -180 up to 180, pitch -90 to 90, through the 3x3 the game holds
+function normalRotation({ yaw, pitch, roll }) {
+  const d = Math.PI / 180, cy = Math.cos(yaw * d), sy = Math.sin(yaw * d), cp = Math.cos(pitch * d),
+    sp = Math.sin(pitch * d), cr = Math.cos(roll * d), sr = Math.sin(roll * d);
+  const m = [cy * cr - sy * sp * sr, -cy * sr - sy * sp * cr, sy * cp, cp * sr, cp * cr, sp,
+    -sy * cr - cy * sp * sr, sy * sr - cy * sp * cr, cy * cp].map(Math.fround);
+  const wrap = (x) => { const r = ((x + 180) % 360 + 360) % 360 - 180; return Object.is(r, -0) ? 0 : r; };
+  const s = Math.max(-1, Math.min(1, m[5]));
+  if (Math.abs(s) > 0.9999)
+    return { yaw: wrap(Math.atan2(-m[6], m[0]) / d), pitch: Math.asin(s) / d, roll: 0 };
+  return { yaw: wrap(Math.atan2(m[2], m[8]) / d), pitch: Math.asin(s) / d, roll: wrap(Math.atan2(m[3], m[4]) / d) };
+}
+
 function memberName(path, suffix) {
   const dot = path.lastIndexOf(".");
   if (HANDLES.has(path.slice(0, dot)))   // (a handle's method: "CameraOverride.setPosition()")
@@ -341,7 +358,7 @@ export class FakeGame {
     this._actorsPlaced = new Map();   // key -> {type, life, maxLife, position}
     this._actorList = [];             // {key, id, generation, type, life, maxLife, position, dead}
     this._actorUses = [];
-    this._actorEvents = { removed: [], spawned: [], died: [] };
+    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [] };
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
     this._actorWrites = [];           // this frame's setLife and setPosition: {handle, life?, position?}
     this._actorWritesMade = [];       // those the actors took: {key, life?, position?}
@@ -553,19 +570,31 @@ export class FakeGame {
   /**
    * Places an actor, or changes one: `key` is the test's own name for it (the game's actor). The next frame's poll
    * sees it, as the game's does: spawned the first frame, died when its life goes from above 0 to 0. `movable: false`
-   * is an actor the game moves another way (no character controller): setPosition answers false for it.
+   * is an actor without a character controller (setPosition, setRotation and setVelocity answer false for it unless it
+   * has `body: true`, a physics object's rigid body). The other fields are what `info()` reads (null: not read, as the
+   * game's): rotation {yaw, pitch, roll}, scale and velocity {x, y, z}, onGround and visible (null: no model:
+   * setVisible answers false), lift (a LiftState, or null when it cannot be lifted; a change fires lifted, thrown or
+   * dropped at the next poll, as the game's state does) and thrownVelocity (what `thrown` carries).
    * @param {string} key
-   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null, movable?: boolean}} actor
+   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null, movable?: boolean,
+   *   body?: boolean, rotation?: {yaw, pitch, roll}|null, scale?: {x, y, z}|null, velocity?: {x, y, z}|null,
+   *   onGround?: boolean|null, visible?: boolean|null, lift?: string|null, thrownVelocity?: {x, y, z}|null}} actor
    */
   setActor(key, actor = {}) {
     const was = this._actorsPlaced.get(key)
-      ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 }, movable: true };
+      ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 }, movable: true, body: false,
+        rotation: { yaw: 0, pitch: 0, roll: 0 }, scale: { x: 1, y: 1, z: 1 }, velocity: null, onGround: null,
+        visible: true, lift: null, thrownVelocity: null };
     const next = { ...was, ...actor };
     if (typeof next.type !== "string")
       throw new Error("setActor: type is the actor's type name, a string");
     for (const k of ["life", "maxLife"])
       if (next[k] !== null && !(Number.isSafeInteger(next[k]) && next[k] >= 0))
         throw new Error(`setActor: ${k} is a whole number of quarter hearts from 0, or null`);
+    if (next.lift !== null && !LIFT_STATES.includes(next.lift))
+      throw new Error(`setActor: lift is one of ${LIFT_STATES.join(", ")}, or null`);
+    if (next.rotation !== null)
+      next.rotation = normalRotation(next.rotation);
     this._actorsPlaced.set(key, next);
     return this;
   }
@@ -1795,14 +1824,21 @@ export class FakeGame {
   // ---- writes to actors (host/modapi/actors.c over host/game/actors.c: made at the actor's next update) ----
 
   _actorWrite(handle, field, value) {
-    const what = memberName(field === "life" ? "actors.setLife" : "actors.setPosition", "()");
+    const what = memberName({ life: "actors.setLife", position: "actors.setPosition", rotation: "actors.setRotation",
+      velocity: "actors.setVelocity", visible: "actors.setVisible" }[field], "()");
     const a = this._actorList.find((x) => x.id === handle.id && x.generation === handle.generation);
+    const axes = (v, limit) => ["x", "y", "z"].every((k) => Number.isFinite(v[k]) && Math.abs(v[k]) <= limit);
     if (field === "life") {
       if (a && a.maxLife !== null && (!Number.isSafeInteger(value) || value < 1 || value > a.maxLife))
         throw new ApiError("ArgumentError", `${what}: an actor's life is 1 to its maxLife (${a.maxLife}), not ${value} `
           + "(0 is not set: a defeat is the game's)");
-    } else if (!["x", "y", "z"].every((k) => Number.isFinite(value[k]) && Math.abs(value[k]) <= 1e6))
+    } else if (field === "position" && !axes(value, 1e6))
       throw new ApiError("ArgumentError", `${what}: a position is finite and within 1000000 m of the origin on each axis`);
+    else if (field === "velocity" && !axes(value, 100))
+      throw new ApiError("ArgumentError", `${what}: a velocity is finite and within 100 m/s on each axis`);
+    else if (field === "rotation" && !["yaw", "pitch", "roll"].every((k) => Number.isFinite(value[k])
+      && Math.abs(value[k]) <= 3600))
+      throw new ApiError("ArgumentError", `${what}: a rotation's angles are finite and within 3600 degrees`);
     if (!a || this._state.mode !== "play")
       return false;
     const placed = this._actorsPlaced.get(a.key);
@@ -1811,7 +1847,14 @@ export class FakeGame {
     if (field === "life" && (a.life === null || a.maxLife === null || a.maxLife < 1 || a.life < 1
       || !this.hasFeature("actors.died") || a.type === "Player"))
       return false;
-    if (field === "position" && placed.movable === false)
+    // (a controller, or a physics object's rigid body: its transform is set whole, with what this poll read)
+    const body = placed.body === true && placed.movable === false;
+    const whole = placed.position !== null && placed.rotation !== null;
+    if ((field === "position" || field === "rotation") && placed.movable === false && !(body && whole))
+      return false;
+    if (field === "velocity" && placed.movable === false && !body)
+      return false;
+    if (field === "visible" && (placed.visible === null || placed.visible === undefined))
       return false;
     let w = this._actorWrites.find((x) => x.key === a.key);
     if (!w) {
@@ -1821,7 +1864,8 @@ export class FakeGame {
       w = { key: a.key };
       this._actorWrites.push(w);
     }
-    w[field] = field === "position" ? { x: value.x, y: value.y, z: value.z } : value;
+    w[field] = field === "position" || field === "velocity" ? { x: value.x, y: value.y, z: value.z }
+      : field === "rotation" ? normalRotation(value) : value;
     return true;
   }
 
@@ -1839,6 +1883,12 @@ export class FakeGame {
         placed.life = Math.min(w.life, placed.maxLife);
       if (w.position !== undefined)
         placed.position = { ...w.position };
+      if (w.rotation !== undefined)
+        placed.rotation = { ...w.rotation };
+      if (w.velocity !== undefined)
+        placed.velocity = { ...w.velocity };
+      if (w.visible !== undefined)
+        placed.visible = w.visible;
       this._actorWritesMade.push(structuredClone(w));
     }
   }
@@ -1846,7 +1896,7 @@ export class FakeGame {
   // ---- actors (host/modapi/actors.c over host/game/actors.c's poll) ----
 
   _actorsPoll() {
-    this._actorEvents = { removed: [], spawned: [], died: [] };
+    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [] };
     const watch = this.granted.has("actors.read") && this.hasFeature("actors") && !this.stopped;
     if (watch !== this.actorsWatched) {
       this.actorsWatched = watch;
@@ -1876,7 +1926,20 @@ export class FakeGame {
     }
     const life = this.hasFeature("actors.died");
     for (const a of this._actorList) {
+      const from = a.lift;
       Object.assign(a, structuredClone(this._actorsPlaced.get(a.key)));
+      // (the liftable's change since the last poll, as host/game/actors.c's note_lift: lifted, thrown, dropped)
+      if (from !== null && from !== undefined && a.lift !== null) {
+        const bound = (x) => ["lifting", "carried", "puttingDown", "puttingAway"].includes(x);
+        const lev = (extra) => ({ ...ev(a), lift: a.lift, velocity: null, how: null,
+          position: a.position ? { ...a.position } : null, ...extra });
+        if (!bound(from) && bound(a.lift))
+          this._actorEvents.lifted.push(lev({}));
+        else if (a.lift === "thrown" && from !== "thrown")
+          this._actorEvents.thrown.push(lev({ velocity: a.thrownVelocity ? { ...a.thrownVelocity } : null }));
+        else if (bound(from) && !bound(a.lift))
+          this._actorEvents.dropped.push(lev({ how: a.lift === "fell" ? "fell" : "put" }));
+      }
       if (!life || a.life === null)
         continue;
       if (a.life > 0)
@@ -1892,7 +1955,10 @@ export class FakeGame {
     const life = this.hasFeature("actors.died");   // (no life component in the build: no life, as the game's)
     return { actor: { $handle: "Actor", id: a.id, generation: a.generation }, key: `${a.id}.${a.generation}`, type: a.type,
       position: a.position ? { ...a.position } : null, life: life ? a.life : null, maxLife: life ? a.maxLife : null,
-      frame: this.frame };
+      rotation: a.rotation ? { ...a.rotation } : null, scale: a.scale ? { ...a.scale } : null,
+      velocity: a.velocity ? { ...a.velocity } : null,
+      speed: a.velocity ? Math.hypot(a.velocity.x, a.velocity.y, a.velocity.z) : null,
+      onGround: a.onGround ?? null, visible: a.visible ?? null, lift: a.lift ?? null, frame: this.frame };
   }
 
   // list(filter): host/modapi/actors.c's query, its checks and its order (the same messages)

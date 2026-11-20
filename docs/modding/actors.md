@@ -1,8 +1,8 @@
 # Actors
 
 The game's live actors (the spec's 9.3): Link, enemies, characters, objects with behaviour. `longshot/actors` gives a
-frozen list of them each frame, a handle per actor, and events when one appears, goes or dies. It needs the permission
-`actors.read` ("Can see the characters and enemies around you").
+frozen list of them each frame, a handle per actor, and events when one appears, goes, dies, or is lifted, thrown or
+dropped. It needs the permission `actors.read` ("Can see the characters and enemies around you").
 
 ```ts
 import { died, list, spawned } from "longshot/actors";
@@ -26,9 +26,8 @@ The [enemy-hud](../../modapi/examples/enemy-hud) example lists the enemies aroun
 | `actor` | the actor's handle (below) |
 | `key` | a text naming this actor, the same in each of its snapshots and events and never another's: to keep things by actor |
 | `type` | the game's own name for it: `Player` for Link, `Enemy_Octorok`, `Npc_Mido`; empty when it could not be read |
-| `position` | where it is, in metres, or null |
-| `life`, `maxLife` | its health and most health in quarter hearts, or null for an actor without health |
 | `frame` | the game frame of the snapshot |
+| the fields below | what the game keeps of it, [each with its unit and how sure it is](#what-an-actor-reads) |
 
 `list(filter?)` gives every live actor in the order they appeared, at most 1,024. The list is made once a frame, at the
 frame's serial point after `update`: what it says is the actors as the game left them at the end of its last frame. A
@@ -55,6 +54,41 @@ Asked again in the same frame with the same fields, `list()` gives the same froz
 a `useGame` reading it in one frame pay for it once. Health is not one of the fields yet:
 filter on `life` in the script, over the few the host kept.
 
+### What an actor reads
+
+Every field is read whole from the game's own memory and checked; one that cannot be read, or that this actor does not
+have, is **null, never 0**. "Sure" says how the field was found: from the game's own code (the event queries that read
+it), and whether a run in the game has confirmed it yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#the-actors-other-fields)).
+
+| Field | Unit | What it is | Null when | Sure |
+|---|---|---|---|---|
+| `position` | metres (`Vec3`) | where it is: the actor's own copy of its place, each frame | not readable | high (Link's tested; the others read the same way) |
+| `life`, `maxLife` | quarter hearts | its health and most health (the life component's, as `QueryActorLife` reads them) | no life component | high |
+| `rotation` | degrees (`Rotation`: `yaw`, `pitch`, `roll`) | which way it faces: made from the 3x3 rotation the game keeps beside its position ([Rotation](#rotation)) | not a rotation (a torn read) | high for the field (`QueryActorGetRotationFromActorLink`, `QueryActorGetForwardDir` read it); a run confirms the angles' signs |
+| `scale` | 1 = its own size (`Vec3`) | its size along its own axes (`ExecuteActorChangeScale`'s field) | not readable | high for the field; read only |
+| `velocity` | metres a second (`Vec3`) | its physics body's linear velocity (`QueryPhysicsGetActorVelocity`'s) | no physics body | medium-high (the field; metres a second is the setters' unit, `...Mps`) |
+| `speed` | metres a second | the length of `velocity` | as `velocity` | as `velocity` |
+| `onGround` | | its character controller stands on the ground (`QueryPhysicsCctIsOnGround`'s) | no character controller | medium |
+| `visible` | | its model is shown (the flag `OneShotSetModelVisible` sets) | no model | medium (other things can hide a model too) |
+| `lift` | `LiftState` | what it is doing as something liftable ([Lifting and throwing](#lifting-and-throwing)) | it cannot be lifted | medium-high (the game's queries name most states) |
+
+Not offered yet, as nothing was found that is common to actors and reliable: an actor's behaviour state or AI node,
+its target, its alertness, who lifted something. The [spin-lift](../../modapi/examples/spin-lift) example turns
+Octoroks to face Link and logs what he lifts and throws.
+
+### Rotation
+
+The game keeps a rotation as a 3x3 matrix; `rotation` is that matrix as three angles in degrees, and `setRotation`
+takes three angles and makes the matrix:
+
+- `yaw` turns it about the world's up axis (y): **0 faces +z, 90 faces +x** (Link's `facing` in `player.state()` uses
+  the same convention). To face a point: `Math.atan2(dx, dz) * 180 / Math.PI`.
+- `pitch` tips its front up (positive) or down, from -90 to 90.
+- `roll` turns it about its own front.
+
+Yaw and roll read from -180 up to 180; straight up or down (pitch ±90) reads with roll 0. Writing yaw 400 reads back as
+40.
+
 ## Handles
 
 An `Actor` is a handle: an object with no data of its own, only methods. `actor.info()` gives its snapshot this frame,
@@ -70,22 +104,52 @@ that takes its place. Handles are not compared with `===` (two snapshots of one 
 | `removed` | an actor is gone: the game deleted it, or stopped updating it for three frames that updated others |
 | `spawned` | an actor appeared: the first frame the game updated it |
 | `died` | an actor's life went from above 0 to 0 (once, until it comes back above 0) |
+| `lifted`, `thrown`, `dropped` | something liftable was picked up, thrown, or left the hand ([below](#lifting-and-throwing)) |
 
-Each payload is `{ actor, key, type, frame }`, and each event takes a filter instead of options:
+The first three carry `{ actor, key, type, frame }`, and every event takes a filter instead of options:
 `spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only, `died.on(fn, { key })` for one actor (every
-field given must hold). They fire in that order, after the items' events, once the frame's list is whole: a listener
+field given must hold). They fire in the table's order, after the items' events, once the frame's list is whole: a listener
 calling `list()` sees it all. When a mod starts listening, the actors already there are not told again; `list()` has
 them. Another actor in a gone one's place (a respawned enemy, or one whose type could not be read at first) is a new
 actor: `removed` for the old one, `spawned` for it, with a new key.
 
 **How the game shows its actors** ([docs/dev/reference/actors.md](../dev/reference/actors.md)): Longshot sees each actor the game updates in a
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
-a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run.
+a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run. A bomb
+put back in the bag is not deleted: the game hides it and keeps it to use again. While it is still updated it stays the
+same actor (`visible` false, `lift` `putAway`); once it is not, it is removed, and the next bomb out of it may be a new
+actor at the same place in memory, which gets a new key.
+
+## Lifting and throwing
+
+Pots, rocks, bombs and the like have a **liftable** component, and `lift` is its state:
+
+| `lift` | |
+|---|---|
+| `free` | on its own (also while the component is not active) |
+| `lifting`, `carried` | being lifted, held up |
+| `puttingDown`, `putDown` | being put down, just put down |
+| `thrown` | thrown, in the air |
+| `fell` | dropped by the game from the hand: a bomb that went off while held, a hit |
+| `puttingAway`, `putAway` | being put away, put away (a bomb back in the bag) |
+
+The events are that state's changes, seen once a frame at the serial point:
+
+| Event | When | Also carries |
+|---|---|---|
+| `lifted` | it is bound to its lifter (`lifting`, `carried`, or being put down or away) and was not | `lift`, `position` |
+| `thrown` | it is `thrown` and was not | `velocity`: the one the game threw it with, in metres a second (null when unread) |
+| `dropped` | it was bound and is neither bound nor `thrown` now | `how`: `"put"` (put down or away) or `"fell"` (dropped by the game) |
+
+A change that comes and goes within one frame is not seen. **Who** lifted it is not read yet (the liftable keeps a link
+to its lifter that Longshot does not follow); in practice it is Link. Bombs: whether one is lit and the time left on its
+fuse are not offered yet (they live in the bomb's own behaviour, not found as a field: [docs/dev/reference/actors.md](../dev/reference/actors.md#bombs)).
 
 ## Writes
 
-With the permission `actors.write` ("Can change the characters and enemies around you: their health, and where they
-stand", a high-risk one the player is asked about in words), a mod sets an actor's health or moves it:
+With the permission `actors.write` ("Can change the characters, enemies and things around you: their health, where they
+are, which way they face, how they move and whether they are seen", a high-risk one the player is asked about in words),
+a mod changes an actor, always **through the game's own setter** for that thing, never by writing its memory:
 
 ```ts
 import { died, list, setLife } from "longshot/actors";
@@ -96,18 +160,29 @@ died.on((e) => {                                         // a defeated enemy's k
 });
 ```
 
-| Method | What it does | False when |
-|---|---|---|
-| `actor.setLife(life)` | sets its health, 1 to its `maxLife` (0, more, or a fraction: ArgumentError, never clamped) | not in play; the actor is gone, has no health, was defeated (its life is 0), or is Link (his is `player.set`'s) |
-| `actor.setPosition(position)` | moves it, as the game's own events move a character (its character controller is put at the point; where it stands then is the game's) | not in play; the actor is gone, or the game moves it another way (no character controller: many enemies and objects) |
+| Method | What it does (the game's way) | Refused (ArgumentError) | False when (besides not in play, or the actor gone) |
+|---|---|---|---|
+| `actor.setLife(life)` | sets its health, 1 to its `maxLife`, with a compare-and-swap as the game's own writes of it | 0, more than `maxLife`, a fraction (never clamped) | no health, defeated (life 0), or Link (his is `player.set`'s) |
+| `actor.setPosition(position)` | moves it: a character's controller is put at the point (`OneShotPhysicsCctChangePosition`'s method); a physics object's rigid body gets its transform (`OneShotPhysicsRigidBodyChangePositionAndRotation`'s setter) with the rotation it has | not finite, or beyond 1,000 km | neither a character controller nor a rigid body |
+| `actor.setRotation({ yaw, pitch, roll })` | turns it: a character's controller takes the rotation (`OneShotCctChangeRotation`'s method), a physics object's rigid body its transform with the position it has. Its own behaviour may turn it again (an enemy facing Link): one turn, not a lock | not finite, beyond 3,600 degrees, a field left out | neither |
+| `actor.setVelocity({ x, y, z })` | metres a second: a character's controller takes it as its velocity (what `ExecutePhysicsCctSetLinearVelocityMps` calls, every frame it runs: a character's own behaviour sets its own again, so a write moves it for a moment); a physics object's rigid body as its linear velocity (`OneShotPhysicsRigidBodySetVelocityMps`'s setter: the game then flies it) | not finite, beyond 100 m/s on an axis | neither |
+| `actor.setVisible(visible)` | shows or hides its model, as `OneShotSetModelVisible` does; a hidden actor still hits and can be hit, and the game's own events may show it again | not a bool | no model |
 
-Both are also the module's functions (`setLife(actor, life)`, `setPosition(actor, position)`), and both answer at the
-call whether the write is taken. **A write is never made at the call**: the game updates each actor on its own threads,
-so the write waits for the actor's next update and is made there, on the game's thread for that actor, before that
-update's hits (a hit in the same frame lowers the new health). `info()` and `list()` show it from the frame after. A
-later write to the same actor in a frame wins; a write its actor does not take within three frames (frozen out of range,
-or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The [pack-heal](../../modapi/examples/pack-heal)
-example heals an enemy's kin when one is defeated.
+All are also the module's functions (`setLife(actor, life)` and so on), and all answer at the call whether the write is
+taken. **A write is never made at the call**: the game updates each actor on its own threads, so the write waits for the
+actor's next update and is made there, on the game's thread for that actor, before that update's hits (a hit in the same
+frame lowers the new health). `info()` and `list()` show it from the frame after. A later write to the same field of an
+actor in a frame wins (writes of other fields are made together); a write its actor does not take within three frames
+(frozen out of range, or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The
+[pack-heal](../../modapi/examples/pack-heal) example heals an enemy's kin when one is defeated; the
+[spin-lift](../../modapi/examples/spin-lift) one turns Octoroks and makes throws fly higher.
+
+**Link** is an actor too (`list({ type: "Player" })`): `setPosition`, `setRotation` and `setVelocity` work on him as on
+any character, under `actors.write`; `player.set` stays the writes of his flags (life, rupees, under `state.write`).
+His own controls set his facing and velocity every frame, so a write to them lasts a moment at most.
+
+**Scale** is read only: the game's own scale change tells each of the actor's components of it, one by one, and doing
+that from outside the game's events was not shown safe.
 
 **Spawning** (`actors.spawn`) is not offered: the game's own way of creating an actor from code was found, but it is
 asynchronous, keeps records the caller must own and release across frames, and its safety from Longshot's frame point is
@@ -115,16 +190,21 @@ not shown ([docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)).
 
 ## Testing
 
-The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position, movable })` (the
-key is the test's own name for it; `movable: false` is an actor without a character controller, which `setPosition`
-answers false for), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the game, a placed
+The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position, movable, body,
+rotation, scale, velocity, onGround, visible, lift, thrownVelocity })` (the key is the test's own name for it; `movable:
+false` is an actor without a character controller, and with `body: true` a physics object with a rigid body: the
+writes answer false for one with neither; `visible: null` is one without a model; a change of `lift` fires `lifted`,
+`thrown` or `dropped` at the next poll, `thrown` carrying `thrownVelocity`), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the game, a placed
 actor is spawned at the next frame's serial point, after `update`, so a HUD reading `list()` at `update` shows it a
 frame later. A write a mod makes is applied after the frame's update listeners, as the game makes it at the actor's next
-update: the next frame's `list()` shows it, and `game.actorWrites` lists those made (`{ key, life?, position? }`).
+update: the next frame's `list()` shows it, and `game.actorWrites` lists those made (`{ key, life?, position?, rotation?,
+velocity?, visible? }`).
 
 ## Not yet
 
 - **Spawning and removing actors** (the spec's 18): [above](#writes).
+- **Bombs**: lit, the fuse's time left, lighting one: [Lifting and throwing](#lifting-and-throwing).
+- **Who lifted something**, an actor's behaviour state, target and alertness: [What an actor reads](#what-an-actor-reads).
 - **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
   each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
 - **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with

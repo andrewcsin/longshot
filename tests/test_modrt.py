@@ -1903,6 +1903,31 @@ def check_perms(exe, tmp, c):
     c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
 
 
+# ---- dev mode's Shift+F8: the dev overlay's reload of every folder mod, never a mod's F8 (host/modapi/input.c) ----
+
+F8_MAIN = r"""
+import { action } from "longshot/input";
+import log from "longshot/log";
+const open = action("open");
+open.pressed.on((e) => log.info("pressed " + e.frame));
+"""
+
+
+def check_dev_shift_f8(exe, tmp, c):
+    """An action on F8 (the built-in mod inspector's key) is held by plain F8; in dev mode not while Shift is, since
+    Shift+F8 is the dev overlay's reload of every folder mod (the inspector once took all of F8 from the overlay)"""
+    mods, cache = tmp / "mods", tmp / "game" / "modcache"
+    cache.parent.mkdir(parents=True)
+    f8 = write_mod(mods / "local" / "f8", F8_MAIN, {"id": "local/f8", "permissions": ["input.read"], "settings": [
+        {"id": "open", "type": "keybind", "label": "Open", "default": "F8"}]}, imports=False)
+    boot = ["found %s local/f8 0" % f8, 'listed local/f8 1 - ["input.read"]', "resolve %s" % cache, "start", "frames 2"]
+    keys = ["keys F8", "frames 1", "keys", "frames 1", "keys Shift F8", "frames 1", "keys", "frames 1"]
+    dev = mod_lines(drive(exe, boot + keys, env={"HOS_MODS_DEV": "1"}), "local/f8")
+    c.eq("dev mode: plain F8 presses an action on F8, Shift+F8 does not (the dev overlay's)", dev, ["pressed 3"])
+    plain = mod_lines(drive(exe, boot + keys, env={"HOS_MODS_DEV": "0"}), "local/f8")
+    c.eq("without dev mode Shift+F8 is a mod's F8 as any key is", plain, ["pressed 3", "pressed 5"])
+
+
 # ---- the Mods tab's switch while the game runs (host/modapi/loader.c "switched while the game runs"; spec 7.6) ----
 # A script mod with nothing a start makes is live: off stops it at once (lifecycle.stopping first, the mods that need it
 # before it), on starts it as at the start; a mod with files, and one it needs, waits for the next start.
@@ -2372,7 +2397,8 @@ def main():
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches, check_system, check_unsafe, check_audio):
+                      check_switches, check_system, check_unsafe, check_audio,
+                      check_dev_shift_f8):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

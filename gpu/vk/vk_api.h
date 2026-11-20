@@ -390,7 +390,7 @@ typedef struct MkwVkHost {
        The game's permission prompt: mod_prompt 1 while one waits (the menu opens on it, above everything), mod_prompt_answer
        the player's answer to the prompt of that serial (MkwVkModPrompt.serial; 1 allow), which the host ignores when that
        prompt is not the one waiting any more (it went, with its mod, between the drawing and the answer). The dev overlay: mod_dev, running mod k's numbers (1; 0 past the end; -1 when dev
-       mode is off), mod_reload a reload of running mod k asked for (k < 0: of every
+       mode is off; k -1: 1 while the built-in mod inspector holds plain F8, out unused), mod_reload a reload of running mod k asked for (k < 0: of every
        folder mod dev mode watches, running or not). Every string the host's until the next call of the same
        function, on the menu's thread */
     int (*mod_page)(int i, struct MkwVkModPage *out);

@@ -56,9 +56,9 @@ def source_checks():
     # (with no mod running, the switches are still looked at: a mod turned on starts)
     check(update.index("switch_frame();") < update.index("lsapi_fire_game_update(&frame_payload);"),
           "host/modapi/loader.c on_update: with no mod running, a mod turned on in the Mods tab never starts")
-    # (the schema's orders say the same: settings 8, permissions 9 (after items' 3 and 4 and the actors' 5 to 7), dev 13
-    #  (after input's 10 to 12), lifecycle 14: docs/modding/api-schema.md's frame order)
-    for name, order in (("settings", 8), ("permissions", 9), ("dev", 13), ("lifecycle", 14)):
+    # (the schema's orders say the same: settings 11, permissions 12 (after items' 3 and 4 and the actors' 5 to 10), dev 16
+    #  (after input's 13 to 15), lifecycle 17: docs/modding/api-schema.md's frame order)
+    for name, order in (("settings", 11), ("permissions", 12), ("dev", 16), ("lifecycle", 17)):
         toml = read("modapi/schema/%s.toml" % name)
         check(re.search(r"order = %d\s*\nscope = \"mod\"" % order, toml),
               "modapi/schema/%s.toml: its event is not order %d, scope mod" % (name, order))
@@ -78,6 +78,11 @@ def source_checks():
     in_order(frame, ["modrt_rows_restart(due[i])", "lsapi_fire_dev_reloading(&m->api, &e);", "modrt_writes_drop(m->id);",
                      "take_kept(m);"],
              "host/modapi/dev.c modrt_dev_frame: a stopped mod is not started again, or a reloading listener's writes stay")
+    # (the built-in mod inspector on F8 takes plain F8 from the dev overlay, never Shift+F8, its reload of every folder mod)
+    devk = srccut.block(dev, "int modrt_dev(int k, MkwVkModDev *out) {", "host/modapi/dev.c")
+    in_order(devk, ["if (!modrt_dev_mode()) return -1;", "if (k < 0) return __atomic_load_n(&inspector_f8",
+                    "modrt_stats(k, id"],
+             "host/modapi/dev.c modrt_dev: with the inspector on F8 the overlay is not told so (k -1), or loses dev mode")
     gone = srccut.block(loader, "static void on_gone(const ModRt *m) {", "host/modapi/loader.c")
     check("if (!modrt_dev_mode()) modrt_dev_watch(" in gone, "host/modapi/loader.c: a stopped mod is not kept watched in dev mode")
     start = srccut.block(loader, "static int start_pending(void) {", "host/modapi/loader.c")
@@ -85,6 +90,14 @@ def source_checks():
              "host/modapi/loader.c start_pending: a mod does not start with the grants of now")
 
     menu = read("gpu/vk/vk_menu.cpp")
+    overlay = srccut.block(menu, "void dev_overlay_tick() {", "gpu/vk/vk_menu.cpp")
+    in_order(overlay, ["const bool inspector = host->mod_dev(-1, nullptr) == 1;", "host->take_key_press(VK_F8)",
+                       "GetAsyncKeyState(VK_SHIFT)", "host->mod_reload(-1);", "if (!inspector) dev_overlay = !dev_overlay"],
+             "gpu/vk/vk_menu.cpp dev_overlay_tick: Shift+F8 does not reload every folder mod while the inspector has F8")
+    inp = read("host/modapi/input.c")
+    check('!strcmp(key, "F8") && modrt_dev_mode() && modrt_game_key_down("Shift") > 0' in inp and
+          "&& !dev_shift_f8(a->key);" in inp,
+          "host/modapi/input.c: in dev mode an action on F8 is held by Shift+F8, the dev overlay's")
     draw = srccut.block(menu, "void draw_menu(ui::Ctx& c) {", "gpu/vk/vk_menu.cpp")
     check("if (page == 6) draw_prompt(k);" in draw, "gpu/vk/vk_menu.cpp: the permission prompt is not drawn first")
     record = srccut.block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {",

@@ -22,6 +22,10 @@ running:
   performance summary's curl to the stamp's perf_reports= address only, a plain file under 1 MiB, one at a time; a file
   saved in the player's Downloads folder (user-dirs.dirs' or ~/Downloads) under a name of Longshot's only, never over a
   link, the folder opened after, one every 2 s; the names and the user-dirs.dirs reading themselves;
+- the Windows broker's messages, which name a file instead of handing it beside the message (host/broker_windows.c,
+  shared code here): a path payload taken (empty, a NUL, too long refused); a download's request put and taken back (show,
+  the name, the path), a name not Longshot's refused on both sides, a show past 1, a name's length past the payload, no
+  path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
 - MkwVkHost's version 36: the broker's three functions last, in the struct and in host/rx_backend.c's table;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
@@ -497,7 +501,59 @@ static void downloads_text(void) {
                           broker_perf_allowed(0, 10, 1, 0, 0) == BROKER_E_POLICY);
 }
 
+static void windows_messages(void) {
+    char path[64], name[BROKER_DOWNLOAD_NAME_MAX + 1], longp[BROKER_URL_MAX + 2];
+    const uint8_t p1[] = "C:\\Users\\p\\x.json";
+    CHECK("win path taken", broker_win_path_take(p1, sizeof p1 - 1, path, sizeof path) && !strcmp(path, (const char *)p1));
+    CHECK("win path empty", !broker_win_path_take(p1, 0, path, sizeof path));
+    CHECK("win path with a NUL", !broker_win_path_take((const uint8_t *)"a\0b", 3, path, sizeof path));
+    CHECK("win path too long for its buffer", !broker_win_path_take(p1, sizeof p1 - 1, path, 8));
+    static uint8_t req[BROKER_PAYLOAD_MAX + 64];
+    const char *tmp = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\temp\\longshot-download-1-1.tmp";
+    const size_t n = broker_win_download_put(req, sizeof req, 1, "longshot-pipelines-2026-11-20.zip", tmp);
+    CHECK("win download put", n == 2 + 33 + strlen(tmp) && req[0] == 1 && req[1] == 33);
+    int show = -1;
+    CHECK("win download taken back", broker_win_download_take(req, n, &show, name, sizeof name, path, sizeof path) == BROKER_E_FRAME);
+    char wide[512];
+    CHECK("win download taken back whole", broker_win_download_take(req, n, &show, name, sizeof name, wide, sizeof wide) == BROKER_OK &&
+                                               show == 1 && !strcmp(name, "longshot-pipelines-2026-11-20.zip") && !strcmp(wide, tmp));
+    CHECK("win download put: a name not Longshot's", !broker_win_download_put(req, sizeof req, 0, "evil.exe", tmp) &&
+                                                         !broker_win_download_put(req, sizeof req, 0, "longshot-..\\x.zip", tmp));
+    CHECK("win download put: no path", !broker_win_download_put(req, sizeof req, 0, "longshot-a.zip", ""));
+    memset(longp, 'a', sizeof longp - 1), longp[sizeof longp - 1] = 0;
+    CHECK("win download put: a path past BROKER_URL_MAX", !broker_win_download_put(req, sizeof req, 0, "longshot-a.zip", longp));
+    CHECK("win download put: no room", !broker_win_download_put(req, 20, 0, "longshot-a.zip", tmp));
+    uint8_t bad[80];
+    size_t k = broker_win_download_put(bad, sizeof bad, 0, "longshot-a.zip", "C:\\t.tmp");
+    bad[0] = 2;
+    CHECK("win download take: show past 1", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
+    bad[0] = 0, bad[1] = 200;
+    CHECK("win download take: a name's length past the payload",
+          broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
+    bad[1] = 14;
+    CHECK("win download take: no path", broker_win_download_take(bad, 2 + 14, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
+    bad[k - 2] = 0;
+    CHECK("win download take: a NUL in the path", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
+    bad[k - 2] = 'm', memcpy(bad + 2, "longshot-a.exe", 14);
+    CHECK("win download take: a name not Longshot's is policy", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) ==
+                                                                   BROKER_E_POLICY);
+    CHECK("win download take: short", broker_win_download_take(bad, 2, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
+    uint8_t back[600];
+    int where = -1;
+    const size_t m = broker_download_reply_put(back, sizeof back, 1, "C:\\Users\\p");
+    CHECK("download reply put and taken", m == 2 + 10 && broker_download_reply_take(back, m, &where, wide, sizeof wide) && where == 1 &&
+                                              !strcmp(wide, "C:\\Users\\p"));
+    CHECK("download reply: no folder", !broker_download_reply_put(back, sizeof back, 0, "") && !broker_download_reply_take(back, 2, &where, wide, sizeof wide));
+    back[1] = 1;
+    CHECK("download reply: its second byte is 0", !broker_download_reply_take(back, m, &where, wide, sizeof wide));
+    back[1] = 0, back[0] = 7;
+    CHECK("download reply: where is 0 or 1", !broker_download_reply_take(back, m, &where, wide, sizeof wide));
+    back[0] = 0;
+    CHECK("download reply: the folder past the buffer", !broker_download_reply_take(back, m, &where, wide, 5));
+}
+
 int main(int argc, char **argv) {
+    windows_messages();
     framing();
     socketpair_frames();
     json();

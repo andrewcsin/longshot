@@ -391,16 +391,15 @@ void share_pipeline_list() {
     const char* sep = "/";
 #endif
     // (a run the sandbox confines: the broker saves it in Downloads and opens the folder; -1 when no broker serves the game)
+    // (both systems: Linux's broker takes the bytes as a memory file, Windows' as a file of the game's own temp folder)
     int brokered = -1;
     bool written = false;
-#ifndef _WIN32
     if (host && host->version >= 36 && host->broker_save_download && host->broker_open) {
         char d[4096] = "";
         int wh = 0;
         brokered = host->broker_save_download(name.c_str(), zip.data(), zip.size(), env_on("HOS_HEADLESS") ? 0 : 1, d, sizeof d, &wh);
         if (brokered >= 0) dir = d, written = brokered == 1 && d[0], where = wh ? "your home folder" : "";
     }
-#endif
     if (brokered < 0) dir = share_downloads(&where);
     if (dir.empty()) dir = game_folder(), where = "the game folder";   // (the broker found no folder: said as not written there)
     const std::string path = dir + (dir.back() == '/' || dir.back() == '\\' ? "" : sep) + name;
@@ -436,14 +435,13 @@ void share_pipeline_list() {
 #endif
             const bool copied = share_clipboard(lines);
 #ifdef _WIN32
-            (void)brokered;
-            share_open(path, true);
-            const bool opened = share_open(ps::kIssueUrl);
+            (void)dir;
+            if (brokered < 0) share_open(path, true);   // (the broker opened the folder it saved in)
 #else
             (void)path;
-            if (brokered < 0) share_open(dir);   // (the broker opened the folder it saved in)
-            const bool opened = brokered < 0 ? share_open(ps::kIssueUrl) : host->broker_open(ps::kIssueUrl) == 1;
+            if (brokered < 0) share_open(dir);
 #endif
+            const bool opened = brokered < 0 ? share_open(ps::kIssueUrl) : host->broker_open(ps::kIssueUrl) == 1;
 #ifdef _WIN32
             if (com) co_uninit();
 #endif

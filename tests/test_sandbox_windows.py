@@ -432,7 +432,23 @@ def test_source():
     opened = block(broker, "static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {")
     check(opened.index("ImpersonateNamedPipeClient(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
           "ExitProcess" in opened, "the crash report is opened as the client, and the broker reverts at once")
-    check(broker.count("ImpersonateNamedPipeClient(") == 1, "impersonation for the crash report alone")
+    check(broker.count("ImpersonateNamedPipeClient(") == 1, "impersonation in one place, open_as_client")
+    named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
+    check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
+          "a file a client names (a crash report, a summary, a download) is opened as the client, a plain file on a disk")
+    perf = block(broker, "static int perf_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out) {")
+    check("client_file(" in perf and "perf_reports)" in perf and "--proto =https" in perf and "--disable" in perf and
+          "--location" not in perf and "broker_perf_allowed(" in perf,
+          "a performance summary goes to the stamp's perf_reports= address, https only, no redirect, within its limits")
+    save = block(broker, "static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {")
+    check("broker_win_download_take(" in save and "client_file(" in save and "CREATE_NEW" in save and
+          "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
+          save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,
+          "a download: a name of Longshot's, read as the client, <name>.new made fresh (never through a link), renamed over")
+    client = block(broker, "int hos_broker_perf_send(const char *path) {")
+    check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
+    dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")
+    check("HOS_BROKER_NOT_ON_WINDOWS" in dbus and "-1" not in dbus, "the session bus's filter: not on Windows, never 'no broker'")
     instance = block(broker, "static HANDLE new_instance(int first) {")
     check("FILE_FLAG_FIRST_PIPE_INSTANCE" in instance and "PIPE_REJECT_REMOTE_CLIENTS" in instance and "&pipe_sa" in instance,
           "the broker's pipe: the first instance, local only, its own DACL")

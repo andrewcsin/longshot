@@ -1,18 +1,19 @@
 """The recordings' copies kept by control memory block in flat arrays (host/nvn_native.c) are released as the linked
 lists they replaced released them, and the bucket code's own checks hold.
 
-copy_track, release_copies, sweep_overwritten_copies, copy_retire and rec_keep as host/nvn_native.c has them (cut out of
-the source with tests/srccut.py), with the dead copies' list, free_dead_copies and dead_copy_add cut from it too, against
-the linked-list versions as they were (copied below: the buckets' nodes, release_copies, the sweep's walk and
-EndRecording's insertion), both driven by the same deterministic run of operations (each random draw a statement of its
-own, so both programs draw the same): copies tracked in a few blocks (up to hundreds a bucket), in many, and with no
-control memory; marked copies whose mark lies past the guest window or across its end; releases of a chunk, of a
-block, of ranges across blocks, unaligned, empty and over 4 GiB (every bucket); sweeps with marks kept, overwritten and
-out of the window's reach; dead copies freed as the replay moves on. The same handles leave the set in the same order,
-the same blocks go back to the pool in the same order, and the counts of live and dead copies and their bytes agree at
-every step; at the end every copy with control memory is released in the same order. The stand-ins check each copy on
-its way: a handle leaves the set only once, only while it is in it, and only with its prefix's magic cleared; a copy
-goes back to the pool once, and never while it is still a handle. The copies are an array of copy_prefix rows.
+copy_track, release_range, release_copies (of every recording made so far), sweep_overwritten_copies, copy_retire and
+rec_keep as host/nvn_native.c has them (cut out of the source with tests/srccut.py), with the dead copies' list,
+free_dead_copies and dead_copy_add cut from it too, against the linked-list versions as they were (copied below: the
+buckets' nodes, release_copies, the sweep's walk and EndRecording's insertion), both driven by the same deterministic
+run of operations (each random draw a statement of its own, so both programs draw the same): copies tracked in a few
+blocks (up to hundreds a bucket), in many, and with no control memory; marked copies whose mark lies past the guest
+window or across its end; releases of a chunk, of a block, of ranges across blocks, unaligned, empty and over 4 GiB
+(every bucket); sweeps with marks kept, overwritten and out of the window's reach; dead copies freed as the replay moves
+on. The same handles leave the set in the same order, the same blocks go back to the pool in the same order, and the
+counts of live and dead copies and their bytes agree at every step; at the end every copy with control memory is
+released in the same order. The stand-ins check each copy on its way: a handle leaves the set only once, only while it
+is in it, and only with its prefix's magic cleared; a copy goes back to the pool once, and never while it is still a
+handle. The copies are an array of copy_prefix rows.
 
 The flat version alone also checks: rec_buckets is never read without copy_lock (release_copies before the first
 recording included); its counters (rec_room: every bucket's room, rec_grown, rec_moved) match the buckets; a release's
@@ -130,6 +131,7 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
     ncopies++;
 }
 static void buckets_make(void) { rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets); }
+#define RELEASE(lo, hi) release_copies(lo, hi)
 """
 
 # (the reference's own glue: no directed checks)
@@ -145,6 +147,7 @@ static long unlocked_reads;
 static rec_list **buckets_at(void) { if (!copy_lock) unlocked_reads++; return &rec_buckets_v; }
 #define rec_buckets (*buckets_at())
 static size_t rec_room, rec_grown, rec_moved;
+#define RELEASE(lo, hi) release_copies(lo, hi, ~0ull)   /* (every recording made so far: the release at the call) */
 """
 
 # (after it: the directed checks, the flat version's only)
@@ -168,6 +171,10 @@ typedef struct { uint64_t ctl, ctl_size, ctl_used; } nvn_cmd;
 #define CB(p) ((nvn_cmd *)(p))
 #define P(i) ((void *)(uintptr_t)c->x[i])
 #define U64(i) (c->x[i])
+/* (HOS_NVN_COPY_LOCK_ONCE off: the release at the call, which this checks; tests/test_nvn_copy_lock_once.py the other) */
+static int copy_lock_once(void) { return 0; }
+typedef struct { uint64_t rel_lo, rel_hi, rel_born; } cmd_rec;
+static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; abort(); }
 @ADD_CONTROL@
 static void check(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAIL: %s\n", what); exit(5); } }
 static uint8_t *track_at(uint64_t ctl, int mark) {
@@ -236,7 +243,7 @@ static int directed(const char *mode) {
     /* a release's ticket: held submits pushed by a flush between its two reads still counted */
     uint8_t *z = track_at(0x50000, 0);
     pushed = 10, held = 3, replayed = 0, flush_armed = 1;
-    release_copies(0x50000, 0x50040);
+    RELEASE(0x50000, 0x50040);
     const dead_copy *dz = dead_of(z);
     check(dz && dz->after >= 13, "a release's ticket counts the held submits a flush pushed between its reads");
     /* a sweep's ticket, the same */
@@ -393,7 +400,7 @@ static void release(int shape) {
         const uint64_t n = 1 + rnd() % 16;
         hi = lo + 64 * n;
     }
-    release_copies(lo, hi);
+    RELEASE(lo, hi);
 }
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
@@ -401,7 +408,7 @@ int main(int argc, char **argv) {
     guest = (uint8_t *)calloc(1, WINDOW);
     if (!guest) die("guest window");
     if (argv[1][0] < '0' || argv[1][0] > '9') {   /* (a directed check, the flat version's) */
-        if (!strcmp(argv[1], "checks")) release_copies(0, 64);   /* (before the first recording) */
+        if (!strcmp(argv[1], "checks")) RELEASE(0, 64);   /* (before the first recording) */
         buckets_make();
         const int r = directed(argv[1]);
         flat_checks(0);
@@ -434,7 +441,7 @@ int main(int argc, char **argv) {
         }
         fprintf(out, "= %zu %zu %lld\n", ncopies, ndead, (long long)copy_bytes);
     }
-    release_copies(0, ~0ull);   /* (every copy with control memory, in the buckets' order) */
+    RELEASE(0, ~0ull);   /* (every copy with control memory, in the buckets' order) */
     replayed = pushed + held;
     AcquireSRWLockExclusive(&copy_lock);
     free_dead_copies();
@@ -521,8 +528,9 @@ def sources(nvn):
         block(nvn, "static void dead_copy_add("),
     ])
     types = "\n".join([
-        line(nvn, "typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;"),
+        line(nvn, "typedef struct { uint64_t ctl; uint8_t *copy; uint64_t born; int marked; } rec_ent;"),
         line(nvn, "typedef struct { rec_ent *e; uint32_t n, cap; } rec_list;"),
+        line(nvn, "static uint64_t rec_born;"),
     ])
     new = "\n".join([
         types,
@@ -530,7 +538,8 @@ def sources(nvn):
         block(nvn, "static void copy_retire("),
         block(nvn, "static void copy_track("),
         block(nvn, "static void rec_keep("),
-        block(nvn, "static void release_copies("),
+        block(nvn, "static void release_range("),
+        block(nvn, "static void release_copies(uint64_t lo, uint64_t hi, uint64_t born) {"),
         block(nvn, "static size_t sweep_overwritten_copies("),
         NEW_POST.replace("@ADD_CONTROL@", block(nvn, "NV(nvnCommandBufferAddControlMemory)")),
     ])
@@ -541,7 +550,7 @@ def sources(nvn):
 def make_source(nvn):
     """rec_buckets_make's run as a fixture source"""
     return MAKE.replace("@MAKE_SHARED@", "\n".join([
-        line(nvn, "typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;"),
+        line(nvn, "typedef struct { uint64_t ctl; uint8_t *copy; uint64_t born; int marked; } rec_ent;"),
         line(nvn, "typedef struct { rec_ent *e; uint32_t n, cap; } rec_list;"),
         line(nvn, "#define REC_BUCKETS "),
         line(nvn, "static rec_list *rec_buckets;"),

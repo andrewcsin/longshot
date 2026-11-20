@@ -2,7 +2,8 @@
 
 Run python -I -B tests/test_recording_log_handoff.py [--cc <C compiler>] (default: tests/compiler_command.py's
 fixture_compiler: $CC, else on Windows LONGSHOT_MINGW's clang, else clang, gcc or cc). The fixture compiles the
-publication section of EndRecording and holds its log call until the parent replies.
+publication section of EndRecording and holds its log call until the parent replies. A release of control memory put
+off to the recording (HOS_NVN_COPY_LOCK_ONCE) is made inside that section, with copy_lock held, once.
 """
 import argparse
 from pathlib import Path
@@ -30,6 +31,15 @@ static size_t ncopies, npins, rec_room, rec_grown, rec_moved;
 static long long copy_bytes, seg_count, seg_bytes;
 static int copy_lock, core, away_calls, back_calls, debug_sweep;
 static void copy_track(uint64_t ctl, uint8_t *copy, int marked) { (void)ctl, (void)copy, (void)marked; if (!copy_lock) abort(); ncopies++; }
+/* (HOS_NVN_COPY_LOCK_ONCE: control memory added before the recording, its old recordings let go in this section) */
+typedef struct { uint64_t rel_lo, rel_hi, rel_born; } cmd_rec;
+static int released;
+static void free_dead_copies(void) { if (!copy_lock) abort(); }
+static void release_range(uint64_t lo, uint64_t hi, uint64_t born, uint64_t after) {
+    (void)born, (void)after;
+    if (!copy_lock || lo != 0x10000 || hi != 0x20000) abort();
+    released++;
+}
 static void live_handle_add(uint64_t h) { (void)h; }
 static size_t sweep_overwritten_copies(void) { return debug_sweep ? 3 : 0; }
 #define HOS_LOG_DEBUG 0
@@ -50,10 +60,14 @@ static void hos_log(const char *fmt, ...) {
     fflush(stdout);
     if (getchar() == EOF) abort();
 }
-static void publish(uint8_t *copy) {
+static void publish(uint8_t *copy, int wait) {
     const uint64_t ctl = 0;
     const int marked = 0;
+    cmd_rec rec = {wait ? 0x10000 : 0, wait ? 0x20000 : 0, 0}, *r = &rec;
+    const int waiting = r->rel_hi > r->rel_lo;
+    const uint64_t after = 0;
     /* PUBLISH */
+    if (r->rel_hi > r->rel_lo) abort();   /* (the release made, the range no longer waits) */
 }
 int main(int argc, char **argv) {
     if (argc != 3) return 1;
@@ -62,11 +76,11 @@ int main(int argc, char **argv) {
     const int limit = debug_sweep ? SWEEP_EVERY : 50000;
     uint8_t node = 0;
     for (int i = 1; i <= limit; i++) {
-        publish(&node);
+        publish(&node, i % 3 == 0);
         if (core != atoi(argv[1]) || copy_lock) return 2;
         if (i < limit && (away_calls || back_calls)) return 3;
     }
-    return ncopies != (size_t)limit || away_calls != 1 || back_calls != atoi(argv[1]);
+    return ncopies != (size_t)limit || released != limit / 3 || away_calls != 1 || back_calls != atoi(argv[1]);
 }
 """
 

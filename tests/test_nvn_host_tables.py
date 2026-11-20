@@ -7,7 +7,8 @@ layouts of gpu/render/rx_nvn.h. Checks:
 - a guest range is accepted only inside the window, including ranges that wrap around;
 - a command buffer's recording buffer is found through its own slot only: a slot number another object owns, or one
   out of range, gets the object a new slot and never another object's buffer;
-- Finalize gives the slot back, and Initialize again without Finalize reuses nothing of another object;
+- Finalize gives the slot back, and Initialize again without Finalize reuses nothing of another object; Finalize makes
+  a release of control memory put off to the next EndRecording (HOS_NVN_COPY_LOCK_ONCE) that is still waiting, once;
 - a recording handle is live only while it is in the set (added, found, removed with others still found after the
   removal moved them), and the lock-free read check_handle tries first (live_handle_seen) agrees, through a growth too;
 - ReadTexels / WriteTexels' buffer extent covers every row and image the renderer walks, and huge strides that would
@@ -39,7 +40,7 @@ def main():
     block = helpers.block
     nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
     hos = (ROOT / "host/hos.h").read_text(encoding="utf-8")
-    start = nvn.index("typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;")
+    start = nvn.rindex("typedef struct {", 0, nvn.index("} cmd_rec;"))   # (the slot table: cmd_rec to cmd_slot)
     table_decls = nvn[start:nvn.index("static cmd_rec *cmd_slot(", start)]
     live_decls_start = nvn.index("static uint64_t *live_handles;")
     live_decls = nvn[live_decls_start:nvn.index("static void live_handle_add(", live_decls_start)]
@@ -92,6 +93,9 @@ static int pool_off(void) { return 0; }
 static unsigned pool_class(size_t n) { (void)n; return 0; }
 static int puts_count;
 static void pool_put(void *b, unsigned c) { (void)c; free(b); puts_count++; }
+static int releases;      /* (HOS_NVN_COPY_LOCK_ONCE: the releases of control memory's old recordings) */
+static uint64_t rel_args[3];
+static void release_copies(uint64_t lo, uint64_t hi, uint64_t born) { rel_args[0] = lo, rel_args[1] = hi, rel_args[2] = born; releases++; }
 /* (host/mkw_glue.c's: never NULL; tests/test_host_alloc_wait.py checks their wait and notice) */
 static void *hos_xmalloc(size_t s, const char *what) { void *p = malloc(s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
 static void *hos_xcalloc(size_t n, size_t s, const char *what) { void *p = calloc(n, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
@@ -140,8 +144,21 @@ int main(void) {
     puts_count = 0;
     cmd_release(a);
     require(puts_count == 1 && a->slot == 0 && ra->owner == 0, "Finalize did not give the slot and buffer back");
+    require(releases == 0, "Finalize released control memory that was not waiting");
     b->slot = a_slot;   /* a freed slot is no one's */
     require(cmd_host(b) != NULL && cmd_host(b)->seg == NULL, "a freed slot's buffer was used");
+    /* a release of control memory put off to the next EndRecording is made at Finalize, once, and the slot keeps none */
+    cmd_rec *rc = cmd_host(b);
+    rc->rel_lo = 0x10000, rc->rel_hi = 0x20000, rc->rel_born = 7;
+    const uint32_t b_slot = b->slot;
+    cmd_release(b);
+    require(releases == 1 && rel_args[0] == 0x10000 && rel_args[1] == 0x20000 && rel_args[2] == 7,
+            "Finalize did not release the control memory that was waiting");
+    b->slot = b_slot;
+    cmd_rec *again = cmd_host(b);
+    require(!again->rel_lo && !again->rel_hi && !again->rel_born, "a freed slot kept a release waiting");
+    cmd_release(b);
+    require(releases == 1, "a release made twice");
 
     /* recording handles */
     uint64_t h[5000];

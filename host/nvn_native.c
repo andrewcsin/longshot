@@ -1350,8 +1350,10 @@ static void pool_put(void *b, unsigned cls) {
 /* (longshot) A command buffer's recording buffer lives in host memory, and its pointers in this table, not in the
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
-   in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+   in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time).
+   rel_lo, rel_hi, rel_born: control memory added and not recorded in yet, whose old recordings go at the next
+   EndRecording (HOS_NVN_COPY_LOCK_ONCE, nvnCommandBufferAddControlMemory). */
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t rel_lo, rel_hi, rel_born; } cmd_rec;
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1388,12 +1390,15 @@ static cmd_rec *cmd_host(nvn_cmd *o) {
     return cmd_adopt(o);
 }
 static volatile LONG64 seg_bytes, seg_count;   /* (the command buffers' segments, for the recordings' log line) */
+static void release_copies(uint64_t lo, uint64_t hi, uint64_t born);   /* (below) */
 static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffer back */
     cmd_rec *r = cmd_slot(o->slot);
     if (!r || r->owner != h2g(o)) {
         o->slot = 0;
         return;
     }
+    /* (control memory added and never recorded in: its old recordings go now, HOS_NVN_COPY_LOCK_ONCE) */
+    if (r->rel_hi > r->rel_lo) release_copies(r->rel_lo, r->rel_hi, r->rel_born);
     if (r->seg) {
         InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
         InterlockedDecrement64(&seg_count);
@@ -1490,7 +1495,9 @@ NV(nvnCommandBufferAddCommandMemory) {
    grows. An array grows by doubling (copy_lock held, as dead and the handle set do) and never shrinks: rec_room, logged
    with the recordings, is what all of them hold. No switch: the same releases and frees, in the same order
    (tests/test_nvn_rec_release.py) */
-typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;
+/* (born: the recording's number, rec_born as it was made: what a release put off to the next EndRecording goes by,
+   HOS_NVN_COPY_LOCK_ONCE) */
+typedef struct { uint64_t ctl; uint8_t *copy; uint64_t born; int marked; } rec_ent;
 typedef struct { rec_ent *e; uint32_t n, cap; } rec_list;
 #define REC_BUCKETS 65536u
 static rec_list *rec_buckets;   /* (published by rec_buckets_make under copy_lock, then read under the lock) */
@@ -1503,6 +1510,8 @@ static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
 #define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
 typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
+/* (the recordings made so far: changed with copy_lock held, read without it by nvnCommandBufferAddControlMemory) */
+static uint64_t rec_born;
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
 static dead_copy *dead;
@@ -1623,6 +1632,7 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
     }
     rec_ent *e = &l->e[l->n++];
     e->ctl = ctl, e->copy = copy, e->marked = marked;
+    e->born = __atomic_add_fetch(&rec_born, 1, __ATOMIC_RELAXED);
     ncopies++;
 }
 /* (a bucket's walk lets its copies go newest first, as the head-inserted lists did, clears their entries' copy and
@@ -1651,7 +1661,24 @@ static void rec_buckets_make(void) {
     ReleaseSRWLockExclusive(&copy_lock);
     free(t);
 }
-static void release_copies(uint64_t lo, uint64_t hi) {
+/* the copies whose control memory position is in [lo, hi), of the recordings made up to number born (~0: all of them),
+   are no handles any more, and wait until the replay passed `after` (copy_lock held exclusively) */
+static void release_range(uint64_t lo, uint64_t hi, uint64_t born, uint64_t after) {
+    /* (a range over 4 GiB: every bucket once instead of every block) */
+    const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
+    const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
+    for (uint64_t k = 0; k < steps; k++) {
+        const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
+        rec_list *l = &rec_buckets[b];
+        uint32_t first = l->n;   /* (the oldest copy let go) */
+        for (uint32_t i = l->n; i-- > 0;) {
+            rec_ent *e = &l->e[i];
+            if (e->ctl >= lo && e->ctl < hi && e->born <= born) copy_retire(e->copy, after), e->copy = NULL, first = i;
+        }
+        rec_keep(l, first);
+    }
+}
+static void release_copies(uint64_t lo, uint64_t hi, uint64_t born) {
     if (hi <= lo) return;
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) {   /* (no recording yet; read under the lock, which EndRecording's first insertion holds) */
@@ -1666,19 +1693,7 @@ static void release_copies(uint64_t lo, uint64_t hi) {
     const uint64_t held_now = held_count();
     const uint64_t after = rx_nvn_pushed() + held_now;
     free_dead_copies();
-    /* (a range over 4 GiB: every bucket once instead of every block) */
-    const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
-    const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
-    for (uint64_t k = 0; k < steps; k++) {
-        const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
-        rec_list *l = &rec_buckets[b];
-        uint32_t first = l->n;   /* (the oldest copy let go) */
-        for (uint32_t i = l->n; i-- > 0;) {
-            rec_ent *e = &l->e[i];
-            if (e->ctl >= lo && e->ctl < hi) copy_retire(e->copy, after), e->copy = NULL, first = i;
-        }
-        rec_keep(l, first);
-    }
+    release_range(lo, hi, born, after);
     ReleaseSRWLockExclusive(&copy_lock);
 }
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
@@ -1725,13 +1740,42 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     logged++;
     return swept;
 }
+/* (longshot) HOS_NVN_COPY_LOCK_ONCE=0: AddControlMemory releases the recordings made in that control memory at the
+   call, as before; read once */
+static int copy_lock_once(void) {
+    /* (read once, at the first AddControlMemory. Threads recording at once can come first together: each reads the
+       switch, and the first answer stored is the one every thread keeps; -1 until then) */
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        int unread = -1;
+        on = env_on_or("HOS_NVN_COPY_LOCK_ONCE", 1);
+        if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
+    }
+    return on;
+}
 NV(nvnCommandBufferAddControlMemory) {
     nvn_cmd *o = CB(P(0));
     /* (longshot) control memory is guest memory: a range past the guest window, or one whose end wraps around, would
        let go of no copy, and EndRecording's marks could land outside it */
     if (!hos_guest_range(U64(1), U64(2)))
         die("AddControlMemory: %#llx bytes at %#llx are not guest memory", (unsigned long long)U64(2), (unsigned long long)U64(1));
-    release_copies(U64(1), U64(1) + U64(2));
+    if (copy_lock_once()) {
+        /* (longshot, HOS_NVN_COPY_LOCK_ONCE) The game adds control memory before every recording (as many calls a frame
+           as EndRecording), and releasing its old recordings here was a second exclusive copy_lock section a
+           recording, which every recording thread waits for. The release is put off to this command buffer's next
+           EndRecording, which takes the lock anyway: the range is kept in the host table with the number of the last
+           recording made by now, and only recordings up to that number go then, so what another command buffer records
+           in this memory meanwhile (the game gave it the memory after all) stays, as it does when the release is made
+           here. A range still waiting when memory is added again, or when the command buffer goes (cmd_release), is
+           released then. The old recordings live a little longer than before, never shorter */
+        cmd_rec *r = cmd_host(o);
+        if (r->rel_hi > r->rel_lo) release_copies(r->rel_lo, r->rel_hi, r->rel_born);
+        r->rel_lo = U64(1), r->rel_hi = U64(1) + U64(2);
+        r->rel_born = __atomic_load_n(&rec_born, __ATOMIC_RELAXED);
+    } else {
+        release_copies(U64(1), U64(1) + U64(2), ~0ull);
+    }
     o->ctl = U64(1);
     o->ctl_size = U64(2);
     o->ctl_used = 0;
@@ -1797,7 +1841,7 @@ NV(nvnCommandBufferEndRecording) {
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
+    cmd_rec *r = cmd_host(o);
     uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
@@ -1810,7 +1854,16 @@ NV(nvnCommandBufferEndRecording) {
         marked = 1;
     }
     rec_buckets_make();
+    /* (longshot, HOS_NVN_COPY_LOCK_ONCE) the control memory added before this recording lets its old recordings go in
+       this section (nvnCommandBufferAddControlMemory), before the new one goes in */
+    const int waiting = r->rel_hi > r->rel_lo;
+    const uint64_t after = waiting ? rx_nvn_pushed() + held_count() : 0;   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
+    if (waiting) {
+        free_dead_copies();
+        release_range(r->rel_lo, r->rel_hi, r->rel_born, after);
+        r->rel_lo = r->rel_hi = 0;
+    }
     copy_track(ctl, copy, marked);
     live_handle_add((uint64_t)(uintptr_t)copy);
     static uint64_t made;

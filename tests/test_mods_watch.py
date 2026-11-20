@@ -10,11 +10,13 @@ Modding API spec 7.6), driven on a temp folder by a fixture kept running (comman
 - more folders than max_dirs: the root is walked instead (root_notify 0) and that is told as lost notices (an overflow: the
   caller looks at everything once);
 - force_poll: nothing is watched (root_notify and list_notify 0);
+- no mods folder yet (a game started with none): its parent is watched for it, alone; made (folders and a file at once),
+  it is watched whole and what is written in it told; deleted, waited for again;
 - nothing changing: a wait returns with no notice, and the thread woke once (its timeout), not more;
 - host/mod_watch.c and host/modapi/watch.c compile for Windows (llvm-mingw, when it is on this PC: syntax only).
 
 --measure prints the numbers docs/dev/reference/mods.md#hot-reload gives: the idle thread's CPU and wake-ups over 10 s with
-1000 folders watched, the memory its tables hold for 100, 1000 and 5000 folders and the time to watch them, and the
+1000 folders watched and in a game started with no mod (an empty mods folder, or none yet), the memory its tables hold for 100, 1000 and 5000 folders and the time to watch them, and the
 RomFS readers' count (host/romfs_layers.c, always on with hot reload) as ns added to an open, on one thread and on four.
 
 python -I -B tests/test_mods_watch.py [--cc gcc] [--measure]
@@ -270,6 +272,30 @@ def watch_checks(exe, tmp):
     check("overflow " in got and st[0] == 0, "past max_dirs while watching: %s, %s" % (got, st))
     print("ok: more folders than max_dirs: walked instead, told as lost notices (a look at everything once)")
 
+    # no mods folder yet (a game started with none): its parent watched for it, one watch; made, it is watched whole
+    fresh = tmp / "fresh" / "mods"
+    fresh.parent.mkdir()
+    f.cmd("open %s %s 8192 0" % (fresh, user / "mods.json"))
+    st = f.stats()
+    check(st[0] == 1 and st[2] == 0, "no mods folder: not waited for from its parent: %s" % st)
+    idle = f.cmd("idle 1500")[0].split()
+    check(idle[2] == "0" and idle[4] == "1", "no mods folder, nothing changing: %s" % idle)
+    put(fresh.parent / "other.txt")
+    check(not f.notices(), "another file beside the mods folder told")
+    put(fresh / "first" / "romfs" / "a.bin")
+    got = f.notices()
+    put(fresh / "first" / "romfs" / "b.bin")
+    got2 = f.notices()
+    st = f.stats()
+    check("root " in got and "root first/romfs/b.bin" in got2 and st[0] == 1 and st[2] == 3,
+          "the mods folder made: %s, then %s, %s" % (got, got2, st))
+    shutil.rmtree(fresh)
+    got = f.notices()
+    st = f.stats()
+    check("overflow " in got and st[0] == 1 and st[2] == 0, "the mods folder deleted: %s, %s" % (got, st))
+    print("ok: no mods folder: its parent is watched for it (one watch, no wake-up while nothing changes); made, it is "
+          "watched whole; deleted, waited for again")
+
     f.cmd("open %s %s 8192 1" % (mods, user / "mods.json"))
     st = f.stats()
     check(st[0] == 0 and st[1] == 0, "force_poll watched something: %s" % st)
@@ -314,6 +340,17 @@ def measure(cc, exe, tmp):
             idle = f.cmd("idle 10000")[0].split()
             print("measure: idle 10 s, 1000 folders: %s notices, %s wake-ups (the wait's own timeout), %s us of CPU"
                   % (idle[2], idle[4], idle[6]))
+    # a game started with no mod: its mods folder (one folder, or none yet: its parent's watch) and mods.json's folder
+    for what, root in (("an empty mods folder", tmp / "empty" / "mods"), ("no mods folder", tmp / "none" / "mods")):
+        root.parent.mkdir(parents=True, exist_ok=True)
+        if what.startswith("an"):
+            root.mkdir(exist_ok=True)
+        (tmp / "elist").mkdir(exist_ok=True)
+        f.cmd("open %s %s 16384 0" % (root, tmp / "elist" / "mods.json"))
+        st = f.stats()
+        idle = f.cmd("idle 10000")[0].split()
+        print("measure: %s, nothing changing for 10 s: %d watches besides the list's, %d bytes of tables, %s notices, %s "
+              "wake-ups (the wait's own timeout), %s us of CPU" % (what, st[2], st[4], idle[2], idle[4], idle[6]))
     f.close()
     if WINDOWS:
         print("measure: the readers' count is measured on Linux only (this check's pthreads)")

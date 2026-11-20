@@ -2115,6 +2115,25 @@ def check_watch(exe, tmp, c):
     c.true("watch: a mod removed while the game runs is stopped",
            any("local/n2 its files were removed from the mods folder" in l for l in lines), text)
 
+    # a game started with no script mod on is not confined (host/sandbox.h): a script mod turned on (the Mods tab's
+    # switch, mods.json's), or added, while it runs does not start; its row says to restart. Confined, it starts
+    off = ["found %s local/w 0" % w, "listed local/w 0 - -", "resolve %s" % cache, "start", "frames 1"]
+    later = ["switch local/w 1", "frames 3", "tab local/w", "found %s local/n2 0" % n, "listed local/n2 1 - -", "added local/n2",
+             "frames 3", "tab local/n2"]
+    lines = drive(exe, off + ["confined 0"] + later)
+    text = "\n".join(lines)
+    tabs = [l for l in lines if l.startswith("tab ")]
+    c.true("confine: unconfined, a script mod switched on does not start, and says to restart", not mod_lines(lines, "local/w")
+           and len(tabs) == 2 and "restart the game to start it (it runs confined)" in tabs[0], text)
+    c.true("confine: unconfined, a script mod added does not start, and says to restart",
+           "added 0" in lines and not mod_lines(lines, "local/n2") and "restart the game to start it" in tabs[1], text)
+    lines = drive(exe, off + ["confined 1"] + later)
+    c.true("confine: confined, both start live", mod_lines(lines, "local/w") == ["start"] and "added 2" in lines and
+           mod_lines(lines, "local/n2") == ["start"], "\n".join(lines))
+    lines = drive(exe, boot + ["confined 0", "found %s local/n2 0" % n, "listed local/n2 1 - -", "added local/n2", "frames 3"])
+    c.true("confine: a script mod on at the start (the sandbox was asked for it): one added starts live",
+           "added 2" in lines and mod_lines(lines, "local/n2") == ["start"], "\n".join(lines))
+
 
 # ---- a function with no result gives null (host/modapi/bindings.c from_value), as the fake game's does (lib/prelude.js) ----
 

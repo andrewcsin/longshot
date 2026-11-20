@@ -193,8 +193,13 @@ On for every player (spec 7.6; `HOS_MODS_WATCH=0` turns it off for an A/B, `=pol
 [switches](switches.md#mods)). Dev mode (`HOS_MODS_DEV=1`) adds only the overlay, Shift+F8, the inspector's Reload and the
 mods' `log.debug` lines.
 
-- **Started** at the end of `hos_mods_init` (`hot_begin`) when the start found a mods folder and a mod in it: a game with no
-  mods watches nothing and starts no thread (gate 5). The arrays the Mods tab's thread reads stop moving there (`mods[]`
+- **Started** at the end of `hos_mods_init` (`hot_begin`). A game that started with no mod (`hot_begin_empty`) starts only
+  the watch: the thread asleep in the system's call on the mods folder (or, with none yet, on its parent for it to be
+  made: `wait_root`) and on `mods.json`'s folder, and one load a frame at the acquire phase; no runtime, no table, no
+  reader's count, nothing written (gate 5). Its first rescan (`hot_first_mods`) makes what a start would have for the
+  rescan to list the first mods: the arrays, the loader's cache folder and hooks, the size table's name, the readers'
+  count (`romfs_counted_late`: safe because the start's table is empty, so a reader that came in uncounted holds
+  nothing a rebuild frees; `enter` hands each reader what it counted, `leave` takes the same off). The arrays the Mods tab's thread reads stop moving there (`mods[]`
   keeps `MODS_LATER` 64 places for mods found later, the loader's `found[]` and `rows[]` the same: `modrt_reserve`); each
   mod's fingerprint is taken (`fingerprint_of`: which of `romfs`, `exefs`, `cheats`, `patches`, `native` it has, its
   `mod.json`'s bytes, its code (`exefs/`, `native/`, `sites.toml`), its cheats, a package's size and time).
@@ -227,7 +232,13 @@ mods' `log.debug` lines.
   mod is started (`modrt_added` 2: the switch's path, the prompt for what it lacks), a mod of files alone (an emulator mod's
   `romfs`; a manifest mod with no script, content module or texture pack: `modrt_added` 1) gets a layer at the end of the
   list (`start_index`, `start_enabled`) and the layers are rebuilt, anything else (code, cheats, a content module, a
-  texture pack, native code, sites) is `hot_later_added`: "Found while the game runs: it loads at the next start". A mod
+  texture pack, native code, sites) is `hot_later_added`: "Found while the game runs: it loads at the next start".
+- **A script mod starts live only in a confined game** (`live_start_ok`, `host/modapi/loader.c`): the sandbox confines the
+  game at its start only while a script mod is on (`host/sandbox.h`), so a script mod turned on (the Mods tab, `mods.json`,
+  `longshot/mods`) or added while the game runs starts at once only when a script mod was on at the start, or the host's
+  hook (`modrt_confined_hook`, `host/hos_main.c`) says the process is confined or `HOS_SANDBOX=0` turned the sandbox off.
+  Else its row is "Not started: restart the game to start it (it runs confined)" (`confine_wait`, counted by
+  `hos_mods_changed` through `modrt_needs_restart`), until it is switched off. Files alone are not scripts: they load. A mod
   applied, or off, carries `start_key` on with it, so the menu asks no restart for it.
 - **`mods.json`** (`hot_list`): read again unless its bytes are those this run last read or wrote (`list_hash`: the game's
   own write is a notice too); each switch it changed is applied as the tab's (`hot_list_apply`: `modrt_switch` for a live
@@ -249,11 +260,12 @@ Windows and the sandboxes unmeasured, for a game run):
 | The thread idle, 1000 folders watched, nothing changing, 10 s | 0 notices, 1 return (the test's own timeout; the game's wait has none), 9 µs of CPU |
 | Memory of the watch's tables | 100 folders: 70 KB (its 64 KiB read buffer); 1000: 95 KB; 5000: 258 KB (about 50 bytes a folder past the buffer), plus the kernel's ~1 KiB an inotify watch |
 | Watching the tree at the start (`inotify_add_watch` a folder) | 100 folders 0.7 ms, 1000 folders 7.8 ms, 5000 folders 33 ms, on the watching thread |
-| The RomFS readers' count, an open (`hos_romfs_resolve`, 20000 paths) | one thread: 99.7 ns without, 103.8 ns with (+4 ns); four threads opening back to back: 105.8 ns, 178.6 ns (+73 ns, the counter's cache line shared) |
+| A game started with no mod, nothing changing, 10 s | an empty mods folder: 1 watch (and the list's folder's), 68 KB (the read buffer), 0 notices, 1 return, 6 µs of CPU; no mods folder yet: its parent's watch, 67 KB, 0 notices, 1 return, 8 µs. Besides: the thread's 256 KiB stack and one load a frame at the acquire phase |
+| The RomFS readers' count, an open (`hos_romfs_resolve`, 20000 paths) | one thread: 99.7 ns without, 103.8 ns with (+4 ns; a second run +0.4 ns); four threads opening back to back: 105.8 ns, 178.6 ns (+73 ns; a second run +54 ns: the counter's cache line shared) |
 
 A load opens hundreds to a few thousand files, so the count is well under a millisecond a load even at the contended
-figure; how many a load opens is for a game run to count. With no mod nothing is watched and nothing counts; with
-`HOS_MODS_WATCH=0` the count is off too.
+figure; how many a load opens is for a game run to count. With no mod at the start only the watch runs and nothing counts until
+a first mod comes; with `HOS_MODS_WATCH=0` nothing is watched and nothing counts.
 
 ## Mods that change the game's code: the warning
 

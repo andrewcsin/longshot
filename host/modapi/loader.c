@@ -272,6 +272,7 @@ typedef struct {
     int restart_asked;      /* its page's Start again (the menu's thread: __atomic), done at the next switch frame */
     int turning_off;        /* (main thread) stopped by a switch: its row is off, or not loaded, once it is reaped */
     int gone;               /* (longshot, hot reload) its folder or package was removed while the game runs (modrt_gone) */
+    int confine_wait;       /* (longshot) on, and not started live: the game was not confined at its start (live_start_ok) */
     char off_why[320];      /* (turning_off, still switched on) why it does not load now: its row's state once reaped */
     /* (longshot) a system mod (docs/modding/system-mods.md): trusted by the build's table, granted what its manifest lists
        with no prompt, never watched by dev mode; and what inspect() keeps of a runtime that went (its faults and the last) */
@@ -828,6 +829,27 @@ static int resolve_with(const ModListEntry *list, int nlist, ModResolveResult *o
 
 static void decide_live(void);
 
+/* (longshot) Whether a script mod may start while the game runs that was not on at its start (the Mods tab's switch,
+   mods.json's, one added by the launcher). The process sandbox confines the game at its start only while a script mod is
+   on (host/sandbox.h): a game started with none runs unconfined, and a script started in it then would run unconfined
+   too. So: yes when a script mod was on at the start (the sandbox was asked for it), or when the host says the process
+   is confined or the sandbox was turned off (HOS_SANDBOX=0: every script mod unconfined, the start's too); no hook (the
+   tests' builds): yes */
+static int (*confined_fn)(void);
+static int script_at_start;   /* (modrt_resolve) a mod with a "runtime" was on at the start */
+void modrt_confined_hook(int (*confined)(void)) { confined_fn = confined; }
+static int live_start_ok(void) { return !confined_fn || script_at_start || confined_fn(); }
+#define CONFINE_WHY "restart the game to start it (it runs confined)"
+
+void modrt_cache_root(const char *cache_dir) {
+    if (!cache_root[0] && cache_dir) snprintf(cache_root, sizeof cache_root, "%s", cache_dir);
+}
+
+int modrt_needs_restart(const char *id) {
+    const Row *r = id ? row_of(id) : NULL;
+    return r && __atomic_load_n(&r->confine_wait, __ATOMIC_ACQUIRE);
+}
+
 void modrt_resolve(const char *cache_dir) {
     if (!nfound) return;
     snprintf(cache_root, sizeof cache_root, "%s", cache_dir ? cache_dir : "");
@@ -850,6 +872,7 @@ void modrt_resolve(const char *cache_dir) {
             set_state(r, ROW_OFF, NULL);
             continue;
         }
+        if (any && any->man.runtime) script_at_start = 1;   /* (as host/sandbox_*.c decide: a mod.json with a runtime, on) */
         if (r->held[0]) {   /* (the unsafe tier: its sites are not the game's build of them; host/mods.c) */
             set_state(r, ROW_HELD, "%s", r->held);
             hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->held);
@@ -1393,6 +1416,15 @@ static void apply_switches(void) {
             Row *r = &rows[i];
             if (!r->live || keep[i] || r->turning_off || !__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) || row_active(r))
                 continue;
+            if (!live_start_ok()) {   /* (the game is not confined: the script waits for a start that confines it) */
+                if (!r->confine_wait) {
+                    __atomic_store_n(&r->confine_wait, 1, __ATOMIC_RELEASE);
+                    set_state(r, ROW_CANNOT, CONFINE_WHY);
+                    hos_log_at(MODRT_LOG_WARN, "mods: %s: turned on while the game runs, not started: the game was not confined "
+                               "at its start (no script mod was on), so it starts at the next start, confined", r->id);
+                }
+                continue;
+            }
             keep[i] = 1;
             if (!resolve_rows(keep, &out)) {
                 free(why);
@@ -1428,6 +1460,7 @@ static void apply_switches(void) {
         if (!r->live || r->turning_off || row_active(r)) continue;
         const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
         if (!__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&r->confine_wait, 0, __ATOMIC_RELEASE);
             if (s != ROW_OFF) set_state(r, ROW_OFF, NULL);
         } else if (why[i][0] && (s != ROW_NOT_LOADED || strcmp(r->why, why[i]))) {
             set_state(r, ROW_NOT_LOADED, "%s", why[i]);
@@ -1492,6 +1525,14 @@ int modrt_added(const char *id) {
     r->start_enabled = 0;   /* (not at the start: what a start makes of it waits for the next) */
     set_state(r, ROW_OFF, NULL);
     if (!r->enabled) return 0;
+    if (r->live && !live_start_ok()) {   /* (the game is not confined: its script waits for a start that confines it) */
+        __atomic_store_n(&r->switch_on, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->confine_wait, 1, __ATOMIC_RELEASE);
+        set_state(r, ROW_CANNOT, CONFINE_WHY);
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: added while the game runs, not started: the game was not confined at its start "
+                   "(no script mod was on), so it starts at the next start, confined", id);
+        return 0;
+    }
     if (r->live) {   /* (as the Mods tab's switch on: the resolver beside what runs, then its start; the prompt if it lacks) */
         __atomic_store_n(&r->switch_on, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);

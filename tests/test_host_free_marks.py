@@ -282,6 +282,7 @@ def main():
         (tmp / "common.h").write_text(COMMON_H, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         (tmp / "hos_mem.c").write_text((ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "hos_mem_part.h").write_text((ROOT / "host" / "hos_mem_part.h").read_text(encoding="utf-8"), encoding="utf-8")
         (tmp / "mem.c").write_text(MEM_FIXTURE, encoding="utf-8")
         (tmp / "svc.c").write_text(SVC_FIXTURE.replace("@CASE@", case), encoding="utf-8")
         for name in ("mem", "svc"):

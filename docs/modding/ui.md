@@ -121,7 +121,7 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 |---|---|---|
 | HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); never takes input; 8 roots a mod |
 | World | `<World at offset maxDistance fade>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
-| Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input while it has the focus; 4 a mod, each `id` unique |
+| Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
@@ -137,11 +137,43 @@ into only in a window, for now.
 The handle: `update(element)` shows another element in the same place (components keep their state where they match),
 `unmount()` takes it away (effects cleaned up, subscriptions ended), and `[Symbol.dispose]` is `unmount`, so
 `using hud = mount(...)` ends with its block. A **window starts closed**: `open()` shows it, `close()` hides it (its tree
-and state are kept), `isOpen` says which, and `mount(el, { open: true })` opens it at once. When the player closes a
-window (its close box, Esc, the controller's back) it is hidden at once, `isOpen` turns false, and its `onClose` is
-called; `open()` shows it again. `focus: false` keeps a window from taking the focus when it opens.
+and state are kept), `isOpen` says which, and `mount(el, { open: true })` opens it at once.
 
 Mount from the top of the module, a handler or an effect; not while a component renders.
+
+### Windows and the game's input
+
+A window open on the screen does not take the game's input: the player keeps playing (or using the title screen and the
+game's menus) with it open, and the game gets its keys, controller and mouse as usual. A window **has the focus** (the
+player's input) only when
+
+- the player clicks it (its body or its title bar), or
+- its mod mounted it with `focus: true` (`mount(el, { open: true, focus: true })`): it takes the focus each time it
+  opens. Keep that for a window the player asked for that moment (a key of the mod's own that opens it), never for one
+  that opens by itself.
+
+While it has the focus the game gets none of the player's input and the mouse is free: the arrows (and the controller's
+D-pad) move between its controls, Enter (and the button A is bound to) presses, the shoulder buttons move to the mod
+windows open beside it, and Esc (and B's button, a right click) closes it. A click outside every window gives the input
+back to the game; the window stays open, dimmed, until the player clicks it again. The Insert menu (F1, Insert, the
+controller's menu button) is over everything and has every input while it is open.
+
+**The player closing a window always closes it.** Its close box, Esc while it has the focus, or the controller's back
+on it hides it at once, as the game draws it (nothing waits for the mod); the game keeps it hidden and hands it no input;
+then `isOpen` is false and the Window's `onClose` is called, as a notice: a mod cannot keep it open, and `open()` (from
+`onClose` too) shows it again.
+
+[`link-hud`](../../modapi/examples/link-hud) opens its window by a key the player binds (a keybind setting and
+`longshot/input`'s `action`, [Input](input.md#actions-keys-and-buttons-the-player-binds)), closed at the start and
+without the focus:
+
+```tsx
+export const rupeeLog = mount(<RupeeLog />);
+action("rupee_log").pressed.on(() => (rupeeLog.isOpen ? rupeeLog.close() : rupeeLog.open()));
+```
+
+A mod's keys reach its actions only while the game has the input, so while the window has the focus its key does not
+close it: Esc does.
 
 ## World: labels over the world
 
@@ -288,6 +320,9 @@ export default {
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12, rupees: 5 });
     await game.frames(1);
     assert.equal(game.ui.text(game.ui.hud()[0]), "3 / 3 hearts 5 rupees");
+    game.input.holdKey("F7");           // the window's key (its keybind setting)
+    await game.frames(2);
+    game.ui.click("rupee-log");         // the player gives it the input
     game.ui.press("Clear");             // a Button by its label
     await game.frames(1);
   },
@@ -301,7 +336,8 @@ export default {
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces |
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, visible, x, y, fx, fy, depth, distance, alpha }`, through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
-| `close(windowId)` | the player closes a window |
+| `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
+| `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |
 | `commits`, `lastBatch`, `refused` | the batches applied, the last one, and why each refused one was refused |
 | `toString()` | the screen as indented text, for messages |
 

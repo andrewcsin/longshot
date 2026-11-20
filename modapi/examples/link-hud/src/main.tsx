@@ -1,8 +1,10 @@
 // Link HUD: Link's hearts and rupees on the HUD, and a window that lists each change of rupees, with a button that
-// clears it. The example of docs/modding/ui.md, in TSX: `tsc` compiles src/main.tsx to main.js (the file the game runs).
+// clears it, shown and hidden by a key the player binds (F7 at first). The example of docs/modding/ui.md, in TSX: `tsc`
+// compiles src/main.tsx to main.js (the file the game runs).
 
 import { Badge, Button, Column, Hud, List, Row, Text, Window, mount, useEffect, useGame, useRef, useState }
   from "longshot/ui";
+import { action } from "longshot/input";
 import player from "longshot/player";
 import log from "longshot/log";
 
@@ -82,4 +84,15 @@ function RupeeLog() {
 }
 
 mount(<LinkHud />);
-export const rupeeLog = mount(<RupeeLog />, { open: true });
+
+// The rupee log starts closed. Its key (the keybind setting "rupee_log": F7 until the player picks another in the mod's
+// settings) shows it and hides it. Opened, it leaves the game its input (no focus: true): the player clicks it to use it,
+// and clicks outside it to play on with it open. When the player closes it (its close box, Esc), it is closed already:
+// onClose only hears it, and isOpen is false, so the key opens it again.
+export const rupeeLog = mount(<RupeeLog />);
+action("rupee_log").pressed.on(() => {
+  if (rupeeLog.isOpen)
+    rupeeLog.close();
+  else
+    rupeeLog.open();
+});

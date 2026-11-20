@@ -1,13 +1,13 @@
 # The module "longshot/content": the content stage (Modding API spec 6.2, "a script registers patch operations during a
 # prepare stage"). A mod's "content" module runs once when the game starts, before the game reads its first file, and
-# declares what the mod adds: items, actors, models, placements, texts. Its output is data: the host makes new packs and
+# declares what the mod adds: items, actors, models, placements, texts, flags. Its output is data: the host makes new packs and
 # typed patches of it on the player's own copy of the game (host/modapi/content.c, host/mod_content.c), cached by content.
 # What the game defines and how sure each part is: docs/dev/reference/content.md; for authors: docs/modding/content.md.
 
 [namespace]
 name = "content"
 since = "0.1"
-doc = """What a mod adds to the game: new items, actors, models, placements in maps and texts, declared once by the \
+doc = """What a mod adds to the game: new items, actors, models, placements in maps, texts and flags, declared once by the \
 mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
 files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
 and no game file has, the same at every start. The declarations are callable only from the content module, which has \
@@ -63,6 +63,19 @@ export type ContentPlace = {
   readonly age?: "child" | "adult" | "both";
   /** The map's file of dynamic placements (when left out) or of static ones. */
   readonly layer?: "dynamic" | "static";
+};
+export type ContentFlag = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** Its kind, the game's list it goes into: `bool` (a switch), `int` (32 bits, signed), `uint`, `float`, `enum` (one of
+   *  `values`) or `string` (at most 63 bytes). */
+  readonly kind: "bool" | "int" | "uint" | "float" | "enum" | "string";
+  /** Its value when the game starts: false, 0, 0.0, the first of `values` or "" when left out. */
+  readonly default?: boolean | number | string;
+  /** An enum's names, 1 to 512. */
+  readonly values?: readonly string[];
+  /** The game's ResetTypeValue bits, copied from a game flag the mod wants it reset with (0, none, when left out). */
+  readonly reset?: number;
 };
 export type ContentText = {
   /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt`. */
@@ -140,3 +153,19 @@ params = [
 ]
 ts = "text(def: ContentText): string"
 returns = { type = "string", doc = "The label." }
+
+[[function]]
+name = "flag"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new flag in the game's own flag list, under a name made of the mod's id: the game's code and data (a \
+placement's parameters, an event) can read it by that name, and `game.flags` reads and writes it as the game's own (a \
+`bool` or an `int`; `get` reads a `uint`'s and an `enum`'s value too). It is **not saved**: the game keeps it from its \
+start until it quits, the same in every slot (docs/modding/content.md#flags). A flag kept with the save is \
+`storage.save.flags`."""
+params = [
+  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset? }` (docs/modding/content.md#flags)" },
+]
+ts = "flag(def: ContentFlag): string"
+returns = { type = "string", doc = "The flag's game name, such as `M1a2b3c4d.ChestOpened`." }

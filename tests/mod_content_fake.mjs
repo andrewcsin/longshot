@@ -15,7 +15,7 @@ for (const c of vectors.cases) {
       return { error: err.message };
     }
   });
-  const romfs = { mals: c.game.mals, tables: c.game.tables };
+  const romfs = { mals: c.game.mals, tables: c.game.tables, flags: c.game.flags ?? null };
   out.push({ name: c.name, results, outputs: plan.outputs(romfs) });
 }
 process.stdout.write(JSON.stringify(out));

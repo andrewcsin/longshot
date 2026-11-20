@@ -57,6 +57,7 @@ lsapi_status lsapi_impl_content_actor(lsapi_ctx *ctx, lsapi_json def, lsapi_str 
 lsapi_status lsapi_impl_content_model(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "model", def, out); }
 lsapi_status lsapi_impl_content_place(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "place", def, out); }
 lsapi_status lsapi_impl_content_text(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "text", def, out); }
+lsapi_status lsapi_impl_content_flag(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "flag", def, out); }
 
 /* ---- the names the runtime knows: every mod's declarations, for items.grant("owner/name:id") and actors.list ---- */
 typedef struct { char *mod; ModContent *c; } Added;
@@ -192,7 +193,7 @@ static uint64_t plan_key(const char *root) {
 }
 
 /* ---- the game's files the outputs name ---- */
-typedef struct { char mals[32][96]; const char *ptr[32]; int nmals; char tables[3][128]; } Facts;
+typedef struct { char mals[32][96]; const char *ptr[32]; int nmals; char tables[3][128], flags[128]; } Facts;
 static int ends(const char *s, const char *t) {
     const size_t n = strlen(s), k = strlen(t);
     return n >= k && !strcmp(s + n - k, t);
@@ -220,6 +221,15 @@ static void facts_of(const char *romfs, Facts *f) {
                 if (!strncmp(fd.cFileName, prefix[t], strlen(prefix[t])) && ends(fd.cFileName, ".rstbl.byml.zs") &&
                     strlen(fd.cFileName) < 100 && (!f->tables[t][0] || strcmp(f->tables[t] + 5, fd.cFileName) < 0))
                     snprintf(f->tables[t], sizeof f->tables[0], "RSDB/%s", fd.cFileName);   /* (one a table: the last by name) */
+        while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    snprintf(pat, sizeof pat, "%s/GameData/*", romfs);   /* (the flag list: the last by name, as a table) */
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do
+            if (!strncmp(fd.cFileName, "GameDataList.Product.", 21) && ends(fd.cFileName, ".byml.zs") && strlen(fd.cFileName) < 100 &&
+                (!f->flags[0] || strcmp(f->flags + 9, fd.cFileName) < 0))
+                snprintf(f->flags, sizeof f->flags, "GameData/%s", fd.cFileName);
         while (FindNextFileA(h, &fd));
         FindClose(h);
     }
@@ -313,7 +323,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
     Facts f;
     facts_of(romfs_dir, &f);
     const ModContentGame game = {f.ptr, f.nmals, f.tables[0][0] ? f.tables[0] : NULL, f.tables[1][0] ? f.tables[1] : NULL,
-                                 f.tables[2][0] ? f.tables[2] : NULL};
+                                 f.tables[2][0] ? f.tables[2] : NULL, f.flags[0] ? f.flags : NULL};
     uint64_t key = mix_str(0xcbf29ce484222325ull, "longshot content outputs");
     key = mix(key, (const char[]){MOD_CONTENT_VERSION}, 1);
     Write kw = {NULL, root, 0, 0, &key, 1};
@@ -339,14 +349,18 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
         mod_content_free(c);
         return 0;
     }
-    int counts[5] = {0};
+    int counts[6] = {0};
     for (int i = 0; i < mod_content_count(c); i++) {
         const char *kind;
         mod_content_entry(c, i, &kind, NULL, NULL);
-        counts[!strcmp(kind, "item") ? 0 : !strcmp(kind, "actor") ? 1 : !strcmp(kind, "model") ? 2 : !strcmp(kind, "place") ? 3 : 4]++;
+        counts[!strcmp(kind, "item") ? 0 : !strcmp(kind, "actor") ? 1 : !strcmp(kind, "model") ? 2 : !strcmp(kind, "place") ? 3
+               : !strcmp(kind, "flag") ? 5 : 4]++;
     }
-    hos_log_at(MODRT_LOG_INFO, "mods: %s: content: %d items, %d actors, %d models, %d placements, %d texts (%s%s), %.1f ms", id,
-               counts[0], counts[1], counts[2], counts[3], counts[4], ran ? "its module run" : "the plan kept",
+    if (counts[5] && !f.flags[0])
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: content: the game has no GameData/GameDataList file: its %d flags are not added", id,
+                   counts[5]);
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: content: %d items, %d actors, %d models, %d placements, %d texts, %d flags (%s%s), %.1f ms",
+               id, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], ran ? "its module run" : "the plan kept",
                made ? (files ? ", made now" : ", nothing to make") : ", made before", (double)(hos_now_ns() - t0) / 1e6);
     for (int a = 0; a < nadded; a++)   /* (dev mode's rebuild: the new declarations in the start's place) */
         if (!strcmp(added[a].mod, id)) {

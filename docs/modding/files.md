@@ -118,9 +118,9 @@ or the whole pack with its own change of the member) wins over the patches of mo
 The patched file is written on your PC by Longshot's own writer and kept in `modcache/files/`; the game's parser only
 ever sees a well-formed file. Nothing of the game's file is in your mod: share the patch file freely.
 
-### Rows, placements and texts
+### Rows, placements, texts and flags
 
-Three more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
+Four more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
 in place of `ops` (one kind a file), and a script mod's [content module](content.md) writes these for you.
 
 **Rows of a table** (`"rows"`): the game's data tables (`RSDB/*.rstbl.byml.zs`) are arrays of rows, each named by its
@@ -170,8 +170,22 @@ break is `\n`); the game's control tags are not written. One patch file is one l
 every language the game has. Where no mod serves the archive, the patch applies to the one Longshot's build reworded for
 the PC (the microphone hint), so that wording stays.
 
-Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, or one label, to
-different values are named, the lower mod's used.
+**Flags** (`"flags"`): the game's flag list (`GameData/GameDataList.Product.<n>.byml.zs`) keeps its flags in a list for
+each kind, each named by the MurmurHash3 x86 32 of its name. Only `add`:
+
+```json
+{ "target": "GameData/GameDataList.Product.110.byml.zs",
+  "flags": [ { "op": "add", "name": "M37444242.ChestOpened", "kind": "bool" },
+             { "op": "add", "name": "M37444242.Mood", "kind": "enum", "values": ["Calm", "Angry"], "default": "Calm" } ] }
+```
+
+`kind` is `bool`, `int`, `uint`, `float`, `enum` or `string`, `default` its value at the start, `values` an enum's names,
+`reset` the game's `ResetTypeValue` bits. The flag goes at the end of its kind's list and is **never saved** (its
+`SaveFileIndex` is -1); a name whose hash the list has already does not add. A content module's
+[`flag`](content.md#flags) writes these for you, with names no other mod has.
+
+Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, one label, or adding
+one flag's name, to different values are named, the lower mod's used.
 
 ## The merged-file cache
 

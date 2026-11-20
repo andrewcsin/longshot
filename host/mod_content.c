@@ -46,9 +46,48 @@ static int game_name_ok(const char *s) {
     return 1;
 }
 
+/* ---- text out */
+typedef struct { char *p; size_t n, cap; int bad; } Buf;
+static void put(Buf *b, const char *s, size_t n) {
+    if (b->bad) return;
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        while (cap < b->n + n + 1) cap *= 2;
+        char *g = (char *)realloc(b->p, cap);
+        if (!g) {
+            b->bad = 1;
+            return;
+        }
+        b->p = g, b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+static void puts_(Buf *b, const char *s) { put(b, s, strlen(s)); }
+static void putf(Buf *b, const char *fmt, ...) {
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (k > 0) put(b, tmp, (size_t)k < sizeof tmp ? (size_t)k : sizeof tmp - 1);
+}
+static void put_str(Buf *b, const char *s) {   /* a JSON string */
+    puts_(b, "\"");
+    for (; *s; s++) {
+        const unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') putf(b, "\\%c", ch);
+        else if (ch == '\n') puts_(b, "\\n");
+        else if (ch < 0x20) putf(b, "\\u%04x", ch);
+        else put(b, s, 1);
+    }
+    puts_(b, "\"");
+}
+
 /* ---- the declarations */
-enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_COUNT };
-static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text"};
+enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_FLAG, K_COUNT };
+static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text", "flag"};
 
 typedef struct {
     int kind;
@@ -297,6 +336,26 @@ static int text_ok(const ModJson *d, char *name, char *why, size_t cap) {
     return 1;
 }
 
+/* (mod_patch.h: declared here, as that header names its own ModJson, not mod_json.h's) */
+int mod_patch_check(const char *text, size_t n, char *why, size_t cap);
+/* a flag: its op of a flags patch (mod_patch.h "flags"), read by mod_patch_check, so the stage and the patch have one rule */
+static void flag_op(Buf *b, const Decl *e, const ModJson *d, const char *name);
+static int flag_ok(ModContent *c, const ModJson *d, const char *def, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"id", "kind", "default", "values", "reset", NULL};
+    if (!only(d, known, "a flag", why, cap)) return 0;
+    snprintf(name, MOD_CONTENT_NAME, "%s.%s", c->word, str_field(d, "id"));
+    const Decl e = {K_FLAG, "", "", (char *)def, 0, NULL};
+    Buf b = {0};
+    puts_(&b, "{\"target\": \"x\", \"flags\": [");
+    flag_op(&b, &e, d, name);
+    puts_(&b, "]}");
+    char pwhy[200];
+    const int ok = !b.bad && mod_patch_check(b.p, b.n, pwhy, sizeof pwhy);
+    free(b.p);
+    if (!ok) return say(why, cap, "a flag: %s", b.bad ? "out of memory" : strncmp(pwhy, "op 1: ", 6) ? pwhy : pwhy + 6);
+    return 1;
+}
+
 int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t len, char *out, size_t cap, char *why,
                         size_t why_cap) {
     if (why && why_cap) why[0] = 0;
@@ -324,6 +383,7 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
         case K_ACTOR: ok = actor_ok(c, d, 0, name, why, why_cap); break;
         case K_MODEL: ok = model_ok(c, d, name, why, why_cap); break;
         case K_PLACE: ok = place_ok(c, d, name, why, why_cap); break;
+        case K_FLAG: ok = flag_ok(c, d, def, name, why, why_cap); break;
         default: ok = text_ok(d, name, why, why_cap); break;
         }
     }
@@ -349,45 +409,23 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
     return 1;
 }
 
-/* ---- text out */
-typedef struct { char *p; size_t n, cap; int bad; } Buf;
-static void put(Buf *b, const char *s, size_t n) {
-    if (b->bad) return;
-    if (b->n + n + 1 > b->cap) {
-        size_t cap = b->cap ? b->cap * 2 : 4096;
-        while (cap < b->n + n + 1) cap *= 2;
-        char *g = (char *)realloc(b->p, cap);
-        if (!g) {
-            b->bad = 1;
-            return;
-        }
-        b->p = g, b->cap = cap;
-    }
-    memcpy(b->p + b->n, s, n);
-    b->n += n;
-    b->p[b->n] = 0;
-}
-static void puts_(Buf *b, const char *s) { put(b, s, strlen(s)); }
-static void putf(Buf *b, const char *fmt, ...) {
-    char tmp[512];
-    va_list ap;
-    va_start(ap, fmt);
-    const int k = vsnprintf(tmp, sizeof tmp, fmt, ap);
-    va_end(ap);
-    if (k > 0) put(b, tmp, (size_t)k < sizeof tmp ? (size_t)k : sizeof tmp - 1);
-}
-static void put_str(Buf *b, const char *s) {   /* a JSON string */
-    puts_(b, "\"");
-    for (; *s; s++) {
-        const unsigned char ch = (unsigned char)*s;
-        if (ch == '"' || ch == '\\') putf(b, "\\%c", ch);
-        else if (ch == '\n') puts_(b, "\\n");
-        else if (ch < 0x20) putf(b, "\\u%04x", ch);
-        else put(b, s, 1);
-    }
-    puts_(b, "\"");
-}
 static void put_raw(Buf *b, const Decl *e, const ModJson *v) { put(b, e->def + v->start, v->end - v->start); }
+
+/* a flag's op of the flags patch: its name, kind and the declaration's default, values and reset as written */
+static void flag_op(Buf *b, const Decl *e, const ModJson *d, const char *name) {
+    puts_(b, "{\"op\": \"add\", \"name\": ");
+    put_str(b, name);
+    puts_(b, ", \"kind\": ");
+    const ModJson *kind = mod_json_get(d, "kind");
+    if (kind) put_raw(b, e, kind);
+    else puts_(b, "null");
+    static const char *const more[] = {"default", "values", "reset"};
+    for (int i = 0; i < 3; i++) {
+        const ModJson *v = mod_json_get(d, more[i]);
+        if (v) putf(b, ", \"%s\": ", more[i]), put_raw(b, e, v);
+    }
+    puts_(b, "}");
+}
 
 char *mod_content_plan(const ModContent *c, size_t *len) {
     Buf b = {0};
@@ -707,6 +745,25 @@ static int pack_specs(const ModContent *c, Out *o) {
     return 1;
 }
 
+/* the flag list's patch: each flag added (mod_patch.h "flags") */
+static int flags_patch(const ModContent *c, const ModContentGame *g, Out *o) {
+    if (!g->game_data_list) return 1;
+    Buf b = {0};
+    int any = 0;
+    puts_(&b, "{\"description\": \"the content stage: new flags\", \"target\": ");
+    put_str(&b, g->game_data_list);
+    puts_(&b, ", \"flags\": [");
+    for (int i = 0; i < c->n; i++) {
+        if (c->v[i].kind != K_FLAG) continue;
+        puts_(&b, any++ ? ",\n  " : "\n  ");
+        flag_op(&b, &c->v[i], c->v[i].json, c->v[i].name);
+    }
+    puts_(&b, "\n]}\n");
+    const int ok = !any || emit(o, "patches/flags.json", &b);
+    free(b.p);
+    return ok;
+}
+
 static int assets(const ModContent *c, Out *o) {
     for (int i = 0; i < c->n && !o->stopped; i++) {
         const Decl *e = &c->v[i];
@@ -729,7 +786,7 @@ int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContent
     const char *paths[3] = {g->actor_info, g->game_actor_info, g->pouch_actor_info};
     for (int t = 0; ok && t < 3; t++)
         if (paths[t]) ok = rows_patch(c, paths[t], tables[t], &o);
-    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && pack_specs(c, &o) && assets(c, &o);
+    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && flags_patch(c, g, &o) && pack_specs(c, &o) && assets(c, &o);
     if (!ok) say(why, why_cap, o.stopped ? "an output could not be written" : "out of memory");
     {   /* plan.json last: its presence says the outputs are whole */
         size_t n = 0;

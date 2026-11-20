@@ -891,6 +891,373 @@
      "from": "models/M7fcf5528_Lantern_Alb.bntx.zs"
     }
    }
+  },
+  {
+   "name": "flags of every kind, and refusals",
+   "mod": "local/chest-flags",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {},
+    "flags": "GameData/GameDataList.Product.1.byml.zs"
+   },
+   "decls": [
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "bool"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Count",
+      "kind": "int",
+      "default": -5,
+      "reset": 8
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Speed",
+      "kind": "float",
+      "default": 1.5
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Big",
+      "kind": "uint",
+      "default": 4000000000
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Mood",
+      "kind": "enum",
+      "values": [
+       "Calm",
+       "Angry"
+      ],
+      "default": "Angry"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Note",
+      "kind": "string",
+      "default": "hi"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad1",
+      "kind": "vector"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad2",
+      "kind": "enum"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad3",
+      "kind": "bool",
+      "values": [
+       "A"
+      ]
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad4",
+      "kind": "int",
+      "default": 3000000000
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad5",
+      "kind": "enum",
+      "values": [
+       "A",
+       "A"
+      ]
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad6",
+      "kind": "enum",
+      "values": [
+       "A"
+      ],
+      "default": "B"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad7",
+      "kind": "string",
+      "default": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad8",
+      "kind": "bool",
+      "saved": true
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad9",
+      "kind": "bool",
+      "reset": -1
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad10",
+      "kind": "float",
+      "default": "fast"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad11",
+      "kind": "bool",
+      "default": 1
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mcc08c4f8.ChestOpened"
+    },
+    {
+     "result": "Mcc08c4f8.Count"
+    },
+    {
+     "result": "Mcc08c4f8.Speed"
+    },
+    {
+     "result": "Mcc08c4f8.Big"
+    },
+    {
+     "result": "Mcc08c4f8.Mood"
+    },
+    {
+     "result": "Mcc08c4f8.Note"
+    },
+    {
+     "error": "a flag: an op without \"kind\" (bool, int, float, uint, enum or string)"
+    },
+    {
+     "error": "an enum flag has \"values\", a list of 1 to 512 names"
+    },
+    {
+     "error": "only an enum flag has \"values\""
+    },
+    {
+     "error": "an int flag's default is a whole number of 32 bits"
+    },
+    {
+     "error": "an enum flag's values are named twice"
+    },
+    {
+     "error": "an enum flag's default is one of its"
+    },
+    {
+     "error": "a string flag's default is text of at most 63 bytes"
+    },
+    {
+     "error": "the id \"ChestOpened\" is this mod's flag already"
+    },
+    {
+     "error": "a flag has the field \"saved\", which it does not take"
+    },
+    {
+     "error": "\"reset\" is the game's ResetTypeValue bits"
+    },
+    {
+     "error": "a float flag's default is a number a float holds"
+    },
+    {
+     "error": "a bool flag's default is true or false"
+    }
+   ],
+   "outputs": {
+    "patches/flags.json": {
+     "description": "the content stage: new flags",
+     "target": "GameData/GameDataList.Product.1.byml.zs",
+     "flags": [
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.ChestOpened",
+       "kind": "bool"
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Count",
+       "kind": "int",
+       "default": -5,
+       "reset": 8
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Speed",
+       "kind": "float",
+       "default": 1.5
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Big",
+       "kind": "uint",
+       "default": 4000000000
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Mood",
+       "kind": "enum",
+       "default": "Angry",
+       "values": [
+        "Calm",
+        "Angry"
+       ]
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Note",
+       "kind": "string",
+       "default": "hi"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/chest-flags",
+     "decls": [
+      {
+       "kind": "flag",
+       "def": {
+        "id": "ChestOpened",
+        "kind": "bool"
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Count",
+        "kind": "int",
+        "default": -5,
+        "reset": 8
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Speed",
+        "kind": "float",
+        "default": 1.5
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Big",
+        "kind": "uint",
+        "default": 4000000000
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Mood",
+        "kind": "enum",
+        "values": [
+         "Calm",
+         "Angry"
+        ],
+        "default": "Angry"
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Note",
+        "kind": "string",
+        "default": "hi"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "flags with no flag list in the game: declared, nothing made",
+   "mod": "local/chest-flags",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "bool"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mcc08c4f8.ChestOpened"
+    }
+   ],
+   "outputs": {
+    "plan.json": {
+     "content": 1,
+     "mod": "local/chest-flags",
+     "decls": [
+      {
+       "kind": "flag",
+       "def": {
+        "id": "ChestOpened",
+        "kind": "bool"
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "a0693a8d844819e0da7e5d26237c149e83a9c74107ea86b602f86bc3bf96d9ed",
+ "schemaSha256": "03c1ee5c352ffc94707e3229376995666678f260a95085146eb24da9c8cbfb9f",
  "version": "0.1",
  "modules": [
   {
@@ -664,6 +664,10 @@
   },
   {
    "name": "content.actor",
+   "kind": "function"
+  },
+  {
+   "name": "content.flag",
    "kind": "function"
   },
   {
@@ -9288,6 +9292,45 @@
       "content"
      ],
      "feature": "content.text",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "flag",
+     "path": "content.flag",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.flag",
      "params": [
       {
        "name": "def",

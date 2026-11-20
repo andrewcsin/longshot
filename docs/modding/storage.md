@@ -161,9 +161,10 @@ save.flags.set("kills", Math.min(999, save.flags.get("kills") + 1));
   empty key, an object of the flags set so far by id (`"":{"kills":12,"metSaria":1}`), which no key of yours can be.
 - A value stored outside a flag's range now (a later version narrowed it) reads its default; a stored flag mod.json no
   longer declares is kept as it is.
-- **Only the mod reads them.** The game's own code never sees them: a flag the game itself must read (a new chest that
-  remembers it was opened) is a new flag in the game's own flag list and save, which changes the save's layout and is
-  not built ([docs/dev/reference/content.md](../dev/reference/content.md#not-covered-and-next)).
+- **Only the mod reads them.** The game's own code never sees them. A flag the game itself reads for the session is a
+  content module's [`flag`](content.md#flags); one it must also keep in its save (a new chest that remembers it was
+  opened) changes the save's layout and is not built
+  ([docs/dev/reference/content.md](../dev/reference/content.md#new-flags-in-the-games-list)).
 
 In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthrough's, or a slot's committed ones).
 

@@ -88,6 +88,71 @@ LOCAL = [
     ("fec0::1", "1"), ("ff02::1", "1"), ("2001:4860:4860::8888", "0"), ("2606:4700::1111", "0"),
     ("::ffff:10.0.0.1", "1"), ("::ffff:8.8.8.8", "0"), ("::ffff:127.0.0.1", "1"),
     ("64:ff9b::192.168.0.1", "1"), ("64:ff9b::8.8.4.4", "0"), ("::127.0.0.1", "1"),
+    ("198.18.0.1", "1"), ("198.19.255.255", "1"), ("198.17.255.255", "0"), ("198.20.0.0", "0"),
+    ("64:ff9b:1::8.8.8.8", "1"), ("64:ff9b:2::1", "0"),                # (64:ff9b:1::/48: a network's own NAT64)
+    ("::ffff:0:10.0.0.1", "1"), ("::ffff:0:8.8.8.8", "0"),              # (IPv4-translated)
+]
+
+PEERS = [   # (the address WinHTTP connected to, as text, and net.lan)
+    ("8.8.8.8", "0", "0"), ("127.0.0.1", "0", "1"), ("127.0.0.1", "1", "0"), ("[::1]", "0", "1"), ("::1", "1", "0"),
+    ("fe80::1%3", "0", "1"), ("[2606:4700::1111]", "0", "0"), ("not an address", "1", "1"), ("", "1", "1"),
+]
+
+CLEAN = [   # (text, keep_newlines, what the engine sends: every byte below 0x20 or DEL a space, but \n when kept)
+    ("a\\x7fb", "0", "a b"), ("a\\tb", "0", "a b"), ("a\\nb", "0", "a b"), ("a\\nb", "1", "a<0a>b"),
+    ("a\\rb\\x01c", "1", "a b c"), ("h\u00e9", "0", "h\u00e9"),
+]
+
+HEADER_KEEP = [   # (a response's header line, what the engine keeps)
+    ("Content-Type: text/plain\\r\\n", "content-type: text/plain<0a>"),
+    ("X-A:\\tb \\t", "x-a: b<0a>"),
+    ("X-A: b\\x7f", "x-a: b <0a>"),           # (DEL in a value: a space)
+    ("X-A: a\\tb", "x-a: a b<0a>"),           # (a tab in a value: a space)
+    ("X\\tA: b", "dropped"),                   # (a tab in a name)
+    ("X\\x7fA: b", "dropped"),                 # (DEL in a name)
+    ("X A: b", "dropped"),
+    (": b", "dropped"),
+    ("no colon", "dropped"),
+]
+
+RESOLVE = [   # (the pin: the entry is built from the address that was checked)
+    (["api.example.org", "443", "93.184.216.34"], "api.example.org:443:93.184.216.34"),
+    (["api.example.org", "8443", "2606:4700::1111"], "api.example.org:8443:[2606:4700::1111]"),
+    (["127.0.0.1", "443", "127.0.0.1"], "none"),          # (an address already: nothing to pin)
+    (["::1", "443", "::1"], "none"),
+    (["api.example.org", "443", ""], "none"),
+]
+
+REDIRECTS = [   # (url, status, location, method, hop, any, origins...) -> the step
+    (["https://a.example/x", "200", "https://a.example/y", "GET", "0", "0", "https://a.example"], "answer"),
+    (["https://a.example/x", "302", "", "GET", "0", "0", "https://a.example"], "answer"),
+    (["https://a.example/x", "302", "/y", "GET", "0", "0", "https://a.example"], "follow https://a.example/y GET 0"),
+    (["https://a.example/x", "302", "/y", "POST", "0", "0", "https://a.example"], "follow https://a.example/y GET 0"),
+    (["https://a.example/x", "303", "/y", "PUT", "0", "0", "https://a.example"], "follow https://a.example/y GET 0"),
+    (["https://a.example/x", "307", "/y", "POST", "0", "0", "https://a.example"], "follow https://a.example/y POST 1"),
+    (["https://a.example/x", "308", "/y", "PUT", "0", "0", "https://a.example"], "follow https://a.example/y PUT 1"),
+    (["https://a.example/x", "301", "/y", "HEAD", "0", "0", "https://a.example"], "follow https://a.example/y HEAD 0"),
+    (["https://a.example/x", "302", "https://b.example/", "GET", "0", "0", "https://a.example"], "refused"),   # (not granted)
+    (["https://a.example/x", "302", "https://b.example/", "GET", "0", "0", "https://a.example", "https://b.example"],
+     "follow https://b.example/ GET 0"),
+    (["https://a.example/x", "302", "https://b.example/", "GET", "0", "1"], "follow https://b.example/ GET 0"),   # (net:*)
+    (["https://a.example/x", "302", "http://a.example/", "GET", "0", "1"], "refused"),     # (never down to http)
+    (["https://a.example/x", "302", "wss://a.example/", "GET", "0", "1"], "refused"),
+    (["https://a.example/x", "302", "/y", "GET", "4", "0", "https://a.example"], "follow https://a.example/y GET 0"),
+    (["https://a.example/x", "302", "/y", "GET", "5", "0", "https://a.example"], "refused"),   # (the sixth)
+]
+
+SENDCAP = [("0", str(2 << 20), "1"), ("0", str((2 << 20) + 1), "0"), (str(2 << 20), "1", "0"), (str((2 << 20) - 1), "1", "1")]
+ROLL = [(["1000", "1999", "5", "6"], "1000 5 6"), (["1000", "2000", "5", "6"], "2000 0 0"), (["0", "5000", "1", "1"], "5000 0 0")]
+
+HOPS = [   # (bnet_hop_check; nothing here reaches the network: refused before a lookup, or localhost)
+    (["https://other.example/", "0", "0", "0", "https://a.example"], "refused -"),
+    (["wss://a.example/", "0", "1", "0"], "refused -"),                 # (a fetch to a wss: URL)
+    (["https://a.example/", "1", "1", "0"], "refused -"),               # (a WebSocket to an https: URL)
+    (["https://localhost:8443/", "0", "0", "0", "https://localhost:8443"], "address -"),
+    (["https://127.0.0.1:8443/", "0", "0", "0", "https://127.0.0.1:8443"], "address -"),
+    (["https://127.0.0.1:8443/", "0", "0", "1", "https://127.0.0.1:8443"], "ok 127.0.0.1"),
+    (["https://[::1]:8443/", "0", "1", "1"], "ok ::1"),
 ]
 
 JOIN = [
@@ -150,6 +215,22 @@ def main(argv=None):
             check("headers %s" % text, run(exe, "headers", text).split(" ")[0], want)
         for method, body, want in METHODS:
             check("method %r with body %s" % (method, body), run(exe, "method", method, body), want)
+        for addr, lan, want in PEERS:
+            check("peer %r lan %s" % (addr, lan), run(exe, "peer", addr, lan), want)
+        for text, keep, want in CLEAN:
+            check("clean %r" % text, run(exe, "clean", text, keep), want)
+        for line, want in HEADER_KEEP:
+            check("header %r" % line, run(exe, "header", line), want)
+        for a, want in RESOLVE:
+            check("resolve %s" % " ".join(a), run(exe, "resolve", *a), want)
+        for a, want in REDIRECTS:
+            check("redirect %s" % " ".join(a), run(exe, "redirect", *a), want)
+        for used, n, want in SENDCAP:
+            check("sendcap %s + %s" % (used, n), run(exe, "sendcap", used, n), want)
+        for a, want in ROLL:
+            check("roll %s" % " ".join(a), run(exe, "roll", *a), want)
+        for a, want in HOPS:
+            check("hop %s" % " ".join(a), run(exe, "hop", *a), want)
 
         out = run(exe, "link")
         if out == "unavailable":
@@ -173,12 +254,34 @@ def main(argv=None):
             if len(out) != 2 or not out[0].startswith("hello 1 ") or out[1] != "closed":
                 failures.append("strict: want a HELLO answered, then the channel closed at a bad frame: %r" % out)
 
+            # One connection's unreadable message fails that connection, never the link
+            out = run(exe, "lenient").splitlines()
+            want = ["event 3 conn 5 result failed", "event 3 conn 6 result failed", "event 1 conn 7 result ok",
+                    "event 1 conn 8 result ok", "then 0", "close-sent 5", "close-sent 6", "reason [a  b"]
+            got = [" ".join(l.split(" ")[:6]) if l.startswith("event") else l for l in out]
+            if got != want:
+                failures.append("lenient: want %r, got %r" % (want, out))
+
+            # A fetch stuck in its TLS handshake: a grant change closes it; closing the link does not wait for it
+            out = run(exe, "blocked", timeout=60).splitlines()
+            if out != ["unavailable"]:
+                d = dict(l.split(" ", 1) for l in out if " " in l)
+                if d.get("regrant") != "refused":
+                    failures.append("blocked: a grant change must close a connection it no longer covers: %r" % out)
+                if not d.get("close_ms", "").isdigit() or int(d["close_ms"]) > 100:
+                    failures.append("blocked: bnet_link_close must return at once, not wait for a stuck connection: %r" % out)
+                if d.get("reopen") != "ok":
+                    failures.append("blocked: a link must open again after one was closed: %r" % out)
+                if d.get("shutdown") not in ("0", "1"):
+                    failures.append("blocked: bnet_shutdown did not answer: %r" % out)
+
     for f in failures:
         print("FAIL: " + f)
     if failures:
         return 1
-    print("broker_net: %d origins, %d grants, %d addresses, %d joins, %d headers, %d methods, the codec, the link" % (
-        len(ORIGINS), len(GRANTED), len(LOCAL), len(JOIN), len(HEADERS), len(METHODS)))
+    print("broker_net: %d origins, %d grants, %d addresses, %d joins, %d headers, %d methods, %d redirects, %d hops, the "
+          "codec, the link" % (len(ORIGINS), len(GRANTED), len(LOCAL), len(JOIN), len(HEADERS), len(METHODS),
+                               len(REDIRECTS), len(HOPS)))
     return 0
 
 

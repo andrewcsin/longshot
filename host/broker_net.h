@@ -35,6 +35,8 @@ extern "C" {
 #define BNET_HEADERS_MAX (16u << 10)        /* a request's or a response's headers, as "name: value\n" lines */
 #define BNET_ORIGINS_MAX 64                 /* origins one mod may be granted */
 #define BNET_TIMEOUT_MAX_MS 120000u
+#define BNET_SEND_SLACK 2u                  /* the engine closes a WebSocket past BNET_RATE * this in its own second (the game
+                                               refuses past BNET_RATE first; the two seconds are not aligned) */
 
 enum { BNET_FETCH = 0, BNET_WEBSOCKET = 1 };
 
@@ -57,15 +59,21 @@ const char *bnet_result_name(int result);
 
 typedef struct BNetLink BNetLink;
 
-/* Whether an engine can run here (libcurl with ws/wss found; WinHTTP's WebSocket on Windows 8 and later). Cheap after the
+/* Whether an engine can be had here: libcurl and its functions found (Linux), WinHTTP's WebSocket functions found
+   (Windows 8 and later). It only loads and looks: nothing of libcurl (and no TLS library) is initialised. Cheap after the
    first call */
 int bnet_available(void);
 
 /* The link: the broker's net channel when a broker runs (after the join), else the in-process engine on a thread of its
-   own (started here). NULL when neither can be had (bnet_available() is 0) */
+   own (started here; libcurl's protocols are checked and libcurl initialised at the first). NULL when neither can be had.
+   A link may be opened again after one was closed or died */
 BNetLink *bnet_link_open(void);
-/* Every connection closed, the engine's thread joined (in-process) or the channel closed */
+/* Lets the link go, at once: it never waits for the engine or its connections. The engine sees the link closed at its
+   next look, closes every connection, and its threads end and free what they hold by themselves. l is freed */
 void bnet_link_close(BNetLink *l);
+/* At the process's exit, after the last bnet_link_close: every engine still running told to stop, and its threads waited
+   for, at most 2 s. 1 when none is left running (libcurl is never cleaned up: a thread may still hold it) */
+int bnet_shutdown(void);
 
 /* What one mod may reach: its granted origins ("wss://host[:port]", "https://host[:port]", lower case, as the manifest
    writes them), whether it holds net:* (any origin) and net.lan. n == 0 with any == 0: the mod has none (its connections
@@ -101,7 +109,10 @@ typedef struct {
     uint8_t *data;         /* (DATA) malloc'd */
     size_t len;
 } BNetEvent;
-/* The next event from the engine, without waiting: 1 (free it with bnet_event_free), 0 none now, -1 the engine has gone */
+/* The next event from the engine, without waiting: 1 (free it with bnet_event_free), 0 none now, -1 the link is dead (the
+   engine has gone, or a frame broke the framing): every later call says -1; close it and open another. A message of one
+   connection the game cannot read fails only that connection: a CLOSED with BNET_E_FAILED for it, and nothing more of it
+   (the engine is told to close it). Every connection's events end with exactly one CLOSED */
 int bnet_poll(BNetLink *l, BNetEvent *ev);
 void bnet_event_free(BNetEvent *ev);
 
@@ -114,9 +125,37 @@ int bnet_origin_of(const char *url, char *origin, size_t cap, const char **rest)
 /* Whether a URL's origin is one of origins (or any): 1, 0 */
 int bnet_origin_granted(const char *url, int any, const char *const *origins, int n);
 /* Whether an address (AF_INET's 4 bytes or AF_INET6's 16) is one only net.lan reaches: loopback, private (10/8,
-   172.16/12, 192.168/16, 100.64/10, fc00::/7), link-local (169.254/16, fe80::/10), unspecified, multicast, broadcast,
-   and IPv4 inside IPv6 (::ffff:a.b.c.d, 64:ff9b::/96) by the IPv4 rule. 1 such an address */
+   172.16/12, 192.168/16, 100.64/10, 198.18/15, fc00::/7, fec0::/10, 64:ff9b:1::/48), link-local (169.254/16, fe80::/10),
+   unspecified, multicast, broadcast and reserved, and IPv4 inside IPv6 (::ffff:a.b.c.d, ::ffff:0:a.b.c.d, 64:ff9b::/96,
+   ::a.b.c.d) by the IPv4 rule. 1 such an address. (A home network on global IPv6 addresses is not one it can know) */
 int bnet_address_local(int family, const uint8_t *addr);
+/* An address as text ("1.2.3.4", "::1", "[::1]", "fe80::1%3"): 1 when a connection to it is refused (only net.lan reaches
+   it and lan is 0, or it is not an address). Windows checks the address WinHTTP connected to with it */
+int bnet_peer_refused(const char *text, int lan);
+/* The CURLOPT_RESOLVE entry that pins host:port to the address checked ("host:port:addr", an IPv6 address in brackets): 1,
+   or 0 when the host is an address itself (nothing to pin) or it does not fit */
+int bnet_resolve_entry(const char *host, int port, const char *addr, char *out, size_t cap);
+/* One hop's checks, every hop of a fetch and a WebSocket's one: the URL's scheme for kind, the origin granted (any, or one
+   of origins), the host looked up, and every address it has checked against the address rule (lan: the mod holds
+   net.lan). BNET_OK with host, *port and addr (the first address, the one pinned), else a BNET_E_* with why */
+int bnet_hop_check(const char *url, int kind, int any, int lan, const char *const *origins, int n, char *host, size_t hcap,
+                   int *port, char *addr, size_t acap, char *why, size_t wcap);
+/* A fetch's response at hop (0 the first) with this status and Location: -1 it is the answer (no redirect); BNET_OK to
+   follow, with next and method (a 303, and a 301 or 302 for anything but GET and HEAD, become a GET; *keep_body 0 then);
+   BNET_E_REDIRECT when it may not be followed (more than BNET_REDIRECTS, a Location that does not join, not https:, or an
+   origin not granted: any, origins) */
+int bnet_redirect_step(const char *url, int status, const char *location, int hop, int any, const char *const *origins,
+                       int n, char *method, size_t method_cap, int *keep_body, char *next, size_t cap);
+/* Text the engine sends, made what the game's reader takes: each control character (but '\n' when keep_newlines) and DEL
+   a space, cut at a character's start to cap - 1 bytes. Its length */
+size_t bnet_clean(char *dst, size_t cap, const char *src, size_t n, int keep_newlines);
+/* A response's header line kept as "name: value\n" (the name a token, in lower case; the value trimmed, its control
+   characters and DEL spaces): its length, or 0 when it is dropped (no token name) or does not fit */
+int bnet_header_keep(const char *line, size_t n, char *out, size_t cap);
+/* A mod's rate second: started again (both directions at 0) once a second has passed since *window */
+void bnet_rate_roll(uint64_t *window, uint64_t used[2], uint64_t now);
+/* Whether the engine lets a WebSocket send n more bytes after used in its second (BNET_RATE * BNET_SEND_SLACK) */
+int bnet_send_allowed(uint64_t used, size_t n);
 
 /* The URL a redirect's Location names (absolute, "//host/...", "/path", or relative to base): 1, or 0 when it does not fit */
 int bnet_url_join(const char *base, const char *loc, char *out, size_t cap);

@@ -25,7 +25,8 @@ behind it is described for contributors in [broker-net.md](../broker-net.md). Th
 - `"*"` declares any server, the permission `net:*`. It is for clients where the player types the server's address, and
   the player is told "Can talk to any server on the internet".
 - `net.lan` lets the mod reach addresses on the player's own network (loopback, `10.x`, `192.168.x`, link-local and the
-  like). Without it, a host that resolves to such an address is refused, even when its name is granted.
+  like). Without it, a host that resolves to such an address is refused, even when its name is granted. A home network
+  on global IPv6 addresses looks like the internet, so this rule cannot keep a mod from devices there.
 - Until the game asks the player itself, grants are written in mods.json, in the mod's entry:
   `"granted": ["net:wss://ap.example.org:38281"]` ([manifest.md](manifest.md)).
 

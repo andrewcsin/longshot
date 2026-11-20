@@ -17,7 +17,17 @@ grant, and runs each connection on a thread of its own, which does the connectio
 | The network broker (`host/broker.c`, branch `mods/sandbox`) | After the two branches join, whenever the game is confined | A `SOCK_SEQPACKET` socket pair of its own (`broker_net_serve`, `bnet_link_from_fd`) |
 
 Both carry the same frames, so the in-process engine runs the codec and its checks in the same way the broker will.
-The engine starts only when a mod first uses the network, so a game with no network mod starts no thread.
+The engine starts only when a link is opened (`host/modapi/net.c` opens it when a mod first uses the network), so a game
+with no network mod starts no thread. `bnet_available()` only loads libcurl and looks its functions up; libcurl's
+protocols are checked and libcurl initialised (and with it its TLS library) at the first `bnet_link_open`.
+
+**The link's life.** `bnet_link_close` returns at once: it marks the link closed and lets go of it. The engine sees that
+at its next look, closes every connection, waits for their threads on its own thread, and frees itself; nothing waits on
+the game's thread, even for a connection stuck in a TLS handshake. A link can be opened again after one was closed or
+died. `bnet_poll` says -1 once the link is dead (the engine gone, or a frame that broke the framing), and every call after
+it says -1 too: close that link and open another. At the process's exit, after the last close, `bnet_shutdown()` tells
+every engine still running to stop and waits at most 2 s for their threads (it never cleans libcurl up, since a thread
+may still hold it); the host calls it once.
 
 ## The messages
 
@@ -50,9 +60,20 @@ Results are `BNET_E_*` in `host/broker_net.h`, and `NetError`'s `reason` in the 
 
 **Strict reading.** A frame that is short, too long, of the other side's type or an unknown one, with flags set, with
 conn 0 where a connection is named (or the other way round), out of order (a piece with no `FIRST`, a second `FIRST`, a
-frame of another type mid-message), past its message type's size, or a message whose fields break their limits or leave
-bytes over, ends the link: the side that reads it answers nothing more and closes the channel, as the broker does with its
-own frames. An `OPEN` for a connection number still in use does the same: the game's bookkeeping is broken.
+frame of another type mid-message) or past its message type's size ends the link: the side that reads it answers nothing
+more and closes the channel, as the broker does with its own frames. So does a link message (`HELLO`, `GRANT`,
+`HELLO_R`) whose fields break their limits.
+
+**One connection's bad message fails that connection, not the link.** A connection's message whose fields break their
+limits or leave bytes over ends only that connection: the engine closes it (a WebSocket with 1002) or refuses the open;
+the game's side gives a `CLOSED` with `failed` for it, tells the engine to close it, and drops whatever else comes for it
+until the engine's own `CLOSED`. An `OPEN` for a connection number still in use fails that connection.
+
+**What each side sends, the other reads.** The engine cleans every text it sends to what the game's reader takes: header
+names that are not tokens are dropped, and in header values, the protocol, the URL and a close reason each control
+character and DEL becomes a space (`bnet_clean`, `bnet_header_keep`). The game's side does the same for a close reason
+(`bnet_close`) and origins, and refuses to send an open whose URL, method, protocols or headers hold a control
+character.
 
 ## The rules the engine keeps
 
@@ -67,11 +88,16 @@ and is refused the same way.
 - **Addresses.** The host is resolved once per connection. If any of its addresses is one only `net.lan` reaches
   (loopback, private, the shared address space 100.64/10, link-local, unspecified, multicast and reserved, IPv6 unique
   local, link-local and site-local, and an IPv4 address inside IPv6 by the IPv4 rule), the connection is refused with
-  `address` unless the mod holds `net.lan`. On Linux the connection then goes to the address that was checked (pinned
-  with `CURLOPT_RESOLVE`), so a second lookup cannot answer differently. On Windows WinHTTP resolves the host itself:
-  the address is checked, not pinned.
-- **Redirects.** A fetch follows at most 5, by hand: each new URL is joined to the last, checked against the grant again
-  (a refused one ends the fetch with `redirect`) and resolved and checked again. 301 and 302 (for anything but HEAD) and
+  `address` unless the mod holds `net.lan`. The ranges also hold 198.18/15, 64:ff9b:1::/48 (a network's own NAT64) and
+  the IPv4-translated ::ffff:0:a.b.c.d. A home network on global IPv6 addresses cannot be told from the internet: the rule
+  does not cover it. On Linux the connection then goes to the address that was checked (pinned with
+  `CURLOPT_RESOLVE`, `bnet_resolve_entry`), so a second lookup cannot answer differently. On Windows WinHTTP resolves the
+  host itself, so the engine checks the address WinHTTP connected to, in its `CONNECTED_TO_SERVER` status callback, and
+  closes the request there, before the TLS handshake and before anything is sent, when it is one the rule refuses
+  (`bnet_peer_refused`).
+- **Redirects.** A fetch follows at most 5, by hand: each new URL is joined to the last and checked against the grant as
+  it is then (`bnet_redirect_step`; a refused one ends the fetch with `redirect`), and every hop, the first included,
+  goes through the same check of the grant, the lookup and the address rule (`bnet_hop_check`). 301 and 302 (for anything but HEAD) and
   303 become a GET with no body; 307 and 308 keep the method and the body.
 - **Requests.** The method is GET, HEAD, POST, PUT, PATCH or DELETE, and a GET or HEAD has no body. A mod's headers
   are `name: value` with a token name and no control character, and none of the network's own: `host`,
@@ -83,7 +109,12 @@ and is refused the same way.
   refused with `limit`), 1 MiB a message or body (a larger one received closes the WebSocket with 1009, or ends the
   fetch, with `limit`), 1 MiB a second each way. Receiving is paced: past the second's budget the engine stops reading
   the mod's sockets until the next second. Sending is refused by the game's side first (`LimitError`); the engine also
-  counts, and closes a WebSocket with `limit` past twice the rate in its own second, or past 4 MiB of messages waiting.
+  counts, and closes a WebSocket with `limit` past twice the rate in its own second (`bnet_send_allowed`), or past 4 MiB
+  of messages waiting.
+- **Grants change.** A `GRANT` replaces what the mod had, and every connection of the mod the new grant does not cover
+  is closed with `refused` (a WebSocket with 1008), whatever it is doing.
+- **Close frames.** The engine sends a WebSocket's messages whole, on the connection's own thread, and its close frame
+  only between them; a message that could be sent only in part ends the connection with no close frame.
 - **Text.** A WebSocket text message is UTF-8 both ways; one from the server that is not is closed with 1007.
 
 ## Linux: libcurl
@@ -102,7 +133,9 @@ proxy, `CURLOPT_PROTOCOLS_STR` to the one protocol, and no signals.
 WinHTTP (already on the game's link) makes both: a fetch with redirects and cookies switched off, a WebSocket with
 `WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET` and the `WinHttpWebSocket*` functions, which the engine looks up at run time so the
 game still starts where they are missing. A WebSocket has two threads, since WinHTTP's receive waits: one receives, the
-other sends and closes. `getaddrinfo` (ws2_32, on the Windows link for this) checks the address before WinHTTP connects.
+other sends and closes. Once upgraded, a WebSocket's receive has no timeout (an idle socket stays open; WinHTTP's
+keepalive pings it). `getaddrinfo` (ws2_32, on the Windows link for this) checks the host's addresses before WinHTTP
+connects, and the status callback checks the one it connected to.
 
 ## Joining the sandbox branch
 
@@ -132,7 +165,10 @@ When `mods/sandbox` and this branch join:
 
 ## Not verified here
 
-Nothing in this engine has run against a server from this branch: the checks are game-free and reach no network. What
-only a run would confirm: libcurl's WebSocket calls across its versions (`curl_ws_send` on `CURLE_AGAIN`, and whether
-`CURLOPT_TIMEOUT_MS` bounds only the handshake in `CONNECT_ONLY` mode), WinHTTP's WebSocket upgrade and close, and the
-receive pacing under a fast server.
+Nothing in this engine has run against a server from this branch: the checks are game-free and reach no network (the
+stuck-handshake check talks to a listener on 127.0.0.1 that never answers). What only a run would confirm: libcurl's
+WebSocket calls across its versions (`curl_ws_send` on `CURLE_AGAIN`, `CURLWS_CONT` and `bytesleft` at a message's end,
+and whether `CURLOPT_TIMEOUT_MS` bounds only the handshake in `CONNECT_ONLY` mode); whether loading libcurl (its
+constructors) already initialises its TLS library; WinHTTP's WebSocket upgrade and close, closing a request from inside
+its `CONNECTED_TO_SERVER` callback, and an infinite receive timeout on a WebSocket handle; and the receive pacing under a
+fast server.

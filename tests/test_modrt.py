@@ -1903,6 +1903,17 @@ def check_perms(exe, tmp, c):
     c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
 
 
+# ---- a function with no result gives null (host/modapi/bindings.c from_value), as the fake game's does (lib/prelude.js) ----
+
+VOID_MAIN = 'log.info("void " + String(log.info("x")) + " " + typeof log.warn("y"));\n'
+
+
+def check_void_null(exe, tmp, c):
+    lines = run_direct(exe, tmp, "void", VOID_MAIN, after=["frames 1"])
+    c.true("values: a function with no result gives null", "void null object" in mod_lines(lines, "local/void"),
+           "\n".join(lines))
+
+
 # ---- dev mode's Shift+F8: the dev overlay's reload of every folder mod, never a mod's F8 (host/modapi/input.c) ----
 
 F8_MAIN = r"""
@@ -2398,7 +2409,7 @@ def main():
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
                       check_switches, check_system, check_unsafe, check_audio,
-                      check_dev_shift_f8):
+                      check_dev_shift_f8, check_void_null):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

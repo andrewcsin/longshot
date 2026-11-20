@@ -231,19 +231,27 @@ static inline uint64_t table_fn(AnimMem mem, Reads *r, uint64_t slot, uint64_t o
 }
 /* (the entries a call has looked up: the game reads them again for every curve; nothing it writes may land on them, so
    they stay what was read) */
-typedef struct Fns { uint64_t fn[12]; uint16_t have; } Fns;
+typedef struct Fns { uint64_t fn[20]; uint32_t have; } Fns;
 static inline uint64_t fn_of(Fns *f, AnimMem mem, Reads *r, int k, uint64_t slot, uint64_t off) {
-    if (!(f->have & (1u << k))) f->fn[k] = table_fn(mem, r, slot, off), f->have |= (uint16_t)(1u << k);
+    if (!(f->have & (1u << k))) f->fn[k] = table_fn(mem, r, slot, off), f->have |= 1u << k;
     return f->fn[k];
 }
 #define CURVE_SEARCH_TABLE 0x84cb4db0ull   /* (frame type: flags bits 0-1, and bit 10 a second table 0x30 on) */
-#define CURVE_CUBIC_TABLE 0x84cb4da8ull    /* (key type: flags bits 2-3) */
+#define CURVE_CUBIC_TABLE 0x84cb4da8ull    /* (curve type 0; key type: flags bits 2-3) */
+#define CURVE_LINEAR_TABLE 0x84cb4d98ull   /* (curve type 1) */
+#define CURVE_STEP_TABLE 0x84cb4da0ull     /* (curve type 3) */
 #define FN_SEARCH_F32 0x814ef080ull
 #define FN_SEARCH_S16 0x814ef200ull
 #define FN_SEARCH_U8 0x814ef380ull
 #define FN_CUBIC_F32 0x814ef870ull
 #define FN_CUBIC_U16 0x814ef920ull
 #define FN_CUBIC_U8 0x814efa00ull
+#define FN_LINEAR_F32 0x814efae0ull
+#define FN_LINEAR_U16 0x814efb50ull
+#define FN_LINEAR_U8 0x814efbe0ull
+#define FN_STEP_F32 0x814efc70ull
+#define FN_STEP_U16 0x814efca0ull
+#define FN_STEP_U8 0x814efce0ull
 
 /* f_814ef200 (frames s16 in 1/32) and f_814ef380 (frames u8): the cache record r moved to the segment of the frame fw.
    frames holds nk + 1 elements (the game reads one past the last). 0: declined */
@@ -442,7 +450,7 @@ static int cubic(Cx *x, const uint8_t *c, const uint8_t *keys, uint32_t kbytes, 
 static int curve(Cx *x, AnimMem mem, Reads *rs, Fns *fns, const uint8_t *c, uint8_t *r, float frame, float *out) {
     const uint16_t flags = u16at(c + 0x10);
     const uint32_t type = (flags >> 4) & 15u, nk = u16at(c + 0x12);
-    if (type != 0 && type != 2) return 0;   /* (types 1 and 3: tables not read here; others: the game aborts) */
+    if (type > 3) return 0;   /* (the game aborts; bit 7 is a vector curve's, declined before) */
     const float start = in_(x, f32at(c + 0x18)), end = in_(x, f32at(c + 0x1c));
     if (x->bad) return 0;
     /* f_814efe40: the frame wrapped into [start, end] (the stack float acc takes a relative repeat's whole periods) */
@@ -493,36 +501,66 @@ static int curve(Cx *x, AnimMem mem, Reads *rs, Fns *fns, const uint8_t *c, uint
         }
         if (x->bad) return 0;
     }
-    /* the value by the curve type */
+    /* the value: curve type 2 in f_814efd20 itself (linear, float keys); 0, 1 and 3 by the function g3d's table gives for
+       the key type: cubic (f_814ef870 / f_814ef920 / f_814efa00), linear (f_814efae0 / f_814efb50 / f_814efbe0), step
+       (f_814efc70 / f_814efca0 / f_814efce0), whichever table it sits in */
+    uint64_t fn = FN_LINEAR_F32;
+    if (type != 2) {
+        const uint32_t kt = (flags >> 2) & 3u;
+        fn = fn_of(fns, mem, rs, (type == 0 ? 8 : type == 1 ? 12 : 16) + (int)kt,
+                   type == 0 ? CURVE_CUBIC_TABLE : type == 1 ? CURVE_LINEAR_TABLE : CURVE_STEP_TABLE, kt * 16u);
+    }
     float v;
-    if (type == 0) {
-        const uint64_t fn = fn_of(fns, mem, rs, 8 + (int)((flags >> 2) & 3u), CURVE_CUBIC_TABLE, ((flags >> 2) & 3u) * 16u);
-        const int kt = fn == FN_CUBIC_F32 ? 0 : fn == FN_CUBIC_U16 ? 1 : fn == FN_CUBIC_U8 ? 2 : -1;
-        if (kt < 0) return 0;
-        const uint32_t kbytes = kt == 0 ? 8u * nk : 8u + (kt == 1 ? 4u : 2u) * nk;
+    const int cub = fn == FN_CUBIC_F32 ? 0 : fn == FN_CUBIC_U16 ? 1 : fn == FN_CUBIC_U8 ? 2 : -1;
+    const int lin = fn == FN_LINEAR_F32 ? 0 : fn == FN_LINEAR_U16 ? 1 : fn == FN_LINEAR_U8 ? 2 : -1;
+    const int stp = fn == FN_STEP_F32 ? 0 : fn == FN_STEP_U16 ? 1 : fn == FN_STEP_U8 ? 2 : -1;
+    if (cub >= 0) {
+        const uint32_t kbytes = cub == 0 ? 8u * nk : 8u + (cub == 1 ? 4u : 2u) * nk;
         const uint8_t *keys = r[0x1c] ? NULL : rd(mem, rs, u64at(c + 8), kbytes);
         if (!r[0x1c] && !keys) return 0;
-        if (!cubic(x, c, keys, kbytes, kt, r, fw, &v)) return 0;
-    } else {   /* (type 2, f_814efd20's own: linear on float keys) */
-        float s1, s2;
-        if (r[0x1c]) {
-            s1 = in_(x, f32at(r + 0xc)), s2 = in_(x, f32at(r + 0x10));
-        } else {
-            const int32_t idx = i32at(r + 8), last = (int32_t)nk - 1;
-            if (idx < 0 || idx > last) return 0;
-            const uint8_t *keys = rd(mem, rs, u64at(c + 8), 4u * nk);
-            if (!keys) return 0;
-            s1 = in_(x, f32at(keys + 4u * (uint32_t)idx));
-            if (idx == last) {
-                *out = add_(x, s1, acc);
-                return !x->bad;
+        if (!cubic(x, c, keys, kbytes, cub, r, fw, &v)) return 0;
+    } else if (lin >= 0 || stp >= 0) {
+        /* a key's value: float, or u16 / u8 times the curve's scale (+0x24) plus its offset (+0x28), by FMADD; no head */
+        const int kt = lin >= 0 ? lin : stp;
+        const uint32_t ks = kt == 0 ? 4 : kt == 1 ? 2 : 1;
+#define KEY(k) (kt == 0 ? in_(x, f32at(keys + 4u * (uint32_t)(k))) \
+                        : fma_(x, (float)(kt == 1 ? u16at(keys + 2u * (uint32_t)(k)) : keys[(uint32_t)(k)]), \
+                               in_(x, f32at(c + 0x24)), in_(x, f32at(c + 0x28))))
+        if (stp >= 0) {   /* (the key's value as it is, cached) */
+            if (r[0x1c]) {
+                v = in_(x, f32at(r + 0xc));
+            } else {
+                const int32_t idx = i32at(r + 8);
+                if (idx < 0 || idx > (int32_t)nk - 1) return 0;
+                const uint8_t *keys = rd(mem, rs, u64at(c + 8), (uint64_t)ks * nk);
+                if (!keys) return 0;
+                v = KEY(idx);
+                r[0x1c] = 1, memcpy(r + 0xc, &v, 4);
             }
-            memcpy(r + 0xc, &s1, 4);
-            s2 = sub_(x, in_(x, f32at(keys + 4u * (uint32_t)idx + 4)), s1);
-            r[0x1c] = 1, f32to(r + 0x10, s2);
+        } else {   /* (linear: the value and the step to the next key, cached) */
+            float s1, s2;
+            if (r[0x1c]) {
+                s1 = in_(x, f32at(r + 0xc)), s2 = in_(x, f32at(r + 0x10));
+            } else {
+                const int32_t idx = i32at(r + 8), last = (int32_t)nk - 1;
+                if (idx < 0 || idx > last) return 0;
+                const uint8_t *keys = rd(mem, rs, u64at(c + 8), (uint64_t)ks * nk);
+                if (!keys) return 0;
+                s1 = KEY(idx);
+                if (idx == last) {
+                    *out = add_(x, s1, acc);
+                    return !x->bad;
+                }
+                memcpy(r + 0xc, &s1, 4);
+                s2 = sub_(x, KEY(idx + 1), s1);
+                r[0x1c] = 1, f32to(r + 0x10, s2);
+            }
+            const float g0 = in_(x, f32at(r)), g1 = in_(x, f32at(r + 4));
+            v = add_(x, s1, div_(x, mul_(x, s2, sub_(x, fw, g0)), sub_(x, g1, g0)));
         }
-        const float g0 = in_(x, f32at(r)), g1 = in_(x, f32at(r + 4));
-        v = add_(x, s1, div_(x, mul_(x, s2, sub_(x, fw, g0)), sub_(x, g1, g0)));
+#undef KEY
+    } else {
+        return 0;   /* (a function the kernel does not know) */
     }
     *out = add_(x, v, acc);   /* (FADD value, then the periods) */
     return !x->bad;

@@ -13,7 +13,7 @@ FNMSUB one fused rounding; FNMUL a rounded product negated; the vector adds lane
 - built without FMA: every call declined.
 anim_bone_curves (the game's f_814f0620, one bone's animation curves at a frame) against a reference written here as plain
 g3d curve maths in binary64, on inputs where every step is exact (small dyadic frames, keys, scales): every frame type
-(float, s16 in 1/32, u8), key type (float, u16, u8), cubic and linear curves, every pre and post wrap mode (clamp, repeat,
+(float, s16 in 1/32, u8), key type (float, u16, u8), cubic, linear and step curves, every pre and post wrap mode (clamp, repeat,
 mirror, relative repeat), frames before, inside and after the span, with the cache records carried from call to call (the
 searches' neighbour and full paths) and fresh; and its declines (a vector first curve, f_814ee4a0's own path, table
 entries it does not know, a NaN / infinite / subnormal frame, a NaN key frame, a zero span, writes over what it reads,
@@ -222,13 +222,18 @@ static void *mem(uint64_t a, uint64_t n) {
     return NULL;
 }
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
-static void tables(void) {   /* (g3d's: the search table at 0x8489a600, the cubic one at 0x8489a660, as the game has them) */
+static void tables(void) {   /* (g3d's tables at 0x8489a600.., as the game has them) */
     memset(slots, 0, sizeof slots), memset(tabs, 0, sizeof tabs);
     put64(slots + 0xdb0, 0x8489a600ull), put64(slots + 0xda8, 0x8489a660ull);
     const uint64_t search[6] = {0x814ef080, 0x814ef200, 0x814ef380, 0x814ef080, 0x814ef500, 0x814ef6c0};
     const uint64_t cubic[4] = {0x814ef870, 0x814ef920, 0x814efa00, 0x814efae0};
     for (int i = 0; i < 6; i++) put64(tabs + 0x600 + 16 * i, search[i]);
     for (int i = 0; i < 4; i++) put64(tabs + 0x660 + 16 * i, cubic[i]);
+    /* (the linear table at 0x8489a690 and the step table at 0x8489a6c0 follow it: each table's fourth entry is the next
+       table's first, as in the game) */
+    put64(slots + 0xd98, 0x8489a690ull), put64(slots + 0xda0, 0x8489a6c0ull);
+    const uint64_t rest[7] = {0x814efb50, 0x814efbe0, 0x814efc70, 0x814efca0, 0x814efce0, 0x814edc10, 0};
+    for (int i = 0; i < 6; i++) put64(tabs + 0x6a0 + 16 * i, rest[i]);
 }
 
 /* one bone of one curve: frames (in frame units) and keys (value, slope) as given, laid out as the frame type ft (0 float,
@@ -254,8 +259,13 @@ static void bone(int ft, int kt, int type, int pre, int post, const double *fr, 
         if (ft == 2) win[FRAMES + i] = (uint8_t)lrint(f);
     }
     const float sso[2] = {0.25f, -2.0f};
-    if (type == 2) {
+    if (type == 2 || ((type == 1 || type == 3) && kt == 0)) {
         for (int i = 0; i < nk; i++) { const float v = (float)kv[i]; memcpy(win + KEYS + 4 * i, &v, 4); }
+    } else if (type == 1 || type == 3) {   /* (linear and step: plain u16 or u8 keys, no head) */
+        for (int i = 0; i < nk; i++) {
+            if (kt == 1) { const uint16_t v = (uint16_t)kv[i]; memcpy(win + KEYS + 2 * i, &v, 2); }
+            else win[KEYS + i] = (uint8_t)kv[i];
+        }
     } else if (kt == 0) {
         for (int i = 0; i < nk; i++) { const float v[2] = {(float)kv[i], (float)ks[i]}; memcpy(win + KEYS + 8 * i, v, 8); }
     } else {
@@ -292,7 +302,8 @@ static double reference(int kt, int type, int pre, int post, const double *fr, c
     if (fw >= fr[nk - 1]) i = nk - 1;
     else while (i + 1 < nk && fr[i + 1] <= fw) i++;
     const double v0 = key_value(kt, type, kv[i]);
-    if (i == nk - 1) return v0 + acc;
+    if (type == 3 || i == nk - 1) return v0 + acc;
+    if (type == 1) return v0 + (key_value(kt, type, kv[i + 1]) - v0) * (fw - fr[i]) / (fr[i + 1] - fr[i]) + acc;
     const double v1 = key_value(kt, type, kv[i + 1]), s0 = key_slope(kt, ks[i]), s1 = key_slope(kt, ks[i + 1]);
     const double len = fr[i + 1] - fr[i], dv = v1 - v0, t = (fw - fr[i]) / len;
     const double c3 = (s0 + s1) * len - 2 * dv, c2 = 3 * dv - len * (2 * s0 + s1), c1 = len * s0;
@@ -323,7 +334,7 @@ int main(int argc, char **argv) {
     long n = 0;
     for (int ft = 0; ft < 3; ft++)
         for (int kt = 0; kt < 3; kt++)
-            for (int type = 0; type <= 2; type += 2)
+            for (int type = 0; type <= 3; type++)
                 for (int pre = 0; pre < 4; pre++)
                     for (int post = 0; post < 4; post++)
                         for (int carry = 0; carry < 2; carry++) {
@@ -344,7 +355,7 @@ int main(int argc, char **argv) {
                                 n++;
                             }
                         }
-    printf("PASS: curves: %ld evaluations (frames float, s16, u8; keys float, u16, u8; cubic and linear; every wrap mode before "
+    printf("PASS: curves: %ld evaluations (frames float, s16, u8; keys float, u16, u8; cubic, linear, linear one key a frame and step; every wrap mode before "
            "and after the span; the cache carried and fresh) equal to the reference\n", n);
     /* declined */
     bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
@@ -353,10 +364,8 @@ int main(int argc, char **argv) {
     bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
     win[CURVES + 0x11] &= (uint8_t)~0x40;
     CHECK(!eval(3.0f, &v, 0));   /* (flags bit 14 clear: f_814ee4a0's own evaluation) */
-    bone(2, 3, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
-    CHECK(!eval(3.0f, &v, 0));   /* (key type 3: a table entry the kernel does not know) */
-    bone(2, 2, 1, 1, 1, fr, kv, ks, 5, 0, 12, 0);
-    CHECK(!eval(3.0f, &v, 0));   /* (curve type 1) */
+    bone(2, 3, 3, 1, 1, fr, kv, ks, 5, 0, 12, 0);
+    CHECK(!eval(3.0f, &v, 0));   /* (step curve, key type 3: f_814edc10, not taken) */
     bone(2, 2, 0, 1, 1, fr, kv, ks, 5, 0, 12, 0);
     win[CURVES + 0x11] |= 0x04;
     CHECK(!eval(3.0f, &v, 0));   /* (the second search table, u8: f_814ef6c0) */
@@ -372,8 +381,12 @@ int main(int argc, char **argv) {
     CHECK(!anim_bone_curves(mem, BASE + ANIM, BASE + CURVES + 0x10, BASE + CACHE, 3.0f, &plan));   /* (over the curve) */
     CHECK(!anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CURVES - 16, 3.0f, &plan));   /* (a record over it) */
     CHECK(!anim_bone_curves(mem, BASE + ANIM, 0x9000000000ull, BASE + CACHE, 3.0f, &plan));   /* (past the memory) */
-    puts("PASS: curves: a vector first curve, bit 14 clear, unknown table entries, curve type 1, a NaN, infinite or subnormal "
+    puts("PASS: curves: a vector first curve, bit 14 clear, a table entry it does not know (f_814edc10), a NaN, infinite or subnormal "
          "frame, a NaN key frame, a zero span, writes over what is read, memory past the window: declined");
+    bone(2, 3, 1, 1, 1, fr, kv, ks, 5, 0, 12, 0);   /* (linear, key type 3: the table's next entry, step on float keys) */
+    { const float k[5] = {8, 24, 4, 16, 10}; memcpy(win + KEYS, k, sizeof k); }
+    CHECK(eval(5.0f, &v, 0) && v == 4.0f);
+    puts("PASS: curves: a table entry past the key types is followed as the game follows it (linear key type 3: step)");
     win[ANIM + 0x2e] = 0;
     CHECK(anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CACHE, 3.0f, &plan) == 1 && plan.n == 0);
     puts("PASS: curves: a bone with no curves is answered (the game returns at once)");

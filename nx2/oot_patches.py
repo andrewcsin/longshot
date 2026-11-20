@@ -407,6 +407,33 @@ def patch_zstd_frames(source):
                                                                   '#include "a64.h"\nextern int hos_zstd_frames(Ctx *c);\n', 1)
 
 
+# The game's visibility routines that host/oot_visibility.c answers natively, bit for bit (HOS_NATIVE_VISIBILITY, off by
+# default; host/visibility_kernels.c): the box-against-view test of the render calc's per-model visibility job (0x80029240).
+# Each gets a gate first in its lifted function: hos_vis_on_<addr> is 1 until the first call has read the switch, then 0
+# unless it is on (one load and an untaken branch when off); hos_vis_<addr>(c, f_<addr>) returns 1 when it answered.
+VIS_GATES = ("80029240",)
+VIS_GATE = ("    if (__builtin_expect(hos_vis_on_%s, 0) && hos_vis_%s(c, f_%s)) return;   "
+            "/* (nx2/oot_patches.py: HOS_NATIVE_VISIBILITY, host/oot_visibility.c) */\n")
+VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *c, A64Fn lifted);\n"
+
+
+def patch_visibility(source):
+    """VIS_GATES' gates first in each of those functions found in source; (the text, the gates in it) or None without any"""
+    out, found = source, 0
+    for addr in VIS_GATES:
+        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
+        start = out.find(head)
+        if start < 0:
+            continue
+        found += 1
+        gate = VIS_GATE % (addr, addr, addr)
+        if gate in out:   # (made before: a lift patched again)
+            continue
+        at = start + len(head)
+        out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + VIS_DECL % (addr, addr), 1)
+    return (out, found) if found else None
+
+
 TEXT_HEAD = "void f_80b1e140(Ctx *__restrict A64_NOESC c) {"
 # (the letters' block: past the early returns, the auto-advance timer and the hidden / no-text checks; reached once a call)
 TEXT_OLD = ("L_80b1e1b4:;\n"
@@ -1630,6 +1657,12 @@ def patch_file(s, name, protect_hearts=False):
             lines.append("oot_patches: the zstd whole-buffer decode's host hook in " + name)
         out = zf
         counts["zstd frames hook"] += 1
+    vis = patch_visibility(out) if protect_hearts else None
+    if vis is not None:
+        if vis[0] != out:
+            lines.append("oot_patches: the native visibility gates (HOS_NATIVE_VISIBILITY) in " + name)
+        out = vis[0]
+        counts["visibility gates"] += vis[1]
     layout = patch_text_layout(out) if protect_hearts else None
     if layout is not None:
         out = layout
@@ -1891,6 +1924,9 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
+    if protect_hearts and total["visibility gates"] != len(VIS_GATES):
+        print("oot_patches: WARNING: the native visibility gates were found at %d of %d functions (HOS_NATIVE_VISIBILITY does "
+              "nothing at the others)" % (total["visibility gates"], len(VIS_GATES)))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

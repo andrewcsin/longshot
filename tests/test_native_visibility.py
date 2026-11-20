@@ -1,0 +1,429 @@
+"""HOS_NATIVE_VISIBILITY: the native box-against-view test (host/visibility_kernels.c, host/oot_visibility.c,
+nx2/oot_patches.py patch_visibility), compiled as it is over a small stand-in guest memory (no game data):
+
+- nx2/oot_patches.py puts one gate first in f_80029240 (once, again on a patched text changes nothing), with its
+  declarations, on the supported build only;
+- the kernel, both versions (SSE2 and plain C), against a model of the game's instructions written here (FCMGT / ADDV,
+  CMP, FCMGE / BSL / FMUL, EXT + FADD .2s, FADDP, FADD, FCMP, CSET, the loop's SUBS / CSET HS; every register they
+  leave), on random view frusta with model boxes inside, outside and across them, boxes exactly on a plane (zeros of
+  both signs), the volume's box touching or apart, every plane count: both answer and equal the model; the two
+  versions agree on every input; both decline, leaving the registers, on a NaN, an infinity or a subnormal a plane
+  multiplies, a NaN or subnormal compared, a value past 2^62 or below 2^-62, a sum that cancels below 2^-126, a plane
+  past the bytes they were given;
+- the hook: unset or 0, it answers nothing and its gate reads 0 after the first call; on, it answers with the kernel's
+  registers (x0, x8, x9, x10, v0..v3, NZCV), FPSR as it was, nothing else touched; it leaves to the lifted routine,
+  writing nothing, an FPCR with a bit but FZ (the host's inhibit bit too), FPSR.IXC clear, a volume or box past the
+  window, planes past the window, a volume across a 4 GB line, a NaN plane; check: the lifted routine runs and its
+  registers stay, a difference is logged; another game build: off.
+
+Bit-for-bit equality with the game's own routine (Unicorn on the game's image: every register, NZCV, FPSR, memory)
+needs the game: checked locally, not here (longshot-dev notes of the visibility session).
+
+    python -I -B tests/test_native_visibility.py [--cxx clang++]
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
+sys.path.insert(0, str(ROOT / "nx2"))
+import oot_patches  # noqa: E402
+
+LIFTED = ('#include "a64.h"\n'
+          "void f_80029240(Ctx *__restrict A64_NOESC c) {\n"
+          "    c->x[8]=recomp_load32(c,c->x[0] + 228);\n"
+          "}\n"
+          "void f_800292f0(Ctx *__restrict A64_NOESC c) {\n"
+          "}\n")
+
+HOS_H = r'''
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+typedef struct { uint64_t x[32]; uint64_t pc; uint8_t n, z, c, v; int halted; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+#define WINDOW 0x40000ull   /* (64 pages of guest memory) */
+extern uint8_t *window;
+extern int alias_4g;   /* (the 4 GB line's test: every address answered by its low 16 bits, so only the hook's own rule declines) */
+static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (alias_4g) return n <= WINDOW - (a & 0xffffull) ? window + (a & 0xffffull) : (void *)0;
+    return a < WINDOW && n <= WINDOW - a ? window + a : (void *)0;
+}
+extern char hos_main_build_id[];
+void hos_log(const char *fmt, ...);
+@GATE@
+'''
+
+FIXTURE = r'''
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "hos.h"
+#include "visibility_kernels.h"
+int hos_vis_80029240(Ctx *c, A64Fn lifted);
+extern volatile int hos_vis_on_80029240;
+uint8_t *window;
+int alias_4g;
+char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+static int logged_diff, lifted_calls, lifted_bad;
+void hos_log(const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
+    if (strstr(line, "DIFFERENT from")) logged_diff++;
+    printf("  log: %s\n", line);
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+
+/* ---- the model: the game's instructions one by one, plain IEEE single precision (no class: for ordinary values the
+   host's float is Arm's) ---- */
+static float ldf(const uint8_t *p) { float f; memcpy(&f, p, 4); return f; }
+static uint32_t ldu(const uint8_t *p) { uint32_t u; memcpy(&u, p, 4); return u; }
+static uint32_t fb(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static void model(const uint8_t *obj, const uint8_t *box, VisBoxRegs *r) {
+    const uint64_t x0 = r->x0;
+    if (ldu(obj + 0xe4)) {   /* LDR w8, [x0, #0xe4]; CBZ */
+        for (int step = 0; step < 2; step++) {
+            const uint8_t *a = step ? box : obj, *b = step ? obj + 16 : box + 16;
+            uint32_t s = 0;
+            for (int k = 0; k < 4; k++) s += ldf(a + 4 * k) > ldf(b + 4 * k) ? 0xffffffffu : 0;   /* FCMGT, ADDV */
+            r->q[0][0] = s, r->q[0][1] = 0;
+            memcpy(r->q[1], b, 16);
+            r->x8 = s;
+            if (s) { r->x0 = 0; return; }
+        }
+    }
+    const uint32_t n = ldu(obj + 0xe0);
+    r->x8 = n;
+    const uint32_t res = n - 1;   /* CMP w8, #1 */
+    r->nzcv = (res >> 31) << 3 | (uint32_t)(res == 0) << 2 | (uint32_t)(n >= 1) << 1 | ((n ^ 1) & (n ^ res)) >> 31;
+    if ((int32_t)n < 1) { r->x0 = 1; return; }
+    memcpy(r->q[0], box, 16), memcpy(r->q[1], box + 16, 16);
+    r->x8 = (uint64_t)n - 1, r->x9 = x0 + 0x30;
+    for (;;) {
+        const uint8_t *pl = obj + (r->x9 - x0) - 0x10;
+        float v2[4], v3[4];
+        for (int k = 0; k < 4; k++) v2[k] = ldf(pl + 4 * k);
+        const uint64_t carry = r->x8 >= 1;
+        r->x8 -= 1;
+        r->x10 = carry;
+        for (int k = 0; k < 4; k++) v3[k] = v2[k] >= 0.0f ? ldf(box + 4 * k) : ldf(box + 16 + 4 * k);   /* FCMGE, BSL */
+        for (int k = 0; k < 4; k++) v2[k] = v2[k] * v3[k];                                              /* FMUL */
+        const float e0 = v2[2], e1 = v2[3];                                                                /* EXT #8 */
+        const float a0 = e0 + v2[0], a1 = e1 + v2[1];                                                      /* FADD .2s */
+        const float d = ldf(obj + (r->x9 - x0));                                                           /* LDR s3, post */
+        r->x9 += 32;
+        const float p = a0 + a1;                                                                           /* FADDP */
+        const float t = p + d;                                                                             /* FADD */
+        r->q[2][0] = fb(t), r->q[2][1] = 0, r->q[3][0] = fb(d), r->q[3][1] = 0;
+        r->nzcv = t < 0 ? 8 : t == 0 ? 6 : 2;                                                              /* FCMP #0.0 */
+        r->x0 = t <= 0;                                                                                    /* CSET le */
+        if (t > 0 || !carry) return;
+    }
+}
+
+/* ---- inputs ---- */
+static uint64_t rs = 88172645463325252ull;
+static uint32_t rnd(void) { rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17; return (uint32_t)rs; }
+static float fr(float lo, float hi) { return lo + (hi - lo) * (float)(rnd() >> 8) / 16777216.0f; }
+static void putf(uint8_t *p, float f) { memcpy(p, &f, 4); }
+enum { VOL = 0x1000, BOX = 0x2000, VOL_N = 0x200 };
+/* a camera's six planes (normals out of the view: inside means dot + d <= 0) and its reach as the volume's box */
+static void frustum(uint8_t *vol, int use_box) {
+    memset(vol, 0, VOL_N);
+    const float cx = fr(-2000, 2000), cy = fr(-500, 500), cz = fr(-2000, 2000), tx = fr(0.5f, 1.5f), ty = fr(0.3f, 0.8f);
+    const float far = fr(500, 20000);
+    const float nr[6][3] = {{0, 0, -1}, {0, 0, 1}, {1, 0, -tx}, {-1, 0, -tx}, {0, 1, -ty}, {0, -1, -ty}};
+    const float pt[6][3] = {{cx, cy, cz + 1}, {cx, cy, cz + far}, {cx, cy, cz}, {cx, cy, cz}, {cx, cy, cz}, {cx, cy, cz}};
+    for (int i = 0; i < 6; i++) {
+        const float l = sqrtf(nr[i][0] * nr[i][0] + nr[i][1] * nr[i][1] + nr[i][2] * nr[i][2]);
+        const float a = nr[i][0] / l, b = nr[i][1] / l, c = nr[i][2] / l;
+        putf(vol + 0x20 + 32 * i, a), putf(vol + 0x24 + 32 * i, b), putf(vol + 0x28 + 32 * i, c);
+        putf(vol + 0x2c + 32 * i, rnd() % 8 ? 0.0f : fr(-1, 1));
+        putf(vol + 0x30 + 32 * i, -(a * pt[i][0] + b * pt[i][1] + c * pt[i][2]));
+    }
+    putf(vol, cx - far * tx), putf(vol + 4, cy - far * ty), putf(vol + 8, cz);
+    putf(vol + 16, cx + far * tx), putf(vol + 20, cy + far * ty), putf(vol + 24, cz + far);
+    const int32_t six = 6;
+    const uint32_t ub = (uint32_t)use_box;
+    memcpy(vol + 0xe0, &six, 4), memcpy(vol + 0xe4, &ub, 4);
+    float bx = cx + fr(-1.5f, 1.5f) * far * tx, by = cy + fr(-1.5f, 1.5f) * far * ty, bz = cz + fr(-0.2f, 1.2f) * far, h = fr(0.5f, 300);
+    uint8_t *box = window + BOX;
+    putf(box, bx - h), putf(box + 4, by - h), putf(box + 8, bz - h), putf(box + 12, rnd() % 8 ? 0.0f : fr(-1, 1));
+    putf(box + 16, bx + h), putf(box + 20, by + h), putf(box + 24, bz + h), putf(box + 28, rnd() % 8 ? 0.0f : fr(-1, 1));
+}
+/* a box exactly on plane k: integer corners and normals, so the corner's dot product is exact and the distance makes it 0 */
+static void on_plane(uint8_t *vol) {
+    frustum(vol, 0);
+    uint8_t *box = window + BOX;
+    const float pick[] = {0.0f, -0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 0.5f, -0.5f};
+    float nrm[3], mn[3], mx[3], dot = 0;
+    for (int k = 0; k < 3; k++) {
+        nrm[k] = pick[rnd() % 8];
+        mn[k] = (float)((int)(rnd() % 128) - 64), mx[k] = mn[k] + (float)(rnd() % 64);
+        dot += nrm[k] * (signbit(nrm[k]) ? mx[k] : mn[k]);
+    }
+    const int k = (int)(rnd() % 6);
+    for (int j = 0; j < 6; j++) putf(vol + 0x30 + 32 * j, -1e6f);
+    putf(vol + 0x20 + 32 * k, nrm[0]), putf(vol + 0x24 + 32 * k, nrm[1]), putf(vol + 0x28 + 32 * k, nrm[2]), putf(vol + 0x2c + 32 * k, 0);
+    putf(vol + 0x30 + 32 * k, rnd() & 1 ? -dot : -dot + 0.5f);
+    for (int j = 0; j < 3; j++) putf(box + 4 * j, mn[j]), putf(box + 16 + 4 * j, mx[j]);
+    putf(box + 12, rnd() & 1 ? 0.0f : -0.0f), putf(box + 28, rnd() & 1 ? 0.0f : -0.0f);
+}
+static VisBoxRegs regs0(void) {
+    VisBoxRegs r;
+    r.x0 = VOL, r.x8 = 0x1111, r.x9 = 0x2222, r.x10 = 0x3333, r.nzcv = rnd() & 15;
+    for (int i = 0; i < 4; i++) r.q[i][0] = ((uint64_t)rnd() << 32) | rnd(), r.q[i][1] = ((uint64_t)rnd() << 32) | rnd();
+    return r;
+}
+
+static void kernels(void) {
+    long taken = 0, visible = 0, onp = 0;
+    for (int it = 0; it < 60000; it++) {
+        uint8_t *vol = window + VOL;
+        const int kind = it % 4;
+        if (kind == 3) on_plane(vol), onp++;
+        else frustum(vol, kind == 1);
+        if (kind == 2) { const int32_t n = (int32_t)(rnd() % 9) - 1; memcpy(vol + 0xe0, &n, 4); }
+        VisBoxRegs want = regs0(), a = want, b = want;
+        model(vol, window + BOX, &want);
+        const int ta = vis_box_80029240(vol, VOL_N, window + BOX, &a), tb = vis_box_80029240_scalar(vol, VOL_N, window + BOX, &b);
+        CHECK(ta == tb && !memcmp(&a, &b, sizeof a));
+        if (!ta) continue;   /* (a frustum's own sums can cancel below 2^-126 now and then: declined, checked below) */
+        CHECK(!memcmp(&a, &want, sizeof a));
+        taken++, visible += (long)a.x0;
+    }
+    printf("  %ld of 60000 taken (%ld visible, %ld on a plane)\n", taken, visible, onp);
+    CHECK(taken > 59000 && visible > 5000 && visible < taken - 5000);
+    puts("PASS: kernels: both versions equal the model of the game's instructions on frusta, on-plane boxes, the volume's box, every count");
+    /* declines: each changes one value the routine reads */
+    /* (plane 0, the near plane, is always tested: its lanes, its distance, and the corner lanes it multiplies; with the
+       volume's box in use, the model box's max is compared first) */
+    struct { const char *why; uint32_t off; int in_box, use_box; uint32_t bits; } no[] = {
+        {"a NaN plane lane", 0x24, 0, 0, 0x7fc00000u}, {"an infinite plane lane", 0x28, 0, 0, 0x7f800000u},
+        {"a subnormal plane lane", 0x20, 0, 0, 0x00000001u}, {"a plane lane at 2^62", 0x20, 0, 0, 0x5e800000u},
+        {"a plane lane below 2^-62", 0x24, 0, 0, 0x207fffffu}, {"a NaN distance", 0x30, 0, 0, 0xffc00000u},
+        {"a huge corner", 0x0, 1, 0, 0x7f7fffffu}, {"a NaN corner compared", 0x14, 1, 1, 0x7fc00001u},
+        {"a subnormal corner compared", 0x18, 1, 1, 0x80000010u},
+    };
+    for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
+        frustum(window + VOL, no[i].use_box);
+        uint8_t *at = window + (no[i].in_box ? BOX : VOL) + no[i].off;
+        if (no[i].in_box) {   /* (the corner lane the first plane multiplies, both corners) */
+            memcpy(at, &no[i].bits, 4), memcpy(at + 16 * (no[i].off < 16), &no[i].bits, 4);
+        } else {
+            memcpy(at, &no[i].bits, 4);
+        }
+        VisBoxRegs a = regs0(), b = a, keep = a;
+        if (vis_box_80029240(window + VOL, VOL_N, window + BOX, &a) || vis_box_80029240_scalar(window + VOL, VOL_N, window + BOX, &b) ||
+            memcmp(&a, &keep, sizeof a) || memcmp(&b, &keep, sizeof b)) {
+            fprintf(stderr, "FAIL: a kernel answered (or wrote) for %s\n", no[i].why);
+            exit(1);
+        }
+    }
+    /* the volume's box: a NaN or subnormal compared; a sum cancelling below 2^-126; planes past the bytes given */
+    frustum(window + VOL, 1);
+    const uint32_t nan = 0x7fc00000u, sub = 0x00400000u;
+    memcpy(window + VOL + 4, &nan, 4);
+    VisBoxRegs a = regs0();
+    CHECK(!vis_box_80029240(window + VOL, VOL_N, window + BOX, &a) && !vis_box_80029240_scalar(window + VOL, VOL_N, window + BOX, &a));
+    frustum(window + VOL, 1);
+    memcpy(window + BOX + 24, &sub, 4);
+    CHECK(!vis_box_80029240(window + VOL, VOL_N, window + BOX, &a) && !vis_box_80029240_scalar(window + VOL, VOL_N, window + BOX, &a));
+    frustum(window + VOL, 0);
+    const float p = ldexpf(1.0f, -62), m1 = ldexpf(1.0f, -62), m0 = ldexpf(1.0f + ldexpf(1.0f, -20), -62);
+    putf(window + VOL + 0x20, p), putf(window + VOL + 0x24, -p), putf(window + VOL + 0x28, 0), putf(window + VOL + 0x2c, 0);
+    putf(window + VOL + 0x30, 0);
+    putf(window + BOX, m0), putf(window + BOX + 4, 0), putf(window + BOX + 8, 0), putf(window + BOX + 12, 0);
+    putf(window + BOX + 16, 1), putf(window + BOX + 20, m1), putf(window + BOX + 24, 1), putf(window + BOX + 28, 0);
+    CHECK(!vis_box_80029240(window + VOL, VOL_N, window + BOX, &a) && !vis_box_80029240_scalar(window + VOL, VOL_N, window + BOX, &a));
+    putf(window + BOX, m1);   /* (now the products cancel exactly: zero, answered; one plane, so it is the last FCMP) */
+    const int32_t one = 1;
+    memcpy(window + VOL + 0xe0, &one, 4);
+    VisBoxRegs w = regs0(), k1 = w, k2 = w;
+    model(window + VOL, window + BOX, &w);
+    CHECK(vis_box_80029240(window + VOL, VOL_N, window + BOX, &k1) && vis_box_80029240_scalar(window + VOL, VOL_N, window + BOX, &k2));
+    CHECK(!memcmp(&k1, &w, sizeof w) && !memcmp(&k2, &w, sizeof w) && w.q[2][0] == 0 && w.nzcv == 6);
+    frustum(window + VOL, 0);
+    const int32_t seven = 7;
+    memcpy(window + VOL + 0xe0, &seven, 4);
+    for (int j = 0; j < 6; j++) putf(window + VOL + 0x30 + 32 * j, -1e6f);   /* (inside all six: the seventh is read) */
+    CHECK(!vis_box_80029240(window + VOL, 0xe8, window + BOX, &a) && !vis_box_80029240_scalar(window + VOL, 0xe8, window + BOX, &a));
+    puts("PASS: kernels: NaN, infinite, subnormal and out-of-range values, a sum below 2^-126 and planes past the bytes given are declined, nothing written");
+}
+
+/* ---- the hook ---- */
+static void lifted(Ctx *c) {
+    VisBoxRegs r;
+    r.x0 = c->x[0], r.x8 = c->x[8], r.x9 = c->x[9], r.x10 = c->x[10], r.nzcv = 0;
+    memcpy(r.q, c->vreg, sizeof r.q);
+    model(window + (c->x[0] & 0xffffull), window + c->x[1], &r);
+    c->x[0] = r.x0 ^ (uint64_t)lifted_bad, c->x[8] = r.x8, c->x[9] = r.x9, c->x[10] = r.x10;
+    memcpy(c->vreg, r.q, sizeof r.q);
+    lifted_calls++;
+}
+static Ctx ctx(uint64_t vol, uint64_t box) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    for (int i = 0; i < 32; i++) c.x[i] = 0x1000 + i, c.vreg[i][0] = 0x55 + i, c.vreg[i][1] = 0x77 + i;
+    c.x[0] = vol, c.x[1] = box, c.fpsr = 0x10, c.n = 1, c.v = 1;
+    return c;
+}
+static void hook_on(void) {
+    frustum(window + VOL, 1);
+    Ctx c = ctx(VOL, BOX), before = c;
+    CHECK(hos_vis_80029240(&c, lifted) == 1 && lifted_calls == 0 && c.fpsr == 0x10);
+    VisBoxRegs w;
+    w.x0 = VOL, w.x8 = before.x[8], w.x9 = before.x[9], w.x10 = before.x[10], w.nzcv = 0x9;
+    memcpy(w.q, before.vreg, sizeof w.q);
+    model(window + VOL, window + BOX, &w);
+    CHECK(c.x[0] == w.x0 && c.x[8] == w.x8 && c.x[9] == w.x9 && c.x[10] == w.x10 && !memcmp(c.vreg, w.q, sizeof w.q));
+    CHECK(((uint32_t)c.n << 3 | (uint32_t)c.z << 2 | (uint32_t)c.c << 1 | c.v) == w.nzcv);
+    for (int i = 1; i < 32; i++) if (i < 8 || i > 10) CHECK(c.x[i] == before.x[i]);
+    CHECK(!memcmp(c.vreg[4], before.vreg[4], sizeof c.vreg - 4 * sizeof c.vreg[0]));
+    puts("PASS: on: answered with the kernel's registers (x0, x8, x9, x10, v0..v3, NZCV), FPSR and the rest as they were");
+    c = ctx(VOL, BOX), c.fpcr = 1u << 24;
+    CHECK(hos_vis_80029240(&c, lifted) == 1);   /* (FZ is no reason to decline) */
+    struct { const char *why; uint64_t vol, box, fpcr, fpsr; int32_t n; int nan, alias; } no[] = {
+        {"default NaN", VOL, BOX, 1u << 25, 0x10, 6, 0, 0},
+        {"round toward +inf", VOL, BOX, 1u << 22, 0x10, 6, 0, 0},
+        {"the host's inhibit bit", VOL, BOX, 1ull << 32, 0x10, 6, 0, 0},
+        {"FPSR.IXC clear", VOL, BOX, 0, 0x9f & ~0x10u, 6, 0, 0},
+        {"a volume past the window", WINDOW - 0x80, BOX, 0, 0x10, 6, 0, 0},
+        {"a box past the window", VOL, WINDOW - 0x10, 0, 0x10, 6, 0, 0},
+        {"planes past the window", VOL, BOX, 0, 0x10, 0x7fffffff, 0, 0},
+        {"a NaN plane", VOL, BOX, 0, 0x10, 6, 1, 0},
+        {"a volume across a 4 GB line", 0xffffff80ull, BOX, 0, 0x10, 6, 0, 1},
+    };
+    for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
+        frustum(window + VOL, 0);
+        memcpy(window + VOL + 0xe0, &no[i].n, 4);
+        if (no[i].nan) memcpy(window + VOL + 0x24, "\x00\x00\xc0\x7f", 4);
+        alias_4g = no[i].alias;
+        c = ctx(no[i].vol, no[i].box), c.fpcr = no[i].fpcr, c.fpsr = no[i].fpsr;
+        Ctx keep = c;
+        if (hos_vis_80029240(&c, lifted) != 0 || memcmp(&c, &keep, sizeof c)) {
+            fprintf(stderr, "FAIL: the hook answered (or wrote) for %s\n", no[i].why);
+            exit(1);
+        }
+    }
+    alias_4g = 1;   /* (the same volume above the 4 GB line, not across it: answered) */
+    frustum(window + VOL, 0);
+    c = ctx(0x100000000ull + VOL, BOX);
+    CHECK(hos_vis_80029240(&c, lifted) == 1);
+    alias_4g = 0;
+    CHECK(lifted_calls == 0);
+    puts("PASS: on: another float mode, IXC clear, memory past the window or across a 4 GB line and a NaN are left to the lifted routine, untouched");
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "off";
+    window = calloc(1, WINDOW);
+    CHECK(window != NULL);
+    if (!strcmp(mode, "kernels")) {
+        kernels();
+        return 0;
+    }
+    if (!strcmp(mode, "off")) {
+        frustum(window + VOL, 1);
+        Ctx c = ctx(VOL, BOX), keep = c;
+        CHECK(hos_vis_80029240(&c, lifted) == 0 && !memcmp(&c, &keep, sizeof c) && hos_vis_on_80029240 == 0);
+        puts("PASS: off: the hook answers nothing and its gate reads 0 after the first call");
+        return 0;
+    }
+    if (!strcmp(mode, "other")) {
+        strcpy(hos_main_build_id, "0123456789abcdef");
+        frustum(window + VOL, 1);
+        Ctx c = ctx(VOL, BOX);
+        CHECK(hos_vis_80029240(&c, lifted) == 0 && hos_vis_on_80029240 == 0);
+        puts("PASS: another game build: off");
+        return 0;
+    }
+    if (!strcmp(mode, "on")) {
+        CHECK(hos_vis_on_80029240 == 1);
+        hook_on();
+        CHECK(hos_vis_on_80029240 == 1);
+        return 0;
+    }
+    /* check */
+    frustum(window + VOL, 1);
+    Ctx c = ctx(VOL, BOX);
+    CHECK(hos_vis_80029240(&c, lifted) == 1 && lifted_calls == 1 && logged_diff == 0);
+    lifted_bad = 1;
+    frustum(window + VOL, 0);
+    c = ctx(VOL, BOX);
+    VisBoxRegs w;
+    memset(&w, 0, sizeof w);
+    w.x0 = VOL;
+    model(window + VOL, window + BOX, &w);
+    CHECK(hos_vis_80029240(&c, lifted) == 1 && lifted_calls == 2 && logged_diff == 1);
+    CHECK(c.x[0] == (w.x0 ^ 1));   /* (the lifted result is the one kept) */
+    puts("PASS: check: the lifted routine runs and is kept, a difference from the host kernel is logged");
+    return 0;
+}
+'''
+
+
+def gate():
+    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
+    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
+    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
+             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
+    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cxx", default="clang++")
+    a = p.parse_args()
+
+    out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
+    assert counts["visibility gates"] == len(oot_patches.VIS_GATES) == 1
+    head = "void f_80029240(Ctx *__restrict A64_NOESC c) {\n"
+    g = oot_patches.VIS_GATE % (("80029240",) * 3)
+    assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_80029240's first statement"
+    assert out.count(oot_patches.VIS_DECL % ("80029240", "80029240")) == 1
+    assert "hos_vis_" not in out[out.index("void f_800292f0("):], "another function was gated"
+    again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
+    assert again == out and counts2["visibility gates"] == 1, "a second run changed the text"
+    plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
+    assert plain == LIFTED and not counts3["visibility gates"], "the gate is made on builds other than the supported one"
+    print("PASS: nx2/oot_patches.py: the gate first in f_80029240, once, with its declarations, the supported build only")
+
+    cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
+    if not cc:
+        print("SKIP: no C compiler")
+        return
+    with tempfile.TemporaryDirectory(prefix="native-visibility-") as tmp:
+        tmp = Path(tmp)
+        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
+        (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
+        # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
+        for f in ("oot_visibility.c", "visibility_kernels.c", "visibility_kernels.h"):
+            (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+        exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
+        subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
+                        ENV_ON_H, "-I", str(tmp), str(tmp / "fixture.c"), str(tmp / "oot_visibility.c"),
+                        str(tmp / "visibility_kernels.c"), "-lm", "-o", str(exe)], check=True)
+        env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_VISIBILITY"}
+        for mode, value in (("kernels", None), ("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):
+            run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VISIBILITY=value)
+            r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
+            print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))
+            if r.returncode:
+                raise SystemExit("FAIL (%s, %s):\n%s%s" % (mode, value, r.stdout, r.stderr))
+
+
+if __name__ == "__main__":
+    main()

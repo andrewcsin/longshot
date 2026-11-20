@@ -128,6 +128,7 @@ int hos_site_scene_format(Ctx *A64_NOESC c) {
 
 uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);   /* (host/oot_damage.c) */
 int hos_oot_is_player(Ctx *c, uint64_t actor);   /* (host/hos_main.c) */
+uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit);   /* (host/game/rules.c: the hit the mods' rules made) */
 
 /* A life write that lowers the player's own life (x19 the actor, x13 its life field: the pointer at +7184, plus 8) takes the
    host's new life in w12: Damage taken's scale, or the old life under heart protection */
@@ -137,9 +138,12 @@ static void life_write(Ctx *A64_NOESC c, uint32_t hit) {
         c->x[12] = hos_oot_damage((uint32_t)c->x[11], (uint32_t)c->x[12], hit);
 }
 
-/* player.lifeHit (before the damage's cas): the hit is x9, whole, before the game clamped the life at 0 */
+/* player.lifeHit (before the damage's cas): the hit is x9, whole, before the game clamped the life at 0, as the mods' damage
+   rules made it. rules.lifeHit, the site before this one at the same instruction (game/<build>/sites.toml), may have changed
+   w12: Damage taken scales the hit the rules made (hos_rules_hit: x9 itself when no rule applied), never x9 itself, which a
+   failed cas computes w12 from again (docs/modding/rules.md: the rules, then the Debug tab's scale, then heart protection) */
 int hos_site_life_hit(Ctx *A64_NOESC c) {
-    life_write(c, (uint32_t)c->x[9]);
+    life_write(c, hos_rules_hit(c->x[19], (uint32_t)c->x[11], (uint32_t)c->x[9]));
     return 0;
 }
 

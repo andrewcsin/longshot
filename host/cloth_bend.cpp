@@ -37,8 +37,16 @@
    compile time as Longshot builds for the PC it runs on; without it the scalar kernel runs (any IEEE host with
    FLT_EVAL_METHOD 0).
    The scalar kernel follows the instructions one by one; the SSE4.1 kernel computes the same values (the same operands
-   in each IEEE operation; lanes of the 2-lane values paired) and checks them in packed form. */
+   in each IEEE operation; lanes of the 2-lane values paired) and checks them in packed form.
+   Lane 3 (w) feeds no other lane (read: the EXT / MOV lane moves before the cross products and the squared lengths drop
+   lane 3 (yzxy takes lanes 1, 2, 0, 1; N' has a zero in lane 3), |E2|^2 sums lanes 0-2; the scalars it is multiplied by,
+   E1.y, E2.y, E3.y, w0..w3 and the coefficients' lane 1 (lanes 2/3 of the 2-lane values repeat 0/1), come from lanes 0-2,
+   and Nm*t*w5's lane 3 is a zero made from lanes 0-2). The class is held on lanes 0-2 and the scalars; where a lane 3
+   value leaves it the record is still done, lane 3 as the Arm computes it (cloth_wlane.hpp: the vector's own lane with
+   its NaNs made the default NaN where that is proven, else w_lane), its flags reported in `fpsr` unless the guest FPSR has
+   them already. */
 #include "cloth_bend.h"
+#include "cloth_wlane.hpp"
 #include <float.h>
 #include <string.h>
 #if defined(__SSE4_1__)
@@ -138,6 +146,45 @@ inline void note_slots(ClothBend *b, uint32_t ia, uint32_t id, uint32_t ib, uint
     if (lo < b->slot_lo) b->slot_lo = lo;
     if (hi > b->slot_hi) b->slot_hi = hi;
 }
+/* lane 3 of a record, the Arm's operations (0x81c7f8c4 / 0x81c7f8d0 / 0x81c7f92c fsub, the cross products' 0x81c7f8e0 /
+   0x81c7f8e4 / 0x81c7f8e8 and 0x81c7f934 / 0x81c7f93c / 0x81c7f940 (their lane 3 used by nothing, its flags count),
+   0x81c7f9d8 E2*E2, 0x81c7f9fc D*w1, 0x81c7fa08 A*w0, 0x81c7fa18 fadd, 0x81c7fa64 B*w2, 0x81c7fa6c fadd, 0x81c7fa74 C*w3,
+   0x81c7fa84 fadd, 0x81c7fa98 G + cv, then dA = ka*cv', A + dA, dD = cv'*kd, Dr + dD, dB = cv'*kb, Br + dB, dC = cv'*kc,
+   dC + Cr with the reloads): A', D', B', C' (stored), dC (v5), the reloaded B and D (v7, v16) and A*w0 (v25), lane 3 */
+struct BendW { uint32_t a2, d2, b2, c2, dc, br, dr, aw; };
+struct BendWIn {
+    uint32_t A, B, C, D;               /* the slots' lane 3 as loaded */
+    uint32_t e1y, e2y, e3y;            /* E1, E2, E3's lane 1 */
+    uint32_t w[4];                     /* w0..w3 */
+    uint32_t g;                        /* Nm*t*w5's lane 3 (a zero) */
+    uint32_t ka, kd, kb, kc;           /* the coefficients' lane 1 */
+    uint32_t ia, id, ib, ic;
+};
+inline BendW w_lane(const BendWIn &i, uint32_t fz, uint32_t &fl) {
+    using namespace cw;
+    const uint32_t e1 = arm_sub(i.A, i.B, fz, fl), e2 = arm_sub(i.C, i.B, fz, fl), e3 = arm_sub(i.D, i.B, fz, fl);
+    const uint32_t p = arm_mul(e2, i.e1y, fz, fl), q = arm_mul(e1, i.e2y, fz, fl);
+    (void)arm_sub(p, q, fz, fl);
+    const uint32_t p2 = arm_mul(e3, i.e2y, fz, fl), q2 = arm_mul(e2, i.e3y, fz, fl);
+    (void)arm_sub(p2, q2, fz, fl);
+    (void)arm_mul(e2, e2, fz, fl);
+    const uint32_t dw = arm_mul(i.D, i.w[1], fz, fl), aw = arm_mul(i.A, i.w[0], fz, fl);
+    const uint32_t ad = arm_add(aw, dw, fz, fl);
+    const uint32_t abd = arm_add(ad, arm_mul(i.B, i.w[2], fz, fl), fz, fl);
+    const uint32_t cv = arm_add(abd, arm_mul(i.C, i.w[3], fz, fl), fz, fl);
+    const uint32_t cvp = arm_add(i.g, cv, fz, fl);
+    const uint32_t a2 = arm_add(i.A, arm_mul(i.ka, cvp, fz, fl), fz, fl);
+    const uint32_t dd = arm_mul(cvp, i.kd, fz, fl);
+    const uint32_t dr = i.id == i.ia ? a2 : i.D;
+    const uint32_t d2 = arm_add(dr, dd, fz, fl);
+    const uint32_t db = arm_mul(cvp, i.kb, fz, fl);
+    const uint32_t br = i.ib == i.id ? d2 : i.ib == i.ia ? a2 : i.B;
+    const uint32_t b2 = arm_add(br, db, fz, fl);
+    const uint32_t dc = arm_mul(cvp, i.kc, fz, fl);
+    const uint32_t cr = i.ic == i.ib ? b2 : i.ic == i.id ? d2 : i.ic == i.ia ? a2 : i.C;
+    return {a2, d2, b2, arm_add(dc, cr, fz, fl), dc, br, dr, aw};
+}
+
 /* FPSR bits of the FDIV v1 / +0 (lane by lane: x/0 DZC, 0/0 IOC) */
 inline uint32_t zero_div_flags(const ClothBend *b) {
     uint32_t z = 0;
@@ -170,20 +217,21 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
         const float kk = ld1(b->k);
         const float ima = ld1(b->pdata + 16 * ia + 4), imd = ld1(b->pdata + 16 * id + 4);
         const float imb = ld1(b->pdata + 16 * ib + 4), imc = ld1(b->pdata + 16 * ic + 4);
-        unsigned bad = 0;
+        unsigned bad = 0, badw = 0;
 #define CK(x) (bad |= !in_r(x))
-        for (int q = 0; q < 4; q++) CK(A[q]), CK(B[q]), CK(C[q]), CK(D[q]);
+#define CKQ(x, q) ((q) < 3 ? bad |= !in_r(x) : badw |= !in_r(x))   /* (lane 3: done the Arm's way when out of the class) */
+        for (int q = 0; q < 4; q++) CKQ(A[q], q), CKQ(B[q], q), CKQ(C[q], q), CKQ(D[q], q);
         for (int q = 0; q < 6; q++) CK(W[q]);
         CK(kk), CK(ima), CK(imd), CK(imb), CK(imc);
         float e1[4], e2[4], e3[4], P[4], Q[4], n1[4], P2[4], Q2[4], n2[4];
         for (int q = 0; q < 4; q++) {
             e1[q] = A[q] - B[q], e2[q] = C[q] - B[q], e3[q] = D[q] - B[q];
-            CK(e1[q]), CK(e2[q]), CK(e3[q]);
+            CKQ(e1[q], q), CKQ(e2[q], q), CKQ(e3[q], q);
         }
         for (int q = 0; q < 4; q++) {
             P[q] = e2[q] * e1[Y[q]], Q[q] = e1[q] * e2[Y[q]], n1[q] = P[q] - Q[q];
             P2[q] = e3[q] * e2[Y[q]], Q2[q] = e2[q] * e3[Y[q]], n2[q] = P2[q] - Q2[q];
-            CK(P[q]), CK(Q[q]), CK(P2[q]), CK(Q2[q]);
+            CKQ(P[q], q), CKQ(Q[q], q), CKQ(P2[q], q), CKQ(Q2[q], q);
             if (q < 3) CK(n1[q]), CK(n2[q]);   /* (lane 3 of N1/N2 is used by nothing) */
         }
         const float n1p[4] = {n1[1], n1[2], n1[0], 0.0f}, n2p[4] = {n2[1], n2[2], n2[0], 0.0f};
@@ -217,7 +265,7 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
         for (int q = 0; q < 4; q++) {
             const float Dw = D[q] * W[1];
             Aw[q] = A[q] * W[0], nm[q] = m[q] * rm, AD[q] = Aw[q] + Dw;
-            CK(Dw), CK(Aw[q]), CK(nm[q]), CK(AD[q]);
+            CKQ(Dw, q), CKQ(Aw[q], q), CK(nm[q]), CKQ(AD[q], q);
         }
         /* FDIV v1 / Le2 (2 lanes), then FCSEL on Le2's exponent bits: 0 when Le2 is zero (or subnormal: declined above) */
         const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
@@ -245,7 +293,7 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
             const float Bw = B[q] * W[2], ABD = AD[q] + Bw, Cw = C[q] * W[3], cv = ABD + Cw;
             const float tn = nm[q] * t[q & 1], g = tn * W[5];
             cvp[q] = g + cv;
-            CK(Bw), CK(ABD), CK(Cw), CK(cv), CK(tn), CK(g), CK(cvp[q]);
+            CKQ(Bw, q), CKQ(ABD, q), CKQ(Cw, q), CKQ(cv, q), CK(tn), CK(g), CKQ(cvp[q], q);
             Aw2[q] = Aw[q];
         }
         float ka2[2], kd2[2], kb[2], kc[2];
@@ -257,7 +305,7 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
         float dA[4], dD[4], dB[4], dC[4], A2[4], D2[4], B2[4], C2[4], Dr[4], Br[4], Cr[4];
         for (int q = 0; q < 4; q++) {
             dA[q] = ka2[q & 1] * cvp[q], dD[q] = cvp[q] * kd2[q & 1], dB[q] = cvp[q] * kb[q & 1], dC[q] = cvp[q] * kc[q & 1];
-            CK(dA[q]), CK(dD[q]), CK(dB[q]), CK(dC[q]);
+            CKQ(dA[q], q), CKQ(dD[q], q), CKQ(dB[q], q), CKQ(dC[q], q);
             A2[q] = A[q] + dA[q];
         }
         /* the reloads: a slot stored earlier in this record reads back what was stored */
@@ -267,9 +315,20 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
         for (int q = 0; q < 4; q++) B2[q] = Br[q] + dB[q];
         memcpy(Cr, ic == ib ? B2 : ic == id ? D2 : ic == ia ? A2 : C, 16);
         for (int q = 0; q < 4; q++) C2[q] = dC[q] + Cr[q];
-        for (int q = 0; q < 4; q++) CK(Dr[q]), CK(Br[q]), CK(Cr[q]);
+        for (int q = 0; q < 4; q++) CKQ(Dr[q], q), CKQ(Br[q], q), CKQ(Cr[q], q);
 #undef CK
+#undef CKQ
         if (bad) return;
+        if (badw) {
+            const BendWIn wi = {fb(A[3]), fb(B[3]), fb(C[3]), fb(D[3]), fb(e1[1]), fb(e2[1]), fb(e3[1]),
+                                {fb(W[0]), fb(W[1]), fb(W[2]), fb(W[3])}, fb((nm[3] * t[1]) * W[5]),
+                                fb(ka2[1]), fb(kd2[1]), fb(kb[1]), fb(kc[1]), ia, id, ib, ic};
+            uint32_t fl = 0;
+            const BendW w = w_lane(wi, b->fz ? 1u : 0u, fl);
+            A2[3] = bf(w.a2), D2[3] = bf(w.d2), B2[3] = bf(w.b2), C2[3] = bf(w.c2), dC[3] = bf(w.dc), Br[3] = bf(w.br);
+            Dr[3] = bf(w.dr), Aw2[3] = bf(w.aw);
+            b->fpsr |= fl & ~b->fpsr_in;
+        }
         memcpy(pa, A2, 16), memcpy(pd, D2, 16), memcpy(pb, B2, 16), memcpy(pc, C2, 16);
         b->fpsr |= zf | fzflag;
         note_slots(b, ia, id, ib, ic);
@@ -304,11 +363,13 @@ struct Checks {
         mx = _mm_max_epu32(mx, a);
         mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
     }
-    inline bool ok() const {   /* every nonzero |bits| in [0x20000000, 0x5f000000) */
+    /* byte mask of the lanes whose nonzero |bits| are all in [0x20000000, 0x5f000000) (0xffff: every lane; 0x0fff: 0-2) */
+    inline int mask() const {
         const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
         const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi), _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
-        return _mm_movemask_epi8(e) == 0xffff;
+        return _mm_movemask_epi8(e);
     }
+    inline bool ok() const { return mask() == 0xffff; }
 };
 inline float lane0(__m128 v) { return _mm_cvtss_f32(v); }
 inline float lane1(__m128 v) { return _mm_cvtss_f32(_mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 1, 1, 1))); }
@@ -319,7 +380,7 @@ inline void st4u(uint32_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); 
 
 template <bool LAST>
 inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m128 V0, __m128 V1, __m128 V2,
-                                                    uint32_t zflags, uint32_t fzflag) {
+                                                    uint32_t zflags, uint32_t fzflag, bool fastw, uint32_t &wfl) {
     const uint8_t *r = b->rec + (size_t)32 * i;
     const uint32_t ia = ld16(r + 0x18), id = ld16(r + 0x1a), ib = ld16(r + 0x1c), ic = ld16(r + 0x1e);
     uint8_t *pa = b->pos + 16 * ia, *pd = b->pos + 16 * id, *pb = b->pos + 16 * ib, *pc = b->pos + 16 * ic;
@@ -329,15 +390,15 @@ inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m1
     const float ima = ld1(b->pdata + 16 * ia + 4), imd = ld1(b->pdata + 16 * id + 4);
     const float imb = ld1(b->pdata + 16 * ib + 4), imc = ld1(b->pdata + 16 * ic + 4);
     const __m128 IM = _mm_setr_ps(ima, imd, imb, imc);
-    Checks k;
-    k.reset();
+    Checks k, v;   /* (k: the scalars and the 2-lane values, every lane; v: the 4-lane values, lane 3 apart) */
+    k.reset(), v.reset();
     unsigned bad = 0;
-    k.add(A), k.add(B), k.add(C), k.add(D), k.add(W03), k.add(IM), k.add(_mm_setr_ps(w4, w5, kk, 0.0f));
+    v.add(A), v.add(B), v.add(C), v.add(D), k.add(W03), k.add(IM), k.add(_mm_setr_ps(w4, w5, kk, 0.0f));
     const __m128 E1 = _mm_sub_ps(A, B), E2 = _mm_sub_ps(C, B), E3 = _mm_sub_ps(D, B);
-    k.add(E1), k.add(E2), k.add(E3);
+    v.add(E1), v.add(E2), v.add(E3);
     const __m128 P = _mm_mul_ps(E2, YZXY(E1)), Q = _mm_mul_ps(E1, YZXY(E2));
     const __m128 P2 = _mm_mul_ps(E3, YZXY(E2)), Q2 = _mm_mul_ps(E2, YZXY(E3));
-    k.add(P), k.add(Q), k.add(P2), k.add(Q2);
+    v.add(P), v.add(Q), v.add(P2), v.add(Q2);
     const __m128 N1 = _mm_sub_ps(P, Q), N2 = _mm_sub_ps(P2, Q2);
     k.add(NO3(N1)), k.add(NO3(N2));
     const __m128 N1p = PRIME(N1), N2p = PRIME(N2);
@@ -362,10 +423,10 @@ inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m1
     k.add(_mm_setr_ps(S1, L1, S2, L2)), k.add(_mm_setr_ps(r1, r2, rm, kq)), k.add(_mm_setr_ps(len1, len2, Lm1, Lm));
     k.add(_mm_setr_ps(ll, Le2a, Le2, 0.0f));
     const __m128 Dw = _mm_mul_ps(D, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(1, 1, 1, 1)));
-    const __m128 Aw = _mm_mul_ps(A, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(0, 0, 0, 0)));
+    __m128 Aw = _mm_mul_ps(A, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(0, 0, 0, 0)));
     const __m128 Nm = _mm_mul_ps(M, _mm_set1_ps(rm));
     const __m128 AD = _mm_add_ps(Aw, Dw);
-    k.add(Dw), k.add(Aw), k.add(Nm), k.add(AD);
+    v.add(Dw), v.add(Aw), k.add(Nm), v.add(AD);
     const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
     const __m128 INV = _mm_div_ps(V1, _mm_set1_ps(Le2));
     const __m128 SEL = le2_nz ? INV : _mm_setzero_ps();
@@ -383,7 +444,7 @@ inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m1
     const __m128 TN = _mm_mul_ps(Nm, T);
     const __m128 G = _mm_mul_ps(TN, _mm_set1_ps(w5));
     const __m128 CVP = _mm_add_ps(G, CV);
-    k.add(Bw), k.add(ABD), k.add(Cw), k.add(CV), k.add(TN), k.add(G), k.add(CVP);
+    v.add(Bw), v.add(ABD), v.add(Cw), v.add(CV), k.add(TN), k.add(G), v.add(CVP);
     /* (w0*s, s*w1) and (s*w2, s*w3) as lane pairs, then times the particle floats */
     const __m128 KAD = _mm_mul_ps(STIFF, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(1, 1, 0, 0)));
     const __m128 KBC = _mm_mul_ps(STIFF, _mm_shuffle_ps(W03, W03, _MM_SHUFFLE(3, 3, 2, 2)));
@@ -392,9 +453,10 @@ inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m1
     k.add(KAD), k.add(KBC), k.add(KAD2), k.add(KBC2);
     const __m128 KA = _mm_movelh_ps(KAD2, KAD2), KD = _mm_movehl_ps(KAD2, KAD2);
     const __m128 KB = _mm_movelh_ps(KBC2, KBC2), KC = _mm_movehl_ps(KBC2, KBC2);
-    const __m128 dA = _mm_mul_ps(KA, CVP), dD = _mm_mul_ps(CVP, KD), dB = _mm_mul_ps(CVP, KB), dC = _mm_mul_ps(CVP, KC);
-    k.add(dA), k.add(dD), k.add(dB), k.add(dC);
-    const __m128 A2 = _mm_add_ps(A, dA);
+    const __m128 dA = _mm_mul_ps(KA, CVP), dD = _mm_mul_ps(CVP, KD), dB = _mm_mul_ps(CVP, KB);
+    __m128 dC = _mm_mul_ps(CVP, KC);
+    v.add(dA), v.add(dD), v.add(dB), v.add(dC);
+    __m128 A2 = _mm_add_ps(A, dA);
     __m128 Dr = D, Br = B, Cr = C, D2, B2, C2;
     if (__builtin_expect((ia == id) | (ib == id) | (ib == ia) | (ic == ib) | (ic == id) | (ic == ia), 0)) {
         Dr = id == ia ? A2 : D;
@@ -403,11 +465,31 @@ inline __attribute__((always_inline)) bool record(ClothBend *b, uint32_t i, __m1
         B2 = _mm_add_ps(Br, dB);
         Cr = ic == ib ? B2 : ic == id ? D2 : ic == ia ? A2 : C;
         C2 = _mm_add_ps(dC, Cr);
-        k.add(Dr), k.add(Br), k.add(Cr);
+        v.add(Dr), v.add(Br), v.add(Cr);
     } else {
         D2 = _mm_add_ps(D, dD), B2 = _mm_add_ps(B, dB), C2 = _mm_add_ps(dC, C);
     }
-    if (bad || !k.ok()) return false;
+    const int mv = v.mask();
+    if (bad || !k.ok() || (mv & 0x0fff) != 0x0fff) return false;
+    if (__builtin_expect(mv != 0xffff, 0)) {   /* lane 3 out of the class (cloth_wlane.hpp) */
+        const uint32_t a3 = cw::lane3(A), b3 = cw::lane3(B), c3 = cw::lane3(C), d3 = cw::lane3(D);
+        if (fastw && cw::canon_in(a3) && cw::canon_in(b3) && cw::canon_in(c3) && cw::canon_in(d3) &&
+            (!b->fz || (cw::fz_safe_min3(v.mn) && cw::fz_safe(cw::lane3(A2)) && cw::fz_safe(cw::lane3(D2)) &&
+                        cw::fz_safe(cw::lane3(B2)) && cw::fz_safe(cw::lane3(C2))))) {
+            A2 = cw::w_canon(A2), D2 = cw::w_canon(D2), B2 = cw::w_canon(B2), C2 = cw::w_canon(C2);
+            dC = cw::w_canon(dC), Br = cw::w_canon(Br), Dr = cw::w_canon(Dr), Aw = cw::w_canon(Aw);
+        } else {
+            const BendWIn wi = {a3, b3, c3, d3, (uint32_t)_mm_extract_ps(E1, 1), (uint32_t)_mm_extract_ps(E2, 1),
+                                (uint32_t)_mm_extract_ps(E3, 1),
+                                {(uint32_t)_mm_extract_ps(W03, 0), (uint32_t)_mm_extract_ps(W03, 1), (uint32_t)_mm_extract_ps(W03, 2),
+                                 (uint32_t)_mm_extract_ps(W03, 3)},
+                                cw::lane3(G), (uint32_t)_mm_extract_ps(KAD2, 1), (uint32_t)_mm_extract_ps(KAD2, 3),
+                                (uint32_t)_mm_extract_ps(KBC2, 1), (uint32_t)_mm_extract_ps(KBC2, 3), ia, id, ib, ic};
+            const BendW w = w_lane(wi, b->fz ? 1u : 0u, wfl);
+            A2 = cw::with3(A2, w.a2), D2 = cw::with3(D2, w.d2), B2 = cw::with3(B2, w.b2), C2 = cw::with3(C2, w.c2);
+            dC = cw::with3(dC, w.dc), Br = cw::with3(Br, w.br), Dr = cw::with3(Dr, w.dr), Aw = cw::with3(Aw, w.aw);
+        }
+    }
     st4(pa, A2), st4(pd, D2), st4(pb, B2), st4(pc, C2);
     b->fpsr |= zf | fzflag;
     note_slots(b, ia, id, ib, ic);
@@ -434,12 +516,14 @@ extern "C" void cloth_bend_81c7f880(ClothBend *b) {
     const __m128 V1 = _mm_castsi128_ps(_mm_setr_epi32((int)b->v1[0], (int)b->v1[1], (int)b->v1[0], (int)b->v1[1]));
     const __m128 V2 = _mm_castsi128_ps(_mm_setr_epi32((int)b->v2[0], (int)b->v2[1], (int)b->v2[0], (int)b->v2[1]));
     const uint32_t zflags = zero_div_flags(b), fzflag = b->fz ? 0x80u : 0u;
+    const bool fastw = (b->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
     const uint32_t n = b->n;
-    uint32_t i = 0;
+    uint32_t i = 0, wfl = 0;
     for (; i + 1 < n; i++)
-        if (!record<false>(b, i, V0, V1, V2, zflags, fzflag)) { b->done = i; return; }
-    if (i < n && !record<true>(b, i, V0, V1, V2, zflags, fzflag)) { b->done = i; return; }
-    b->done = n;
+        if (!record<false>(b, i, V0, V1, V2, zflags, fzflag, fastw, wfl)) break;
+    if (i + 1 == n && record<true>(b, i, V0, V1, V2, zflags, fzflag, fastw, wfl)) i++;
+    b->done = i;
+    b->fpsr |= wfl & ~b->fpsr_in;
 #else
     cloth_bend_81c7f880_scalar(b);
 #endif

@@ -8,7 +8,8 @@
    but IXC (already set: the hook's RECOMP_FPX_OPEN gate) and the few it reports in `fpsr`: every operand of every
    float operation zero or of magnitude in [2^-63, 2^63) (then no product, sum or quotient can be tiny, infinite or NaN,
    and FZ changes nothing), see cloth_bend.cpp. It stops before the first record it cannot prove, having written
-   nothing of that record; the hook runs the rest lifted. */
+   nothing of that record; the hook runs the rest lifted. Lane 3 (w), which feeds nothing else, is done whatever it holds,
+   as the Arm does it (cloth_wlane.hpp); the class is then held on lanes 0-2 and the scalars. */
 #ifndef CLOTH_BEND_H
 #define CLOTH_BEND_H
 #include <stddef.h>
@@ -37,6 +38,7 @@ typedef struct ClothBend {
     uint32_t v0[2];          /* [x4] (8 bytes, read once at entry): the threshold pair */
     uint32_t v1[2], v2[2];   /* [[0x84ca4680] + 0x60], [.. + 0x50] (read once at entry; the game's are (1, 1), (0, 0)) */
     int fz;                  /* FPCR.FZ */
+    uint32_t fpsr_in;        /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */
     uint32_t done;           /* records done (stored); record `done` (if < n) was not touched */
     uint32_t fpsr;           /* FPSR bits the Arm routine raised over those records, IXC aside (IDC, DZC, IOC) */

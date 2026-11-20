@@ -5,10 +5,15 @@
      Pj = slot j, Pi = slot i, D = Pj - Pi, SQ = D*D (4 lanes), L = (SQ0 + SQ1) + SQ2 (two identical lanes)
      r = L > 0x007fffff ? FRSQRTE, x*x, FRSQRTS, x*step : 0, len = L*r
      m = FMIN(rest - len, +0), DD = D*r, g = (stiff * m) * s0, DELTA = DD * g, slot j = Pj + DELTA
-   The class as cloth_anchor.cpp; m is rest - len or +0, so it is in the class when rest - len is. Flags: none but IXC,
-   and IDC per record under FZ (the compare with the subnormal constant). */
+   The class as cloth_anchor.cpp, on lanes 0-2 and the scalars; m is rest - len or +0, so it is in the class when
+   rest - len is. Flags: none but IXC, and IDC per record under FZ (the compare with the subnormal constant).
+   Lane 3: D.w = Pj.w - Pi.w, SQ.w = D.w^2 (its flags only), DD.w = D.w*r, DELTA.w = DD.w*g, Pj.w + DELTA.w stored; r and g
+   are lanes 0-2's scalars (in the class). Where a lane 3 value leaves the class the record is still done: lane 3 as the
+   Arm computes it (cloth_wlane.hpp: the vector's own lane with its NaNs made the default NaN where that is proven, else
+   w_lane), its flags reported in `fpsr` unless the guest FPSR has them already. */
 #include "cloth_tether.h"
 #include "cloth_common.hpp"
+#include "cloth_wlane.hpp"
 
 using namespace kc;
 
@@ -18,6 +23,17 @@ inline void begin(ClothTether *t) {
     t->fpsr = 0;
     t->slot_lo = 0xffffffffu;
     t->slot_hi = 0;
+}
+/* lane 3 of a record, the Arm's operations in the loop's order (0x81c88af8 fsub, 0x81c88afc fmul, 0x81c88b48 fmul,
+   0x81c88b58 fmul, 0x81c88b5c fadd): the stored Pj.w (v1) and DELTA.w (v2) */
+struct TetherW { uint32_t p2, delta; };
+inline TetherW w_lane(uint32_t pj, uint32_t pi, uint32_t r, uint32_t g, uint32_t fz, uint32_t &fl) {
+    using namespace cw;
+    const uint32_t d = arm_sub(pj, pi, fz, fl);
+    (void)arm_mul(d, d, fz, fl);
+    const uint32_t dd = arm_mul(d, r, fz, fl);
+    const uint32_t delta = arm_mul(dd, g, fz, fl);
+    return {arm_add(pj, delta, fz, fl), delta};
 }
 }  // namespace
 
@@ -36,12 +52,13 @@ extern "C" void cloth_tether_81c88940_scalar(ClothTether *t) {
         const uint8_t *pi = t->pos + 16 * (size_t)i;
         float Pj[4], Pi[4], D[4], SQ[4];
         memcpy(Pj, pj, 16), memcpy(Pi, pi, 16);
-        unsigned bad = 0;
+        unsigned bad = 0, badw = 0;
 #define CK(x) (bad |= !in_r(x))
+#define CKQ(x, q) ((q) < 3 ? bad |= !in_r(x) : badw |= !in_r(x))   /* (lane 3: done the Arm's way when out of the class) */
         CK(rest), CK(stiff);
         for (int q = 0; q < 4; q++) {
             D[q] = Pj[q] - Pi[q], SQ[q] = D[q] * D[q];   /* (SQ lane 3: computed, used by nothing) */
-            CK(Pj[q]), CK(Pi[q]), CK(D[q]);
+            CKQ(Pj[q], q), CKQ(Pi[q], q), CKQ(D[q], q);
         }
         const float L01 = SQ[0] + SQ[1], L = L01 + SQ[2];
         CK(SQ[0]), CK(SQ[1]), CK(SQ[2]), CK(L01), CK(L);
@@ -52,13 +69,20 @@ extern "C" void cloth_tether_81c88940_scalar(ClothTether *t) {
         CK(e);
         const float m = fmin_arm(e, 0.0f);
         float DD[4];
-        for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, CK(DD[q]);
+        for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, CKQ(DD[q], q);
         const float f = stiff * m, g = f * s0;
         CK(f), CK(g);
         float delta[4], P2[4];
-        for (int q = 0; q < 4; q++) delta[q] = DD[q] * g, CK(delta[q]), P2[q] = Pj[q] + delta[q];
+        for (int q = 0; q < 4; q++) delta[q] = DD[q] * g, CKQ(delta[q], q), P2[q] = Pj[q] + delta[q];
 #undef CK
+#undef CKQ
         if (bad) return;
+        if (badw) {
+            uint32_t fl = 0;
+            const TetherW w = w_lane(fb(Pj[3]), fb(Pi[3]), fb(rr), fb(g), t->fz ? 1u : 0u, fl);
+            P2[3] = bf(w.p2), delta[3] = bf(w.delta);
+            t->fpsr |= fl & ~t->fpsr_in;
+        }
         memcpy(pj, P2, 16);
         if (t->fz) t->fpsr |= 0x80u;
         note_slot(t->slot_lo, t->slot_hi, j);
@@ -77,9 +101,10 @@ extern "C" void cloth_tether_81c88940(ClothTether *t) {
     begin(t);
     if (!in_r_bits(t->s0)) return;
     const float s0 = bf(t->s0);
-    const uint32_t n = t->n;
+    const uint32_t n = t->n, fz = t->fz ? 1u : 0u;
+    const bool fastw = (t->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
     uint8_t *const pos = t->pos;
-    uint32_t lo = t->slot_lo, hi = t->slot_hi, done = 0;
+    uint32_t lo = t->slot_lo, hi = t->slot_hi, done = 0, wfl = 0;
     for (uint32_t k = 0; k < n; k++) {
         const uint8_t *r = t->rec + (size_t)12 * k;
         const uint32_t i = ld16(r), j = ld16(r + 2);
@@ -96,13 +121,24 @@ extern "C" void cloth_tether_81c88940(ClothTether *t) {
         const float f = stiff * m, g = f * s0;
         const __m128 DD = _mm_mul_ps(D, _mm_set1_ps(rr));
         const __m128 DELTA = _mm_mul_ps(DD, _mm_set1_ps(g));
-        const __m128 P2 = _mm_add_ps(Pj, DELTA);
-        Checks c;
-        c.reset();
-        c.add(Pj), c.add(Pi), c.add(D), c.add(_mm_blend_ps(SQ, _mm_setzero_ps(), 8));
+        __m128 P2 = _mm_add_ps(Pj, DELTA), DELTAo = DELTA;
+        Checks c, v;   /* (c: the scalars, every lane; v: the 4-lane values, lane 3 apart) */
+        c.reset(), v.reset();
+        v.add(Pj), v.add(Pi), v.add(D), v.add(_mm_blend_ps(SQ, _mm_setzero_ps(), 8));
         c.add(_mm_setr_ps(L01, L, rr, len)), c.add(_mm_setr_ps(rest, stiff, e, f)), c.add(_mm_set_ss(g));
-        c.add(DD), c.add(DELTA);
-        if (bad || !c.ok()) break;
+        v.add(DD), v.add(DELTA);
+        const int mv = v.mask();
+        if (bad || !c.ok() || (mv & 0x0fff) != 0x0fff) break;
+        if (__builtin_expect(mv != 0xffff, 0)) {   /* lane 3 out of the class (cloth_wlane.hpp) */
+            const uint32_t pj3 = cw::lane3(Pj), pi3 = cw::lane3(Pi);
+            if (fastw && cw::canon_in(pj3) && cw::canon_in(pi3) &&
+                (!fz || (cw::fz_safe_min3(v.mn) && cw::fz_safe(cw::lane3(P2))))) {
+                P2 = cw::w_canon(P2), DELTAo = cw::w_canon(DELTA);
+            } else {
+                const TetherW w = w_lane(pj3, pi3, fb(rr), fb(g), fz, wfl);
+                P2 = cw::with3(P2, w.p2), DELTAo = cw::with3(DELTA, w.delta);
+            }
+        }
         kc::st4(pj, P2);
         if (j < lo) lo = j;
         if (j > hi) hi = j;
@@ -110,12 +146,13 @@ extern "C" void cloth_tether_81c88940(ClothTether *t) {
         if (done == n) {
             ClothTetherLast *z = &t->last;
             z->i = i, z->j = j;
-            st4u(z->P2, P2), st4u(z->delta, DELTA);
+            st4u(z->P2, P2), st4u(z->delta, DELTAo);
             z->g = fb(g), z->len = fb(len), z->r = fb(rr), z->stiff = fb(stiff);
         }
     }
     t->done = done, t->slot_lo = lo, t->slot_hi = hi;
     if (done && t->fz) t->fpsr |= 0x80u;
+    t->fpsr |= wfl & ~t->fpsr_in;
 #else
     cloth_tether_81c88940_scalar(t);
 #endif

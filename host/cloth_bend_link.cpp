@@ -38,6 +38,8 @@
 #define CLOTH_SIMD 0
 #endif
 
+#include "cloth_wlane.hpp"
+
 #if defined(__FAST_MATH__)
 #error "cloth_bend_link.cpp must not be built with -ffast-math: it relies on IEEE arithmetic"
 #endif
@@ -119,6 +121,26 @@ inline void note_slots(ClothBendLink *b, uint32_t p1, uint32_t p2) {
     if (hi > b->slot_hi) b->slot_hi = hi;
 }
 
+/* Lane 3 (w) feeds no other lane (read: d^2's lane 3 is summed into nothing; r, corr, m1, m2 come from lanes 0-2 and the
+   link). The class is held on lanes 0-2 and the scalars; where a lane 3 value leaves it the link is still done, lane 3 as
+   the Arm computes it (cloth_wlane.hpp: the vector's own lane with its NaNs made the default NaN where that is proven,
+   else w_lane), its flags reported in `fpsr` unless the guest FPSR has them already.
+   w_lane: the Arm's operations in the loop's order (0x81c7d498 fsub, 0x81c7d49c fmul, 0x81c7d4f0 fmul, 0x81c7d520 fmul by
+   corr's lane 1 (lanes 2/3 repeat corr's 0/1), 0x81c7d52c fmul, 0x81c7d530 fadd, 0x81c7d53c fmul, the reload, 0x81c7d544
+   fsub): P1'.w, P2'.w (stored; P2'.w also v1's) and dv2.w (v2's) */
+struct BendLinkW { uint32_t p1n, p2n, dv2; };
+inline BendLinkW w_lane(uint32_t p1, uint32_t p2, bool alias, uint32_t r, uint32_t corr1, uint32_t m1, uint32_t m2, uint32_t fz,
+                        uint32_t &fl) {
+    using namespace cw;
+    const uint32_t d = arm_sub(p2, p1, fz, fl);
+    (void)arm_mul(d, d, fz, fl);
+    const uint32_t dn = arm_mul(d, r, fz, fl);
+    const uint32_t dn2 = arm_mul(dn, corr1, fz, fl);
+    const uint32_t p1n = arm_add(p1, arm_mul(dn2, m1, fz, fl), fz, fl);
+    const uint32_t dv2 = arm_mul(dn2, m2, fz, fl);
+    return {p1n, arm_sub(alias ? p1n : p2, dv2, fz, fl), dv2};
+}
+
 }  // namespace
 
 extern "C" uint32_t cloth_link_frsqrte32(uint32_t bits) { return frsqrte_bits(bits); }
@@ -139,14 +161,15 @@ extern "C" void cloth_link_81c7d2e0_scalar(ClothBendLink *b) {
         uint8_t *q2 = b->pos + 16 * p2, *q1 = b->pos + 16 * p1;
         float P2[4], P1[4];
         memcpy(P2, q2, 16), memcpy(P1, q1, 16);
-        unsigned bad = 0;
+        unsigned bad = 0, badw = 0;
 #define CK(x) (bad |= !in_r(x))
+#define CKQ(x, q) ((q) < 3 ? bad |= !in_r(x) : badw |= !in_r(x))   /* (lane 3: done the Arm's way when out of the class) */
         float d[4], sq[4];
         for (int k = 0; k < 4; k++) {
-            CK(P1[k]), CK(P2[k]);
+            CKQ(P1[k], k), CKQ(P2[k], k);
             d[k] = P2[k] - P1[k];
             sq[k] = d[k] * d[k];
-            CK(d[k]), CK(sq[k]);
+            CKQ(d[k], k), CKQ(sq[k], k);
         }
         const float S = sq[0] + sq[1], L = S + sq[2];
         CK(S), CK(L);
@@ -156,7 +179,7 @@ extern "C" void cloth_link_81c7d2e0_scalar(ClothBendLink *b) {
         const float lo = ld1(r + 4), hi = ld1(r + 8);
         CK(lo), CK(hi);
         float dn[4];
-        for (int k = 0; k < 4; k++) dn[k] = d[k] * rr, CK(dn[k]);
+        for (int k = 0; k < 4; k++) dn[k] = d[k] * rr, CKQ(dn[k], k);
         const float klo = ld1(r + 12), khi = ld1(r + 16);
         CK(klo), CK(khi);
         float as[2], corr[2];
@@ -170,22 +193,29 @@ extern "C" void cloth_link_81c7d2e0_scalar(ClothBendLink *b) {
             CK(as[j]), CK(bs), CK(df), CK(corr[j]);
         }
         float dn2[4];
-        for (int k = 0; k < 4; k++) dn2[k] = dn[k] * corr[k & 1], CK(dn2[k]);
+        for (int k = 0; k < 4; k++) dn2[k] = dn[k] * corr[k & 1], CKQ(dn2[k], k);
         const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
         CK(m1), CK(m2);
         float P1n[4], dv2[4], P2r[4], P2n[4];
         for (int k = 0; k < 4; k++) {
             const float dv1 = dn2[k] * m1;
-            CK(dv1);
+            CKQ(dv1, k);
             P1n[k] = P1[k] + dv1;
             dv2[k] = dn2[k] * m2;
-            CK(dv2[k]);
+            CKQ(dv2[k], k);
         }
         /* the reload: p2's slot reads back p1's store when they are the same slot */
         memcpy(P2r, p1 == p2 ? P1n : P2, 16);
-        for (int k = 0; k < 4; k++) CK(P2r[k]), P2n[k] = P2r[k] - dv2[k];
+        for (int k = 0; k < 4; k++) CKQ(P2r[k], k), P2n[k] = P2r[k] - dv2[k];
 #undef CK
+#undef CKQ
         if (bad) return;
+        if (badw) {
+            uint32_t fl = 0;
+            const BendLinkW w = w_lane(fb(P1[3]), fb(P2[3]), p1 == p2, fb(rr), fb(corr[1]), fb(m1), fb(m2), b->fz ? 1u : 0u, fl);
+            P1n[3] = bf(w.p1n), P2n[3] = bf(w.p2n), dv2[3] = bf(w.dv2);
+            b->fpsr |= fl & ~b->fpsr_in;
+        }
         memcpy(q1, P1n, 16);
         memcpy(q2, P2n, 16);
         b->fpsr |= fzflag;
@@ -212,11 +242,13 @@ struct Checks {
         mx = _mm_max_epu32(mx, a);
         mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
     }
-    inline bool ok() const {   /* every nonzero |bits| in [0x20000000, 0x5f000000) */
+    /* byte mask of the lanes whose nonzero |bits| are all in [0x20000000, 0x5f000000) (0xffff: every lane; 0x0fff: 0-2) */
+    inline int mask() const {
         const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
         const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi), _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
-        return _mm_movemask_epi8(e) == 0xffff;
+        return _mm_movemask_epi8(e);
     }
+    inline bool ok() const { return mask() == 0xffff; }
 };
 inline __m128 ld4(const uint8_t *p) { return _mm_loadu_ps((const float *)(const void *)p); }
 inline void st4(uint8_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }
@@ -225,17 +257,18 @@ inline void st4u(uint32_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); 
 inline __m128 fmax4(__m128 a, __m128 b) { return _mm_blendv_ps(_mm_max_ps(a, b), _mm_and_ps(a, b), _mm_cmpeq_ps(a, b)); }
 
 template <bool LAST>
-inline __attribute__((always_inline)) bool link(ClothBendLink *b, uint32_t i, __m128 C, __m128 S0, uint32_t fzflag) {
+inline __attribute__((always_inline)) bool link(ClothBendLink *b, uint32_t i, __m128 C, __m128 S0, uint32_t fzflag,
+                                                  bool fastw, uint32_t &wfl) {
     const uint8_t *r = b->rec + (size_t)20 * i;
     const uint32_t p2 = ld16(r + 2), p1 = ld16(r);
     uint8_t *q2 = b->pos + 16 * p2, *q1 = b->pos + 16 * p1;
     const __m128 P2 = ld4(q2), P1 = ld4(q1);
-    Checks k;
-    k.reset();
+    Checks k, v;   /* (k: the scalars, every lane; v: the 4-lane values, lane 3 apart) */
+    k.reset(), v.reset();
     unsigned bad = 0;
     const __m128 D = _mm_sub_ps(P2, P1);
     const __m128 SQ = _mm_mul_ps(D, D);
-    k.add(P1), k.add(P2), k.add(D), k.add(SQ);
+    v.add(P1), v.add(P2), v.add(D), v.add(SQ);
     const __m128 Sv = _mm_add_ss(SQ, _mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(1, 1, 1, 1)));
     const __m128 Lv = _mm_add_ss(Sv, _mm_movehl_ps(SQ, SQ));
     const float L = _mm_cvtss_f32(Lv);
@@ -254,14 +287,26 @@ inline __attribute__((always_inline)) bool link(ClothBendLink *b, uint32_t i, __
     const __m128 DN2 = _mm_mul_ps(DN, CORR);
     const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
     const __m128 DV1 = _mm_mul_ps(DN2, _mm_set1_ps(m1));
-    const __m128 P1n = _mm_add_ps(P1, DV1);
-    const __m128 DV2 = _mm_mul_ps(DN2, _mm_set1_ps(m2));
-    k.add(DN), k.add(AB), k.add(SS), k.add(_mm_movelh_ps(DF, CR)), k.add(DN2), k.add(DV1), k.add(DV2);
+    __m128 P1n = _mm_add_ps(P1, DV1);
+    __m128 DV2 = _mm_mul_ps(DN2, _mm_set1_ps(m2));
+    v.add(DN), k.add(AB), k.add(SS), k.add(_mm_movelh_ps(DF, CR)), v.add(DN2), v.add(DV1), v.add(DV2);
     k.add(_mm_setr_ps(m1, m2, 0.0f, 0.0f));
     __m128 P2r = P2;
-    if (__builtin_expect(p1 == p2, 0)) P2r = P1n, k.add(P1n);
-    const __m128 P2n = _mm_sub_ps(P2r, DV2);
-    if (bad || !k.ok()) return false;
+    if (__builtin_expect(p1 == p2, 0)) P2r = P1n, v.add(P1n);
+    __m128 P2n = _mm_sub_ps(P2r, DV2);
+    const int mv = v.mask();
+    if (bad || !k.ok() || (mv & 0x0fff) != 0x0fff) return false;
+    if (__builtin_expect(mv != 0xffff, 0)) {   /* lane 3 out of the class (cloth_wlane.hpp) */
+        const uint32_t p13 = cw::lane3(P1), p23 = cw::lane3(P2);
+        if (fastw && cw::canon_in(p13) && cw::canon_in(p23) &&
+            (!b->fz || (cw::fz_safe_min3(v.mn) && cw::fz_safe(cw::lane3(P1n)) && cw::fz_safe(cw::lane3(P2n))))) {
+            P1n = cw::w_canon(P1n), P2n = cw::w_canon(P2n), DV2 = cw::w_canon(DV2);
+        } else {
+            const BendLinkW w = w_lane(p13, p23, p1 == p2, fb(rr), (uint32_t)_mm_extract_ps(CR, 1), fb(m1), fb(m2),
+                                       b->fz ? 1u : 0u, wfl);
+            P1n = cw::with3(P1n, w.p1n), P2n = cw::with3(P2n, w.p2n), DV2 = cw::with3(DV2, w.dv2);
+        }
+    }
     st4(q1, P1n);
     st4(q2, P2n);
     b->fpsr |= fzflag;
@@ -287,12 +332,14 @@ extern "C" void cloth_link_81c7d2e0(ClothBendLink *b) {
     const __m128 C = _mm_castsi128_ps(_mm_setr_epi32((int)b->c[0], (int)b->c[1], (int)b->c[0], (int)b->c[1]));
     const __m128 S0 = _mm_set1_ps(bf(b->s0));
     const uint32_t fzflag = b->fz ? 0x80u : 0u;
+    const bool fastw = (b->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
     const uint32_t n = b->n;
-    uint32_t i = 0;
+    uint32_t i = 0, wfl = 0;
     for (; i + 1 < n; i++)
-        if (!link<false>(b, i, C, S0, fzflag)) { b->done = i; return; }
-    if (i < n && !link<true>(b, i, C, S0, fzflag)) { b->done = i; return; }
-    b->done = n;
+        if (!link<false>(b, i, C, S0, fzflag, fastw, wfl)) break;
+    if (i + 1 == n && link<true>(b, i, C, S0, fzflag, fastw, wfl)) i++;
+    b->done = i;
+    b->fpsr |= wfl & ~b->fpsr_in;
 #else
     cloth_link_81c7d2e0_scalar(b);
 #endif

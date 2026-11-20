@@ -9,7 +9,9 @@
    only when it can prove the host's IEEE arithmetic gives the Arm bits and that the Arm loop raises no FPSR flag but
    IXC (already set: the hook's RECOMP_FPX_OPEN gate) and IDC under FZ (reported in `fpsr`): every operand of every
    float operation zero or of magnitude in [2^-63, 2^63), see cloth_bend_link.cpp. It stops before the first link it
-   cannot prove, having written nothing of that link; the hook hands the rest to the lifted loop. */
+   cannot prove, having written nothing of that link; the hook hands the rest to the lifted loop. Lane 3 (w), which feeds
+   nothing else, is done whatever it holds, as the Arm does it (cloth_wlane.hpp); the rule above is then held on lanes
+   0-2 and the scalars. */
 #ifndef CLOTH_BEND_LINK_H
 #define CLOTH_BEND_LINK_H
 #include <stddef.h>
@@ -39,6 +41,7 @@ typedef struct ClothBendLink {
     uint32_t c[2];          /* v16 = [[0x84ca4680] + 0x50] (read once at the loop's entry; the game's is (0, 0)) */
     uint32_t s0;            /* the routine's s0 argument (> 0 or NaN here: the routine returned early otherwise) */
     int fz;                 /* FPCR.FZ */
+    uint32_t fpsr_in;       /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */
     uint32_t done;          /* links done (stored); link `done` (if < n) was not touched */
     uint32_t fpsr;          /* FPSR bits the Arm loop raised over those links, IXC aside (IDC under FZ) */

@@ -11,7 +11,8 @@
    IXC (already set: the hook's RECOMP_FPX_OPEN gate) and IDC under FZ (reported in `fpsr`): every operand and every
    result of every float operation the record executes (every lane, unused lanes too) is zero or has a biased exponent
    in [2, 254] (cloth_link.cpp). It stops before the first record it cannot prove, having written nothing of that
-   record; the hook resumes the lifted loop there. */
+   record; the hook resumes the lifted loop there. Lane 3 (w), which feeds nothing else, is done whatever it holds, as
+   the Arm does it (cloth_wlane.hpp); the rule above is then held on lanes 0-2 and the scalars. */
 #ifndef CLOTH_LINK_H
 #define CLOTH_LINK_H
 #include <stddef.h>
@@ -40,6 +41,7 @@ typedef struct ClothLink {
     uint32_t n;               /* x9, >= 1 */
     uint32_t s0;              /* v0 lane 0 (bits): the solve's scalar */
     int fz;                   /* FPCR.FZ */
+    uint32_t fpsr_in;         /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */
     uint32_t done;            /* records done (stored); record `done` (if < n) was not touched */
     uint32_t fpsr;            /* FPSR bits the Arm loop raised over those records, IXC aside (IDC under FZ) */

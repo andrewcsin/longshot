@@ -7,7 +7,9 @@
    name it), its lane, the rule it broke and how (`cls`), and its bits. It writes nothing. It returns 1 when a check fails
    (the kernel stops at that record) and 0 when record i is in the class (the kernel would take it); the entry checks
    (values the kernel checks once a call) come first, so a call the kernel refuses whole is named too. The kernels'
-   tests hold every kernel's decision to its why function's (tests/test_cloth_kernels.py). */
+   tests hold every kernel's decision to its why function's (tests/test_cloth_kernels.py).
+   Lane 3 (w) of a 4-lane value is not a check: it feeds no other lane, and the kernels do it the Arm's way whatever it
+   holds (host/cloth_wlane.hpp), so `rule` passes every value named with lane 3. */
 #ifndef CLOTH_WHY_H
 #define CLOTH_WHY_H
 #include <stdint.h>
@@ -86,6 +88,7 @@ struct ClothWhyFirst {
         hit = true, w->what = what, w->lane = lane, w->cls = cls, w->bits = bits;
     }
     void rule(float x, int r, const char *what, int lane) {
+        if (lane == 3) return;   /* (lane 3: no check, see the top) */
         uint32_t u;
         memcpy(&u, &x, 4);
         if (!hit && !cloth_why_rule_ok(u, r)) set(what, lane, cloth_why_class(u, r), u);

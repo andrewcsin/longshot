@@ -606,6 +606,7 @@ static int bend_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     }
     ClothBend b;
     b.pos = pos, b.pdata = pd, b.rec = rec, b.k = kp, b.n = (uint32_t)n, b.fz = (int)((c->fpcr >> 24) & 1);
+    b.fpsr_in = (uint32_t)c->fpsr;
     memcpy(b.v0, th, 8), memcpy(b.v2, t, 8), memcpy(b.v1, t + 0x10, 8);
     cloth_bend_81c7f880(&b);
     *done = b.done;
@@ -740,6 +741,7 @@ static int link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     }
     ClothLink b;
     b.pos = pos, b.pdata = pd, b.rec = rec, b.n = (uint32_t)n, b.fz = (int)((c->fpcr >> 24) & 1);
+    b.fpsr_in = (uint32_t)c->fpsr;
     b.s0 = (uint32_t)c->vreg[0][0];
     cloth_link_81c86720(&b);
     *done = b.done;
@@ -800,6 +802,7 @@ static int bend_link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     }
     ClothBendLink b;
     b.pos = pos, b.pdata = pd, b.rec = rec, b.n = (uint32_t)n, b.fz = (int)((c->fpcr >> 24) & 1);
+    b.fpsr_in = (uint32_t)c->fpsr;
     memcpy(b.c, t, 8);
     b.s0 = (uint32_t)c->vreg[0][0];
     cloth_link_81c7d2e0(&b);
@@ -855,6 +858,7 @@ static int tether_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     }
     ClothTether t;
     t.pos = pos, t.rec = rec, t.n = (uint32_t)n, t.s0 = (uint32_t)c->vreg[0][0], t.fz = (int)((c->fpcr >> 24) & 1);
+    t.fpsr_in = (uint32_t)c->fpsr;
     cloth_tether_81c88940(&t);
     *done = t.done;
     if (__builtin_expect(t.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)
@@ -1043,9 +1047,19 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
     const uint64_t base = ld64(skin), stride = skin[0x24 - 0x18];
     const uint8_t *anchor = (const uint8_t *)hos_guest_range(base, stride * 0xffff + 16);
     if (!anchor) return decline("memory: anchor vertices (stride * 0xffff)");
-    /* (what the kernel reads once but the routine reads every record must be out of the slot stores' reach) */
-    if (overlaps(x1, CLOTH_SPAN, x3 + 0x18, 0xb8) || (scaled && overlaps(x1, CLOTH_SPAN, x5 + 0x18, 4)))
-        return decline("overlap: the slots reach the skin or the scale");
+    /* (what the kernel reads once but the routine reads every record must be out of the slot stores' reach: the skin's
+       vertex base, stride and matrix [x3+0x18, x3+0xd0), and the scaled loops' [x5+0x18]. The stores go to the slots the
+       records name, 16 bytes each; when the slots' whole u16 reach (1 MB) meets those, the records' own slot range
+       [lo, hi] decides, provided no store can reach the records themselves (else a store could change a later record's
+       slot): the routine then writes only within x1 + 16 * [lo, hi + 1), as the records name them at entry) */
+    if (overlaps(x1, CLOTH_SPAN, x3 + 0x18, 0xb8) || (scaled && overlaps(x1, CLOTH_SPAN, x5 + 0x18, 4))) {
+        static const int at_p[1] = {0};
+        uint32_t lo, hi;
+        cloth_u16_span(rec, 0, n, (size_t)size, at_p, 1, &lo, &hi);
+        const uint64_t wa = x1 + 16 * (uint64_t)lo, wn = 16 * (uint64_t)(hi - lo + 1);
+        if (overlaps(wa, wn, recs, size * n) || overlaps(wa, wn, x3 + 0x18, 0xb8) || (scaled && overlaps(wa, wn, x5 + 0x18, 4)))
+            return decline("overlap: the slots reach the skin or the scale");
+    }
     if (cp) {
         static const int at_p[1] = {0}, at_a[1] = {2};
         const uint32_t top = top_u16(rec, n, (size_t)size, at_p, 1), atop = top_u16(rec, n, (size_t)size, at_a, 1);
@@ -1061,6 +1075,7 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
     a.s0 = s0;
     a.sel = scaled ? (fbits(sc[0]) < 0.0f ? 0u : sc[0]) : 0u;   /* fcmp s16, #0.0; fcsel s16, s3 (= +0), s16, mi */
     a.fz = (int)((c->fpcr >> 24) & 1);
+    a.fpsr_in = (uint32_t)c->fpsr;
     cloth_anchor_81c7bd00(&a);
     *done = a.done;
     if (__builtin_expect(a.done < n, 0) && __atomic_load_n(&cloth_dx_now, __ATOMIC_RELAXED) > 0)

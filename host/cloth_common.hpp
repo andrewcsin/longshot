@@ -114,11 +114,13 @@ struct Checks {
         mx = _mm_max_epu32(mx, a);
         mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
     }
-    inline bool ok() const {
+    /* byte mask of the lanes whose values are all in the class (0xffff: every lane; 0x0fff: lanes 0-2) */
+    inline int mask() const {
         const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
         const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi), _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
-        return _mm_movemask_epi8(e) == 0xffff;
+        return _mm_movemask_epi8(e);
     }
+    inline bool ok() const { return mask() == 0xffff; }
 };
 inline __m128 ld4(const uint8_t *p) { return _mm_loadu_ps((const float *)(const void *)p); }
 inline void st4(uint8_t *p, __m128 v) { _mm_storeu_ps((float *)(void *)p, v); }

@@ -11,7 +11,9 @@
 
    The kernel takes plain pointers (the hook resolved and range-checked them) and answers record by record while it can
    prove the host gives the Arm bits (the class in cloth_common.hpp); it stops before the first record
-   it cannot prove, having written nothing of that record, and the hook lets the lifted loop do the rest. */
+   it cannot prove, having written nothing of that record, and the hook lets the lifted loop do the rest. Lane 3 (w),
+   which feeds nothing else (the matrix columns' and eps's lane 3 included), is done whatever it holds, as the Arm does
+   it (cloth_wlane.hpp); the class is then held on lanes 0-2 and the scalars. */
 #ifndef CLOTH_ANCHOR_H
 #define CLOTH_ANCHOR_H
 #include <stddef.h>
@@ -45,6 +47,7 @@ typedef struct ClothAnchor {
     uint32_t s0;               /* [x0+0x6c] * [x4] as the routine computed it (bits) */
     uint32_t sel;              /* scaled: [x5+0x18] < 0 ? +0 : [x5+0x18] */
     int fz;                    /* FPCR.FZ */
+    uint32_t fpsr_in;          /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */
     uint32_t done;             /* records done (stored); record `done` (if < n) was not touched */
     uint32_t fpsr;             /* FPSR bits raised besides IXC (IDC: the compare with the subnormal constant under FZ) */
@@ -54,7 +57,7 @@ typedef struct ClothAnchor {
 
 void cloth_anchor_81c7bd00(ClothAnchor *a);          /* SSE4.1 where the build has it, else the scalar one */
 void cloth_anchor_81c7bd00_scalar(ClothAnchor *a);
-/* 1 when the entry values are in the class (else the kernel does nothing) */
+/* 1 when the entry values are in the class (else the kernel does nothing; lane 3 of the matrix and eps is not held to it) */
 int cloth_anchor_81c7bd00_entry_ok(const ClothAnchor *a);
 /* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry checks
    first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */

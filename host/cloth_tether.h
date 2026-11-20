@@ -8,7 +8,8 @@
    s0 is the function's s0 argument (v0 lane 0).
 
    As cloth_anchor.h: plain pointers, record by record while provably exact (the class in
-   cloth_common.hpp); stops before the first record it cannot prove, writing nothing of it. */
+   cloth_common.hpp, on lanes 0-2 and the scalars); stops before the first record it cannot prove, writing nothing of it.
+   Lane 3 (w), which feeds nothing else, is done whatever it holds, as the Arm does it (cloth_wlane.hpp). */
 #ifndef CLOTH_TETHER_H
 #define CLOTH_TETHER_H
 #include <stddef.h>
@@ -35,6 +36,7 @@ typedef struct ClothTether {
     uint32_t n;                /* >= 1 */
     uint32_t s0;               /* v0 lane 0 */
     int fz;                    /* FPCR.FZ */
+    uint32_t fpsr_in;          /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */
     uint32_t done, fpsr, slot_lo, slot_hi;
     ClothTetherLast last;      /* valid when done == n */

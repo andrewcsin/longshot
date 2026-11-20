@@ -7,9 +7,14 @@
   folded and stretched; records sharing particles so each sees what the one before wrote; FZ on and off): the same records
   done, the same particle bytes, the same registers left (the Last structs), the same FPSR bits and slot range. Edge
   values (NaN, infinity, subnormal, huge) put into a record or a particle: both stop at the same record and write nothing
-  of it.
+  of it, unless the value is in lane 3 (w) of a particle, which no longer stops a kernel. A third of the trials put
+  garbage into every particle's lane 3 (the default NaN as in the game, other NaN payloads quiet and signalling,
+  infinities, huge, tiny and subnormal values, zeros) and the guest FPSR is drawn with and without IOC/OFC/UFC set: the
+  vector kernels take lane 3 from their own lanes where cloth_wlane.hpp proves that exact, the scalar ones always through
+  its Arm operations, and the two must give the same bytes, registers and flags; and every record is done.
 - Two kernels against a plain model of the game's instructions written here (the link constraints and the tethers: each
-  operation one IEEE rounding, FRSQRTS as one rounding of 3 - L*e then halved, Arm's FMIN), record by record.
+  operation one IEEE rounding, FRSQRTS as one rounding of 3 - L*e then halved, Arm's FMIN; lane 3 through
+  cloth_wlane.hpp's Arm operations in the model's own order), record by record.
 - The why functions (HOS_CLOTH_DECLINES, host/cloth_why.h): every record of every trial, one at a time on the evolving
   cloth, is put to the pass's why function and then to its scalar kernel: the kernel stops at it exactly when the why
   function names a failing value, and the value named fails its rule; where a whole call stops, the why function names
@@ -48,6 +53,7 @@ FIXTURE = r'''
 #include "cloth_bend_link.h"
 #include "cloth_link.h"
 #include "cloth_tether.h"
+#include "cloth_wlane.hpp"
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #elif defined(__GNUC__)
@@ -70,13 +76,32 @@ static uint8_t *pos0, *posA, *posB, *pdata, *verts;
 static uint8_t rec[64 * 1024];
 static const uint32_t EDGE[] = {0x7fc00000u, 0xff812345u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x807fffffu, 0x7f7fffffu, 0x5f800000u, 0x1f000000u};
 
+/* lane 3 garbage (a third of the trials): the game's default NaN, other NaNs quiet and signalling, infinities, huge,
+   tiny and subnormal values, zeros, the edges of the class */
+static const uint32_t WGARB[] = {0x7fc00000u, 0x7fc00000u, 0x7fc00000u, 0xffc00000u, 0x7fc12345u, 0xffd00001u, 0x7f800001u,
+                                 0xff812345u, 0x7fbfffffu, 0x7f800000u, 0xff800000u, 0x5f000000u, 0x6a123456u, 0xfe000001u,
+                                 0x7f7fffffu, 0x1f000000u, 0x0c000001u, 0x00800000u, 0x80800000u, 0x00000001u, 0x807fffffu,
+                                 0x00400000u, 0x00000000u, 0x80000000u, 0x3f800000u, 0x20000000u, 0x5effffffu};
+static int wgarb;
+static uint32_t wgarb_value(void) {
+    const uint32_t k = rnd() % 8;
+    if (k < 5) return WGARB[rnd() % (sizeof WGARB / sizeof WGARB[0])];
+    if (k == 5) return (rnd() & 0x80000000u) | ((0x3f000000u + (rnd() % 0x3f800000u)) & 0x7fffffffu);   /* (2^-1 .. 2^127, NaN) */
+    if (k == 6) return (rnd() & 0x80000000u) | (rnd() % 0x01800000u);                                      /* (subnormal .. 2^-125) */
+    return fb(0.5f + unit());
+}
+static uint32_t fpsr_in(void) { static const uint32_t F[] = {0x10u, 0x9fu, 0x8800009fu, 0x1du, 0x18u, 0x11u, 0x15u}; return F[rnd() % 7]; }
+
 /* a side x side sheet, folded and jittered, w lanes random */
 static void sheet(int side, float spacing) {
     memset(pos0, 0, SLOTS);
     const float fold = sym() * 0.8f;
+    wgarb = rnd() % 3 == 0 ? 1 + (int)(rnd() % 3) : 0;   /* (1: every slot's w garbage; 2: the default NaN everywhere; 3: some) */
     for (int i = 0; i < side * side; i++) {
         const float x = (float)(i % side) * spacing, y = (float)(i / side) * spacing;
-        const float p[4] = {x + sym() * 0.1f * spacing, y * cosf(fold) + sym() * 0.1f * spacing, y * sinf(fold) + 3.0f, 0.5f + unit()};
+        float p[4] = {x + sym() * 0.1f * spacing, y * cosf(fold) + sym() * 0.1f * spacing, y * sinf(fold) + 3.0f, 0.5f + unit()};
+        if (wgarb == 1 || (wgarb == 3 && rnd() % 3 == 0)) p[3] = bf(wgarb_value());
+        else if (wgarb == 2) p[3] = bf(cw::DEFAULT_NAN);
         memcpy(pos0 + 16 * i, p, 16);
         const float d[4] = {0.0f, (i < side && (rnd() & 1)) ? 0.0f : 0.5f + unit(), 0.0f, 0.0f};
         memcpy(pdata + 16 * i, d, 16);
@@ -137,31 +162,40 @@ static float rsq(float L) {   /* FRSQRTE, x*x, FRSQRTS (one rounding of 3 - L*e,
     return v * s;
 }
 static float fmin_arm(float a, float b) { return a < b ? a : b < a ? b : bf(fb(a) | fb(b)); }   /* (no NaN here) */
-static void model_link(uint8_t *pos, const uint8_t *pd, const uint8_t *r, float s0) {
+/* (lane 3: the Arm's FADD / FSUB / FMUL, cloth_wlane.hpp; the flags are not modelled) */
+static float wadd(float a, float b, int fz) { uint32_t f = 0; return bf(cw::arm_add(fb(a), fb(b), (uint32_t)fz, f)); }
+static float wsub(float a, float b, int fz) { uint32_t f = 0; return bf(cw::arm_sub(fb(a), fb(b), (uint32_t)fz, f)); }
+static float wmul(float a, float b, int fz) { uint32_t f = 0; return bf(cw::arm_mul(fb(a), fb(b), (uint32_t)fz, f)); }
+static void model_link(uint8_t *pos, const uint8_t *pd, const uint8_t *r, float s0, int fz) {
     uint16_t ia, ib;
     float A[4], B[4], D[4], SQ[4], rl, k, ima, imb;
     memcpy(&ia, r, 2), memcpy(&ib, r + 2, 2), memcpy(&rl, r + 4, 4), memcpy(&k, r + 8, 4);
     memcpy(B, pos + 16 * ib, 16), memcpy(A, pos + 16 * ia, 16);
-    for (int q = 0; q < 4; q++) D[q] = B[q] - A[q], SQ[q] = D[q] * D[q];
+    for (int q = 0; q < 3; q++) D[q] = B[q] - A[q], SQ[q] = D[q] * D[q];
+    D[3] = wsub(B[3], A[3], fz);
     const float L = (SQ[0] + SQ[1]) + SQ[2], rr = rsq(L), len = L * rr;
     memcpy(&ima, pd + 16 * ia + 4, 4), memcpy(&imb, pd + 16 * ib + 4, 4);
     const float cc = ((len - rl) * k) * s0;
     float A2[4], B2[4];
-    for (int q = 0; q < 4; q++) A2[q] = A[q] + (D[q] * rr * cc) * ima;
+    for (int q = 0; q < 3; q++) A2[q] = A[q] + (D[q] * rr * cc) * ima;
+    A2[3] = wadd(A[3], wmul(wmul(wmul(D[3], rr, fz), cc, fz), ima, fz), fz);
     memcpy(pos + 16 * ia, A2, 16);
     memcpy(B, pos + 16 * ib, 16);   /* (the reload) */
-    for (int q = 0; q < 4; q++) B2[q] = B[q] - (D[q] * rr * cc) * imb;
+    for (int q = 0; q < 3; q++) B2[q] = B[q] - (D[q] * rr * cc) * imb;
+    B2[3] = wsub(B[3], wmul(wmul(wmul(D[3], rr, fz), cc, fz), imb, fz), fz);
     memcpy(pos + 16 * ib, B2, 16);
 }
-static void model_tether(uint8_t *pos, const uint8_t *r, float s0) {
+static void model_tether(uint8_t *pos, const uint8_t *r, float s0, int fz) {
     uint16_t i, j;
     float Pi[4], Pj[4], D[4], rest, stiff;
     memcpy(&i, r, 2), memcpy(&j, r + 2, 2), memcpy(&rest, r + 4, 4), memcpy(&stiff, r + 8, 4);
     memcpy(Pj, pos + 16 * j, 16), memcpy(Pi, pos + 16 * i, 16);
-    for (int q = 0; q < 4; q++) D[q] = Pj[q] - Pi[q];
+    for (int q = 0; q < 3; q++) D[q] = Pj[q] - Pi[q];
+    D[3] = wsub(Pj[3], Pi[3], fz);
     const float L = (D[0] * D[0] + D[1] * D[1]) + D[2] * D[2], rr = rsq(L), len = L * rr;
     const float g = (stiff * fmin_arm(rest - len, 0.0f)) * s0;
-    for (int q = 0; q < 4; q++) Pj[q] = Pj[q] + (D[q] * rr) * g;
+    for (int q = 0; q < 3; q++) Pj[q] = Pj[q] + (D[q] * rr) * g;
+    Pj[3] = wadd(Pj[3], wmul(wmul(D[3], rr, fz), g, fz), fz);
     memcpy(pos + 16 * j, Pj, 16);
 }
 
@@ -187,7 +221,7 @@ static void t_link(void) {
     const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
     ClothLink a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1);
+    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
     b = a, b.pos = posB;
     const ClothLink t = a;
     cloth_link_81c86720(&a), cloth_link_81c86720_scalar(&b);
@@ -197,7 +231,7 @@ static void t_link(void) {
     if (!edge && !harsh) CHECK(a.done == n);
     if (a.done < n) { ClothWhy w; CHECK(cloth_link_81c86720_why(&a, a.done, &w) == 1); }
     memcpy(posB, pos0, SLOTS);
-    for (uint32_t i = 0; i < a.done; i++) model_link(posB, pdata, rec + 12 * i, s0);
+    for (uint32_t i = 0; i < a.done; i++) model_link(posB, pdata, rec + 12 * i, s0, a.fz);
     CHECK(!memcmp(posA, posB, SLOTS));
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
     WHY_EACH(ClothLink, cloth_link_81c86720_why, cloth_link_81c86720_scalar, 12);
@@ -222,7 +256,7 @@ static void t_tether(void) {
     const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
     ClothTether a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1);
+    a.pos = posA, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
     b = a, b.pos = posB;
     const ClothTether t = a;
     cloth_tether_81c88940(&a), cloth_tether_81c88940_scalar(&b);
@@ -232,7 +266,7 @@ static void t_tether(void) {
     if (!edge && !harsh) CHECK(a.done == n);
     if (a.done < n) { ClothWhy w; CHECK(cloth_tether_81c88940_why(&a, a.done, &w) == 1); }
     memcpy(posB, pos0, SLOTS);
-    for (uint32_t i = 0; i < a.done; i++) model_tether(posB, rec + 12 * i, s0);
+    for (uint32_t i = 0; i < a.done; i++) model_tether(posB, rec + 12 * i, s0, a.fz);
     CHECK(!memcmp(posA, posB, SLOTS));
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
     WHY_EACH(ClothTether, cloth_tether_81c88940_why, cloth_tether_81c88940_scalar, 12);
@@ -257,7 +291,7 @@ static void t_bend_link(void) {
     ab();
     ClothBendLink a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(0.5f + unit()), a.fz = (int)(rnd() & 1);
+    a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(0.5f + unit()), a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
     if (harsh && rnd() % 8 == 0) a.s0 = harsh_value();
     b = a, b.pos = posB;
     const ClothBendLink t = a;
@@ -290,7 +324,7 @@ static void t_bend(void) {
     float k = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : unit();
     ClothBend a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.k = (const uint8_t *)&k, a.n = n, a.fz = (int)(rnd() & 1);
+    a.pos = posA, a.pdata = pdata, a.rec = rec, a.k = (const uint8_t *)&k, a.n = n, a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
     a.v0[0] = a.v0[1] = fb(unit() * 0.1f), a.v1[0] = a.v1[1] = fb(1.0f), a.v2[0] = a.v2[1] = 0;
     if (harsh && rnd() % 8 == 0) (rnd() & 1 ? a.v0 : rnd() & 1 ? a.v1 : a.v2)[rnd() & 1] = harsh_value();
     b = a, b.pos = posB;
@@ -333,6 +367,11 @@ static void t_anchor(void) {
     for (int q = 0; q < 16; q++) a.m[q] = fb(m[q]);
     for (int q = 0; q < 4; q++) a.eps[q] = 0x34000000u;   /* 2^-23 */
     a.v2[0] = a.v2[1] = 0, a.s0 = fb(0.25f + unit()), a.sel = scaled ? fb(0.5f + unit()) : 0, a.fz = (int)(rnd() & 1);
+    a.fpsr_in = fpsr_in();
+    if (wgarb && rnd() % 2) {   /* (lane 3 of the skin's matrix and of eps: no longer held to the class either) */
+        for (int q = 3; q < 16; q += 4) if (rnd() % 2) a.m[q] = wgarb_value();
+        if (rnd() % 2) a.eps[3] = wgarb_value();
+    }
     if (harsh && rnd() % 8 == 0) {
         const uint32_t v = harsh_value();
         switch (rnd() % 4) { case 0: a.m[rnd() % 16] = v; break; case 1: a.eps[rnd() % 4] = v; break; case 2: a.s0 = v; break; default: a.sel = v; }

@@ -823,6 +823,67 @@ def stand_in_damaged(romfs, progress=None, damaged=None):
     return done
 
 
+def repair_texture_pairs(romfs, progress=None, damaged=None, previous=()):
+    """stand_in_damaged's other mode (LONGSHOT_STAND_INS=pairs, make_game.py): only the two texture pairs known to be damaged
+    in incomplete dumps are repaired, each from its pair's own file (nx2/texture_repair.py: the pair's sizes checked in the
+    game's resource size table, the texture's embedded names changed to the damaged one's); any other damaged file stays
+    unresolved (None), so the build stops rather than load a similar file. Same arguments and answer as stand_in_damaged.
+
+    Only the builder's extracted romfs may be passed here. previous is the old damage note's paths: a similar file copied in
+    by stand_in_damaged already starts as zstd but still carries the donor's embedded name. The two known names are probed
+    too, so this does not depend on an old note surviving. Correctly named originals are never replaced. More than
+    MOST_STAND_INS damaged: none is repaired (each is None) and nothing is opened or written."""
+    import texture_repair
+    import zstandard
+    if damaged is None:
+        damaged = damaged_game_files(romfs, progress)
+    if len(damaged) > MOST_STAND_INS:
+        return [(path, None) for path in damaged]
+    root = os.path.abspath(romfs)
+
+    def path_for(rel):
+        return extraction_path(os.path.dirname(root), os.path.basename(root), rel)
+    candidates = list(dict.fromkeys([*damaged, *previous]))
+    for name in texture_repair.PAIRS:
+        path = os.path.normpath(os.path.join(romfs, "Tex", name + ".bntx.zs"))
+        if os.path.isfile(path_for("Tex/" + name + ".bntx.zs")) and path not in candidates:
+            candidates.append(path)
+    excluded = {os.path.normcase(os.path.relpath(path, romfs)) for path in candidates}
+    errors = (OSError, ValueError, KeyError, struct.error, UnicodeError, zstandard.ZstdError)
+    table = None
+    table_read = False
+    done = []
+    for path in candidates:
+        rel = os.path.relpath(path, romfs).replace(os.sep, "/")
+        target = path_for(rel)   # (no links, reparse points or paths outside this extracted tree, its .part included)
+        name = os.path.basename(path).removesuffix(".bntx.zs")
+        if rel.endswith(".bntx.zs"):
+            try:
+                data = texture_repair.read_frame(target, texture_repair.MAX_TEXTURE)
+                if texture_repair.texture_name(data)[0] == name.encode("utf-8"):
+                    continue   # (whole and its own: an original, or a repair done before while another file stays unresolved)
+            except errors:
+                pass
+        other = None
+        if rel == "Tex/" + name + ".bntx.zs" and name in texture_repair.PAIRS:
+            if os.path.normcase(os.path.join("Tex", texture_repair.PAIRS[name] + ".bntx.zs")) not in excluded:
+                try:
+                    if not table_read:
+                        table_read = True
+                        table = texture_repair.size_table(romfs, path_for)
+                    if table is not None:
+                        other, data = texture_repair.replacement(romfs, name, table, path_for)
+                except errors:
+                    other = None
+                if other:
+                    with open(target + ".part", "wb") as f:
+                        f.write(data)
+                    os.replace(target + ".part", target)
+                    other = os.path.normpath(os.path.join(romfs, os.path.relpath(other, long_path(root))))
+        done.append((path, other))
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("nup")

@@ -54,6 +54,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `LONGSHOT_LIFT_STORE=<dir>` | Translations shared by every work folder with the same lift key |
 | `LONGSHOT_NO_PREPARE=1` | Skip the shader preparation |
 | `LONGSHOT_ROMFS_IN_PLACE=1` (or `--romfs-in-place`) | With `--romfs` and `--exefs`: read the romfs where it is; the game folder has no `romfs`, so start the game with `--romfs <folder>`. Passed over by a `.nup` or `--update` build (the switch with them is refused). `dev.py packs` sets it for packs |
+| `LONGSHOT_STAND_INS=pairs` | An incomplete dump's damaged textures (a `.nup` the builder unpacked): only the two textures known to be damaged are replaced, each by its pair's texture after the game's resource size table shows both the same size, with the damaged one's name written into it (`nx2/texture_repair.py`); any other damaged file stops the build. Unset: a similar file of the same kind is copied in, as before. Off unless set: an experiment, not yet run in the game. A change of mode checks the game files again |
 | `LONGSHOT_HOT_LIST=0` | No hot list (lifts again) |
 | `A64_HOT_FUNCS=<file>` or empty | This hot list (a relative path from the checkout's root), or none; the lift key hashes the list's contents |
 | `RX_A64_RT_O2=0` | The shared A64 helpers at the lifted chunks' level instead of `-O2` (compile only: not in the lift key) |

@@ -728,6 +728,8 @@ typedef struct Conn {
     int close_code;         /* (written under the engine's lock before closing is set) */
     int close_result;       /* why it is closing when not the game's close: BNET_E_* (0: the game's) */
     char close_reason[BNET_CLOSE_REASON_MAX + 1];
+    int sock;               /* (libcurl's, under the engine's lock) its socket while it connects, -1 none: a stop shuts it
+                               down, as libcurl calls no progress callback while a TLS handshake waits */
     OutMsg *out, *out_tail;
     size_t out_bytes;
 } Conn;
@@ -791,6 +793,9 @@ static void conn_stop_locked(Conn *c, int result, int code, const char *why) {
     c->close_code = code ? code : result == BNET_E_LIMIT ? 1009 : 1001;
     snprintf(c->close_reason, sizeof c->close_reason, "%s", why ? why : "");
     flag_set(&c->closing, 1);
+#ifndef _WIN32
+    if (c->sock >= 0) shutdown(c->sock, SHUT_RDWR);   /* (a connect or handshake that waits on the server ends now) */
+#endif
     cond_wake(&c->e->cv);
 }
 static void conn_stop(Conn *c, int result, int code, const char *why) {
@@ -995,8 +1000,14 @@ enum {
     O_FOLLOWLOCATION = 52, O_XFERINFODATA = 10057, O_HEADERFUNCTION = 20079, O_HTTPGET = 80, O_NOSIGNAL = 99,
     O_POSTFIELDSIZE_LARGE = 30120, O_CONNECT_ONLY = 141, O_TIMEOUT_MS = 155, O_CONNECTTIMEOUT_MS = 156,
     O_COPYPOSTFIELDS = 10165, O_RESOLVE = 10203, O_XFERINFOFUNCTION = 20219, O_PROTOCOLS_STR = 10318,
-    O_REDIR_PROTOCOLS_STR = 10319,
+    O_REDIR_PROTOCOLS_STR = 10319, O_OPENSOCKETFUNCTION = 20163, O_OPENSOCKETDATA = 10164, O_CLOSESOCKETFUNCTION = 20208,
+    O_CLOSESOCKETDATA = 10209,
 };
+typedef struct {   /* (struct curl_sockaddr) */
+    int family, socktype, protocol;
+    unsigned int addrlen;
+    struct sockaddr addr;
+} CurlSockaddr;
 enum { I_RESPONSE_CODE = 0x200002, I_ACTIVESOCKET = 0x500000 + 44 };
 enum { E_OK = 0, E_TIMEDOUT = 28, E_AGAIN = 81 };
 enum { WS_TEXT = 1, WS_BINARY = 2, WS_CONT = 4, WS_CLOSE = 8 };
@@ -1058,9 +1069,39 @@ static int engine_ready(void) {
 
 /* The options every connection has: no proxy (it would resolve the host itself, past the address rule), the address
    pinned (bnet_resolve_entry: the address bnet_hop_check checked), no signals, the one protocol */
-static void curl_common(CURL *h, const char *url, const char *host, int port, const char *addr, struct curl_slist **resolve,
-                        const char *protocol, char *err) {
+/* The connection's socket, opened for libcurl and kept (Conn.sock) while it connects; none once the connection is closing */
+static int on_open_socket(void *ud, int purpose, CurlSockaddr *a) {
+    (void)purpose;
+    Conn *c = (Conn *)ud;
+    lock(&c->e->lk);
+    int s = -1;   /* (CURL_SOCKET_BAD: libcurl's connect fails) */
+    if (!conn_closing(c)) {
+        s = socket(a->family, a->socktype | SOCK_CLOEXEC, a->protocol);
+        if (s >= 0) c->sock = s;
+    }
+    unlock(&c->e->lk);
+    return s;
+}
+static int on_close_socket(void *ud, int s) {
+    Conn *c = (Conn *)ud;
+    lock(&c->e->lk);
+    if (c->sock == s) c->sock = -1;   /* (before the close: its number may be another's after) */
+    unlock(&c->e->lk);
+    return close(s);
+}
+static void conn_connected(Conn *c) {   /* (a WebSocket's handshake done: from now on a stop is its close frame's) */
+    lock(&c->e->lk);
+    c->sock = -1;
+    unlock(&c->e->lk);
+}
+
+static void curl_common(CURL *h, Conn *c, const char *url, const char *host, int port, const char *addr,
+                        struct curl_slist **resolve, const char *protocol, char *err) {
     C.easy_setopt(h, O_URL, url);
+    C.easy_setopt(h, O_OPENSOCKETFUNCTION, on_open_socket);
+    C.easy_setopt(h, O_OPENSOCKETDATA, c);
+    C.easy_setopt(h, O_CLOSESOCKETFUNCTION, on_close_socket);
+    C.easy_setopt(h, O_CLOSESOCKETDATA, c);
     C.easy_setopt(h, O_PROXY, "");
     C.easy_setopt(h, O_NOSIGNAL, 1L);
     C.easy_setopt(h, O_FOLLOWLOCATION, 0L);
@@ -1146,7 +1187,7 @@ static void fetch_main(void *arg) {
         err[0] = 0;
         heads_reset(&x->h);
         x->b.n = 0, x->b.over = 0;
-        curl_common(h, url, host, port, addr, &resolve, "https", err);
+        curl_common(h, c, url, host, port, addr, &resolve, "https", err);
         C.easy_setopt(h, O_TIMEOUT_MS, (long)(deadline - now));
         C.easy_setopt(h, O_HEADERFUNCTION, on_header);
         C.easy_setopt(h, O_HEADERDATA, x);
@@ -1245,7 +1286,7 @@ static void ws_main(void *arg) {
         goto done;
     }
     x->c = c;
-    curl_common(h, c->url, host, port, addr, &resolve, "wss", err);
+    curl_common(h, c, c->url, host, port, addr, &resolve, "wss", err);
     const long timeout = (long)(c->timeout_ms ? c->timeout_ms : 30000);
     C.easy_setopt(h, O_CONNECT_ONLY, 2L);
     C.easy_setopt(h, O_CONNECTTIMEOUT_MS, timeout);
@@ -1262,11 +1303,19 @@ static void ws_main(void *arg) {
     long status = 0;
     C.easy_getinfo(h, I_RESPONSE_CODE, &status);
     if (rc != E_OK) {
-        result = rc == E_TIMEDOUT ? BNET_E_TIMEOUT : BNET_E_FAILED;
-        snprintf(why, sizeof why, "%s", err[0] ? err : C.easy_strerror(rc));
+        if (conn_closing(c)) {   /* (stopped while it connected: the stop's reason, as a fetch's) */
+            lock(&e->lk);
+            result = c->close_result ? c->close_result : BNET_E_FAILED;
+            snprintf(why, sizeof why, "%s", c->close_reason);
+            unlock(&e->lk);
+        } else {
+            result = rc == E_TIMEDOUT ? BNET_E_TIMEOUT : BNET_E_FAILED;
+            snprintf(why, sizeof why, "%s", err[0] ? err : C.easy_strerror(rc));
+        }
         send_opened(e, c->id, result, 0, c->url, NULL, NULL);
         goto done;
     }
+    conn_connected(c);
     C.easy_getinfo(h, I_ACTIVESOCKET, &sock);   /* (a curl_socket_t: an int here) */
     send_opened(e, c->id, BNET_OK, (int)status, c->url, x->h.protocol, NULL);
     result = BNET_E_FAILED, code = 1006, snprintf(why, sizeof why, "the connection was lost");
@@ -1868,6 +1917,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             free(url), free(headers);
             return 1;
         }
+        c->sock = -1;
         c->e = e, c->id = conn, c->mod = m->mod, c->kind = m->kind, c->url = url, c->headers = headers;
         c->method = dupn(m->method.p, m->method.n);
         c->protocols = dupn(m->protocols.p, m->protocols.n);

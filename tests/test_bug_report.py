@@ -452,13 +452,13 @@ def main():
             for private in ("Zelda-Nick", "Friend-Two", "Fake_Place", "H7K", "192.168.1.5", "203.0.113.9", "0123456789abcdef", "24680", "45678"):
                 check(private not in text, "%s holds %s" % (name, private))
         report = files["report.txt"]
-        check(hw.section(report, "Where in the game").startswith("KokiriForest_Child (child)"), "a co-op line moved the player: " +
-              hw.section(report, "Where in the game"))
-        check("7 in this run's log" in hw.section(report, "longshot_log.txt") and
-              "Each copy ends with one line that says how many." in hw.section(report, "longshot_log.txt") and
+        check(section(report, "Where in the game").startswith("KokiriForest_Child (child)"), "a co-op line moved the player: " +
+              section(report, "Where in the game"))
+        check("7 in this run's log" in section(report, "longshot_log.txt") and
+              "Each copy ends with one line that says how many." in section(report, "longshot_log.txt") and
               "A co-op problem needs your own longshot_log.txt (the game folder's logs folder), which holds those lines: read it before "
-              "you post it." in hw.section(report, "longshot_log.txt").replace("\n", " "),
-              "report.txt does not say how many co-op lines went, or where to find them: " + hw.section(report, "longshot_log.txt"))
+              "you post it." in section(report, "longshot_log.txt").replace("\n", " "),
+              "report.txt does not say how many co-op lines went, or where to find them: " + section(report, "longshot_log.txt"))
 
         # 6c. the co-op lines are in the run before's log and not in this run's (the other half of the sentence in report.txt), and
         # that log's last line has no newline: the note is a line of its own
@@ -475,8 +475,8 @@ def main():
               "coop: on; 2 log lines left out of this report (player names, room codes and addresses)\n",
               "the run before's copy: %r" % files["longshot_log.1.txt"])
         check(files["longshot_log.txt"] == plain.read_text(encoding="utf-8"), "a log with no co-op line got a note: %r" % files["longshot_log.txt"])
-        check("0 in this run's log, 2 in the run before's" in hw.section(files["report.txt"], "longshot_log.txt"),
-              "report.txt does not count the run before's co-op lines: " + hw.section(files["report.txt"], "longshot_log.txt"))
+        check("0 in this run's log, 2 in the run before's" in section(files["report.txt"], "longshot_log.txt"),
+              "report.txt does not count the run before's co-op lines: " + section(files["report.txt"], "longshot_log.txt"))
 
         # 7. a report's folder that cannot be made (bug-reports is a file here): the system's reason, GetLastError's on Windows
         blocked = tmp / "blocked" / "Longshot"

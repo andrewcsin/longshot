@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cerrno>
 #include <utility>
 #include <cstdio>
 #include <cstdlib>
@@ -1279,13 +1280,16 @@ static bool save_preview_size(Out target) {
     const std::string path = ini_path();
     if (path.empty() || hos_af_is_link(path.c_str())) return false;
     FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
     std::string old;
-    char buffer[4096];
-    while (const size_t n = fread(buffer, 1, sizeof buffer, f)) old.append(buffer, n);
-    const bool read = !ferror(f);
-    fclose(f);
-    if (!read) return false;
+    if (!f) {
+        if (errno != ENOENT) return false;
+    } else {
+        char buffer[4096];
+        while (const size_t n = fread(buffer, 1, sizeof buffer, f)) old.append(buffer, n);
+        const bool read = !ferror(f);
+        fclose(f);
+        if (!read) return false;
+    }
     const std::string value = "output_res=" + std::to_string(target.w) + "x" + std::to_string(target.h);
     std::string replaced;
     bool written = false;
@@ -1338,6 +1342,27 @@ static void answer_native_preview(bool keep) {
     output_preview_target = {};
     output_preview_countdown = 0;
     page = 0;
+    menu_refresh = true;
+}
+
+// A preview that never reached confirmation falls back to the normal restart setting.
+static void unavailable_native_preview() {
+    const Out selected = output_preview_target;
+    answer_native_preview(false);
+    opts.output_res = output_choice_of(selected.w, selected.h);
+    for (Row& r : rows)
+        if (r.value == &opts.output_res) r.hi = last_choice();
+    output_field_show();
+    env_release(&opts.output_res);
+    int values[mr::kMax];
+    restart_values(values);
+    restart_state.note(values);
+    save();
+    if (restart_ask()) {
+        page = 5;
+        ask_sel = 0;
+        open_now = true;
+    }
     menu_refresh = true;
 }
 
@@ -4590,9 +4615,16 @@ void menu_tick() {
     outputs_follow_screen();
     if (output_preview_target.w) {
         const int remaining = output_preview_seconds();
-        if (remaining == 0) answer_native_preview(false);
+        if (remaining == -2) answer_native_preview(false);
+        else if (remaining == 0) {
+            edit_end(false);
+            listening = 0;
+            unavailable_native_preview();
+        }
         else if (remaining > 0) {
             if (!output_preview_countdown) {
+                edit_end(false);
+                listening = 0;
                 page = 5;
                 ask_sel = 0;
                 open_now = true;

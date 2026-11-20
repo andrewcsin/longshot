@@ -107,9 +107,17 @@ static bool request_native_preview(PreviewSize) { return false; }
 @@CUT@@
 Out output_preview_target{};
 int output_preview_countdown = 0, page = 0;
+int ask_sel = 0, preview_seconds = -1, listening = 0;
+std::atomic<bool> open_now{true};
+bool restart_ask() { int now[mr::kMax] = {}; restart_values(now); return restart_state.ask(now); }
 static bool output_preview_answer(bool keep) { return keep; }
 static bool save_preview_size(Out) { saves++; return true; }
 @@ANSWER_PREVIEW@@
+@@UNAVAILABLE_PREVIEW@@
+int output_preview_seconds() { return preview_seconds; }
+void preview_tick() {
+    @@PREVIEW_TICK@@
+}
 static const uint32_t K = HOS_TEXT_KEY;
 static void type(TextField& f, const char* s) {
     for (; *s; s++) CHECK(text_edit(f, (unsigned char)*s) == kTextGoOn);
@@ -135,7 +143,6 @@ static void startup(const char* output, int follow = 0) {
     saves = 0, menu_refresh = false, released = nullptr;
 }
 // The real focused branch, with only the outside world stubbed. No keyboard event is used in the pad tests.
-std::atomic<bool> open_now{true};
 uint32_t raw = 0, pad_press = 0, typed[64] = {};
 int typed_n = 0, pad_confirm = HOS_PAD_EAST, pad_back = HOS_PAD_SOUTH;
 bool press[13] = {}, changed = false, mouse = false;
@@ -389,8 +396,29 @@ void test_native_preview_restart_state() {
     restart_values(now);
     CHECK(!restart_state.ask(now));
 }
+void test_unavailable_preview_restart() {
+    opts.audio_output = 1;
+    startup("1280x720");
+    output_preview_target = {1024, 576};
+    output_preview_countdown = 0;
+    preview_seconds = 0;
+    open_now = false;
+    preview_tick();
+    int now[mr::kMax] = {};
+    restart_values(now);
+    CHECK(output_at(opts.output_res).w == 1024 && restart_state.pending(now) == 2u);
+    CHECK(saves == 1 && page == 5 && open_now && !output_preview_target.w);
+    startup("1280x720");
+    output_preview_target = {1024, 576};
+    output_preview_countdown = 1;
+    preview_seconds = -2;
+    preview_tick();
+    restart_values(now);
+    CHECK(!restart_state.pending(now) && !saves && !output_preview_target.w);
+}
 int main() {
     test_native_preview_restart_state();
+    test_unavailable_preview_restart();
     test_toggle_text_isolation();
     test_pad_only_entry();
     test_pad_edit_existing();
@@ -658,6 +686,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="menu-text-") as tmp:
         compile_run(a.cxx, "c++", "c++20", MENU_FIXTURE.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", cut)
                     .replace("@@ANSWER_PREVIEW@@", block(menu, "static void answer_native_preview("))
+                    .replace("@@UNAVAILABLE_PREVIEW@@", block(menu, "static void unavailable_native_preview("))
+                    .replace("@@PREVIEW_TICK@@", block(menu, "if (output_preview_target.w) {"))
                     .replace("@@PAD_RAW@@", block(hid, "uint32_t hos_pad_raw("))
                     .replace("@@GAME_KEY@@", block(hid, "static int key("))
                     .replace("@@PAD_POLL@@", pad_poll).replace("@@PAD_EDGE@@", pad_edge)

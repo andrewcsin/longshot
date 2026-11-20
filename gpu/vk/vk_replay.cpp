@@ -5137,6 +5137,7 @@ static std::atomic<uint64_t> output_kept_generation;
 static std::atomic<bool> output_preview_path;
 static uint64_t output_trial_sequence;
 static TrialClock::time_point output_preview_queued_until;
+static bool output_preview_shown;
 bool present_thread_on();
 static bool output_trial_watchdog(uint64_t generation);
 
@@ -5300,6 +5301,7 @@ static bool acknowledge_output_trial_frame(OutputTrialFrame frame) {
         return false;
     }
     output_trial.shown = true;
+    if (output_trial.request.from_menu) output_preview_shown = true;
     output_trial.request.deadline = TrialClock::now() + std::chrono::seconds(10);
     logf("output trial: generation %llu FIFO shown accepted source serial %llu",
          (unsigned long long)frame.generation, (unsigned long long)frame.serial);
@@ -5761,20 +5763,21 @@ bool output_preview_request(uint32_t width, uint32_t height) {
     std::lock_guard lk(output_trial_mu);
     if (output_trial.request.generation || TrialClock::now() < output_preview_queued_until) return false;
     if (!host->output_preview_request(width, height)) return false;
+    output_preview_shown = false;
     output_preview_queued_until = TrialClock::now() + std::chrono::seconds(2);
     return true;
 }
 
-// 0: preview ended; -1: preparing or waiting for the first shown frame; positive: seconds left to decide.
+// 0: unavailable; -1: waiting for a shown frame; -2: shown and ended; positive: seconds left to decide.
 int output_preview_seconds() {
     std::lock_guard lk(output_trial_mu);
     const auto now = TrialClock::now();
     const auto& trial = output_trial;
     if (trial.request.generation && trial.request.from_menu) {
-        if (trial.kept || now >= trial.request.deadline) return 0;
+        if (trial.kept || now >= trial.request.deadline) return output_preview_shown ? -2 : 0;
         return trial.shown ? (int)std::chrono::ceil<std::chrono::seconds>(trial.request.deadline - now).count() : -1;
     }
-    return now < output_preview_queued_until ? -1 : 0;
+    return output_preview_shown ? -2 : now < output_preview_queued_until ? -1 : 0;
 }
 
 bool output_preview_answer(bool keep) {
@@ -5783,6 +5786,7 @@ bool output_preview_answer(bool keep) {
     auto& trial = output_trial;
     if (!keep) {
         output_preview_queued_until = {};
+        output_preview_shown = false;
         if (trial.request.generation && trial.request.from_menu) released = clear_output_trial();
         return true;
     }

@@ -1,5 +1,5 @@
 /* longshot/gfx (Modding API spec 10.3): a mod's screen effects, the host's half. The renderer's half is
-   gpu/vk/vk_effects.cpp, which takes the list through MkwVkHost (version 36: fx_generation, fx_list, fx_code, fx_note) and
+   gpu/vk/vk_effects.cpp, which takes the list through MkwVkHost (version 37: fx_generation, fx_list, fx_code, fx_note) and
    draws each effect as a full-screen pass at its point; docs/modding/gfx.md is the guide, and
    docs/dev/reference/architecture.md#screen-effects the rules.
 
@@ -368,7 +368,7 @@ void modrt_gfx_gone(ModRt *m) {
     unlock();
 }
 
-/* ---- the renderer's side (MkwVkHost version 36): any thread ---- */
+/* ---- the renderer's side (MkwVkHost version 37): any thread ---- */
 
 uint64_t modrt_fx_generation(void) { return __atomic_load_n(&generation, __ATOMIC_ACQUIRE); }
 

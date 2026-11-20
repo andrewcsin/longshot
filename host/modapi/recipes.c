@@ -290,7 +290,7 @@ void modrt_recipes_start(const char *const *ids, int n) {
     }
 }
 
-/* MkwVkHost version 36's gfx_recipe: any thread, after the start */
+/* MkwVkHost version 37's gfx_recipe: any thread, after the start */
 int modrt_gfx_recipe(int target, const char **mod) {
     if (!started || target < 0 || target >= MKWVK_TARGETS || levels[target] < 0) return -1;
     if (mod) *mod = owners[target];

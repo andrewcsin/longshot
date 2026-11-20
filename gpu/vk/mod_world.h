@@ -1,5 +1,5 @@
 /* (longshot) The world layer: what script mods draw inside the 3D scene (longshot/gfx's gfx.world, the Modding API spec's
-   10.1), as the host hands it to the renderer (MkwVkHost version 36's world_take and world_give, gpu/vk/vk_api.h). The host
+   10.1), as the host hands it to the renderer (MkwVkHost version 37's world_take and world_give, gpu/vk/vk_api.h). The host
    keeps each mod's shapes (host/modapi/gfx_world.c): lines, boxes, circles on the ground and billboards (a mod's image, a
    text or a plain square, facing the camera). At the end of the acquire phase it makes one immutable list of every mod's
    shapes as the renderer's primitives (a box as its 12 edges, a circle as its segments, each point where its actor is this

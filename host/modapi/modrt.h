@@ -21,7 +21,7 @@
 #pragma once
 #include <stddef.h>
 
-#include "../../gpu/vk/modpage.h"   /* (the Mods tab's page, the prompt and the dev overlay: MkwVkHost version 36) */
+#include "../../gpu/vk/modpage.h"   /* (the Mods tab's page, the prompt and the dev overlay: MkwVkHost version 37) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -116,7 +116,7 @@ int modrt_content_root(const char *id, const char *permission, char *out, size_t
 
 /* (longshot) Render-target recipes (host/modapi/recipes.c): host/mods.c, beside the texture packs, with the manifest mods
    that load in the Mods tab's order: each that lists "gfx.textures" and has a recipe.json is read (a later one wins a
-   target). modrt_recipe_read takes one recipe's text (tests). modrt_gfx_recipe is MkwVkHost version 36's gfx_recipe: a
+   target). modrt_recipe_read takes one recipe's text (tests). modrt_gfx_recipe is MkwVkHost version 37's gfx_recipe: a
    target's size (gpu/vk/mod_gfx.h), or -1 */
 void modrt_recipes_start(const char *const *ids, int n);
 int modrt_recipe_read(const char *id, const char *text, size_t len);
@@ -240,7 +240,7 @@ void modrt_tests_setup(const char *out_dir, const ModRtTestHooks *hooks);
 /* The Mods tab's two lines for one of the loader's rows: what it is, and what keeps it off or what it is doing */
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap);
 
-/* ---- the Mods tab's page of a script mod, the permission prompt and the dev overlay (MkwVkHost version 36, through
+/* ---- the Mods tab's page of a script mod, the permission prompt and the dev overlay (MkwVkHost version 37, through
    host/mods.c and host/rx_backend.c; gpu/vk/modpage.h). The menu's thread; every string valid until the next call ---- */
 
 /* The page of the mod with this id: 1, or 0 when it is no mod with a manifest (host/modapi/loader.c) */
@@ -267,7 +267,7 @@ void modrt_prompt_answer(uint32_t serial, int allow);
    at once; enable turns a mod on (a yes to its ENABLE prompt). Called on the menu's thread */
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id));
 
-/* ---- (longshot, MkwVkHost version 36) the Mods tab's switch of a script mod while the game runs (spec 7.6; loader.c,
+/* ---- (longshot, MkwVkHost version 37) the Mods tab's switch of a script mod while the game runs (spec 7.6; loader.c,
    "switched while the game runs") ---- */
 
 /* host/mods.c, after modrt_listed: this manifest mod has files the start serves (a romfs or patches folder), so its switch

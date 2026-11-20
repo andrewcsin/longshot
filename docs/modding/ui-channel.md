@@ -340,7 +340,7 @@ builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tr
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
 copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place
 and resizing, `MkwVkUiSurface.placed`, `x`, `y` and `resizable`, appended; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
-`MkwVkHost.ui_snapshot` (version 36) once a present and reads it until its next call; the older one goes back on a
+`MkwVkHost.ui_snapshot` (version 37) once a present and reads it until its next call; the older one goes back on a
 lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.
 
@@ -353,7 +353,7 @@ frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile ge
 |---|---|
 | `host/modapi/runtime.c` `modrt_destroy` | the mod's UI given back first (`modui_mod_gone`) |
 | `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the mods' `requestFlush` functions after the update event's listeners (`modui_update_end`); the snapshot built after the reap |
-| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 36's additions to MkwVkHost, right after the Mods tab's and the code mods'; the script mods' pages and the texture packs follow them) |
+| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 37's additions to MkwVkHost, right after the Mods tab's and the code mods'; the script mods' pages and the texture packs follow them) |
 | `gpu/vk/vk_menu.cpp` `menu_tick` | `modui_tick()` first: the snapshot, a focused window's input |
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
 | `gpu/vk/vk_replay.cpp` option 1 | the game's input held back while a mod window has the focus |

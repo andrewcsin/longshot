@@ -458,10 +458,10 @@ int hos_cheat_info(int i, const char **name, const char **mod, const char **note
 void hos_cheat_set(int i, int on);
 int hos_mod_code(int i, const char **warning);
 int hos_mod_build(int i);
-/* (version 36) script mods' UI: host/modapi/ui.h */
+/* (version 37) script mods' UI: host/modapi/ui.h */
 const struct MkwVkUiSnapshot *modui_host_snapshot(void);
 void modui_host_post(const struct MkwVkUiEvent *e);
-/* (version 36) script mods' pages, the permission prompt, the dev overlay: host/mods.c, host/modapi/modrt.h */
+/* (version 37) script mods' pages, the permission prompt, the dev overlay: host/mods.c, host/modapi/modrt.h */
 int hos_mod_page(int i, MkwVkModPage *out);
 int hos_mod_setting(int i, int k, MkwVkModSetting *out);
 int hos_mod_setting_set(int i, int k, const char *json);
@@ -471,25 +471,25 @@ int modrt_prompt(MkwVkModPrompt *out);
 void modrt_prompt_answer(uint32_t serial, int allow);
 int modrt_dev(int k, MkwVkModDev *out);
 void modrt_reload(int k);
-/* (longshot, version 36) the texture packs' replacements: host/texture_packs.c */
+/* (longshot, version 37) the texture packs' replacements: host/texture_packs.c */
 int hos_texture_replacement(int i, MkwVkTextureReplacement *out);
 void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
 void hos_texture_replacement_free(void *pixels);
-/* (longshot, version 36) script mods switched while the game runs: host/mods.c */
+/* (longshot, version 37) script mods switched while the game runs: host/mods.c */
 int hos_mod_live(int i);
 int hos_mod_dependents(int i, const char **names);
 int hos_mod_restart(int i);
-/* (longshot, version 36) script mods' screen effects (host/modapi/gfx.c) and render-target recipes (host/modapi/recipes.c) */
+/* (longshot, version 37) script mods' screen effects (host/modapi/gfx.c) and render-target recipes (host/modapi/recipes.c) */
 uint64_t modrt_fx_generation(void);
 int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 int modrt_gfx_recipe(int target, const char **mod);
-/* (longshot, version 36) the network broker's for the renderer: host/broker.h */
+/* (longshot, version 37) the network broker's for the renderer: host/broker.h */
 int hos_broker_perf_send(const char *path);
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 int hos_broker_open(const char *what);
-/* (longshot, version 36) the world layer's lists: host/modapi/gfx_world.c */
+/* (longshot, version 37) the world layer's lists: host/modapi/gfx_world.c */
 const struct MkwVkWorldList *modrt_world_take(uint64_t have);
 void modrt_world_give(const struct MkwVkWorldList *list);
 
@@ -510,17 +510,17 @@ static const MkwVkHost vk_host = {
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
-    hos_mod_code,   /* (version 36, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
-    hos_mod_build,   /* (version 36, longshot: a switched mod whose code waits for a build, host/mods.c) */
-    modui_host_snapshot, modui_host_post,   /* (version 36: script mods' UI, host/modapi/ui.h) */
-    hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 36: host/mods.c) */
-    modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 36: host/modapi/modrt.h) */
-    hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 36: texture packs) */
-    hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 36: script mods switched while the game runs) */
-    modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 36: screen effects, host/modapi/gfx.c) */
-    modrt_gfx_recipe,   /* (version 36: render-target recipes, host/modapi/recipes.c) */
-    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 36: the broker's, host/broker.h) */
-    modrt_world_take, modrt_world_give,   /* (version 36: the world layer, host/modapi/gfx_world.c) */
+    hos_mod_code,   /* (version 37, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
+    hos_mod_build,   /* (version 37, longshot: a switched mod whose code waits for a build, host/mods.c) */
+    modui_host_snapshot, modui_host_post,   /* (version 37: script mods' UI, host/modapi/ui.h) */
+    hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 37: host/mods.c) */
+    modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 37: host/modapi/modrt.h) */
+    hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 37: texture packs) */
+    hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 37: script mods switched while the game runs) */
+    modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 37: screen effects, host/modapi/gfx.c) */
+    modrt_gfx_recipe,   /* (version 37: render-target recipes, host/modapi/recipes.c) */
+    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 37: the broker's, host/broker.h) */
+    modrt_world_take, modrt_world_give,   /* (version 37: the world layer, host/modapi/gfx_world.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

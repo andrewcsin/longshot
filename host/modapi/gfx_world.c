@@ -2,7 +2,7 @@
    on the ground, billboards) are kept here, checked and capped; at the end of each acquire phase that changed anything the
    host makes one immutable list of every mod's shapes as the renderer's primitives (gpu/vk/mod_world.h: a box as its 12
    edges, a circle as its segments, a shape that follows an actor at the actor's position this frame) and publishes it. The
-   renderer takes the newest list (MkwVkHost version 36's world_take), draws it inside the scene after the gameplay upscale,
+   renderer takes the newest list (MkwVkHost version 37's world_take), draws it inside the scene after the gameplay upscale,
    tested against the scene's depth, and gives it back (world_give) when it takes a newer one: gpu/vk/vk_world_layer.cpp.
    docs/modding/world.md is the guide, docs/dev/reference/architecture.md#the-world-layer the rules.
 
@@ -104,7 +104,7 @@ static void free_retired(void) {
     }
 }
 
-/* (MkwVkHost version 36) the renderer's thread: the newest list when its serial is not have, held until world_give */
+/* (MkwVkHost version 37) the renderer's thread: the newest list when its serial is not have, held until world_give */
 const MkwVkWorldList *modrt_world_take(uint64_t have) {
     if (!__atomic_load_n(&latest, __ATOMIC_ACQUIRE)) return NULL;   /* (no shape was ever drawn) */
     lock();

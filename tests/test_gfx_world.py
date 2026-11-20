@@ -338,7 +338,7 @@ def check_wiring(c):
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     c.eq("vk_api.h: the world layer's two functions last in MkwVkHost", re.findall(r"\(\*(\w+)\)", host)[-2:],
          ["world_take", "world_give"])
-    c.true("vk_api.h: MKWVK_API_VERSION stays 36", "#define MKWVK_API_VERSION 36" in api)
+    c.true("vk_api.h: MKWVK_API_VERSION stays 37", "#define MKWVK_API_VERSION 37" in api)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]

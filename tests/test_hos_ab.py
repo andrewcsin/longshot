@@ -378,9 +378,10 @@ def wiring_checks():
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
-            "int (*ab_value)(const char *name, int normal);\n} MkwVkHost;" not in api:
+            not re.search(r"    void \(\*cheat_set\)\(int i, int on\);\n    /\* \(version 36, longshot\) .*?\*/\n"
+                          r"    int \(\*ab_value\)\(const char \*name, int normal\);\n", api, re.S):
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
-             "ab_value (version 36) at its end")
+             "ab_value (version 36) right after them (version 37's after it)")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
         fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")

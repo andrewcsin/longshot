@@ -3,7 +3,7 @@ permissions of scripting.md).
 
 The source, read as text: the acquire phase's order in host/modapi/loader.c (the player's answers and the API's Promises
 before the frame event; timers after frame and storage.save.loaded; settings.changed, permissions.changed and
-dev.reloading after update, before the UI's batch and the writes), the menu's interface at version 36 with its functions
+dev.reloading after update, before the UI's batch and the writes), the menu's interface at version 37 with its functions
 filled in host/rx_backend.c, HOS_MODS_DEV's switch row and its read, the permission prompt drawn above everything and
 answered only by the menu's own input, and the manifest reader's setting rules beside lib/settings.js's limits.
 
@@ -64,7 +64,7 @@ def source_checks():
               "modapi/schema/%s.toml: its event is not order %d, scope mod" % (name, order))
 
     api = read("gpu/vk/vk_api.h")
-    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36, "gpu/vk/vk_api.h: not version 36")
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 37, "gpu/vk/vk_api.h: not version 37")
     check('#include "modpage.h"' in api, "gpu/vk/vk_api.h does not include modpage.h")
 
     switches = read("gpu/vk/switches.def")

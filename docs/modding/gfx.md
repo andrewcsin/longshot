@@ -123,7 +123,7 @@ them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuM
 
 ## For contributors
 
-The host's half is `host/modapi/gfx.c` (the list, its checks, MkwVkHost version 36's `fx_*`), the renderer's
+The host's half is `host/modapi/gfx.c` (the list, its checks, MkwVkHost version 37's `fx_*`), the renderer's
 `gpu/vk/vk_effects.cpp`, the template `gpu/vk/fx_spirv.h`; the renderer's rules are
 [architecture: screen effects](../dev/reference/architecture.md#screen-effects). Checked by `tests/test_gfx_effects.py`.
 

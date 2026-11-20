@@ -200,7 +200,7 @@ from a mod.
   may have open; the other made files are in `modcache/files/` by content already. The Mods tab's counts are rebuilt
   under `edit_lock`, which `hos_mod_info` takes too. With `HOS_MODS_WATCH=0` no folder is watched, `romfs_build_begin`
   refuses and a reader counts nothing. `tests/test_mods_hot.py` checks it.
-- **Script mods switched while the game runs** (MkwVkHost version 36; spec 7.6). A manifest mod is **live** when it is a
+- **Script mods switched while the game runs** (MkwVkHost version 37; spec 7.6). A manifest mod is **live** when it is a
   script mod and nothing else: `"runtime": "js"` and an entry, no `romfs` or `patches` folder (`modrt_files`, from
   `resolve_manifests`), no `gfx.textures` permission, and no mod that is not live needs it (a required dependency,
   through others too: `decide_live`, once at `modrt_resolve`). Its switch on the tab takes effect at once:
@@ -491,7 +491,7 @@ the build without starting it. For mods, three lines side by side:
 ## The Mods tab
 
 The Insert menu's Mods tab (`gpu/vk/vk_menu.cpp`, between `can_mods` and `draw_mods`) is drawn from the host's
-functions (`mod_info`, `mod_edit`, `cheat_info`, and at version 36 `mod_page`, `mod_setting`, `mod_permission`,
+functions (`mod_info`, `mod_edit`, `cheat_info`, and at version 37 `mod_page`, `mod_setting`, `mod_permission`,
 `mod_code`, `mod_live`, `mod_dev`), not from the menu model: its lines come and go with the mods, so none is a
 `gpu/vk/menu/` module row and none has a key in `longshot_options.ini` (the switches and the order are `mods.json`'s).
 It has three pages, one shown at a time (`mods_view`):

@@ -209,7 +209,9 @@ class HeaderExtensionTests(unittest.TestCase):
         self.assertGreater(len(texts), 100, "found almost no sources under host/ and gpu/")
         self.assertIn(".def", {os.path.splitext(n)[1] for t in texts for n in INCLUDE.findall(t)},
                       "no source includes a .def any more: gpu/vk/switches.h's switches.def was the reason for this check")
-        self.assertEqual(uncounted(texts), set(), "included by name, but not in nx2/build.py's HEADER_EXTS")
+        # (but the mods' Ogg Vorbis decoder, a .c audio_mix.c includes: its object keyed on that source by name, STB_VORBIS_HOST)
+        self.assertIn("audio_mix.c", build.STB_VORBIS_HOST)
+        self.assertEqual(uncounted(texts) - {"stb_vorbis.c"}, set(), "included by name, but not in nx2/build.py's HEADER_EXTS")
         # (the check itself: an extension the keys do not count is found)
         self.assertEqual(uncounted(['#include "vk_table.ipp"\n#include "a.h"\n#include "extra.DEF"\n#include "table"\n']),
                          {"vk_table.ipp", "extra.DEF", "table"})

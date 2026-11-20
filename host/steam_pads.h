@@ -83,6 +83,11 @@ static inline int steam_pads_count(const char *list, int *deck) {
     return n;
 }
 
+/* Whether a pad is the Steam Deck's built-in controls (host/pad_sdl.c deck_imu_poll turns their motion sensors on) */
+static inline int steam_pads_is_deck(unsigned vendor, unsigned product) {
+    return vendor == STEAM_PADS_VALVE && product == STEAM_PADS_DECK;
+}
+
 /* Whether a pad gives its motion only: a real Valve pad (vendor 0x28de and no Steam Input handle) while a Steam
    stand-in pad (one with a handle) is open */
 static inline int steam_pads_motion_only(unsigned vendor, unsigned long long steam_handle, int stand_in_open) {

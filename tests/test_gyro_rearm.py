@@ -12,6 +12,8 @@ The block from host/pad_sdl.c that notices this is compiled over a stand-in pad,
 - after that it waits 3 s before it would do it again, so a pad that stays frozen is not toggled every poll;
 - no reading (motion off, no pad) does nothing.
 
+The Steam Deck's built-in controls under Steam have their own rule (deck_imu_poll), checked by tests/test_deck_imu.py.
+
 python -I -B tests/test_gyro_rearm.py [--cc clang]
 """
 import argparse
@@ -46,6 +48,7 @@ static void step_a(int64_t now, int read, float gx, float ay) {
     const int pick = 0;
     float a[3] = {0.0f, ay, -3.5f}, g[3] = {gx, 0.25f, -0.5f};
     (void)a;
+    const int deck_imu = 0;   /* (not the Steam Deck's built-in controls: tests/test_deck_imu.py has those) */
 ''' + block + r'''
 }
 static void step(int64_t now, int read, float gx) { step_a(now, read, gx, -8.6f); }

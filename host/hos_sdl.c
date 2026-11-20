@@ -40,6 +40,7 @@ static struct {
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
        DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
     void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose, *HidReadTimeout;
+    void *HidFeature;   /* (optional: the Steam Deck's motion sensors turned on, host/pad_sdl.c deck_imu_poll) */
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -91,6 +92,7 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.HidWrite = GetProcAddress(m, "SDL_hid_write");
     *(FARPROC *)&f.HidClose = GetProcAddress(m, "SDL_hid_close");
     *(FARPROC *)&f.HidReadTimeout = GetProcAddress(m, "SDL_hid_read_timeout");   /* (longshot: a DualSense's jack, below) */
+    *(FARPROC *)&f.HidFeature = GetProcAddress(m, "SDL_hid_send_feature_report");
     /* (motion sensors: SDL 2.0.14 on and every SDL3; without them the pads still play, with no gyro) */
     *(FARPROC *)&f.PadHasSensor = GetProcAddress(m, three ? "SDL_GamepadHasSensor" : "SDL_GameControllerHasSensor");
     *(FARPROC *)&f.PadSensorEnable = GetProcAddress(m, three ? "SDL_SetGamepadSensorEnabled" : "SDL_GameControllerSetSensorEnabled");
@@ -1215,6 +1217,11 @@ int hos_sdl_hid_write(void *hid, const void *data, int size) {
 }
 void hos_sdl_hid_close(void *hid) {
     if (hid && f.HidClose) CALL(int (*)(void *), HidClose)(hid);
+}
+/* (longshot, host/pad_sdl.c deck_imu_poll) a feature report sent on that handle, its first byte the report's number: the
+   bytes sent, -1 on failure or with no such call */
+int hos_sdl_hid_feature(void *hid, const void *data, int size) {
+    return hid && f.HidFeature ? CALL(int (*)(void *, const unsigned char *, size_t), HidFeature)(hid, data, (size_t)size) : -1;
 }
 /* (longshot) Headphones in a DualSense's jack (host/pad_speaker.c, once a second): 1 in, 0 out, -1 when it cannot be read
    (an SDL without its HID calls, a pad whose report says nothing). The pad's USB input report (0x01) carries it at byte 54,

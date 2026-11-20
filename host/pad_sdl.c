@@ -71,6 +71,10 @@ static struct {
     uint16_t product;     /* (longshot) its USB product id (host/vibration.h: a Steam Controller (2026); the Deck's built-in controls, host/steam_pads.h) */
     uint64_t steam;
     int motion_only;      /* (host/steam_pads.h) a real Valve pad while a Steam stand-in pad is open: motion, no input */
+    int deck;             /* (longshot) the Steam Deck's built-in controls, and their motion sensors' state (deck_imu_poll):
+                             the last readings, since when they read the same, when to write next, writes since they last
+                             moved, times they came back; the first write said, a warning given */
+    struct { float a[3], g[3]; int64_t same_ns, next_ns; int tries, ons; unsigned char said, warned; } imu;
 } pads[MAX_PADS];
 static uint32_t pads_opened;
 static SRWLOCK state_lock = SRWLOCK_INIT;
@@ -243,6 +247,70 @@ static int hd_poll(int i, const uint8_t side[3][4], long long now) {
     return 1;
 }
 
+/* (longshot) The Steam Deck's built-in controls, motion only beside Steam Input's pad (host/steam_pads.h): Steam keeps
+   their motion sensors off while the game's Steam Input layout binds no gyroscope, and turns them off again each time
+   its overlay closes; SDL's Steam Deck driver never turns them on (its sensor switch is SDL's alone). So while both
+   sensors read the very same values for over 1.2 s (an accelerometer that is on moves by its last bit even on a table),
+   the setting that turns them on is written to the controller's own HID device (the one SDL reads it from), beside SDL,
+   at most once a second: a feature report, SET_SETTINGS (0x87), 3 bytes, IMU_MODE (0x30) = 0x0018, the raw
+   accelerometer and gyroscope, as Dolphin and SteamDeckGyroDSU write it, in the 65 bytes SDL's driver sends its own
+   in. That setting alone: not the trackpads' or lizard mode's. Nothing while the sensors move (a gyro binding in Steam
+   Input has them on, and is left to Steam), and nothing put back at exit: Steam sets it again as its overlay closes.
+   HOS_DECK_IMU=0 writes nothing. 1 for such a pad (the switch on), so motion_poll's frozen-gyroscope rule leaves it
+   alone: turning SDL's sensors off and on does not reach the Deck's */
+static int deck_imu_poll(int i, const float a[3], const float g[3], int64_t now) {
+    static const unsigned char imu_on[65] = {0x00, 0x87, 0x03, 0x30, 0x18, 0x00};
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("HOS_DECK_IMU");
+        off = e && env_value_off(e);
+    }
+    if (off || !pads[i].deck || !pads[i].motion_only) return 0;
+    const char *name = hos_sdl_pad_name(pads[i].gc);
+    if (memcmp(a, pads[i].imu.a, sizeof pads[i].imu.a) || memcmp(g, pads[i].imu.g, sizeof pads[i].imu.g)) {
+        memcpy(pads[i].imu.a, a, sizeof pads[i].imu.a), memcpy(pads[i].imu.g, g, sizeof pads[i].imu.g);
+        pads[i].imu.same_ns = 0;
+        if (pads[i].imu.tries) {   /* (moving after a write: on) */
+            pads[i].imu.tries = 0;
+            if (!pads[i].imu.ons++)
+                hos_log("hid: \"%s\": the Steam Deck's motion sensors were off (Steam turns them off without a gyro "
+                        "binding): turned on", name);
+            else
+                hos_log_at(HOS_LOG_DEBUG, "hid: \"%s\": the Steam Deck's motion sensors turned on again (%d times now)",
+                           name, pads[i].imu.ons);
+        }
+        return 1;
+    }
+    if (!pads[i].imu.same_ns) pads[i].imu.same_ns = now;
+    if (now - pads[i].imu.same_ns <= 1200000000LL || now < pads[i].imu.next_ns) return 1;
+    pads[i].imu.next_ns = now + 1000000000LL;
+    pads[i].imu.tries++;
+    const char *why = NULL;
+    void *hid = hos_sdl_hid_open(hos_sdl_pad_path(pads[i].gc));
+    if (!hid)
+        why = "its HID device would not open";
+    else {
+        if (hos_sdl_hid_feature(hid, imu_on, (int)sizeof imu_on) < 0) why = "the write to it failed";
+        hos_sdl_hid_close(hid);
+    }
+    if (why) {
+        if (!pads[i].imu.warned)
+            hos_log_at(HOS_LOG_WARN, "hid: \"%s\": the Steam Deck's motion sensors read nothing (Steam turns them off "
+                       "without a gyro binding) and could not be turned on: %s (%s). Motion controls gets nothing from "
+                       "them unless the game's Steam Input layout binds the gyro", name, why, hos_sdl_error());
+        pads[i].imu.warned = 1;
+    } else if (!pads[i].imu.said) {
+        pads[i].imu.said = 1;
+        hos_log("hid: \"%s\": the Steam Deck's motion sensors read nothing (Steam turns them off without a gyro "
+                "binding): turning them on, once a second until they move (HOS_DECK_IMU=0 not to)", name);
+    } else if (pads[i].imu.tries == 10 && !pads[i].imu.warned) {
+        pads[i].imu.warned = 1;
+        hos_log_at(HOS_LOG_WARN, "hid: \"%s\": the Steam Deck's motion sensors stay off after 10 tries to turn them on. "
+                   "Motion controls gets nothing from them unless the game's Steam Input layout binds the gyro", name);
+    }
+    return 1;
+}
+
 /* (motion) the sensors on while Motion controls is on (HOS_OPT_GYRO, on without the menu), off otherwise; the pad with
    them that was used last read into the filter. count: the pads open */
 static void motion_poll(int64_t now, int count) {
@@ -277,6 +345,7 @@ static void motion_poll(int64_t now, int count) {
     float a[3], g[3];
     const int read = pick >= 0 && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
                      hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_GYRO, g, 3);
+    const int deck_imu = read && deck_imu_poll(pick, a, g, now);   /* (the Steam Deck's own rule, above) */
     /* (a gyroscope reading the very same values for over a second has stopped when its accelerometer does too: a real
        accelerometer always moves a little, while a gyroscope may read exactly 0 at rest, as a Steam Deck's in its dock
        does. Seen with a Steam Controller under Steam after Alt+Tab, when Steam's layout switch left its sensors off while
@@ -284,7 +353,7 @@ static void motion_poll(int64_t now, int count) {
     {
         static float last_a[3], last_g[3];
         static int64_t same_since, rearm_ns;
-        if (read && !memcmp(g, last_g, sizeof g) && !memcmp(a, last_a, sizeof a)) {
+        if (read && !deck_imu && !memcmp(g, last_g, sizeof g) && !memcmp(a, last_a, sizeof a)) {
             if (!same_since) same_since = now;
             else if (now - same_since > 1200000000LL && now >= rearm_ns) {
                 hos_sdl_pad_sensor_enable(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, 0);
@@ -539,6 +608,8 @@ static void pads_poll(void) {
                 pads[slot].vendor = hos_sdl_pad_vendor(gc);
                 pads[slot].product = hos_sdl_pad_product(gc);
                 pads[slot].steam = hos_sdl_pad_steam_handle(gc);
+                pads[slot].deck = steam_pads_is_deck(pads[slot].vendor, hos_sdl_pad_product(gc));
+                memset(&pads[slot].imu, 0, sizeof pads[slot].imu);
                 pads[slot].motion_only = 0;   /* (the poll below decides, and says so) */
                 hos_sdl_pad_log_connection(gc, pads[slot].motion, pads[slot].steam != 0);
             }

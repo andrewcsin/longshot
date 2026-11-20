@@ -188,6 +188,7 @@ the game or copied for a recording.
 | `HOS_RUMBLE_BACKEND` | `renhdrum`: also a Joy-Con alone, and a DualSense whose connection SDL can't tell, through RenHDrum; `motors`: every pad's motors; `hd`: no RenHDrum (a Switch pad its own HD rumble) |
 | `HOS_MOUSE_NATIVE`, `HOS_MOUSE_SENS`, `HOS_MOUSE_INVERT_X`, `HOS_MOUSE_INVERT_Y` | Mouse camera settings over the menu |
 | `HOS_DECK_GYRO=0` | Started from Steam, the Steam Deck's built-in controls stay in Steam's `SDL_GAMECONTROLLER_IGNORE_DEVICES`, as before: no gyroscope from them, and SDL's Steam Deck driver leaves their trackpad settings alone. `HOS_MOTION_DEBUG=1` logs the motion state twice a second |
+| `HOS_DECK_IMU=0` | Started from Steam with no gyro binding in the game's Steam Input layout, Steam leaves the Steam Deck's motion sensors off (and turns them off again as its overlay closes). While they read nothing, the game writes the setting that turns them on (IMU mode: raw accelerometer and gyroscope, the one setting) to the Deck's controller, at most once a second; `=0` writes nothing. Nothing is written while they move, so a gyro binding in Steam Input is left to Steam |
 
 Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [developing](../developing.md#scripted-input). The full list is in
 [`switches.def`](../../../gpu/vk/switches.def).
@@ -202,5 +203,6 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_steam_pads.py` | Steam's ignore list |
 | `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment, loads, actions and rows, drift correction and divergence, starting and stopping at run time, routes |
 | `tests/test_routes.py` | Routes hold only what a route may (`assets/routes/`) |
+| `tests/test_deck_imu.py`, `tests/test_gyro_rearm.py` | The Steam Deck's motion sensors turned on when Steam left them off; a frozen gyroscope's sensors turned off and on |
 
 None of these needs a controller; check a physical device in the game.

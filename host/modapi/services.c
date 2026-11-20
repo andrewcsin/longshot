@@ -75,10 +75,26 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_AUDIO_PLAY_AT:
     case LSAPI_FEATURE_AUDIO_PLAY_ON:
         return true;
+    case LSAPI_FEATURE_TIME_GAME_STARTED:   /* (the host's clock: host/modapi/timers.c) */
+    case LSAPI_FEATURE_MEMORY:    /* (the unsafe tier's raw access is the host's own: host/modapi/memory.c over hos_mem.c) */
+    case LSAPI_FEATURE_MEMORY_READ:
+    case LSAPI_FEATURE_MEMORY_WRITE:
+    case LSAPI_FEATURE_MEMORY_REGIONS:
+    case LSAPI_FEATURE_ROMFS:     /* (the files the game is served: memory.c over host/romfs_layers.c) */
+    case LSAPI_FEATURE_ROMFS_READ:
+    case LSAPI_FEATURE_ROMFS_SIZE:
+    case LSAPI_FEATURE_HOOKS:     /* (a mod's own sites: host/modapi/hooks.c; one whose sites are not built is held whole) */
+    case LSAPI_FEATURE_HOOKS_LISTEN:
+    case LSAPI_FEATURE_HOOKS_SET_VALUE:
+    case LSAPI_FEATURE_HOOKS_SITES:
+        return true;
     case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
     case LSAPI_FEATURE_NET_CONNECT:
     case LSAPI_FEATURE_NET_FETCH:
         return modnet_available() != 0;
+    case LSAPI_FEATURE_IPC:       /* (longshot/ipc: the same engine's local endpoints, which need no TLS library: net.c) */
+    case LSAPI_FEATURE_IPC_CONNECT:
+        return modnet_ipc_available() != 0;
     case LSAPI_FEATURE_NATIVE:        /* (native source mods: host/modapi/native.c; a call with none loaded is a ModCallError) */
     case LSAPI_FEATURE_NATIVE_CALL:
         return true;

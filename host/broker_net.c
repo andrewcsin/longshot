@@ -2275,6 +2275,8 @@ int bnet_available(void) {
     return engine_probe();
 }
 
+int bnet_ipc_available(void) { return routed() ? broker_running && broker_running() : 1; }
+
 /* ---- the engine's messages ---- */
 
 static void refuse_open(Engine *e, uint32_t conn, const char *url, int result, const char *why) {

@@ -74,6 +74,9 @@ typedef struct BNetLink BNetLink;
    (Windows 8 and later). It only loads and looks: nothing of libcurl (and no TLS library) is initialised. Cheap after the
    first call */
 int bnet_available(void);
+/* Whether longshot/ipc's local connections can be had here: in a run the sandbox set out to confine, a broker serves it
+   (as bnet_available); else always, the in-process engine needing no libcurl for them (bnet_link_open) */
+int bnet_ipc_available(void);
 
 /* The link: the broker's net channel in a run the sandbox set out to confine (bnet_use_broker), else the in-process engine
    on a thread of its own (started here, with no TLS library too: longshot/ipc's local connections need none, and a fetch

@@ -448,7 +448,8 @@ def main():
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"),
-                        str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"), "-o", str(exe), "-pthread", "-ldl"],
+                        str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"),
+                        str(ROOT / "host/broker_dbus.c"), "-o", str(exe), "-pthread", "-ldl"],
                        check=True, timeout=120)
         game = tmp / "game"
         (game / "logs").mkdir(parents=True)

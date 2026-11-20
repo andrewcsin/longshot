@@ -5,6 +5,7 @@
 
    Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own. */
 #pragma once
+#include <stddef.h>
 
 /* (the game, before the sandbox) the broker started, or the one a restart handed down adopted (LONGSHOT_BROKER_FD): 1 running.
    game_dir: the game folder, with or without its separator; the broker reads its longshot_version.txt itself */
@@ -37,3 +38,6 @@ int hos_broker_own_scope(void);
 /* (host/broker_net.c's bnet_link_open, through bnet_use_broker) a channel of mods' network engine, which the broker serves on
    a thread of its own: its fd (the link takes it), -1 none (no broker, one already served, or it failed) */
 int hos_broker_net_channel(void);
+/* (host/sandbox_linux.c, before the sandbox) the broker's filtered session bus (host/broker_dbus.c): 1 with its socket's path
+   in out, 0 none (no session bus, or it failed), -1 no broker */
+int hos_broker_dbus_proxy(char *out, size_t cap);

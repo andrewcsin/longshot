@@ -65,6 +65,7 @@ static void rules(int abi, int nvidia) {
     in.lib_dirs[0] = "/home/p/.local/share/Steam/ubuntu12_64";
     in.wayland_display = "wayland-1";
     in.pulse_server = "unix:/run/pressure-vessel/pulse/native";
+    in.dbus_proxy = "/run/user/1000/longshot-bus-42/bus";
     static const char *names[] = {"bus", "wayland-0", "wayland-0.lock", "wayland-1", "pipewire-0", "pipewire-0-manager", "pulse",
                                   "discord-ipc-0", "gamescope-0", NULL};
     for (int i = 0; names[i]; i++) in.runtime_entries[i] = names[i];
@@ -161,6 +162,14 @@ void hos_language_txt_ensure(void) {
 }
 int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
 int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
+int hos_broker_dbus_proxy(char *out, size_t cap) {   /* (T_DBUS: the filter's socket the stand-in broker names; made here) */
+    const char *p = getenv("T_DBUS");
+    if (!p) return 0;
+    FILE *f = fopen(p, "w");
+    if (f) fclose(f);
+    snprintf(out, cap, "%s", p);
+    return 1;
+}
 int sbx_test_prctl(int op, unsigned long arg) { (void)op, (void)arg; return 0; }
 
 struct attr { uint64_t fs, net, scoped; };
@@ -207,6 +216,7 @@ long sbx_test_syscall(long nr, ...) {
 int main(int argc, char **argv) {
     const int r = hos_sandbox_start(argc, argv);
     printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
+    printf("dbus %s\n", getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "-");
     for (const char *s = hos_sandbox_said(); *s;) {
         const char *e = strchr(s, '\n');
         printf("said %.*s\n", e ? (int)(e - s) : (int)strlen(s), s);
@@ -364,6 +374,8 @@ def test_rules(exe):
     for sock in ("/tmp/.X11-unix/X0", "/run/pressure-vessel/pulse/native", "/dev/log", "/run/nvidia-persistenced/socket"):
         check(allowed(r9, sock) & FS_RESOLVE_UNIX, "%s reachable" % sock)
     check(not allowed(r9, "/run/dbus/system_bus_socket") & FS_RESOLVE_UNIX, "the system bus not reachable")
+    check(allowed(r9, rt + "longshot-bus-42/bus") & FS_RESOLVE_UNIX and not allowed(r9, rt + "longshot-bus-42/other") & FS_RESOLVE_UNIX
+          and not allowed(r9, rt + "longshot-bus-42/bus") & (W | FS_READ_FILE), "the broker's filter of the bus reachable, alone")
     check(not allowed(r9, "/tmp/x") & (FS_READ_FILE | W), "/tmp itself neither read nor written")
     abi1 = (1 << 13) - 1
     check(all(acc & ~abi1 == 0 for acc, _ in rules_for(1)), "ABI 1: no right it does not know")
@@ -427,14 +439,15 @@ def layout(tmp, script=True, enabled=True, manifest_runtime="js"):
 def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
     home, user, game, run_dir = layout(tmp, **kw)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_", "LONGSHOT_", "XDG_", "VK_", "LD_", "MESA_",
-                                                                       "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE"))}
+                                                                       "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE",
+                                                                       "DBUS_"))}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
                T_GAME=str(game), T_OPTIONS=str(user / "longshot_options.ini"), T_ABI=str(abi))
     if sandbox is not None:
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": []}
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": []}
     for line in out:
         word, _, rest = line.partition(" ")
         if word == "rule":
@@ -500,6 +513,16 @@ def test_apply(cc, tmp_root):
           "the launcher's files and the home's are not read")
     check(allowed(rules, G + "/bin/longshot") & FS_EXECUTE, "the executable run")
     check(allowed(rules, str(run_dir / "wayland-0")) & FS_RESOLVE_UNIX and not allowed(rules, str(run_dir / "bus")), "Wayland, not the bus")
+    check(info["dbus"] == ["-"], "no filter of the bus: DBUS_SESSION_BUS_ADDRESS left as it was")
+    # the broker's filter of the session bus: the game pointed at it, its socket the one bus socket reachable
+    case = fresh()
+    (case / "run").mkdir()
+    (case / "run/longshot-bus-7").mkdir()
+    proxy = case / "run/longshot-bus-7/bus"
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_DBUS": str(proxy), "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(run_dir / "bus")})
+    check(info["dbus"] == ["unix:path=" + str(proxy)] and allowed(rules, str(proxy)) & FS_RESOLVE_UNIX and
+          not allowed(rules, str(run_dir / "bus")) & FS_RESOLVE_UNIX and any("broker's filter" in s for s in said),
+          "the bus's filter: DBUS_SESSION_BUS_ADDRESS names it, its socket reachable, the real bus not (%r)" % info["dbus"])
     for sub in ("save", "temp", "cache", "nfc"):
         check((user / sub).is_dir(), "the user folder's %s/ made before its rule" % sub)
     check(any("allowed" in s for s in said) and any(s.startswith("sandbox: stays open") for s in said), "the log says what was done")

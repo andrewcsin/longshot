@@ -19,20 +19,7 @@
 #endif
 #include "broker.h"
 
-#ifndef __linux__
-/* (Windows) no broker yet: the game is not confined there (host/sandbox_windows.c), and does these things itself */
-int hos_broker_launch(const char *dir) { (void)dir; return 0; }
-int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }
-int hos_broker_running(void) { return 0; }
-int hos_broker_adopted(void) { return 0; }
-int hos_broker_from_env(void) { return -1; }
-int hos_broker_child_channel(void) { return -1; }
-char **hos_broker_exec_env(char **envp) { return envp; }
-int hos_broker_discord_open(int index) { (void)index; return -1; }
-int hos_broker_open(const char *what) { (void)what; return -1; }
-int hos_broker_crash_send(const char *path, char **body) { (void)path; if (body) *body = 0; return -1; }
-int hos_broker_own_scope(void) { return -1; }
-#else
+#ifdef __linux__
 #include "broker_frame.h"
 #include "hos_crash_dialog.h"   /* (hos_crash_stamp_address: the stamp read as the crash window reads it) */
 #include <dirent.h>
@@ -725,4 +712,17 @@ int hos_broker_main(int argc, char **argv) {
     }
     return 0;
 }
+#else
+/* (Windows) no broker yet: the game is not confined there (host/sandbox_windows.c), and does these things itself */
+int hos_broker_launch(const char *dir) { (void)dir; return 0; }
+int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }
+int hos_broker_running(void) { return 0; }
+int hos_broker_adopted(void) { return 0; }
+int hos_broker_from_env(void) { return -1; }
+int hos_broker_child_channel(void) { return -1; }
+char **hos_broker_exec_env(char **envp) { return envp; }
+int hos_broker_discord_open(int index) { (void)index; return -1; }
+int hos_broker_open(const char *what) { (void)what; return -1; }
+int hos_broker_crash_send(const char *path, char **body) { (void)path; if (body) *body = 0; return -1; }
+int hos_broker_own_scope(void) { return -1; }
 #endif

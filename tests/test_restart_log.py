@@ -66,6 +66,8 @@ void hos_log(const char *fmt, ...) {
     va_end(ap);
 }
 void hos_log_flush(void) {}
+/* (host/broker.c's: no broker in this check, the environment passed on as it is) */
+char **hos_broker_exec_env(char **envp) { return envp; }
 
 /* (the exec: what fd 2 is at that moment; then a failure, so the restart goes on to its last line) */
 static int execs, exec_err_regular;

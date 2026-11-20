@@ -4,7 +4,8 @@ in which order, and why the rest do not. The launcher's C# resolver passes the s
 decide alike (docs/modding/manifest.md).
 
 Also: the vector files are what this test reads them as (every case named, every reason code one the C code has), and
-docs/modding/manifest.md names every reason code.
+docs/modding/manifest.md names every reason code, and mod.json takes every permission the API's schema has
+(modapi/schema/api.toml: a permission the schema adds and host/mod_manifest.c does not know stops every mod asking for it).
 
     python -I tests/test_mod_manifest.py [--cc gcc]
 """
@@ -18,6 +19,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import between  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +59,13 @@ def check_files():
                 for o in c["off"]:
                     if o["reason"] not in codes:
                         failures.append("%s: %s is no reason code of host/mod_manifest.h" % (c["name"], o["reason"]))
+    manifest_c = (ROOT / "host/mod_manifest.c").read_text(encoding="utf-8")
+    taken = set(re.findall(r'"([^"]+)"', between(manifest_c, "static const char *const PERMISSIONS[] = {", "};")))
+    with open(ROOT / "modapi/schema/api.toml", "rb") as f:
+        schema = [p["name"] for p in tomllib.load(f)["permission"]]
+    for name in schema:
+        if name not in taken:
+            failures.append("modapi/schema/api.toml's permission %s is not one host/mod_manifest.c takes in mod.json" % name)
     return failures
 
 

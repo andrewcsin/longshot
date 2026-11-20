@@ -145,7 +145,7 @@ int mod_dep_parse(const char *s, ModDep *dep, char *why, size_t cap) {
 static const char *const PERMISSIONS[] = {
     "state.read", "actors.read", "items.read", "input.read", "content.read",
     "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "session",
-    "state.write", "actors.write", "items.grant", "input.write", "camera.control", "gfx.shader",
+    "state.write", "actors.write", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
     "memory.read", "memory.write", "hooks.unsafe", "exefs"};
 

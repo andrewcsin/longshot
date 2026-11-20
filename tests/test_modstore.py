@@ -547,10 +547,11 @@ storage.global.set("fromScript", [true]);
 
 
 def check_native(exe, tmp, c):
+    # (modrt_test's commands are split at spaces: no value here holds one)
     user = tmp / "user"
     root = modrt.write_mod(tmp / "n", NATIVE_READ, {"permissions": ["storage"]})
     lines = drive(exe, ["user %s" % user, "attach local/t 1.4.0", 'nset local/t 0 a {"x":[1,"two"],"y":null}',
-                        'nset local/t 1 p "per profile"', "nget local/t 0 a", "nget local/t 0 none", "nget local/t 2 s",
+                        'nset local/t 1 p "per-profile"', "nget local/t 0 a", "nget local/t 0 none", "nget local/t 2 s",
                         "grant storage", "run local/t %s main.js" % root, "nget local/t 0 fromScript",
                         "nset local/t 0 gone 1", "nset local/t 0 gone -", "nget local/t 0 gone", "nset local/t 3 a 1",
                         "nset local/t 0 %s 1" % ("k" * 257), "nget local/t 0 %s" % ("k" * 256), "flush"])
@@ -558,7 +559,7 @@ def check_native(exe, tmp, c):
     c.true("native storage: get gives the JSON text back", 'nget 1 {"x":[1,"two"],"y":null}' in lines, "\n".join(lines))
     c.true("native storage: a key with no value", lines.count("nget 0 -") >= 2, "\n".join(lines))
     c.true("native storage: the script reads what native code wrote (one store)",
-           'script sees {"x":[1,"two"],"y":null} and "per profile"' in modrt.mod_lines(lines, "local/t"), "\n".join(lines))
+           'script sees {"x":[1,"two"],"y":null} and "per-profile"' in modrt.mod_lines(lines, "local/t"), "\n".join(lines))
     c.true("native storage: native code reads what the script wrote", "nget 1 [true]" in lines, "\n".join(lines))
     c.eq("native storage: null takes the key out; a scope out of range and a key of 257 bytes are refused",
          [l for l in lines if l.startswith("nset")][2:], ["nset 1", "nset 1", "nset 0", "nset 0"])
@@ -568,7 +569,7 @@ def check_native(exe, tmp, c):
          (doc.get("modVersion"), doc.get("data")), ("1.4.0", {"a": {"x": [1, "two"], "y": None}, "fromScript": [True]}))
     p = mod_file(user, "profile")
     c.eq("native storage: the profile scope", json.loads(p.read_text(encoding="utf-8")).get("data") if p.exists() else None,
-         {"p": "per profile"})
+         {"p": "per-profile"})
     # the quota: storage.save's 4 MB, in values of 3,000 bytes (one command line each), refused with nothing changed
     big = '"%s"' % ("v" * 2998)
     cmds = ["user %s" % (tmp / "user2"), "attach local/q 1.0.0"] + ["nset local/q 2 k%d %s" % (i, big) for i in range(1400)]

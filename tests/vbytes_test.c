@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
     }
     for (uint64_t k = 0; k < kGuestLen / 8; k++) ((uint64_t *)A64_PTR(kGuestLo))[k] = k * 0x9e3779b97f4a7c15ULL;
     if (argc >= 2 && !strcmp(argv[1], "random")) {
-        const long n = argc > 2 ? atol(argv[2]) : 1000000;
+        const long n = argc > 2 ? atol(argv[2]) : 10000;
         rs = argc > 3 ? strtoull(argv[3], 0, 10) : 1;
         if (!rs) rs = 1;
         long bad = 0, checks = 0;

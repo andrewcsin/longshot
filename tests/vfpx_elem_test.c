@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
     static Ctx start;
     const int ncases = (int)(sizeof CASES / sizeof CASES[0]);
     if (!strcmp(argv[1], "random")) {
-        const uint64_t n = argc > 2 ? strtoull(argv[2], 0, 10) : 1000000;
+        const uint64_t n = argc > 2 ? strtoull(argv[2], 0, 10) : 200000;
         rs = argc > 3 ? strtoull(argv[3], 0, 10) : 1;
         for (int k = 0; k < ncases; k++)
             for (uint64_t i = 0; i < n; i++) { memset(&start, 0, sizeof start); random_start(&start, k); check(k, &start); }

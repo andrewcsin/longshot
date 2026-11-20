@@ -474,9 +474,11 @@ def flips_collect(cc, tmp):
     c, exe = Path(tmp) / "collect_flips.c", Path(tmp) / "collect_flips.exe"
     c.write_text(text, encoding="utf-8")
     # (the fixture defines _CRT_SECURE_NO_WARNINGS itself and includes the switches' header; HOS_COLLECT_VECTOR=0 keeps the
-    # word walk, the one HOS_COLLECT_WIDE flips: the vector walk does not read it)
-    subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu/vk/compat"), str(c), "-o", str(exe)],
-                   check=True, timeout=180)
+    # word walk, the one HOS_COLLECT_WIDE flips: the vector walk does not read it. Where collect_in calls the asm walk's
+    # kernel (x86-64 on Windows and Linux) it is linked, and its header found under host/)
+    kernel = t.asm_kernel(cc, [], Path(tmp) / "collect_flips_kernel.o")
+    subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu/vk/compat"), "-I", str(ROOT / "host"),
+                    str(c), *kernel, "-o", str(exe)], check=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
     env["HOS_COLLECT_VECTOR"] = "0"
     r = subprocess.run([str(exe), "1", "0"], env=env, capture_output=True, text=True, timeout=300)

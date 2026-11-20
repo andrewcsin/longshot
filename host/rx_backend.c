@@ -211,6 +211,23 @@ static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
     return (marks_set64(&a64_dirty[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
 }
 #endif
+/* (the asm walk, HOS_COLLECT_ASM, on x86-64 with GCC or clang (Windows and Linux: gpu/asm/lsasm.h writes COFF and ELF):
+   lsasm_collect_marks (host/asm/collect.S) walks a range's marks itself: 256 marks a test from any page while none is set,
+   the range's last 256 in one more test, then 32-mark windows walked by their set bits, in SSE2's 16-byte loads or AVX2's
+   32-byte ones in a build for AVX2. The pages found, their order, the marks cleared and what it does with a mark published
+   while it runs are the word walk's and the vector walk's (each mark read set taken with an xchg; a window's mask used on
+   only while its next set mark is the next page, else the marks read again from the page after the take). C keeps the
+   list: the kernel stops at a mark it has no room for, the list grows and it goes on) */
+#ifndef HOS_MARKS_ASM
+#if HOS_MARKS_VECTOR && defined(__x86_64__) && !defined(__APPLE__)
+#define HOS_MARKS_ASM 1
+#else
+#define HOS_MARKS_ASM 0
+#endif
+#endif
+#if HOS_MARKS_ASM
+#include "asm/collect.h"
+#endif
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way, so HOS_AB may flip it
        between two walks: host/hos_ab.c) */
@@ -221,16 +238,23 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     }
     const int wide = hos_ab_value("HOS_COLLECT_WIDE", wide_set);
 #if HOS_MARKS_VECTOR
-    /* (HOS_COLLECT_VECTOR=0: the word walk, as before; read at the first collection, and logged once) */
+    /* (HOS_COLLECT_VECTOR=0: the word walk, as before; HOS_COLLECT_ASM=0: the vector walk where the asm walk is built (2 in
+       vector); read at the first collection, and logged once) */
     static int vector_on = -1;
     int vector = __atomic_load_n(&vector_on, __ATOMIC_RELAXED);
     if (vector < 0) {
         const char *e = getenv("HOS_COLLECT_VECTOR");
         int unread = -1;
         vector = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
+#if HOS_MARKS_ASM
+        const char *a = getenv("HOS_COLLECT_ASM");
+        if (vector && !(a && env_value_off(a))) vector = 2;   /* (the asm walk: with the vector walk's switch on) */
+#endif
         if (__atomic_compare_exchange_n(&vector_on, &unread, vector, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-            hos_log("mem: the write marks' walk: %s", vector ? "256 marks a test, else 64, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
-                                                             : "word loads (HOS_COLLECT_VECTOR=0)");
+            hos_log("mem: the write marks' walk: %s", vector == 2 ? "lsasm_collect_marks: 256 marks a test, else 32, in " MARKS_LOADS
+                                                                    " (HOS_COLLECT_ASM=0: the vector walk; HOS_COLLECT_VECTOR=0: word loads)"
+                                                     : vector ? "256 marks a test, else 64, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
+                                                              : "word loads (HOS_COLLECT_VECTOR=0)");
     }
 #endif
     size_t n = 0, cap = 4096;
@@ -239,6 +263,16 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
         uint64_t p1 = (hi + 4095) >> 12;
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+#if HOS_MARKS_ASM
+        if (vector == 2) {   /* (the asm walk: the kernel stops at a mark it has no room for; the list grows and it goes on) */
+            for (uint64_t p = lo >> 12;;) {
+                n += lsasm_collect_marks(a64_dirty, &p, p1, out + n, cap - n);
+                if (p >= p1) break;
+                out = (uint32_t *)hos_xrealloc(out, (cap *= 2) * sizeof *out, "written pages");   /* (refused: the run ends) */
+            }
+            continue;
+        }
+#endif
 #if HOS_MARKS_VECTOR
         uint64_t at = 0, set = 0;   /* (the vector walk: the marks of pages at, at + 1, ... read set and not yet taken) */
 #endif

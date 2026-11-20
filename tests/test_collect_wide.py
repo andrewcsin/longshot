@@ -19,6 +19,8 @@ every page taken in turn: no mark is lost and none is taken twice.
 Each vector walk this CPU can have is built and run: on x86-64 SSE2's (built with -mno-avx2) and AVX2's (built with
 -mavx2; run where the CPU has AVX2), on arm64 NEON's. On another CPU only the word walk is built, and it is checked
 against the plain walk.
+The asm walk (HOS_COLLECT_ASM, x86-64 on Windows and Linux) is checked against these two by tests/test_asm_collect.py: here
+its kernel (host/asm/collect.S) is only linked where the source calls it, and every run sets HOS_COLLECT_ASM=0.
 
 python -I -B tests/test_collect_wide.py [--cc gcc] [--arch arm64|x86_64 ...] [--source host/rx_backend.c]
 On macOS --arch picks the slices (default: this Mac's own; x86_64 on Apple silicon runs under Rosetta).
@@ -62,6 +64,12 @@ void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector w
     logged++;
 }
 static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B here) */
+void *hos_xrealloc(void *p, size_t n, const char *what) {   /* (host/mkw_glue.c's: a refusal ends the run. Not static:
+                                                               only the asm walk's list grows through it) */
+    void *q = realloc(p, n);
+    if (!q) { fprintf(stderr, "%s: out of memory\n", what); exit(2); }
+    return q;
+}
 
 /* the seam: a producer's mark published while a page is taken. Both walks take a page with
    __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE); in the code cut out below that call is this function, which takes the
@@ -88,6 +96,7 @@ static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
 #undef collect_in
 #undef marks_clear_256
 #undef HOS_MARKS_VECTOR
+#undef HOS_MARKS_ASM
 
 /* the walk as built here */
 @MARKS_CLEAR_256@
@@ -392,6 +401,16 @@ def builds(arches, darwin):
     return out
 
 
+def asm_kernel(cc, flags, obj, cpu=None):
+    """[the asm walk's kernel, host/asm/collect.S, assembled with the fixture's flags to obj] where collect_in calls it
+    (HOS_MARKS_ASM: x86-64 on Windows and Linux; cpu: the build's, default this machine's), else []"""
+    if sys.platform == "darwin" or (cpu or platform.machine()).lower() not in ("x86_64", "amd64"):
+        return []
+    subprocess.run([cc, *flags, "-x", "assembler-with-cpp", "-c", str(ROOT / "host" / "asm" / "collect.S"), "-o", str(obj)],
+                   check=True)
+    return [str(obj)]
+
+
 def has_avx2(cc, tmp, flags, run):
     c, exe = Path(tmp) / "avx2_probe.c", Path(tmp) / "avx2_probe"
     c.write_text(AVX2_PROBE, encoding="utf-8")
@@ -417,8 +436,10 @@ def main():
         c.write_text(fixture(src), encoding="utf-8")
         for label, flags, run, want in builds(arches, darwin):
             exe = Path(tmp) / ("fixture-" + label.replace(" ", "-"))
+            kernel = asm_kernel(a.cc, flags, Path(tmp) / ("collect-" + label.replace(" ", "-") + ".o"),
+                                "x86_64" if want in ("SSE2", "AVX2") else "none")
             subprocess.run([a.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk" / "compat"),
-                            *flags, str(c), "-o", str(exe)], check=True)
+                            "-I", str(ROOT / "host"), *flags, str(c), *kernel, "-o", str(exe)], check=True)
             if want == "AVX2" and not has_avx2(a.cc, tmp, flags, run):
                 print("%s: built; not run (this CPU has no AVX2)" % label)
                 continue
@@ -426,6 +447,7 @@ def main():
                 env = dict(os.environ)
                 env.pop("HOS_COLLECT_WIDE", None)
                 env.pop("HOS_COLLECT_VECTOR", None)
+                env["HOS_COLLECT_ASM"] = "0"   # (main's two walks: the asm walk is tests/test_asm_collect.py's)
                 if wide is not None:
                     env["HOS_COLLECT_WIDE"] = wide
                 if vector is not None:

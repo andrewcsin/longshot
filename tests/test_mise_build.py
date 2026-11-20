@@ -46,13 +46,14 @@ class MiseBuildTest(unittest.TestCase):
                 self.assertEqual(task["shell"], "bash -c")
                 self.assertEqual(task["run"].lstrip("\n"), run.lstrip("\n"))
                 self.assertEqual(task.get("depends"), ["build-deps"])
-        self.assertEqual(tasks["setup"]["depends"], ["build-deps", "test-deps"])
+        self.assertEqual(tasks["setup"]["depends"], ["build-deps", "test-deps", "pytest-deps"])
         self.assertEqual(tasks["setup"]["run"], "python3 -I scripts/setup.py")
         self.assertIn("never measured", tasks["build-dev"]["description"])
         # (a non-Linux setup goes on without the checks' Linux tools)
         self.assertIn("exit 0", tasks["test-deps"]["run"].split("fi", 1)[0])
         shown = sorted(n for n, t in tasks.items() if not t.get("hide"))
-        self.assertEqual(shown, ["build", "build-dev", "ci", "ci:smoke", "dev", "lint", "setup", "test", "test-changed", "tracy-tools"],
+        self.assertEqual(shown, ["build", "build-dev", "ci", "ci:smoke", "dev", "lint", "pytest", "setup", "test", "test-changed",
+                                 "tracy-tools"],
                          "a new task is one more thing to learn: fold it into one of these, or hide a helper")
 
     def test_windows_tooling_and_graceful_launcher(self):

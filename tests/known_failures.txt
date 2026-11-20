@@ -31,7 +31,6 @@ tests/test_walk_key.py windows its fixture no longer compiles: too many argument
 tests/test_auto_handheld.py windows its fixture calls setenv, which Windows' C library has not
 tests/test_pads_after_menu.py windows its C fixture calls LoadLibraryExA undeclared (C99 has no implicit declarations)
 tests/test_sdiv_overflow.py windows ctypes cannot load the a64emit.dll it builds: Python does not look for the DLL's libc++ on PATH
-tests/test_tested_configurations.py windows the file it writes has CRLF line endings on Windows, the check wants LF
 tests/test_linux_preflight.py windows its made-up .nup has no Pack/ZsDic.pack.zs, so the preflight stops at reading it (9 of 19 cases); was skipped before when no clang was on PATH
 tests/test_missing_nup.py windows its made-up .nup has no Pack/ZsDic.pack.zs: does not hold all of the game's files
 # Fails on main, cause not looked into yet (the failure's own words):
@@ -48,6 +47,15 @@ tests/test_mods_list.py windows test_mods_list: the game's note for the build
 tests/test_prepare_cache_save.py windows progress ['0.166', '0.666', '0.750'] for refresh / most / zero is not the expected one
 tests/test_present_thread.py windows FAIL: the presenter's queue is made while the presenter thread is off
 tests/test_profiling_mode.py windows HOS_RECORD_STUTTERS does not name what took its place
-tests/test_release.py windows AssertionError: 0 != 1 (3 failures)
 tests/test_slow_frames.py windows a grant does not know who let the core go
 tests/test_work_lock.py windows @@error Another build is using the work folder ... Wait for it to end (or stop it), then build again.
+
+# Windows, main 068fb8eb (the same PC): checks the dev tools revamp left behind.
+tests/test_appimage_player_build.py windows nx2/build.py no longer has build_vk = a.standalone and vk_headers and spirv_headers and vma_headers
+tests/test_dev_ab.py windows it looks for the Skip title screen row in gpu/vk/vk_menu.cpp, which keeps its rows in gpu/vk/menu/ now
+tests/test_dev_build.py windows it wants ~/Games joined with a slash, where Windows' expanduser joins it with a backslash
+tests/test_dev_migrate.py windows a pack's busy marker is still there after the move (2 failures)
+tests/test_frame_overlap.py windows FAIL: the frame ahead line is gone from the log or from the page
+tests/test_lift_cache.py windows FAIL: ...and the others still by their code
+tests/test_make_game_ngx.py windows nx2/build.py no longer has build_vk = a.standalone and vk_headers and spirv_headers and vma_headers
+tests/test_ngx_sdk.py windows a wrong nvsdk_ngx_s.lib is now refused as "not the file pinned", not "not the file expected"

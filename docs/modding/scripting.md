@@ -763,10 +763,11 @@ One faulting callback does not stop the others, and does not stop the mod until 
 ## Coming later
 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
-module arrives when the game service under it exists. `longshot/ui` (HUD, windows, a settings page, slots) is here:
-[Mods' UI](ui.md), and so are [settings](settings.md), the permission prompt, timers and [dev mode](dev.md). In rough
-order: data rules, the rest of items (the reward table, the whole
-inventory: [the items guide](items.md) has what is here), actors, content, input and the camera in M7 (writing flags and
-Link's values is here: [writes](writes.md); so are [mods working together](mods-together.md), [the network](net.md)
-and [workers](workers.md)); multiplayer in M9; graphics in M10. Later and additive: `once()` and filters on events. How the API is put together, for people working
+module arrives when the game service under it exists. Here now: `longshot/ui` (HUD, windows, a settings page, slots:
+[Mods' UI](ui.md)), [settings](settings.md), the permission prompt, timers and [dev mode](dev.md), writing flags and
+Link's values ([writes](writes.md)), [input](input.md) and the [camera](camera.md), damage [rules](rules.md) and
+[actors](actors.md), and [mods working together](mods-together.md), [the network](net.md) and
+[workers](workers.md). In rough order, still to come: the rest of items (the reward table, the whole inventory: [the
+items guide](items.md) has what is here) and content in M7; multiplayer in M9; graphics in M10. Later and additive:
+`once()`, and filters on more events (the actors' have them). How the API is put together, for people working
 on Longshot itself, is in [The API schema](api-schema.md).

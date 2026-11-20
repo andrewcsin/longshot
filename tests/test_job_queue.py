@@ -9,6 +9,8 @@ environment a job gets.
 - A job's environment never gains an OOT_, RX_ or A64_ variable (make_game.py lift_key hashes them all: a variable naming
   the job would give every build its own lift key, so no build took another's translation).
 - The RAM file system check takes the longest mount holding a path.
+- The PC's memory is read, on Linux and on Windows: a job waits while less than LONGSHOT_QUEUE_MIN_FREE_GB is free, and
+  the third build slot opens only while LONGSHOT_QUEUE_ROOMY_GB is.
 - The queue's tickets are where every version of it looks (scripts/job_queue.py before dev.py): in
   $XDG_RUNTIME_DIR/longshot-queue as <pid>.json under .lock (Windows: %LOCALAPPDATA%\\Longshot\\queue\\tickets, which
   `dev.py migrate` leaves in place); the history in the development folder's queue/, job_queue.json read from its old
@@ -157,6 +159,32 @@ class Environment(unittest.TestCase):
         self.assertEqual(q.cpu_list("0-2,5"), {0, 1, 2, 5})
         self.assertEqual(q.cpu_text({0, 1, 2, 5}), "0-2,5")
         self.assertEqual(q.cpu_sets(s, domains=[frozenset({0})]), (None, None))   # (one L3 domain: no pinning)
+
+
+class Memory(unittest.TestCase):
+    """The PC's own memory, read on Linux and on Windows: a job waits while too little is free, and the third build slot
+    opens only with room to spare (pressure, Linux's alone, left out: a busy PC's would decide it)"""
+
+    def test_memory_is_read(self):
+        info = q.meminfo()
+        total, free = info.get("MemTotal", 0), info.get("MemAvailable", 0)
+        self.assertGreater(total, 0, "this system's memory isn't read: no job waits for it")
+        self.assertGreater(free, 0)
+        self.assertLess(free, total)   # (a running PC uses some: the total read as available fails here)
+
+    def test_a_job_waits_for_memory(self):
+        with mock.patch.object(q, "pressure", return_value=None):
+            short = dict(q.DEFAULTS, LONGSHOT_QUEUE_MIN_FREE_GB="1000000")   # (more than any PC has)
+            self.assertIn("GB free", q.memory_short(short) or "")
+            plenty = dict(q.DEFAULTS, LONGSHOT_QUEUE_MIN_FREE_GB="0", LONGSHOT_QUEUE_MAX_SWAP_GB="1000000")
+            self.assertIsNone(q.memory_short(plenty))
+
+    def test_third_build_slot_with_room(self):
+        with mock.patch.object(q, "pressure", return_value=None):
+            room = dict(q.DEFAULTS, LONGSHOT_QUEUE_BUILD_SLOTS="2", LONGSHOT_QUEUE_BUILD_SLOTS_MAX="3",
+                        LONGSHOT_QUEUE_ROOMY_GB="0")
+            self.assertEqual(q.slots_now(room)["build"], 3)
+            self.assertEqual(q.slots_now(dict(room, LONGSHOT_QUEUE_ROOMY_GB="1000000"))["build"], 2)
 
 
 @unittest.skipIf(os.name == "nt", "the shell commands below")

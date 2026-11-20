@@ -58,7 +58,7 @@ in the repository beyond function names, offsets and the masked words of each si
   a heal, which lowers the life only when it is above the maximum (a clamp). A third at `+0x14a4` is the same kind of
   addition on another path. `f_82e68030` lowers the maximum by `w1` (its own compare-and-swaps at `[+0x1c18]+8`) and then
   holds the life to the new maximum (`and w10, w10, w10, asr #31` and a compare-and-swap at `[+0x1c10]+8`): a clamp, not
-  a hit. No rule applies at any of these: they are not hits. (The Debug tab's `patch_life` guards the second, scaling
+  a hit. No rule applies at any of these: they are not hits. (The Debug tab's `player.lifeWrite` guards the second, scaling
   what it takes off when it lowers Link's life; that is the Debug tab's choice and unchanged.)
 - **The source.** `+0x1370` bit 0 is set (`bfxil w9, w8, #0, #1` from a local the hits' registration filled, at
   `+0xa54`) on the path that registers this frame's hits, which comes before the damage write; the apply copies it to
@@ -117,20 +117,20 @@ in the actor's own update, as Link's writes would need) is the open question, so
 | `actors.update` | `f_82c3d740`, entry | a callback (off until watched): `x0`, the actor, added to a lock-free set |
 
 `rules.lifeHit` uses the same signature as the hook conversions' `player.lifeHit` (the Debug tab's), at the same
-instruction: both run there, the mods' rule first. Both are `worker` sites: the job threads reach them, so nothing
+instruction: both run there, the mods' rule first (it comes first in the table, and several `before` sites at one
+instruction run in the table's order). Both are `worker` sites: the job threads reach them, so nothing
 there takes a lock or calls script.
 
 ### The rules and the Debug tab's Damage taken
 
-The Debug tab's guard (`nx2/oot_patches.py` `patch_life` here; `player.lifeHit`'s callback where that is a site) runs
+The Debug tab's guard (`player.lifeHit`'s callback, `host/oot_sites.c` `hos_site_life_hit`) runs
 after the rule, on the same write, and scales a hit itself (`host/oot_damage.c`: Half, Double, Quadruple; heart
 protection keeps the life). It scales **the hit the rules made**: `hos_rules_life` keeps it in a per-thread record
 (the component, the life, the game's hit, the ruled hit: whole, even when it was lethal), and the guard asks
 `hos_rules_hit`, which gives it once for that same write and the game's `x9` otherwise. So the two compose as the
 mods' doc says: the rules, then the Debug tab's scale, then heart protection; a failed swap goes through both again
 with the same result. A ruled hit of 0 leaves the life as it was, and the guard (which acts only on a write that lowers
-the life) does nothing. `tests/test_rules_debug_damage.py` checks the two together. (When the hook conversions make
-`patch_life` a site, its callback asks `hos_rules_hit` the same way.)
+the life) does nothing. `tests/test_rules_debug_damage.py` checks the two together, as the lift emits them.
 
 ## The damage rules (`host/game/rules.c`)
 

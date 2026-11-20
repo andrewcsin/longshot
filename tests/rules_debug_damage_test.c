@@ -1,7 +1,7 @@
 /* The mods' damage rules and the Debug tab's Damage taken at the same write, together, for
-   tests/test_rules_debug_damage.py: the site rules.lifeHit's inline C (as nx2/hooks.py emits it) and then
-   nx2/oot_patches.py patch_life's guard (as it patches the lifted C), over host/game/rules.c and host/oot_damage.c, on a
-   made-up life component of Link's. The rules come first, the Debug tab's scale is applied to the hit they made, heart
+   tests/test_rules_debug_damage.py: the site rules.lifeHit's inline C and then the site player.lifeHit's hook (as
+   nx2/hooks.py emits both, in the table's order) with its callback (host/oot_sites.c hos_site_life_hit), over
+   host/game/rules.c and host/oot_damage.c, on a made-up life component of Link's. The rules come first, the Debug tab's scale is applied to the hit they made, heart
    protection last; a failed compare-and-swap (the game recomputing w12 from w9) gives the same life; x9 is never changed;
    a hit of 0 is left as the game had it. Nothing of the game. */
 #include "hos.h"
@@ -39,7 +39,7 @@ static void put32(uint64_t a, uint32_t v) { memcpy(hos_guest_range(a, 4), &v, 4)
 static int hos_oot_is_player(Ctx *c, uint64_t actor) { (void)c; return actor == LINK; }
 static uint64_t recomp_load64(Ctx *c, uint64_t a) { uint64_t v = 0; (void)c; memcpy(&v, hos_guest_range(a, 8), 8); return v; }
 
-#include "site.h"   /* (written by the test: static void site(Ctx *c), the rule's line, then the guard) */
+#include "site.h"   /* (written by the test: the callback, its slot, and static void site(Ctx *c): the rule, then the hook) */
 
 /* the hit the rules make, worked out here by hand for each set below */
 static long long ref(int set, long long h) {

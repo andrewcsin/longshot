@@ -9,9 +9,9 @@
    frame, most frames) costs one compare; one that does, with no table, a load more. What the damage path is, and how
    sure each part is: docs/actors.md.
 
-   The Debug tab's Damage taken, at the same write after the rule (nx2/oot_patches.py patch_life), scales the hit the
-   rules made, not the game's: hos_rules_hit gives it that hit (the rules first, then the Debug tab's scale, then its
-   heart protection).
+   The Debug tab's Damage taken, at the same write after the rule (the site player.lifeHit, host/oot_sites.c), scales the
+   hit the rules made, not the game's: hos_rules_hit gives it that hit (the rules first, then the Debug tab's scale, then
+   its heart protection).
 
    How the rules combine, for one hit (the mods' doc, docs/modding/rules.md, says the same):
 
@@ -80,9 +80,9 @@ int64_t game_rules_hit(const GameLifeRule *rules, int n, int player, uint32_t ty
    not NULL, gets the name (cap bytes, NUL included). Bounded reads: any thread */
 uint32_t game_life_type(uint64_t component, char *name, int cap);
 
-/* (the Debug tab's guard at the same write, after the rule: nx2/oot_patches.py patch_life) The hit to scale: the one the
-   rules made of this write's hit, when they ran for this component, this life and this hit on this thread just before
-   (and a table is published), else the game's hit. Read once: the record is spent */
+/* (the Debug tab's guard at the same write, after the rule: player.lifeHit's callback, host/oot_sites.c) The hit to
+   scale: the one the rules made of this write's hit, when they ran for this component, this life and this hit on this
+   thread just before (and a table is published), else the game's hit. Read once: the record is spent */
 uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit);
 
 #endif

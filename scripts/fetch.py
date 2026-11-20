@@ -47,6 +47,7 @@ from helpers import ROOT, sha256_file as sha256  # noqa: E402
 
 TIMEOUT = 60   # (seconds without an answer, or between two reads, before a download gives up: a stalled one ends the build)
 TRIES = 3      # (a download cut off is made again, this many times in all)
+MAX_FILE = 1 << 30   # (bytes: a download larger than this stops, rather than being written whole before its SHA-256 check)
 
 # (each vendor's pinned commit: changing one changes the license text the player accepts, here and in the Longshot
 # Launcher's App/ViewModels/SettingsStepViewModel.cs, which names the same commits)
@@ -56,12 +57,19 @@ XESS_COMMIT = "de0fb9c1c510661c571164e1418ceca8101dab69"   # (main after the v3.
 
 
 def copy_if_changed(src, dst, digest=None):
-    """src copied to dst through dst.part, unless dst is there with src's bytes (digest: src's SHA-256, when known)"""
+    """src copied to dst through a new temp file beside it, unless dst is there with src's bytes (digest: src's SHA-256,
+    when known)"""
     if os.path.isfile(dst) and (sha256(dst) == digest if digest else
                                 os.path.getsize(dst) == os.path.getsize(src) and sha256(dst) == sha256(src)):
         return
-    shutil.copyfile(src, dst + ".part")
-    os.replace(dst + ".part", dst)
+    fd, part = helpers.new_part(dst)
+    try:
+        with os.fdopen(fd, "wb") as f, open(src, "rb") as s:
+            shutil.copyfileobj(s, f)
+        os.replace(part, dst)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
 
 class Sdk(object):
@@ -80,7 +88,8 @@ class Sdk(object):
     def fetch_one(self, path, digest, dst, opener=None, tries=1):
         """One file of the vendor's repository into dst, unless it is there already with that SHA-256 (False); a download
         with other bytes is not kept (ValueError)"""
-        return helpers.download(self.base + "/" + path, dst, digest, timeout=TIMEOUT, tries=tries, opener=opener)
+        return helpers.download(self.base + "/" + path, dst, digest, size=MAX_FILE, timeout=TIMEOUT, tries=tries,
+                                opener=opener)
 
     def download(self, table, folder, opener=None, say=print):
         """Each (path in the vendor's repository, SHA-256, path in folder) of table into folder"""

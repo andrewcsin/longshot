@@ -11,6 +11,7 @@ import io
 import os
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 
@@ -36,19 +37,22 @@ def read_url(url, timeout=120):
 
 
 def download(urls, dest, sha256, size=None, timeout=600, tries=1, opener=None, progress=None):
-    """The first of urls (one URL or a list) that gives bytes with this SHA-256, into dest through dest.part, which is
-    removed whatever happens: True when downloaded, False when dest has those bytes already. A URL whose connection fails
-    is asked again, tries times in all; more than size bytes are refused. Raises OSError (no answer) or ValueError (other
-    bytes) for the last URL. opener(url, timeout=...): a file-like answer in place of urllib's (the tests);
-    progress(bytes so far) after each block."""
+    """The first of urls (one URL or a list) that gives bytes with this SHA-256, into dest through a new temp file beside
+    it, which is removed whatever happens: True when downloaded, False when dest has those bytes already. A URL whose
+    connection fails is asked again, tries times in all; more than size bytes are refused. Raises OSError (no answer) or
+    ValueError (other bytes) for the last URL. opener(url, timeout=...): a file-like answer in place of urllib's (the
+    tests); progress(bytes so far) after each block."""
     if os.path.isfile(dest) and sha256_file(dest) == sha256:
         return False
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    part, error = dest + ".part", OSError("no URL")
+    error = OSError("no URL")
     for url in [urls] if isinstance(urls, str) else urls:
         for _ in range(tries):
+            part = None
             try:
-                _fetch(url, part, sha256, size, timeout, opener or urlopen, progress)
+                fd, part = new_part(dest)
+                with os.fdopen(fd, "wb") as f:
+                    _fetch(url, f, sha256, size, timeout, opener or urlopen, progress)
                 os.replace(part, dest)
                 return True
             except ValueError as e:
@@ -57,14 +61,20 @@ def download(urls, dest, sha256, size=None, timeout=600, tries=1, opener=None, p
             except OSError as e:
                 error = OSError("%s: %s" % (url, e))
             finally:
-                if os.path.exists(part):
+                if part and os.path.exists(part):
                     os.remove(part)
     raise error
 
 
-def _fetch(url, part, sha256, size, timeout, opener, progress):
+def new_part(dest):
+    """A new file beside dest for its bytes before they replace it: (fd, path). Never a fixed name: a file or link left at
+    one would have the write go where it points"""
+    return tempfile.mkstemp(dir=os.path.dirname(dest) or ".", prefix=os.path.basename(dest) + ".", suffix=".part")
+
+
+def _fetch(url, f, sha256, size, timeout, opener, progress):
     h, have = hashlib.sha256(), 0
-    with opener(url, timeout=timeout) as r, open(part, "wb") as f:
+    with opener(url, timeout=timeout) as r:
         for block in iter(lambda: r.read(1 << 20), b""):
             have += len(block)
             if size is not None and have > size:

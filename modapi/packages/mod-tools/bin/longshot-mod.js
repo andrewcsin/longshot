@@ -18,7 +18,7 @@ if (typeof vm.SourceTextModule !== "function") {
 const USAGE = `usage: longshot-mod <command> [options]
 
   build [folder] [--check] [--source-maps]
-      Compile a TypeScript mod's src/**/*.ts to dist/ (ES modules, one per file), with the mod's own typescript or,
+      Compile a TypeScript mod's src/**/*.ts (and .tsx) to dist/ (ES modules, one per file), with the mod's own typescript or,
       without it, Node's type stripping (Node 22.13 or later). --check: compare dist/ with a fresh build instead.
       --source-maps (or "sourceMap": true in tsconfig.json): a .js.map beside each built file, which the game and the
       fake game read to name the source's lines in a fault's stack.

@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
     CHECK(!is_cache_file("longshot_vk_pipelines_play_.bin") && !is_cache_file("longshot_vk_pipelines_play_x.bin") &&
           !is_cache_file("longshot_vk_pipelines_play_1.txt") && !is_cache_file("longshot_vk_pipelines_play_1"));
     CHECK(!is_cache_file("old_longshot_vk_pipelines.bin") && !is_cache_file("save.bin"));
+    CHECK(!is_cache_file(kBaseFile));   // (the base goes by write_base, not with the cache's files)
 
     // a folder from before the stamp file: its cache files go, the others stay, and the stamp is written
     put(dir + "longshot_vk_pipelines.bin", 3000);
@@ -53,12 +54,62 @@ int main(int argc, char** argv) {
     d = check(dir, 0x1234);
     CHECK(d.files == 0 && there(dir + "longshot_vk_pipelines.bin") && there(dir + "longshot_vk_pipelines_play_2.bin"));
 
-    // another translator: they go, the stamp is the new one
+    // another translator, the cache one translator's alone (no carry since it began): carried, as most of its pipelines are the
+    // new one's too; the stamp the new one, the base its size, beside the new stamp
     d = check(dir, 0x5678);
-    CHECK(d.files == 2 && d.bytes == 4300 && !there(dir + "longshot_vk_pipelines.bin"));
-    CHECK(read(dir, &s) && s == 0x5678);
+    CHECK(d.files == 0 && d.carried && d.main == 4000 && d.base == 4000 && there(dir + "longshot_vk_pipelines.bin") &&
+          there(dir + "longshot_vk_pipelines_play_2.bin"));
+    CHECK(read(dir, &s) && s == 0x5678 && read_base(dir, 0x5678) == 4000);
+    // the same translator again: kept, nothing written (the base as it was)
+    put(dir + "longshot_vk_pipelines.bin", 5500);
+    d = check(dir, 0x5678);
+    CHECK(d.files == 0 && !d.carried && read_base(dir, 0x5678) == 4000);
+    // the next translator, the file within half as large again of its base (6000 of 4000): carried once more, the base kept
+    put(dir + "longshot_vk_pipelines.bin", 6000);
+    d = check(dir, 0x9999);
+    CHECK(d.carried && d.files == 0 && read(dir, &s) && s == 0x9999 && read_base(dir, 0x9999) == 4000);
+    // past it (6001): dropped, the stamp the new one's and no base (one translator's alone again from here)
+    put(dir + "longshot_vk_pipelines.bin", 6001);
+    d = check(dir, 0xaaaa);
+    CHECK(!d.carried && d.files == 2 && d.bytes == 6301 && !there(dir + "longshot_vk_pipelines.bin") && !there(dir + kBaseFile));
+    CHECK(read(dir, &s) && s == 0xaaaa && read_base(dir, 0xaaaa) == 0);
 
-    // an empty folder: nothing to drop, the stamp written; a damaged stamp file counts as none
+    // one translator's alone, however it grew (a warm cut short, finished at the next start): carried whole at the next
+    // translator, its size then the base
+    put(dir + "longshot_vk_pipelines.bin", 1000);
+    d = check(dir, 0xaaaa);
+    CHECK(!d.carried && !there(dir + kBaseFile));
+    put(dir + "longshot_vk_pipelines.bin", 3000);
+    d = check(dir, 0xaaaa);
+    CHECK(!d.carried && !there(dir + kBaseFile));
+    d = check(dir, 0xbbbb);
+    CHECK(d.carried && read_base(dir, 0xbbbb) == 3000);
+
+    // a base beside another stamp than the stamp file's (a build from before the base dropped and wrote its own stamp in between,
+    // or a start cut short between the two writes): not taken, the cache one translator's alone, carried and based anew
+    write(dir, 0xcccc);
+    put(dir + "longshot_vk_pipelines.bin", 9000);   // (9000 of the old base 3000: dropped, were that base taken)
+    CHECK(read_base(dir, 0xcccc) == 0);
+    d = check(dir, 0xdddd);
+    CHECK(d.carried && d.base == 9000 && read_base(dir, 0xdddd) == 9000);
+
+    // another translator with no main file: nothing to carry, the play files go
+    std::filesystem::remove(dir + "longshot_vk_pipelines.bin");
+    put(dir + "longshot_vk_pipelines_play_3.bin", 100);
+    d = check(dir, 0xeeee);
+    CHECK(!d.carried && d.files == 1 && !there(dir + "longshot_vk_pipelines_play_3.bin") && read(dir, &s) && s == 0xeeee &&
+          !there(dir + kBaseFile));
+
+    // the verdict alone, at its edges
+    CHECK(judge(false, 0, 1, nullptr, 100, 100) == Verdict::Drop);   // (no stamp file)
+    CHECK(judge(true, 1, 1, nullptr, 1u << 30, 10) == Verdict::Keep);   // (the same stamp, whatever its size)
+    CHECK(judge(true, 2, 1, nullptr, 150, 100) == Verdict::Carry && judge(true, 2, 1, nullptr, 151, 100) == Verdict::Drop);
+    CHECK(judge(true, 2, 1, nullptr, 0, 100) == Verdict::Drop);   // (nothing to carry)
+    CHECK(judge(true, 2, 1, nullptr, 1u << 30, 0) == Verdict::Carry);   // (no base: one translator's alone, whatever its size)
+    CHECK(judge(true, 2, 1, [](uint64_t k) { return k == 2; }, 1u << 30, 10) == Verdict::Keep);   // (`also`: kept, not carried)
+
+    // an empty folder: nothing to drop, the stamp written; a damaged stamp file counts as none, and its files go
+    std::filesystem::remove(dir + kBaseFile);
     d = check(dir, 0x5678);
     CHECK(d.files == 0);
     put(dir + "longshot_vk_pipelines.stamp", 3);
@@ -68,15 +119,18 @@ int main(int argc, char** argv) {
     CHECK(d.files == 1 && read(dir, &s) && s == 0x5678);
     put(dir + "longshot_vk_pipelines.stamp", 9);   // (a byte too many)
     CHECK(!read(dir, &s));
+    put(dir + kBaseFile, 5);   // (a damaged base file: none known)
+    CHECK(read_base(dir, 0x5678) == 0);
 
     // a stamp `also` takes (the same translator under an earlier program cache format): kept, the stamp file as it was
     write(dir, 0x5678);
+    std::filesystem::remove(dir + kBaseFile);
     put(dir + "longshot_vk_pipelines.bin", 500);
     d = check(dir, 0x9abc, [](uint64_t kept) { return kept == 0x5678; });
-    CHECK(d.files == 0 && there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x5678);
-    // one it does not take still goes
+    CHECK(d.files == 0 && !d.carried && there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x5678);
+    // one it does not take is another translator's: carried, its own size the base
     d = check(dir, 0x9abc, [](uint64_t kept) { return kept == 0x1111; });
-    CHECK(d.files == 1 && !there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x9abc);
+    CHECK(d.carried && there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x9abc && read_base(dir, 0x9abc) == 500);
 
     if (failed) return 1;
     std::printf("pcache_stamp: ok\n");

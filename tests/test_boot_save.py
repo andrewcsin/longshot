@@ -1,4 +1,4 @@
-"""HOS_OOT_BOOT_SAVE: the title's script graph is changed to load the save, and only when it should be.
+"""HOS_BOOT_SAVE: the title's script graph is changed to load the save, and only when it should be.
 
 host/oot_title_graph.c points the title graph's save branch (the BoolSelector fed by SeqQueryIsExistSave, its "True"
 child) at the Sequential that runs TitleToMainWithLoadSave.module. The check builds small graphs in the .ainb layout
@@ -130,10 +130,10 @@ static uint8_t *load(const char *path, size_t *n) {
     return d;
 }
 
-/* HOS_OOT_BOOT_SAVE for the next hos_oot_boot_save_reset (NULL: unset; Windows' putenv copies, glibc keeps the buffer) */
+/* HOS_BOOT_SAVE for the next hos_oot_boot_save_reset (NULL: unset; Windows' putenv copies, glibc keeps the buffer) */
 static void SET(const char *value) {
     static char e[64];
-    snprintf(e, sizeof e, "HOS_OOT_BOOT_SAVE=%s", value ? value : "");
+    snprintf(e, sizeof e, "HOS_BOOT_SAVE=%s", value ? value : "");
     putenv(e);
 }
 
@@ -384,7 +384,7 @@ def check_source():
     auto = (HOST / "oot_autoload.c").read_text(encoding="utf-8")
     body = auto[auto.index("void hos_oot_autoload_input(void) {"):]
     if body.find("hos_oot_boot_save_tick()") < 0 or body.find("hos_oot_boot_save_tick()") > body.find("hos_hid_tap("):
-        raise SystemExit("host/oot_autoload.c: the Skip title row does not stand down for HOS_OOT_BOOT_SAVE first")
+        raise SystemExit("host/oot_autoload.c: the Skip title row does not stand down for HOS_BOOT_SAVE first")
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
     gamedata = main[main.index("static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *value) {"):]
     gamedata = gamedata[:gamedata.index("\n}\n")]
@@ -462,8 +462,8 @@ def main():
         print(run.stdout, end="")
         print(run.stderr, end="")
         if run.returncode:
-            raise SystemExit("the HOS_OOT_BOOT_SAVE check failed")
-    print("PASS: HOS_OOT_BOOT_SAVE changes the title's save branch alone, for a save that is there, and only then")
+            raise SystemExit("the HOS_BOOT_SAVE check failed")
+    print("PASS: HOS_BOOT_SAVE changes the title's save branch alone, for a save that is there, and only then")
 
 
 if __name__ == "__main__":

@@ -1038,7 +1038,7 @@ static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
     return 1;
 }
 
-/* (HOS_OOT_BOOT_SAVE, host/oot_boot_save.c) The pick a save card makes on the save list, made for slot: SaveCard_Pick
+/* (HOS_BOOT_SAVE, host/oot_boot_save.c) The pick a save card makes on the save list, made for slot: SaveCard_Pick
    (f_833ee110, analysis's save-list page) writes the picked caption record's slot (+4) into the game data's CaptionData
    struct (murmur3 0x46926d32), field SelectedSavePathIndex (0xd13d898b), through the blackboard at [0x84ea42a8]:
    f_809d3eb0 finds the struct, f_809d39e0 sets the int. Waits (0) until the title's graph has started
@@ -1731,7 +1731,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
 }
 #else
-/* (for the link only: HOS_OOT_BOOT_SAVE is off on other platforms, host/oot_boot_save.c's chosen(), so these are never
+/* (for the link only: HOS_BOOT_SAVE is off on other platforms, host/oot_boot_save.c's chosen(), so these are never
    asked) */
 int hos_oot_title_opened(void) { return 0; }
 int hos_oot_boot_save_write(unsigned slot) { (void)slot; return 0; }

@@ -1,4 +1,4 @@
-/* (longshot) HOS_OOT_BOOT_SAVE: the game starts in a save, with no title screen and no presses (oot_boot_save.c). */
+/* (longshot) HOS_BOOT_SAVE: the game starts in a save, with no title screen and no presses (oot_boot_save.c). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -16,7 +16,7 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
    down), 0 otherwise. */
 int hos_oot_boot_save_tick(void);
 
-/* The save slot the switch names (0 to 5), from HOS_OOT_BOOT_SAVE and the saves in user_dir, or -1: off, no such save,
+/* The save slot the switch names (0 to 5), from HOS_BOOT_SAVE and the saves in user_dir, or -1: off, no such save,
    or one it does not load (Master Quest's slots). Logs why once. */
 int hos_oot_boot_save_slot(const char *user_dir, const char *value);
 

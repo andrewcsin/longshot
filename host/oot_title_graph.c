@@ -1,4 +1,4 @@
-/* (longshot) HOS_OOT_BOOT_SAVE's change to the title's script graph (oot_title_graph.h).
+/* (longshot) HOS_BOOT_SAVE's change to the title's script graph (oot_title_graph.h).
 
    The game's flow is script graphs (.ainb, version 0x408) in the RomFS. What this reads of one, as worked out from the
    game's Sequence graphs (November 2026):

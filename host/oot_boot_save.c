@@ -1,6 +1,6 @@
-/* (longshot) HOS_OOT_BOOT_SAVE: the game starts in a save, with no title screen and no presses (oot_boot_save.h).
+/* (longshot) HOS_BOOT_SAVE: the game starts in a save, with no title screen and no presses (oot_boot_save.h).
 
-   HOS_OOT_BOOT_SAVE=1 loads the newest save (its progress.sav's mtime, as the Skip title row finds it), =slot_NN the save
+   HOS_BOOT_SAVE=1 loads the newest save (its progress.sav's mtime, as the Skip title row finds it), =slot_NN the save
    in that slot (00 to 05). Unset, 0 or off: the title as always. For test and development runs; the Skip title row is the
    players' way.
 
@@ -94,7 +94,7 @@ int hos_oot_boot_save_slot(const char *user_dir, const char *value) {
     if (strcmp(value, "1")) {   /* (slot_NN: that slot, in the newest save's profile) */
         const int wanted = !strncmp(value, "slot_", 5) && strlen(value) == 7 ? slot_of(value) : -1;
         if (wanted < 0) {
-            hos_log("boot save: HOS_OOT_BOOT_SAVE=%s is neither 1 nor slot_NN: the title screen stays", value);
+            hos_log("boot save: HOS_BOOT_SAVE=%s is neither 1 nor slot_NN: the title screen stays", value);
             return -1;
         }
         if (at) at[5] = (char)('0' + wanted / 10), at[6] = (char)('0' + wanted % 10);
@@ -132,7 +132,7 @@ static int chosen(void) {
 #else
     int slot = LOAD(slot_chosen);
     if (slot == -2) {
-        slot = hos_oot_boot_save_slot(hos_user_dir, getenv("HOS_OOT_BOOT_SAVE"));
+        slot = hos_oot_boot_save_slot(hos_user_dir, getenv("HOS_BOOT_SAVE"));
         int expected = -2;   /* (two threads at once: one choice kept, the other's dropped) */
         if (!__atomic_compare_exchange_n(&slot_chosen, &expected, slot, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) slot = expected;
     }
@@ -274,7 +274,7 @@ const char *hos_oot_boot_save_state(void) {
 #if !defined(_WIN32) && !defined(__linux__)
         return "off";
 #else
-        const char *v = getenv("HOS_OOT_BOOT_SAVE");
+        const char *v = getenv("HOS_BOOT_SAVE");
         if (!v || !*v || !strcmp(v, "0") || !strcmp(v, "off")) return "off";
 #endif
     }

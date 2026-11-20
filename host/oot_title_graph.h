@@ -1,4 +1,4 @@
-/* (longshot) HOS_OOT_BOOT_SAVE's change to the title's script graph, Sequence/NormalTitle.module.ainb (oot_title_graph.c).
+/* (longshot) HOS_BOOT_SAVE's change to the title's script graph, Sequence/NormalTitle.module.ainb (oot_title_graph.c).
    No game state and no I/O: the bytes of the file in, the bytes changed in place. */
 #pragma once
 #include <stddef.h>

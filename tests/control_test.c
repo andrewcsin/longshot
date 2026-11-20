@@ -162,7 +162,7 @@ static void fake_relaunch(void) {   /* (relaunch_case's child: its own exit code
 #endif
 }
 static const char *fake_renderer(void) { return "fake"; }
-static const char *fake_boot_save(void) { return "loaded"; }   /* (HOS_OOT_BOOT_SAVE's start, host/oot_boot_save.c) */
+static const char *fake_boot_save(void) { return "loaded"; }   /* (HOS_BOOT_SAVE's start, host/oot_boot_save.c) */
 static char save_root[1100];   /* (a fake save folder, made by the saves case; empty: not opened yet) */
 static int fake_save_root(char *out, size_t cap) {
     if (!save_root[0]) return 0;

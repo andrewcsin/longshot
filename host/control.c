@@ -931,7 +931,7 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     else buf_puts(&b, "null");
     buf_puts(&b, ",\"game\":");
     status_game(&b, sample);
-    if (G.game->boot_save) {   /* (HOS_OOT_BOOT_SAVE: a test's driver presses through the title only when it shows) */
+    if (G.game->boot_save) {   /* (HOS_BOOT_SAVE: a test's driver presses through the title only when it shows) */
         buf_puts(&b, ",\"boot_save\":");
         buf_str(&b, G.game->boot_save());
     }

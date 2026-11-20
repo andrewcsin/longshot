@@ -1,0 +1,26 @@
+# Pot Hat
+
+A few seconds after Link enters a map, the nearest pot within 5 m of him goes on his head; the first time he is hurt,
+it falls off.
+
+What it shows:
+
+- **attaching** ([Actors](../../../docs/modding/actors.md#attaching)): `attach(child, parent, { bone, offset, mode })`
+  puts a pot on a bone of Link's model, the game's own model bind, made at the pot's next update, under
+  `actors.write`; Link can be the parent, never the child;
+- **`attached()`** telling whether the attachment still stands (the game may take the pot: Link lifts it, or it
+  breaks), and **`detach()`** ending it;
+- `"requires"` for the features it cannot do without.
+
+The bone's name, `Head`, is the game's data: no game run has confirmed it yet, and a pot that stays where it was means
+Link's model has no bone of that name. What a run must confirm is in
+[docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).
+
+Its tests ([test/hat.test.ts](test/hat.test.ts)) read what is attached from the fake game's `attached`. Run them from
+the root of a Longshot checkout:
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/pot-hat
+```
+
+Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.

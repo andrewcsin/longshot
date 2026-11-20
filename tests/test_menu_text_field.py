@@ -102,7 +102,14 @@ static int saves = 0;
 void save() { saves++; }
 static const int* released = nullptr;   // (main's env_release: the row the player set is theirs, over HOS_OUTPUT_RES)
 void env_release(const int* value) { released = value; }
+struct PreviewSize { unsigned width, height; };
+static bool request_native_preview(PreviewSize) { return false; }
 @@CUT@@
+Out output_preview_target{};
+int output_preview_countdown = 0, page = 0;
+static bool output_preview_answer(bool keep) { return keep; }
+static bool save_preview_size(Out) { saves++; return true; }
+@@ANSWER_PREVIEW@@
 static const uint32_t K = HOS_TEXT_KEY;
 static void type(TextField& f, const char* s) {
     for (; *s; s++) CHECK(text_edit(f, (unsigned char)*s) == kTextGoOn);
@@ -358,7 +365,32 @@ void test_audio_restart_with_custom_size() {
     CHECK(restart_state.pending(now) == 4u);   // Auto is not assumed to share the stereo layout.
     std::puts("PASS: test_audio_restart_with_custom_size: live Mono/Stereo, size edits and layout changes keep separate slots");
 }
+void test_native_preview_restart_state() {
+    opts.audio_output = 1;
+    startup("1280x720");
+    opts.audio_output = 2;   // A pending speaker-layout change survives the preview.
+    const int initial = opts.output_res;
+    output_preview_target = {1024, 576};
+    answer_native_preview(false);
+    CHECK(opts.output_res == initial && !saves && !output_preview_target.w);
+
+    output_preview_target = {1024, 576};
+    output_preview_countdown = 10;
+    page = 5;
+    answer_native_preview(true);
+    CHECK(opts.output_res == output_started && output_at(opts.output_res).w == 1024);
+    CHECK(saves == 1 && !page && !output_preview_countdown && !output_preview_target.w);
+    CHECK(rows[1].hi >= opts.output_res && is(output_field, "1024x576", 8));
+    CHECK(restart_state.start[1] == (1024 << 16 | 576) && !restart_changed(rows[1]));
+    int now[mr::kMax] = {};
+    restart_values(now);
+    CHECK(restart_state.pending(now) == 4u);
+    opts.audio_output = 1;
+    restart_values(now);
+    CHECK(!restart_state.ask(now));
+}
 int main() {
+    test_native_preview_restart_state();
     test_toggle_text_isolation();
     test_pad_only_entry();
     test_pad_edit_existing();
@@ -625,6 +657,7 @@ def main():
     pad_repeat = block(menu, "    {   // holding an arrow or the D-pad repeats it:")
     with tempfile.TemporaryDirectory(prefix="menu-text-") as tmp:
         compile_run(a.cxx, "c++", "c++20", MENU_FIXTURE.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", cut)
+                    .replace("@@ANSWER_PREVIEW@@", block(menu, "static void answer_native_preview("))
                     .replace("@@PAD_RAW@@", block(hid, "uint32_t hos_pad_raw("))
                     .replace("@@GAME_KEY@@", block(hid, "static int key("))
                     .replace("@@PAD_POLL@@", pad_poll).replace("@@PAD_EDGE@@", pad_edge)

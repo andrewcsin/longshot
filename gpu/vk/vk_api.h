@@ -14,7 +14,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 40   /* (40: HOS_BIND_SPRINT_TOGGLE) */
+#define MKWVK_API_VERSION 41   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview) */
+
+enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -359,6 +361,7 @@ typedef struct MkwVkHost {
        keeps the names it has seen by their address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
        so HOS_AB=RX_VK_MESH_CONV=<v> measures the indirect mesh draws' conversion one way against the other */
     int (*ab_value)(const char *name, int normal);
+    int (*output_preview_request)(uint32_t width, uint32_t height);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };
@@ -401,6 +404,11 @@ typedef struct MkwVkRenderer {
     void (*nvn_vmap_changing)(uint64_t gpu, uint64_t size);
     /* a texture initialized (its storage: whether the CPU's reads of a range may need a texture's texels) */
     void (*nvn_texture_created)(const nvn_tex *t);
+    int (*output_preview_stage)(const nvn_tex *targets);
+    int (*output_preview_retired)(uint64_t last_serial);
+    int (*output_trial_phase)(uint64_t serial, int cancel);
+    int (*output_trial_publish)(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
+    void (*nvn_present_trial)(const nvn_tex *t, const int crop[4], uint64_t generation);
     /* the CPU set an event's value: in order with the submits (the GPU's waits on it) */
     void (*nvn_event_signal)(uint64_t gpu, uint32_t value);
     int (*option)(int id);   /* (longshot, the Insert menu) 0: game time follows the clock, 1: the menu is open, 2: dynamic resolution, 3: its fixed scale in percent, 4: the controllers count behind other windows, 5: text speed (0 normal to 3 instant), 6: Mouse camera (host/mouse_native.c; 1 native mouse look, 2 off: the mouse is never captured),

@@ -21,9 +21,10 @@ when you restart":
 Nothing in `mod.json` asks for one or the other: it follows from what the mod has.
 
 One more case waits for a restart: a script mod turned on in a game that started with **no** script mod on. Such a game
-runs outside the [sandbox](../dev/reference/sandbox.md) (it is asked for only when a script mod is on at the start), so the
-mod's row says "restart the game to start it (it runs confined)", and it starts at the next start. A game that started
-with a script mod on, or with the sandbox turned off (`HOS_SANDBOX=0`), starts it at once.
+runs outside the [sandbox](../dev/reference/sandbox.md) (it is asked for only when a script mod of the player's is on at
+the start; the built-in Discord status does not count), so the mod's row says "restart the game to start it (it runs
+confined)", and it starts at the next start. A game that started with a script mod on, or with the
+sandbox turned off (`HOS_SANDBOX=0`), starts it at once.
 
 ## What happens when it is turned off
 

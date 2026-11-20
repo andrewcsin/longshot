@@ -29,6 +29,12 @@ int rh_usb_open(void *pad);        /* 1 when it plays */
 int rh_usb_alive(void);
 void rh_usb_close(void);
 void *rh_usb_owner(void);
+/* (longshot) the controller speaker (host/pad_speaker.c) on the cable's stream: RH_SPEAKER_GAME, the game's sounds play on
+   the speaker too, so it is opened (RenHDrum's speaker block, with HD Haptics off as well) at that preamp gain (0 to 7);
+   RH_SPEAKER_JACK, they go to headphones in the jack, so the speaker is given back and HD Haptics' taps are silent;
+   RH_SPEAKER_NONE, as without it. The pads' poll thread; forgotten when the stream closes. */
+enum { RH_SPEAKER_NONE = 0, RH_SPEAKER_GAME = 1, RH_SPEAKER_JACK = 2 };
+void rh_usb_speaker(int want, int gain);
 
 /* A DualSense over Bluetooth: report 0x36 (or 0x32) every 10.7 ms through a second handle on its HID device */
 int rh_bt_open(void *pad, const char *hid_path);

@@ -124,3 +124,4 @@ int hos_sdl_hid_can(void);
 void *hos_sdl_hid_open(const char *path);
 int hos_sdl_hid_write(void *hid, const void *data, int size);   /* the bytes written, -1 on failure */
 void hos_sdl_hid_close(void *hid);
+int hos_sdl_pad_headphones(void *pad);   /* (longshot) a DualSense's jack: 1 headphones in, 0 out, -1 when it cannot say */

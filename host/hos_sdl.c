@@ -32,7 +32,7 @@ static struct {
     void *PadWireless;   /* (optional: a pad's transport, SDL_GetJoystickConnectionState) */
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
        DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
-    void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose;
+    void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose, *HidReadTimeout;
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -83,6 +83,7 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.HidOpenPath = GetProcAddress(m, "SDL_hid_open_path");
     *(FARPROC *)&f.HidWrite = GetProcAddress(m, "SDL_hid_write");
     *(FARPROC *)&f.HidClose = GetProcAddress(m, "SDL_hid_close");
+    *(FARPROC *)&f.HidReadTimeout = GetProcAddress(m, "SDL_hid_read_timeout");   /* (longshot: a DualSense's jack, below) */
     /* (motion sensors: SDL 2.0.14 on and every SDL3; without them the pads still play, with no gyro) */
     *(FARPROC *)&f.PadHasSensor = GetProcAddress(m, three ? "SDL_GamepadHasSensor" : "SDL_GameControllerHasSensor");
     *(FARPROC *)&f.PadSensorEnable = GetProcAddress(m, three ? "SDL_SetGamepadSensorEnabled" : "SDL_GameControllerSetSensorEnabled");
@@ -1099,5 +1100,45 @@ int hos_sdl_hid_write(void *hid, const void *data, int size) {
 }
 void hos_sdl_hid_close(void *hid) {
     if (hid && f.HidClose) CALL(int (*)(void *), HidClose)(hid);
+}
+/* (longshot) Headphones in a DualSense's jack (host/pad_speaker.c, once a second): 1 in, 0 out, -1 when it cannot be read
+   (an SDL without its HID calls, a pad whose report says nothing). The pad's USB input report (0x01) carries it at byte 54,
+   bit 0 (bit 1: a microphone): read on a second handle to the pad (hos_sdl_hid_open, as the vibration's Bluetooth reports
+   are written), which Windows hands every report as it does SDL's own, emptied of the reports queued since the last
+   second. Its path is never logged. */
+int hos_sdl_pad_headphones(void *pad) {
+    static void *dev, *dev_pad;
+    static int failed, last = -2;
+    if (!f.HidReadTimeout || !f.HidOpenPath || !f.HidClose || !pad) return -1;
+    if (pad != dev_pad) {
+        if (dev) hos_sdl_hid_close(dev);
+        dev = NULL, dev_pad = pad, failed = 0, last = -2;
+    }
+    if (!dev) {
+        if (failed) return -1;
+        dev = hos_sdl_hid_open(hos_sdl_pad_path(pad));
+        if (!dev) {
+            failed = 1;
+            hos_log("sdl: the DualSense's input report could not be read beside SDL's: its headphones are not seen");
+            return -1;
+        }
+    }
+    unsigned char report[80], seen[80];
+    int got = 0;
+    for (int i = 0; i < 256; i++) {   /* (up to a second of reports queued: the newest counts) */
+        const int n = CALL(int (*)(void *, unsigned char *, size_t, int), HidReadTimeout)(dev, report, sizeof report, 0);
+        if (n < 0) {
+            hos_sdl_hid_close(dev);
+            dev = NULL;
+            return -1;
+        }
+        if (n == 0) break;
+        if (report[0] == 0x01 && n >= 55) memcpy(seen, report, sizeof seen), got = 1;
+    }
+    if (!got) return last >= 0 ? last : -1;
+    const int now = seen[54] & 1;
+    if (now != last) hos_log("sdl: the DualSense's plug status 0x%02x", seen[54]);
+    last = now;
+    return now;
 }
 #undef CALL

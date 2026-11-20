@@ -23,6 +23,7 @@
 #include "hd_rumble.h"
 #include "vibration.h"
 #include "rumble_renhdrum.h"
+#include "pad_speaker.h"
 #include "hos_motion.h"
 #include "steam_pads.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
@@ -499,6 +500,14 @@ static void pads_poll(void) {
                 pads[slot].motion_only = 0;   /* (the poll below decides, and says so) */
                 hos_sdl_pad_log_connection(gc, pads[slot].motion, pads[slot].steam != 0);
             }
+            {   /* (longshot) the controller speaker follows the DualSense that is open (host/pad_speaker.c) */
+                void *dualsense = NULL;
+                for (int i = 0; i < MAX_PADS && !dualsense; i++) {
+                    const char *name = pads[i].gc ? hos_sdl_pad_name(pads[i].gc) : NULL;
+                    if (name && pads[i].vendor == 0x054c && (strstr(name, "DualSense") || strstr(name, "PS5"))) dualsense = pads[i].gc;
+                }
+                hos_pad_speaker_pad(dualsense, dualsense ? (hos_sdl_pad_wireless(dualsense) == 1 ? 0 : 1) : 0);
+            }
         }
         uint64_t b = 0;
         int32_t s[4] = {0};
@@ -510,6 +519,9 @@ static void pads_poll(void) {
         int mode = rx_option(HOS_OPT_VIBRATION, VIB_MODE_AUTO);
         if (mode < VIB_MODE_AUTO || mode > VIB_MODE_OFF) mode = VIB_MODE_AUTO;
         if (strength <= 0) mode = VIB_MODE_OFF, strength = 100;
+        /* (longshot) eased while the ocarina plays on a DualSense's speaker, which the vibration otherwise shakes into
+           crackling (host/pad_speaker.c): every backend's strength, the voice coils' too */
+        strength = strength * hos_pad_speaker_rumble_percent() / 100;
         uint16_t motors[2];
         /* (Test vibration, or a strength just changed: three quarters of the motors, as the game's is scaled) */
         const int testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);

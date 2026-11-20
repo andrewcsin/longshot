@@ -1,6 +1,7 @@
 /* (longshot) RenHDrum's backends: host/rumble_renhdrum.h says what they are and who calls what. */
 #include "hos.h"
 #include "rumble_renhdrum.h"
+#include "pad_speaker.h"   /* (the speaker's two channels on this stream) */
 #include "hos_sdl.h"
 #include "vibration.h"
 #include <stdarg.h>
@@ -233,6 +234,26 @@ static void bt_state_off(void) {   /* (lk held) both triggers Off, as 0x36 carri
         memcpy(bt_state + at, one + at, 11);
     }
 }
+/* (longshot) the controller speaker's wish for the cable's speaker (rh_usb_speaker), and what the pad was last told: the
+   speaker is opened and given back here only, by RenHDrum's speaker block, for HD Haptics and the game's sounds alike */
+static int usb_spk_want, usb_spk_gain;
+static int usb_spk_open, usb_spk_told_gain = -1;
+static void usb_speaker_sync(void) {   /* (life held) */
+    void *pad = usb_pad;
+    if (!pad) return;
+    const int jack = usb_spk_want == RH_SPEAKER_JACK, game = usb_spk_want == RH_SPEAKER_GAME;
+    const int open = !jack && (usb_hd || game);
+    const int gain = open && game ? usb_spk_gain : -1;   /* (-1: the block's own) */
+    AcquireSRWLockExclusive(&lk);   /* (HD Haptics' taps: silent while the jack has the sound) */
+    if (usb_dsp) rh.dualsense_dsp_set_speaker(usb_dsp, usb_hd && !jack ? RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT : 0);
+    ReleaseSRWLockExclusive(&lk);
+    if (open == usb_spk_open && (!open || gain == usb_spk_told_gain)) return;
+    uint8_t block[RH_EFFECTS];
+    rh.hd_haptics_speaker_block(open, block);
+    if (gain >= 0) block[37] = (uint8_t)((block[37] & ~7) | (gain & 7));   /* (the preamp's gain: its low three bits) */
+    send_effects(pad, block);
+    usb_spk_open = open, usb_spk_told_gain = gain;
+}
 /* The cable's HD Haptics on or off: its speaker opened (or given back), the DSP's speaker level, and both triggers
    released when it goes off. Under life: the pad thread's (rh_tick, rh_usb_open, rh_usb_close) and the game's end */
 static void usb_hd_set(int on) {
@@ -240,15 +261,20 @@ static void usb_hd_set(int on) {
     if (!pad || on == usb_hd) return;
     uint8_t block[RH_EFFECTS];
     AcquireSRWLockExclusive(&lk);
-    if (usb_dsp) rh.dualsense_dsp_set_speaker(usb_dsp, on ? RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT : 0);
     tri_pair(usb_tri, on);
     usb_seen[0] = fed[0], usb_seen[1] = fed[1];
     ReleaseSRWLockExclusive(&lk);
-    rh.hd_haptics_speaker_block(on, block);
-    send_effects(pad, block);
+    usb_hd = on;
+    usb_speaker_sync();   /* (its speaker level, and the speaker opened or given back) */
     if (!on)
         for (int s = 0; s < 2; s++) rh.hd_haptics_trigger_block(s, NULL, block), send_effects(pad, block);
-    usb_hd = on;
+}
+void rh_usb_speaker(int want, int gain) {
+    if (!rh_ok) return;
+    AcquireSRWLockExclusive(&life);
+    usb_spk_want = want, usb_spk_gain = gain;
+    usb_speaker_sync();
+    ReleaseSRWLockExclusive(&life);
 }
 void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int other_held) {
     if (!rh_ok || !pad || !hd_on || (pad != usb_pad && pad != bt_pad)) return;
@@ -295,6 +321,7 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
     ReleaseSRWLockExclusive(&lk);
     if (!filled) {
         memset(out, 0, (size_t)len);   /* (nothing to play: silence, never a held waveform) */
+        hos_pad_speaker_fill(f, frames);   /* (longshot) the game's sounds added to the speaker's, host/pad_speaker.c */
         return;
     }
     /* the Vibration strength, once, on the samples the DSP made: its law stays the core's (a gain before it would go
@@ -305,6 +332,9 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
             const float v = f[i * 4 + ch] * g;
             f[i * 4 + ch] = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
         }
+    /* (longshot) the game's sounds added to channels 0 and 1, HD Haptics' taps on 1 kept: host/pad_speaker.c, after the
+       strength above, which is the vibration's and not theirs */
+    hos_pad_speaker_fill(f, frames);
 }
 int rh_usb_find(void) {
     if (!rh_ok) return 0;
@@ -340,6 +370,7 @@ int rh_usb_open(void *pad) {
             if (usb_stream) {
                 usb_pad = pad, ok = 1;
                 hos_log("vibration: the DualSense's voice coils on its cable (48 kHz, four channels)");
+                usb_spk_want = RH_SPEAKER_NONE, usb_spk_open = 0, usb_spk_told_gain = -1;   /* (the speaker asks again) */
                 if (hd_on) usb_hd_set(1);
             } else {
                 AcquireSRWLockExclusive(&lk);
@@ -355,7 +386,9 @@ int rh_usb_open(void *pad) {
 }
 int rh_usb_alive(void) { return usb_stream && hos_sdl_audio_alive(usb_stream); }
 static void usb_close_locked(void) {   /* (life held) */
+    usb_spk_want = RH_SPEAKER_NONE;   /* (longshot: the controller speaker's wish ends with the stream) */
     usb_hd_set(0);   /* (the speaker given back and the triggers released, while the pad is still open) */
+    usb_speaker_sync();   /* (given back also when only the controller speaker had it open) */
     void *stream = usb_stream;
     usb_stream = NULL, usb_pad = NULL;
     if (stream) hos_sdl_audio_close(stream);   /* (waits for its callback, which takes lk: lk is not held here) */

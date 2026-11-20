@@ -56,7 +56,7 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { lock_depth--; if ((void *)l ==
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
 typedef struct Obj {
     uint64_t key, event; int sem_max, kind; struct Obj **links; int nlinks, caplinks; struct Obj *mw;
-    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait; SRWLOCK lk; CONDITION_VARIABLE cv;
+    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait, grants; SRWLOCK lk; CONDITION_VARIABLE cv;
 } Obj;
 typedef unsigned long DWORD;
 #define INFINITE 0xFFFFFFFFu
@@ -326,6 +326,9 @@ def main():
         raise SystemExit("FAIL: waits for a virtual core while holding a lock WaitAny's scan takes: " + ", ".join(unsafe))
     for what, old, new in (("a checkpoint in event_signal holding e->lk", "        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait",
                             "        hos_vcore_checkpoint();\n        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait"),
+                           ("a checkpoint in event_signal's hand-off holding e->lk",
+                            "        AcquireSRWLockExclusive(&e->lk);\n        const int hand",
+                            "        AcquireSRWLockExclusive(&e->lk);\n        hos_vcore_checkpoint();\n        const int hand"),
                            ("an obj() lookup under table_lock", "static Obj *obj_lookup(uint64_t key, int kind) {",
                             "static Obj *obj_lookup(uint64_t key, int kind) { AcquireSRWLockShared(&table_lock); obj(1, 2); ReleaseSRWLockShared(&table_lock);")):
         if old not in source:

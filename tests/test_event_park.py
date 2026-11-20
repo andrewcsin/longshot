@@ -1,15 +1,19 @@
 """The guest's events, semaphores and message queues on the park (HOS_CV_PARK=1, experiment, off): after their own spin
 they block at once with NtWaitForAlertByThreadId instead of spinning again inside Windows' condition variable; an
-event's signal wakes one sleeper when one sleeps and all of them otherwise (event_signal's rule, on the park too).
+event's signal wakes one sleeper when one sleeps and all of them otherwise (event_signal's rule, on the park too); and
+one that hands an auto-clear event to a sleeper (HOS_EVENT_HANDOFF=1, experiment, off).
 
 The fixture runs the real code on Windows threads: from host/hos_thread.c the park (park_init, park_on, park_sleep,
 hos_park_wake, hos_park_sleep), from host/nn_os_sync.c the object, spin_begin, spin_until_set, wait_until, event_peek,
 event_signal, event_wait, the semaphore (sema_acquire, sema_acquire_for, sema_release) and the message queue. The virtual
 cores are left out (hos_vcore_away counts the sleeps). Each part runs in a process of its own (T_MODE). Checked, unset
-(Windows' condition variable, the default), with HOS_CV_PARK=1, and both with no spin before the sleeps:
+(Windows' condition variable, the default), with HOS_CV_PARK=1, both with no spin before the sleeps, and
+HOS_EVENT_HANDOFF=1 with and without HOS_CV_PARK=1:
 - the switch: unset or 0, the sleeps are Windows' condition variable's; HOS_CV_PARK=1, the park's.
 - the park itself: a sleep nobody wakes times out (FALSE, ERROR_TIMEOUT, the time asked) and leaves the list empty;
   a wake of one takes the sleepers oldest first; a sleep that has spun blocks and is woken with one alert.
+- HOS_EVENT_HANDOFF=1: two signals to two sleepers of an auto-clear event let both go and leave it clear (a TryWait
+  between them fails), then a signal with nobody asleep sets it.
 - an auto-clear event: 20,000 signals, each taken by one of 4 waiters before the next; none is lost (a wait for the take
   that ends in 5 s fails).
 - a manual-clear event: 2,000 rounds of 4 sleepers, each round's one signal wakes them all.
@@ -46,8 +50,9 @@ cores are left out (hos_vcore_away counts the sleeps). Each part runs in a proce
   wait block still on the address's list, and the next wake of that address reads the block where the thread's stack
   has moved on: the game's job barriers wait that way on the same threads (host/oot_barrier.c).
 Controls that must fail (HOS_CV_PARK=1): an event's signal that wakes one of several sleepers, a sleep that leaves at
-PARK_WOKEN, and with the wait failing for good: a take of the alert that never gives up, hos_park_settle saying no alert
-is pending, and a park that goes on sending alerts.
+PARK_WOKEN, with the wait failing for good a take of the alert that never gives up, hos_park_settle saying no alert is
+pending and a park that goes on sending alerts, and (HOS_EVENT_HANDOFF=1, both ways) waiters that do not look for a
+grant.
 
 python -I -B tests/test_event_park.py [--cc <C compiler>]   (default: $CC, LONGSHOT_MINGW's clang, clang, gcc or cc)
 """
@@ -69,7 +74,7 @@ SYNC = {"@SPINBEGIN@": "static int spin_begin(Obj *o, int *misses",
         "@SPINEND@": "static void spin_end(Obj *o, int misses, int ok) {",
         "@SPIN@": "static int spin_until_set(Obj *o, volatile int *flag) {",
         "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline, int park) {",
-        "@PEEK@": "static int event_peek(Obj *e) {",
+        "@PEEK@": "static int event_peek(Obj *e) {", "@HANDOFF@": "static int event_handoff(void) {",
         "@SIGNAL@": "static void event_signal(Obj *e) {",
         "@WAIT@": "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {",
         "@SACQ@": "static void sema_acquire(Obj *s) {", "@SREL@": "static void sema_release(Obj *s, int n) {",
@@ -85,6 +90,7 @@ DONE = "if (state == PARK_DONE) break;"
 GIVE_UP = "if (hos_now_ns() >= give_up) {"
 SETTLE = "int hos_park_settle(void) { return !park_owed || park_take(); }"
 MUTE = "if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {"
+GRANT = "if (slept && e->grants > 0) {"
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -176,6 +182,7 @@ static void nvn_detached_present_received(SRWLOCK *queue_lock, unsigned instance
 @SPIN@
 @UNTIL@
 @PEEK@
+@HANDOFF@
 @SIGNAL@
 @WAIT@
 @SACQ@
@@ -430,6 +437,35 @@ static void test_sema_queue(void) {
     free(so->q);
     free(so);
     printf("semaphore and queue: 60000 each, each message once\n");
+}
+
+/* ---- HOS_EVENT_HANDOFF: two signals to two sleepers let both go ---- */
+static Obj *ho;
+static volatile LONG ho_got;
+static DWORD WINAPI ho_sleeper(void *a) {
+    (void)a;
+    if (event_wait(ho, 0, 0)) InterlockedIncrement(&ho_got);
+    return 0;
+}
+static void test_handoff(void) {
+    if (!event_handoff()) return;
+    ho = fresh_obj();
+    ho->autoclear = 1;
+    HANDLE h[2];
+    for (int i = 0; i < 2; i++) h[i] = start(ho_sleeper, NULL);
+    for (int n = 0; n < 2; Sleep(1)) {   /* (counted under the lock they sleep with: both on the cv's list then) */
+        AcquireSRWLockExclusive(&ho->lk);
+        n = ho->mwait;
+        ReleaseSRWLockExclusive(&ho->lk);
+    }
+    event_signal(ho), event_signal(ho);
+    CHECK(event_wait(ho, 0, 1) == 0);   /* (handed over: clear for a TryWait, as on Horizon) */
+    join(h, 2, 5000);
+    CHECK(ho_got == 2 && ho->grants == 0 && ho->mwait == 0 && ho->signaled == 0);
+    event_signal(ho);   /* (nobody asleep: set, as before) */
+    CHECK(ho->signaled == 1 && ho->grants == 0);
+    free(ho);
+    printf("handoff: two signals let two sleepers go\n");
 }
 
 /* ---- timed: a semaphore's acquire and a queue's peek with a deadline ---- */
@@ -782,6 +818,7 @@ static DWORD WINAPI run(void *a) {
     printf("sleeps on %s\n", parked() ? "the park" : "Windows' condition variable");
     if (!strcmp(mode, "races")) {
         test_park();
+        test_handoff();
         test_auto(0);
         test_manual();
         test_auto(1);
@@ -848,6 +885,9 @@ CASES = (("unset (Windows' condition variable)", {}, CV),
          ("no spin first", {"T_SPIN_NS": "0"}, CV),
          ("HOS_CV_PARK=1, no spin first", {"HOS_CV_PARK": "1", "T_SPIN_NS": "0"}, PARK),
          ("HOS_CV_PARK=0", {"HOS_CV_PARK": "0"}, CV),
+         ("HOS_EVENT_HANDOFF=1", {"HOS_EVENT_HANDOFF": "1"}, "handoff: two signals let two sleepers go"),
+         ("HOS_EVENT_HANDOFF=1, HOS_CV_PARK=1", {"HOS_EVENT_HANDOFF": "1", "HOS_CV_PARK": "1"},
+          "handoff: two signals let two sleepers go"),
          ("timed, unset", {"T_MODE": "timed"}, CV),
          ("timed, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "timed"}, PARK),
          ("policy, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "policy"}, PARK),
@@ -903,6 +943,8 @@ def main():
                 failed.append("%s: %s%s" % (name, out, (" | " + r.stderr.strip()) if r.stderr.strip() else ""))
             elif want not in r.stdout:
                 failed.append("%s: the output does not say '%s': %s" % (name, want, out))
+            if "T_MODE" not in changed and ("handoff: two signals" in r.stdout) != ("HOS_EVENT_HANDOFF" in changed):
+                failed.append("%s: the hand-off's case ran without HOS_EVENT_HANDOFF=1, or not with it: %s" % (name, out))
             print("%s: %s%s" % (name, out, (" | " + r.stderr.strip()) if r.returncode else ""))
         controls = ((ALL, "hos_park_wake(&e->cv, 0);", "an event's signal waking one of several sleepers passes",
                      dict(HOS_CV_PARK="1")),
@@ -913,7 +955,13 @@ def main():
                     (SETTLE, "int hos_park_settle(void) { return 1; }", "hos_park_settle saying no alert is pending passes "
                      "the wait failing for good", dict(HOS_CV_PARK="1", T_MODE="lasting")),
                     (MUTE, "if (1) {", "a park that goes on sending alerts passes the wait failing for good",
-                     dict(HOS_CV_PARK="1", T_MODE="lasting")))
+                     dict(HOS_CV_PARK="1", T_MODE="lasting")),
+                    (GRANT, "if (0 && slept && e->grants > 0) {",
+                     "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (park unset)",
+                     dict(HOS_EVENT_HANDOFF="1")),
+                    (GRANT, "if (0 && slept && e->grants > 0) {",
+                     "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (HOS_CV_PARK=1)",
+                     dict(HOS_EVENT_HANDOFF="1", HOS_CV_PARK="1")))
         for i, (old, new, what, changed) in enumerate(controls):
             if text.count(old) != 1:
                 failed.append("control: '%s' is not in the fixture once" % old)
@@ -930,7 +978,8 @@ def main():
           "a timed semaphore acquire and a timed queue peek end at their deadline or take what races them, either way; "
           "a first sleep after the caller's spin blocks without a pause; the spin budget is read once; the park is set "
           "up once by simultaneous first callers; a sleep ends only at its own wake's alert, and with a failing wait or "
-          "alert, also one failing for good (its alert then left only where hos_park_settle says so); the controls fail")
+          "alert, also one failing for good (its alert then left only where hos_park_settle says so); HOS_EVENT_HANDOFF=1 "
+          "lets one sleeper go a signal, either way; the controls fail")
 
 
 if __name__ == "__main__":

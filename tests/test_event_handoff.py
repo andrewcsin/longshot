@@ -32,7 +32,7 @@ def main():
 #include <cstdint>
 #include <climits>
 struct Obj {
-    uint64_t key{}; int signaled{}, autoclear{}, mwait{}; int64_t sig_ns{};
+    uint64_t key{}; int signaled{}, autoclear{}, mwait{}, grants{}; int64_t sig_ns{};
     std::mutex lk; std::condition_variable_any cv;
 };
 std::atomic<int> wakes{}, parked{}, passed{};
@@ -82,6 +82,7 @@ int wait_until(Obj* e,int64_t deadline,int park) {
 // (the park, HOS_CV_PARK=1: host/hos_thread.c; its sleep and its wake of one or all are the condition variable's here)
 void hos_park_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms, int spun) { (void)spun; hos_cv_sleep(cv, m, ms); }
 void hos_park_wake(std::condition_variable_any* cv, int all) { if (all) WakeAllConditionVariable(cv); else WakeConditionVariable(cv); }
+int event_handoff() { return 0; }   // (HOS_EVENT_HANDOFF=1, the experiment, is tests/test_event_park.py's)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL %s\n",#x); std::exit(1); } } while (0)
 """
     cases = r"""

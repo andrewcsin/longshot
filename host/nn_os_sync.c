@@ -38,6 +38,7 @@ typedef struct Obj {
     int mwait;   /* mutex or event: threads asleep on it (or about to be): unlock wakes only then */
     /* event / timer */
     int signaled, autoclear;
+    int grants;   /* (event: the signals handed to its sleepers and not yet taken: HOS_EVENT_HANDOFF) */
     int64_t due_ns, period_ns;
     /* semaphore */
     int sem, sem_max;
@@ -885,6 +886,20 @@ static int event_peek(Obj *e) {
     return __atomic_compare_exchange_n(&e->signaled, &ready, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
+/* (HOS_EVENT_HANDOFF=1, experiment, off) A signal of an auto-clear event that finds more sleepers than grants hands the
+   event to a sleeper (e->grants) and leaves it clear, as Horizon's kernel releases one waiter and clears the event: a
+   woken sleeper takes its grant, so it no longer finds the event taken by a spinner or a newcomer and sleeps again (a
+   wake system call and a sleep for nothing), and each signal that finds sleepers lets one go, where two signals before
+   the woken one looked let one go for both. A spinner, a TryWait or WaitAny cannot take a granted event: it is clear,
+   as on Horizon. No grant is lost: grants are given only while there are more waiters (e->mwait, read under e->lk: a
+   waiter counted there is asleep, or woken and on its way back to e->lk) than grants, the signal wakes one of them, and
+   every waiter that has slept looks for a grant, before anything else, each time it is back under e->lk (event_wait).
+   Off: grants are never given, and event_wait is as without it */
+static int event_handoff(void) {
+    static int on = -1;
+    if (on < 0) on = env_on("HOS_EVENT_HANDOFF");
+    return on;
+}
 static void event_signal(Obj *e) {
 #ifdef TRACY_ENABLE
     HT_ZONE(tz, "event signal");
@@ -892,6 +907,19 @@ static void event_signal(Obj *e) {
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, e->key);
     if (wake_lat_on()) __atomic_store_n(&e->sig_ns, hos_now_ns(), __ATOMIC_RELAXED);
+    if (e->autoclear && __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST) && event_handoff()) {
+        AcquireSRWLockExclusive(&e->lk);
+        const int hand = e->mwait > e->grants;
+        if (hand) {
+            e->grants++;
+            hos_park_wake(&e->cv, 0);
+        }
+        ReleaseSRWLockExclusive(&e->lk);
+        if (hand) {
+            poke_multiwait(e);
+            return;
+        }
+    }
     if (__atomic_exchange_n(&e->signaled, 1, __ATOMIC_SEQ_CST)) return;
     if (__atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         /* Register then recheck under lk pairs with publish then check mwait.
@@ -967,7 +995,13 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
     if (!got) {
         AcquireSRWLockExclusive(&e->lk);
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
-        while (!(got = event_peek(e))) {
+        for (;;) {
+            if (slept && e->grants > 0) {   /* (HOS_EVENT_HANDOFF: a signal gave it to a sleeper) */
+                e->grants--;
+                got = 1;
+                break;
+            }
+            if ((got = event_peek(e))) break;
             if (timeout_ns > 0) {
                 if (!wait_until(e, deadline, missed && !slept)) break;
             } else {

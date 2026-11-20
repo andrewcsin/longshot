@@ -40,6 +40,7 @@ SW(HOS_DISPLAY_MODES, diag, string, "the screen's own display modes", "Gives a l
 SW(HOS_DPI_UNAWARE, kill, bool, "the process and window thread are made per-monitor DPI aware (Windows)", "=1 leaves the process DPI-unaware, as before the DPI fix.")
 SW(HOS_DYNRES, player, bool, "the menu's resolution row", "Overrides the menu's dynamic resolution row for a run (0 turns the game's dynamic resolution off).")
 SW(HOS_ENV_FILE, diag, string, "longshot_env.txt in the game's folder", "Reads switches from the named file instead of longshot_env.txt, for a scripted or A/B test run.")
+SW(HOS_EVENT_HANDOFF, attempt, bool, "off: an auto-clear event's signal sets it for whoever looks first", "=1 (experiment): a signal of an auto-clear event that finds a sleeper hands it the event and leaves it clear, as Horizon's kernel does; read once.")
 SW(HOS_FIXED_TIME, diag, int, "the PC's real clock", "The game's clock starts at the given POSIX seconds at boot, so runs can be compared.")
 SW(HOS_FMA_FAST, kill, bool, "on, in a build without FMA3 (x86-64-v2, for a CPU without AVX2): a correctly rounded FMA runs ahead of suyu's exact bodies", "=0 turns that fast path off, so every guest FMA takes the exact multi-word body, as before (the same values and FPSR either way); a build with FMA3 does not have it.")
 SW(HOS_FPS_CLOTH, kill, bool, "on: below 60 fps the cloth (Link's cap) steps by the frame's own time", "=0 (or off, false, no): the cloth steps 1/60 s a frame, as before.")

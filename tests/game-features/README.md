@@ -22,6 +22,15 @@ those lines (`game.logs`) in both places.
 | `ui` | a HUD that follows the game (`useGame`), a window opened and closed, a button |
 | `world` | `player.setPosition`, the teleport, `world.ray` |
 
+## Skips that need a route of their own
+
+Two tests skip in the game until each has a route that makes its moment happen (the first game run, 2026-11-20):
+
+- `actors.damaged in the game`: no hit came in 15 s beside the `Enemy_Skullwalltula` it waits by (it did not attack);
+  it needs a place where an enemy reliably hits Link, or Link one.
+- `the bomb fuse`: the bomb bag and bombs were given, but bombs are not on X, so pressing X takes none out; it needs
+  bombs put on a button first.
+
 ## Where each test runs
 
 - A test written `"name": async (game, assert) => ...` runs in both places. It reaches the state it needs only with the

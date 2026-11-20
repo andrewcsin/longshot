@@ -21,11 +21,15 @@ export default {
 
   "a teleport is a map load: mapLoading then mapLoaded": { timeout: 3600, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
+    // (the map Link leaves is wherever the run's earlier tests left him: the tests share one playthrough)
+    const from = game.state().map;
+    const start = game.logs.length;
     await game.teleport("HyruleField_Child");
-    await game.waitFor(() => said(game, "map loaded HyruleField_Child").length > 0, 120);
-    const lines = game.logs.map((l) => l.text).filter((t) => t.startsWith("map "));
-    assert.ok(lines.indexOf("map loading from KokiriForest_Child") >= 0, lines.join("; "));
-    assert.ok(lines.indexOf("map loaded HyruleField_Child from KokiriForest_Child") > lines.indexOf("map loading from KokiriForest_Child"));
+    await game.waitFor(() => game.logs.slice(start).some((l) => l.text.startsWith("map loaded HyruleField_Child")), 120);
+    const lines = game.logs.slice(start).map((l) => l.text).filter((t) => t.startsWith("map "));
+    const loading = lines.indexOf(`map loading from ${from}`);
+    assert.ok(loading >= 0, lines.join("; "));
+    assert.ok(lines.indexOf(`map loaded HyruleField_Child from ${from}`) > loading, lines.join("; "));
   } },
 
   // (UNCONFIRMED in the game: the time of day's read)

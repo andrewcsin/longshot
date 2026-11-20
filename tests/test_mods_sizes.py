@@ -171,6 +171,7 @@ def main():
         block(posix, "BOOL CreateDirectoryA(LPCSTR name, void *attr) {"),
         block(posix, "BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {"),
         "typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;",
+        block(posix, "static void filetime_of(FILETIME *ft, struct timespec ts) {"),   # (the find data's times)
         block(posix, "static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {"),
         block(posix, "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),

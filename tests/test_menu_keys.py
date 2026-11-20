@@ -22,15 +22,21 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_model_prelude, menu_model_member  , menu_text# noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
+#include "gpu/vk/monitor_choice.h"
 // API_ENUMS
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +45,7 @@ FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include <string>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace mkwvk::menu_keys;
+namespace monitor_choice = mkwvk::monitor_choice;
 static void expect(int a, int b, int confirm, int back, int line) {
     int c = -9, k = -9;
     confirm_back(a, b, &c, &k);
@@ -84,6 +91,10 @@ using HWND = int;
 using DWORD = unsigned;
 static int down_key, queued_key;
 static bool focused, pad_last;
+// The key-poll extraction contains its lifetime guard. Full mic state is checked in test_microphone_test_gain.py.
+static int mic_lifetime_calls;
+static bool mic_lifetime_focus;
+static void mic_test_tick(bool has_focus) { mic_lifetime_calls++; mic_lifetime_focus = has_focus; }
 // OPTIONS
 static Options opts;
 static HWND GetForegroundWindow() { return 1; }
@@ -95,7 +106,13 @@ static bool take_key_press(int key) {
     queued_key = 0;
     return true;
 }
-static struct { bool (*take_key_press)(int); float (*aspect_ratio)(); } queue_host{take_key_press, nullptr}, *host;
+static struct {
+    bool (*take_key_press)(int);
+    float (*aspect_ratio)();
+    int64_t (*now_ns)();
+    void (*audio_output_select)(const char*);
+    void (*monitor_select)(const char*);
+} queue_host{take_key_press, nullptr, nullptr, nullptr, nullptr}, *host;
 
 static bool keyboard_toggle(int mode, int key, bool queued, bool has_focus = true) {
     opts.menu_shortcut = mode;
@@ -125,6 +142,9 @@ static void test_keyboard() {
     CHECK(!keyboard_toggle(0, VK_INSERT, false));   // A held key still needs a new press after re-enabling it.
     CHECK(!keyboard_toggle(0, 0, false));
     CHECK(keyboard_toggle(0, VK_INSERT, false));
+    const int before = mic_lifetime_calls;
+    CHECK(!keyboard_toggle(0, 0, false, false));
+    CHECK(mic_lifetime_calls == before + 1 && !mic_lifetime_focus);
     std::puts("PASS: menu shortcuts respect the saved mode, focus and key edges");
 }
 
@@ -140,9 +160,15 @@ static bool compact_key_held;     // (menu_tick's tune_down: Right Shift, or Rig
 static bool restart_ask() { return false; }
 static int detect_pad_layout() { return 0; }
 static void dlss_probe() {}
+static void dlss_fg_probe() {}
 static void fsr4_probe() {}
 static void xess_probe() {}
 static void refresh_mics() {}
+static void refresh_outputs() {}   // Playback discovery is covered by test_audio_output_devices.py.
+static void refresh_monitors() {}  // Monitor discovery is covered by test_fullscreen_monitor_menu.py.
+static bool can_outputs() { return false; }
+static bool can_monitors() { return false; }
+static void refresh_nfc() {}
 // TX_MENU_SHORTCUT
 
 // One tick with key pressed (0: none) and the options o, the menu open before it or not: whether it is open after. *back:
@@ -202,12 +228,18 @@ static std::string ini_path() { return ini_file; }
 static int parse_output(const char*) { return 0; }
 static std::string mic_want;
 [[maybe_unused]] static std::string gpu_saved_card;   // (menu_init reads gpu_device_id=: gpu_choice.h)
+static std::string output_want, output_saved_name;
+static int monitor_pick;
+static std::string monitor_want, monitor_saved_name;
+static std::string output_id_key(const char* text) { return text; }
+static std::string output_name_key(const char* text) { return text; }
 [[maybe_unused]] static uint64_t auto_for = 0, auto_tuned = 0;   // (the Quality preset Auto (this PC)'s fingerprints, which save() writes)
 static struct { int steps = 0; bool went_down = false; } auto_tuning;   // (and its tuning's steps)
 static std::string mic_key(const char* name) { return name; }
 static void mic_tell_host() {}
 static int rumble_step(int v) { return v; }
-struct Row { int tab; const char* name; int* value; int lo, hi; };
+struct Row { int tab; const char* name; int* value; int lo, hi; // MODEL_MEMBER
+};
 // INI_KEY
 // BIND_NAMES
 static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2}};
@@ -272,7 +304,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # The public header pulls in C-only NVN assertions; use its real enums as test_pad_layout does.
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S).group(0)
@@ -313,7 +345,7 @@ def main():
     fixture = FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
-        cpp.write_text(fixture, encoding="utf-8")
+        cpp.write_text(menu_model_prelude() + fixture.replace("// MODEL_MEMBER", menu_model_member()), encoding="utf-8")
         # (_CRT_SECURE_NO_WARNINGS: the MSVC CRT's fopen deprecation, as the game's own Windows build passes)
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(ROOT), str(cpp),
                         "-o", str(exe)], check=True)

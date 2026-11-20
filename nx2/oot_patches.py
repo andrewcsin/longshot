@@ -1456,7 +1456,8 @@ def patch_heap_retry(s):
 GLUE_NATIVE = ("801c0d7c", "804f8990", "80825860", "80171890")   # (rotation to quaternion twice, a box, a point under a transform)
 GLUE_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_GLUE, host/oot_glue.c) */\n"
 GLUE_NATIVE_HOOK = "    if (hos_glue_%s(c, f_%s)) return;"
-GLUE_NATIVE_DECL = "extern int hos_glue_%s(Ctx *c, A64Fn lifted);\n"
+GLUE_NATIVE_DECL = "extern int hos_glue_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
+GLUE_NATIVE_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the function a hook passes: split_giants.py writes a giant function's pieces before it)
 
 
 def patch_glue_native(s):
@@ -1473,7 +1474,7 @@ def patch_glue_native(s):
         if not s.startswith(hook, at):   # (made before: a lift patched again)
             s = s[:at] + hook + s[at:]
         if GLUE_NATIVE_DECL % addr not in s:
-            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + GLUE_NATIVE_DECL % addr, 1)
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + GLUE_NATIVE_DECL % addr + GLUE_NATIVE_FWD % addr, 1)
     return s, found
 
 
@@ -1485,7 +1486,7 @@ GLUE_POWF_HEAD = "void f_8003d320(Ctx *__restrict A64_NOESC c) {\n"
 GLUE_POWF_CALLS = (("c->x[30] = 0x8003d8d0ULL; f_85751000(c);", 0), ("c->x[30] = 0x8003d8e4ULL; f_85751000(c);", 1))
 GLUE_POWF_NEW = ("c->x[30] = 0x%s; if ((uint32_t)c->vreg[1][0] == 0x3f800000u) f_85751000(c); else hos_glue_powf_memo(c, "
                  "f_85751000, %d);   /* (nx2/oot_patches.py: HOS_NATIVE_GLUE, host/oot_glue.c; y = 1 straight to powf) */")
-GLUE_POWF_DECL = "extern void hos_glue_powf_memo(Ctx *c, A64Fn powf, int site);\n"
+GLUE_POWF_DECL = "extern void hos_glue_powf_memo(Ctx *A64_NOESC c, A64Fn powf, int site);\n"
 
 
 def patch_glue_powf(s):

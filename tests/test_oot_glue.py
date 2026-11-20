@@ -61,7 +61,7 @@ def check_patches():
         hook = oot_patches.GLUE_NATIVE_HOOK % (addr, addr) + oot_patches.GLUE_NATIVE_TAG
         assert out.count(head + hook) == 1, "f_%s: the hook is not its first statement" % addr
         assert out.count(oot_patches.GLUE_NATIVE_DECL % addr) == 1, addr
-    assert "hos_glue" not in out[out.index("void f_80000000("):out.index("void f_801c0d7c(")], "another function was hooked"
+    assert "hos_glue" not in out[out.index("void f_80000000(Ctx *__restrict A64_NOESC c) {"):out.index("void f_801c0d7c(Ctx *__restrict A64_NOESC c) {")], "another function was hooked"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and all(counts2["glue native " + a] == 1 for a in oot_patches.GLUE_NATIVE), "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(text, "code_hot.c", False)

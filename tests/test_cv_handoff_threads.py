@@ -86,7 +86,7 @@ HLE = {"@LOCK@": "HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {",
 FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {", "static void cv_count_in(Obj *cv) {",
          "static void cv_enter(Obj *cv, Obj *m) {", "static int cv_same_life(Obj *cv, unsigned life) {",
          "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "static void cv_reserve(Obj *cv) {",
-         "static int wait_until(Obj *o, int64_t deadline) {",
+         "static int wait_until(Obj *o, int64_t deadline, int park) {",
          "static int mutex_take(Obj *m, HosThread *self) {", "static int mutex_take_owed(Obj *m, HosThread *self) {",
          "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
          "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m) {",
@@ -247,6 +247,16 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
         pthread_mutex_lock((pthread_mutex_t *)lk);
     }
     return r;
+}
+/* (the park, HOS_CV_PARK: the semaphore's sleeps and wakes, its condition variable's here; a condition variable's and a
+   mutex's never take it) */
+static int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
+    CHECK(cv == &so.cv && !spun);
+    return hos_cv_sleep(cv, lk, ms);
+}
+static void hos_park_wake(void *cv, int all) {
+    CHECK(cv == &so.cv);
+    if (all) WakeAllConditionVariable(cv); else WakeConditionVariable(cv);
 }
 /* the late-waiter hook: a Signal's wake waits until the waiter that came in after the signal is either asleep (the
    newest sleeper, so the wake finds it) or blocked on a lock (a Signal that wakes under cv->lk keeps it out) */
@@ -1030,7 +1040,7 @@ def main():
                "cv_leave(cv, m, gen, __atomic_load_n(&cv->life, __ATOMIC_RELAXED))",
                "cv_waiting, __ATOMIC_SEQ_CST) == 1 | wait_for(&c.done, 15000)",
                "a TimedWait not telling cv_leave the life it came in at passes", "remade")
-        broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
+        broken("release-no-wake", "@FUNCS@", "    hos_park_wake(&s->cv, 1);\n    poke_multiwait(s);",
                "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
 
 

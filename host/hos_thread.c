@@ -2241,3 +2241,138 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
 }
 #endif
+
+/* (HOS_CV_PARK=1, experiment, off) The guest's events, semaphores and message queues sleep on this instead of a Windows
+   condition variable (hos_park_sleep, hos_park_wake; the same object's cv is always one or the other: the switch is read
+   once). A wait there spins for its flag first (spin_until_set: hos_spin_ns, left out on an object whose spins keep
+   missing), and then SleepConditionVariableSRW spins again before it blocks: 10240 cycles of pause (ntdll's
+   RtlSleepConditionVariableSRW: 10240 / KUSER_SHARED_DATA.CyclesPerYield pauses, 66 on an i7-9700). A sleep after
+   that spin, or after it was left out (spun), blocks at once here; one that has not spun spins as
+   SleepConditionVariableSRW does, with pause, so the other waits (a full queue's put, every wait with HOS_SPIN_US=0)
+   keep that spin. The block and the wake are the condition variable's own: NtWaitForAlertByThreadId and
+   NtAlertThreadByThreadId. The waiters are a list from the cv's word (the oldest first: a wake of one takes the oldest,
+   as WakeConditionVariable does), kept under one of 64 SRW locks by the cv's address. A wake that finds the waiter
+   still spinning makes no call (its state says so), as Windows' does. Unset, or ntdll without the two calls: Windows'
+   condition variable, as before */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+typedef struct Parked { void *next; DWORD tid; volatile LONG state; } Parked;   /* (void *: as the cv's word, Ptr) */
+enum { PARK_SPIN, PARK_BLOCK, PARK_WOKEN };
+typedef LONG (NTAPI *ParkWaitFn)(void *address, LARGE_INTEGER *timeout);
+typedef LONG (NTAPI *ParkAlertFn)(HANDLE thread_id);
+static ParkWaitFn park_wait;
+static ParkAlertFn park_alert;
+static SRWLOCK park_lk[64];
+static int park_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = 0;
+        if (env_on("HOS_CV_PARK")) {
+            const HMODULE nt = GetModuleHandleA("ntdll.dll");
+            park_wait = (ParkWaitFn)(void *)GetProcAddress(nt, "NtWaitForAlertByThreadId");
+            park_alert = (ParkAlertFn)(void *)GetProcAddress(nt, "NtAlertThreadByThreadId");
+            v = park_wait && park_alert;
+            static volatile LONG told;
+            if (!InterlockedCompareExchange(&told, 1, 0))
+                hos_log("os: HOS_CV_PARK: events, semaphores and message queues sleep %s", v ? "on a park that does not spin "
+                        "again after their own spin" : "on Windows' condition variable (ntdll has no NtWaitForAlertByThreadId)");
+        }
+        __atomic_store_n(&on, v, __ATOMIC_RELEASE);   /* (after the pointers: a thread that reads it on uses them) */
+    }
+    return v;
+}
+static SRWLOCK *park_stripe(void *cv) { return &park_lk[(uintptr_t)cv * 0x9E3779B97F4A7C15ull >> 58]; }
+/* SleepConditionVariableSRW(cv, lk, ms, 0) on the park, but lk is not taken again (hos_park_sleep takes it once the
+   core is back); FALSE when ms passed without a wake. No wake is lost: the waiter is on the list before it lets lk go,
+   and a waker changes the state under lk and lets it go before it reads the list */
+static BOOL park_sleep(void *cv, SRWLOCK *lk, unsigned ms, int spun) {
+    Parked me = {NULL, GetCurrentThreadId(), PARK_SPIN};
+    void **at = &((PCONDITION_VARIABLE)cv)->Ptr;
+    SRWLOCK *s = park_stripe(cv);
+    AcquireSRWLockExclusive(s);
+    while (*at) at = &((Parked *)*at)->next;
+    __atomic_store_n(at, (void *)&me, __ATOMIC_RELEASE);   /* (the cv's word is read without the stripe lock: hos_park_wake) */
+    ReleaseSRWLockExclusive(s);
+    ReleaseSRWLockExclusive(lk);
+    /* (as RtlSleepConditionVariableSRW: no spin with one processor unparked; KUSER_SHARED_DATA's UnparkedProcessorCount
+       and CyclesPerYield) */
+    const int spins = spun || *(volatile USHORT *)0x7FFE036A <= 1 ? 0 : 10240 / (*(volatile USHORT *)0x7FFE02D6 | 1);
+    for (int i = 0; i < spins && __atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == PARK_SPIN; i++) _mm_pause();
+    LONG spin = PARK_SPIN;
+    int timed_out = 0;
+    if (__atomic_compare_exchange_n(&me.state, &spin, PARK_BLOCK, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) {
+        const int64_t end = ms == INFINITE ? 0 : hos_now_ns() + (int64_t)ms * 1000000;
+        int taken = 0;
+        while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) != PARK_WOKEN) {
+            LARGE_INTEGER rel, *to = NULL;
+            if (end && !taken) {
+                const int64_t left = end - hos_now_ns();
+                rel.QuadPart = -(left > 0 ? (left + 99) / 100 : 0);   /* (relative, 100 ns units) */
+                to = &rel;
+            }
+            if (park_wait(cv, to) != 0x102 /* STATUS_TIMEOUT */) continue;   /* (woken, or an alert meant for an earlier wait) */
+            AcquireSRWLockExclusive(s);
+            void **p = &((PCONDITION_VARIABLE)cv)->Ptr;
+            while (*p && *p != &me) p = &((Parked *)*p)->next;
+            const int found = *p != NULL;
+            if (found) __atomic_store_n(p, me.next, __ATOMIC_RELAXED);
+            ReleaseSRWLockExclusive(s);
+            if (found) {
+                timed_out = 1;
+                break;
+            }
+            taken = 1;   /* (a wake took it off the list as it timed out: the state comes next, then the alert) */
+        }
+    }
+    return !timed_out;
+}
+/* WakeConditionVariable (all: WakeAllConditionVariable) for a cv slept on with hos_park_sleep */
+void hos_park_wake(void *cv, int all) {
+    if (!park_on()) {
+        if (all) WakeAllConditionVariable((PCONDITION_VARIABLE)cv);
+        else WakeConditionVariable((PCONDITION_VARIABLE)cv);
+        return;
+    }
+    void **head = &((PCONDITION_VARIABLE)cv)->Ptr;
+    if (!__atomic_load_n(head, __ATOMIC_SEQ_CST)) return;   /* (nobody asleep: the caller let the object's lock go first) */
+    SRWLOCK *s = park_stripe(cv);
+    AcquireSRWLockExclusive(s);
+    Parked *w = (Parked *)*head;
+    if (w) __atomic_store_n(head, all ? NULL : w->next, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(s);
+    while (w) {   /* (off the list: only this wake reads them; each is the waiter's stack until its state is PARK_WOKEN) */
+        Parked *next = all ? (Parked *)w->next : NULL;
+        const DWORD tid = w->tid;
+        if (__atomic_exchange_n(&w->state, PARK_WOKEN, __ATOMIC_SEQ_CST) == PARK_BLOCK) park_alert((HANDLE)(uintptr_t)tid);
+        w = next;
+    }
+}
+/* hos_cv_sleep on the park (spun: the caller's own spin has just run and missed); the core is given up and taken
+   again as there. lk is taken once, after the core: hos_cv_sleep takes it as it wakes, lets it go for the core and takes
+   it again (on the branch this came from, a woken waiter's first take of the object's lock spun in
+   RtlAcquireSRWLockExclusive, 0.4 % of a core in a profile of the game) */
+int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
+    if (!park_on()) return hos_cv_sleep(cv, lk, ms);
+#ifdef TRACY_ENABLE
+    HT_WAIT(tz, "asleep");   /* (as hos_cv_sleep's) */
+#endif
+    const int away = hos_vcore_away();
+    const BOOL r = park_sleep(cv, (PSRWLOCK)lk, ms, spun);
+#ifdef TRACY_ENABLE
+    HT_ZONE_END(tz);
+#endif
+    if (away) hos_vcore_back();
+    AcquireSRWLockExclusive((PSRWLOCK)lk);
+    if (!r) SetLastError(ERROR_TIMEOUT);
+    return r;
+}
+#else
+void hos_park_wake(void *cv, int all) {
+    if (all) WakeAllConditionVariable((PCONDITION_VARIABLE)cv);
+    else WakeConditionVariable((PCONDITION_VARIABLE)cv);
+}
+int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
+    (void)spun;
+    return hos_cv_sleep(cv, lk, ms);
+}
+#endif

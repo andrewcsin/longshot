@@ -108,8 +108,8 @@ static void hos_chain_note(int kind, uint64_t key, uint64_t lr) { (void)kind, (v
 static int64_t now_ns = 1000000000, release_at;
 static int waits;
 static int64_t hos_now_ns(void) { return now_ns; }
-static int wait_until(Obj *o, int64_t deadline) {   /* (host/nn_os_sync.c's: 0 on timeout) */
-    CHECK(o->lk.held && deadline);
+static int wait_until(Obj *o, int64_t deadline, int park) {   /* (host/nn_os_sync.c's: 0 on timeout) */
+    CHECK(o->lk.held && deadline && park == 0);
     CHECK(++waits < 100000);
     const int64_t left = deadline - now_ns;
     if (left <= 0) return 0;
@@ -333,13 +333,17 @@ static int64_t hos_now_ns(void) { return now_ns; }
 static int sleeps;
 static unsigned slept_ms;
 static int hos_cv_sleep(void *cv, void *lk, unsigned ms) { (void)cv, (void)lk; sleeps++; slept_ms = ms; return 1; }
+static int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {   /* (the park's way: as the cv's, here) */
+    CHECK(spun == 0);
+    return hos_cv_sleep(cv, lk, ms);
+}
 
 @UNTIL@
 
 /* a finite wait of left ns: one sleep, of whole ms rounded up, never INFINITE */
 static unsigned finite(int64_t deadline) {
     sleeps = 0;
-    CHECK(wait_until(&(Obj){{0}, {0}}, deadline) == 1 && sleeps == 1);
+    CHECK(wait_until(&(Obj){{0}, {0}}, deadline, 0) == 1 && sleeps == 1);
     CHECK(slept_ms != INFINITE);
     return slept_ms;
 }
@@ -348,10 +352,10 @@ static int longest(unsigned ms) { return ms == 0x7FFFFFFF || ms == INFINITE - 1;
 int main(void) {
     Obj o = {{0}, {0}};
     /* 0: forever */
-    CHECK(wait_until(&o, 0) == 1 && sleeps == 1 && slept_ms == INFINITE);
+    CHECK(wait_until(&o, 0, -1) == 1 && sleeps == 1 && slept_ms == INFINITE);
     /* a deadline now or past: a timeout, no sleep */
     sleeps = 0;
-    CHECK(wait_until(&o, now_ns) == 0 && wait_until(&o, now_ns - 5) == 0 && sleeps == 0);
+    CHECK(wait_until(&o, now_ns, -1) == 0 && wait_until(&o, now_ns - 5, 0) == 0 && sleeps == 0);
     /* short waits round up to whole ms (never 0: a 0 ms sleep would spin) */
     CHECK(finite(now_ns + 1) == 1 && finite(now_ns + 1000000) == 1 && finite(now_ns + 1000001) == 2);
     CHECK(finite(now_ns + (int64_t)0x7FFFFFFE * 1000000) == 0x7FFFFFFE);
@@ -381,7 +385,7 @@ def main():
     for name, arg in SEMA_HLE.items():
         check(re.search(r"^HLE\(%s\) \{ RET\(sema_acquire_for\(obj\(ARG\(0\), K_SEMA\), %s\)\); \}$" % (name, re.escape(arg)), src, re.M),
               "%s is not the HLE's sema_acquire_for (left to the guest SDK, it never sees an HLE release)" % name)
-    wait = block(src, "static int wait_until(Obj *o, int64_t deadline) {")
+    wait = block(src, "static int wait_until(Obj *o, int64_t deadline, int park) {")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
     def build(tmp, name, fixture=FIXTURE, **changed):
@@ -430,8 +434,8 @@ def main():
                "an old-life waiter not passing its wake on while a hand-off is owed passes")
         broken("unstamped", "@RESERVE@", "cv->cv_owed_gen[cv->cv_owed] = cv->gen;", "cv->cv_owed_gen[cv->cv_owed] = 0;",
                "a reservation not stamped with its generation passes")
-        broken("wait-once", "@SEMA@", "while (s->sem <= 0 && wait_until(s, deadline) && hos_now_ns() < deadline) {}",
-               "if (s->sem <= 0) wait_until(s, deadline);", "a timed acquire that waits once passes")
+        broken("wait-once", "@SEMA@", "while (s->sem <= 0 && wait_until(s, deadline, 0) && hos_now_ns() < deadline) {}",
+               "if (s->sem <= 0) wait_until(s, deadline, 0);", "a timed acquire that waits once passes")
         broken("take-zero", "@SEMA@", "const int ok = s->sem > 0;", "const int ok = s->sem >= 0;",
                "a timed acquire taking a count of 0 passes")
         broken("no-take", "@SEMA@", "if (ok) __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);", "",

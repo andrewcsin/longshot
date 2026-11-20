@@ -221,6 +221,10 @@ void hos_chain_note(int kind, uint64_t key, uint64_t lr);
 #define HOS_CHAIN(kind, key) do { if (__builtin_expect(hos_chain_on, 0)) hos_chain_note((kind), (key), 0); } while (0)
 void hos_vcore_yield(void);
 int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVariableSRW (exclusive) for guest threads */
+/* hos_cv_sleep for a cv woken only with hos_park_wake (HOS_CV_PARK=1, hos_thread.c): no second spin when the caller has
+   just spun (spun) */
+int hos_park_sleep(void *cv, void *srw_lock, unsigned ms, int spun);
+void hos_park_wake(void *cv, int all);   /* WakeConditionVariable / WakeAllConditionVariable for those */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);
 uint64_t *hos_tls_slots(HosThread *t);                     /* nn::os TLS slot values */

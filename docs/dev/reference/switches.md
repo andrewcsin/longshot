@@ -279,6 +279,7 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `HOS_CORES=<1..8>` | The cores the game sees (6) |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |
+| `HOS_CV_PARK=1` | Experiment, off, Windows: the game's events, semaphores and message queues sleep on a park that blocks at once after their own spin (`NtWaitForAlertByThreadId`, `NtAlertThreadByThreadId`: `hos_park_sleep` in `host/hos_thread.c`) instead of on Windows' condition variable, which spins 10240 cycles more (about 2.5 us) before it blocks. Other sleeps (a full queue's put, every wait with `HOS_SPIN_US=0`) keep that spin; mutexes, condition variables, read-write locks and WaitAny stay on Windows' condition variable. Read once; set, the log says which way they sleep (`os: HOS_CV_PARK: ...`) |
 
 ### Movies
 

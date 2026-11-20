@@ -32,7 +32,8 @@ PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int c
          "@COUNT@": "static void cv_count_in(Obj *cv) {", "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
          "@LEAVE@": ("static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {",
                      "static int cv_leave(Obj *cv, Obj *m) {"), "@RESERVE@": "static void cv_reserve(Obj *cv) {",
-         "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline) {",
+         "@UNTIL@": ("static int wait_until(Obj *o, int64_t deadline, int park) {",
+                     "static int wait_until(Obj *o, int64_t deadline) {"),
          "@SAME@": "static int cv_same_life(Obj *cv, unsigned life) {",
          "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {", "@WAIT@": WAIT, "@TIMED@": TIMED}
 OPTIONAL = {"@COUNT@", "@SAME@"}   # (@COUNT@ absent before the waiters were counted in before cv->lk: the fixture
@@ -86,6 +87,8 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
     return pthread_cond_timedwait((pthread_cond_t *)cv, (pthread_mutex_t *)lk, &t) == 0;
 }
+/* (wait_until's way for the events, semaphores and queues; a condition variable's waits never take it) */
+static int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) { (void)spun; return hos_cv_sleep(cv, lk, ms); }
 typedef struct Obj {
     uint64_t key;
     SRWLOCK lk;

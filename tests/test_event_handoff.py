@@ -60,7 +60,7 @@ void WakeAllConditionVariable(std::condition_variable_any* cv) { ++wakes;
 void poke_multiwait(Obj*) {}
 int wake_lat_on() { return 0; }
 void wake_lat_note(int, int64_t) {}
-void spin_until_set(Obj*, volatile int*) {}
+int spin_until_set(Obj*, volatile int*) { return 0; }
 int64_t hos_now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void hos_cv_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms) {
     ++parked;
@@ -72,12 +72,16 @@ void hos_cv_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms) {
     else cv->wait_for(*m,std::chrono::milliseconds(ms));
     --parked;
 }
-int wait_until(Obj* e,int64_t deadline) {
+int wait_until(Obj* e,int64_t deadline,int park) {
+    (void)park;
     auto remaining=deadline-hos_now_ns();
     if (remaining<=0) return 0;
     hos_cv_sleep(&e->cv,&e->lk,(unsigned)((remaining+999999)/1000000));
     return 1;
 }
+// (the park, HOS_CV_PARK=1: host/hos_thread.c; its sleep and its wake of one or all are the condition variable's here)
+void hos_park_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms, int spun) { (void)spun; hos_cv_sleep(cv, m, ms); }
+void hos_park_wake(std::condition_variable_any* cv, int all) { if (all) WakeAllConditionVariable(cv); else WakeConditionVariable(cv); }
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL %s\n",#x); std::exit(1); } } while (0)
 """
     cases = r"""

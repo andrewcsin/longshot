@@ -73,6 +73,7 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     if (on_sleep) on_sleep();   /* (an untimed WaitAny: something gets signaled while it sleeps) */
     return 0;
 }
+static int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) { (void)spun; return hos_cv_sleep(cv, lk, ms); }
 static void hos_vcore_checkpoint(void) { if (lock_depth) sched_locked++; }
 static void hos_vcore_yield(void) { if (lock_depth) sched_locked++; }
 static int wake_lat_on(void) { return 1; }
@@ -95,8 +96,8 @@ static Obj *obj_nockpt(uint64_t key, int kind) {   /* (no checkpoint: not a sche
     objs[key].key = key; objs[key].kind = kind;
     return &objs[key];
 }
-static void spin_until_set(Obj *o, volatile int *flag) { (void)o; (void)flag; if (lock_depth) sched_locked++; }
-static int wait_until(Obj *o, int64_t deadline) { (void)o; (void)deadline; if (lock_depth) sched_locked++; return 0; }
+static int spin_until_set(Obj *o, volatile int *flag) { (void)o; (void)flag; if (lock_depth) sched_locked++; return 0; }
+static int wait_until(Obj *o, int64_t deadline, int park) { (void)o; (void)deadline; (void)park; if (lock_depth) sched_locked++; return 0; }
 typedef struct { uint64_t x[8]; } Ctx;
 #define ARG(i) (c->x[i])
 #define HLE(name) static void name(Ctx *c)
@@ -236,7 +237,7 @@ def main():
     # the fixture stubs obj_nockpt: everything it can reach in this file runs under mw_lock during WaitAny's scan, so no
     # function in that call graph may hold a virtual-core call, yield, sleep or wait. event_wait is run for real in the
     # fixture, whose stubs count spins, timed waits and vcore calls under the lock and fail on a sleep. Controls below)
-    sched = re.compile(r"\b(hos_vcore_\w+|vc_\w+|hos_cv_sleep|hos_sleep\w*|hos_thread_wait|hos_yield\w*|Sleep\w*|"
+    sched = re.compile(r"\b(hos_vcore_\w+|vc_\w+|hos_cv_sleep|hos_park_sleep|hos_sleep\w*|hos_thread_wait|hos_yield\w*|Sleep\w*|"
                        r"SwitchToThread|WaitFor\w+|WaitOnAddress|sched_yield|usleep|nanosleep|wait_until|spin_\w+)\s*\(")
 
     # (an allowlist, not a list of bad names: every call in wait_any's mw_lock region and in what it reaches must be to a
@@ -323,8 +324,8 @@ def main():
     unsafe = locked_regions_unsafe(source)
     if unsafe:
         raise SystemExit("FAIL: waits for a virtual core while holding a lock WaitAny's scan takes: " + ", ".join(unsafe))
-    for what, old, new in (("a checkpoint in event_signal holding e->lk", "        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable",
-                            "        hos_vcore_checkpoint();\n        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable"),
+    for what, old, new in (("a checkpoint in event_signal holding e->lk", "        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait",
+                            "        hos_vcore_checkpoint();\n        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait"),
                            ("an obj() lookup under table_lock", "static Obj *obj_lookup(uint64_t key, int kind) {",
                             "static Obj *obj_lookup(uint64_t key, int kind) { AcquireSRWLockShared(&table_lock); obj(1, 2); ReleaseSRWLockShared(&table_lock);")):
         if old not in source:

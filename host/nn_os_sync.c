@@ -382,14 +382,22 @@ static void drop(uint64_t key) {
     ReleaseSRWLockExclusive(&table_lock);
 }
 
-/* Wait on o->cv until `deadline` (ns, 0 = forever). Returns 0 on timeout. */
-static int wait_until(Obj *o, int64_t deadline) {
-    if (!deadline) return hos_cv_sleep(&o->cv, &o->lk, INFINITE), 1;
+/* Wait on o->cv until `deadline` (ns, 0 = forever). Returns 0 on timeout. park: < 0 a Windows condition variable (a
+   guest condition variable's); else o's cv is a park (events, semaphores, message queues: hos_park_sleep), 1 when the
+   caller has just spun for it (spin_until_set) */
+static int wait_until(Obj *o, int64_t deadline, int park) {
+    if (!deadline) {
+        if (park < 0) hos_cv_sleep(&o->cv, &o->lk, INFINITE);
+        else hos_park_sleep(&o->cv, &o->lk, INFINITE, park);
+        return 1;
+    }
     int64_t left = deadline - hos_now_ns();
     if (left <= 0) return 0;
     /* (in steps of at most ~49 days: 0xFFFFFFFF ms is INFINITE; callers wait again until the deadline) */
     const uint64_t ms = ((uint64_t)left + 999999) / 1000000;
-    hos_cv_sleep(&o->cv, &o->lk, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms);
+    const DWORD step = ms >= INFINITE ? INFINITE - 1 : (DWORD)ms;
+    if (park < 0) hos_cv_sleep(&o->cv, &o->lk, step);
+    else hos_park_sleep(&o->cv, &o->lk, step, park);
     return 1;
 }
 
@@ -489,21 +497,25 @@ static void spin_end(Obj *o, int misses, int ok) {
     if (ok) __atomic_store_n(&o->spin_misses, 0, __ATOMIC_RELAXED);
     else if (misses < 4) __atomic_store_n(&o->spin_misses, misses + 1, __ATOMIC_RELAXED);
 }
-static void spin_until_set(Obj *o, volatile int *flag) {
+/* 1 when the sleep after it need not spin again (hos_park_sleep): it spun and the flag stayed down, or it left out a
+   spin on an object whose spins keep missing (spin_begin), where a shorter one would miss too. 0 with the spin off
+   (hos_spin_ns() 0): the sleep's own spin is then the only one, as before */
+static int spin_until_set(Obj *o, volatile int *flag) {
     int misses;
-    if (__atomic_load_n(flag, __ATOMIC_RELAXED) > 0 || !spin_begin(o, &misses)) return;
+    if (__atomic_load_n(flag, __ATOMIC_RELAXED) > 0) return 0;
+    if (!spin_begin(o, &misses)) return hos_spin_ns() > 0;
     const int64_t end = hos_now_ns() + hos_spin_ns();
     for (;;) {
         for (int i = 0; i < 16; i++) {
             if (__atomic_load_n(flag, __ATOMIC_RELAXED) > 0) {
                 spin_end(o, misses, 1);
-                return;
+                return 0;
             }
             _mm_pause();
         }
         if (hos_now_ns() >= end) {
             spin_end(o, misses, 0);
-            return;
+            return 1;
         }
     }
 }
@@ -526,7 +538,7 @@ static void spin_until_free(Obj *o) {
     }
 }
 #else
-static void spin_until_set(Obj *o, volatile int *flag) { (void)o; (void)flag; }
+static int spin_until_set(Obj *o, volatile int *flag) { (void)o; (void)flag; return 0; }
 static void spin_until_free(Obj *o) { (void)o; }
 #endif
 
@@ -885,9 +897,9 @@ static void event_signal(Obj *e) {
         AcquireSRWLockExclusive(&e->lk);
         /* hos_cv_sleep reacquires a guest core before checking readiness. If
            several workers wait, the host may pick one pinned to a busy core.
-           Let the eligible workers compete; the auto-clear CAS awards one. */
-        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable(&e->cv);
-        else WakeAllConditionVariable(&e->cv);
+           Let the eligible workers compete; the auto-clear CAS awards one.
+           (HOS_CV_PARK=1: the sleepers are on the park, hos_park_wake) */
+        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait, __ATOMIC_RELAXED) != 1);
         ReleaseSRWLockExclusive(&e->lk);
     }
     poke_multiwait(e);
@@ -947,7 +959,7 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
     HT_GUEST_TEXT(tz, e->key);
 #endif
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, e->key, 0);
-    spin_until_set(e, &e->signaled);
+    const int missed = spin_until_set(e, &e->signaled);
     int got = event_peek(e), slept = 0;
     int64_t signaled_at = 0;
     if (!got) {
@@ -955,9 +967,9 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
         while (!(got = event_peek(e))) {
             if (timeout_ns > 0) {
-                if (!wait_until(e, deadline)) break;
+                if (!wait_until(e, deadline, missed && !slept)) break;
             } else {
-                hos_cv_sleep(&e->cv, &e->lk, INFINITE);
+                hos_park_sleep(&e->cv, &e->lk, INFINITE, missed && !slept);
             }
             slept = 1;
         }
@@ -1175,9 +1187,12 @@ static void sema_acquire(Obj *s) {
     HT_GUEST_TEXT(tz, s->key);
 #endif
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, s->key, 0);
-    spin_until_set(s, &s->sem);
+    int missed = spin_until_set(s, &s->sem);
     AcquireSRWLockExclusive(&s->lk);
-    while (s->sem <= 0) hos_cv_sleep(&s->cv, &s->lk, INFINITE);
+    while (s->sem <= 0) {
+        hos_park_sleep(&s->cv, &s->lk, INFINITE, missed);
+        missed = 0;
+    }
     __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&s->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, s->key, 0);
@@ -1193,7 +1208,7 @@ static void sema_release(Obj *s, int n) {
     const int limit = s->sem_max ? s->sem_max : INT32_MAX;
     __atomic_store_n(&s->sem, next > limit ? limit : (int)next, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&s->lk);
-    WakeAllConditionVariable(&s->cv);
+    hos_park_wake(&s->cv, 1);
     poke_multiwait(s);
 }
 /* an acquire that waits at most ns (<= 0: does not wait); whether it got one */
@@ -1203,7 +1218,7 @@ static int sema_acquire_for(Obj *s, int64_t ns) {
     const int chain = ns > 0 && hos_chain_on && __atomic_load_n(&s->sem, __ATOMIC_RELAXED) <= 0;
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, s->key, 0);
     AcquireSRWLockExclusive(&s->lk);
-    while (s->sem <= 0 && wait_until(s, deadline) && hos_now_ns() < deadline) {}
+    while (s->sem <= 0 && wait_until(s, deadline, 0) && hos_now_ns() < deadline) {}
     const int ok = s->sem > 0;
     if (ok) __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);   /* (as sema_acquire: read without lk by spins, WaitAny) */
     ReleaseSRWLockExclusive(&s->lk);
@@ -1254,7 +1269,7 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     AcquireSRWLockExclusive(&q->lk);
     while (q->qlen == q->qcap) {
         if (try_only) { ReleaseSRWLockExclusive(&q->lk); return 0; }
-        hos_cv_sleep(&q->cv, &q->lk, INFINITE);
+        hos_park_sleep(&q->cv, &q->lk, INFINITE, 0);
     }
     if (jam) {
         q->qhead = (q->qhead + q->qcap - 1) % q->qcap;
@@ -1265,7 +1280,7 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     __atomic_store_n(&q->qlen, q->qlen + 1, __ATOMIC_RELEASE);
     if (wake_lat_on()) q->sig_ns = hos_now_ns();
     ReleaseSRWLockExclusive(&q->lk);
-    WakeAllConditionVariable(&q->cv);
+    hos_park_wake(&q->cv, 1);
     poke_multiwait(q);
     return 1;
 }
@@ -1283,19 +1298,19 @@ static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, i
     HT_GUEST_TEXT(tz, q->key);
 #endif
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, q->key, 0);
-    if (timeout_ns != 0) spin_until_set(q, &q->qlen);
+    const int missed = timeout_ns != 0 && spin_until_set(q, &q->qlen);
     int slept = 0;
     AcquireSRWLockExclusive(&q->lk);
     const int spun = !was_set && q->qlen;
     while (!q->qlen) {
-        if (timeout_ns == 0 || (timeout_ns > 0 && !wait_until(q, deadline))) {
+        if (timeout_ns == 0 || (timeout_ns > 0 && !wait_until(q, deadline, missed && !slept))) {
             ReleaseSRWLockExclusive(&q->lk);
             if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
             return 0;
         }
         if (timeout_ns < 0) {
             if (observe_idle) nvn_detached_present_wait(&q->qlen, &q->lk, &q->life);
-            hos_cv_sleep(&q->cv, &q->lk, INFINITE);
+            hos_park_sleep(&q->cv, &q->lk, INFINITE, missed && !slept);
             if (observe_idle) nvn_detached_present_wait(NULL, NULL, NULL);
         }
         slept = 1;
@@ -1310,7 +1325,7 @@ static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, i
     ReleaseSRWLockExclusive(&q->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
     if (take) {
-        WakeAllConditionVariable(&q->cv);
+        hos_park_wake(&q->cv, 1);
         poke_multiwait(q);
     }
     return 1;
@@ -1592,7 +1607,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
 #endif
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
     while (cv->gen == gen && cv_same_life(cv, life)) {   /* (an earlier life's waiter: as in WaitConditionVariable) */
-        if (!wait_until(cv, deadline) || hos_now_ns() >= deadline) { signaled = cv->gen != gen; break; }
+        if (!wait_until(cv, deadline, -1) || hos_now_ns() >= deadline) { signaled = cv->gen != gen; break; }
     }
     const int owed = cv_leave(cv, m, gen, life);
     ReleaseSRWLockExclusive(&cv->lk);

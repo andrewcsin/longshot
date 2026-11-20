@@ -1390,8 +1390,11 @@ void reset_control(int i) {
         int code = host->binding_default(HOS_BIND_PAD, b, 0);
         for (int f = 0; f < 4; f++)
             if (b == kFaceButtons[f] && opts.pad_layout >= 1 && opts.pad_layout <= 2) code = kPresetFace[opts.pad_layout][f];
+        // (its own Input 2 first let go when it is the default; then, as hos_bind refuses to take a button's only input,
+        // Input 2 is let go only once Input 1 is the default: the row never left with no gamepad input)
+        if (host->binding(HOS_BIND_PAD, b, 1) == code) host->bind(HOS_BIND_PAD, b, 1, -1);
         host->bind(HOS_BIND_PAD, b, 0, code);
-        host->bind(HOS_BIND_PAD, b, 1, -1);
+        if (host->binding(HOS_BIND_PAD, b, 0) == code) host->bind(HOS_BIND_PAD, b, 1, -1);
     }
     for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, b, k, host->binding_default(HOS_BIND_KEY, b, k));
     if (b < HOS_SW_N) opts.hold_toggle &= ~(1 << b);

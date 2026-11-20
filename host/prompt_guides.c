@@ -879,6 +879,7 @@ static void strips(const Page *pg, PgLayout *out, int game) {
 
 static void add_box(PgLayout *l, float x0, float y0, float x1, float y1, int rows) {
     if (l->nbox < PG_SEGS) l->box_rows[l->nbox] = rows, l->box[l->nbox++] = (PgBox){x0, y0, x1, y1};
+    else l->conflicts++;   /* (no room: a piece not drawn, counted so the page is not taken for whole) */
 }
 
 /* ---- the maze: a line round everything else, on a grid, when the shapes above will not do ---- */
@@ -1115,18 +1116,22 @@ static int maze(const Page *pg, const Cluster *k, const Path *laid, int nlaid, c
         int chain[MW + MH + 4096], n = 0;
         for (int st = goal; st >= 0 && n < (int)(sizeof chain / sizeof *chain); st = from[st]) chain[n++] = st;
         Path p = {0};
+        int cut = 0;   /* (more corners than a line keeps: no line, never one cut short) */
         for (int i = n - 1; i >= 0; i--) {   /* (the corners only) */
             const int st = chain[i], cell = st / NS;
             const float x = (cell % MW + 0.5f) * MG, y = (cell / MW + 0.5f) * MG;
             const int last = i == 0, turn = !last && chain[i - 1] % NS / (RUN + 1) != st % NS / (RUN + 1);
             if (i == n - 1 || last || turn) {
-                if (p.npts >= PG_PTS) break;
+                if (p.npts >= PG_PTS) {
+                    cut = 1;
+                    break;
+                }
                 p.pts[p.npts][0] = x, p.pts[p.npts][1] = y, p.npts++;
             }
         }
         /* the ends exact: out of the bar, onto the end */
         const End *en = &ends[goal_end];
-        if (p.npts >= 2) {
+        if (p.npts >= 2 && !cut) {
             p.pts[0][0] = x0;
             float ex = en->x, ey = en->y;
             const int side_end = en->kind == 0 || en->kind == 3;

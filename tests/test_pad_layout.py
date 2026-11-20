@@ -6,7 +6,8 @@ asked for South while B still had it: B then moved to East and A stayed unbound,
 is now asked again while a face button is not the preset's, and the row takes its value from detect_pad_layout, so a
 preset that cannot be had (South the only input of a button outside the four) shows Custom. The Switch 2 Pro preset gives
 every button the pad's own input.
-A row's Reset (reset_control) puts that row alone back: Input 1 the preset's, no Input 2, its default keys, no hold-to-toggle;
+A row's Reset (reset_control) puts that row alone back: Input 1 the preset's, no Input 2, its default keys, no hold-to-toggle
+(its default taken from its own Input 2 too; when it is another button's only input, the row keeps its Input 2);
 an input it takes back from another button gives that one the row's input before, so none is on two buttons.
 The menu's apply_pad_layout, detect_pad_layout and reset_control are compiled with host/nn_hid.c's real binding table as the host.
 python -I -B tests/test_pad_layout.py   (needs a C and a C++ compiler)
@@ -190,6 +191,23 @@ int main() {
     CHECK(opts.pad_layout == 4);
     reset_control(row(HOS_SW_A));
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == HOS_PAD_EAST);
+    // A with no Input 1 and its default as Input 2: that one back as Input 1
+    defaults();
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, HOS_PAD_WEST);
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_EAST);
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, -1);
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == -1 && hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == HOS_PAD_EAST);
+    reset_control(row(HOS_SW_A));
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == HOS_PAD_EAST && hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == -1);
+    // A with no Input 1, its default now another button's only input: not taken (hos_bind), so A keeps its Input 2
+    defaults();
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, -1);
+    hos_bind(HOS_BIND_PAD, HOS_SW_L, 0, HOS_PAD_EAST);
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_L, 0) == HOS_PAD_EAST && hos_binding(HOS_BIND_PAD, HOS_SW_L, 1) == -1);
+    reset_control(row(HOS_SW_A));
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == HOS_PAD_RPADDLE1 && hos_binding(HOS_BIND_PAD, HOS_SW_L, 0) == HOS_PAD_EAST);
     // keys only (Walk): its key back; an ocarina note row: unset again (no gamepad input, no key)
     defaults();
     hos_bind(HOS_BIND_KEY, HOS_KEY_WALK, 0, 'P');

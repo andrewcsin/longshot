@@ -647,7 +647,7 @@ static struct {
 
 /* a page laid out: its textures (NULL: cleared), the label each pane shows, and the layout's values */
 typedef struct {
-    uint64_t key;
+    uint64_t key, made;            /* (made: in the order made, 1 the first) */
     uint8_t *bc4[GUIDE_TEX];
     int used, ok;                  /* (ok 0: kept as the game's page, e.g. a page the panes cannot take) */
     int8_t shows[HOS_SW_N];        /* (pane -> the row whose label it shows) */
@@ -827,7 +827,8 @@ static int guide_assign(const PgLayout *l, int8_t shows[HOS_SW_N], uint8_t hide[
     return 1;
 }
 
-/* the page for this face and these controls, laid out, drawn and encoded (guide_kept: the oldest not in use goes) */
+/* the page for this face and these controls, laid out, drawn and encoded (guide_kept: the oldest not in use goes, its slot
+   taken in place: a page in use keeps its index, guide_find's) */
 static void guide_make(int face, const int *bind) {
     PgLayout *l = (PgLayout *)malloc(sizeof *l);
     uint8_t *img = (uint8_t *)malloc((size_t)PG_W * PG_H);
@@ -864,16 +865,17 @@ static void guide_make(int face, const int *bind) {
                 (hos_now_ns() - t0) / 1e6, l->conflicts, l->nhop);
     }
     k.ok = ok;
+    static uint64_t made;
     AcquireSRWLockExclusive(&guide_lock);
     int slot = -1;
     for (int i = 0; i < GUIDE_KEPT && slot < 0; i++)
         if (!guide_kept[i].key) slot = i;
-    for (int i = 0; i < GUIDE_KEPT && slot < 0; i++)
-        if (!guide_kept[i].used) slot = i;   /* (in the order made: the first is the oldest kept) */
+    for (int i = 0; i < GUIDE_KEPT && !(slot >= 0 && !guide_kept[slot].key); i++)
+        if (!guide_kept[i].used && (slot < 0 || guide_kept[i].made < guide_kept[slot].made)) slot = i;
     if (slot >= 0) {
         for (int t = 0; t < GUIDE_TEX; t++) free(guide_kept[slot].bc4[t]);
-        for (int i = slot; i + 1 < GUIDE_KEPT; i++) guide_kept[i] = guide_kept[i + 1];   /* (the newest last) */
-        guide_kept[GUIDE_KEPT - 1] = k;
+        k.made = ++made;
+        guide_kept[slot] = k;
     } else {
         for (int t = 0; t < GUIDE_TEX; t++) free(k.bc4[t]);
     }
@@ -907,10 +909,11 @@ static void guide_done(int at) {
 }
 
 /* (the live writes) whether the page for this face and these controls is there to write; if not, it is made on a thread of
-   its own (one at a time), and asked for again at the next look */
+   its own (one at a time), and asked for again at the next look. Never waits for a page being made (the game's controller
+   read calls it): not ready then */
 static int guide_ready(const char *dir, int face, const int *bind) {
     if (guide_game(face, bind)) return 1;
-    AcquireSRWLockExclusive(&guide_build);
+    if (guide_working || !TryAcquireSRWLockExclusive(&guide_build)) return 0;
     const int files = guide_files(dir, face);
     ReleaseSRWLockExclusive(&guide_build);
     if (!files) return 1;
@@ -1057,11 +1060,12 @@ static uint64_t touched_span(uint64_t a, uint64_t hi, uint64_t *end) {
     return a;
 }
 
-static uint64_t msg_entry(uint64_t lo, uint64_t hi, const char *label) {
+static uint64_t msg_entry(uint64_t lo, uint64_t hi, const char *label, uint64_t near) {
     uint8_t pat[100];
     const size_t n = strlen(label) + 1;
     pat[0] = (uint8_t)(n - 1);
     memcpy(pat + 1, label, n - 1);
+    uint64_t best = 0;
     for (uint64_t a = lo & ~(uint64_t)4095, e; a < hi; a = e) {
         a = touched_span(a, hi, &e);
         if (a >= hi) break;
@@ -1069,9 +1073,13 @@ static uint64_t msg_entry(uint64_t lo, uint64_t hi, const char *label) {
         const uint8_t *q = (const uint8_t *)hos_guest_range(a, len);
         if (!q || len < n + 4) continue;
         for (const uint8_t *p = q; (p = (const uint8_t *)memchr(p, pat[0], (size_t)(len - n - 4 - (p - q)) + 1)) != NULL; p++)
-            if (!memcmp(p, pat, n)) return a + (uint64_t)(p - q) + n;
+            if (!memcmp(p, pat, n)) {
+                const uint64_t at = a + (uint64_t)(p - q) + n;
+                if (!near) return at;
+                if (!best || (at > near ? at - near : near - at) < (best > near ? best - near : near - best)) best = at;
+            }
     }
-    return 0;
+    return best;
 }
 
 static DWORD WINAPI msg_main(LPVOID arg) {
@@ -1080,12 +1088,13 @@ static DWORD WINAPI msg_main(LPVOID arg) {
     int n = hos_regions(regions, 4096);
     if (n > 4096) n = 4096;
     uint64_t first = 0;
-    for (int i = 0; i < n && !first; i++) first = msg_entry(regions[i][0], regions[i][1], gd.label[0][0]);
+    for (int i = 0; i < n && !first; i++) first = msg_entry(regions[i][0], regions[i][1], gd.label[0][0], 0);
     int ok = first != 0;
-    for (int r = 0; ok && r < HOS_SW_N; r++)   /* (the others: the same table, near it) */
+    for (int r = 0; ok && r < HOS_SW_N; r++)   /* (the others: the same table, near it; the closest of a name, not another
+                                                  file's label of that name, "Jump") */
         for (int k = 0; ok && k < 2; k++) {
             const uint64_t lo = first > (256u << 10) ? first - (256u << 10) : 0;
-            const uint64_t at = r || k ? msg_entry(lo, first + (256u << 10), gd.label[r][k]) : first;
+            const uint64_t at = r || k ? msg_entry(lo, first + (256u << 10), gd.label[r][k], first) : first;
             const uint32_t *q = at ? (const uint32_t *)hos_guest_range(at, 4) : NULL;
             ok = q != NULL && *q < 4096;
             if (ok) msg.at[r][k] = at, msg.own[r][k] = *q;
@@ -1151,6 +1160,8 @@ static int build_textures(char *out, size_t cap) {
     Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns, &cap_runs);
     guide_runs(dir, face, texture_bind(face, bind, own), &runs, &nruns, &cap_runs, &page);
     h = fnv(h, &gd.h_file, sizeof gd.h_file);
+    for (int t = 0; page >= 0 && t < GUIDE_TEX; t++)   /* (the page's lines as drawn: a new solver or guide.bin, a new key) */
+        h = fnv(h, guide_kept[page].bc4[t] ? guide_kept[page].bc4[t] : gd.zeros, gd.size[t]);
     snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
@@ -1303,6 +1314,7 @@ static struct {
 static int live_face_now = -1, live_bind_now[BINDS];
 static int part_face[PARTS], part_bind[PARTS][BINDS];
 static int served_face[PARTS], served_bind[PARTS][BINDS];   /* (each part's file as served: what the game loads again) */
+static int page_face = -1, page_bind[BINDS];   /* (the System page the layouts' panes show: served, or written live) */
 static void live_start(int face, const int *bind) {   /* (the first file served: the start's) */
     if (live_face_now >= 0) return;
     memcpy(live_bind_now, bind, sizeof live_bind_now);
@@ -1312,6 +1324,7 @@ static void part_served(int p, int face, const int *bind) {   /* (its file writt
     served_face[p] = part_face[p] = face;
     memcpy(served_bind[p], bind, sizeof served_bind[p]);
     memcpy(part_bind[p], bind, sizeof part_bind[p]);
+    if (p == PART_LAYOUTS) page_face = face, memcpy(page_bind, bind, sizeof page_bind);
     live_start(face, bind);
 }
 
@@ -1804,14 +1817,14 @@ void hos_prompts_live(void) {
             if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows)) && (p == PART_FONT || page_ready)) {
                 if (ready < 0) ready = setup(dir, sizeof dir, &start);
                 if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
-                if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);
+                if (ready && p == PART_LAYOUTS && live_layouts(dir, face, bind)) page_face = face, memcpy(page_bind, bind, sizeof page_bind);
                 if (ready && p == PART_FONT) live_font(dir, face);
                 part_face[p] = face;   /* (also when it failed: not tried again until the next change) */
                 memcpy(part_bind[p], bind, sizeof part_bind[p]);
             }
             if (p == PART_TEXTURES) ReleaseSRWLockExclusive(&tex_lock);
         }
-        if (page_ready) guide_texts(face, texture_bind(face, bind, own));
+        if (page_ready && page_face >= 0) guide_texts(page_face, texture_bind(page_face, page_bind, own));   /* (as its panes are) */
     }
     InterlockedExchange(&busy, 0);
 }
@@ -1987,12 +2000,24 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
         for (int i = 3; i >= 0; i--) shift[i] = shift[i + 1] - extra[i];   /* (an icon is drawn from its pane's left) */
         shift[5] = shift[0];   /* (the text with the first icon) */
         /* the System page's labels: a side's text off its icon by the widest extra of the icons that side shows, and a
-           little more (the label's part is one a side, the icon centred in its box: its extra half each way) */
-        for (int b = 0; b < HOS_SW_N; b++) {
-            const int side = b == HOS_SW_UP || b == HOS_SW_DOWN ? -1 : b == HOS_SW_A || b == HOS_SW_B || b == HOS_SW_X ||
-                             b == HOS_SW_Y || b == HOS_SW_R || b == HOS_SW_ZR || b == HOS_SW_PLUS || b == HOS_SW_RS;
-            if (side < 0) continue;
-            const int p = label_icon(face, b, bind);
+           little more (the label's part is one a side, the icon centred in its box: its extra half each way). A side's
+           panes (each of its button's side) show the labels the page gives them (shows), a label not shown none */
+        int8_t shows[HOS_SW_N];
+        uint8_t hidden[GUIDE_PANES] = {0};
+        for (int q = 0; q < HOS_SW_N; q++) shows[q] = (int8_t)q;
+        {
+            int own[HOS_SW_N];
+            const int *tb = texture_bind(face, bind, own);
+            const int at = guide_game(face, tb) ? -1 : guide_find(guide_key(face, tb));
+            if (at >= 0 && guide_kept[at].ok)
+                memcpy(shows, guide_kept[at].shows, sizeof shows), memcpy(hidden, guide_kept[at].hidden, sizeof hidden);
+            guide_done(at);
+        }
+        for (int q = 0; q < HOS_SW_N; q++) {
+            const int side = q == HOS_SW_UP || q == HOS_SW_DOWN ? -1 : q == HOS_SW_A || q == HOS_SW_B || q == HOS_SW_X ||
+                             q == HOS_SW_Y || q == HOS_SW_R || q == HOS_SW_ZR || q == HOS_SW_PLUS || q == HOS_SW_RS;
+            if (side < 0 || hidden[q]) continue;
+            const int b = shows[q], p = label_icon(face, b, bind);
             float e = 0;
             if (p >= 0 && (uint32_t)p < npads && panes_at <= (size_t)hn) memcpy(&e, hint + 8 + 4 * p, 4);
             if (e > 0) e += LABEL_GAP;

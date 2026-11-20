@@ -5,7 +5,7 @@ what the actor service and the damage rules built on that do. For contributors; 
 [Actors](../../modding/actors.md) and [Rules](../../modding/rules.md). This is the research behind the Modding API plan's M7 pieces
 for data rules and actors (the spec's 8.2, 9.3 and 18, the enemy editor), done as [items.md](items.md) was for items:
 read from the game's code and lifted C on a PC that has the dump, and from Longshot's own code that already touches
-actors (the Debug tab's Damage taken and heart protection, Link's update). **Nothing here has been run in the game**;
+actors (the Debug tab's Damage taken and heart protection, Link's update). **In the game, only the feature tests' first runs have run it** ([game tests](../game-tests.md)); spawning, attaching and answers not yet;
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
 The code: `host/game/rules.c`, `host/game/actors.c`, `host/game/spawn.c`, `host/game/attach.c` and
@@ -156,11 +156,15 @@ players' bodies this way, proven in two-game runs). The steps the paragraph abov
   pause) or an event plays (EventMgr `+104`): nothing asked, taken, placed or removed. Active otherwise.
 - **Parity (gate 5)**: with no slot in use Link's update reads one word and returns, and the acquire phase one more.
 
-The script API (`host/modapi/spawn.c`) keeps each mod's spawns: its Promise settled with the actor service's key once
-the list has the actor (found by its address; the service is watched while a key is wanted), null when the slot ends
-first; `remove` of the mod's own only; everything a mod spawned removed when it stops or reloads; 16 a mod at once, 8
-calls a second, 64 slots in all. In a co-op room (`modrt_coop_room`, 0 until co-op lands) `spawn_route` refuses with
-NotAvailableError: the one place where a spawn becomes a shared-world event of co-op's when #68 lands.
+The script API (`host/modapi/spawn.c`) keeps each mod's spawns. It checks at the call: the type is the game's name of
+an actor file (1 to 63 letters, digits and `_`) or `:id` for the mod's own content actor, the position within 1e6 m,
+the angles within 3,600 degrees. The Promise settles with the actor service's key once the list has the actor (found by
+its address; the service is watched while a key is wanted), and with null when the slot ends first, when the made actor
+is not listed within 120 frames (it is removed), or at the next frame when the call came outside play (the title, a
+load). `remove` takes the mod's own only; everything a mod spawned is removed when it stops or reloads. The limits: 16
+a mod at once and 8 calls in 60 frames (each a `LimitError`), 64 slots for every mod together. In a co-op room
+(`modrt_coop_room`, 0 until co-op lands) `spawn_route` refuses with NotAvailableError: the one place where a spawn
+becomes a shared-world event of co-op's when #68 lands.
 `OneShotGenericDeleteThisActor` (`f_80c906f0`'s execute) is not used: `f_800c6490` is #68's.
 
 ### Writes to actors
@@ -417,7 +421,8 @@ its components where they were) answers the mod's value, every other the game's.
 game's threads ([the worker-outcome rule](hooks.md#who-may-change-the-outcome)): the script API (`host/modapi/attach.c`)
 calls each hook at the frame's serial point, after the writes to actors, once for each listed actor its filter
 matches (the first 32), with a budget of its own (1 ms a call), and the true or false it returns goes into the query's
-table (the first mod in load order that answers for an actor wins), published for the next frame. Each query read:
+table (the first mod in load order that answers for an actor wins), published for the next frame. A mod holds at most 8
+answer hooks, every mod together 64, and a query's table at most 256 actors. Each query read:
 
 | Query | Main function | Its answer, and the site |
 |---|---|---|

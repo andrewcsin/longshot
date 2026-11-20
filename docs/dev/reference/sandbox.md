@@ -8,8 +8,11 @@ send anything anywhere. Why, and what it is for: the Modding API spec, section 1
 [the architecture page](architecture.md#the-process-sandbox).
 
 **When it is on** (decided for now, pending the owner, so that a game with no mods starts nothing new, spec gate 16.5):
-only while a **script mod** is on, a mod whose `mod.json` names a `runtime`. A game with no mods, or with mods made of
-files alone (textures, ExeFS patches, cheats), runs as before: unconfined, and with no broker process.
+only while a **script mod** is on, a mod in the mods folder whose `mod.json` names a `runtime` (`script_mod_on` in
+`host/sandbox_linux.c` and `host/sandbox_windows.c`, which read `mods.json` for its switch). A game with no mods, or with
+mods made of files alone (textures, ExeFS patches, cheats), runs as before: unconfined, and with no broker process. The
+system mods in the game folder's `system_mods/` do not count: the Discord status runs in every game
+([system mods](../../modding/system-mods.md)) and does not confine one by itself.
 
 
 ## Turning it on or off
@@ -121,9 +124,8 @@ malformed frame, an empty one or two descriptors loses its channel (`host/broker
 crash window have both gone. A restart from the Insert menu hands the same broker to the new run, which is confined
 already and is not confined a second time.
 
-Mods' network access (`net`, spec 9.4) goes through the broker too, on a channel of its own (`BROKER_NET_CHANNEL`),
-on Linux and on Windows. Co-op does not exist yet; its sockets will live here too. The updater is the launcher's, which
-is not confined.
+The mods' channel (`BROKER_NET_CHANNEL`) is the same on Linux and on Windows. Co-op does not exist yet; its sockets will
+live here too. The updater is the launcher's, which is not confined.
 
 - **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
   file to the broker (`MkwVkHost.broker_perf_send`), which posts it with the system's curl to the stamp's `perf_reports=`

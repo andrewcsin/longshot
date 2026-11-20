@@ -3,9 +3,11 @@
 Longshot's own changes to the game's code, and later the mods', are **hook sites**: places in the game's functions,
 listed as data in one table per game build, that the lift finds by their instructions and hooks while it writes the C.
 This replaced the exact-text patches over the lifted C in `nx2/oot_patches.py`, one feature at a time (the Modding API
-plan's M2; the spec's sections 4 and 8). No edit that looks for its place inside one function is left there: the last,
-the preload manager's choice of a neighbouring map (`preload.choice`, a `before` site), moved on 2026-11-20. What is left
-is the output size's eight edits, exact texts looked for in each whole file ([Not yet](#not-yet)).
+plan's M2; the spec's sections 4 and 8). One edit inside a function is left there: the gameplay HUD's wrapper of a
+menu screen's update (#1855), which runs code around the function's whole body, a form the table does not
+have yet. The last other one, the preload manager's choice of a neighbouring map (`preload.choice`, a `before` site),
+moved on 2026-11-20. Beside it are the output size's eight edits, exact texts looked for in each whole file
+([Not yet](#not-yet)).
 
 | What | Where |
 |---|---|
@@ -417,8 +419,9 @@ game ships it; files that stop a site only together still stop the lift, whose m
   threads report under a small lock, and hand it over at the next acquire phase, where `items.checked` and
   `items.granted` fire: [items.md](items.md)). A general queue for any site comes with the hook namespaces. The services
   still take their sites as owners (`hos_site_set`); one that only listens can subscribe instead.
-- The unsafe tier's `longshot-mod sites port` (re-finding a mod's sites in a newer build), a packaged mod's `sites.toml`,
-  and several listeners a site ([above](#a-mods-own-sites-the-unsafe-tier) has what is built).
+- A form that runs code around a function's whole body, every way out included: the gameplay HUD's wrapper of
+  a menu screen's update stays a text patch in `nx2/oot_patches.py` until there is one (the `menu.update` entry site's hook is
+  spliced in before it, so it runs inside the wrapper's scope).
 - C after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).

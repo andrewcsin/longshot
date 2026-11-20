@@ -2,15 +2,16 @@
 
 `longshot/game`'s `mapLoading`, `mapLoaded`, `saveWriting` and `flagChanged` ([for authors](../../modding/game-events.md)),
 and the `textShown` filter that is not built yet. The game's side is one service, `host/game/watch.c` (`watch.h`); the
-script runtime's, `host/modapi/game_events.c`. Checked without a game by `tests/test_game_watch.py` (the service over
+script runtime's, `host/modapi/game_events.c`. The `paused` event is fired there too, from the game's pause manager:
+[camera.md](camera.md) has it. Checked without a game by `tests/test_game_watch.py` (the service over
 made-up guest memory, `tests/game_watch_test.c`) and `tests/test_modrt.py` (`check_moments`: the runtime over a
 scripted service).
 
 ## How they are seen
 
-None of the three is a hook on the moment itself. Each is **polled at the acquire phase** (the main thread, once a game
-frame, `host/game/phases.h`), after `dev.reloading`: `modrt_game_events_frame` in `host/modapi/loader.c`'s
-`on_update`.
+None of the four is a hook on the moment itself. Each is **polled at the acquire phase** (the main thread, once a game
+frame, `host/game/phases.h`), after `dev.reloading` and `lifecycle.stopping`: `modrt_game_events_frame` in
+`host/modapi/loader.c`'s `on_update`.
 
 | Event | What is read | Where it comes from | Confidence |
 |---|---|---|---|

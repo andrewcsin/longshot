@@ -23,6 +23,9 @@ Nothing here has been heard in a game run yet: what a run has to confirm is [at 
 | the game's audio mixer, every 5 ms (`host/nn_audio.c`) | `modaudio_mix`: every live voice into the mods' bus, then the bus and the game's frame through the limiter | the voices' mix |
 | the menu's thread | the player's Sound volume (`modrt_audio_volume` → `modaudio_volume`: an atomic store) | one lookup |
 
+The limits (`audio_mix.h`): a mod holds 64 sounds and plays 32 voices at once, 32 MB of decoded sound, a file at most
+16 MB; every mod together 512 sounds, 128 voices and 64 files waiting to be decoded.
+
 One SRW lock (`audio_mix.c` `lock`) covers the tables; it is a leaf (nothing is called while it is held but the mixer's
 own arithmetic). The mixer thread never allocates or frees: a voice that ends is an entry marked free; a sound's samples
 are freed by the main thread (its release, its mod's end) or by the decoding thread (a sound released while it decoded).

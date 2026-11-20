@@ -3,10 +3,9 @@
 Longshot loads mods in the layout emulators use, so mods made for them work as they are: RomFS files, ExeFS patches and
 Atmosphere cheats. The player page is [using mods](../../user/using-mods.md). This page is the loader's contract: what
 counts as a mod, which file wins, and what the loader does not do.
-Script mods are a preview: their API, types and a fake game to test against are in
-[docs/modding](../../modding/README.md); the game does not run scripts yet.
-The Modding API's package format, which this loader does not read yet, is written up for mod authors in
-[modding/manifest.md](../../modding/manifest.md) (`mod.json`, versions, dependencies) and
+Script mods (a folder with `mod.json`, or a `.lsmod` package) are loaded beside them by `host/modapi/`
+([below](#discovery-and-order)). Their authors' side is [docs/modding](../../modding/README.md): the manifest in
+[modding/manifest.md](../../modding/manifest.md) (`mod.json`, versions, dependencies), the packages in
 [modding/packages.md](../../modding/packages.md) (`.lsmod` and `.zip` archives, and why one is refused).
 
 | Code | What it does |
@@ -18,7 +17,7 @@ The Modding API's package format, which this loader does not read yet, is writte
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`host/cheats.c`](../../../host/cheats.c) | Runs the mods' Atmosphere cheats |
 | [`nx2/exefs_patches.py`](../../../nx2/exefs_patches.py) | Reads the mods' ExeFS patches at build time; [`nx2/image.py`](../../../nx2/image.py) writes them into `main` before it is relocated and lifted |
-| `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`mod_lines`, `mods_tick`, `draw_mods`): the list of mods, each mod's page and its Permissions ([below](#the-mods-tab)), shown when there are mods |
+| `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`mod_lines`, `mods_tick`, `draw_mods`): the list of mods, each mod's page and its Permissions ([below](#the-mods-tab)), shown when there are mods (the built-in system mods count) |
 
 ## What a mod is
 
@@ -422,7 +421,7 @@ it), with two mods setting one key to different values named as a conflict.
 [Files in a mod](../../modding/files.md#typed-patches-changing-keys-not-whole-files) has the format;
 `tests/test_mod_patch.py` checks it. Three more kinds take rows of a table by key (`"rows"`), placements of a map by hash
 (`"placements"`) and texts of a text archive's message file by label (`"texts"`, `host/mod_text.c`), with conflicts named
-the same way ([Rows, placements and texts](../../modding/files.md#rows-placements-and-texts); `tests/test_mod_content.py`).
+the same way ([Rows, placements, texts and flags](../../modding/files.md#rows-placements-texts-and-flags); `tests/test_mod_content.py`).
 A text archive's patches build on the archive `host/texts.c` reworded for the PC where no mod serves one (`merge_base_file`).
 
 ## The content stage
@@ -501,8 +500,9 @@ the build without starting it. For mods, three lines side by side:
 ## The Mods tab
 
 The Insert menu's Mods tab (`gpu/vk/vk_menu.cpp`, between `can_mods` and `draw_mods`) is drawn from the host's
-functions (`mod_info`, `mod_edit`, `cheat_info`, and at version 37 `mod_page`, `mod_setting`, `mod_permission`,
-`mod_code`, `mod_live`, `mod_dev`), not from the menu model: its lines come and go with the mods, so none is a
+functions (`mod_info`, `mod_edit`, `cheat_info` from version 35, and version 37's `mod_code`, `mod_build`, `mod_page`,
+`mod_setting`, `mod_permission`, `mod_prompt`, `mod_live`, `mod_dependents`, `mod_restart`, `mod_dev`, `mod_reload`),
+not from the menu model: its lines come and go with the mods, so none is a
 `gpu/vk/menu/` module row and none has a key in `longshot_options.ini` (the switches and the order are `mods.json`'s).
 It has three pages, one shown at a time (`mods_view`):
 
@@ -519,8 +519,8 @@ It has three pages, one shown at a time (`mods_view`):
 - **The page follows its mod by name** (`mods_view_valid`): found again when its place changed, the list when it went.
 - **The switch** keeps the tab's rules: a code mod's warning before On (`mod_code`, `mod_edit` op 4), Off for a library
   running mods need asked twice (`mod_dependents`), a script mod's switch at once (`mod_live`), the host's refusals
-  (a required system mod stays on). A mod whose switch is another tab's row (`mod_switch_elsewhere`: the Discord
-  status's `system/discord`, once `mods/discord` joins) shows where instead of a switch.
+  (a required system mod stays on). The Discord status is the system mod `system/discord`, switched here like any
+  other mod: no other tab has a row for it.
 - **The list's status** (`mod_status_text`): On or Off, Faulted (stopped by its faults or its entry failed), On, waits
   for permissions, On, not loaded, then ", waits for restart" or ", needs a rebuild" for a switch that waits, and
   ", unsafe" (its "Has" line starts with Unsafe: native code or its own sites; or it holds an unsafe permission). A
@@ -571,5 +571,6 @@ loads nothing. On Windows and macOS the file-system part is skipped.
 
 ## Not part of the contract
 
-No version field, dependencies, catalog, per-mod save profiles, or code modules other than the kind above. Removing a mod does
-not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.
+For an emulator mod (no `mod.json`): no version field, dependencies, catalog, per-mod save profiles, or code modules
+other than the kind above. A script mod has its manifest for those ([modding/manifest.md](../../modding/manifest.md)).
+Removing a mod does not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.

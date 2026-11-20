@@ -1,8 +1,8 @@
 # Game tests: the Modding API's feature tests
 
 `tests/game-features/` is the Modding API's feature-test suite: one TypeScript mod per area (items, actors, rules, ui,
-text, world, audio, content, flags, input, camera, storage, events, gfx, spawn, attach), each with its own tests in the mods' test format
-(`test/*.test.ts`, `satisfies Tests`). The same files run in two places ([testing your mod](../modding/testing.md) is the
+text, world, audio, content, flags, input, camera, storage, events, gfx, spawn, attach), each with its own tests in the
+mods' test format (`test/*.test.ts`, `satisfies Tests`). The same files run in two places ([testing your mod](../modding/testing.md) is the
 author's side):
 
 | Where | Command | When |
@@ -27,8 +27,8 @@ python -I scripts/dev.py game-tests --save kokiri-start --runtime build-linux/rt
 python -I scripts/dev.py game-tests --window                 # with a window, to watch it (headless by default)
 ```
 
-1. Nothing is built: each mod's test files are listed (`test/**/*.test.ts`, or `.js`; the plan of `--dry-run` names
-   them), and the game compiles the mod's `src/` and those files itself as it loads them (`host/modapi/ts.c`), as
+1. Nothing is built: each mod's test files are listed (`test/**/*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`; the plan
+   of `--dry-run` names them), and the game compiles the mod's `src/` and those files itself as it loads them (`host/modapi/ts.c`), as
    the fake game does. No Node is needed for the run.
 2. One game run, one job of the queue in **shared** mode, through the control bridge's supervisor (as `dev.py ab`'s
    runs), headless (`HOS_HEADLESS=1`) unless `--window`: the runtime (default `rt-<checkout>`, else `rt-base`) started
@@ -76,10 +76,9 @@ a mod that does not start, `longshot/testing` refused to a mod), `modapi/package
 command), `tests/test_dev_game_tests.py` (this command's plan, arguments and printing) and `tests/test_game_features.py`
 (the suite in the fake game).
 
-## What a first run in the game must confirm
+## What the game runs confirmed, and what is left
 
-- The test mode's start: the suite's mods loaded alone and on, the newest save loaded, `mod tests:` lines in the log.
-- The teleport by map (the Debug tab's destinations) and the age switch, with `player.setPosition` after.
-- Presses through the filter reaching the game (a sign read, a menu opened).
-- The exit with the code, through the bridge's quit path, from the acquire phase's request.
-- The unconfirmed features' own tests (above).
+The first runs in the game (Linux, 2026-11-20) took the whole suite through: the test mode's start (the mods alone and
+on, the save loaded, `mod tests:` lines in the log), the teleport by map, input replays, and the exit with its code.
+Still to see there: the age switch, the unconfirmed features' own tests (above), spawn's and attach's tests, and the
+two skips that need a route of their own ([tests/game-features/README.md](../../tests/game-features/README.md)).

@@ -15,7 +15,9 @@ the switch unset (on) and =0 (off):
   smaller one is a copy;
 - copy_bytes goes back to 0 when every handle is freed, and every block the pool handed out comes back to it (the pool's
   kept bytes equal what was ever allocated from the heap: no block lost or freed twice, sizes by class);
-- an EndRecording with no BeginRecording before it (a segment with fewer bytes than a prefix) does not underflow.
+- an EndRecording with no BeginRecording before it (a segment with fewer bytes than a prefix) does not underflow;
+- the recordings' log line's counters: `rec_handed` is the recordings handed off, `pool_heap_n` / `pool_heap_bytes` the
+  blocks the pool took from the heap.
 
 `--bench` prints a micro-benchmark (not a frame rate): the time of a recording of 64 KB to 2 MB in records of 32 to 256
 bytes, then its EndRecording, with the switch on and off, the segment and the copies' blocks reused as in a frame.
@@ -181,6 +183,8 @@ int main(int argc, char **argv) {
         if (bufs[b].seg) pool_put(bufs[b].seg, pool_class((size_t)(bufs[b].end - bufs[b].seg)));   /* (cmd_release's way) */
     require(kept() == heap_bytes, "every block the pool handed out came back to it");
     if (on) require(handed > 50 && copied > 1000, "on: both ways taken");
+    require(rec_handed == (LONG64)handed, "rec_handed counts the recordings handed off (0 when off)");
+    require(pool_heap_n > 0 && pool_heap_bytes == (LONG64)heap_bytes, "pool_heap_n / pool_heap_bytes count the heap's blocks");
     printf("ok: HOS_NVN_REC_HANDOFF %s, %d recordings handed over, %d copied, %.1f MB from the heap\n", on ? "on" : "off",
            handed, copied, heap_bytes / 1048576.0);
     return 0;

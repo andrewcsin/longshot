@@ -1300,6 +1300,7 @@ NV(nvnQueueSetDebugLabel) {}
 #define POOL_MAX 26      /* 64 MiB: bigger blocks use the heap */
 #define POOL_KEEP (64ull << 20)
 static SRWLOCK pool_lock = SRWLOCK_INIT;
+static volatile LONG64 pool_heap_n, pool_heap_bytes;   /* (blocks the pool had none of, from the heap: the recordings' log line) */
 static void *pool_head[POOL_MAX + 1];
 static uint64_t pool_bytes[POOL_MAX + 1];
 static int pool_off(void) {
@@ -1316,7 +1317,10 @@ static unsigned pool_class(size_t n) {
 static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never NULL: hos_xmalloc) */
     const unsigned c = pool_off() ? POOL_MAX + 1 : pool_class(n);
     *cls = c;
-    if (c > POOL_MAX) return hos_xmalloc(n, what);
+    if (c > POOL_MAX) {
+        InterlockedIncrement64(&pool_heap_n), InterlockedAdd64(&pool_heap_bytes, (LONG64)n);
+        return hos_xmalloc(n, what);
+    }
     AcquireSRWLockExclusive(&pool_lock);
     void *b = pool_head[c];
     if (b) {
@@ -1324,7 +1328,9 @@ static void *pool_get(size_t n, unsigned *cls, const char *what) {   /* (never N
         pool_bytes[c] -= (uint64_t)1 << c;
     }
     ReleaseSRWLockExclusive(&pool_lock);
-    return b ? b : hos_xmalloc((size_t)1 << c, what);
+    if (b) return b;
+    InterlockedIncrement64(&pool_heap_n), InterlockedAdd64(&pool_heap_bytes, (LONG64)1 << c);
+    return hos_xmalloc((size_t)1 << c, what);
 }
 static void pool_put(void *b, unsigned cls) {
     if (!b) return;
@@ -1696,6 +1702,7 @@ static int rec_handoff_on(void) {
     if (v < 0) v = env_on_or("HOS_NVN_REC_HANDOFF", 1);
     return v;
 }
+static volatile LONG64 rec_handed, rec_handed_bytes;   /* (recordings handed off, for the recordings' log line) */
 #define REC_PREFIX sizeof(copy_prefix)
 #define REC_BEGUN 0x4e55474542434552ull   /* (in the prefix's room while a recording that rec_begin started is made) */
 /* a recording starts: at the segment's start, or after a copy's prefix with the hand-off on */
@@ -1754,6 +1761,7 @@ static uint8_t *rec_end(cmd_rec *r) {
     pre->magic = COPY_MAGIC;
     pre->bytes = REC_PREFIX + n;
     InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+    InterlockedIncrement64(&rec_handed), InterlockedAdd64(&rec_handed_bytes, (LONG64)n);
     uint8_t *h = r->seg + REC_PREFIX;
     r->seg = fresh, r->cur = fresh, r->end = fresh + cap;   /* (seg_bytes, seg_count: one segment for another of its size) */
     return h;
@@ -1826,9 +1834,13 @@ NV(nvnCommandBufferEndRecording) {
             hos_log_at(HOS_LOG_DEBUG, "nvn: %zu copies of recordings whose control memory was reused let go (%zu live)", swept, live_copies);
         if (report)
             hos_log("nvn: %llu recordings made, %zu live copies (%.1f MB), %zu texture copies; %lld command buffers' segments "
-                    "(%.1f MB)", (unsigned long long)recording, live_copies, __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
+                    "(%.1f MB); of the last 50000, %lld handed off (%.1f MB), the rest copied; %lld blocks from the heap "
+                    "since the last line (%.1f MB)", (unsigned long long)recording, live_copies,
+                    __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
                     __atomic_load_n(&npins, __ATOMIC_RELAXED), (long long)__atomic_load_n(&seg_count, __ATOMIC_RELAXED),
-                    __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0);
+                    __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0, (long long)InterlockedExchange64(&rec_handed, 0),
+                    InterlockedExchange64(&rec_handed_bytes, 0) / 1048576.0, (long long)InterlockedExchange64(&pool_heap_n, 0),
+                    InterlockedExchange64(&pool_heap_bytes, 0) / 1048576.0);
         if (away) hos_vcore_back();
     }
     if (watch_draw_cmd && watch_draw_cmd == (void *)o && nwatch_handles < 16) {

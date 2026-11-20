@@ -48,6 +48,14 @@ Later additions taken from other projects:
   `native/include/hl/math/Support.h`, `Exact.h`'s binary64 multiply and `host/hl_math.c`'s `relxf_*`, ported from C++20
   to C operation for operation. Changed: a result whose zero word (stored first by the game) lands on an input is left to
   the lifted function; marks and switches as above. GPL-3.0-or-later.
+- `hos_math_kernels.c` / `.h` (`hos_math_support_point`, `HosMathSupportTables`) and `hos_math.c` (the unit `support`,
+  `support_native`, `run_support`, `compare_n`): the support point 0x817472e0 from HeyListen's native engine
+  (github.com/Sacrappy/HeyListen, GPL-3.0-or-later, `engine/native/src/math/Support.cpp`, `include/hl/math/Support.h`,
+  `engine/host/hl_math.c`; written by Sacrappy in commit `7412a10f`, fixed in `1bc4239a` and `4bb9c91d`, read at
+  `62b2cb69`), as merged into Hookshot by NotRexed (commit `732c2bd1`, the same code at Hookshot's `upstream/main`
+  `29619a1c`), ported from C++20 to C operation for operation. Changed: Longshot's gate, the 16-byte answer marked
+  (`HOS_WRITTEN`), the float gate `FP_OPEN`, an answer only while the lanes' pointer holds the block the function's
+  starts read directly.
 
 Licensing follows a64-kit: GPL, through suyu's translator in the lifted code (see
 `third_party/a64-kit/NOTICE.TOTKPort.md`).

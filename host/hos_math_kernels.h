@@ -149,4 +149,29 @@ typedef struct {
 } HosMathRelXf;
 int hos_math_relative_transform(const HosMathXf *a, const HosMathXf *b, HosMathRelXf *out);
 
+/* ---- the support point (0x817472e0): from HeyListen's native engine (native/include/hl/math/Support.h and
+   native/src/math/Support.cpp, by Sacrappy: commit 7412a10f and its fixes 1bc4239a, 4bb9c91d), as merged into Hookshot
+   (commit 732c2bd1, NotRexed); C++20 to C, operation for operation ---- */
+
+/* The constants the function reads from its module's data, given by host/hos_math.c from guest memory at each call (so the
+   kernel assumes none of them): the jump table's bytes by n & 3 (0 for a count of 1 mod 4, 14 for 2, 40 for 3, 88 for 0),
+   the padding the two-vertex case gives its other two lanes (minus infinity in the game), the lane indices 0..3 and the
+   step added to them each round, and the table that turns the three-vertex case's comparison mask into an index. */
+typedef struct {
+    uint8_t jump[4];
+    float pad;
+    uint32_t index[4];
+    uint32_t step[4];
+    int8_t select[8];
+} HosMathSupportTables;
+
+/* The vertex of `vertices` (n of them, 12 bytes each, x y z) with the largest dot product with dir (x, y, z; each product
+   rounded, summed as (x dx + y dy) + z dz): in four lanes, a lane takes a vertex only when it is strictly greater; then the
+   first of each pair of lanes on a tie, and the first pair on a tie; for exactly three vertices the last of those at the
+   maximum. out receives that vertex's 12 bytes and, in the fourth word, its index or-ed with 0x3f000000. Reads no vertex
+   past the n-th. 0, writing nothing, for n < 1, no array, a jump byte it does not know, or a value the rules above do not
+   cover (dir's w is not used). */
+int hos_math_support_point(const uint8_t *vertices, int32_t n, const float dir[4], const HosMathSupportTables *t,
+                           uint8_t out[16]);
+
 #endif

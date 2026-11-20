@@ -827,3 +827,97 @@ int hos_math_relative_transform(const HosMathXf *a, const HosMathXf *b, HosMathR
 _Static_assert(sizeof(HosMathRelXf) == 80 && __builtin_offsetof(HosMathRelXf, hi) == 48 &&
                    __builtin_offsetof(HosMathRelXf, lo) == 64 && __builtin_offsetof(HosMathRelXf, zero) == 76,
                "the relative placement");
+/* ---- the support point (0x817472e0): HeyListen's native/src/math/Support.cpp (Sacrappy, 7412a10f with 1bc4239a and
+   4bb9c91d; in Hookshot since 732c2bd1, NotRexed), C++20 to C, operation for operation in the guest's order ---- */
+
+/* (x dx + y dy) + z dz, each product rounded: the guest's lane arithmetic (the sum of the first two, then the third) */
+static inline float hm_support_dot(HmGuard *g, const uint8_t *v, int64_t i, const float d[3]) {
+    float p[3];
+    memcpy(p, v + i * 12, 12);
+    const float x = hm_in32(g, p[0]), y = hm_in32(g, p[1]), z = hm_in32(g, p[2]);
+    const float a = hm_mul32(g, x, d[0]), b = hm_mul32(g, y, d[1]), c = hm_mul32(g, z, d[2]);
+    return hm_add32(g, hm_add32(g, a, b), c);
+}
+
+/* 0x817472e0. Only the comparisons of the dot products decide the answer (and a signed zero compares as zero), so Arm's
+   FMAX / FMAXP / FCMGE / FCMGT on ordinary values are C's > and >= here; the bytes written are the chosen vertex's own. */
+int hos_math_support_point(const uint8_t *vertices, int32_t n, const float dir[4], const HosMathSupportTables *t,
+                           uint8_t out[16]) {
+    if (!vertices || n < 1) return 0;
+    HmGuard g = {1};
+    const float d[3] = {hm_in32(&g, dir[0]), hm_in32(&g, dir[1]), hm_in32(&g, dir[2])};
+    float best[4];
+    uint32_t idx[4], chosen;
+    int32_t start;
+    const uint8_t jump = t->jump[n & 3];
+    /* The guest enters by a jump on n & 3: one vertex, two, three (when n is exactly 3; another n of 3 mod 4 takes the
+       four-vertex start), or the first four. The cases start the lane maxima; the rounds then take four vertices each from
+       `start`, which is congruent to n mod 4, so the rounds end exactly at n and read nothing past it. */
+    if (jump == 88 || (jump == 40 && n != 3)) {   /* the first four vertices, then the rounds from the fifth (a count of 0
+                                                     mod 4) or the fourth (3 mod 4: the guest's second entry, which sets 3) */
+        for (int k = 0; k < 4; k++) {
+            best[k] = hm_support_dot(&g, vertices, k, d);
+            idx[k] = t->index[k];
+        }
+        start = jump == 88 ? 4 : 3;
+    } else if (jump == 0) {   /* the first vertex in all lanes, the rounds from the second */
+        const float d0 = hm_support_dot(&g, vertices, 0, d);
+        for (int k = 0; k < 4; k++) {
+            best[k] = d0;
+            idx[k] = 0;
+        }
+        start = 1;
+    } else if (jump == 14) {   /* two vertices, the other two lanes padded, the rounds from the third */
+        best[0] = hm_support_dot(&g, vertices, 0, d);
+        best[1] = hm_support_dot(&g, vertices, 1, d);
+        /* (the module's padding is minus infinity in the game: an infinity compares the same on x86 and Arm, so only a NaN
+           or a subnormal padding is given up on) */
+        if (isnan(t->pad) || (!hm_zero32(t->pad) && (hm_b32(t->pad) & 0x7f800000u) == 0)) return 0;
+        best[2] = best[3] = t->pad;
+        for (int k = 0; k < 4; k++) idx[k] = t->index[k];
+        start = 2;
+    } else if (jump == 40) {   /* exactly three: the lanes at the maximum are told by a mask, the table gives the index */
+        const float d0 = hm_support_dot(&g, vertices, 0, d), d1 = hm_support_dot(&g, vertices, 1, d),
+                    d2 = hm_support_dot(&g, vertices, 2, d);
+        if (!g.ok) return 0;
+        const float m01 = d0 > d1 ? d0 : d1;
+        const float m = d2 > m01 ? d2 : m01;
+        const int mask = (d0 >= m ? 1 : 0) + (d1 >= m ? 2 : 0);
+        chosen = (uint32_t)(int32_t)t->select[mask | (d2 >= m ? 4 : 0)];
+        goto done;
+    } else {
+        return 0;
+    }
+    if (start < n) {
+        uint32_t lane[4];
+        for (int k = 0; k < 4; k++) lane[k] = (uint32_t)start + t->index[k];
+        int64_t s = start;
+        do {
+            for (int k = 0; k < 4; k++) {
+                const float dk = hm_support_dot(&g, vertices, s + k, d);
+                if (dk > best[k]) {
+                    best[k] = dk;
+                    idx[k] = lane[k];
+                }
+            }
+            for (int k = 0; k < 4; k++) lane[k] += t->step[k];
+            s += 4;
+        } while (s < n);   /* (the guest counts from `start` by four against n) */
+    }
+    {
+        /* the lanes' pairs, then the better pair (the first of a tie each time) */
+        const uint32_t s01 = best[0] >= best[1] ? idx[0] : idx[1];
+        const uint32_t s23 = best[2] >= best[3] ? idx[2] : idx[3];
+        const float m01 = best[0] > best[1] ? best[0] : best[1];
+        const float m23 = best[2] > best[3] ? best[2] : best[3];
+        chosen = m01 >= m23 ? s01 : s23;
+    }
+done:
+    if (!g.ok) return 0;
+    memcpy(out, vertices + (int64_t)(int32_t)chosen * 12, 12);
+    const uint32_t id = chosen | 0x3f000000u;
+    memcpy(out + 12, &id, 4);
+    return 1;
+}
+
+_Static_assert(sizeof(HosMathSupportTables) == 48, "the support point's tables");

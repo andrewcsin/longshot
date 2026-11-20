@@ -24,6 +24,10 @@ guest memory (no game data):
   lane answered, a subnormal remainder given up; its gate (the result over a or b answered, the zero word the guest stores
   first over an input left to the lifted function, another float state left), its switch off, HOS_MATH_UNITS=relxf, its
   check over all 80 bytes; broken copies (the rows' sum in another order, the overlap rule and the marks taken out) fail.
+- the support point (0x817472e0, unit support): the kernel against a reference written from the guest's lanes (every count
+  1 to 40 and longer, small-integer coordinates for ties, a zero direction, garbage past the n-th vertex), its give-ups;
+  the gate's reading of the relative array and the module's tables, the 16 bytes marked, its declines; its check mode;
+  broken copies (a tie taken by the second lane, the rounds started at the fourth vertex again, the mark taken out) fail.
 
 Bit-for-bit equality with the game's own functions (run in Unicorn on the game's image, every byte they write) needs the
 game: checked locally, not here.
@@ -76,12 +80,17 @@ FIXTURE = r'''
 #define GLOB2 0x84ca7000ull   /* (SHAPE_TABLE_PTR 0x84ca78c8) */
 #define GLOB3 0x83eb0000ull   /* (VERTEX_START 0x83eb0c20) */
 static uint8_t low[LOW_SIZE], g1[4096], g2[4096], g3[4096], marks[LOW_SIZE], before[LOW_SIZE];
+#define GLOB4 0x83eb4000ull   /* (support: the jump table 0x83eb4560) */
+#define GLOB5 0x84cb8000ull   /* (support: the lanes' pointer 0x84cb8120) */
+static uint8_t g4[4096], g5[4096];
 int wild;
 void *tm_gp(uint64_t a) {
     if (a >= LOW && a - LOW < LOW_SIZE) return low + (a - LOW);
     if (a >= GLOB1 && a - GLOB1 < 4096) return g1 + (a - GLOB1);
     if (a >= GLOB2 && a - GLOB2 < 4096) return g2 + (a - GLOB2);
     if (a >= GLOB3 && a - GLOB3 < 4096) return g3 + (a - GLOB3);
+    if (a >= GLOB4 && a - GLOB4 < 4096) return g4 + (a - GLOB4);
+    if (a >= GLOB5 && a - GLOB5 < 4096) return g5 + (a - GLOB5);
     wild = 1;
     static uint8_t junk[256];
     return junk;
@@ -426,10 +435,12 @@ static void gates_off(void) {
     volatile int *const on[5] = {&hos_math_on_81a040bc, &hos_math_on_80ba6d80, &hos_math_on_81746440, &hos_math_on_800a8400,
                                  &hos_math_on_817d9d80};
     for (int i = 0; i < 5; i++) chk(*on[i] == 1, "gate %d's switch does not start at 1 (the first call reads the switches)", i);
+    chk(hos_math_on_817472e0 == 1, "the support gate's switch does not start at 1");
     Ctx c = ctx_for(OUT, A1, A2);
     start_call();
     chk(!gate[1](&c) && !changed(), "off: the affine gate answered or wrote");
     for (int i = 0; i < 5; i++) chk(*on[i] == 0, "off: gate %d's switch is %d after the first call", i, *on[i]);
+    chk(hos_math_on_817472e0 == 0, "off: the support gate's switch is %d after the first call", hos_math_on_817472e0);
 }
 
 static void gates_on(int all) {
@@ -886,6 +897,268 @@ static void relxf_check(void) {
         "not the lifted bytes kept");
 }
 
+/* ---- the support point (0x817472e0) ---- */
+/* a reference written from the guest's lanes (its instructions, not the kernel): four lanes; for a count of 1 mod 4 all
+   four start with vertex 0, for 2 mod 4 lanes 0 and 1 with vertices 0 and 1 and lanes 2 and 3 with the padding (minus
+   infinity) as vertices 2 and 3, otherwise lane k with vertex k; the vertices from s (1, 2, 3 or 4: n mod 4, 4 for 0) go
+   round the lanes, vertex s + j into lane j mod 4, and take a lane only when greater. Then lane 0 against 1 and 2 against
+   3, the first on a tie, and the pair with the greater, the first pair on a tie. Exactly three vertices: the last of
+   them at the maximum. Dots: (x dx + y dy) + z dz, each operation rounded. */
+static float sref_dot(const float *v, int i, const float d[4]) {
+    const float a = v[3 * i] * d[0], b = v[3 * i + 1] * d[1], c = v[3 * i + 2] * d[2];
+    const float ab = a + b;
+    return ab + c;
+}
+static int sref_pick(const float *v, int n, const float d[4]) {
+    if (n == 3) {
+        const float x[3] = {sref_dot(v, 0, d), sref_dot(v, 1, d), sref_dot(v, 2, d)};
+        float m = x[0];
+        for (int i = 1; i < 3; i++) if (x[i] > m) m = x[i];
+        int pick = 0;
+        for (int i = 0; i < 3; i++) if (x[i] >= m) pick = i;
+        return pick;
+    }
+    float best[4];
+    int idx[4], s;
+    const int r = n & 3;
+    if (r == 1) {
+        for (int k = 0; k < 4; k++) best[k] = sref_dot(v, 0, d), idx[k] = 0;
+        s = 1;
+    } else if (r == 2) {
+        best[0] = sref_dot(v, 0, d), best[1] = sref_dot(v, 1, d), best[2] = best[3] = -INFINITY;
+        for (int k = 0; k < 4; k++) idx[k] = k;
+        s = 2;
+    } else {
+        for (int k = 0; k < 4; k++) best[k] = sref_dot(v, k, d), idx[k] = k;
+        s = r == 3 ? 3 : 4;
+    }
+    for (int i = s; i < n; i++) {
+        const int k = (i - s) & 3;
+        const float x = sref_dot(v, i, d);
+        if (x > best[k]) best[k] = x, idx[k] = i;
+    }
+    const int s01 = best[0] >= best[1] ? idx[0] : idx[1], s23 = best[2] >= best[3] ? idx[2] : idx[3];
+    const float m01 = best[0] >= best[1] ? best[0] : best[1], m23 = best[2] >= best[3] ? best[2] : best[3];
+    return m01 >= m23 ? s01 : s23;
+}
+static int sfirst_max(const float *v, int n, const float d[4]) {   /* (a plain argmax, the first of equal: to count ties) */
+    int w = 0;
+    for (int i = 1; i < n; i++) if (sref_dot(v, i, d) > sref_dot(v, w, d)) w = i;
+    return w;
+}
+/* the module's constants as the image has them: the jump bytes, the mask table, the lanes block (step, indices), the
+   padding block (minus infinity at +0x30) and the two pointers */
+#define S_LANES 0x83eb08c0ull
+#define S_PADBLK 0x83eb09d0ull
+static HosMathSupportTables stables(void) {
+    HosMathSupportTables t = {{88, 0, 14, 40}, -INFINITY, {0, 1, 2, 3}, {4, 4, 4, 4}, {0, 0, 1, 1, 2, 2, 2, 2}};
+    return t;
+}
+static void sput_tables(void) {
+    const HosMathSupportTables t = stables();
+    put(0x83eb4560ull, t.jump, 4);
+    put(0x83eb09b0ull, t.select, 8);
+    put(S_LANES + 0x40, t.step, 16);
+    put(S_LANES + 0x50, t.index, 16);
+    const uint64_t lanes = S_LANES, padblk = S_PADBLK;
+    put(0x84cb8120ull, &lanes, 8);
+    put(0x84ca4680ull, &padblk, 8);
+    const float pad[2] = {-INFINITY, -INFINITY};
+    put(padblk + 0x30, pad, 8);
+}
+static void sfill(float *v, int n, int mode) {   /* mode 0 floats, 1 small integers (ties), 2 a few values repeated */
+    for (int i = 0; i < 3 * n; i++)
+        v[i] = mode == 0 ? uniform(-4.0f, 4.0f) : mode == 1 ? (float)((int)(next() % 5) - 2) : (float)(next() % 3) * 0.5f;
+    for (int i = 3 * n; i < 3 * n + 9; i++) v[i] = f32(0x7fc00000u);   /* (three vertices of NaN past the end: never read) */
+}
+static int sid(const uint8_t out[16]) { uint32_t id; memcpy(&id, out + 12, 4); return (id & 0xff000000u) == 0x3f000000u ? (int)(id & 0xffffff) : -1; }
+
+static uint8_t lifted16[16];
+static int lifted16_calls, nested16 = -1;
+static void lifted_support(Ctx *c) {   /* (the check's stand-in for the lifted 0x817472e0: writes lifted16 to x2's) */
+    lifted16_calls++;
+    nested16 = hos_math_817472e0(c);
+    memcpy(GP(c->x[2]), lifted16, 16);
+}
+
+static void support_unit(void) {
+    const HosMathSupportTables t = stables();
+    static float v[3 * 310];
+    uint8_t out[16];
+    float d[4];
+    int taken = 0, ties = 0, lane_ties = 0;
+    /* the kernel against the reference: every count 1 to 40, then longer ones; floats, small integers, few values, a zero
+       direction, a direction along one axis */
+    for (int n = 1; n <= 300; n += n < 40 ? 1 : 37) {
+        for (int rep = 0; rep < 600; rep++) {
+            const int mode = rep % 3;
+            sfill(v, n, mode);
+            for (int k = 0; k < 4; k++) d[k] = mode == 1 ? (float)((int)(next() % 3) - 1) : uniform(-2.0f, 2.0f);
+            if (rep % 50 == 7) d[0] = d[1] = d[2] = 0.0f;
+            if (rep % 50 == 9) d[3] = f32(0x7fc00000u);   /* (w is not used) */
+            memset(out, 0xab, 16);
+            if (!hos_math_support_point((const uint8_t *)v, n, d, &t, out)) {
+                chk(0, "support: n %d rep %d not answered", n, rep);
+                continue;
+            }
+            const int want = sref_pick(v, n, d);
+            chk(sid(out) == want && !memcmp(out, v + 3 * want, 12), "support: n %d rep %d picked %d, the guest's lanes %d", n,
+                rep, sid(out), want);
+            taken++;
+            ties += want != sfirst_max(v, n, d);
+            lane_ties += n >= 2 && sref_dot(v, want, d) == sref_dot(v, sfirst_max(v, n, d), d) && want != sfirst_max(v, n, d);
+        }
+    }
+    chk(taken == 47 * 600 && ties > 3000 && lane_ties == ties, "support: answered %d, ties where the lanes' choice is not the "
+        "first maximum %d (%d of them equal dots)", taken, ties, lane_ties);
+    /* ties, by hand (after Hookshot's support_test.cpp, and one the plain argmax gets wrong) */
+    {
+        const float dx[4] = {1, 0, 0, 0};
+        float w[(8 + 3) * 3] = {0};
+        w[3] = 1, w[6] = 1;   /* (four vertices: the second and third equal and the largest: the second) */
+        chk(hos_math_support_point((const uint8_t *)w, 4, dx, &t, out) && sid(out) == 1, "support: tie of four, %d", sid(out));
+        memset(w, 0, sizeof w);
+        w[0] = 2, w[3] = 1, w[6] = 2;   /* (three: the first and the last equal and the largest: the last) */
+        chk(hos_math_support_point((const uint8_t *)w, 3, dx, &t, out) && sid(out) == 2, "support: tie of three, %d", sid(out));
+        chk(hos_math_support_point((const uint8_t *)w, 1, dx, &t, out) && sid(out) == 0, "support: one vertex, %d", sid(out));
+        memset(w, 0, sizeof w);
+        w[3 * 1] = 5, w[3 * 4] = 5;   /* (eight: vertex 1 in lane 1, vertex 4 in lane 0, equal: lane 0's, vertex 4) */
+        chk(hos_math_support_point((const uint8_t *)w, 8, dx, &t, out) && sid(out) == 4, "support: tie across lanes, %d", sid(out));
+        memset(w, 0, sizeof w);
+        w[3 * 2] = 5, w[3 * 1] = 5;   /* (two of 2 mod 4: lanes 0 and 1 hold vertices 0, 1; then vertex 2 in lane 0) */
+        chk(hos_math_support_point((const uint8_t *)w, 6, dx, &t, out) && sid(out) == 2, "support: tie, six, %d", sid(out));
+        const float zero[4] = {0, 0, 0, 0};   /* (a zero direction: every dot 0, the lanes' rules pick) */
+        sfill(v, 9, 0);
+        chk(hos_math_support_point((const uint8_t *)v, 9, zero, &t, out) && sid(out) == sref_pick(v, 9, zero),
+            "support: zero direction, %d", sid(out));
+    }
+    /* give-ups: nothing written */
+    {
+        float dd[4] = {1, 2, 3, 4};
+        sfill(v, 6, 0);
+        HosMathSupportTables bad = t;
+        bad.jump[1] = 7;
+        memset(out, 0xab, 16);
+        chk(!hos_math_support_point((const uint8_t *)v, 0, dd, &t, out) && !hos_math_support_point((const uint8_t *)v, -3, dd, &t, out) &&
+                !hos_math_support_point(NULL, 5, dd, &t, out) && !hos_math_support_point((const uint8_t *)v, 5, dd, &bad, out) &&
+                out[0] == 0xab && out[15] == 0xab,
+            "support: no vertex, no array or an unknown case answered, or written");
+        static const uint32_t badv[] = {0x7fc00000u, 0xff800000u, 0x00000010u, 0x80400000u, 0x7fa00000u};
+        for (int b = 0; b < 5; b++) {
+            for (int n = 1; n <= 9; n++) {
+                sfill(v, n, 0);
+                v[3 * (n - 1) + (b % 3)] = f32(badv[b]);   /* (in the last vertex: the rounds' or a case's) */
+                chk(!hos_math_support_point((const uint8_t *)v, n, dd, &t, out), "support: vertex %#x, n %d answered", badv[b], n);
+            }
+            float bd[4] = {1, 2, 3, 4};
+            bd[b % 3] = f32(badv[b]);
+            sfill(v, 5, 0);
+            chk(!hos_math_support_point((const uint8_t *)v, 5, bd, &t, out), "support: direction %#x answered", badv[b]);
+        }
+        sfill(v, 5, 0);
+        v[4] = 1e-30f, dd[1] = 1e-20f;   /* (a product below the smallest normal) */
+        chk(!hos_math_support_point((const uint8_t *)v, 5, dd, &t, out), "support: an underflowing product answered");
+        v[4] = 1e30f, dd[1] = 1e30f;   /* (one that overflows) */
+        chk(!hos_math_support_point((const uint8_t *)v, 5, dd, &t, out), "support: an overflowing product answered");
+        HosMathSupportTables nanpad = t;
+        nanpad.pad = f32(0x7fc00000u);
+        float d1[4] = {1, 0.5f, 0.25f, 0};
+        sfill(v, 6, 0);
+        chk(!hos_math_support_point((const uint8_t *)v, 6, d1, &nanpad, out), "support: a NaN padding answered");
+        chk(hos_math_support_point((const uint8_t *)v, 6, d1, &t, out), "support: the minus-infinity padding not answered");
+    }
+    /* the gate: x0 the relative array's header, x1 the direction, x2 the answer; the module's constants in memory */
+    sput_tables();
+    for (int it = 0; it < 400; it++) {
+        const int n = 1 + it % 45;
+        sfill(v, n, it % 3);
+        for (int k = 0; k < 4; k++) d[k] = uniform(-2.0f, 2.0f);
+        const int32_t head[2] = {(int32_t)(A3 - A1), n};
+        put(A1, head, 8);
+        put(A2, d, 16);
+        put(A3, v, (size_t)(3 * n + 9) * 4);
+        memset(GP(OUT), 0x77, 64);
+        Ctx c = ctx_for(A1, A2, OUT), c0;
+        c.fpcr = it & 1 ? (1u << 24) : 0;
+        c0 = c;
+        start_call();
+        const int want = sref_pick(v, n, d);
+        chk(hos_math_817472e0(&c), "support gate: n %d not answered", n);
+        chk(sid(GP(OUT)) == want && !memcmp(GP(OUT), v + 3 * want, 12), "support gate: n %d picked %d, the lanes %d", n,
+            sid(GP(OUT)), want);
+        chk(!unmarked() && changed() <= 16 && !memcmp((uint8_t *)GP(OUT) + 16, before + (OUT - LOW) + 16, 48),
+            "support gate: %d bytes changed unmarked, or written past the 16 bytes", unmarked());
+        chk(c.fpsr == c0.fpsr && !memcmp(c.x, c0.x, sizeof c.x) && !wild, "support gate: FPSR or a register changed, or a wild read");
+    }
+    {   /* the answer over the vertex array itself (read before it is written, as the guest does) */
+        sfill(v, 7, 0);
+        d[0] = 1, d[1] = d[2] = d[3] = 0;
+        const int32_t head[2] = {(int32_t)(A3 - A1), 7};
+        put(A1, head, 8), put(A2, d, 16), put(A3, v, 7 * 12);
+        const int want = sref_pick(v, 7, d);
+        Ctx c = ctx_for(A1, A2, A3 + 12);
+        chk(hos_math_817472e0(&c) && sid(GP(A3 + 12)) == want && !memcmp(GP(A3 + 12), v + 3 * want, 12),
+            "support gate: the answer over the vertices not the reference's");
+    }
+    {   /* declines: nothing written */
+        sfill(v, 7, 0);
+        put(A3, v, 7 * 12);
+        const float dir[4] = {1, 2, 3, 0};
+        put(A2, dir, 16);
+        const int32_t none[2] = {0, 7}, empty[2] = {(int32_t)(A3 - A1), 0}, ok[2] = {(int32_t)(A3 - A1), 7};
+        Ctx c = ctx_for(A1, A2, OUT);
+        put(A1, none, 8);
+        start_call();
+        chk(!hos_math_817472e0(&c) && !changed(), "support gate: no array answered");
+        put(A1, empty, 8);
+        start_call();
+        chk(!hos_math_817472e0(&c) && !changed(), "support gate: no vertex answered");
+        put(A1, ok, 8);
+        const uint64_t elsewhere = S_LANES + 0x100;   /* (the rounds' indices elsewhere than the starts' block) */
+        put(0x84cb8120ull, &elsewhere, 8);
+        start_call();
+        chk(!hos_math_817472e0(&c) && !changed(), "support gate: the lanes' pointer moved, answered");
+        sput_tables();
+        for (int mode = 0; mode < 5; mode++) {
+            c = ctx_for(A1, A2, OUT);
+            c.fpcr = mode == 1 ? (1u << 25) : mode == 2 ? (2u << 22) : mode == 3 ? (1u << 26) : mode == 4 ? (1ull << 32) : 0;
+            if (mode == 0) c.fpsr = 0;
+            start_call();
+            chk(!hos_math_817472e0(&c) && !changed(), "support gate: FPCR %#llx / FPSR %#llx answered",
+                (unsigned long long)c.fpcr, (unsigned long long)c.fpsr);
+        }
+        c = ctx_for(A1, A2, OUT);
+        start_call();
+        chk(hos_math_817472e0(&c), "support gate: the declines' inputs not answered in the open float state");
+    }
+}
+
+static void support_check(void) {
+    const HosMathSupportTables t = stables();
+    static float v[3 * 20];
+    sput_tables();
+    sfill(v, 11, 0);
+    const float d[4] = {0.5f, -1.0f, 0.25f, 0.0f};
+    const int32_t head[2] = {(int32_t)(A3 - A1), 11};
+    put(A1, head, 8), put(A2, d, 16), put(A3, v, sizeof v);
+    uint8_t want[16];
+    chk(hos_math_support_point((const uint8_t *)v, 11, d, &t, want), "support check: the kernel declined");
+    start();
+    units[U_SUPPORT].lifted = lifted_support;
+    memcpy(lifted16, want, 16);
+    Ctx c = ctx_for(A1, A2, OUT);
+    start_call();
+    chk(hos_math_817472e0(&c) == 1 && lifted16_calls == 1 && nested16 == 0, "support check: the lifted function not run once, "
+        "or the gate inside it answered (calls %d, nested %d)", lifted16_calls, nested16);
+    chk(same(GP(OUT), want, 16) && units[U_SUPPORT].compared == 1 && units[U_SUPPORT].mismatches == 0,
+        "support check: the same answer counted as a mismatch");
+    lifted16[3] ^= 1;   /* (a lifted function that writes another answer: counted, and the game keeps its bytes) */
+    start_call();
+    hos_math_817472e0(&c);
+    chk(units[U_SUPPORT].mismatches == 1 && same(GP(OUT), lifted16, 16), "support check: a different answer not counted, or "
+        "not the lifted bytes kept");
+}
+
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(what, "kernels")) kernels();
@@ -899,6 +1172,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "relxf-off")) relxf_off();
     else if (!strcmp(what, "relxf-units")) relxf_units();
     else if (!strcmp(what, "relxf-check")) relxf_check();
+    else if (!strcmp(what, "support")) support_unit();
+    else if (!strcmp(what, "check-support")) support_check();
     else { printf("FAIL unknown %s\n", what); return 2; }
     printf("DONE %s passed %d failed %d\n", what, passed, failed);
     return failed != 0;
@@ -923,6 +1198,15 @@ RUNS += (("relxf-kernel", {}), ("relxf-on", {"HOS_MATH": "1"}), ("relxf-off", {}
 BROKEN = (("relxf: the rows' sum in another order", BROKEN_RELXF_SUM, "relxf-kernel", {}),
           ("relxf: the zero word's overlap rule taken out", BROKEN_RELXF_ZERO, "relxf-on", {"HOS_MATH": "1"}),
           ("relxf: the marks taken out", BROKEN_RELXF_MARK, "relxf-on", {"HOS_MATH": "1"}))
+# support (0x817472e0)
+BROKEN_SUPPORT_TIE = ("hos_math_kernels.c", "best[0] >= best[1] ? idx[0] : idx[1]", "best[0] > best[1] ? idx[0] : idx[1]")
+BROKEN_SUPPORT_START = ("hos_math_kernels.c", "start = jump == 88 ? 4 : 3;", "start = 3;")
+BROKEN_SUPPORT_MARK = ("hos_math.c", "    HOS_WRITTEN(GP(out), 16);\n", "")
+RUNS += (("support", {"HOS_MATH": "1"}), ("check-support", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "support"}))
+BROKEN += (("support: a tie of lanes 0 and 1 taken by lane 1", BROKEN_SUPPORT_TIE, "support", {"HOS_MATH": "1"}),
+           ("support: the rounds start at the fourth vertex for a count of 0 mod 4", BROKEN_SUPPORT_START, "support",
+            {"HOS_MATH": "1"}),
+           ("support: the answer's mark taken out", BROKEN_SUPPORT_MARK, "support", {"HOS_MATH": "1"}))
 
 
 def build(cxx, tmp, broken=None):

@@ -19,6 +19,8 @@
                          writes the body and appends stream records through pointers it computes
      relxf   0x817036a0  the placement of one precise transform relative to another (Havok's narrow phase), 80 bytes; from
                          HeyListen's relxf unit (commit 7412a10f, Sacrappy), in Hookshot since 732c2bd1 (NotRexed): run_n
+     support 0x817472e0  the support point of a convex vertex set along a direction (the narrow phase's GSK); a 16-byte
+                         answer (from HeyListen's Support.cpp, Sacrappy, as merged into Hookshot 732c2bd1: see run_support)
    A call goes native only in the translation's own native float state (RECOMP_FPX_OPEN: the guest FPCR has no bit but FZ
    set, round to nearest, and FPSR.IXC is set already) and when the kernel finds every value ordinary (hos_math_kernels.h);
    otherwise ("declined") the lifted function runs, as before. The native path leaves FPSR as it is: IXC is set, and the
@@ -67,6 +69,7 @@
 volatile int hos_math_on_81a040bc = 1, hos_math_on_80ba6d80 = 1, hos_math_on_81746440 = 1, hos_math_on_800a8400 = 1,
              hos_math_on_817d9d80 = 1;
 volatile int hos_math_on_817036a0 = 1;   /* (relxf) */
+volatile int hos_math_on_817472e0 = 1;   /* (support) */
 
 typedef struct { uint64_t at; uint32_t n; } Span;   /* guest bytes a call reads, logged with a mismatch */
 
@@ -216,7 +219,42 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-enum { U_BOX, U_AFFINE, U_VERTS, U_SPHERE, U_BODY, U_RELXF, UNITS };
+/* 0x817472e0: x0 the vertex array's header (Havok's relative array, as for verts), x1 the direction (4 floats, w not used),
+   x2 the 16-byte answer. The constants the function reads from its module's data are read where it reads them, at each
+   call (the kernel assumes none of them; they are the image's .rodata, the two pointers .data) */
+#define SUPPORT_JUMP 0x83eb4560ULL       /* (four bytes: the case by n & 3) */
+#define SUPPORT_SELECT 0x83eb09b0ULL     /* (eight bytes: the three-vertex case's mask to index) */
+#define SUPPORT_PAD_PTR 0x84ca4680ULL    /* (a pointer to a block holding the two-vertex case's padding float at +0x30) */
+#define SUPPORT_LANES_PTR 0x84cb8120ULL  /* (a pointer to a block holding the rounds' step at +0x40 and lane indices at +0x50) */
+#define SUPPORT_LANES 0x83eb08c0ULL      /* (that block as the cases' starts address it themselves, by adrp: the rounds read the
+                                            indices through the pointer and the starts read them here, so the native path,
+                                            which has one set, answers only while the pointer holds this block) */
+static int support_native(const Ctx *c, uint8_t out[16]) {
+    const uint64_t set = c->x[0];
+    int32_t off, n;
+    memcpy(&off, GP(set), 4);
+    memcpy(&n, GP(set + 4), 4);
+    if (off == 0 || n < 1) return 0;   /* (no array: the guest reads from address 0; no vertex: it reads four past the end) */
+    if (G64(SUPPORT_LANES_PTR) != SUPPORT_LANES) return 0;
+    HosMathSupportTables t;
+    memcpy(t.jump, GP(SUPPORT_JUMP), 4);
+    memcpy(t.select, GP(SUPPORT_SELECT), 8);
+    memcpy(&t.pad, GP(G64(SUPPORT_PAD_PTR) + 0x30), 4);
+    memcpy(t.step, GP(SUPPORT_LANES + 0x40), 16);
+    memcpy(t.index, GP(SUPPORT_LANES + 0x50), 16);
+    float dir[4];
+    memcpy(dir, GP(c->x[1]), 16);
+    return hos_math_support_point((const uint8_t *)GP(set + (int64_t)off), n, dir, &t, out);
+}
+static int support_inputs(const Ctx *c, Span *s) {
+    const int32_t off = (int32_t)G32(c->x[0]), n = (int32_t)G32(c->x[0] + 4);
+    s[0] = (Span){c->x[0], 8};
+    s[1] = (Span){c->x[1], 16};
+    s[2] = (Span){c->x[0] + (int64_t)off, off && n > 0 ? (uint32_t)(n < 32 ? n : 32) * 12 : 0};
+    return 3;
+}
+
+enum { U_BOX, U_AFFINE, U_VERTS, U_SPHERE, U_BODY, U_RELXF, U_SUPPORT, UNITS };
 static Unit units[UNITS] = {
     [U_BOX] = {.name = "box", .guest = 0x81a040bcULL, .native = box_native, .out_at = box_out, .inputs = box_inputs,
                .gate = &hos_math_on_81a040bc},
@@ -229,6 +267,8 @@ static Unit units[UNITS] = {
     [U_BODY] = {.name = "body", .guest = 0x817d9d80ULL, .gate = &hos_math_on_817d9d80},   /* (run_body below) */
     [U_RELXF] = {.name = "relxf", .guest = 0x817036a0ULL, .native = relxf_native, .out_at = relxf_out, .inputs = relxf_inputs,
                  .gate = &hos_math_on_817036a0},   /* (run_n below: 80 bytes) */
+    [U_SUPPORT] = {.name = "support", .guest = 0x817472e0ULL, .inputs = support_inputs, .gate = &hos_math_on_817472e0},
+                                                                                       /* (run_support below) */
 };
 
 /* ---- switches ---- */
@@ -714,3 +754,41 @@ static int run_n(Unit *u, Ctx *c, int len) {
 }
 
 int hos_math_817036a0(Ctx *c) { return run_n(&units[U_RELXF], c, RELXF_OUT); }
+
+/* ---- support: 0x817472e0, the support point of a convex vertex set ----
+   Ported from HeyListen's native engine (native/src/math/Support.cpp and engine/host/hl_math.c, by Sacrappy: commit
+   7412a10f, fixed in 1bc4239a (the rounds start at the fifth vertex for a count of 0 mod 4 and read nothing past the n-th)
+   and 4bb9c91d (the module's minus-infinity padding accepted)), as merged into Hookshot by NotRexed (732c2bd1), where
+   HL_MATH_CHECK compared 1.8 M calls in three scenes with no mismatch. Changed from theirs: Longshot's gate
+   (nx2/oot_patches.py), the answer marked for the GPU mirror, the float gate FP_OPEN, the lane indices' pointer checked.
+   The function is reached through the convex shape's thunk 0x81743538 (x0 = the shape + 56; a tail call), whose address
+   the shape function table at 0x84cc0000 holds: the narrow phase's GSK iteration 0x81730760 calls it most, 0x81738e10 and
+   0x8176fea0 too. A wrong answer here moves contact points, so its check mode (HOS_MATH_CHECK) compares all 16 bytes.
+   The answer is 16 bytes, not run()'s 32: its own run and comparison, the same steps. */
+static int run_support(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    counted(u, c);
+    if (!FP_OPEN(c)) {
+        COUNT(&u->declined_fpcr);
+        return 0;
+    }
+    const uint64_t out = c->x[2];
+    uint8_t mine[16];
+    if (!out || !support_native(c, mine)) {
+        COUNT(&u->declined_inputs);
+        if (log_on) count_why(u);
+        return 0;
+    }
+    if (u->check_on) {
+        compare_n(u, c, out, mine, 16);
+        return 1;
+    }
+    memcpy(GP(out), mine, 16);
+    HOS_WRITTEN(GP(out), 16);
+    COUNT(&u->answered);
+    return 1;
+}
+
+int hos_math_817472e0(Ctx *c) { return run_support(&units[U_SUPPORT], c); }

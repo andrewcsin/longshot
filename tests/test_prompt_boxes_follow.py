@@ -113,7 +113,28 @@ int main(void) {
     said[0] = 0;
     boxes_follow();
     CHECK(nboxes == 2 && said[0] == 0);
+    /* laid out again by the game for the change: the stick's code still as it was; at a later layout, its own */
+    hos_prompts_text_layout(0x7000);
+    CHECK(!memcmp(window + 0x7100, A2 L, 6) && kept(0x7000));
+    hos_prompts_text_layout(0x7000);
+    CHECK(!memcmp(window + 0x7100, A2 "\xEF\xA3\x96", 6));
+    CHECK(locked == 0);
+    /* full, with one no longer there: that one let go, the one seen longest ago (the HUD's button, laid out once) kept */
+    nboxes = 0, box_pruned = box_seen = 0;
+    const uint64_t hud = 0x10000;
+    for (uint64_t a = hud; nboxes < BOXES && a + 0x300 <= WINDOW; a += 0x300) {
+        box_at(a, 0x777, A);
+        remember_box(a);
+    }
+    for (int i = 0; i < 300; i++) remember_box(hud + 0x300 * (uint64_t)(1 + i %% 5));   /* (seen again, often) */
+    const uint64_t gone = hud + 0x300 * 7;
+    memcpy(window + gone, &other, 8);   /* (another object there now) */
+    const uint64_t extra2 = 0x3000;
+    box_at(extra2, 0x777, A);
+    remember_box(extra2);
+    CHECK(nboxes == BOXES && kept(hud) && !kept(gone) && kept(extra2));
     /* full: the one seen longest ago replaced */
+    box_pruned = box_seen;
     nboxes = 0;
     const uint64_t first = 0x10000, second = 0x10300;
     int made = 0;
@@ -123,6 +144,7 @@ int main(void) {
     }
     CHECK(made == BOXES && nboxes == BOXES);
     remember_box(first);   /* (seen again) */
+    box_pruned = box_seen;   /* (all there: let go at a prune or not, the one seen longest ago goes) */
     const uint64_t extra = 0x3000;
     box_at(extra, 0x777, A);
     remember_box(extra);
@@ -141,11 +163,13 @@ def main():
     check("enum { BOXES = " in src, "host/prompts.c keeps no text boxes for a change to rewrite (remember_box, boxes_follow)")
     start = src.index("enum { BOXES = ")
     cut = "\n".join([
-        block(src, "static uint8_t *box_text("), block(src, "static int code_at("), block(src, "static int text_rewrite("),
+        block(src, "static uint64_t fnv("), block(src, "static uint8_t *box_text("), block(src, "static int code_at("), block(src, "static int text_rewrite("),
         block(src, "static void mark_box("),
         src[start:src.index("static uint64_t text_hash(", start)],
-        block(src, "static uint64_t text_hash("), block(src, "static int in_bar("), block(src, "static int has_button_code("),
-        block(src, "static void remember_box("), block(src, "static void boxes_follow("),
+        block(src, "static uint64_t text_hash("), block(src, "static int box_same("), block(src, "static void boxes_prune("),
+        block(src, "static int in_bar("), block(src, "static int has_button_code("),
+        block(src, "static void remember_box("), block(src, "static int box_relaid("), block(src, "static void boxes_follow("),
+        block(src, "void hos_prompts_text_layout("),
     ])
     check("remember_box(box);" in block(src, "void hos_prompts_text_layout("), "the layout hook does not keep its box")
     check("remember_box(" not in block(src, "void hos_prompts_text_draw("),
@@ -161,7 +185,8 @@ def main():
     check(out.returncode == 0 and out.stdout.strip() == "ok", (out.stderr or out.stdout).strip())
     print("ok: the boxes laid out with a button's code are kept and rewritten at a change, laid out and drawn anew, the "
           "sticks' codes as they were; one with no button code, a stick's alone or in a bar of hints is not kept, one laid out again with none "
-          "is let go, one gone, moved or with another text is let go untouched; a full list replaces the one seen longest ago")
+          "is let go, one gone, moved or with another text is let go untouched; the game's layout for the change keeps the sticks' "
+          "codes; a full list lets go the ones no longer there before it replaces the one seen longest ago")
 
 
 if __name__ == "__main__":

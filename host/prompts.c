@@ -1293,20 +1293,33 @@ static void mark_box(uint64_t box, uint32_t bits) {
    button and its R above), so a change rewrites them itself (boxes_follow). Not a box in a bar of hints (its parent pane,
    +0xe0, with its word at +0x10 set: the Move and Change View hints, the ocarina's Play a note): laid out again on its own,
    the game draws it empty, so it keeps the face it had until the bar is shown anew. The sticks' codes stay too, for the same
-   reason, and a box with them alone is not kept. Each
-   kept with what says it is still that box (its class, at +0; its status's place, +8; its text's, +0xf0; its length; a hash of
-   the text as last laid out or rewritten): one that no longer has all of them is let go, never written. Full: the one seen
-   longest ago replaced */
+   reason, and a box with them alone is not kept, nor are they rewritten as the game lays a box out again for the change
+   (relaid). Each kept with what says it is still that box (its class, at +0; its status's place, +8; its text's, +0xf0; its
+   length; a hash of the text as last laid out or rewritten): one that no longer has all of them is let go, never written.
+   Full: the ones no longer there let go (at most every 256 boxes seen), else the one seen longest ago replaced (a box laid
+   out once, as the HUD's button, is seen longest ago, but stays while it is there) */
 enum { BOXES = 1024 };
-static struct { uint64_t box, cls, status, text, hash, seen; uint32_t len; } boxes[BOXES];
+static struct { uint64_t box, cls, status, text, hash, seen; uint32_t len; int relaid; } boxes[BOXES];
 static int nboxes;
-static uint64_t box_seen;
+static uint64_t box_seen, box_pruned;
 static SRWLOCK box_lock = SRWLOCK_INIT;
 
-static uint64_t text_hash(const uint8_t *s, uint32_t n) {   /* (FNV-1a) */
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (uint32_t i = 0; i < n; i++) h = (h ^ s[i]) * 0x100000001b3ull;
-    return h;
+static uint64_t text_hash(const uint8_t *s, uint32_t n) { return fnv(0xcbf29ce484222325ull, s, n); }
+
+/* boxes[i] still that box: w its words to +0xf8, s its text n bytes long (box_text) */
+static int box_same(int i, const uint64_t *w, const uint8_t *s, uint32_t n) {
+    return s && w[0] == boxes[i].cls && w[1] == boxes[i].status && w[0xf0 / 8] == boxes[i].text && n == boxes[i].len &&
+           text_hash(s, n) == boxes[i].hash;
+}
+
+static void boxes_prune(void) {   /* (box_lock held) the boxes kept no longer there let go */
+    for (int i = 0; i < nboxes; i++) {
+        const uint64_t *w = (const uint64_t *)hos_guest_range(boxes[i].box, 0xf8);
+        uint32_t n = 0;
+        const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
+        if (!box_same(i, w, s, n)) boxes[i--] = boxes[--nboxes];
+    }
+    box_pruned = box_seen;
 }
 
 static int in_bar(const uint64_t *w) {   /* (w: the box's words to +0xf8) */
@@ -1335,13 +1348,27 @@ static void remember_box(uint64_t box) {
     if (!keep) {   /* (laid out again with no button's code: let go) */
         if (i < nboxes) boxes[i] = boxes[--nboxes];
     } else {
+        if (i == nboxes && nboxes == BOXES && box_seen - box_pruned >= 256) boxes_prune(), i = nboxes;
         if (i == nboxes && nboxes < BOXES) nboxes++;
         else if (i == nboxes)
             for (int j = i = 0; j < BOXES; j++) if (boxes[j].seen < boxes[i].seen) i = j;
         boxes[i].box = box, boxes[i].cls = w[0], boxes[i].status = w[1], boxes[i].text = w[0xf0 / 8];
-        boxes[i].len = n, boxes[i].hash = text_hash(s, n), boxes[i].seen = ++box_seen;
+        boxes[i].len = n, boxes[i].hash = text_hash(s, n), boxes[i].seen = ++box_seen, boxes[i].relaid = 0;
     }
     ReleaseSRWLockExclusive(&box_lock);
+}
+
+/* the box kept and marked by boxes_follow, laid out again now for the change? Once (the mark cleared) */
+static int box_relaid(uint64_t box) {
+    int relaid = 0;
+    AcquireSRWLockExclusive(&box_lock);
+    for (int i = 0; i < nboxes; i++)
+        if (boxes[i].box == box) {
+            relaid = boxes[i].relaid, boxes[i].relaid = 0;
+            break;
+        }
+    ReleaseSRWLockExclusive(&box_lock);
+    return relaid;
 }
 
 /* after a change (live_font): every box kept and still there, its codes as they are now, laid out and drawn anew */
@@ -1352,12 +1379,10 @@ static void boxes_follow(void) {
         const uint64_t *w = (const uint64_t *)hos_guest_range(boxes[i].box, 0xf8);
         uint32_t n = 0;
         const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
-        if (!s || w[0] != boxes[i].cls || w[1] != boxes[i].status || w[0xf0 / 8] != boxes[i].text || n != boxes[i].len ||
-            text_hash(s, n) != boxes[i].hash || in_bar(w))
-            continue;   /* (gone, or another object or text there, or in a bar now) */
+        if (!box_same(i, w, s, n) || in_bar(w)) continue;   /* (gone, or another object or text there, or in a bar now) */
         if (text_rewrite(boxes[i].box, 0)) {
             mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
-            boxes[i].hash = text_hash(s, n);
+            boxes[i].hash = text_hash(s, n), boxes[i].relaid = 1;
         }
         boxes[kept++] = boxes[i];
     }
@@ -1368,7 +1393,7 @@ static void boxes_follow(void) {
 
 /* nx2/oot_patches.py, as the game lays a text box out (f_8152aec0, before it looks at the box's status: laid out now) */
 void hos_prompts_text_layout(uint64_t box) {
-    if (text_rewrite(box, 1)) mark_box(box, 0x20000);
+    if (text_rewrite(box, !box_relaid(box))) mark_box(box, 0x20000);   /* (relaid: its sticks' codes as boxes_follow left them) */
     remember_box(box);
 }
 

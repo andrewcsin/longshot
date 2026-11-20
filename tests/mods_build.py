@@ -2,6 +2,8 @@
 tests/test_fs_links.py): one list, so a file the mods' code gains is named once.
 
 HOST: files of host/ that include hos.h, copied beside host/mods.c and the check's own hos.h (its hos_log and clock).
+copy_host also writes tests/modrt_stub.py's stand-ins for the script runtime (host/modapi/) and the texture packs' start,
+which mods.c calls, as modrt_stub.c beside them: a game in which nothing is a manifest mod.
 PURE: files of host/ that need nothing of the game's runtime, compiled from where they are.
 CUT: where a pasted copy of a HOST file starts (after its includes), for a check that pastes the sources into one file of its
 own (tests/test_mods_sizes.py), with the headers HEADERS before them.
@@ -17,11 +19,15 @@ HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h", "byml.h"
 
 
 def copy_host(host, src):
-    """the HOST files of host (the host/ folder) copied into the folder src (beside mods.c and the check's hos.h); their paths there"""
+    """the HOST files of host (the host/ folder) copied into the folder src (beside mods.c and the check's hos.h), and the
+    script runtime's stand-ins (modrt_stub.c); their paths there"""
+    from modrt_stub import MODRT_STUBS
     out = []
     for f in HOST:
         (src / f).write_bytes((host / f).read_bytes())
         out.append(str(src / f))
+    (src / "modrt_stub.c").write_text(MODRT_STUBS, encoding="utf-8")
+    out.append(str(src / "modrt_stub.c"))
     return out
 
 

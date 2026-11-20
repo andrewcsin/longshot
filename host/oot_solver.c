@@ -12,7 +12,10 @@
                        whole routine with one gate at its entry.
      tri   f_80171a90  the triangle set-up: the work buffer's triangle made into a triangle shape (its vertices, its
                        plane and the plane's copies, the counts), a leaf: a hook first in the function.
-     quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf: a hook first.
+     quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf. NOT SPLICED IN: the
+                       lifter writes this routine with a fast float region (24 to 26 ns a call measured on its text
+                       of today, not the 53 to 59 of the stock lift of 2026-11-12); the host's 21 ns saves 14 to 19 %
+                       at best and a few percent on a busy PC.
      within f_803be11c whether three vectors are within a tolerance of three others (1 or 0), a leaf that writes no
                        memory: a hook first.
      corner f_81a043b0 a box's support vertex: one of its eight vertices by the signs of three dot products with a

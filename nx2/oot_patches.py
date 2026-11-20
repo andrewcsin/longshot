@@ -45,11 +45,12 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - Pieces of the rigid-body physics on host code with HOS_NATIVE_SOLVER (host/oot_solver.c): the triangle set-up
-  f_80171a90 and the quaternion's rotation matrix f_80168130 get a hook first. Each answers only where the host gives
-  the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a
-  function whose places are not all found once is left as it is, with a warning. (The mesh triangle walk's body has a
-  host version too, not spliced in: its two splices in the walk's loop cost more with the switch off than they save
-  with it on. This file does not name its function or labels, so the lift leaves that function its locals.)
+  f_80171a90 and the tolerance test of three vectors f_803be11c get a hook first. Each answers only where the host
+  gives the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only;
+  a function whose places are not all found once is left as it is, with a warning. (The host file has more pieces that
+  are not spliced in, because against the code this lift writes they save less than their hook costs with the switch
+  off: the mesh triangle walk's body, the quaternion's rotation matrix, a box's support vertex, a capsule's box. This
+  file names none of their functions or labels, so the lift leaves those functions their locals.)
 """
 import collections
 import glob
@@ -823,16 +824,18 @@ CLOTH_SOLVE_DECL = "extern int hos_oot_cloth_solve(uint32_t step_bits);\n"
 # first call has read the switch and 0 from then on while it is off: a load and a branch not taken at each place.
 SOLVER_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_SOLVER, host/oot_solver.c) */\n"
 SOLVER_NATIVE = {
-    # the triangle set-up and the quaternion's rotation matrix, leaves
+    # the triangle set-up, a leaf
     "80171a90": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80171a90(c, f_80171a90)) return;", ()),
-    "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
     # three vectors within a tolerance of three others, a leaf
     "803be11c": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_803be11c(c, f_803be11c)) return;", ()),
 }
+# (A64_NOESC: a hook does not keep the context's address, as the lifted functions' own heads say of theirs. Without it the
+# compiler takes the context for escaped at the hook's call and keeps less of it in registers around the call: measured
+# offline on main's text of the functions, the hook line cost up to 14 % of the function with the switch off, and
+# nothing with it)
 SOLVER_NATIVE_DECLS = {
-    "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *c, A64Fn lifted);\n",
-    "80168130": "extern volatile int hos_solver_live;\nextern int hos_solver_80168130(Ctx *c, A64Fn lifted);\n",
-    "803be11c": "extern volatile int hos_solver_live;\nextern int hos_solver_803be11c(Ctx *c, A64Fn lifted);\n",
+    "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *A64_NOESC c, A64Fn lifted);\n",
+    "803be11c": "extern volatile int hos_solver_live;\nextern int hos_solver_803be11c(Ctx *A64_NOESC c, A64Fn lifted);\n",
 }
 SOLVER_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 

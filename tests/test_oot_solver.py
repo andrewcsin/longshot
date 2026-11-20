@@ -1,7 +1,7 @@
 """HOS_NATIVE_SOLVER: the rigid-body physics pieces' hooks (host/oot_solver.c, nx2/oot_patches.py patch_solver_native).
 
-- nx2/oot_patches.py puts the wired pieces' hooks in once (WIRED below: the triangle set-up's, the quaternion matrix's
-  and the later leaves', first in their function), on the supported build only; a second run changes nothing; report()
+- nx2/oot_patches.py puts the wired pieces' hooks in once (WIRED below: the triangle set-up's and the tolerance test's,
+  first in their function, declared with the context as not escaping), on the supported build only; a second run changes nothing; report()
   warns by name about a piece that is not found. The mesh triangle walk is NOT wired: the patch leaves its function as
   lifted and names no address of it (so the lift keeps its locals); its two label splices are made here with the
   patch's own splice code from a table of this test's (WALK_UNWIRED), so that code and the host's body stay tested. A
@@ -53,8 +53,8 @@ WALK_UNWIRED = {
                         ("L_81a015b0", "    if (__builtin_expect(hos_solver_live, 0)) hos_solver_81a012e0_exit(c);"))),
 }
 WALK_UNWIRED_DECLS = {
-    "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
-                "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
+    "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *A64_NOESC c);\n"
+                "extern void hos_solver_81a012e0_exit(Ctx *A64_NOESC c);\n",
 }
 # The leaves that are not wired, the same way, with their function's size in instructions: a leaf whose hook first in
 # its function does not save enough goes here and out of the patch file. corner (f_81a043b0, a box's support vertex):
@@ -62,16 +62,18 @@ WALK_UNWIRED_DECLS = {
 # (f_8174bb00, a capsule's bounding box): the hook halves main's 49 to 61 ns, but its line alone costs that text 17 to
 # 21 % with the switch unset.
 LEAVES_UNWIRED = {
+    "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
     "81a043b0": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a043b0(c, f_81a043b0)) return;", ()),
     "8174bb00": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_8174bb00(c, f_8174bb00)) return;", ()),
 }
 LEAVES_UNWIRED_DECLS = {
-    "81a043b0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a043b0(Ctx *c, A64Fn lifted);\n",
-    "8174bb00": "extern volatile int hos_solver_live;\nextern int hos_solver_8174bb00(Ctx *c, A64Fn lifted);\n",
+    "80168130": "extern volatile int hos_solver_live;\nextern int hos_solver_80168130(Ctx *A64_NOESC c, A64Fn lifted);\n",
+    "81a043b0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a043b0(Ctx *A64_NOESC c, A64Fn lifted);\n",
+    "8174bb00": "extern volatile int hos_solver_live;\nextern int hos_solver_8174bb00(Ctx *A64_NOESC c, A64Fn lifted);\n",
 }
-LEAVES_UNWIRED_SIZE = {"81a043b0": 39, "8174bb00": 33}
+LEAVES_UNWIRED_SIZE = {"80168130": 38, "81a043b0": 39, "8174bb00": 33}
 # The pieces nx2/oot_patches.py wires: a hook first in the function.
-WIRED = ["80168130", "80171a90", "803be11c"]
+WIRED = ["80171a90", "803be11c"]
 
 
 def lifted_text(skip_label=None, skip_fn=None):
@@ -125,12 +127,12 @@ def check_patches():
     assert not walk_addresses, "nx2/oot_patches.py names an address inside the mesh triangle walk: %s" % [hex(a) for a in walk_addresses]
     print("PASS: nx2/oot_patches.py: the mesh triangle walk is left as lifted, and the patch file names no address of it (the "
           "lift keeps its locals)")
-    gone, counts4, _ = oot_patches.patch_file(lifted_text(skip_fn="80168130"), "code_hot.c", True)
-    assert counts4["solver native 80168130"] == 0 and counts4["solver native 80171a90"] == 1
+    gone, counts4, _ = oot_patches.patch_file(lifted_text(skip_fn="803be11c"), "code_hot.c", True)
+    assert counts4["solver native 803be11c"] == 0 and counts4["solver native 80171a90"] == 1
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
         oot_patches.report(["code_hot.c"], [counts4], True)
-    assert re.search(r"WARNING: the physics piece f_80168130 was hooked 0 times", log.getvalue()), log.getvalue()
+    assert re.search(r"WARNING: the physics piece f_803be11c was hooked 0 times", log.getvalue()), log.getvalue()
     assert "f_80171a90 was hooked" not in log.getvalue()
     print("PASS: nx2/oot_patches.py: a piece whose function is not there is named by report()")
     # the splice code itself, with the walk's table: its label splices in place, another function's labels of the same

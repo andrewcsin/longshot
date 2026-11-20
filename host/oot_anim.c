@@ -11,6 +11,10 @@
    - f_814f5430 (main+0x14d5430; one bone's rotation to the three rows of its local matrix, for animations that are not
      blended; reached through the converter slot 0x84cb4e70 from f_802c8520 and f_814f5000, which read no scratch
      register after the call: x0 the 48 bytes out, x1 the bone's result). It writes the rows and returns 1 in x0.
+   - f_81500200's two loops (main+0x14e0230 to +0x14e0530; the model's skinning matrix palette, under the render calc
+     f_8009bb80): a hook just after the call that returns the palette buffer (x0; x19 the object, w20 its index), which
+     on taking the loops sets x10 = sxtw(w20) (the one register the code after them reads) and jumps past them, and one
+     at the label after them (check mode's compare). The calls before and after stay lifted.
    - f_814f0620 (main+0x14d0620; g3d's animation curves of one bone at a frame; called by the skeletal animation's calc
      routines f_814f3500, f_814f3620, f_814f3900, f_814f3d80 for each bone: x0 the bone's animation, x1 its result, x2
      its curves' cache records, s0 the frame). It writes each curve's value into the result and updates the cache
@@ -46,7 +50,7 @@ static int anim_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_ANIM") ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
         if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620, f_814f5430) on the host%s "
+            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620, f_814f5430, f_81500200) on the host%s "
                     "(HOS_NATIVE_ANIM)",
                     m == ANIM_CHECK ? ", each call checked against the lifted routine" : "");
     }
@@ -60,7 +64,8 @@ enum { WHY_TAKEN, WHY_PATH, WHY_FLOAT_MODE, WHY_RANGE, WHY_OVERLAP, WHY_INPUT, W
 static const char *const why_name[WHY_COUNT] = {"taken", "the other path", "FPCR/FPSR", "memory", "overlap", "inputs", "DIFFERENT"};
 typedef struct AnimStats { const char *name; long counts[WHY_COUNT], calls; } AnimStats;
 static AnimStats stats_blend = {.name = "f_814f6c60"}, stats_blend_quat = {.name = "f_814f7080"},
-                 stats_curves = {.name = "f_814f0620"}, stats_rot = {.name = "f_814f5430"};
+                 stats_curves = {.name = "f_814f0620"}, stats_rot = {.name = "f_814f5430"},
+                 stats_palette = {.name = "f_81500200"};
 
 static void anim_count(AnimStats *s, int why) {
     __atomic_fetch_add(&s->counts[why], 1, __ATOMIC_RELAXED);
@@ -224,4 +229,42 @@ int hos_anim_814f5430(Ctx *c, A64Fn lifted) {
     c->x[0] = 1;   /* (the game's return value) */
     anim_count(s, WHY_TAKEN);
     return 1;
+}
+
+/* f_81500200's loops. A thread's own scratch for the palette (1,024 matrices; more is left to the lifted loops), and in
+   check mode what the kernel made, compared at the label after the loops with what they made */
+#define PALETTE_MAX 1024
+static _Thread_local uint8_t *palette_scratch;
+static _Thread_local struct { int pending, took; uint64_t out; uint32_t bytes; } palette_check;
+
+int hos_anim_81500200(Ctx *c) {
+    AnimStats *const s = &stats_palette;
+    const int mode = anim_mode();
+    if (!mode || anim_inside) return 0;
+    if (!RECOMP_FPX_OPEN(c)) return anim_count(s, WHY_FLOAT_MODE), 0;
+    if (!palette_scratch && !(palette_scratch = (uint8_t *)malloc(PALETTE_MAX * 48))) return 0;
+    const uint64_t out = c->x[0];
+    uint32_t bytes = 0;
+    const int took = anim_skin_palette(anim_mem, c->x[19], out, palette_scratch, PALETTE_MAX * 48, &bytes);
+    if (mode == ANIM_CHECK) {   /* (the lifted loops run; the label after them compares) */
+        palette_check.pending = 1, palette_check.took = took, palette_check.out = out, palette_check.bytes = bytes;
+        return 0;
+    }
+    if (!took) return anim_count(s, WHY_INPUT), 0;
+    if (bytes) {
+        uint8_t *const d = (uint8_t *)hos_guest_range(out, bytes);
+        memcpy(d, palette_scratch, bytes);
+        HOS_WRITTEN(d, bytes);
+    }
+    c->x[10] = (uint64_t)(int64_t)(int32_t)c->x[20];
+    anim_count(s, WHY_TAKEN);
+    return 1;
+}
+
+void hos_anim_81500200_exit(Ctx *c) {
+    (void)c;
+    if (!palette_check.pending) return;
+    palette_check.pending = 0;
+    const uint8_t *g = palette_check.bytes ? (const uint8_t *)hos_guest_range(palette_check.out, palette_check.bytes) : NULL;
+    anim_compare(&stats_palette, palette_check.took && g, palette_scratch, g ? g : palette_scratch, palette_check.bytes);
 }

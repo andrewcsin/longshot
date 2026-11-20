@@ -46,6 +46,12 @@ LIFTED = ('#include "a64.h"\n'
           "void f_814f5430(Ctx *__restrict A64_NOESC c) {\n"
           "    /* nop/hint */\n"
           "}\n"
+          "void f_81500200(Ctx *__restrict A64_NOESC c) {\n"
+          "c->x[30] = 0x81500230ULL; f_800a8df0(c);\n"
+          "    c->x[11]=recomp_load64(c,c->x[19] + 0);\n"
+          "L_81500530:;\n"
+          "    c->x[8]=0;\n"
+          "}\n"
           "void f_814f0620(Ctx *__restrict A64_NOESC c) {\n"
           "    /* nop/hint */\n"
           "}\n")
@@ -87,6 +93,8 @@ int hos_anim_814f6c60(Ctx *c, A64Fn lifted);
 int hos_anim_814f0620(Ctx *c, A64Fn lifted);
 int hos_anim_814f7080(Ctx *c, A64Fn lifted);
 int hos_anim_814f5430(Ctx *c, A64Fn lifted);
+int hos_anim_81500200(Ctx *c);
+void hos_anim_81500200_exit(Ctx *c);
 uint8_t *window, *high, *tabs, *coef;
 uint8_t marks[WINDOW >> 12];
 static int lifted_calls, logged_diff, lifted_bad;
@@ -295,6 +303,44 @@ static void rot_on(void) {
     puts("PASS: on: f_814f5430 answers a bone's rotation rows with the kernel's bytes and returns 1; another float mode runs lifted");
 }
 
+/* ---- f_81500200's loops ---- */
+enum { POBJ = 0x14000, PRES = 0x14100, PIDX = 0x14200, PIBM = 0x14400, PWORLD = 0x15000, PPAL = 0x18000 };
+static void palette_scene(void) {
+    memset(window + POBJ, 0, 0x8000);
+    const uint64_t res = PRES, world = PWORLD, idx = PIDX, ibm = PIBM;
+    memcpy(window + POBJ, &res, 8), memcpy(window + POBJ + 0x20, &world, 8);
+    memcpy(window + PRES + 0x18, &idx, 8), memcpy(window + PRES + 0x20, &ibm, 8);
+    const uint16_t n[2] = {3, 2};
+    memcpy(window + PRES + 0x3a, n, 4);
+    for (int i = 0; i < 4 * 16; i++) { const float v = 0.25f * (float)(i % 7) - 0.5f; memcpy(window + PWORLD + 4 * i, &v, 4); }
+    for (int i = 0; i < 3 * 12; i++) { const float v = 0.5f * (float)(i % 5) - 1.0f; memcpy(window + PIBM + 4 * i, &v, 4); }
+    const int16_t ix[5] = {0, 2, 1, 3, 0};
+    memcpy(window + PIDX, ix, 10);
+    memset(marks, 0, sizeof marks);
+}
+static Ctx palette_ctx(void) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = PPAL, c.x[19] = POBJ, c.x[20] = 0xffffffffu, c.fpsr = 0x10;   /* (w20 = -1: x10 = sxtw) */
+    return c;
+}
+static void palette_on(void) {
+    palette_scene();
+    static uint8_t scratch[1024 * 48];
+    uint32_t bytes = 0;
+    CHECK(anim_skin_palette(test_mem, POBJ, PPAL, scratch, sizeof scratch, &bytes) == 1 && bytes == 5 * 48);
+    Ctx c = palette_ctx();
+    CHECK(hos_anim_81500200(&c) == 1 && c.x[10] == ~0ull && !memcmp(window + PPAL, scratch, bytes) && marks[PPAL >> 12]);
+    palette_scene();
+    memcpy(before, window, WINDOW);
+    c = palette_ctx(), c.fpsr = 0;
+    CHECK(hos_anim_81500200(&c) == 0 && !memcmp(before, window, WINDOW));
+    c = palette_ctx(), c.x[0] = PWORLD + 16;   /* (the palette over the world matrices) */
+    CHECK(hos_anim_81500200(&c) == 0 && !memcmp(before, window, WINDOW));
+    puts("PASS: on: f_81500200's loops are answered with the kernel's palette, x10 = sxtw(w20), the page marked; the float "
+         "mode and an overlap run lifted");
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
     window = calloc(1, WINDOW), high = calloc(1, 0x1000), tabs = calloc(1, 0x1000), coef = calloc(1, 0x1000);
@@ -315,6 +361,7 @@ int main(int argc, char **argv) {
         on();
         curves_on();
         rot_on();
+        palette_on();
         return 0;
     }
     /* check */
@@ -335,6 +382,23 @@ int main(int argc, char **argv) {
     CHECK(hos_anim_814f0620(&c, lifted_curves) == 1 && lifted_calls == calls + 1 && logged_diff == diffs);
     lifted_bad = 1, curves_scene(), c = curves_ctx(5.0f);
     CHECK(hos_anim_814f0620(&c, lifted_curves) == 1 && lifted_calls == calls + 2 && logged_diff == diffs + 1);
+    {   /* (the palette in check mode: the entry hook lets the loops run, the label after them compares) */
+        static uint8_t scratch[1024 * 48];
+        uint32_t bytes = 0;
+        palette_scene();
+        Ctx pc = palette_ctx();
+        const int diffs = logged_diff;
+        CHECK(hos_anim_81500200(&pc) == 0);
+        CHECK(anim_skin_palette(test_mem, POBJ, PPAL, scratch, sizeof scratch, &bytes) == 1);
+        memcpy(window + PPAL, scratch, bytes);   /* (the lifted loops' work, as they would leave it) */
+        hos_anim_81500200_exit(&pc);
+        CHECK(logged_diff == diffs);
+        palette_scene(), pc = palette_ctx();
+        CHECK(hos_anim_81500200(&pc) == 0);
+        memcpy(window + PPAL, scratch, bytes), window[PPAL + 5] ^= 1;
+        hos_anim_81500200_exit(&pc);
+        CHECK(logged_diff == diffs + 1);
+    }
     puts("PASS: check: the lifted routines run and are kept, a difference from the host kernels is logged");
     return 0;
 }
@@ -364,8 +428,13 @@ def main():
         assert out.index(call) == out.index(head) + len(head), "the hook is not f_%s's first statement" % f
     assert "hos_anim_" not in out[out.index("void f_814f6c00("):out.index("void f_814f6c60(")], "another function was hooked"
     assert "hos_anim_" not in out[out.index("void f_814f6ea0("):out.index("void f_814f7080(")], "another function was hooked"
+    assert counts["anim hook 81500200"] == 1
+    body = out[out.index("void f_81500200("):out.index("void f_814f0620(")]
+    assert body.index("if (hos_anim_81500200(c)) goto L_81500530;") > body.index("f_800a8df0(c);") and \
+        body.index("hos_anim_81500200_exit(c);") > body.index("L_81500530:;"), "the palette's hooks are not in their places"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
-    assert again == out and all(counts2["anim hook " + f] == 1 for f in oot_patches.ANIM_FUNCS), "a second run changed the text"
+    assert again == out and all(counts2["anim hook " + f] == 1 for f in oot_patches.ANIM_FUNCS + tuple(oot_patches.ANIM_PLACES)), \
+        "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
     assert plain == LIFTED and not counts3["anim hook 814f6c60"], "the hooks are made on builds other than the supported one"
     print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60, f_814f7080, f_814f0620 and f_814f5430, once each, the "

@@ -46,7 +46,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - The skeletal animation maths on host code with HOS_NATIVE_ANIM (host/oot_anim.c, host/anim_kernels.c): the additive
   blends of one bone (f_814f6c60, f_814f7080), the animation curves of one bone (f_814f0620) and a bone's rotation rows
-  (f_814f5430), only where they give the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a function
+  (f_814f5430), and the skinning palette's loops in f_81500200, only where they give the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a function
   not found once is left as it is, with a warning.
 """
 import collections
@@ -1591,6 +1591,40 @@ ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *c, A64Fn lifted);\n
               "814f0620": "extern int hos_anim_814f0620(Ctx *c, A64Fn lifted);\n"}   # (literal: test_patch_hooks_defined reads them)
 
 
+# (a routine whose pure part sits between calls: hooks at places inside it, each after a line of the lift's text, and every
+# goto target there; f_81500200's two palette loops, between the call that returns the buffer and the label after them)
+ANIM_PLACES = {"81500200": ((r"^c->x\[30\] = 0x81500230ULL; f_800a8df0\(c\);[^\n]*\n",
+                             "    if (hos_anim_81500200(c)) goto L_81500530;"),
+                            (r"^L_81500530:;[^\n]*\n", "    hos_anim_81500200_exit(c);"))}
+ANIM_PLACES_DECLS = {"81500200": "extern int hos_anim_81500200(Ctx *c);\nextern void hos_anim_81500200_exit(Ctx *c);\n"}
+ANIM_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_ANIM, host/oot_anim.c) */\n"
+
+
+def patch_anim_places(source):
+    """The hooks inside routines (ANIM_PLACES): a function is patched whole or not at all, every place found exactly once.
+    (the text, the functions of ANIM_PLACES hooked in it now or before)"""
+    found = []
+    for a, places in ANIM_PLACES.items():
+        at = _function(source, ANIM_HEAD % a)
+        if at is None:
+            continue
+        head, end = at
+        body = source[head:end]
+        if ANIM_TAG in body:   # (made before: a lift patched again)
+            found.append(a)
+            continue
+        hits = [list(re.finditer(rx, body, re.M)) for rx, _ in places]
+        if any(len(h) != 1 for h in hits):
+            continue
+        for (rx, text), h in sorted(zip(places, hits), key=lambda p: -p[1][0].end()):   # (from the end: offsets hold)
+            body = body[:h[0].end()] + text + ANIM_TAG + body[h[0].end():]
+        source = source[:head] + body + source[end:]
+        if ANIM_PLACES_DECLS[a] not in source:
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + ANIM_PLACES_DECLS[a], 1)
+        found.append(a)
+    return source, found
+
+
 def patch_anim(source):
     """The skeletal animation routines of ANIM_FUNCS each return at once when their hos_anim_<address> did the call: with
     HOS_NATIVE_ANIM on, where the host gives the game's bits (host/oot_anim.c); off, or for anything it does not take, the
@@ -1851,6 +1885,8 @@ def patch_file(s, name, protect_hearts=False):
     out = cue
     if protect_hearts:   # (the supported build's functions)
         anim, found = patch_anim(out)
+        anim, places = patch_anim_places(anim)
+        found += places
         for a in found:
             counts["anim hook " + a] += 1
         if anim != out:
@@ -1933,7 +1969,7 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
     if protect_hearts:   # (HOS_NATIVE_ANIM: a routine not hooked once runs as lifted whatever the switch)
-        for a in ANIM_FUNCS:
+        for a in ANIM_FUNCS + tuple(ANIM_PLACES):
             if total["anim hook " + a] != 1:
                 print("oot_patches: WARNING: the animation routine f_%s was hooked %d times, not once: it runs as lifted with "
                       "HOS_NATIVE_ANIM" % (a, total["anim hook " + a]))

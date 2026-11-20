@@ -119,19 +119,37 @@ static int pads_start(void) {
     /* (longshot) Valve's own pads, the Steam Deck's built-in controls among them, taken out of the ignore list Steam
        sets for the games it starts, so that their motion sensors are read (host/steam_pads.h). Only with an SDL that
        tells Steam's stand-in pads apart: without that, a real pad and its stand-in would both play. A list emptied or
-       unset in Steam's launch options is left as it is. HOS_DECK_GYRO=0 leaves the Deck's in the list */
+       unset in Steam's launch options is left as it is. HOS_DECK_GYRO=0 leaves the Deck's in the list. Steam's list is
+       long (793 entries, 11 KB, on a Steam Deck in November 2026), so the new one is sized from it: it is never longer.
+       When Valve's pads stay in the list the log says why, since Motion controls then finds no gyroscope on them */
     {
         const char *list = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
         const char *deck = getenv("HOS_DECK_GYRO");
         const int keep_deck = deck && env_value_off(deck);
-        char kept[4096];
-        if (list && *list && hos_sdl_knows_steam_pads() &&
-            steam_pads_without_valve(list, kept, sizeof kept, keep_deck) > 0 &&
-            hos_sdl_hint_override("SDL_GAMECONTROLLER_IGNORE_DEVICES", kept))
-            hos_log(keep_deck ? "hid: Valve's controllers (not the Steam Deck's: HOS_DECK_GYRO=0) taken out of Steam's "
-                                "ignore list, for their motion sensors"
-                              : "hid: Valve's controllers (the Steam Deck's too) taken out of Steam's ignore list, for "
-                                "their motion sensors");
+        const char *which = keep_deck ? "Valve's controllers (not the Steam Deck's: HOS_DECK_GYRO=0)"
+                                      : "Valve's controllers (the Steam Deck's too)";
+        if (list && *list) {
+            const size_t cap = strlen(list) + 1;
+            char *kept = (char *)malloc(cap);
+            const int dropped = kept ? steam_pads_without_valve(list, kept, cap, keep_deck) : -2;
+            const char *why = NULL;
+            if (dropped == -2)
+                why = "no memory for the new list";
+            else if (dropped < 0)
+                why = "Steam's list is read from a file (@...), which is left as it is";
+            else if (dropped > 0 && !hos_sdl_knows_steam_pads())
+                why = "this SDL can't tell Steam Input's stand-in pads apart (SDL 2.30 or SDL3 can), so a real pad and "
+                      "its stand-in would both play";
+            else if (dropped > 0 && !hos_sdl_hint_override("SDL_GAMECONTROLLER_IGNORE_DEVICES", kept))
+                why = "SDL refused the new list (SDL_SetHintWithPriority)";
+            if (why)
+                hos_log_at(HOS_LOG_WARN, "hid: %s stay in Steam's ignore list: %s. Motion controls gets no gyroscope "
+                           "from them", which, why);
+            else if (dropped > 0)
+                hos_log("hid: %s taken out of Steam's ignore list (%d of its entries), for their motion sensors", which,
+                        dropped);
+            free(kept);
+        }
     }
     if (!hos_sdl_init(HOS_SDL_GAMEPAD)) {
         hos_log("hid: SDL could not start its controller support: %s", hos_sdl_error());

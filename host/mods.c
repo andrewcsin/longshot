@@ -112,7 +112,7 @@ typedef struct {
     int game_modules, game_listed;          /* the game's own main, rtld or sdk replaced whole (exefs_module 2): never loaded */
     char game_names[32];
     int cheat_count;                        /* cheats.c: the cheats of its file */
-    char detail[320], note[320];            /* the Mods tab's lines (mod_text) */
+    char detail[320], note[1024];           /* the Mods tab's lines (mod_text): a note can say many things at once */
     /* its code (code_hash): ExeFS patch files and code modules. A mod with code is off until the player accepts its warning
        (the Mods tab), and again when its code changes: accepted, the hash is kept in its entry in mods.json ("accepted") */
     char code[32];                          /* "fnv1a64:<16 hex>", "" for a mod without code */
@@ -1947,7 +1947,7 @@ int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *
 static void mod_text(Mod *m) {
     size_t k = 0;
     char *d = m->detail;
-    const size_t dn = sizeof m->detail;
+    size_t dn = sizeof m->detail;
 #define ADD(...) (k += (size_t)snprintf(d + k, k < dn ? dn - k : 0, __VA_ARGS__), k = k < dn ? k : dn - 1)
     if (m->romfs && m->start_enabled && !m->held) ADD("RomFS: %d file%s (%d replace%s the game's, %d added). ", m->files, m->files == 1 ? "" : "s",
                                          m->replaced, m->replaced == 1 ? "s" : "", m->added);
@@ -1967,7 +1967,7 @@ static void mod_text(Mod *m) {
     else if (m->cheats) ADD("Cheats: no file for this game version. ");
     if (k && d[k - 1] == ' ') d[--k] = 0;
     if (!k) ADD("Nothing Longshot uses.");
-    k = 0, d = m->note;
+    k = 0, d = m->note, dn = sizeof m->note;
     if (m->asks)
         ADD("%s Off until you accept its warning: turn it on to read it. ", m->code_changed ? "Its code has changed since you accepted it."
                                                                                         : "It changes the game's code.");

@@ -363,13 +363,13 @@ def check_wiring(c):
     c.true("vk_api.h: MKWVK_API_VERSION is 36 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36)
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
-    at = fns.index("texture_replacement_free") if "texture_replacement_free" in fns else -1
+    at = fns.index("mod_restart") if "mod_restart" in fns else -1
     c.eq("vk_api.h: the screen effects' functions after the live switch's", fns[at + 1:at + 6],
          ["fx_generation", "fx_list", "fx_code", "fx_note", "gfx_recipe"])
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    at = names.index("hos_texture_replacement_free") if "hos_texture_replacement_free" in names else -1
+    at = names.index("hos_mod_restart") if "hos_mod_restart" in names else -1
     c.eq("host/rx_backend.c: vk_host holds them in the same places", names[at + 1:at + 6],
          ["modrt_fx_generation", "modrt_fx_list", "modrt_fx_code", "modrt_fx_note", "modrt_gfx_recipe"])
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")

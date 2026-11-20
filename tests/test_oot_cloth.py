@@ -1,0 +1,498 @@
+"""HOS_NATIVE_CLOTH: the cloth passes' hooks (host/oot_cloth.c, nx2/oot_patches.py patch_cloth_native).
+
+- nx2/oot_patches.py puts each pass's hooks in once (the bending and anchor passes' first in the function, the anchor's
+  return, the link, bend link and tether loops' entry and exit labels), on the supported build only; a second run changes
+  nothing; a function whose labels are not all there is left as it is and report() warns about it by name.
+- host/oot_cloth.c, built as it is with the kernels over a guest window of its own (and the solver's constants' page at
+  0x84ca4000), the lifted routines stood in for by the hook's own answer (an exact lift) or a wrong one:
+  - off (unset or 0): every hook answers 0 and writes nothing; the lifted routines are not called by the hooks;
+  - on: each pass's call is answered with the kernel's bytes (the scalar kernel run on a copy says what they are), the
+    registers the loop leaves, FPSR as it was, the written pages marked; a NaN in a record: the records before it are the
+    host's and the lifted code resumes at it (the label passes: x9, x10 for the loop's head; the bending pass: the lifted
+    routine called for the rest, x0 and x3 given back; the anchor pass: its loop head's code, and NZCV set at its return);
+    another float mode, FPSR.IXC clear and memory past the window are left to the lifted code, untouched;
+  - check: the lifted code runs and stays; the host's copy is compared with it at the loop's exit (the label passes) or
+    after the lifted routine (the bending and anchor passes): an exact lift counts as compared, a byte or register that
+    differs is a MISMATCH (logged once, counted), an NZCV difference alone in the two leaf routines is the lift's (it keeps
+    only the flags a later instruction reads) and counted apart; records among the particles a call writes: not compared;
+    the "oot: cloth" line every 10 s with the counts.
+The gate the hooks use is the lift's own RECOMP_FPX_OPEN, cut from the vendored translator (third_party/a64-kit).
+
+python -I -B tests/test_oot_cloth.py [--cc gcc] [--cxx c++]
+"""
+import argparse
+import contextlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nx2"))
+import oot_patches  # noqa: E402
+
+KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether")
+
+
+def lifted_text(skip_label=None):
+    """A lifted file with the five functions as the lift writes them, as far as the patch reads them"""
+    def fn(addr, labels):
+        body = "".join("%s:;\n    c->x[9] = c->x[9];\n" % l for l in labels if l != skip_label)
+        return "void f_%s(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n%s}\n" % (addr, body)
+    return ('#include "a64.h"\n' +
+            fn("81c7f880", ["L_81c7f8a0"]) +
+            fn("81c7bd00", ["L_81c7bd60", "L_81c7be4c", "L_81c7bf2c", "L_81c7c020", "L_81c7c0f0"]) +
+            fn("81c86720", ["L_81c868a8", "L_81c868c0", "L_81c86978"]) +
+            "void f_81c86a00(Ctx *__restrict A64_NOESC c) {\nL_81c868a8:;\n}\n" +
+            fn("81c7d2e0", ["L_81c7d468", "L_81c7d480", "L_81c7d55c"]) +
+            fn("81c88940", ["L_81c88ac0", "L_81c88ae0", "L_81c88b68"]))
+
+
+def check_patches():
+    text = lifted_text()
+    out, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
+    for addr, (head, labels) in oot_patches.CLOTH_NATIVE.items():
+        assert counts["cloth native " + addr] == 1, addr
+        at = out.index(oot_patches.CLOTH_NATIVE_HEAD % addr)
+        end = out.find("\nvoid f_", at + 1)
+        body = out[at:end if end > 0 else len(out)]
+        if head:
+            first = len(oot_patches.CLOTH_NATIVE_HEAD % addr)
+            assert body[first:].startswith(head + oot_patches.CLOTH_NATIVE_TAG), "f_%s: the hook is not its first statement" % addr
+        for label, call in labels:
+            assert body.count(label + ":;\n" + call + oot_patches.CLOTH_NATIVE_TAG) == 1, "f_%s: %s" % (addr, label)
+        assert out.count(oot_patches.CLOTH_NATIVE_DECLS[addr]) == 1, addr
+    other = out[out.index("void f_81c86a00("):out.index("void f_81c7d2e0(")]
+    assert "hos_cloth" not in other, "another function's label of the same name was hooked"
+    again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
+    assert again == out and all(counts2["cloth native " + a] == 1 for a in oot_patches.CLOTH_NATIVE), "a second run changed the text"
+    plain, counts3, _ = oot_patches.patch_file(text, "code_hot.c", False)
+    assert "hos_cloth" not in plain and not any(counts3["cloth native " + a] for a in oot_patches.CLOTH_NATIVE), \
+        "the hooks are made on builds other than the supported one"
+    print("PASS: nx2/oot_patches.py: each cloth pass's hooks once, in place, the supported build only, a second run the same")
+    short, counts4, _ = oot_patches.patch_file(lifted_text(skip_label="L_81c868c0"), "code_hot.c", True)
+    start = short.index("void f_81c86720(")
+    assert "hos_cloth" not in short[start:short.index("void f_81c86a00(")], "a function missing a label was patched"
+    assert counts4["cloth native 81c86720"] == 0 and counts4["cloth native missed 81c86720"] == 1
+    assert counts4["cloth native 81c7d2e0"] == 1
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        oot_patches.report(["code_hot.c"], [counts4], True)
+    assert re.search(r"WARNING: the cloth pass f_81c86720 was hooked 0 times", log.getvalue()), log.getvalue()
+    assert "f_81c7d2e0 was hooked" not in log.getvalue()
+    print("PASS: nx2/oot_patches.py: a pass whose loop label is missing is left as lifted, and report() names it")
+
+
+HOS_H = r'''
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+#define WINDOW 0x400000ull   /* (4 MB of guest memory, and the constants' page at 0x84ca4000) */
+#define TABLE_PAGE 0x84ca4000ull
+extern uint8_t *window, table_page[0x1000];
+extern uint8_t marks[WINDOW >> 12];
+static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a >= TABLE_PAGE && a < TABLE_PAGE + 0x1000) return n <= TABLE_PAGE + 0x1000 - a ? table_page + (a - TABLE_PAGE) : (void *)0;
+    return a < WINDOW && n <= WINDOW - a ? (void *)(window + a) : (void *)0;
+}
+void test_written(const void *p, size_t n);
+#define HOS_WRITTEN(p, n) test_written((p), (n))
+void hos_log(const char *fmt, ...);
+int64_t hos_now_ns(void);
+@GATE@
+'''
+
+FIXTURE = r'''
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "hos.h"
+#include "oot_cloth.c"   /* (its statics: the answers stand in for an exact lift, the counts are read) */
+uint8_t *window, table_page[0x1000];
+uint8_t marks[WINDOW >> 12];
+static int64_t now_ns = 1;
+static int logged_first, logged_lines;
+static char last_line[2048];
+int64_t hos_now_ns(void) { return now_ns; }
+void test_written(const void *p, size_t n) {
+    const size_t a = (size_t)((const uint8_t *)p - window);
+    if ((const uint8_t *)p < window || a + n > WINDOW) { fprintf(stderr, "FAIL: a mark outside the window\n"); exit(1); }
+    for (size_t q = a >> 12; q <= (a + n - 1) >> 12; q++) marks[q] = 1;
+}
+void hos_log(const char *fmt, ...) {
+    char line[2048];
+    va_list ap;
+    va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
+    if (strstr(line, "MISMATCH (the first)")) logged_first++;
+    if (strstr(line, "oot: cloth (HOS_NATIVE_CLOTH=")) logged_lines++, strcpy(last_line, line);
+    printf("  log: %.300s\n", line);
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+static uint32_t fbits_(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static void put32(uint64_t a, uint32_t v) { memcpy(window + a, &v, 4); }
+static void put64(uint64_t a, uint64_t v) { memcpy(window + a, &v, 8); }
+static void putf(uint64_t a, float f) { memcpy(window + a, &f, 4); }
+static void put16(uint64_t a, uint16_t v) { memcpy(window + a, &v, 2); }
+
+enum { OBJ = 0x1000, TH = 0x2000, KP = 0x2010, X4A = 0x2020, CONST = 0x3000, SKIN = 0x5000, AOBJ = 0x6000, REC = 0x10000,
+       SLOTS = 0x100000, PDATA = 0x200000, VERTS = 0x300000, SIDE = 8, NP = SIDE * SIDE };
+#define SPAN (0x10000u * 16u)
+static uint8_t *want_slots, *before;
+
+static void setup(void) {
+    memset(window, 0, WINDOW), memset(table_page, 0, sizeof table_page), memset(marks, 0, sizeof marks);
+    const uint64_t cst = CONST;
+    memcpy(table_page + 0x680, &cst, 8);
+    putf(CONST + 0x60, 1.0f), putf(CONST + 0x64, 1.0f);
+    for (int q = 0; q < 4; q++) put32(CONST + 0x270 + 4 * q, 0x34000000u);   /* 2^-23 */
+    for (int i = 0; i < NP; i++) {   /* a gently folded 8 x 8 sheet, 0.5 apart; the first row pinned */
+        const float x = (float)(i % SIDE) * 0.5f, y = (float)(i / SIDE) * 0.5f;
+        const float p[4] = {x + 0.01f * (float)(i % 3), y * 0.9f, 0.2f * y + 0.003f * (float)(i % 5), 1.0f};
+        memcpy(window + SLOTS + 16 * i, p, 16);
+        putf(PDATA + 16 * i + 4, i < SIDE ? 0.0f : 1.0f);
+    }
+}
+static Ctx ctx0(void) { Ctx c; memset(&c, 0, sizeof c); c.fpsr = 0x10; for (int r = 0; r < 31; r++) c.x[r] = 0x1111ull * (uint64_t)r; return c; }
+static void begin(void) { memcpy(want_slots, window + SLOTS, SPAN), memset(marks, 0, sizeof marks); }
+static int marked(uint64_t a) { return marks[a >> 12]; }
+
+/* ---- the passes' calls ---- */
+static uint32_t link_recs(uint32_t n) {   /* structural links along the rows, rest 0.55 */
+    for (uint32_t i = 0; i < n; i++) {
+        const uint16_t a = (uint16_t)(i + i / (SIDE - 1)), b = (uint16_t)(a + 1);
+        put16(REC + 12 * i, a), put16(REC + 12 * i + 2, b), putf(REC + 12 * i + 4, 0.55f), putf(REC + 12 * i + 8, 0.7f);
+    }
+    put64(OBJ + 0x28, REC);
+    return n;
+}
+static Ctx link_ctx(uint32_t n) {
+    Ctx c = ctx0();
+    c.x[9] = n, c.x[20] = OBJ, c.x[23] = SLOTS, c.x[24] = PDATA, c.vreg[0][0] = fbits_(0.9f);
+    return c;
+}
+static ClothLink link_want(uint32_t n) {
+    ClothLink b;
+    memset(&b, 0, sizeof b);
+    b.pos = want_slots, b.pdata = window + PDATA, b.rec = window + REC, b.n = n, b.s0 = fbits_(0.9f);
+    cloth_link_81c86720_scalar(&b);
+    return b;
+}
+static void bend_link_recs(uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        const uint16_t a = (uint16_t)(i % (NP - 2 * SIDE)), b = (uint16_t)(a + 2 * SIDE);
+        put16(REC + 20 * i, a), put16(REC + 20 * i + 2, b);
+        putf(REC + 20 * i + 4, 0.8f), putf(REC + 20 * i + 8, 0.9f), putf(REC + 20 * i + 12, 0.5f), putf(REC + 20 * i + 16, 0.5f);
+    }
+    put64(OBJ + 0x28, REC);
+}
+static void tether_recs(uint32_t n) {
+    for (uint32_t i = 0; i < n; i++)
+        put16(REC + 12 * i, 0), put16(REC + 12 * i + 2, (uint16_t)(i + 1)), putf(REC + 12 * i + 4, 0.3f * (float)(i + 1) * 0.5f),
+        putf(REC + 12 * i + 8, 0.6f);
+    put64(OBJ + 0x28, REC);
+}
+static void bend_recs(uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        const uint16_t a = (uint16_t)(i % (SIDE - 1) + SIDE * (i / (SIDE - 1))), s[4] = {a, (uint16_t)(a + SIDE + 1), (uint16_t)(a + 1), (uint16_t)(a + SIDE)};
+        const float w[6] = {0.25f, 0.25f, -0.25f, -0.25f, 0.5f, 0.1f};
+        memcpy(window + REC + 32 * i, w, 24), memcpy(window + REC + 32 * i + 24, s, 8);
+    }
+    putf(TH, 0.01f), putf(TH + 4, 0.01f), putf(KP, 0.5f);
+}
+static Ctx bend_ctx(uint32_t n) {
+    Ctx c = ctx0();
+    c.x[0] = n, c.x[1] = SLOTS, c.x[2] = PDATA, c.x[3] = REC, c.x[4] = TH, c.x[5] = KP;
+    return c;
+}
+static void anchor_setup(uint32_t n) {
+    put64(AOBJ + 0x28, REC), put32(AOBJ + 0x30, n), put64(AOBJ + 0x38, 0), put32(AOBJ + 0x40, 0), putf(AOBJ + 0x6c, 1.0f);
+    putf(X4A, 0.5f), putf(X4A + 4, 0.25f);
+    put64(SKIN + 0x18, VERTS), window[SKIN + 0x24] = 16;
+    const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.125f, 0.25f, 0.375f, 1};
+    memcpy(window + SKIN + 0x90, m, 64);
+    for (uint32_t i = 0; i < n; i++) {
+        float p[4];
+        memcpy(p, window + SLOTS + 16 * i, 16);
+        const float v[4] = {p[0] - 0.125f + 0.2f, p[1] - 0.25f - 0.1f, p[2] - 0.375f + 0.05f, 1.0f};
+        memcpy(window + VERTS + 16 * i, v, 16);
+        put16(REC + 16 * i, (uint16_t)i), put16(REC + 16 * i + 2, (uint16_t)i), putf(REC + 16 * i + 4, 0.05f);
+    }
+}
+static Ctx anchor_ctx(void) {
+    Ctx c = ctx0();
+    c.x[0] = AOBJ, c.x[1] = SLOTS, c.x[3] = SKIN, c.x[4] = X4A, c.x[5] = 0;
+    return c;
+}
+
+/* ---- the stand-ins for the lifted routines: an exact lift (the hook's own answer), or one that is wrong ---- */
+static int lifted_calls, lifted_bad;   /* (lifted_bad: 1 a byte, 2 a register, 3 NZCV alone) */
+static uint64_t lifted_x0, lifted_x3;
+static void spoil(Ctx *c, uint8_t *slot) {
+    if (lifted_bad == 1) slot[3] ^= 1;
+    if (lifted_bad == 2) c->vreg[5][1] ^= 4;
+    if (lifted_bad == 3) c->n ^= 1;
+}
+static void lifted_bend(Ctx *c) {
+    lifted_calls++, lifted_x0 = c->x[0], lifted_x3 = c->x[3];
+    if (mode_is_check) { uint32_t d; CHECK(bend_answer(c, NULL, &d) == 1); spoil(c, window + SLOTS + 16 * 9); }
+}
+static void lifted_anchor(Ctx *c) {
+    lifted_calls++;
+    if (mode_is_check) { uint32_t d; uint64_t n; CHECK(anchor_answer(c, NULL, &d, &n) == 1); spoil(c, window + SLOTS + 16 * 2); }
+}
+'''
+
+FIXTURE_MAIN = r'''
+static void run_off(void) {
+    setup(), begin();
+    const uint32_t n = link_recs(40);
+    memcpy(before, window, WINDOW);
+    Ctx c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 0);
+    bend_link_recs(30), c = link_ctx(30);
+    CHECK(hos_cloth_81c7d2e0(&c) == 0);
+    tether_recs(20), c = link_ctx(20);
+    CHECK(hos_cloth_81c88940(&c) == 0);
+    bend_recs(20), c = bend_ctx(20);
+    CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 0);
+    anchor_setup(30), c = anchor_ctx();
+    CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 0);
+    hos_cloth_81c86720_exit(&c), hos_cloth_81c7bd00_exit(&c);
+    CHECK(!memcmp(before + SLOTS, window + SLOTS, SPAN) && lifted_calls == 0);
+    puts("PASS: off: every hook answers 0 and writes nothing");
+}
+
+static void run_on(void) {
+    /* the link loop: answered whole */
+    setup();
+    uint32_t n = link_recs(SIDE * (SIDE - 1));
+    begin();
+    ClothLink w = link_want(n);
+    CHECK(w.done == n);
+    Ctx c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 1);
+    CHECK(!memcmp(window + SLOTS, want_slots, SPAN) && marked(SLOTS) && !marked(PDATA) && c.fpsr == 0x10);
+    CHECK(c.x[9] == 0 && c.x[10] == REC + 4 + 12ull * n && c.x[11] == 0x7fffff && c.x[13] == (uint64_t)w.last.ia << 4);
+    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
+    puts("PASS: on: the link loop is answered with the kernel's bytes and the registers it leaves, its pages marked");
+    /* a NaN in link 5: links 0-4 the host's, the lifted loop resumes at 5 */
+    setup(), n = link_recs(SIDE * (SIDE - 1)), put32(REC + 12 * 5 + 4, 0x7fc00000u), begin();
+    w = link_want(n);
+    CHECK(w.done == 5);
+    c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 2 && c.x[9] == n - 5 && c.x[10] == REC + 4 + 60 && c.x[11] == 0x7fffff);
+    CHECK(!memcmp(window + SLOTS, want_slots, SPAN));
+    puts("PASS: on: a NaN in a link: the links before it are the host's, the lifted loop resumes at it (x9, x10, x11)");
+    struct { const char *why; uint64_t fpcr, fpsr, x23; } no[] = {
+        {"default NaN", 1u << 25, 0x10, SLOTS}, {"round toward zero", 3u << 22, 0x10, SLOTS}, {"the host's inhibit bit", 1ull << 32, 0x10, SLOTS},
+        {"FPSR.IXC clear", 0, 0x9f & ~0x10u, SLOTS}, {"particles past the window", 0, 0x10, WINDOW - 0x1000},
+    };
+    for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
+        setup(), n = link_recs(20), memcpy(before, window, WINDOW);
+        c = link_ctx(n), c.fpcr = no[i].fpcr, c.fpsr = no[i].fpsr, c.x[23] = no[i].x23;
+        if (hos_cloth_81c86720(&c) != 0 || memcmp(before, window, WINDOW)) { fprintf(stderr, "FAIL: answered for %s\n", no[i].why); exit(1); }
+    }
+    setup(), n = link_recs(20), begin(), c = link_ctx(n), c.fpcr = 1u << 24;
+    CHECK(hos_cloth_81c86720(&c) == 1 && c.fpsr == (0x10 | 0x80));   /* (FZ: the compare's IDC, as the game raises it) */
+    puts("PASS: on: another float mode, FPSR.IXC clear and memory past the window are left to the lifted loop, untouched; FZ adds IDC");
+
+    /* the bend link and tether loops */
+    setup(), bend_link_recs(40), begin();
+    ClothBendLink bl;
+    memset(&bl, 0, sizeof bl);
+    bl.pos = want_slots, bl.pdata = window + PDATA, bl.rec = window + REC, bl.n = 40, bl.s0 = fbits_(0.9f);
+    cloth_link_81c7d2e0_scalar(&bl);
+    CHECK(bl.done == 40);
+    c = link_ctx(40);
+    CHECK(hos_cloth_81c7d2e0(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && c.x[9] == 0 && c.x[10] == REC + 20 * 40);
+    CHECK(c.vreg[16][0] == 0 && c.x[14] == PDATA + ((uint64_t)bl.last.p2 << 4));
+    setup(), tether_recs(30), begin();
+    ClothTether t;
+    memset(&t, 0, sizeof t);
+    t.pos = want_slots, t.rec = window + REC, t.n = 30, t.s0 = fbits_(0.9f);
+    cloth_tether_81c88940_scalar(&t);
+    CHECK(t.done == 30);
+    c = link_ctx(30);
+    CHECK(hos_cloth_81c88940(&c) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && c.x[9] == 0 && c.x[12] == t.last.j);
+    setup(), tether_recs(30), put32(REC + 12 * 7 + 8, 0x00000001u), begin(), c = link_ctx(30);
+    CHECK(hos_cloth_81c88940(&c) == 2 && c.x[9] == 23 && c.x[10] == REC + 4 + 12 * 7 && c.vreg[7][0] == 0);
+    puts("PASS: on: the bend link and tether loops are answered with the kernels' bytes; a subnormal resumes the lifted loop there");
+
+    /* the bending pass: whole, then a NaN in record 3 (the lifted routine does the rest, x0 and x3 given back) */
+    setup(), bend_recs(SIDE - 1), begin();
+    ClothBend bb;
+    memset(&bb, 0, sizeof bb);
+    float k = 0.5f;
+    bb.pos = want_slots, bb.pdata = window + PDATA, bb.rec = window + REC, bb.k = (const uint8_t *)&k, bb.n = SIDE - 1;
+    bb.v0[0] = bb.v0[1] = fbits_(0.01f), bb.v1[0] = bb.v1[1] = fbits_(1.0f);
+    cloth_bend_81c7f880_scalar(&bb);
+    CHECK(bb.done == SIDE - 1);
+    c = bend_ctx(SIDE - 1);
+    CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 1 && lifted_calls == 0 && !memcmp(window + SLOTS, want_slots, SPAN));
+    CHECK(c.x[9] == REC + 0x10 + 32 * (SIDE - 1) && c.x[0] == SIDE - 1 && c.z == 1);
+    setup(), bend_recs(SIDE - 1), put32(REC + 32 * 3, 0x7f800000u), begin(), c = bend_ctx(SIDE - 1);
+    CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 1 && lifted_calls == 1 && lifted_x0 == SIDE - 1 - 3 && lifted_x3 == REC + 96);
+    CHECK(c.x[0] == SIDE - 1 && c.x[3] == REC);
+    c = bend_ctx(0);
+    CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 1 && c.n == 1 && c.z == 0);   /* (cmp w0, #1 with w0 = 0; returns) */
+    puts("PASS: on: the bending pass is answered whole; at a record it cannot take, the lifted routine does the rest");
+
+    /* the anchor pass: whole; then a NaN radius at record 4: its loop head's code, NZCV set at the return */
+    setup(), anchor_setup(40), begin();
+    ClothAnchor an;
+    memset(&an, 0, sizeof an);
+    an.pos = want_slots, an.rec = window + REC, an.anchor = window + VERTS, an.stride = 16, an.n = 40, an.size = 16;
+    memcpy(an.m, window + SKIN + 0x90, 64), memcpy(an.eps, window + CONST + 0x270, 16), an.s0 = fbits_(0.5f);
+    cloth_anchor_81c7bd00_scalar(&an);
+    CHECK(an.done == 40);
+    c = anchor_ctx(), lifted_calls = 0;
+    CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 1 && !memcmp(window + SLOTS, want_slots, SPAN) && lifted_calls == 0);
+    CHECK(c.x[8] == REC + 16 * 40 && c.x[11] == an.last.p && c.z == 1 && c.c == 1);
+    setup(), anchor_setup(40), put32(REC + 16 * 4 + 4, 0x7fc00000u), begin(), c = anchor_ctx();
+    CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 3 && c.x[8] == REC + 64 && c.x[9] == REC + 16 * 40 && c.x[10] == 0x7fffff);
+    c.n = 1, c.z = 0, c.c = 0, c.v = 1;
+    hos_cloth_81c7bd00_exit(&c);
+    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
+    c.n = 1, hos_cloth_81c7bd00_exit(&c);
+    CHECK(c.n == 1);   /* (once only) */
+    puts("PASS: on: the anchor pass is answered whole; at a NaN its loop head's code, and the Arm NZCV at the return");
+    cloth_flush();
+    CHECK(cloth_total[K_LINK][S_ALL] >= 2 && cloth_total[K_LINK][S_PART] == 1 && cloth_total[K_LINK][S_GATE] >= 4);
+    CHECK(cloth_total[K_BEND][S_PART] == 1 && cloth_total[K_ANCHOR][S_PART] == 1 && cloth_total[K_TETHER][S_PART] == 1);
+    puts("PASS: on: the counts (native, partly, lifted and why)");
+}
+
+static void run_check(void) {
+    /* the link loop: the hook answers 0 (the lifted loop runs), the exit compares */
+    for (int bad = 0; bad <= 2; bad++) {
+        setup(), link_recs(SIDE * (SIDE - 1)), begin();
+        Ctx c = link_ctx(SIDE * (SIDE - 1));
+        CHECK(hos_cloth_81c86720(&c) == 0 && !memcmp(window + SLOTS, want_slots, SPAN) && cloth_pending.k == K_LINK);
+        uint32_t d;
+        CHECK(link_answer(&c, NULL, &d) == 1);   /* (the lifted loop, exactly) */
+        lifted_bad = bad, spoil(&c, window + SLOTS + 16 * 12), lifted_bad = 0;
+        hos_cloth_81c86720_exit(&c);
+        CHECK(cloth_pending.k == -1);
+        hos_cloth_81c86720_exit(&c);   /* (once only) */
+    }
+    cloth_flush();
+    CHECK(cloth_total[K_LINK][S_CHECKED] == 3 && cloth_total[K_LINK][S_MISMATCH] == 2 && logged_first == 1);
+    puts("PASS: check: the link loop runs lifted, its exit compares: an exact lift passes, a byte or a register off is a MISMATCH");
+    /* links among the particles the call writes: not compared */
+    setup(), link_recs(20);
+    memcpy(window + SLOTS + 16 * 4, window + REC, 12 * 20), put64(OBJ + 0x28, SLOTS + 16 * 4);   /* (slots 4-18: within 0-22) */
+    Ctx c = link_ctx(20);
+    CHECK(hos_cloth_81c86720(&c) == 0 && cloth_pending.k == -1);
+    cloth_flush();
+    CHECK(cloth_total[K_LINK][S_UNCHECKED] == 1);
+    puts("PASS: check: links stored among the particles the call writes are not compared (counted)");
+    /* the bend link and tether loops: an exact lift passes */
+    setup(), bend_link_recs(40), c = link_ctx(40);
+    CHECK(hos_cloth_81c7d2e0(&c) == 0);
+    uint32_t d;
+    CHECK(bend_link_answer(&c, NULL, &d) == 1);
+    hos_cloth_81c7d2e0_exit(&c);
+    setup(), tether_recs(30), c = link_ctx(30);
+    CHECK(hos_cloth_81c88940(&c) == 0);
+    CHECK(tether_answer(&c, NULL, &d) == 1);
+    hos_cloth_81c88940_exit(&c);
+    cloth_flush();
+    CHECK(cloth_total[K_BEND_LINK][S_CHECKED] == 1 && cloth_total[K_TETHER][S_CHECKED] == 1);
+    CHECK(cloth_total[K_BEND_LINK][S_MISMATCH] == 0 && cloth_total[K_TETHER][S_MISMATCH] == 0);
+    /* the bending and anchor passes: the lifted routine called by the hook, compared after it */
+    lifted_calls = 0;
+    for (int bad = 0; bad <= 3; bad++) {
+        setup(), bend_recs(SIDE - 1), c = bend_ctx(SIDE - 1), lifted_bad = bad;
+        CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 1);
+        setup(), anchor_setup(40), c = anchor_ctx();
+        CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 1);
+    }
+    lifted_bad = 0;
+    cloth_flush();
+    CHECK(lifted_calls == 8);
+    CHECK(cloth_total[K_BEND][S_CHECKED] == 4 && cloth_total[K_BEND][S_MISMATCH] == 2 && cloth_total[K_BEND][S_FLAGS] == 1);
+    CHECK(cloth_total[K_ANCHOR][S_CHECKED] == 4 && cloth_total[K_ANCHOR][S_MISMATCH] == 2 && cloth_total[K_ANCHOR][S_FLAGS] == 1);
+    puts("PASS: check: the bend link, tether, bending and anchor passes compared; an NZCV difference alone in a leaf routine is the lift's");
+    now_ns += CLOTH_LOG_NS * 2;
+    cloth_flush();
+    CHECK(logged_lines == 1 && strstr(last_line, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));
+    puts("PASS: check: the oot: cloth line, every 10 s, with each pass's counts and the mismatches");
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "off";
+    window = (uint8_t *)calloc(1, WINDOW), want_slots = (uint8_t *)calloc(1, SPAN), before = (uint8_t *)calloc(1, WINDOW);
+    CHECK(window && want_slots && before);
+    mode_is_check = !strcmp(mode, "check");
+    if (!strcmp(mode, "off")) run_off();
+    else if (!strcmp(mode, "on")) run_on();
+    else run_check();
+    return 0;
+}
+'''
+
+
+def gate():
+    """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
+    t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
+    lines = [m.group(0) for name in ("INHIBIT", "FPCR_MASK", "OPEN")
+             for m in [re.search(r"^#define RECOMP_FPX_%s\b.*$" % name, t, re.M)] if m]
+    assert len(lines) == 3, "the translator's RECOMP_FPX_OPEN gate was not found"
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cxx", default="c++")
+    a = p.parse_args()
+    check_patches()
+    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cxx = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
+    if not cc or not cxx:
+        print("SKIP: no C or C++ compiler")
+        return
+    with tempfile.TemporaryDirectory(prefix="oot-cloth-") as tmp:
+        tmp = Path(tmp)
+        (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
+        (tmp / "fixture.c").write_text(FIXTURE.replace("static int lifted_calls", "static int mode_is_check;\nstatic int lifted_calls")
+                                       + FIXTURE_MAIN, encoding="utf-8")
+        # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
+        for f in ["oot_cloth.c", "cloth_common.hpp"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+            (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
+        native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+                                                     capture_output=True, text=True).returncode == 0 else []
+        objs = []
+        for k in KERNELS:
+            o = tmp / (k + ".o")
+            subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-ffp-contract=off", "-Wall", "-Wextra",
+                            "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
+            objs.append(str(o))
+        fo = tmp / "fixture.o"
+        # (oot_cloth.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
+        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+                        "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
+                       ["-c", str(tmp / "fixture.c"), "-o", str(fo)], check=True)
+        exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
+        subprocess.run([cxx, str(fo)] + objs + ["-o", str(exe)], check=True)
+        env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH"}
+        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+            run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CLOTH=value)
+            r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
+            print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
+            if r.returncode:
+                raise SystemExit("FAIL (HOS_NATIVE_CLOTH=%s):\n%s%s" % (value, r.stdout, r.stderr))
+
+
+if __name__ == "__main__":
+    main()

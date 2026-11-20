@@ -15,21 +15,28 @@ and limits are the same.
 
 ## What a reload does
 
-The game watches each running folder mod's files (every half second, by name, size and time; dot files, and `src/`,
-`test/` and `node_modules/` at the top, are left out, so a build is what reloads it, not each save of a source file).
-When they change and then stay the same for 0.3 s, at the end of a frame:
+The game watches each folder mod's files from its first start (every half second, by name, size and time; dot files,
+and `src/`, `test/` and `node_modules/` at the top, are left out, so a build is what reloads it, not each save of a
+source file; the folder that holds the entry, `src/` for `"entry": "src/main.js"`, is watched all the same). When they
+change, and a later walk finds them the same again (a build still writing changes them each walk) with 0.3 s gone, at
+the end of a frame:
 
 1. `dev.reloading` fires (order 7, after `update` and the settings' and permissions' events), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
 3. the mod stops as when it is turned off: every subscription and timer ends, its UI is unmounted, its Promises stay
-   pending for ever;
+   pending for ever, and what the `dev.reloading` listener asked to write is not made;
 4. its entry module runs again from its files, in a new runtime, at the next frame, with
    `script runtime: <id>: reloading (its files changed)` in the log.
 
 The game's state, the mod's [storage](storage.md) and its [settings](settings.md) stay as they are: a reload is the
 same mod starting again in the same game. Its `mod.json` is not read again: a change of its permissions, settings or
-entry takes a restart of the game.
+entry takes a restart of the game. It starts with the permissions granted *now*: one the player took back in the Mods
+tab since is not there, and one they granted is.
+
+A mod whose entry failed, or that stopped (its faults, or a reload's new code that throws), stays watched: its next
+change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
+`log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
 
 ## Keeping state across a reload
 
@@ -52,7 +59,7 @@ a function, a `Map` or a class instance is not kept (the log says so, and the ne
 
 In dev mode **F8** shows and hides the overlay: each running script mod's script time (this frame, its average and its
 most), its heap, its live subscriptions and callbacks, its faults since it started, and its last fault's message.
-**Shift+F8** reloads every running folder mod at once. A frame over 2 ms is marked.
+**Shift+F8** reloads every folder mod dev mode watches at once, and starts again those that failed or stopped. A frame over 2 ms is marked.
 
 ## Timers
 

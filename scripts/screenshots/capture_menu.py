@@ -41,9 +41,10 @@ def main():
                    '-Wno-deprecated-enum-enum-conversion', '-Wno-deprecated-enum-float-conversion',
                    '-DVK_NO_PROTOTYPES', '-DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS',
                    '-DLONGSHOT_VERSION="' + describe + ' (UI fixture)"',
-                   '-I' + str(source), '-I' + str(source / 'host/posix'), '-I' + str(source / 'gpu/vk/compat'),
+                   '-I' + str(source), '-I' + str(source / 'gpu/vk'), '-I' + str(source / 'host/posix'), '-I' + str(source / 'gpu/vk/compat'),
                    '-I' + str(source / 'third_party/imgui'), '-I' + str(args.vulkan_headers.resolve()),
-                   str(Path(__file__).with_name('menu.cpp')), str(source / 'gpu/vk/vk_menu_i18n.cpp')]
+                   str(Path(__file__).with_name('menu.cpp')), str(source / 'gpu/vk/vk_menu_i18n.cpp'), str(source / 'gpu/vk/menu_model.cpp')]
+        command += [str(p) for p in sorted((source / 'gpu/vk/menu').glob('*.cpp'))]   # (the Insert menu's modules: the rows)
         command += [str(source / 'third_party/imgui' / p) for p in ['imgui.cpp', 'imgui_draw.cpp', 'imgui_widgets.cpp', 'imgui_tables.cpp']]
         # Ask the compiler which repository files this translation unit actually uses.
         # System dependencies are described by their toolchain versions below.

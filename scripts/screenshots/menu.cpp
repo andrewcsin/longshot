@@ -9,11 +9,19 @@
 // Any accidental attempt to resolve a game directory fails closed.
 extern "C" DWORD GetModuleFileNameA(HMODULE, LPSTR, DWORD) { std::abort(); }
 extern "C" DWORD GetFileAttributesA(LPCSTR) { std::abort(); }
+extern "C" HANDLE FindFirstFileA(LPCSTR, WIN32_FIND_DATAA*) { std::abort(); }
+extern "C" BOOL FindNextFileA(HANDLE, WIN32_FIND_DATAA*) { std::abort(); }
+extern "C" BOOL FindClose(HANDLE) { std::abort(); }
+extern "C" BOOL PostMessageA(HWND, UINT, WPARAM, LPARAM) { std::abort(); }   // (there is no window to post to)
 
 // Explicit fixture capabilities: no GPU-specific upscaler or latency SDK. These are
 // display inputs, not probes of the capture machine or claims about supported hardware.
 namespace mkwvk {
-const MkwVkHost* host = nullptr;
+// No host: no callback is set, so no row has a tag, a mod, a monitor or a microphone to list. The NFC Scan row asks the host
+// whether a scan is under way until its text says no more, so the host's scan is idle.
+static int idle_scan(int) { return 0; }
+static MkwVkHost empty_host = [] { MkwVkHost h{}; h.nfc_scan = idle_scan; return h; }();
+const MkwVkHost* host = &empty_host;
 Device dev{}; // No physical device: hide hardware-specific Debug actions in this UI-only fixture.
 std::atomic<bool> present_native_pq{false}; // Synthetic SDR presentation, never a live HDR surface.
 void logf(const char*, ...) {}
@@ -43,7 +51,15 @@ FgMaker framegen_maker() { return static_cast<FgMaker>(0); }
 namespace bug_report {
 State state() { return kIdle; }
 std::string shown() { return {}; }
+void fill_here(Inputs&) {}   // (the menu's Bug report row is drawn, never run)
 }
+// What the menu's rows ask the renderer for when they act or describe the device: no window, no device, nothing listed.
+HWND app_window() { return nullptr; }
+std::string driver_text() { return {}; }
+std::string device_report_text() { return {}; }
+std::string state_list_snapshot(bool* present) { if (present) *present = false; return {}; }
+void samplers_changed() {}
+void menu_debug_rows(int, int) {}
 }
 
 // The banner's logo, as vk_imgui.cpp makes it for the renderer: assets/longshot.png's straight RGBA pixels in a colour texture
@@ -147,7 +163,7 @@ int main(int argc, char** argv) {
         mkwvk::opts.ultrawide = 0; // Explicit 16:9, independent of any real monitor.
         mkwvk::outputs_sync();
         // Snapshot these fixture values as the starting state, without restart_init's language-file read.
-        for (int i = 0; i < mkwvk::kRows; ++i) {
+        for (int i = 0; i < (int)std::size(mkwvk::rows); ++i) {
             auto& row = mkwvk::rows[i];
             int slot = row.restart && row.value ? mkwvk::restart_state.add(mkwvk::row_restart_value(row)) : -1;
             mkwvk::restart_slot[i] = slot;

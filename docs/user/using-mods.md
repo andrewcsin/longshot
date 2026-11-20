@@ -70,6 +70,11 @@ mod's (the larger entry wins), and raises the entry of any mod file that is bigg
 each make files bigger load together. The button prompts' sizes are in it too, so your controller's icons keep
 working. The first start after you add large mods can take a few seconds longer while their files are measured.
 
+With co-op on at start, the other players' bodies come from files the build made for them, which are larger than the game's own and need their own
+entries in the same table. Longshot merges those entries into the table of a mod that replaces it (a randomizer seed always does), first, the same way
+(the log says `the generated files' sizes merged into the mod's resource size table`), so the bodies animate beside a seed. If that table cannot take
+them, or the mod also replaces one of those files, the generated files are left out and the other players stand; the log says why.
+
 ## Check that a mod loaded
 
 Open `longshot_log.txt` in the game folder's `logs` folder after a start:

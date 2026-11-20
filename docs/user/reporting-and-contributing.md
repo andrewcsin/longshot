@@ -24,8 +24,9 @@ Open a [new report](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new) 
   crashed last time);
 - `picture.png`, the game's picture without the menu.
 
-Your home folder and user name are taken out, and nothing else goes in: no saves, no game files, not your settings
-files. Nothing is sent: open the form, write what happened, and drag the folder's files into it. Never attach game
+Your home folder and user name are taken out, and the lines about a co-op room are left out (they hold nicknames and addresses:
+[what leaves your PC](../coop.md#what-leaves-your-pc)); a co-op problem needs your own `longshot_log.txt`. Nothing else goes in: no saves, no game
+files, not your settings files. Nothing is sent: open the form, write what happened, and drag the folder's files into it. Never attach game
 files, keys or saves.
 
 If the problem is that the game runs slowly or stutters, [report slow performance](performance-report.md) shows how to

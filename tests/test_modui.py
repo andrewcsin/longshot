@@ -85,17 +85,19 @@ def source_checks():
     # (version 39: a script mod's page, the permission prompt and the dev overlay, after them: gpu/vk/modpage.h)
     v39 = ["mod_page", "mod_setting", "mod_setting_set", "mod_permission", "mod_permission_set", "mod_prompt",
            "mod_prompt_answer", "mod_dev", "mod_reload"]
+    # (then version 40's, the texture packs': tests/test_texture_pack.py checks them)
+    v40 = ["texture_replacement", "texture_replacement_image", "texture_replacement_free"]
     check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 39 and
-          re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:] == v39,
-          "gpu/vk/vk_api.h: MkwVkHost does not end with version 39's functions, in their order")
+          re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:] == v39 + v40,
+          "gpu/vk/vk_api.h: MkwVkHost does not have version 39's functions after ui_post, in their order, then 40's")
     backend = read("host/rx_backend.c")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    check(names[-11:-9] == ["modui_host_snapshot", "modui_host_post"] and
-          names[-9:] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
-                         "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev", "modrt_reload"],
-          "host/rx_backend.c: vk_host does not end with modui_host_snapshot and modui_host_post, then version 39's (%r)"
-          % names[-12:])
+    check(names[-14:-12] == ["modui_host_snapshot", "modui_host_post"] and
+          names[-12:-3] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
+                            "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev", "modrt_reload"],
+          "host/rx_backend.c: vk_host does not have modui_host_snapshot and modui_host_post, then version 39's, before "
+          "version 40's three (%r)" % names[-15:])
 
     menu = read("gpu/vk/vk_menu.cpp")
     tick = block(menu, "void menu_tick() {")

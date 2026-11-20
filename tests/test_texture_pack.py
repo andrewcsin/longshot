@@ -12,6 +12,7 @@ Then vk_texture.cpp's call sites, by their text. No game data: every byte here i
 import argparse
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -252,8 +253,19 @@ def check_source():
     if frame.index("pack_on()") > frame.index("pack_images.trim"):
         raise SystemExit("pack_frame must do nothing with no pack")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if "#define MKWVK_API_VERSION 38" not in api and "texture_replacement" in api:
-        raise SystemExit("vk_api.h: MkwVkHost grew without an MKWVK_API_VERSION bump")
+    # (version 40: the three functions last in MkwVkHost, after version 39's mod_reload, and last in host/rx_backend.c's
+    #  vk_host, which fills it by position)
+    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
+    fns = re.findall(r"\(\*(\w+)\)", host)
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 40 or fns[-4:] != [
+            "mod_reload", "texture_replacement", "texture_replacement_image", "texture_replacement_free"]:
+        raise SystemExit("vk_api.h: MkwVkHost's texture_replacement functions are not version 40's, after version 39's")
+    backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
+    table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
+    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    if names[-4:] != ["modrt_reload", "hos_texture_replacement", "hos_texture_replacement_image",
+                      "hos_texture_replacement_free"]:
+        raise SystemExit("host/rx_backend.c: vk_host does not end with version 39's, then the texture packs' (%r)" % names[-5:])
 
 
 def main():

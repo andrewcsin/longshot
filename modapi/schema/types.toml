@@ -492,7 +492,7 @@ fields = [
   { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
   { name = "position", type = "Vec3", doc = "The eye, in metres." },
   { name = "target", type = "Vec3", doc = "The point it looks at, in metres." },
-  { name = "fov", type = "Degrees", doc = "The vertical field of view, after the player's field-of-view setting.", feature = "camera.state.fov" },
+  { name = "fov", type = "Degrees?", doc = "The vertical field of view, after the player's field-of-view setting; null until the game has built a projection since the camera was watched (or on a build without it).", feature = "camera.state.fov" },
   { name = "overridden", type = "bool", doc = "True while a mod's `camera.override` sets the view." },
 ]
 
@@ -501,7 +501,8 @@ name = "CameraRig"
 since = "0.1"
 options = true
 doc = """The options of `camera.override`: each may be left out (the view then starts where the game's camera is). A \
-field this version does not have is an ArgumentError."""
+field this version does not have is an ArgumentError. (Spec 9.10's rig also has `attach`, `look`, `when` and the rest: \
+a later version's.)"""
 fields = [
   { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
 ]

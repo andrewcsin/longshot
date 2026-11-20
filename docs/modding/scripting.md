@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `76b520e05f9694c7`).
+This guide describes API **0.1** (schema sha256 `f26230ea57faa1de`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -363,7 +363,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/permissions` | The permissions the player granted the mod, and asking for an optional one at run time (spec 12.4). | `has`, `request`, `changed` | `none` | [longshot/permissions](reference.md#longshotpermissions) |
 | `longshot/dev` | Helpers for making a mod: values that survive a hot reload, and `reloading` (spec 7.6). | `keep`, `enabled`, `reloading` | `none` | [longshot/dev](reference.md#longshotdev) |
 | `longshot/time` | Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included. | `after`, `every` | `none` | [longshot/time](reference.md#longshottime) |
-| `longshot/input` | The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window. | `action`, `press`, `rumble`, `pad`, `pointer` | `input.read`, `input.write`, `none` | [longshot/input](reference.md#longshotinput) |
+| `longshot/input` | The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window. | `action`, `press`, `rumble`, `pad`, `pointer` | `input.read`, `input.write` | [longshot/input](reference.md#longshotinput) |
 | `longshot/camera` | The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`. | `state`, `override` | `camera.write`, `state.read` | [longshot/camera](reference.md#longshotcamera) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/worker`.

@@ -24,6 +24,36 @@ static struct {
     double eye[3], target[3], fov;   /* fov degrees, 0: the game's */
 } over;
 static uint32_t next_gen;
+/* the last view read whole: what state() keeps when a read is torn by the game's threads */
+static struct { int have; double eye[3], target[3], fov; int has_fov; } seen;
+
+#define CAMERA_FAR 100000.0   /* metres from the world's origin a view may be set: past it is no place in a map */
+
+/* The game's view now: 1, or 0 when there is none (a torn read keeps the last one) */
+static int read_view(double eye[3], double target[3], double *fov, int *has_fov) {
+    const int r = modrt_game_camera_read(eye, target, fov, has_fov);
+    if (r > 0) {
+        seen.have = 1, seen.fov = *fov, seen.has_fov = *has_fov;
+        memcpy(seen.eye, eye, sizeof seen.eye), memcpy(seen.target, target, sizeof seen.target);
+        return 1;
+    }
+    if (r == 0) {
+        seen.have = 0;
+        return 0;
+    }
+    if (!seen.have) return 0;
+    memcpy(eye, seen.eye, sizeof seen.eye), memcpy(target, seen.target, sizeof seen.target);
+    *fov = seen.fov, *has_fov = seen.has_fov;
+    return 1;
+}
+
+static int far_off(const lsapi_vec3 *v) {
+    return !(fabs(v->x) <= CAMERA_FAR && fabs(v->y) <= CAMERA_FAR && fabs(v->z) <= CAMERA_FAR);
+}
+
+static double distance(const double a[3], const lsapi_vec3 *b) {
+    return hypot(hypot(b->x - a[0], b->y - a[1]), b->z - a[2]);
+}
 
 static void publish(void) { modrt_game_camera_override(over.m != NULL, over.eye, over.target, over.fov); }
 
@@ -35,7 +65,7 @@ lsapi_status lsapi_impl_camera_state(lsapi_ctx *ctx, bool *present, lsapi_camera
     int has_fov = 0;
     memset(out, 0, sizeof *out);
     out->frame = modrt_frame_no;
-    if (!modrt_game_camera_read(eye, target, &fov, &has_fov)) {
+    if (!read_view(eye, target, &fov, &has_fov)) {
         *present = false;
         return LSAPI_OK;
     }
@@ -43,8 +73,10 @@ lsapi_status lsapi_impl_camera_state(lsapi_ctx *ctx, bool *present, lsapi_camera
     out->position = (lsapi_vec3){eye[0], eye[1], eye[2]};
     out->target = (lsapi_vec3){target[0], target[1], target[2]};
     out->overridden = over.m != NULL;
-    /* (the field of view is read where the game builds its projection; with an override that sets one, it is that) */
-    out->fov = over.m && over.fov > 0 ? over.fov : has_fov && isfinite(fov) ? fov : 0;
+    /* (the field of view is read where the game builds its projection; with an override that sets one, it is that; null
+       while none was seen) */
+    out->has_fov = (over.m && over.fov > 0) || (has_fov && isfinite(fov));
+    out->fov = over.m && over.fov > 0 ? over.fov : out->has_fov ? fov : 0;
     return LSAPI_OK;
 }
 
@@ -60,7 +92,7 @@ lsapi_status lsapi_impl_camera_override(lsapi_ctx *ctx, const lsapi_camera_rig *
     }
     double eye[3], target[3], fov = 0;
     int has_fov = 0;
-    if (!modrt_game_camera_read(eye, target, &fov, &has_fov)) {
+    if (!read_view(eye, target, &fov, &has_fov)) {
         modrt_message(ctx, "there is no gameplay camera now (the title screen, a map loading): override it in play");
         return LSAPI_E_CONTEXT;
     }
@@ -87,6 +119,14 @@ static lsapi_status stale(lsapi_ctx *ctx) {
 
 lsapi_status lsapi_impl_camera_override_set_position(lsapi_ctx *ctx, lsapi_handle self, const lsapi_vec3 *position) {
     if (!live(ctx->mod, self)) return stale(ctx);
+    if (far_off(position)) {
+        modrt_message(ctx, "the position is more than %.0f m from the world's origin", CAMERA_FAR);
+        return LSAPI_E_ARGUMENT;
+    }
+    if (!(distance(over.target, position) >= 0.01)) {
+        modrt_message(ctx, "the position is on the target (less than 0.01 m from it): move the target first");
+        return LSAPI_E_ARGUMENT;
+    }
     over.eye[0] = position->x, over.eye[1] = position->y, over.eye[2] = position->z;
     publish();
     return LSAPI_OK;
@@ -94,7 +134,11 @@ lsapi_status lsapi_impl_camera_override_set_position(lsapi_ctx *ctx, lsapi_handl
 
 lsapi_status lsapi_impl_camera_override_set_target(lsapi_ctx *ctx, lsapi_handle self, const lsapi_vec3 *target) {
     if (!live(ctx->mod, self)) return stale(ctx);
-    const double d = hypot(hypot(target->x - over.eye[0], target->y - over.eye[1]), target->z - over.eye[2]);
+    if (far_off(target)) {
+        modrt_message(ctx, "the target is more than %.0f m from the world's origin", CAMERA_FAR);
+        return LSAPI_E_ARGUMENT;
+    }
+    const double d = distance(over.eye, target);
     if (!(d >= 0.01)) {
         modrt_message(ctx, "the target is %g m from the eye: at least 0.01 m", d);
         return LSAPI_E_ARGUMENT;

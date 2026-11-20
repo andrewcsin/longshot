@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "76b520e05f9694c730e13d582c3e293c87fdf03d4f73a8403166cd8ad07215d3",
+ "schemaSha256": "f26230ea57faa1de35ccd6c3f9cba8e92d656432330fa49739036468e2b69418",
  "version": "0.1",
  "modules": [
   {
@@ -1753,10 +1753,13 @@
     {
      "name": "fov",
      "type": {
-      "kind": "unit",
-      "name": "Degrees",
+      "kind": "optional",
       "of": {
-       "kind": "number"
+       "kind": "unit",
+       "name": "Degrees",
+       "of": {
+        "kind": "number"
+       }
       }
      },
      "feature": "camera.state.fov"
@@ -3871,7 +3874,7 @@
     {
      "name": "action",
      "path": "input.action",
-     "permission": "none",
+     "permission": "input.read",
      "contexts": [
       "mod"
      ],

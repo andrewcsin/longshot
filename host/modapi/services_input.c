@@ -70,7 +70,8 @@ void modrt_game_pad_watch(int on) { game_pad_watch(on); }
 
 int modrt_game_pad_read(ModRtPad *out) {
     GamePad p;
-    if (!game_pad_last(&p)) return 0;
+    const int r = game_pad_last(&p);
+    if (r <= 0) return r;
     out->connected = p.connected;
     out->buttons = from_hid(p.buttons);
     for (int i = 0; i < 4; i++) out->stick[i] = (float)p.stick[i] / 32767.0f;
@@ -95,6 +96,12 @@ void modrt_game_pad_press(int button, int64_t until_ns) {
     if (button >= 0 && button < GAME_PAD_BUTTONS) game_pad_press(hid_bit[button], until_ns);
 }
 
+void modrt_game_pad_press_set(int button, int64_t until_ns) {
+    if (button >= 0 && button < GAME_PAD_BUTTONS) game_pad_press_set(hid_bit[button], until_ns);
+}
+
+void modrt_game_pointer_hold(int on) { game_pointer_hold(on); }
+
 int modrt_game_key_down(const char *name) {
     const int vk = game_pad_key_vk(name);
     return vk ? hos_hid_key(vk) : -1;
@@ -110,10 +117,12 @@ int modrt_game_pointer_take(double *dx, double *dy) {
     return captured;
 }
 
+void modrt_game_camera_watch(int on) { game_camera_watch(on); }
+
 int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov) {
-    game_camera_watch(1);
     GameCamera cam;
-    if (!game_camera_last(&cam)) return 0;
+    const int r = game_camera_last(&cam);
+    if (r <= 0) return r;
     memcpy(eye, cam.eye, sizeof cam.eye);
     memcpy(target, cam.target, sizeof cam.target);
     *has_fov = cam.fov > 0;

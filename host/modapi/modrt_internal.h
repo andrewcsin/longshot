@@ -179,7 +179,8 @@ struct ModRt {
     ModRtStats stats;
     char last_error[200];
     int64_t frame_max_ns;
-    int filter_cancel;    /* (lsapi_host_filter) the running filter's draft.cancel() was called */
+    int filter_cancel;    /* (lsapi_host_filter) the running filter's own draft's cancel() was called */
+    uint32_t filter_draft;   /* (lsapi_host_filter) the running draft's number: an older draft's cancel() does nothing */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -409,6 +410,11 @@ const char *modrt_claim_declarer(const char *claim, const char *except_id);
 /* After update (loader.c on_update): the actions' events, the pointer capture's movement, then the pad's filters, and what
    the game reads until the next frame handed to it */
 void modrt_input_frame(void);
+/* What the game's hooks watch and what it reads, settled to the running mods: the pad watched while a running mod holds
+   input.read or input.write, the camera while one holds state.read or camera.write; the game's own read back, and the
+   mouse back to its mouse look, when nothing of a mod is left. Called when a mod starts (runtime.c modrt_run_add), after
+   the reap (loader.c on_update, also when no mod is left), and by modrt_input_frame */
+void modrt_input_settle(void);
 /* A mod's handles and claims of input, camera and pause given back (runtime.c modrt_destroy) */
 void modrt_input_gone(ModRt *m);
 void modrt_camera_gone(ModRt *m);
@@ -431,22 +437,29 @@ typedef struct {
 } ModRtPad;
 /* Starts (1) or stops (0) recording what the player holds each time the game reads the controller */
 void modrt_game_pad_watch(int on);
-/* The player's controller as the game last read it (before any mod): 1, or 0 when it has not been read since watching */
+/* The player's controller as the game last read it (before any mod): 1; 0 when it has not been read since watching; -1
+   when the copy was torn by the game's reads (keep the last one) */
 int modrt_game_pad_read(ModRtPad *out);
 /* What the game reads until the next call: replace (the filters' draft, a cancelled one all zero) when replace, and the
    buttons in consume kept from it either way; replace 0 and consume 0 restore the game's own read */
 void modrt_game_pad_publish(int replace, const ModRtPad *pad, uint32_t consume);
-/* A button held for the game until until_ns (hos_now_ns): added to what it reads */
+/* A button held for the game until until_ns (hos_now_ns): added to what it reads (the later end of this and what it had).
+   _set: exactly until then (0: not held), when a mod's presses are taken back */
 void modrt_game_pad_press(int button, int64_t until_ns);
+void modrt_game_pad_press_set(int button, int64_t until_ns);
+/* A mod's pointer capture has the mouse: the game's mouse look leaves it (1), or has it back (0) */
+void modrt_game_pointer_hold(int on);
 /* Whether a key, by the name a Keybind gives ("F6", "A", "Num1", "Space"), is down for the game's window now (never while
    the Insert menu has the keyboard): 1 down, 0 up, -1 a name the host does not know */
 int modrt_game_key_down(const char *name);
-/* A rumble on the player's controller: strength 0..1 (before their Vibration setting), for ms */
+/* A rumble on the player's controller: strength 0..1 (before their Vibration setting), for ms; ms 0 ends one */
 void modrt_game_rumble(double strength, int ms);
 /* The mouse's movement since the last call (taken from the game's mouse look): 1 when the mouse is captured */
 int modrt_game_pointer_take(double *dx, double *dy);
+/* Starts (1) or stops (0) recording the views the game builds */
+void modrt_game_camera_watch(int on);
 /* The camera: 1 with the gameplay view's eye, target and vertical field of view (degrees; *has_fov 0 when unknown) as it
-   was last built, 0 when there is none now (the title screen, loading). Starts watching it */
+   was last built; 0 when there is none now (the title screen, loading, or not watched); -1 when the copy was torn */
 int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov);
 /* The view the game builds from now on: on, with eye, target and fov (degrees; 0: the game's); off restores the game's */
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov);

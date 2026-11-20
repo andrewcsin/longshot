@@ -134,9 +134,10 @@ static int apply_params(lsapi_ctx *ctx, const char *what, const FxShaderInfo *in
         }
         float vals[4];
         uint32_t got = 0;
-        if (e->type == MOD_JSON_NUMBER) {
+        /* (a float takes a number, never a list; a vector a list of exactly its size, never a number) */
+        if (e->type == MOD_JSON_NUMBER && p->components == 1) {
             vals[got++] = (float)e->num;
-        } else if (e->type == MOD_JSON_ARRAY) {
+        } else if (e->type == MOD_JSON_ARRAY && p->components > 1) {
             for (const ModJson *x = e->child; x && got < 5; x = x->next) {
                 if (x->type != MOD_JSON_NUMBER) { got = 99; break; }
                 if (got < 4) vals[got] = (float)x->num;

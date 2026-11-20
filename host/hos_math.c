@@ -17,6 +17,8 @@
      sphere  0x800a8400  a model's bounding sphere over its bones' spheres
      body    0x817d9d80  the per-body box update of the solver's last substep (verts, box and the segment's box inside); it
                          writes the body and appends stream records through pointers it computes
+     relxf   0x817036a0  the placement of one precise transform relative to another (Havok's narrow phase), 80 bytes; from
+                         HeyListen's relxf unit (commit 7412a10f, Sacrappy), in Hookshot since 732c2bd1 (NotRexed): run_n
    A call goes native only in the translation's own native float state (RECOMP_FPX_OPEN: the guest FPCR has no bit but FZ
    set, round to nearest, and FPSR.IXC is set already) and when the kernel finds every value ordinary (hos_math_kernels.h);
    otherwise ("declined") the lifted function runs, as before. The native path leaves FPSR as it is: IXC is set, and the
@@ -64,6 +66,7 @@
 /* the gates' switches (nx2/oot_patches.py MATH_GATES): 1 until the first call has read the switches */
 volatile int hos_math_on_81a040bc = 1, hos_math_on_80ba6d80 = 1, hos_math_on_81746440 = 1, hos_math_on_800a8400 = 1,
              hos_math_on_817d9d80 = 1;
+volatile int hos_math_on_817036a0 = 1;   /* (relxf) */
 
 typedef struct { uint64_t at; uint32_t n; } Span;   /* guest bytes a call reads, logged with a mismatch */
 
@@ -190,7 +193,30 @@ static int sphere_inputs(const Ctx *c, Span *s) {
     return 6;
 }
 
-enum { U_BOX, U_AFFINE, U_VERTS, U_SPHERE, U_BODY, UNITS };
+/* 0x817036a0 (relxf): x1 the transform a, x2 the transform b (76 bytes each), x0 the 80-byte result. The guest stores the
+   result's zero word (+76) first and everything else after its last read, so a result over an input is exact (the kernel
+   reads all before it writes) unless that zero word lands on bytes it reads: then it is left to the lifted function */
+#define RELXF_OUT 80
+static int relxf_native(const Ctx *c, void *out) {
+    const uint64_t zero_at = c->x[0] + 76;
+    for (int i = 1; i <= 2; i++)
+        if (zero_at + 4 > c->x[i] && zero_at < c->x[i] + 76) return 0;
+    HosMathXf a, b;
+    memcpy(&a, GP(c->x[1]), sizeof a);
+    memcpy(&b, GP(c->x[2]), sizeof b);
+    HosMathRelXf r;
+    if (!hos_math_relative_transform(&a, &b, &r)) return 0;
+    memcpy(out, &r, RELXF_OUT);
+    return 1;
+}
+static uint64_t relxf_out(const Ctx *c) { return c->x[0]; }
+static int relxf_inputs(const Ctx *c, Span *s) {
+    s[0] = (Span){c->x[1], 76};
+    s[1] = (Span){c->x[2], 76};
+    return 2;
+}
+
+enum { U_BOX, U_AFFINE, U_VERTS, U_SPHERE, U_BODY, U_RELXF, UNITS };
 static Unit units[UNITS] = {
     [U_BOX] = {.name = "box", .guest = 0x81a040bcULL, .native = box_native, .out_at = box_out, .inputs = box_inputs,
                .gate = &hos_math_on_81a040bc},
@@ -201,6 +227,8 @@ static Unit units[UNITS] = {
     [U_SPHERE] = {.name = "sphere", .guest = 0x800a8400ULL, .native = sphere_native, .out_at = sphere_out,
                   .inputs = sphere_inputs, .gate = &hos_math_on_800a8400},
     [U_BODY] = {.name = "body", .guest = 0x817d9d80ULL, .gate = &hos_math_on_817d9d80},   /* (run_body below) */
+    [U_RELXF] = {.name = "relxf", .guest = 0x817036a0ULL, .native = relxf_native, .out_at = relxf_out, .inputs = relxf_inputs,
+                 .gate = &hos_math_on_817036a0},   /* (run_n below: 80 bytes) */
 };
 
 /* ---- switches ---- */
@@ -618,3 +646,71 @@ int hos_math_80ba6d80(Ctx *c) { return run(&units[U_AFFINE], c); }
 int hos_math_81746440(Ctx *c) { return run(&units[U_VERTS], c); }
 int hos_math_800a8400(Ctx *c) { return run(&units[U_SPHERE], c); }
 int hos_math_817d9d80(Ctx *c) { return run_body(&units[U_BODY], c); }
+
+/* ---- a unit whose function writes another size than 32 bytes at out (relxf: 80): run and compare as above, with the
+   length given. Kept apart from run() and compare() so that each unit added to this module merges on its own; they are the
+   same steps (the float gate, the kernel into scratch, the check's lifted run, the marks) ---- */
+#define OUT_MAX 128
+static void compare_n(Unit *u, Ctx *c, uint64_t out, const uint8_t *mine, int len) {
+    Span s[SPANS];
+    uint8_t in[SNAP];
+    int ns = 0;
+    size_t used = 0;
+    if (__atomic_load_n(&u->logged, __ATOMIC_RELAXED) < LOG_FIRST) {
+        ns = u->inputs(c, s);
+        for (int i = 0; i < ns; i++) {
+            if (used + s[i].n > SNAP) s[i].n = (uint32_t)(SNAP - used);
+            memcpy(in + used, GP(s[i].at), s[i].n);
+            used += s[i].n;
+        }
+    }
+    const uint64_t fpcr = c->fpcr, fpsr = c->fpsr;
+    bypass = 1;
+    u->lifted(c);
+    bypass = 0;
+    ADD(&u->compared, 1);
+    if (c->fpsr != fpsr) ADD(&u->fpsr_differs, 1);
+    const uint8_t *theirs = (const uint8_t *)GP(out);
+    if (!memcmp(theirs, mine, len)) return;
+    ADD(&u->mismatches, 1);
+    if (!ns || ADD(&u->logged, 1) >= LOG_FIRST) return;
+    char a[400], b[400], h[1400];
+    hex(a, sizeof a, theirs, len);
+    hex(b, sizeof b, mine, len);
+    hos_log("math: %s MISMATCH at out %#llx, fpcr %#llx: lifted %s / native %s", u->name, (unsigned long long)out,
+            (unsigned long long)fpcr, a, b);
+    used = 0;
+    for (int i = 0; i < ns; i++) {
+        hex(h, sizeof h, in + used, s[i].n);
+        hos_log("math: %s   input %d at %#llx: %s", u->name, i, (unsigned long long)s[i].at, h);
+        used += s[i].n;
+    }
+}
+
+static int run_n(Unit *u, Ctx *c, int len) {
+    if (bypass) return 0;
+    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    counted(u, c);
+    const uint64_t out = u->out_at(c);
+    uint8_t mine[OUT_MAX];
+    if (!FP_OPEN(c)) {
+        COUNT(&u->declined_fpcr);
+        return 0;
+    }
+    if (!out || len > OUT_MAX || (memcpy(mine, GP(out), len), !u->native(c, mine))) {
+        COUNT(&u->declined_inputs);
+        if (log_on) count_why(u);
+        return 0;
+    }
+    if (u->check_on) {
+        compare_n(u, c, out, mine, len);
+        return 1;
+    }
+    memcpy(GP(out), mine, len);
+    HOS_WRITTEN(GP(out), len);
+    COUNT(&u->answered);
+    return 1;
+}
+
+int hos_math_817036a0(Ctx *c) { return run_n(&units[U_RELXF], c, RELXF_OUT); }

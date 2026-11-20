@@ -137,4 +137,16 @@ int hos_math_body_box_update(const HosMathBodyIn *in, HosMathBodyOut *out, int *
    operands and result (bits) */
 int hos_math_last_why(uint64_t values[3]);
 
+/* 0x817036a0 (relxf): the placement of b relative to a, 80 bytes: rows as a's columns times b's rows, the translation (b's
+   high + low minus a's high + low, binary64) rotated by a's rows and split into a float (x, y, z, z) and what the float left
+   (3 floats), and a zero word. Ported from HeyListen's native/include/hl/math/Support.h (commit 7412a10f, Sacrappy), as in
+   Hookshot 732c2bd1 (NotRexed) */
+typedef struct {
+    float row[3][4];
+    float hi[4];
+    float lo[3];
+    uint32_t zero;
+} HosMathRelXf;
+int hos_math_relative_transform(const HosMathXf *a, const HosMathXf *b, HosMathRelXf *out);
+
 #endif

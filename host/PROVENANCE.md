@@ -41,6 +41,13 @@ Later additions taken from other projects:
   ported from C++20 to C operation for operation. Changed: Longshot's gates (`nx2/oot_patches.py`), page marks on every
   native write, the switches read at the first call, the subIntegrateLastStep check left out (each file's header says
   so). GPL-3.0-or-later, as Hookshot and Longshot.
+- `hos_math_kernels.c` / `.h` (`hos_math_relative_transform`, `HosMathRelXf`, `hm_mul64`) and `hos_math.c` (the `relxf`
+  unit, `run_n`): HeyListen's relxf unit for 0x817036a0, written by Sacrappy (HeyListen commit `7412a10f`, "the support
+  point 0x817472e0 and the relative placement 0x817036a0 native"; validated there in `064d5ba2`), as merged into Hookshot
+  by NotRexed (`732c2bd1`, "two native narrow-phase math units"): `native/src/math/Support.cpp` `relative_transform`,
+  `native/include/hl/math/Support.h`, `Exact.h`'s binary64 multiply and `host/hl_math.c`'s `relxf_*`, ported from C++20
+  to C operation for operation. Changed: a result whose zero word (stored first by the game) lands on an input is left to
+  the lifted function; marks and switches as above. GPL-3.0-or-later.
 
 Licensing follows a64-kit: GPL, through suyu's translator in the lifted code (see
 `third_party/a64-kit/NOTICE.TOTKPort.md`).

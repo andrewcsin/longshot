@@ -750,3 +750,80 @@ _Static_assert(__builtin_offsetof(HosMathBody, q76) == 76 && __builtin_offsetof(
                    __builtin_offsetof(HosMathBody, b156) == 156 && __builtin_offsetof(HosMathBody, ext157) == 157 &&
                    __builtin_offsetof(HosMathBody, orient) == 160 && __builtin_offsetof(HosMathBody, at176) == 176,
                "the body's fields");
+
+/* ---- the relative placement of two precise transforms, 0x817036a0 (relxf) ----
+   Ported from HeyListen's engine/native/src/math/Support.cpp, relative_transform (commit 7412a10f, by Sacrappy; the same
+   code in Hookshot since 732c2bd1, merged by NotRexed), and Exact.h's binary64 multiply, C++20 to C operation for
+   operation. GPL-3.0-or-later. The guest (111 instructions; x1 = a, x2 = b, x0 = the result) stores the zero word first,
+   then reads everything, then stores the rest: host/hos_math.c declines a zero word that lands on an input. */
+
+/* FMUL (binary64): a zero only as the product of a zero */
+static inline double hm_mul64(HmGuard *g, double a, double b) {
+    const double t = a * b;
+    if (!(hm_big64(t) || (hm_zero64(t) && (hm_zero64(a) || hm_zero64(b)))))
+        hm_fail(g, (hm_b64(t) & 0x7ff0000000000000ull) == 0x7ff0000000000000ull ? HOS_MATH_WHY_MUL_OVERFLOW
+                                                                                 : HOS_MATH_WHY_MUL_UNDERFLOW,
+                hm_b64(a), hm_b64(b), hm_b64(t));
+    return t;
+}
+
+int hos_math_relative_transform(const HosMathXf *a, const HosMathXf *b, HosMathRelXf *out) {
+    HmGuard g = {1};
+    /* (the inputs something reads: a's and b's rotation, a's row 2 w lane, both translations' x, y, z) */
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) {
+            hm_in32(&g, a->row[r][c]);
+            hm_in32(&g, b->row[r][c]);
+        }
+    hm_in32(&g, a->row[2][3]);
+    for (int k = 0; k < 3; k++) {
+        hm_in32(&g, a->hi[k]);
+        hm_in32(&g, a->lo[k]);
+        hm_in32(&g, b->hi[k]);
+        hm_in32(&g, b->lo[k]);
+    }
+    if (!g.ok) return 0;
+    /* the translation difference, in binary64: (b high + b low) - (a high + a low) */
+    double dv[3];
+    for (int k = 0; k < 3; k++) {
+        const double pb = hm_add64(&g, (double)b->hi[k], (double)b->lo[k]);
+        const double pa = hm_add64(&g, (double)a->hi[k], (double)a->lo[k]);
+        dv[k] = hm_sub64(&g, pb, pa);
+    }
+    /* rotated by a's rows, each as z + (x + y), split into a float and what the float left */
+    float hi[3], lo[3];
+    for (int k = 0; k < 3; k++) {
+        const double x = hm_mul64(&g, dv[0], (double)a->row[k][0]);
+        const double y = hm_mul64(&g, dv[1], (double)a->row[k][1]);
+        const double z = hm_mul64(&g, dv[2], (double)a->row[k][2]);
+        const double t = hm_add64(&g, z, hm_add64(&g, x, y));
+        hi[k] = hm_narrow(&g, t);
+        lo[k] = hm_narrow(&g, hm_sub64(&g, t, (double)hi[k]));
+    }
+    /* a's columns (the guest builds them by lane shuffles: the fourth lanes are the second and last of a's third row) */
+    const float col[3][4] = {
+        {a->row[0][0], a->row[1][0], a->row[2][0], a->row[2][1]},
+        {a->row[0][1], a->row[1][1], a->row[2][1], a->row[2][3]},
+        {a->row[0][2], a->row[1][2], a->row[2][2], a->row[2][3]},
+    };
+    HosMathRelXf r;
+    for (int row = 0; row < 3; row++)
+        for (int k = 0; k < 4; k++) {
+            const float p0 = hm_mul32(&g, col[0][k], b->row[row][0]);
+            const float p1 = hm_mul32(&g, col[1][k], b->row[row][1]);
+            const float p2 = hm_mul32(&g, col[2][k], b->row[row][2]);
+            r.row[row][k] = hm_add32(&g, p2, hm_add32(&g, p0, p1));
+        }
+    r.hi[0] = hi[0];
+    r.hi[1] = hi[1];
+    r.hi[2] = r.hi[3] = hi[2];
+    for (int k = 0; k < 3; k++) r.lo[k] = lo[k];
+    r.zero = 0;
+    if (!g.ok) return 0;
+    *out = r;
+    return 1;
+}
+
+_Static_assert(sizeof(HosMathRelXf) == 80 && __builtin_offsetof(HosMathRelXf, hi) == 48 &&
+                   __builtin_offsetof(HosMathRelXf, lo) == 64 && __builtin_offsetof(HosMathRelXf, zero) == 76,
+               "the relative placement");

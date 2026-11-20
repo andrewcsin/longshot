@@ -30,7 +30,9 @@ API = ROOT / "gpu" / "vk" / "vk_api.h"
 AUTOLOAD = ROOT / "host" / "oot_autoload.c"
 
 HARNESS = r"""
+#define _GNU_SOURCE
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "oot_autoload.h"
@@ -112,6 +114,14 @@ int main(int argc, char **argv) {
     at(0), hos_oot_autoload_input();
     at(30000), hos_oot_autoload_input();
     CHECK(taps == 0);
+
+    /* the game's test mode (HOS_MOD_TESTS, host/modapi/testing.c) loads the newest save with the row off */
+    setenv("HOS_MOD_TESTS", "/mods/x", 1);
+    hos_user_dir = argv[1], option = 0, hos_oot_autoload_reset(), taps = 0;
+    at(0), hos_oot_autoload_input();
+    at(20000), hos_oot_autoload_input();
+    CHECK(taps == 1);
+    unsetenv("HOS_MOD_TESTS");
 
     /* the give-up time */
     hos_user_dir = argv[1], option = 1, hos_oot_autoload_reset(), taps = 0;

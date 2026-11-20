@@ -80,7 +80,7 @@ controller, and wait for the game to answer.
 | `game.give(item, count?)` | as `items.grant` would (your mod must hold `items.grant` there) | `items.grant` (the runner holds it) |
 | `game.setFlag(name, value)`, `game.flag(name)` | the fake game's flags | `game.flags.set` / `get` |
 | `game.setPlayer({ life, rupees, position })` | Link's fields | `player.set`, `player.setPosition` |
-| `game.logs`, `game.faults` | your mod's log and faults | your mod's last log lines and faults since the test began (the last 50 the game keeps) |
+| `game.logs`, `game.faults` | your mod's log and faults | your mod's log and faults from its start (the test mode keeps the last 4000 lines) |
 | `await game.frames(n)`, `await game.start()` | steps the fake game | waits `n` frames; `start()` waits for play |
 
 A replay is `HOS_INPUT_SCRIPT`'s names timed in game frames: `"<at>:<input>[+<input>...][/<frames>],..."` (frames 6
@@ -99,8 +99,8 @@ longshot-mod test --game ~/Games/Longshot                     # Linux
 longshot-mod test --game "C:\Games\Longshot" --save kokiri-start
 ```
 
-It builds your mod (`dist/`) and your tests (`dist/test/`), starts the game in its test mode and prints the results the
-way a fake-game run does. You can also start the test mode yourself:
+It builds your mod (`dist/`) and your tests (`dist/test/`), starts the game in its test mode with no window
+(`HOS_HEADLESS=1`; `--window` to watch it) and prints the results the way a fake-game run does. You can also start the test mode yourself:
 
 ```sh
 ./longshot --mod-tests ~/mods/my-mod          # or HOS_MOD_TESTS=~/mods/my-mod ./longshot

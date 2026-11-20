@@ -32,7 +32,7 @@ import test_modrt  # noqa: E402  (the harness's build and its line driver)
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
-MAIN = ('import { update } from "longshot/game";\nimport log from "longshot/log";\n'
+MAIN = ('import { update } from "longshot/game";\nimport log from "longshot/log";\nlog.info("at the entry");\n'
         'let said = false;\nupdate.on(() => { if (!said) { said = true; log.info("hello from the mod"); } });\n')
 
 TESTS_A = r'''
@@ -57,7 +57,10 @@ export default {
   },
   "reads the mod's log": async (game, assert) => {
     await game.frames(1);
-    assert.ok(Array.isArray(game.logs));
+    // (from the mod's start, as the fake game's game.logs: its entry's line and its first update's, before any test)
+    const texts = game.logs.map((l) => l.text);
+    assert.deepEqual(texts.slice(0, 2), ["at the entry", "hello from the mod"]);
+    assert.equal(await game.waitFor(() => game.logs.find((l) => l.text === "at the entry")?.text, 5), "at the entry");
     assert.deepEqual(game.faults, []);
   },
   "presses through a filter": async (game, assert) => {
@@ -186,7 +189,9 @@ def check_run(exe, tmp, c):
 def check_teleport(exe, tmp, c):
     mods = tmp / "mods"
     a = test_mod(mods / "t", "local/t", {"tp.test.js": TESTS_TP})
-    lines, results, _ = run(exe, tmp, [("t", a)], ["frames 10", "state play Town child 12", "frames 80"])
+    # (the arrival's own event after the load, mode "movie": Link is placed once it is over and he has been in play 30 frames)
+    lines, results, _ = run(exe, tmp, [("t", a)], ["frames 10", "state movie Town child 12", "frames 20",
+                                                    "state play Town child 12", "frames 80"])
     text = "\n".join(lines)
     c.true("teleport: results", results is not None, text[-2000:])
     if not results:

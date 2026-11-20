@@ -48,6 +48,9 @@ typedef struct {
     int at, n;
 } Ring;
 static Ring rings[RINGS];
+/* (the lines a ring keeps: MODINSPECT_LOG_LINES, and in the game's test mode MODINSPECT_TEST_LINES, so a test reads its mod's
+   log from the start as the fake game's game.logs does: host/modapi/testing.c) */
+static int ring_lines(void) { return modrt_tests_on() ? MODINSPECT_TEST_LINES : MODINSPECT_LOG_LINES; }
 static int nrings;
 static char ring_lock;
 
@@ -59,7 +62,7 @@ static Ring *ring_of(const char *id, int make) {
         if (!strcmp(rings[i].id, id)) return &rings[i];
     if (!make || nrings == RINGS || strlen(id) >= sizeof rings[0].id) return NULL;
     Ring *r = &rings[nrings];
-    if (!(r->lines = (Line *)calloc(MODINSPECT_LOG_LINES, sizeof *r->lines))) return NULL;
+    if (!(r->lines = (Line *)calloc((size_t)ring_lines(), sizeof *r->lines))) return NULL;
     snprintf(r->id, sizeof r->id, "%s", id);
     nrings++;
     return r;
@@ -80,8 +83,8 @@ void modinspect_log(const char *id, int level, const char *line) {
         }
         memcpy(l->text, line, n);
         l->text[n] = 0;
-        r->at = (r->at + 1) % MODINSPECT_LOG_LINES;
-        if (r->n < MODINSPECT_LOG_LINES) r->n++;
+        r->at = (r->at + 1) % ring_lines();
+        if (r->n < ring_lines()) r->n++;
     }
     give();
 }
@@ -340,7 +343,7 @@ static JSValue n_logs(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     take();
     const Ring *r = ring_of(id, 0);
     for (int i = 0; r && i < r->n; i++) {   /* (oldest first) */
-        const Line *l = &r->lines[(r->at - r->n + i + 2 * MODINSPECT_LOG_LINES) % MODINSPECT_LOG_LINES];
+        const Line *l = &r->lines[(r->at - r->n + i + 2 * ring_lines()) % ring_lines()];
         put(&b, "%s{\"frame\":%lld,\"level\":\"%s\",\"text\":", i ? "," : "", (long long)l->frame, level_name(l->level));
         put_str(&b, l->text);
         put(&b, "}");

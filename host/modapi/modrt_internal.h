@@ -570,6 +570,7 @@ int modinspect_define(ModRt *m, JSValueConst native);
    thread (a worker's lines are its mod's) */
 void modinspect_log(const char *id, int level, const char *line);
 #define MODINSPECT_LOG_LINES 50
+#define MODINSPECT_TEST_LINES 4000   /* (the game's test mode: a tested mod's whole log, as a test reads it) */
 
 /* ---- the game's test mode (testing.c) ---- */
 

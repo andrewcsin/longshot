@@ -2509,6 +2509,10 @@ void hos_mods_init(const char *image_path) {
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
     modrt_control_hook(control_set);
     read_state();
+    /* (the game's test mode, host/modapi/testing.c: every mod tested is on, its files and content stage too, in a list of
+       the run's own) */
+    for (int i = 0; modrt_tests_on() && i < nmods; i++)
+        if (mods[i].id && strncmp(mods[i].id, "system/", 7)) mods[i].enabled = 1;
     put_systems();
     sites_status(game_dir);   /* (longshot, the unsafe tier: a mod whose sites are not what the game was built with is held back) */
     native_status(game_dir);  /* (the same for a native mod's library) */

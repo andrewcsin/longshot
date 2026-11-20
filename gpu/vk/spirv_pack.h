@@ -12,13 +12,16 @@
 //   spirv.idx   a 16-byte head ('LSPI', version, the same id), then 32 bytes a blob: [hash a][hash b][at i64][words u64]
 //
 // Only ever appended to. Several Longshots may write at once (a build preparing while another plays): an append takes the
-// store's lock (a named mutex on Windows, flock on spirv.lock elsewhere), first reads what the others added to the index since,
-// and writes the blob, then its index entry, each flushed. A record of a game folder names a blob only after both are on the
-// disk, so what it names is always there. A run cut short leaves at most bytes past the last entry, which nothing names.
-// A blob is read by its place (the words' offset in spirv.pack), checked against the head before it.
+// store's lock (a lock on spirv.lock, which the system lets go when a Longshot ends), first reads what the others added to the
+// index since, and writes the blob, then its index entry. A blob is read by its place (the words' offset in spirv.pack), and
+// only when its head's hash is the words' as read: a blob cut short, zeros where a crash left the disk's blocks unwritten, or
+// another blob under an old entry of a pack cut short by hand are not SPIR-V given to the driver, but a program translated
+// again and its words written again (the bad place no longer given out). Appends land past every place any entry names, and
+// index entries keep their 32-byte grid when a write of one was cut short, so one damaged write spoils no other blob.
 //
 // The id: a store made again (deleted, by the player or the launcher's Free up space) has another, and a game folder's cache
-// written for the old one starts over (vk_progcache.cpp disk_init) rather than name blobs that are gone.
+// written for the old one starts over (vk_progcache.cpp disk_init) rather than name blobs that are gone. A store that cannot
+// be read this run (a file held by another program) is not made again: the run goes without it.
 #pragma once
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,7 +36,9 @@
 #include <sys/file.h>
 #include <unistd.h>
 #endif
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -44,7 +49,9 @@
 #include <random>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace spirv_pack {
@@ -55,7 +62,8 @@ constexpr uint32_t kVersion = 1;
 constexpr size_t kHead = 16;
 constexpr size_t kBlobHead = 24;
 constexpr size_t kEntry = 32;
-constexpr uint64_t kMostWords = 1ull << 28;   // (1 GB of SPIR-V: no stage comes near it; a larger count is a damaged entry)
+constexpr uint64_t kMostWords = 1ull << 24;   // (64 MB of SPIR-V: no stage comes near it; a larger count is a damaged entry)
+constexpr int64_t kMostAt = 1ll << 48;         // (a place past 256 TB: a damaged entry)
 
 struct Hash {
     uint64_t a = 0, b = 0;
@@ -107,27 +115,24 @@ public:
         dir = folder;
         if (dir.back() != '/' && dir.back() != '\\') dir += '/';
         pack_path = dir + "spirv.pack", idx_path = dir + "spirv.idx";
-        if (!lock_init()) return false;
-        Held held(*this);
-        uint32_t pid = read_id(pack_path, kPackMagic), iid = read_id(idx_path, kIdxMagic);
-        if (!pid || pid != iid) {   // (none yet, or one of the two damaged or of another store: a new store)
-            pid = new_id();
-            if (!write_head(pack_path, kPackMagic, pid) || !write_head(idx_path, kIdxMagic, pid)) return fail();
+        if (!lock_init()) return fail();
+        bool good = false;
+        {
+            Held held(*this);
+            good = held.ok && open_held();   // (not held a minute after another Longshot took it: none this run)
         }
-        pack_out = std::fopen(pack_path.c_str(), "ab");
-        idx_out = std::fopen(idx_path.c_str(), "ab");
-        idx_in = std::fopen(idx_path.c_str(), "rb");
-        if (!pack_out || !idx_out || !idx_in) return fail();
-        store_id = pid;
-        my_gen = ++generations();
-        idx_read = kHead;
-        catch_up();
+        if (!good) return fail();
         return true;
     }
     void close() {
-        for (FILE** f : {&pack_out, &idx_out, &idx_in})
+        for (FILE** f : {&pack_out, &pack_in, &idx_out, &idx_in})
             if (*f) std::fclose(*f), *f = nullptr;
         blobs.clear();
+        {
+            std::lock_guard lk(bad_mu);
+            bad.clear();
+        }
+        named_end = 0;
         store_id = 0;
         // (this thread's read handle let go: the files can then be deleted. Another thread's goes at its next read, or its end)
         if (Handle& h = thread_handle(); h.f && h.gen == my_gen) std::fclose(h.f), h.f = nullptr;
@@ -146,26 +151,43 @@ public:
         Held held(*this);
         if (!held.ok) return -1;
         catch_up();
-        if (const auto it = blobs.find(h); it != blobs.end() && it->second.words == n) return it->second.at;
+        // (already there: given out once its head is these words' and no read found the words other than their hash)
+        if (const auto it = blobs.find(h); it != blobs.end() && it->second.words == n && !is_bad(it->second.at) &&
+                                           head_is(it->second.at, h, n))
+            return it->second.at;
         if (std::fseek(pack_out, 0, SEEK_END) != 0) return -1;
-        const int64_t end = tell(pack_out);
+        int64_t end = tell(pack_out);
         if (end < (int64_t)kHead) return -1;
+        // (past every place an entry names, its blob there or not: an old entry of a pack cut short never names these words)
+        if (end < named_end) {
+            if (!zeros(pack_out, named_end - end)) return -1;
+            end = named_end;
+        }
         const uint64_t head[3] = {h.a, h.b, (uint64_t)n};
         bool ok = std::fwrite(head, 8, 3, pack_out) == 3 && std::fwrite(w, 4, n, pack_out) == n && std::fflush(pack_out) == 0;
         if (!ok) return -1;
         const int64_t at = end + (int64_t)kBlobHead;
+        named_end = std::max(named_end, at + (int64_t)n * 4);
+        // (the entry on the index's 32-byte grid: a write of one cut short, by a full disk, is made a whole entry of zeros
+        // first, which nothing reads as a blob, rather than shift every entry after it)
+        if (std::fseek(idx_out, 0, SEEK_END) != 0) return -1;
+        const int64_t idx_end = tell(idx_out);
+        if (idx_end < (int64_t)kHead) return -1;
+        if (const int64_t off = (idx_end - (int64_t)kHead) % (int64_t)kEntry; off && !zeros(idx_out, (int64_t)kEntry - off)) return -1;
         const uint64_t e[4] = {h.a, h.b, (uint64_t)at, (uint64_t)n};
         ok = std::fwrite(e, 8, 4, idx_out) == 4 && std::fflush(idx_out) == 0;
         if (!ok) return -1;   // (the blob is there, named by nothing: written again by the next put of these words)
-        idx_read += kEntry;
+        // (catch_up read every whole entry before this one: the index is read up to its end now)
+        idx_read = tell(idx_out);
         blobs[h] = {at, n};
         written_bytes += n * 4;
         return at;
     }
 
-    /// The words at at (put's answer), n of them, into out: false when the store does not have them there
+    /// The words at at (put's answer), n of them, into out: false when the store does not have them there, whole, with the
+    /// hash its head names (the place is then not given out again: the next put of those words writes them again)
     bool read(int64_t at, uint64_t n, uint32_t* out) const {
-        if (!on() || at < (int64_t)(kHead + kBlobHead) || !n || n >= kMostWords) return false;
+        if (!on() || at < (int64_t)(kHead + kBlobHead) || at >= kMostAt || !n || n >= kMostWords) return false;
         Handle& h = thread_handle();
         if (h.gen != my_gen || !h.f) {   // (a handle of each thread on spirv.pack, of the store opened last)
             if (h.f) std::fclose(h.f);
@@ -174,7 +196,13 @@ public:
         }
         uint64_t head[3];
         if (seek(h.f, at - (int64_t)kBlobHead) || std::fread(head, 8, 3, h.f) != 3 || head[2] != n) return false;
-        return std::fread(out, 4, (size_t)n, h.f) == n;
+        if (std::fread(out, 4, (size_t)n, h.f) != n) return false;
+        if (const Hash got = hash_words(out, (size_t)n); got.a != head[0] || got.b != head[1]) {
+            std::lock_guard lk(bad_mu);
+            bad.insert(at);
+            return false;
+        }
+        return true;
     }
 
     size_t blob_count() const {
@@ -188,11 +216,14 @@ private:
         int64_t at;
         uint64_t words;
     };
+    enum class Head { missing, bad, ok, unreadable };
     std::string dir, pack_path, idx_path;
     FILE* pack_out = nullptr;
+    FILE* pack_in = nullptr;   // (the heads of blobs already there, read under the lock before one is given out again)
     FILE* idx_out = nullptr;
     FILE* idx_in = nullptr;
     int64_t idx_read = kHead;   // (how far into spirv.idx this process has read: entries past it are other processes')
+    int64_t named_end = 0;      // (the end of the last place any entry read names: appends start past it)
     uint32_t store_id = 0;
     std::atomic<uint64_t> written_bytes{0};
     uint64_t my_gen = 0;   // (this opening's number among every Store's: a thread's read handle is of one opening)
@@ -212,9 +243,11 @@ private:
         return g;
     }
     std::unordered_map<Hash, Blob, HashHash> blobs;
-    mutable std::mutex mu;   // (this process's threads; the OS lock is for the other processes)
+    mutable std::mutex mu;   // (this process's threads; the lock on spirv.lock is for the other processes)
+    mutable std::mutex bad_mu;
+    mutable std::unordered_set<int64_t> bad;   // (places whose words did not hash to their head's: not given out again)
 #ifdef _WIN32
-    HANDLE os_lock = nullptr;
+    HANDLE os_lock = INVALID_HANDLE_VALUE;
 #else
     int os_lock = -1;
 #endif
@@ -238,6 +271,15 @@ private:
         const auto n = std::filesystem::file_size(std::filesystem::path(path), ec);
         return ec ? -1 : (int64_t)n;
     }
+    static bool zeros(FILE* f, int64_t n) {
+        static const char z[4096] = {};
+        while (n > 0) {
+            const size_t k = (size_t)std::min<int64_t>(n, (int64_t)sizeof z);
+            if (std::fwrite(z, 1, k, f) != k) return false;
+            n -= (int64_t)k;
+        }
+        return true;
+    }
     static uint32_t new_id() {
         std::random_device rd;
         uint64_t x = ((uint64_t)rd() << 32) ^ rd() ^ (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
@@ -245,13 +287,22 @@ private:
         const uint32_t id = (uint32_t)x;
         return id ? id : 1;   // (0 is "no store")
     }
-    static uint32_t read_id(const std::string& path, uint32_t magic) {
+    /// missing: no such file; bad: too short, or not a head of this version; unreadable: there, but not opened or read now
+    static Head read_head(const std::string& path, uint32_t magic, uint32_t& id) {
+        std::error_code ec;
+        const bool there = std::filesystem::exists(std::filesystem::path(path), ec);
+        if (ec) return Head::unreadable;
+        if (!there) return Head::missing;
         FILE* f = std::fopen(path.c_str(), "rb");
-        if (!f) return 0;
+        if (!f) return Head::unreadable;
         uint32_t h[4]{};
-        const bool ok = std::fread(h, 4, 4, f) == 4;
+        const size_t got = std::fread(h, 4, 4, f);
+        const bool error = std::ferror(f) != 0;
         std::fclose(f);
-        return ok && h[0] == magic && h[1] == kVersion ? h[2] : 0;
+        if (error) return Head::unreadable;
+        if (got != 4 || h[0] != magic || h[1] != kVersion || !h[2]) return Head::bad;
+        id = h[2];
+        return Head::ok;
     }
     static bool write_head(const std::string& path, uint32_t magic, uint32_t id) {
         FILE* f = std::fopen(path.c_str(), "wb");
@@ -264,8 +315,43 @@ private:
         close();
         return false;
     }
-    /// (held) the entries other processes added since this one last read, into blobs. An entry past the pack's end (a pack
-    /// cut short by hand) is not taken
+    /// (held) the heads read (the store made when there is none), the files opened, the index read
+    bool open_held() {
+        uint32_t pid = 0, iid = 0;
+        const Head ph = read_head(pack_path, kPackMagic, pid), ih = read_head(idx_path, kIdxMagic, iid);
+        // (a file there that could not be read now, held by another program: none this run, the store kept as it is)
+        if (ph == Head::unreadable || ih == Head::unreadable) return false;
+        if (ph != Head::ok || ih != Head::ok || pid != iid) {   // (none yet, one of the two damaged or of another store)
+            pid = new_id();
+            if (!write_head(pack_path, kPackMagic, pid) || !write_head(idx_path, kIdxMagic, pid)) return false;
+        }
+        pack_out = std::fopen(pack_path.c_str(), "ab");
+        pack_in = std::fopen(pack_path.c_str(), "rb");
+        idx_out = std::fopen(idx_path.c_str(), "ab");
+        idx_in = std::fopen(idx_path.c_str(), "rb");
+        if (!pack_out || !pack_in || !idx_out || !idx_in) return false;
+        store_id = pid;
+        my_gen = ++generations();
+        idx_read = kHead;
+        catch_up();
+        return true;
+    }
+    bool is_bad(int64_t at) const {
+        std::lock_guard lk(bad_mu);
+        return bad.count(at) != 0;
+    }
+    /// (held) whether the blob at at has these words' hash and count in its head
+    bool head_is(int64_t at, const Hash& h, uint64_t n) {
+        uint64_t head[3];
+        if (seek(pack_in, at - (int64_t)kBlobHead) || std::fread(head, 8, 3, pack_in) != 3) {
+            std::clearerr(pack_in);
+            return false;
+        }
+        return head[0] == h.a && head[1] == h.b && head[2] == n;
+    }
+    /// (held) the entries other processes added since this one last read, into blobs (a later entry for the same words
+    /// replaces an earlier one). An entry past the pack's end (a pack cut short by hand) is not taken, but appends still land
+    /// past it (named_end)
     void catch_up() {
         const int64_t size = file_size(idx_path), pack_size = file_size(pack_path);
         if (size < idx_read + (int64_t)kEntry || seek(idx_in, idx_read)) return;
@@ -273,9 +359,10 @@ private:
         const size_t got = std::fread(e.data(), kEntry, e.size() / 4, idx_in);
         for (size_t i = 0; i < got; i++) {
             const uint64_t* x = &e[i * 4];
-            const int64_t at = (int64_t)x[2];
-            if (x[3] && x[3] < kMostWords && at >= (int64_t)(kHead + kBlobHead) && at + (int64_t)x[3] * 4 <= pack_size)
-                blobs[{x[0], x[1]}] = {at, x[3]};
+            if (!x[3] || x[3] >= kMostWords || x[2] < kHead + kBlobHead || x[2] >= (uint64_t)kMostAt) continue;
+            const int64_t at = (int64_t)x[2], end = at + (int64_t)x[3] * 4;   // (both bounded: no overflow)
+            named_end = std::max(named_end, end);
+            if (end <= pack_size) blobs[{x[0], x[1]}] = {at, x[3]};
         }
         idx_read += (int64_t)(got * kEntry);
         std::clearerr(idx_in);
@@ -290,23 +377,31 @@ private:
             if (ok) s.unlock();
         }
     };
+    // (the lock: on spirv.lock, the store's own file, so two spellings of one folder are one lock, and the system lets it go
+    // when the Longshot holding it ends. Waited for a minute at most: then that put keeps its SPIR-V in its record)
+    static constexpr int kLockWaitMs = 60000;
 #ifdef _WIN32
     bool lock_init() {
-        uint64_t h = 0xCBF29CE484222325ull;
-        for (const char ch : dir) h = (h ^ (uint8_t)((ch >= 'A' && ch <= 'Z') ? ch + 32 : (ch == '/' ? '\\' : ch))) * 1099511628211ull;
-        char name[64];
-        std::snprintf(name, sizeof name, "Local\\LongshotShaderStore_%016llx", (unsigned long long)h);
-        os_lock = CreateMutexA(nullptr, FALSE, name);
-        return os_lock != nullptr;
+        os_lock = CreateFileA((dir + "spirv.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return os_lock != INVALID_HANDLE_VALUE;
     }
     void lock_close() {
-        if (os_lock) CloseHandle(os_lock), os_lock = nullptr;
+        if (os_lock != INVALID_HANDLE_VALUE) CloseHandle(os_lock), os_lock = INVALID_HANDLE_VALUE;
     }
     bool lock() {
-        const DWORD r = WaitForSingleObject(os_lock, 60000);
-        return r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;   // (abandoned: a Longshot ended while it held it; what it wrote is checked)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLockWaitMs);
+        for (;;) {
+            OVERLAPPED ov{};
+            if (LockFileEx(os_lock, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) return true;
+            if (GetLastError() != ERROR_LOCK_VIOLATION || std::chrono::steady_clock::now() >= until) return false;
+            Sleep(1);
+        }
     }
-    void unlock() { ReleaseMutex(os_lock); }
+    void unlock() {
+        OVERLAPPED ov{};
+        UnlockFileEx(os_lock, 0, 1, 0, &ov);
+    }
 #else
     bool lock_init() {
         os_lock = ::open((dir + "spirv.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
@@ -315,7 +410,14 @@ private:
     void lock_close() {
         if (os_lock >= 0) ::close(os_lock), os_lock = -1;
     }
-    bool lock() { return flock(os_lock, LOCK_EX) == 0; }
+    bool lock() {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLockWaitMs);
+        for (;;) {
+            if (flock(os_lock, LOCK_EX | LOCK_NB) == 0) return true;
+            if ((errno != EWOULDBLOCK && errno != EINTR) || std::chrono::steady_clock::now() >= until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     void unlock() { flock(os_lock, LOCK_UN); }
 #endif
 };

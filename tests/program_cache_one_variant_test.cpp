@@ -211,6 +211,8 @@ int main(int argc, char** argv) {
         CHECK(st.info.texture_descriptors.size() == 2 && st.info.image_descriptors.size() == 1);
         CHECK(st.info.handle_programs.size() == 1 && st.info.handle_programs[0] == (std::vector<uint32_t>{mark, 2, 3}));
         CHECK(st.c1 == (std::vector<uint8_t>{(uint8_t)mark, (uint8_t)(mark + 1)}));
+        // (a whole read's stage code: a place in the store, marked so, with the store; else a place in the file)
+        CHECK(!whole_variants || (st.code_words == kWords && ((st.code_at & kInStore) != 0) == store_on));
     }
     if (whole_variants) {
         CHECK(load_modules == 11 && (store_on || load_bytes > 11 * kWords * 4));

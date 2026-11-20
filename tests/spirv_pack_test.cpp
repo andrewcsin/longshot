@@ -116,6 +116,124 @@ int main(int argc, char** argv) {
     CHECK(half.blob_count() == 0);
     half.close();
 
+    // (a blob's words changed on the disk under an intact head: not read, and its place not given out again)
+    {
+        const std::string sub = dir + "/flip";
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        const int64_t at = s.put(a.data(), a.size());
+        CHECK(reads(s, at, a));
+        {
+            FILE* f = std::fopen((sub + "/spirv.pack").c_str(), "r+b");
+            CHECK(f != nullptr);
+            const uint32_t other = 0xDEADBEEF;
+            std::fseek(f, (long)(at + 40), SEEK_SET);
+            std::fwrite(&other, 4, 1, f);
+            std::fclose(f);
+        }
+        std::vector<uint32_t> got(a.size());
+        CHECK(!s.read(at, a.size(), got.data()));   // (the words are not the hash's)
+        const int64_t again_at = s.put(a.data(), a.size());
+        CHECK(again_at > at && reads(s, again_at, a));   // (written again, at a place of its own)
+        s.close();
+        spirv_pack::Store next;   // (the next start takes the later entry for those words)
+        CHECK(next.open(sub));
+        CHECK(next.put(a.data(), a.size()) == again_at);
+        next.close();
+    }
+
+    // (zeros under an entry, as a crash can leave the disk's blocks: the next start writes those words again before any read)
+    {
+        const std::string sub = dir + "/zeros";
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        const int64_t at = s.put(b.data(), b.size());
+        s.close();
+        {
+            FILE* f = std::fopen((sub + "/spirv.pack").c_str(), "r+b");
+            CHECK(f != nullptr);
+            const uint64_t zero[3] = {};
+            std::fseek(f, (long)(at - 24), SEEK_SET);
+            std::fwrite(zero, 8, 3, f);
+            std::fclose(f);
+        }
+        CHECK(s.open(sub));
+        const int64_t again_at = s.put(b.data(), b.size());
+        CHECK(again_at != at && reads(s, again_at, b));
+        s.close();
+    }
+
+    // (a pack cut short by hand under an entry: the next blob goes past the place the entry names, never into it)
+    {
+        const std::string sub = dir + "/short";
+        const auto x = words(5, 500), e = words(6, 600);
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        const int64_t at_x = s.put(x.data(), x.size());
+        s.close();
+        std::filesystem::resize_file(sub + "/spirv.pack", std::filesystem::file_size(sub + "/spirv.pack") - 8);
+        CHECK(s.open(sub));
+        const int64_t at_e = s.put(e.data(), e.size());
+        CHECK(at_e >= at_x + (int64_t)x.size() * 4 + 24);   // (past x's whole place)
+        s.close();
+        spirv_pack::Store next;
+        CHECK(next.open(sub));
+        std::vector<uint32_t> got(x.size());
+        CHECK(!next.read(at_x, x.size(), got.data()));
+        const int64_t new_x = next.put(x.data(), x.size());
+        CHECK(new_x != at_x && reads(next, new_x, x) && reads(next, at_e, e));
+        next.close();
+    }
+
+    // (an index entry cut short, by a full disk: the entries after it stay on the grid, for this Longshot and the others)
+    {
+        const std::string sub = dir + "/idx";
+        const auto f1 = words(7, 50), f2 = words(8, 60), f3 = words(9, 70);
+        spirv_pack::Store s, other;
+        CHECK(s.open(sub) && other.open(sub));
+        CHECK(s.put(f1.data(), f1.size()) > 0);
+        {
+            FILE* f = std::fopen((sub + "/spirv.idx").c_str(), "ab");
+            CHECK(f != nullptr);
+            const uint64_t half[2] = {11, 12};
+            std::fwrite(half, 8, 2, f);
+            std::fclose(f);
+        }
+        const int64_t at2 = s.put(f2.data(), f2.size());
+        CHECK(at2 > 0);
+        CHECK((std::filesystem::file_size(sub + "/spirv.idx") - 16) % 32 == 0);
+        const int64_t at3 = other.put(f3.data(), f3.size());
+        CHECK(other.put(f2.data(), f2.size()) == at2);   // (found, not written again)
+        CHECK(s.put(f3.data(), f3.size()) == at3);       // (this one still reads the others' entries)
+        s.close();
+        other.close();
+        spirv_pack::Store next;
+        CHECK(next.open(sub));
+        CHECK(next.blob_count() == 3 && reads(next, at2, f2) && reads(next, at3, f3));
+        next.close();
+    }
+
+#ifdef _WIN32
+    // (a store file held by another program at the start: none this run, and the store kept, not made again)
+    {
+        const std::string sub = dir + "/held";
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        const int64_t at = s.put(a.data(), a.size());
+        const uint32_t held_id = s.id();
+        s.close();
+        const HANDLE h = CreateFileA((sub + "/spirv.idx").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        spirv_pack::Store busy;
+        CHECK(!busy.open(sub));
+        CloseHandle(h);
+        spirv_pack::Store later;
+        CHECK(later.open(sub));
+        CHECK(later.id() == held_id && reads(later, at, a));
+        later.close();
+    }
+#endif
+
     // (no folder: none)
     spirv_pack::Store none;
     CHECK(!none.open(""));

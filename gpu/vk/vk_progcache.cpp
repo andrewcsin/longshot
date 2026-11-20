@@ -102,7 +102,9 @@ bool disk_zstd = false;   // (longshot) RX_VK_PROGRAM_CACHE_ZSTD=1: records comp
 // its place. A stage's code in a record is [u64 words][the words], as format 1 had it, or [u64 words | kStoreWords][i64 place]
 // for words in the store. The file's head names the store its records name (its second word, 0: none), and a file of another
 // store starts over. Not with RX_VK_PROGRAM_CACHE_ZSTD, whose records are compressed whole
-spirv_pack::Store store;
+// (never destroyed, as the other globals here: its files closed at a DLL's detach after ExitProcess could wait on a stream lock
+// a compile thread ended holding)
+spirv_pack::Store& store = *new spirv_pack::Store;
 bool store_on = false;
 constexpr uint64_t kStoreWords = 1ull << 63;
 /// (on a stage's or a program's code_at: the words are at this place in the store, not in longshot_programs.bin)
@@ -192,6 +194,14 @@ void disk_init() {
             uint32_t head[2]{};
             uint64_t kept = 0;
             const bool read_head = whole >= 16 && fread(head, 4, 2, f) == 2 && fread(&kept, 8, 1, f) == 1 && head[0] == magic && kept == stamp;
+            // (records naming a store that did not open this run (a file of it held by another program, the disk full): kept
+            // for the next run, which finds the store again, and this one goes without the cache rather than prepare it all)
+            if (read_head && head[1] && !store_on && !disk_zstd && !spirv_pack::default_dir().empty()) {
+                fclose(f);
+                logf("vk: program cache %s: the shader store it names (%08x) did not open: this run without the cache, kept for "
+                     "the next", path.c_str(), head[1]);
+                return;
+            }
             // (records naming a store that is gone, or another: their SPIR-V is not there to read. The whole file starts over,
             // as for another stamp, rather than leave out each program it names)
             if (read_head && head[1] && head[1] != store_id)

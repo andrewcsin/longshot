@@ -4,13 +4,17 @@ Built from the header as the game has it and run on a folder of its own (tests/s
 
 - the same words are one blob, read back by their place, and a read at another place or count is refused;
 - two Longshots on one store each find what the other wrote (each append reads the index the other wrote first);
-- the next start finds the same blobs; a write cut short, or a pack cut short by hand, loses only what nothing names;
+- the next start finds the same blobs; a write cut short, or a pack cut short by hand, loses only what nothing names, and the
+  next blob goes past every place an entry names;
+- words changed under a blob's head, or zeros where its head was, are not read nor given out again: written again;
+- an index entry cut short (a full disk) leaves the entries after it on their grid, for this Longshot and the others;
+- a store file held by another program at the start (Windows): none this run, and the store kept rather than made again;
 - a deleted store comes back with another id and none of the old blobs, which is what makes a game folder's cache start over
   (vk_progcache.cpp disk_init);
 - no folder: no store, and every put says so (the record keeps its SPIR-V).
 
-And in vk_progcache.cpp: the cache's format was raised with the store, its file head names the store, a file of another
-store starts over, and every reader of a stage's code takes the store's references (get_code / read_code).
+And in vk_progcache.cpp (its text: disk_init is not built here): the cache's format was raised with the store, its file head
+names the store, a file of another store starts over, one naming a store that did not open this run is kept for the next, and every reader of a stage's code takes the store's references (get_code / read_code).
 Synthetic data only. python -I -B tests/test_spirv_pack.py [--cxx <compiler>]
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -30,8 +34,15 @@ def check_cache_source():
     m = re.search(r"constexpr uint32_t kProgramCacheFormat = (\d+);", cache)
     if not m or int(m.group(1)) < 2:
         raise SystemExit("FAIL: the program cache's format was not raised with the shader store")
-    if "head[1] && head[1] != store_id" not in cache or "const uint32_t h[2] = {magic, store_id};" not in cache:
+    # (disk_init is not built here: its three choices by the file's store, read from its text)
+    init = cache[cache.index("void disk_init("):cache.index("void put_bytes(")]
+    if "if (read_head && (!head[1] || head[1] == store_id)) {" not in init or "const uint32_t h[2] = {magic, store_id};" not in init:
         raise SystemExit("FAIL: the program cache's head does not name its shader store, or a file of another store is read")
+    keep = "if (read_head && head[1] && !store_on && !disk_zstd && !spirv_pack::default_dir().empty()) {"
+    if keep not in init or init.index(keep) > init.index("if (read_head && (!head[1]"):
+        raise SystemExit("FAIL: a cache naming a store that did not open this run is not kept for the next")
+    if "if (!file_store && store_id) {" not in init:
+        raise SystemExit("FAIL: a cache of no store does not name the store before its first record that does")
     # (every place a stage's code is read: the whole read, the light read, the code by its place, the prediction)
     save = cache[cache.index("void program_cache_save(const Program& p"):cache.index("bool program_cache_payload(")]
     if "store.put(" not in save or "kStoreWords" not in save:

@@ -15,7 +15,10 @@ builds the snapshot after the reap, the host table gives the renderer
 modui_host_snapshot and modui_host_post in MkwVkHost's last two places at version 38, the snapshot's one relaxed load with
 nothing new, and the renderer's hooks: its tick before the menu reads keys, nothing drawn and no ImGui frame for it while
 no mod shows anything, the game's input held back while a mod window has the focus, the menu's text input left to a mod's
-field while it has the keyboard.
+field while it has the keyboard; and the window model: a window takes the focus only when its mod asks (the host's default
+and the renderer's opening), the mouse let go for the menu and the mod windows from one place (menu_tick, never
+modui_tick), a click tested against every window drawn (its close box closing it with or without the focus, one outside
+every window giving the input back), and the windows' places told to the window's thread for its clicks.
 
 python -I -B tests/test_modui.py [--cc gcc]
 """
@@ -115,8 +118,27 @@ def source_checks():
     check(body.startswith("if (!host || host->version < 38 || !host->ui_snapshot) return;"),
           "gpu/vk/vk_modui.cpp: modui_tick does more than ask the host first")
     gone = tick[tick.index("if (!snap) {"):tick.index("if (snap->layout != snap_serial)")]
-    check("by_key.clear()" in gone and "snap_serial = 0;" in gone and "released = false;" in gone,
-          "gpu/vk/vk_modui.cpp: a snapshot gone after one leaves its nodes' state and the mouse held")
+    check("by_key.clear()" in gone and "snap_serial = 0;" in gone and "drawn.clear();" in gone and "post_rects(false);" in gone,
+          "gpu/vk/vk_modui.cpp: a snapshot gone after one leaves its nodes' state, or its windows' places with the window")
+    # the window model: no focus unless asked; one place tells the window to let the mouse go; clicks on every window drawn
+    check("want.node = i, want.surface = (uint8_t)surface, want.focus = 0;" in ui,
+          "host/modapi/ui.c: a window takes the focus when its mod did not ask")
+    check("WM_APP + 8" not in tick and "PostMessageA(app_window(), WM_APP + 8" not in modui,
+          "gpu/vk/vk_modui.cpp: the mod windows tell the window to let the mouse go themselves (vk_menu.cpp does, for both)")
+    menu_post = block(menu, "void menu_tick() {")
+    check("const bool free_mouse = now_open || modui_window_focused();" in menu_post and
+          "PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse," in menu_post,
+          "gpu/vk/vk_menu.cpp: the mouse is not let go for a focused mod window from the menu's one place")
+    clicks = tick[tick.index("MkwVkPointer ptr{};"):tick.index("const bool want = !focus_win.empty();")]
+    check("modui::window_at(frames," in clicks and "part == modui::kClose" in clicks and "close_window(wk);" in clicks
+          and 'focus_window("");' in clicks and "focus_window(wk);" in clicks,
+          "gpu/vk/vk_modui.cpp: a click is not tested against every window drawn before the focus is looked at (a close box "
+          "of a window without the focus, a click outside giving the input back)")
+    check(tick.index("post_rects(menu_open);") < tick.index("MkwVkPointer ptr{};"),
+          "gpu/vk/vk_modui.cpp: the windows' places are not told to the window's thread")
+    for name in ("host/display.c", "host/posix/display_sdl.c"):
+        check("hos_ui_rects_set(&ui_rects," in read(name) and "hos_ui_rects_hit(&ui_rects," in read(name),
+              name + ": a click on a mod's window with no menu open is not the renderer's")
     check("if (inside(f.hit)) {" in modui and "inside(f.r)" not in modui,
           "gpu/vk/vk_modui.cpp: the mouse finds a control where a Scroll hides it (not its clipped rectangle)")
     check(modui.count("0.0f, it->most)") == 1 and "0.0f, most);" in modui,

@@ -190,13 +190,16 @@ export class FakeInput {
 
   _frame() {
     const g = this._game;
-    const pad = this._padState();
+    // (a mod's window with the focus has the player's input: no key reaches an action, the game reads nothing; as the
+    // game's option 1, gpu/vk/vk_replay.cpp)
+    const window = !!g.ui.hasFocusedWindow?.();
+    const pad = window ? { connected: this._connected, ...zeroPad() } : this._padState();
     // the actions: held by key or by chord; pressed and released fire on the change
     for (const [id, a] of this._actions) {
       if (!a.live || g.stopped)
         continue;
       a.byPad = a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]);
-      const held = (a.key !== "" && this._keys.has(a.key)) || a.byPad;
+      const held = (!window && a.key !== "" && this._keys.has(a.key)) || a.byPad;
       if (held === a.held)
         continue;
       a.held = held;

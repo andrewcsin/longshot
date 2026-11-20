@@ -205,6 +205,17 @@ typedef struct MkwVkPointer {
     int32_t wheel;
 } MkwVkPointer;
 
+/* (longshot) the script mods' windows on the screen, for the window's thread (gpu/vk/vk_modui.cpp to host/display.c and
+   host/posix/display_sdl.c): a click on one while no menu has the mouse is the renderer's (it focuses the window, or
+   closes it by its close box), not the game's, and does not capture the mouse. Posted as WM_APP + 13, one message a
+   window, front to back after it changed: wParam its index (bits 0 to 7) and how many there are (bits 8 to 15; 0: none,
+   with index 0), lParam its rectangle as fractions of the window's width and height in 1/65535ths, packed 16 bits each:
+   x0, y0, x1, y1 from the lowest bits (MKWVK_UI_RECT_PACK). At most MKWVK_UI_RECTS: the ones past are not clickable
+   while no window has the focus. Not part of MkwVkHost: no version */
+enum { MKWVK_UI_RECTS = 16, MKWVK_UI_RECT_MSG = 0x8000 + 13 };
+#define MKWVK_UI_RECT_PACK(x0, y0, x1, y1) \
+    ((int64_t)((uint64_t)(uint16_t)(x0) | (uint64_t)(uint16_t)(y0) << 16 | (uint64_t)(uint16_t)(x1) << 32 | (uint64_t)(uint16_t)(y1) << 48))
+
 /* (longshot) one of the Insert menu's settings, for the control bridge (MkwVkRenderer setting): key is its line in
    longshot_options.ini, name the row's, text how the menu shows the value */
 typedef struct MkwVkSetting {

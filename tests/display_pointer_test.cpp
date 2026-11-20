@@ -35,6 +35,7 @@ namespace win {
 [[maybe_unused]] static int mouse_captured, pointer_tracking, cursor_hidden;
 static HosPointer game_pointer = HOS_POINTER_INIT;
 static int menu_open = 1, game_menu_open;
+static int ui_click;   // (a click on a script mod's window being published: host/display.c mod_window_press)
 static LONG game_menu_mouse;   // (a game menu has the mouse, the Insert menu closed: the side buttons' rule, nn_hid.c)
 [[maybe_unused]] static LONG gm_mx, gm_my, gm_shown;
 static LONG play_wheel;
@@ -118,6 +119,7 @@ namespace sdl {
 [[maybe_unused]] static uint32_t ptr_held;
 static int menu_open=1, renderer;
 static void mouse_capture(int on){mouse_captured=on;}
+static HosUiRects ui_rects;   // (the script mods' windows: WM_APP + 13)
 [[maybe_unused]] static LONG ptr_x, ptr_y, ptr_pressed, ptr_wheel;
 [[maybe_unused]] static void* window = (void*)(uintptr_t)1;
 [[maybe_unused]] static int ww = 1280, wh = 720, pw = 1280, ph = 720;
@@ -237,7 +239,17 @@ int main() {
     win::menu_open=0;win::game_menu_press(MAKELPARAM(10,20),HOS_MOUSE_LEFT);
     win::focus=false;win::pointer_update(win::hwnd,0,0);
     CHECK(!win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel) && !pressed && !wheel);
-    win::focus=true;win::menu_open=1;win::game_menu_open=0;
+    win::focus=true;
+    // (longshot) A click on a script mod's window with no menu open is the renderer's (the Insert menu's mailbox), never
+    // the game's menu's.
+    hos_pointer_reset(&win::pointer);win::width=1280;win::height=720;
+    win::ui_click=1;win::pointer_publish_at(win::hwnd,POINT{50,60},HOS_MOUSE_LEFT,0);win::ui_click=0;
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==50 && out.y==60);
+    win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);
+    CHECK(!pressed);
+    win::pointer_publish_at(win::hwnd,POINT{50,60},HOS_MOUSE_LEFT,0);   // (any other click with no menu open: not the renderer's)
+    CHECK(win::hos_mouse_pointer(&out) && !out.pressed);
+    win::menu_open=1;win::game_menu_open=0;
     // Real wheel-message routing and menu transitions preserve priority and discard stale input.
     win::pointer_update(win::hwnd,0,0);win::wheel_event(win::hwnd,MAKEWPARAM(0,120));
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
@@ -313,6 +325,19 @@ int main() {
     CHECK(!sdl::mouse_captured);
     sdl::request_menu(false,false);
     CHECK(sdl::mouse_captured);
+    // (longshot) With no menu open, a click on a script mod's window (WM_APP + 13: the top left quarter here) is published
+    // for the renderer and leaves the mouse free; one anywhere else captures it, as before; none once the windows are gone.
+    sdl::mouse_capture(0);hos_pointer_reset(&sdl::pointer);sdl::ww=1280;sdl::wh=720;sdl::pw=1280;sdl::ph=720;
+    sdl::hos_posix_post_message(MKWVK_UI_RECT_MSG,0|1<<8,MKWVK_UI_RECT_PACK(0,0,32767,32767));
+    sdl::renderer=1;sdl::down(100,100);
+    CHECK(!sdl::mouse_captured && sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==100);
+    sdl::down(1000,600);
+    CHECK(sdl::mouse_captured);
+    sdl::mouse_capture(0);sdl::hos_mouse_pointer(&out);
+    sdl::hos_posix_post_message(MKWVK_UI_RECT_MSG,0,0);
+    sdl::down(100,100);
+    CHECK(sdl::mouse_captured);
+    sdl::mouse_capture(1);sdl::renderer=0;
     // Concurrent resize/scale samples are never torn. All button edges and wheel steps are drained once.
     HosPointer state = HOS_POINTER_INIT;
     std::atomic<bool> done{false}; std::atomic<int> reads{0};

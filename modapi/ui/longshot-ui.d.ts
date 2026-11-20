@@ -259,11 +259,13 @@ declare module "longshot/ui" {
     width?: number;
     height?: number;
     justify?: Justify;
-    /** The player closed it (it is hidden already; the handle's open() shows it again). */
+    /** The player closed it: a notice, after the fact (it is hidden already and a mod cannot keep it open; the handle's
+     *  isOpen is false and its open() shows it again). */
     onClose?: () => void;
     onLayout?: (size: Size) => void;
   }
-  /** A floating window (permission ui.window): input while it has the focus. */
+  /** A floating window (permission ui.window): input while it has the focus (the player clicked it, or the mod mounted it
+   *  with focus: true). */
   export function Window(props: WindowProps): UiNode;
   /** The mod's page in the Mods tab (permission ui.settings). */
   export function SettingsPage(props: BoxProps & ChildrenProps & { justify?: Justify }): UiNode;
@@ -322,7 +324,8 @@ declare module "longshot/ui" {
     name?: string;
     /** A window: open at once (default closed: open() shows it). */
     open?: boolean;
-    /** A window: whether it takes the focus when it opens (default true). */
+    /** A window: whether it takes the focus (the game's input) when it opens (default false: the game keeps its input until
+     *  the player clicks the window). */
     focus?: boolean;
   }
 

@@ -6319,9 +6319,11 @@ void menu_tick() {
             changed = true;
         }
     }
-    {   // (longshot) the window lets the mouse go while the menu is open, and takes it back after (host/display.c)
+    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_modui.cpp), and
+        // takes it back after (host/display.c): told from here alone for both, so the two never tell the window apart
         static bool told = false;
         const bool now_open = open_now.load();
+        const bool free_mouse = now_open || modui_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
             tune_mode = false;
             if (drag_row >= 0) save();   // (a slider let go off the window: kept now)
@@ -6330,9 +6332,9 @@ void menu_tick() {
             pending = nullptr;
             edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
-        if (now_open != told && app_window()) {
-            told = now_open;
-            PostMessageA(app_window(), WM_APP + 8, (WPARAM)now_open, (LPARAM)(now_open && esc_opens));
+        if (free_mouse != told && app_window()) {
+            told = free_mouse;
+            PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse, (LPARAM)(now_open && esc_opens));
         }
     }
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)

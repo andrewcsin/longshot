@@ -144,6 +144,23 @@ Rect hud_cell(int region, Rect v, float margin);
 /// sizes: each root's measured size (w, h). Their rects, in order
 std::vector<Rect> hud_stack(int region, Rect cell, const std::vector<Rect>& sizes, const std::vector<int>& anchors, float gap);
 
+/// A window's frame as drawn (virtual px, or pixels once scaled): the whole frame, its title bar, the close box's hit
+/// area (the title bar's height square at its right end: larger than the box drawn in it) and its body
+struct WindowFrame {
+    Rect frame, title, close, body;
+};
+constexpr int kCascadeSlots = 6;         // (windows open together are offset 40 px each, from the middle, in 6 places)
+/// A window of width w and body height body_h in the screen's virtual space v, at its cascade slot (0 to 5: kept from
+/// when it opened, never from the windows' order, so a window brought to the front by a click does not move)
+WindowFrame window_frame(const Rect& v, float w, float body_h, int slot);
+/// The parts of a window a point can be on
+enum WindowPart { kOutside = 0, kBody = 1, kTitle = 2, kClose = 3 };
+/// The front window under (x, y) among frames, back to front, and the part of it there (part may be null): its index, or
+/// -1 (and kOutside) when the point is on none
+int window_at(const std::vector<WindowFrame>& frames, float x, float y, int* part);
+/// A frame scaled to pixels: (ox, oy) plus scale times each place
+WindowFrame scaled(const WindowFrame& f, float scale, float ox, float oy);
+
 /// The focusable nearest from cur in a direction (0 up, 1 down, 2 left, 3 right) among rects, by the edge distance along
 /// it and the overlap across it: its index, or -1 when there is none that way
 int nav(const std::vector<Rect>& rects, int cur, int dir);

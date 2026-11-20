@@ -6,7 +6,10 @@ The layout is built as it is with a stand-in for the fonts (every byte 0.5 em wi
 its room; a Scroll's content height, its offset held to its ends, and its clip; a Grid's cells; Tabs laying out only the tab
 shown; fixed width and height; the HUD's 3x3 cells and its roots stacked in a region without overlap (from the top and from
 the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to the screen's edges, or the middle 16:9),
-21:9 at 1440 lines and 4:3; and the navigation between controls by direction.
+21:9 at 1440 lines and 4:3; the navigation between controls by direction; and the windows' frames and the mouse's hits on
+them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
+height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
+title bar or its body, none outside every window or in the gap between two, and the frames scaled to pixels as drawn.
 
 python -I -B tests/test_modui_layout.py [--cxx g++]
 """
@@ -321,8 +324,38 @@ int main() {
         l.place(tabs, Rect{0, 0, w, h}, all);
         CHECK(l.out[(size_t)tabs].tab == 1 && h > kTabStrip);
     }
+    {   /* the windows: where they are drawn, and what a click there is on (the close box, the title bar, the body, none) */
+        const Rect v{0, 0, 1920, 1080};
+        const WindowFrame a = window_frame(v, 720, 300, 0);
+        CHECK(near(a.frame.x, 600) && near(a.frame.y, (1080 - 300 - kTitleBar) / 2) && near(a.frame.w, 720) &&
+              near(a.frame.h, kTitleBar + 300));
+        CHECK(near(a.title.h, kTitleBar) && near(a.body.y, a.frame.y + kTitleBar) && near(a.body.h, 300));
+        CHECK(near(a.close.x + a.close.w, a.frame.x + a.frame.w) && near(a.close.y, a.frame.y) && near(a.close.w, kTitleBar) &&
+              near(a.close.h, kTitleBar));
+        /* (the box drawn: 0.62 of the bar, centred in its last bar-height square: inside the hit area) */
+        const float cb = kTitleBar * 0.62f, cx = a.frame.x + a.frame.w - kTitleBar * 0.5f - cb * 0.5f;
+        CHECK(cx >= a.close.x && cx + cb <= a.close.x + a.close.w);
+        const WindowFrame b = window_frame(v, 420, 200, 2);   /* (its cascade place: 80 px right and down of the middle) */
+        CHECK(near(b.frame.x, (1920 - 420) / 2 + 80) && near(b.frame.y, (1080 - 200 - kTitleBar) / 2 + 80));
+        CHECK(near(window_frame(v, 420, 200, 99).frame.x, (1920 - 420) / 2 + 200));   /* (held to the last place) */
+        const std::vector<WindowFrame> frames{a, b};   /* (back to front: b over a) */
+        int part = -1;
+        CHECK(window_at(frames, a.close.x + 5, a.close.y + 5, &part) == 0 && part == kClose);
+        CHECK(window_at(frames, a.frame.x + 5, a.frame.y + 5, &part) == 0 && part == kTitle);
+        CHECK(window_at(frames, a.body.x + 5, a.body.y + a.body.h - 5, &part) == 0 && part == kBody);
+        CHECK(window_at(frames, b.body.x + 5, b.body.y + 5, &part) == 1 && part == kBody);   /* (where both are: the front) */
+        CHECK(window_at(frames, b.close.x + 1, b.close.y + 1, &part) == 1 && part == kClose);
+        CHECK(window_at(frames, 10, 10, &part) == -1 && part == kOutside);
+        CHECK(window_at(frames, a.frame.x + a.frame.w, a.body.y + 5, &part) == -1);   /* (its right edge: outside) */
+        CHECK(window_at({}, 10, 10, nullptr) == -1);
+        /* in pixels, as drawn on a 1280x720 window (scale 2/3) */
+        const Screen scr = screen_for(1280, 720, false);
+        const WindowFrame p = scaled(a, scr.scale, scr.ox, scr.oy);
+        CHECK(near(p.frame.x, 400) && near(p.frame.w, 480) && near(p.close.w, kTitleBar * 2 / 3));
+        CHECK(window_at({p}, p.close.x + 2, p.close.y + 2, &part) == 0 && part == kClose);
+    }
     printf("PASS: the mods' UI layout: columns, rows, grow, justify, shrink, align, wrap, text, scroll, grid, tabs, sizes, "
-           "the HUD's regions, the virtual screen, navigation, its cost on deep trees\n");
+           "the HUD's regions, the virtual screen, navigation, its cost on deep trees, the windows' frames and hits\n");
     return 0;
 }
 '''

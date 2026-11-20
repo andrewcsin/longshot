@@ -935,7 +935,9 @@
   /**
    * mount(element, opts?): shows element on a surface, which its root says (Hud, Window, SettingsPage); a slot of
    * another mod (or of this one) is { surface: "slot", mod, name }. A window starts closed unless opts.open; open()
-   * and close() show and hide it. Returns a handle: update(element), open(), close(), isOpen, unmount() (also its
+   * and close() show and hide it; it takes the game's input only when opts.focus or the player clicks it. The player
+   * closing it hides it at once (the game's), isOpen turns false and its onClose hears it after, as a notice; open()
+   * shows it again. Returns a handle: update(element), open(), close(), isOpen, unmount() (also its
    * [Symbol.dispose], so `using win = mount(...)` unmounts at the end of the block).
    */
   function mount(el, opts) {
@@ -1028,11 +1030,12 @@
       if (!f || !f.alive)
         continue;   // (gone since: an event for a node removed in a batch the host had not drawn yet)
       const name = ev[1], prop = HANDLER_OF[name];
-      if (name === "close")
+      if (name === "close")   // (before its onClose, which may open it again: the handle says closed then)
         for (const r of roots)
           if (r.id === f.id) {
             r.open = false;
             r.shown = false;   // (the host hid it, and keeps it mounted: mounting it again opens it again)
+            mountDirty.delete(r);   // (an open() or close() this frame asked before the player's close: the close wins)
           }
       const fn = f.handlers && prop ? f.handlers[prop] : null;
       if (!fn)

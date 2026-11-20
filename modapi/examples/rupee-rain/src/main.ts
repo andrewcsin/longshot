@@ -1,5 +1,5 @@
 // Rupee Rain: a debug mod. While its switch is on, Link gets 5 rupees every half second, up to what his wallet holds;
-// then the rain turns its own switch off. TypeScript, built to dist/ by `longshot-mod build`.
+// then the rain turns its own switch off. TypeScript, compiled by the game as it loads it.
 //
 // It shows the writes of state.write (docs/modding/writes.md): player.set inside its range, flags.set on a switch,
 // waiting out the moments the game takes no writes (anything but play), and when a write lands: after this frame's

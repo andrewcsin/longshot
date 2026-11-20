@@ -4,7 +4,7 @@
 // It takes the library's helper with `import { count } from "mod:local/example-lib"`: a call to another mod goes
 // through the host, copies its values, and answers with a Promise (resolved at the frame's serial phase), so the line
 // is logged when the answer comes. It also listens to the library's event "counted", and says so every tenth count.
-// The library's published declarations (lib/dist/mod.d.ts, in tsconfig.json) give `count` its types.
+// The library's published declarations (lib/mod.d.ts, in tsconfig.json) give `count` its types.
 
 import { update } from "longshot/game";
 import player from "longshot/player";

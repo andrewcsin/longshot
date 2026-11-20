@@ -1,6 +1,6 @@
 // Link HUD: Link's hearts and rupees on the HUD, and a window that lists each change of rupees, with a button that
 // clears it, shown and hidden by a key the player binds (F7 at first). The example of docs/modding/ui.md, in TSX:
-// `longshot-mod build` compiles src/main.tsx to dist/main.js (the file the game runs).
+// src/main.tsx is the file the game runs: it compiles the TSX itself as it loads it.
 
 import { Badge, Button, Column, Hud, List, Row, Text, Window, mount, useEffect, useGame, useRef, useState }
   from "longshot/ui";

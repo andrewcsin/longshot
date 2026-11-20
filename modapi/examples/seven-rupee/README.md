@@ -3,7 +3,7 @@
 An example of the content stage ([docs/modding/content.md](../../../docs/modding/content.md)): a mod that adds to the
 game rather than changing it.
 
-- [src/content.ts](src/content.ts) (mod.json's `content`, built to `dist/content.js`) runs once while the game starts, before it reads its first file. It declares a new
+- [src/content.ts](src/content.ts) (mod.json's `content`, compiled by the game as it loads it) runs once while the game starts, before it reads its first file. It declares a new
   item, `Rupee7`: a copy of the blue rupee worth seven, in the purple rupee's colour, with its name and description in
   three languages; and a new actor, `LuckyPot`, a copy of the game's pot, placed in Kokiri Forest (as a child) to drop
   the new rupee.
@@ -21,6 +21,5 @@ files the game would make, then the grant.
 What a game run has to confirm is in [docs/dev/reference/content.md](../../../docs/dev/reference/content.md#what-a-game-run-has-to-confirm).
 
 It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.

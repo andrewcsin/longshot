@@ -1,12 +1,13 @@
 // longshot-mod dev: the author's loop with the game (spec 13, "The loop"; 7.6; docs/modding/tools.md). It watches the
-// mod's folder, and at each change builds it (a TypeScript mod), checks its types (with the mod's tsc) and
-// copies what a package of it would hold (lib/pack.js packFiles: mod.json, dist/, assets) into the game's mods
-// folder, as mods/<owner>/<name>/.
+// mod's folder, and at each change checks that its modules compile and link as the game's (oxc-transform, lib/link.js),
+// checks its types (with the mod's tsc, unless --no-types) and copies what a package of it would hold (lib/pack.js
+// packFiles: mod.json, src/, assets) into the game's mods folder, as mods/<owner>/<name>/. Nothing is built: the game
+// compiles the TypeScript as it loads it.
 //
 // The reload is the game's own: in dev mode (HOS_MODS_DEV=1) the game watches each folder mod's files every half second
 // and reloads the mod once they have been still for 0.3 s (host/modapi/dev.c; docs/modding/dev.md). So the copy is the
 // signal: only the files that differ are written (each to a dot file first, which the game's walk leaves out, then
-// renamed over the old one), files gone from the mod are removed, and a build that changed nothing writes nothing and
+// renamed over the old one), files gone from the mod are removed, and a round that changed nothing writes nothing and
 // reloads nothing. --reload touches mod.json's copy when nothing else changed, which makes the game reload it all the
 // same (the walk compares size and time). The control bridge's mod.reload is not built yet (spec 13).
 //
@@ -20,8 +21,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readManifest } from "./fake-game.js";
-import { findTsc, isTypeScriptMod, runTsc } from "./compile.js";
-import { build } from "./build.js";
+import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc } from "./compile.js";
+import { writeEnvTypes } from "./env-types.js";
+import { linkCheck } from "./link.js";
 import { packFiles } from "./pack.js";
 import { readLocalConfig } from "./registry.js";
 
@@ -97,7 +99,7 @@ export function syncMod(modDir, dest, id) {
   }
   fs.mkdirSync(dest, { recursive: true });
   if (!fs.existsSync(mark))
-    fs.writeFileSync(mark, `made by longshot-mod dev from ${modDir}: this folder is replaced at each build\n`);
+    fs.writeFileSync(mark, `made by longshot-mod dev from ${modDir}: this folder is replaced at each round\n`);
   const want = packFiles(modDir);
   const names = new Set(want.map((f) => f.name));
   const written = [];
@@ -140,7 +142,7 @@ export function restartFields(before, after) {
 function typeCheck(modDir, print) {
   const tsc = findTsc(modDir);
   if (!tsc || !fs.existsSync(path.join(modDir, "tsconfig.json")))
-    return true;   // (no tsc: the build said how it compiled; nothing to check types with)
+    return true;   // (no tsc: nothing to check types with; the game runs the mod all the same)
   const r = runTsc(tsc, ["--noEmit", "-p", modDir], { cwd: modDir });
   if (r.status !== 0) {
     print(`${(r.stdout + r.stderr).trim()}`);
@@ -151,7 +153,7 @@ function typeCheck(modDir, print) {
 }
 
 /**
- * One round: build, check types, copy. @returns {Promise<{ok: boolean, written: string[], removed: string[]}>}
+ * One round: compile and link, check types, copy. @returns {Promise<{ok: boolean, written: string[], removed: string[]}>}
  */
 export async function devRound({ modDir, dest, types = true, reload = false, print, last }) {
   let manifest;
@@ -161,21 +163,25 @@ export async function devRound({ modDir, dest, types = true, reload = false, pri
     print(`not copied: ${err.message}`);
     return { ok: false, written: [], removed: [] };
   }
-  if (isTypeScriptMod(modDir)) {
-    const lines = [];
-    let code;
+  if (isTypeScriptMod(modDir) || isTypeScript(manifest.entry ?? "")) {
+    let compiler = null;
     try {
-      code = await build({ modDir, print: (l) => lines.push(l) });
+      compiler = await loadCompiler(modDir);
     } catch (err) {
-      code = err?.name === "NoCompilerError" ? 77 : 1;
-      lines.push(err.message);
+      if (err?.name !== "NoCompilerError")
+        throw err;
+      print(`warning: not compiled here (the game compiles it): ${err.message}`);
     }
-    if (code) {
-      for (const l of lines)
-        print(l);
-      print("not copied: the build failed (above)");
-      return { ok: false, written: [], removed: [] };
+    for (const rel of compiler ? [manifest.entry, manifest.content].filter((x) => typeof x === "string") : []) {
+      try {
+        await linkCheck(modDir, compiler, rel);
+      } catch (err) {
+        print(err.message);
+        print("not copied: the game would not load it (above)");
+        return { ok: false, written: [], removed: [] };
+      }
     }
+    writeEnvTypes(modDir);   // (longshot-env.d.ts, for the types)
     if (types && !typeCheck(modDir, print))
       return { ok: false, written: [], removed: [] };
   }
@@ -194,7 +200,7 @@ export async function devRound({ modDir, dest, types = true, reload = false, pri
       print(`  mod.json's ${changed.join(", ")} changed: the game reads mod.json at its start only, so this takes a `
         + "restart of the game (a reload keeps the old)");
   } else
-    print(`${manifest.id}: built; nothing changed in ${dest}, so no reload`);
+    print(`${manifest.id}: nothing changed in ${dest}, so no reload`);
   last.manifest = manifest;
   return { ok: true, ...r };
 }
@@ -232,13 +238,13 @@ function tailLog(game, id, print) {
   return () => clearInterval(timer);
 }
 
-/** The paths of the mod's folder whose changes start a round: not the build's output, tests or the tools' files. */
+/** The paths of the mod's folder whose changes start a round: not what longshot-mod writes, tests or the tools' files. */
 export function watched(rel, typescript = true) {
   const parts = rel.split(/[\\/]/);
   if (parts.some((p) => p.startsWith(".") || p === "node_modules"))
     return false;
-  if (typescript && (parts[0] === "dist" || parts[0] === "longshot-env.d.ts"))
-    return false;   // (the build's own output)
+  if (typescript && (parts[0] === "longshot-env.d.ts" || parts[0] === "mod.d.ts"))
+    return false;   // (written by longshot-mod itself)
   return !["test", "tests", "types", "package-lock.json", "longshot-lock.json"].includes(parts[0]) && !/\.lsmod$/i.test(rel);
 }
 

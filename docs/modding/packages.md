@@ -30,8 +30,8 @@ share.
 ## Making a package
 
 **With `longshot-mod pack`** (from `@longshot/mod-tools`, [the author's guide](scripting.md#the-dev-loop)), in the mod's
-folder: it builds a TypeScript mod first, packs `mod.json`, the built `dist/` and the mod's other files (not `src/`,
-tests, `node_modules/`, dot files or the npm and TypeScript project files, `longshot-env.d.ts` among them), checks
+folder: it packs `mod.json`, `src/` and the mod's other files (not tests, `node_modules/`, dot files or the npm and
+TypeScript project files, `longshot-env.d.ts` among them), checks
 every name against the rules below before writing anything, and writes `<owner>.<name>_<version>.lsmod`. By hand, or
 from another tool, as follows.
 
@@ -45,8 +45,8 @@ heart-tracker/            <- your mod's folder (not in the archive)
   assets/heart.png        <- assets/heart.png
 ```
 
-A TypeScript mod's package holds what the game loads, its built `dist/` (`dist/main.js`, named by `mod.json`'s
-`entry`), not its `src/`.
+A TypeScript mod's package holds what the game loads: its sources, `src/` (`src/main.ts`, named by `mod.json`'s
+`entry`), which the game compiles as it loads them. Nothing is built before packing.
 
 Name it `<owner>.<name>_<version>.lsmod`: `mooki.heart-tracker_1.2.0.lsmod`. (Longshot reads the id and the version
 from `mod.json`, not from the name; the name is for people.)

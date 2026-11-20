@@ -1,20 +1,20 @@
 // longshot-mod pack: a mod's folder to the package players get, <owner>.<name>_<version>.lsmod (spec 5.5, 13), checked
 // against the rules of the game's archive reader (host/mod_archive.c, docs/modding/packages.md) before it is written.
 //
-// What goes in: mod.json at the root, the built dist/ of a TypeScript mod (built first), and the mod's other files
-// (assets, README, LICENSE). What stays out: src/ (unless --with-source), tests, node_modules, dot files, the npm
-// and TypeScript project files, and packages already made. A plain zip, deflate or stored, names in UTF-8, no time
+// What goes in: mod.json at the root, the mod's sources in src/ (TypeScript as written: the game compiles it as it loads
+// it), a library's declarations (mod.d.ts), and the mod's other files (assets, README, LICENSE). What stays out: tests
+// (test/, tests/, and *.test.ts files under src/), declaration files under src/, node_modules, dot files, the npm and
+// TypeScript project files, and packages already made. A plain zip, deflate or stored, names in UTF-8, no time
 // stamps (every entry says 1980-01-01, so the same files make the same package).
 
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { readManifest } from "./fake-game.js";
-import { isTypeScriptMod, listFiles } from "./compile.js";
-import { build } from "./build.js";
+import { listFiles } from "./compile.js";
 
 // Top-level names that are the author's tools, not the mod.
-const LEFT_OUT = new Set(["src", "test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json",
+const LEFT_OUT = new Set(["test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json",
   "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "tsconfig.json", "longshot-env.d.ts",
   // (mise's: the Node the author's tools run on)
   "mise.toml", "mise.local.toml",
@@ -23,13 +23,15 @@ const LEFT_OUT = new Set(["src", "test", "tests", "node_modules", "package.json"
 const ARCHIVE = /\.(zip|lsmod|7z|rar|tar|tgz|tar\.gz|tar\.xz|tar\.zst|tar\.bz2|txz|tbz2?|jar|cab|apk|war|ear|xpi|crx|iso|dmg)$/i;
 
 /** The files a package of the mod holds: [{name, file}], name relative with "/". */
-export function packFiles(modDir, { withSource = false } = {}) {
+export function packFiles(modDir) {
   const out = [];
   for (const file of listFiles(modDir)) {
     const name = path.relative(modDir, file).split(path.sep).join("/");
     const top = name.split("/")[0];
-    if (top === "src" ? !withSource : LEFT_OUT.has(top))
+    if (LEFT_OUT.has(top))
       continue;
+    if (top === "src" && (/\.test\.[mc]?[jt]sx?$/.test(name) || /\.d\.[mc]?ts$/.test(name)))
+      continue;   // (a test, or types only: nothing the game loads)
     if (/^tsconfig\..*\.json$/.test(top) || /\.tsbuildinfo$/.test(name) || /\.lsmod$/i.test(name))
       continue;
     out.push({ name, file });
@@ -172,20 +174,15 @@ export function makeZip(entries) {
 const folded = (name) => name.toLowerCase();
 
 /**
- * longshot-mod pack [dir] [--out FILE] [--with-source] [--no-build]
+ * longshot-mod pack [dir] [--out FILE]
  * @returns {Promise<number>} the exit code
  */
-export async function pack({ modDir = ".", out, withSource = false, noBuild = false, print = (l) => console.log(l) } = {}) {
+export async function pack({ modDir = ".", out, print = (l) => console.log(l) } = {}) {
   modDir = path.resolve(modDir);
   const { manifest, warnings } = readManifest(modDir);
   for (const w of warnings)
     print(`warning: ${w}`);
-  if (isTypeScriptMod(modDir) && !noBuild) {
-    const code = await build({ modDir, print });
-    if (code)
-      return code;
-  }
-  const files = packFiles(modDir, { withSource });
+  const files = packFiles(modDir);
   const problems = [];
   const seen = new Map();
   let total = 0;
@@ -207,8 +204,9 @@ export async function pack({ modDir = ".", out, withSource = false, noBuild = fa
   if (!files.some((f) => f.name === "mod.json"))
     problems.push("no mod.json at the root");
   if (manifest.entry && !files.some((f) => f.name === manifest.entry))
-    problems.push(`mod.json's entry, ${manifest.entry}, is not in the package`
-      + (isTypeScriptMod(modDir) ? " (build first: longshot-mod build)" : ""));
+    problems.push(`mod.json's entry, ${manifest.entry}, is not in the package`);
+  if (typeof manifest.content === "string" && !files.some((f) => f.name === manifest.content))
+    problems.push(`mod.json's content module, ${manifest.content}, is not in the package`);
   if (total > 16 * 2 ** 30)
     problems.push("unpacks to more than the limit for a mod");
   if (problems.length) {
@@ -218,7 +216,7 @@ export async function pack({ modDir = ".", out, withSource = false, noBuild = fa
   const zip = makeZip(files.map(({ name, file }) => ({ name, data: fs.readFileSync(file) })));
   const target = path.resolve(out ?? path.join(modDir, `${manifest.id.replace("/", ".")}_${manifest.version}.lsmod`));
   fs.writeFileSync(target, zip);
-  print(`${manifest.id}: packed ${files.length} files into ${target}${withSource ? " (with src/)" : ""}`);
+  print(`${manifest.id}: packed ${files.length} files into ${target}`);
   for (const { name } of files)
     print(`  ${name}`);
   return 0;

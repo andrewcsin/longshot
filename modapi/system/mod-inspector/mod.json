@@ -6,7 +6,7 @@
   "license": "GPL-3.0-or-later",
   "api": "0.1",
   "runtime": "js",
-  "entry": "dist/main.js",
+  "entry": "src/main.ts",
   "game": { "builds": ["*"] },
   "permissions": ["mods.inspect", "mods.control", "ui.window", "ui.hud", "input.read", "storage"],
   "requires": ["input.action"],

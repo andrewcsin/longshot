@@ -1,32 +1,60 @@
-// longshot-mod check: the mod's manifest as the fake game reads it, its entry, and its types: `tsc --noEmit` with the
-// mod's tsc (lib/compile.js: its node_modules, else LONGSHOT_TSC, else the PATH) and tsconfig.json (spec 13: type
-// checking is plain tsc). A TypeScript mod without tsc cannot be type-checked, which is a failure; a plain JavaScript
-// mod without it is checked without types. Before tsc,
-// it writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js), as `longshot-mod types` does.
+// longshot-mod check: the mod's manifest as the fake game reads it, its entry (and content module), a link check of its
+// modules compiled as the game compiles them (lib/link.js: every import names a file of the mod or an API module this
+// version has, and every name imported is exported), and its types: `tsc --noEmit` with the mod's tsc (TypeScript 7,
+// lib/compile.js: its node_modules, else LONGSHOT_TSC, else the PATH) and tsconfig.json (spec 13: type checking is plain
+// tsc). Nothing needs it to run (the game compiles TypeScript without checking types), and every mod should pass it.
+// A TypeScript mod without tsc cannot be type-checked, which is a failure; a plain JavaScript mod without it is checked
+// without types. Before tsc it writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js), as
+// `longshot-mod types` does.
 
 import fs from "node:fs";
 import path from "node:path";
 import { readManifest } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
-import { findTsc, isTypeScriptMod, runTsc, sourceOfBuilt } from "./compile.js";
-import { modDeclarations } from "./declarations.js";
+import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, tsconfigOf, tsconfigWarnings } from "./compile.js";
+import { linkCheck } from "./link.js";
+import { modDeclarations, sameDeclarations } from "./declarations.js";
 
-/** @returns {number} the exit code */
-export function check({ modDir = ".", print = (l) => console.log(l) } = {}) {
+/** @returns {Promise<number>} the exit code */
+export async function check({ modDir = ".", print = (l) => console.log(l) } = {}) {
   modDir = path.resolve(modDir);
   const { manifest, warnings } = readManifest(modDir);
   for (const w of warnings)
     print(`warning: ${w}`);
   let failed = false;
   const typescript = isTypeScriptMod(modDir);
-  const entry = path.join(modDir, manifest.entry);
-  if (typescript ? !sourceOfBuilt(modDir, entry) : !fs.existsSync(entry)) {
-    print(`not ok - mod.json's "entry" is "${manifest.entry}", ` + (typescript
-      ? "which no source in src/ builds: a TypeScript mod's entry is the built file, \"dist/main.js\" for src/main.ts"
-      : "and there is no such file"));
-    failed = true;
-  } else {
-    print(`ok - ${manifest.id}: mod.json, and its entry ${manifest.entry}${typescript ? " (built from src/)" : ""}`);
+  const modules = [["entry", manifest.entry], ["content", manifest.content]].filter(([, rel]) => typeof rel === "string");
+  for (const [key, rel] of modules) {
+    if (!fs.existsSync(path.join(modDir, rel))) {
+      print(`not ok - mod.json's "${key}" is "${rel}", and there is no such file`
+        + (typescript ? " (a TypeScript mod's entry is its source: \"src/main.ts\")" : ""));
+      failed = true;
+    } else {
+      print(`ok - ${manifest.id}: mod.json, and its ${key} ${rel}`);
+    }
+  }
+  if (!failed && (typescript || modules.some(([, rel]) => isTypeScript(rel)))) {
+    // (the modules compiled with oxc-transform and linked as the game links them)
+    let compiler = null;
+    try {
+      compiler = await loadCompiler(modDir);
+      for (const w of compiler.warnings)
+        print(`warning: ${w}`);
+    } catch (err) {
+      if (err?.name !== "NoCompilerError")
+        throw err;
+      print(`not ok - ${err.message}`);
+      failed = true;
+    }
+    for (const [key, rel] of compiler ? modules : []) {
+      try {
+        if (await linkCheck(modDir, compiler, rel))
+          print(`ok - the ${key} module and what it imports compile and link as the game's (${compiler.name})`);
+      } catch (err) {
+        print(`not ok - ${err.message}`);
+        failed = true;
+      }
+    }
   }
   const tsc = findTsc(modDir);
   if (!tsc) {
@@ -42,14 +70,26 @@ export function check({ modDir = ".", print = (l) => console.log(l) } = {}) {
     print("not ok - no tsconfig.json: tsc does not know what to check (docs/modding/scripting.md has one to copy)");
     return 1;
   }
-  // a library's "exports": functions its entry exports (with the type checker, as the build's declarations are made)
+  for (const w of tsconfigWarnings(tsconfigOf(modDir, tsc)))
+    print(`warning: ${w}`);
+  // a library's "exports": functions its entry exports (with the type checker, as its declarations are made)
   const decl = modDeclarations(modDir, manifest);
   for (const p of decl.problems)
     print(`not ok - ${p}`);
   if (decl.problems.length)
     failed = true;
-  else if (decl.text)
+  else if (decl.text) {
     print(`ok - mod.json's "exports": ${manifest.exports.join(", ")}, each a function the entry exports`);
+    // (its published declarations: mod.d.ts beside mod.json, as longshot-mod types writes them now)
+    const file = path.join(modDir, "mod.d.ts");
+    const have = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    if (have === null || sameDeclarations(have, decl.text) === false) {
+      print(`not ok - ${have === null ? "no mod.d.ts" : "mod.d.ts is not what longshot-mod types writes now"}: a library's `
+        + "declarations are packed and published with it (run longshot-mod types)");
+      failed = true;
+    } else
+      print("ok - mod.d.ts is the library's declarations as they are now");
+  }
   writeEnvTypes(modDir);   // (longshot-env.d.ts from "requires", which the types are checked with)
   const r = runTsc(tsc, ["--noEmit", "-p", modDir], { cwd: modDir, stdio: "inherit" });
   if (r.status !== 0) {

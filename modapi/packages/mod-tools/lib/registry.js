@@ -13,7 +13,7 @@
 //             "package": "packages/mooki.item-names_2.1.0.lsmod",       a path relative to the index, or a URL
 //             "sha256": "<64 hex>", "size": 12345,                        of the package
 //             "types": "types/mooki/item-names/2.1.0/mod.d.ts",          a library's published declarations (its
-//             "typesSha256": "<64 hex>",                                  dist/mod.d.ts), when it "exports"
+//             "typesSha256": "<64 hex>",                                  mod.d.ts), when it "exports"
 //             "manifest": { ...the release's mod.json... },
 //             "review": "published" } ] } } }                            or "waiting" (for a person) or "withdrawn"
 //

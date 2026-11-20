@@ -3,18 +3,19 @@
 // between mods through the host, so it is asynchronous: each return type R becomes Promise<Awaited<R>>. Its arguments
 // and results are copied as the API's structured values (docs/modding/mods-together.md).
 //
-// `longshot-mod build` writes it as dist/mod.d.ts with the mod's tsc (lib/compile.js): tsc writes the entry's own
-// declarations (emitDeclarationOnly, into a temporary folder), and each export's signatures are read from them, through
-// `export { a as b } from "./x.js"` and `export *` into the files they name. Without tsc it is skipped, saying so. The
-// portal publishes this file with the release, and a dependent includes it in its tsconfig.json (lib-and-dependent's
-// dependent does: "../lib/dist/mod.d.ts").
+// `longshot-mod types` writes it as mod.d.ts beside mod.json with the mod's tsc (lib/compile.js): tsc writes the entry's
+// own declarations (emitDeclarationOnly, into a temporary folder), and each export's signatures are read from them,
+// through `export { a as b } from "./x.js"` and `export *` into the files they name. Without tsc it is skipped, saying
+// so. The package carries it, the portal publishes it with the release, and a dependent includes it in its
+// tsconfig.json (lib-and-dependent's dependent does: "../lib/mod.d.ts").
 //
 // Types are written as tsc's declarations write them. The imports of other packages they need ("longshot"'s Value) go
 // inside the module's block; a type the library declares in its own files is named, not carried, so a library's
 // exports should take and return the API's types or types written inline.
 
 import path from "node:path";
-import { findTsc, sourceOfBuilt, tscEmit } from "./compile.js";
+import fs from "node:fs";
+import { findTsc, isTypeScript, tscEmit } from "./compile.js";
 
 /**
  * The declarations of a mod's exports.
@@ -29,10 +30,10 @@ export function modDeclarations(modDir, manifest) {
   const tsc = findTsc(modDir);
   if (!tsc)
     return { text: null, compiler: null, problems: [], skipped: "no tsc for the mod: its published declarations "
-      + "(dist/mod.d.ts) are not written (in the mod's folder: npm install, or npm install --save-dev typescript@7)" };
-  const entry = sourceOfBuilt(modDir, path.join(modDir, manifest.entry));
-  if (!entry)
-    return { text: null, compiler: null, problems: [], skipped: "the entry is not built from src/: no declarations" };
+      + "(mod.d.ts) are not written (in the mod's folder: npm install, or npm install --save-dev typescript@7)" };
+  const entry = path.join(modDir, manifest.entry ?? "");
+  if (!isTypeScript(entry) || !fs.existsSync(entry))
+    return { text: null, compiler: null, problems: [], skipped: "the entry is not a TypeScript source: no declarations" };
   const srcDir = path.join(modDir, "src");
   // (the mod's types are kept, so what a signature leaves out is inferred with them; their errors are check's to say)
   const out = tscEmit(modDir, tsc, { rootDir: srcDir, files: [entry], declarations: true });
@@ -40,7 +41,7 @@ export function modDeclarations(modDir, manifest) {
   if (!out.files.has(entryRel))
     throw new Error(`tsc wrote no declarations for ${path.relative(modDir, entry)}:\n${out.diagnostics}`);
   const { body, problems } = moduleBody(out.files, entryRel, names, path.relative(modDir, entry));
-  const text = `// The published declarations of ${manifest.id} ${manifest.version ?? ""}, written by longshot-mod build `
+  const text = `// The published declarations of ${manifest.id} ${manifest.version ?? ""}, written by longshot-mod types `
     + `(${tsc.name}) from mod.json's "exports".\n`
     + "// A call to another mod is asynchronous: each export returns a Promise (docs/modding/mods-together.md).\n"
     + `declare module "mod:${manifest.id}" {\n${body}}\n`;
@@ -289,4 +290,23 @@ class Declarations {
         this.imports.add(i);
     return found;
   }
+}
+
+/**
+ * longshot-mod types' part for a library (mod.json's "exports"): its declarations written as mod.d.ts beside mod.json.
+ * @returns {{file: string | null, problems: string[], skipped: string | null}}
+ */
+export function writeModDeclarations(modDir, manifest) {
+  const decl = modDeclarations(modDir, manifest);
+  if (!decl.text || decl.problems.length)
+    return { file: null, problems: decl.problems, skipped: decl.skipped };
+  const file = path.join(path.resolve(modDir), "mod.d.ts");
+  fs.writeFileSync(file, decl.text);
+  return { file, problems: [], skipped: null };
+}
+
+/** Whether two texts of a mod.d.ts declare the same: equal but for the tsc version their first line names. */
+export function sameDeclarations(a, b) {
+  const norm = (t) => t.replace(/^(\/\/ The published declarations of .*?, written by longshot-mod types )\([^)]*\)/, "$1()");
+  return norm(a) === norm(b);
 }

@@ -10,7 +10,7 @@
 //
 // And a migration: version 0.1.0 of this mod kept a list of names under "done" (data version 1); 0.2.0 keeps the
 // frames (data version 2). A save from 0.1.0 is moved to the new shape when 0.2.0 first sees it: when the mod starts
-// with a slot loaded, and each time `save.loaded` fires. TypeScript, built to dist/ by `longshot-mod build`.
+// with a slot loaded, and each time `save.loaded` fires. TypeScript, compiled by the game as it loads it.
 
 import type { Value } from "longshot";
 import { flags, update } from "longshot/game";

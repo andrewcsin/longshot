@@ -147,23 +147,25 @@ second), and `logs()` only for the tab that shows them; only the tab shown has i
 made from the snapshot's history at each read, a command a frame and a mod at most (some 130 for the Mod tab's, under
 860 for the Frame tab's seven series), sent only when they changed. Sizes are virtual px of the 1920x1080 screen, scaled
 to the picture, so the window takes the same share of a 4K screen and reads the same. Its source is
-[`modapi/system/mod-inspector/src/main.ts`](../../modapi/system/mod-inspector/src/main.ts), TypeScript built to
-`dist/main.js` (committed: the game build installs it, with no Node), and its tests are in `test/`, against the fake game.
+[`modapi/system/mod-inspector/src/main.ts`](../../modapi/system/mod-inspector/src/main.ts), TypeScript that the
+game compiles as it loads it, as any mod's (the game build installs `src/` itself, with no Node), and its tests are in
+`test/`, against the fake game.
 
 ## Making a system mod
 
 1. Put it in `modapi/system/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
    `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `@longshot/api`, no npm
-   install), and `test/`. `longshot-mod build` writes `dist/`, which is committed and is what ships; `mod.json`'s
-   `entry` is `dist/main.js`. Everything is shipped but the top-level `test/`, `src/`, `node_modules/`, `package.json`,
-   `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`.
+   install), and `test/`. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.json`'s
+   `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`,
+   `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`; so the trust table's hash
+   covers the sources the game runs.
 2. Test it with `longshot-mod test` in its folder. The fake game trusts a mod as a system mod by its folder
    (`modapi/system/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
    worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
    `tests/test_modapi_schema.py` runs every system mod's tests with the examples'.
-3. Run `longshot-mod build` (a changed `src/`), then `python -I modapi/generate.py`. Every change to a system mod's files changes its hash in
+3. After a change, run `python -I modapi/generate.py` (and `longshot-mod check` for the types). Every change to a system mod's files changes its hash in
    `host/modapi/system_mods.h`, and `--check` fails until the header is written again. The header is part of the game
    build, so testing a change in the game takes a pack (`dev.py pack`, `dev.py rt`), as any change of `host/` does.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.

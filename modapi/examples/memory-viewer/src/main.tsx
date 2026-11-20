@@ -1,6 +1,6 @@
 // Memory Viewer: a window that shows the running game's memory as hex, 16 bytes a line, read again each frame. The
 // unsafe tier's example (docs/modding/unsafe.md): it holds memory.read, which no mod with the network may hold, and the
-// Mods tab marks it Unsafe. TSX, built to dist/ by `longshot-mod build`.
+// Mods tab marks it Unsafe. TSX, compiled by the game as it loads it.
 
 import { Button, Column, List, Row, Text, TextInput, Window, mount, useGame, useState } from "longshot/ui";
 import { read, regions } from "longshot/memory";

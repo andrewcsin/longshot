@@ -13,6 +13,5 @@ guide](../../../docs/modding/settings.md) and the [dev mode guide](../../../docs
 - `dev.keep`, so a hot reload in dev mode does not tell the player again.
 
 ```sh
-longshot-mod build modapi/examples/rupee-alarm
 longshot-mod test modapi/examples/rupee-alarm
 ```

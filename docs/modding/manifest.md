@@ -66,7 +66,7 @@ old HUD mod, and needs Longshot 0.9 or newer:
   "license": "GPL-3.0-or-later",
   "api": "0.3",
   "runtime": "js",
-  "entry": "dist/main.js",
+  "entry": "src/main.ts",
   "permissions": ["state.read", "items.read", "items.grant", "ui.hud"],
   "dependencies": [
     "longshot >= 0.9.0",
@@ -94,8 +94,8 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |
 | `api` | string | with `runtime` or `sites` | none | The Modding API version the mod was written for, `major.minor` (`"0.3"`) |
 | `runtime` | string | no | none: a content-only mod | `"js"` is the only runtime. Leave it out for a mod that runs no code |
-| `entry` | string | with `runtime`, unless `content` | | The script that starts the mod, a path inside the mod (`"main.js"`, `"dist/main.js"`) |
-| `content` | string | no | none | The mod's content module, a `.js` or `.mjs` file inside the mod, run once while the game starts to declare what the mod adds ([Content](content.md)). Only with `runtime`, and with `content.add` in `permissions`. A mod with `content` and no `entry` adds its content and runs no script |
+| `entry` | string | with `runtime`, unless `content` | | The script that starts the mod, a path inside the mod: a TypeScript module (`"src/main.ts"`, `.tsx`, `.mts`), which the game compiles as it loads it, or a JavaScript one (`"main.js"`) |
+| `content` | string | no | none | The mod's content module, a `.ts`, `.tsx`, `.mts`, `.js` or `.mjs` file inside the mod, run once while the game starts to declare what the mod adds ([Content](content.md)). Only with `runtime`, and with `content.add` in `permissions`. A mod with `content` and no `entry` adds its content and runs no script |
 | `game` | object | no | `{"builds": ["*"]}` | `builds`: `["*"]` for every game build (the stable API), or a list of game build ids (8 to 64 lower-case hex digits) for an unsafe mod tied to them. `"*"` cannot be mixed with ids |
 | `permissions` | array of strings | no | `[]` | What the mod must be granted to be enabled ([Permissions](#permissions)) |
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |

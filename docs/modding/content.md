@@ -39,15 +39,15 @@ is [seven-rupee](../../modapi/examples/seven-rupee).
 {
   "id": "mooki/seven-rupee",
   "runtime": "js",
-  "content": "dist/content.js",
-  "entry": "dist/main.js",
+  "content": "src/content.ts",
+  "entry": "src/main.ts",
   "permissions": ["content.add", "items.grant"],
   "multiplayer": "all"
 }
 ```
 
-`"content"` names a JavaScript module of the mod: in TypeScript, the built one (`src/content.ts` is built to
-`dist/content.js`, as `src/main.ts` to the entry; [Building](scripting.md#building)). It runs **once**, while the game starts, before the game reads its first
+`"content"` names a module of the mod, TypeScript or JavaScript: the game compiles `src/content.ts` as it loads it, as
+it does the entry ([How TypeScript runs](scripting.md#how-typescript-runs)). It runs **once**, while the game starts, before the game reads its first
 file, and never again in that session:
 
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),

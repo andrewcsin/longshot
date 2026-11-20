@@ -908,10 +908,10 @@ export class Together {
   // ---- workers ----
 
   workerStart(mod, path) {
-    if (typeof path !== "string" || !/\.m?js$/.test(path) || path.startsWith("/") || /^[A-Za-z]:/.test(path)
+    if (typeof path !== "string" || !/\.(m?js|[mc]?ts|tsx)$/.test(path) || /\.d\.[mc]?ts$/.test(path) || path.startsWith("/") || /^[A-Za-z]:/.test(path)
       || path.split(/[\\/]/).includes(".."))
       throw new ApiError("ArgumentError", `longshot/worker start(): ${JSON.stringify(path)} is not a module of this mod's `
-        + "folder (a relative path to a .js or .mjs file, such as \"dist/worker.js\")");
+        + "folder (a relative path to a .ts, .tsx, .js or .mjs file, such as \"src/worker.ts\")");
     const running = [...mod._workers.values()].filter((w) => w.running).length;
     if (running >= WORKER_LIMITS.workers)
       throw new ApiError("LimitError", `longshot/worker start(): a mod may run ${WORKER_LIMITS.workers} workers at once`);

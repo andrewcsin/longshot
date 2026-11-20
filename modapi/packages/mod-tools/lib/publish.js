@@ -122,7 +122,7 @@ export async function publish({ modDir = ".", dryRun = false, registry, out, pri
   if (code)
     return code;
   const buf = fs.readFileSync(pkgPath);
-  const decl = path.join(modDir, "dist", "mod.d.ts");
+  const decl = path.join(modDir, "mod.d.ts");   // (a library's declarations: longshot-mod types writes them)
   const types = Array.isArray(manifest.exports) && manifest.exports.length && fs.existsSync(decl) ? fs.readFileSync(decl) : null;
   if (types)
     fs.writeFileSync(path.join(outDir, `${base}.d.ts`), types);

@@ -3,7 +3,7 @@
 //
 // Checks and items are different events (spec 8.2): a chest opened is a check, its item is a grant, and in a multiworld
 // one can come without the other. A place the game resets by itself (a pot, grass, an enemy) is counted apart and not
-// logged, so the log stays far below its 100 lines a second. TypeScript, built to dist/ by `longshot-mod build`.
+// logged, so the log stays far below its 100 lines a second. TypeScript, compiled by the game as it loads it.
 
 import { has } from "longshot";
 import { state, update } from "longshot/game";

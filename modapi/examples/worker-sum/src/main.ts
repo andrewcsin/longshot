@@ -5,7 +5,7 @@
 import log from "longshot/log";
 import { start } from "longshot/worker";
 
-const worker = start("dist/worker.js");
+const worker = start("src/worker.ts");
 
 worker.message.on((answer) => {
   const { upTo, sum } = answer as { upTo: number; sum: number };

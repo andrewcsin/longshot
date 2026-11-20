@@ -15,7 +15,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
-import { compileFile, isTypeScript, resolveSourceImport, runsFromSources, sourceOfBuilt } from "./compile.js";
+import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 
 export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content"]);
 const ID_MAX = 24;
@@ -497,9 +497,9 @@ export class FakeContentStage {
   async run(inside, limitMs) {
     const { context, realm } = this._makeRealm(`content ${this.manifest.id}`, (op, a, b) => this._bridge(op, a, b));
     const modules = new Map();
-    // (a TypeScript mod's content module is its built dist/content.js, as the entry is; on the quick path with no tsc,
-    //  its source src/content.ts compiled on the fly)
-    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
+    // (a TypeScript mod's content module is its source, src/content.ts, compiled as it is loaded, as the entry is)
+    if (isTypeScriptMod(this.modDir) || isTypeScript(this.manifest.content))
+      await loadCompiler(this.modDir);
     const load = (file) => {
       if (!modules.has(file)) {
         const source = isTypeScript(file) ? compileFile(file, this.modDir) : fs.readFileSync(file, "utf8");
@@ -523,10 +523,10 @@ export class FakeContentStage {
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
         throw new Error(`import "${specifier}" in the content module: it imports the API's three modules and its mod's own files`);
       const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
-      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
+      return load(inside(this.modDir, resolveSourceImport(target) ?? target));
     };
     const contentFile = path.join(this.modDir, this.manifest.content);
-    const entry = load(inside(this.modDir, typescript ? sourceOfBuilt(this.modDir, contentFile) ?? contentFile : contentFile));
+    const entry = load(inside(this.modDir, contentFile));
     try {
       await entry.link(linker);
       await entry.evaluate({ timeout: limitMs });

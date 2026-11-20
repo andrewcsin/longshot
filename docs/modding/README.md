@@ -22,8 +22,8 @@ Most mods are script mods, often with some files of their own.
 1. **[Your first mod](getting-started.md)**: a tutorial, from an empty folder to a packed mod: the tools, `mod.json`, a
    script, the game's dev mode, tests in the fake game, a HUD, a setting, lint and pack. The setup: install
    [mise](https://mise.jdx.dev), then in the mod's folder `mise use node@26` (any Node 22 or later works too); TypeScript
-   7 comes with each mod through npm, pinned in its `package.json`, since the mod's `dist/` must be what that version
-   builds.
+   7, the type checker, comes with each mod through npm, pinned in its `package.json`. There is no build step: the game
+   compiles a mod's TypeScript itself.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
    filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
 3. **[The example mods](examples.md)**: thirty-three small mods with their tests, from

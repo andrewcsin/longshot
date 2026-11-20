@@ -32,9 +32,8 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-na
 ```
 
 It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.
 
 In the game a label is hidden while the point above its enemy is behind a wall or a hill (`occlude`, "hide" by
 default; docs/modding/ui.md, World). An enemy's position is where it stands; the label

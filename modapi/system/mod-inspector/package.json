@@ -4,7 +4,6 @@
   "description": "Longshot's built-in mod inspector (a system mod: docs/modding/system-mods.md).",
   "type": "module",
   "scripts": {
-    "build": "longshot-mod build",
     "check": "longshot-mod check",
     "test": "longshot-mod test"
   },

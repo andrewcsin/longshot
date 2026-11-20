@@ -10,10 +10,9 @@
 //
 // Nothing here comes from the game. Map and flag names in tests are whatever the test says.
 //
-// A TypeScript mod (src/**/*.ts, entry "dist/main.js") runs from its built dist/, as the game runs it: `longshot-mod
-// test` builds it first with the mod's tsc (lib/compile.js). With no tsc, the test runner's quick path runs it from its
-// sources instead (runFromSources): the entry's source (src/main.ts) and what it imports compiled on the fly with Node's
-// type stripping, in memory.
+// A TypeScript mod (src/**/*.ts, entry "src/main.ts") runs from its sources, as the game runs it: each module compiled
+// as it is loaded, with oxc-transform and the game's options (lib/compile.js), in memory. Its stack frames name the
+// source's lines through the compile's source map (lib/source-maps.js), as the game's do.
 //
 // Several mods (spec 9.8): the game a test made runs its mod, the mods the test adds (addMod) and stand-ins written as
 // plain functions (fakeMod), in load order, sharing one game: one map, one Link, one set of flags. Each runs in a realm of
@@ -25,7 +24,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
-import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, runsFromSources, sourceOfBuilt } from "./compile.js";
+import { compileFile, helperSource, isModuleFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
@@ -183,13 +182,13 @@ export function readManifest(modDir) {
   const system = isSystemFolder(modDir, manifest.id);
   if (manifest.runtime !== "js")
     problems.push(`"runtime" must be "js" for a mod with a script`);
-  if (manifest.content !== undefined && (typeof manifest.content !== "string" || !/\.m?js$/.test(manifest.content)))
-    problems.push(`"content" must name the mod's content module, such as "content.js" (spec 6.2)`);
+  if (manifest.content !== undefined && (typeof manifest.content !== "string" || !isModuleFile(manifest.content)))
+    problems.push(`"content" must name the mod's content module, such as "src/content.ts" (spec 6.2)`);
   else if (manifest.content !== undefined && !(manifest.permissions ?? []).includes("content.add"))
     problems.push(`a content module needs "content.add" in "permissions"`);
   if ((manifest.entry !== undefined || manifest.content === undefined)
-      && (typeof manifest.entry !== "string" || !/\.m?js$/.test(manifest.entry)))
-    problems.push(`"entry" must name the mod's JavaScript module, such as "main.js"`);
+      && (typeof manifest.entry !== "string" || !isModuleFile(manifest.entry)))
+    problems.push(`"entry" must name the mod's module, its source such as "src/main.ts" (or a .tsx, .js or .mjs file)`);
   // (checked before a line of the mod is read, as the game's resolver does: a mismatch is said as one, never as an
   //  import that fails to link)
   if (typeof manifest.api !== "string" || !/^\d+\.\d+$/.test(manifest.api))
@@ -1208,7 +1207,8 @@ export class FakeGame {
       }
       return apiModules.get(specifier);
     };
-    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
+    if (isTypeScriptMod(this.modDir) || isTypeScript(this.manifest.entry ?? "") || isTypeScript(this.manifest.content ?? ""))
+      await loadCompiler(this.modDir);   // (NoCompilerError: oxc-transform is not installed)
     const load = (file) => {
       if (!modules.has(file)) {
         let source;
@@ -1222,6 +1222,9 @@ export class FakeGame {
       return modules.get(file);
     };
     const linker = async (specifier, referencing) => {
+      const helper = helperSource(specifier);   // (a runtime helper a compiled module imports: `using`'s, as the game's)
+      if (helper !== null)
+        return new vm.SourceTextModule(helper, { context, identifier: specifier });
       if (specifier === "longshot" || specifier.startsWith("longshot/"))
         return apiModule(specifier);
       if (specifier.startsWith("mod:"))
@@ -1231,11 +1234,8 @@ export class FakeGame {
           + `("longshot/game"), its own files by relative path ("./x.js"), and nothing else (spec 7.2). Bundle npm `
           + "packages first");
       const from = path.dirname(fileURLToPath(referencing.identifier));
-      if (/\.(m?ts|tsx)$/.test(specifier))
-        throw new Error(`import "${specifier}" in ${referencing.identifier}: name the built file (`
-          + `${specifier.replace(/tsx?$/, "js")}), which is what the game finds`);
       const target = path.join(from, specifier);
-      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
+      return load(inside(this.modDir, resolveSourceImport(target) ?? target));   // (./x.js: x.js, else x.ts, else x.tsx)
     };
     if (this.manifest.content !== undefined) {   // (the content stage: once, before the entry, as the game runs it: a
       if (this.content === null)                  //  reload runs the entry again, not the content module)
@@ -1243,17 +1243,10 @@ export class FakeGame {
       if (this.manifest.entry === undefined)
         return this;
     }
-    let entryFile = path.join(this.modDir, this.manifest.entry);
-    if (typescript) {
-      const source = sourceOfBuilt(this.modDir, entryFile);
-      if (!source)
-        throw new Error(`mod.json's "entry" is "${this.manifest.entry}", which no source in src/ builds: a TypeScript `
-          + "mod's entry is the built file, \"dist/main.js\" for src/main.ts");
-      entryFile = source;   // (its source: the quick path, with no tsc)
-    } else if (isTypeScriptMod(this.modDir) && !fs.existsSync(entryFile)) {
-      throw new Error(`mod.json's "entry" is "${this.manifest.entry}", which is not built: build the mod first `
-        + "(longshot-mod build; longshot-mod test builds it)");
-    }
+    const entryFile = path.join(this.modDir, this.manifest.entry);
+    if (!fs.existsSync(entryFile))
+      throw new Error(`mod.json's "entry" is "${this.manifest.entry}", and the mod has no such file (a TypeScript mod's `
+        + "entry is its source: \"src/main.ts\")");
     const entry = load(inside(this.modDir, entryFile));
     try {
       await entry.link(linker);
@@ -2674,7 +2667,8 @@ class FakeWorker {
     this._context = context;
     this._dispatchName = dispatchName;
     this._realm = realm;
-    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
+    if (isTypeScriptMod(this.modDir) || isTypeScript(this.record.path))
+      await loadCompiler(this.modDir);
     const modules = new Map();
     let together = null;
     const load = (file) => {
@@ -2685,6 +2679,9 @@ class FakeWorker {
       return modules.get(file);
     };
     const linker = async (specifier, referencing) => {
+      const helper = helperSource(specifier);   // (a runtime helper a compiled module imports: `using`'s, as the game's)
+      if (helper !== null)
+        return new vm.SourceTextModule(helper, { context, identifier: specifier });
       if (specifier === "longshot" || specifier.startsWith("longshot/")) {
         if (!WORKER_MODULES.has(specifier))
           throw new Error(`import "${specifier}" in a worker: a worker imports only "longshot", "longshot/log" and `
@@ -2708,14 +2705,9 @@ class FakeWorker {
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
         throw new Error(`import "${specifier}" in a worker: a worker imports the API's three modules and its mod's own files`);
       const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
-      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
+      return load(inside(this.modDir, resolveSourceImport(target) ?? target));
     };
-    let file = path.join(this.modDir, this.record.path);
-    if (typescript) {
-      const source = sourceOfBuilt(this.modDir, file);
-      if (source)
-        file = source;
-    }
+    const file = path.join(this.modDir, this.record.path);
     const entry = load(inside(this.modDir, file));
     try {
       await entry.link(linker);

@@ -1,7 +1,7 @@
 # The tools: dev, lint, add, publish and sites port
 
-`longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`build`,
-`test`, `check`, `pack`, `types`) and these five, which take a mod from your editor into the game and out to players.
+`longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`test`,
+`check`, `pack`, `types`) and these five, which take a mod from your editor into the game and out to players.
 None of them sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
 says so and stops.
@@ -9,9 +9,10 @@ says so and stops.
 They run on Node 22 or later. Install [mise](https://mise.jdx.dev), then in the mod's folder run `mise use node@26`
 (the current LTS line): it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later works too,
 from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
-not through mise: it is pinned per mod, since the mod's `dist/` must be what that exact version builds. `build`, `test`,
-`check` and `dev` find the mod's `tsc` in its `node_modules`, else at `LONGSHOT_TSC`, else on the PATH
-([building](scripting.md#building)).
+not through mise. It is the type checker only: `check` and `dev` find the mod's `tsc` in its `node_modules`, else at
+`LONGSHOT_TSC`, else on the PATH ([checking types](scripting.md#checking-types)). Nothing is built: the game compiles a
+mod's TypeScript itself, and `test` and `dev` need no `tsc`. The fake game compiles with `oxc-transform`, the npm build
+of the game's compiler at the game's version, which `@longshot/mod-tools` depends on.
 
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:
@@ -26,28 +27,28 @@ Each takes the mod's folder (with `mod.json`; default: here). The tools' own set
 longshot-mod dev --game /path/to/the/game/folder
 ```
 
-Watches the mod's folder; at each change it builds a TypeScript mod, checks its types (`tsc --noEmit`, with the mod's
-`tsc`), and copies what a package of the mod would hold (`mod.json`, `dist/`, your assets: the same files as
+Watches the mod's folder; at each change it checks its types (`tsc --noEmit`, with the mod's `tsc`), and copies what a
+package of the mod would hold (`mod.json`, `src/`, your assets: the same files as
 [pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. Start the game with
 `HOS_MODS_DEV=1` ([dev mode](dev.md)) and it reloads the mod by itself: the game walks a folder mod's files every half
-second and reloads it once they have been still for 0.3 s, so the copy is the signal. A build error or a type error is
-printed, and nothing is copied until it is fixed. Lines of the game's log that name the mod (`logs/longshot_log.txt`:
+second and reloads it once they have been still for 0.3 s, so the copy is the signal. A module that does not compile, or a type error, is
+printed, and nothing is copied until it is fixed (`--no-types` copies with type errors). Lines of the game's log that name the mod (`logs/longshot_log.txt`:
 its `log.info` lines, its faults, its reloads) are printed as they come.
 
 | Option | |
 |---|---|
 | `--game DIR` | The game's folder (a runtime, with `longshot_version.txt`); the copy goes into its `mods` folder. Else `LONGSHOT_GAME`, else `"game"` in `.longshot-mod.json` |
 | `--mods DIR` | The mods folder itself, for a game started with `HOS_MODS=<dir>` |
-| `--once` | One round (build, types, copy) and stop: for a script, or to put the mod in place before the game starts |
-| `--no-types` | Build and copy without the type check |
+| `--once` | One round (types, copy) and stop: for a script, or to put the mod in place before the game starts |
+| `--no-types` | Copy without the type check (no `tsc` needed) |
 | `--reload` | With `--once`: when nothing changed, touch the copy's `mod.json`, so the game reloads the mod anyway |
 | `--no-log` | Do not print the game's log lines |
 
 What to know:
 
 - **Only what changed is written**, each file through a dot file renamed over the old one, so the game never reads half
-  a file; files gone from the mod are removed from the copy. A build that changes nothing copies nothing and the game
-  does not reload.
+  a file; files gone from the mod are removed from the copy. A round that changes nothing copies nothing and the game
+  does not reload. The game compiles the changed module again at the reload.
 - **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports or dependencies
   change, `dev` says that the change takes a restart of the game; a reload runs the new code with the old manifest.
 - **A mod new to the game** is found at its next start, and is off until you turn it on in the Mods tab (and grant what
@@ -104,7 +105,7 @@ review, not a withdrawn one) that is for your mod's `api` and fits the version y
   `(?)` with `--hidden`), in place of any entry for the same mod. The rest of the file stays as you wrote it;
 - `package.json`'s `longshotDependencies` gets `"mooki/item-names": "<version>"`, the version your tools took (npm
   ignores the field; `mod.json` stays what the game reads);
-- a library's published declarations (its `dist/mod.d.ts`) go to `types/mooki/item-names.d.ts`, checked against the
+- a library's published declarations (its `mod.d.ts`) go to `types/mooki/item-names.d.ts`, checked against the
   registry's hash, so `import { name } from "mod:mooki/item-names"` is typed; `tsconfig.json`'s `include` gets
   `"types"` when it has an include list without it;
 - `longshot-lock.json` records the version, the package's and the declarations' hashes and the registry.
@@ -134,6 +135,20 @@ The index is the one the portal's index repository will publish (spec 15.2), `in
 
 Paths are relative to the index's folder. `review` is `published`, `waiting` (for a person) or `withdrawn`. The
 portal's index will be signed; a local one is your own and carries no signature, so none is checked.
+
+## types
+
+```sh
+longshot-mod types
+```
+
+Writes `longshot-env.d.ts` beside `mod.json` from its `requires` and `settings` (`check` and `dev` write it too), so
+the types know which features the mod requires and what its settings hold. For a **library** (a mod with `"exports"`
+in `mod.json`, [mods together](mods-together.md)) it also writes `mod.d.ts` beside `mod.json`, its published
+declarations: each export's signature as the entry module declares it, made async, since a call across mods is. It
+needs the mod's `tsc` for that (without one it says so and writes only `longshot-env.d.ts`). Commit `mod.d.ts` and run
+`types` again when an export changes (`check` says when the committed one is out of date): `pack` puts it in the
+package, `publish` names it in the release record, and the portal publishes it with the release.
 
 ## publish
 
@@ -193,4 +208,5 @@ else the checkout `@longshot/mod-tools` sits in; `LONGSHOT_PYTHON` names the Pyt
 
 These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`). In the game, one run
 should confirm that a mod `longshot-mod dev --game <runtime>` copies is reloaded by a game started with
-`HOS_MODS_DEV=1` when a source changes, once per build, and that its log lines reach the terminal.
+`HOS_MODS_DEV=1` when a source changes, once per copy, that the game compiles the changed module again, and that its
+log lines reach the terminal.

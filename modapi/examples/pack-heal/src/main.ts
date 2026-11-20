@@ -1,7 +1,7 @@
 // Pack Heal: when an enemy is defeated, the others of its kind near it heal to full. A write to actors (setLife of
 // longshot/actors, the permission actors.write), no damage rule: no hit is changed, and nothing runs at a hit. The write
 // is taken at the call and made by the game at each actor's next update, on its own thread (docs/modding/actors.md).
-// TypeScript, built to dist/ by `longshot-mod build`.
+// TypeScript, compiled by the game as it loads it.
 
 import type { Vec3 } from "longshot";
 import { died, list } from "longshot/actors";

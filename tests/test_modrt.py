@@ -2835,6 +2835,31 @@ log.info("always here");
 """
 
 
+def check_reserve(exe, tmp, c):
+    """The start's order (host/mods.c): the mods found and listed, resolved (each row's chosen points into the found
+    array), then modrt_reserve (hot_begin) keeps the arrays' places, growing them by the places kept for later. More than
+    16 mods found (the array grew past its first 16 places, as the feature suite's 18 and the 2 system mods do) and the
+    reserve moves it: every row's chosen must follow it, or the first frame's start reads its manifest from freed memory
+    (the game's crash at the first frame: on_frame, start_pending's optional permissions)"""
+    game = tmp / "game"
+    cache = game / "modcache"
+    cache.mkdir(parents=True)
+    sysmod = write_mod(game / "system_mods" / "s", 'log.info("started");\n', {
+        "id": "system/s", "name": "S", "permissions": ["state.read"], "system": {"enabled": "with-mods"}})
+    cmds = ["systrust s %s 1" % tree_hash(sysmod), "sysscan %s/ 1" % game, "listed system/s 1 - -"]
+    ids = ["local/m%02d" % i for i in range(20)]
+    for mid in ids:
+        folder = write_mod(tmp / "mods" / mid, 'log.info("started");\n', {"id": mid, "name": mid})
+        cmds += ["found %s %s 0" % (folder, mid), 'listed %s 1 - ["state.read"]' % mid]
+    cmds += ["resolve %s" % cache, "reserve", "samemanifest system/s", "start", "frames %d" % (len(ids) + 2)]   # (one a frame)
+    lines = drive(exe, cmds)
+    all_ = "\n".join(lines)
+    c.true("reserve: a row's chosen version follows the found array as the start's reserve moves it",
+           "samemanifest system/s 1" in lines, all_)
+    c.eq("reserve: and every mod starts, one a frame from the first, its manifest read where it is",
+         [mid for mid in ["system/s"] + ids if "started" not in mod_lines(lines, mid)], [])
+
+
 def check_system_always(exe, tmp, c):
     game = tmp / "game-always"
     cache = game / "modcache"
@@ -3664,7 +3689,7 @@ def main():
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
-                      check_timers, check_perms, check_switches, check_system, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
+                      check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:

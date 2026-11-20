@@ -9,6 +9,10 @@
      found <path> <rel> <0|1>     modrt_found: "found <id>" or "found -"
      listed <id> <0|1> <version json or -> <granted json or ->
      resolve <cache>              modrt_resolve
+     reserve                      modrt_reserve, as host/mods.c's start ends (hot_begin): the found and rows arrays
+                                  given their places kept from now on
+     samemanifest <id>            "samemanifest <id> 1" when the manifest its row's chosen version names
+                                  (modrt_loaded_manifest) is the one found now holds (modrt_system_manifest: a system mod's)
      start                        modrt_start: "phases <n>" (callbacks added)
      loads <id>, tab <id>         "loads 0|1", "tab <detail>\t<note>"
      frames <n>                   n game frames: the acquire phase's callbacks in their order (or, after `run`, the events)
@@ -1160,6 +1164,11 @@ int main(void) {
         } else if (!strcmp(c, "append") && argc == 2) {   /* append <file>: a line added to it, as a hand would while the game runs */
             FILE *f = fopen(argv[1], "ab");
             if (f) fputs("// changed\n", f), fclose(f);
+        } else if (!strcmp(c, "reserve")) {
+            modrt_reserve();
+        } else if (!strcmp(c, "samemanifest") && argc == 2) {
+            const ModManifest *chosen = modrt_loaded_manifest(argv[1]), *now = modrt_system_manifest(argv[1]);
+            printf("samemanifest %s %d\n", argv[1], chosen && chosen == now);
         } else if (!strcmp(c, "issystem") && argc == 2) {
             printf("issystem %s %d\n", argv[1], modrt_is_system(argv[1]));
         } else if (!strcmp(c, "found") && argc == 4) {

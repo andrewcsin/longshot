@@ -325,7 +325,6 @@ struct Reaped {
     std::vector<VkDeviceMemory> memory;
 };
 std::deque<Reaped> reap_queue;   // (under reap_mu)
-std::atomic<uint64_t> st_reaped{0};
 void reap(Reaped& r) {   // (destroy_image and destroy_buffer: their counts, mem_account.h, go down with them)
     for (VkImageView v : r.views) vkDestroyImageView(dev.device, v, nullptr);
     if (r.image) destroy_image(r.image, r.allocation);
@@ -345,7 +344,6 @@ void reaper() {
         reaping = true;
         lk.unlock();
         reap(r);
-        st_reaped.fetch_add(1, std::memory_order_relaxed);
         lk.lock();
         reaping = false;
         reap_done_cv.notify_one();
@@ -384,7 +382,10 @@ void destroy_image_later(VkImage image, VmaAllocation allocation, std::vector<Vk
     }
     reap_cv.notify_one();
 }
-uint64_t images_reaped() { return st_reaped.load(std::memory_order_relaxed); }
+size_t images_to_reap() {
+    std::lock_guard lk(reap_mu);   // (the reaper holds it only to take one off the queue)
+    return reap_queue.size() + (reaping ? 1 : 0);
+}
 uint64_t allocation_size(VmaAllocation allocation) {
     VmaAllocationInfo info{};
     if (allocation) vmaGetAllocationInfo(vma, allocation, &info);

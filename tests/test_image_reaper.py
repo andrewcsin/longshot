@@ -58,6 +58,15 @@ class ImageReaperTests(unittest.TestCase):
         self.assertIn("compact_in_pass = false;", locked)
         self.assertIn("vmaEndDefragmentationPass(vma, compact_ctx, &compact_pass)", locked)
 
+    def test_a_pass_opens_once_the_reaper_has_freed_what_it_was_given(self):
+        # (main's rule, compact_step: the images the GPU is done with are freed before the next pass opens; with the reaper they
+        # are freed a moment later, so the next pass waits a present for them, never the render thread for the reaper)
+        step = block(self.tex, "void compact_step(uint64_t completed)")
+        self.assertLess(step.index("if (images_to_reap()) return;"), step.index("image_compact_pass(moves"))
+        count = block(self.vma, "size_t images_to_reap()")
+        self.assertIn("std::lock_guard lk(reap_mu);", count)
+        self.assertIn("reap_queue.size() + (reaping ? 1 : 0)", count)
+
     def test_the_switch_destroys_at_once(self):
         later = block(self.vma, "void destroy_image_later(")
         self.assertLess(later.index("if (!reaper_on()) {"), later.index("reap_queue.push_back"))

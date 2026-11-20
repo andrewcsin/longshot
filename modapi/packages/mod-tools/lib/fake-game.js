@@ -31,7 +31,8 @@ import { ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as co
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
-import { FakeModStandIn, Together, dependencies, isOriginPermission, loadOrder, manifestProblems, netPermissions } from "./together.js";
+import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
+  netPermissions } from "./together.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1292,6 +1293,19 @@ export class FakeGame {
       this._fault(where, fault);
   }
 
+  // A call into this mod's exports served (lib/together.js): null, or what happened when it ran over its time, which
+  // the host charges to the caller (its fault there, not this mod's)
+  _realmServe(payload) {
+    try {
+      new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}]("together:serve", ${JSON.stringify(JSON.stringify(payload))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS });
+      return null;
+    } catch (err) {
+      return `${RUN_LIMIT_MS} ms: ${err.message}`;
+    }
+  }
+
   // A flag exists once set, and Link's flags (PLAYER_FLAGS) while he is there, as the game's are in a map
   _flagExists(name) {
     return this._flags.has(name) || (PLAYER_FLAGS.has(name) && this._player !== null);
@@ -1885,6 +1899,10 @@ class FakeWorker {
   _post(text) {
     if (this.record.outbox.length >= 64)
       throw new ApiError("LimitError", "longshot/worker parent.post(): 64 messages wait for the mod already");
+    const waiting = this.record.outbox.reduce((n, t) => n + Buffer.byteLength(t, "utf8"), 0);
+    if (waiting + Buffer.byteLength(text, "utf8") > WORKER_QUEUE_BYTES)
+      throw new ApiError("LimitError", `longshot/worker parent.post(): the messages waiting for the mod would pass `
+        + `${WORKER_QUEUE_BYTES} bytes`);
     this.record.outbox.push(text);
     return null;
   }

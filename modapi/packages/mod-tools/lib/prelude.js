@@ -693,6 +693,7 @@
     }, (e) => back({ ok: false, reason: "threw", message: display(e) }));
   }
   function togetherDispatch(path, payloadText) {
+    tg.caller = null;   // (a serve the host's time limit cut short never reset it)
     const p = JSON.parse(payloadText);
     if (path === "together:settle") {
       const h = tg.pending.get(p.id);

@@ -124,6 +124,7 @@ def build_checks():
             got, fl, split_fl, hot_fl, bar = flags_of({"LONGSHOT_LIGHT_PASSES": off}, srcs, gen)
             check(bar is None, "LONGSHOT_LIGHT_PASSES=%s: off" % off)
             check(got == {"code_000.c": split_fl, "code_001.c": split_fl, "code_002.c": split_fl, "code_hot_0.c": hot_fl,
+                          "a64_switch.c": split_fl, "a64_switch_1.c": split_fl, "a64_switch_2.c": split_fl,
                           "code_runtime.c": fl, "hos_main.c": fl},
                   "LONGSHOT_LIGHT_PASSES=%s: every source gets the flags it had before the switch" % off)
 

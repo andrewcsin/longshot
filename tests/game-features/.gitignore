@@ -1,0 +1,5 @@
+# Built by longshot-mod build / test --game and dev.py game-tests: never committed (the suite is built where it runs)
+dist/
+node_modules/
+longshot-env.d.ts
+*.lsmod

@@ -12,7 +12,7 @@ What it shows:
 
 Its permissions: `actors.read` for the actors, and `state.read` for `useGame`, which hears the game's `update`.
 
-Labels over each enemy in the world come with the world layer (the spec's 10.2); this is the HUD's version.
+Labels over each enemy in the world are [enemy-names](../enemy-names); this is the HUD's version.
 
 Its tests ([test/hud.test.js](test/hud.test.js)) place actors with the fake game's `setActor`, hit them with `damage`
 and take them away with `removeActor`. Run them from the root of a Longshot checkout (Node 22 or later):

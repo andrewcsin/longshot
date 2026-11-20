@@ -11,8 +11,8 @@ packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-
 rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
-save-tally, rupee-rain, item-tracker, check-gift, turbo-remap, photo-mode, damage-tuner and enemy-hud are plain
-JavaScript (each a mod with no build), link-hud is TSX
+save-tally, rupee-rain, item-tracker, check-gift, turbo-remap, photo-mode, damage-tuner, enemy-hud and enemy-names are
+plain JavaScript (each a mod with no build), link-hud is TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
 JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
 
@@ -44,6 +44,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [damage-tuner](../../modapi/examples/damage-tuner) | [Data rules](rules.md): `damageTaken.add` and `damageDealt.add` with a scale, a cap and a `where` (`sourceKind`, `damage`), `Rule` handles removed and put back when a declared setting changes (`useSetting`, with its default on a build without mods' settings), rules reaching the game at the frame's end and going with the mod | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-tuner` |
 | [enemy-hud](../../modapi/examples/enemy-hud) | [Actors](actors.md): `list()` read in `useGame` with an equality of its own, an actor's `key` as a list's key, `died` counted once, and a filtered event (`spawned.on(fn, { type })`), on a HUD | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-hud` |
+| [enemy-names](../../modapi/examples/enemy-names) | Labels over the world ([World](ui.md#world-labels-over-the-world)): each enemy within 25 m of Link gets a `World` root following its actor (the game places it each frame with no script running), its name made from its type and its health as a `Progress`; mounted and unmounted as enemies come and go, sent again only when a health changes | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-names` |
 | [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button`, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, the source in `src/` and the compiled `main.js` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
 | [turbo-remap](../../modapi/examples/turbo-remap) | The controller ([Input](input.md)): a filter on what the game reads (`input.pad.intercept`: L+R as ZL, a stick mirrored), an action from a keybind setting with its key and its controller chord (`consume` keeps the chord from Link), timed presses and a rumble, and `game.input` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap` |
 | [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud` where the build can (not yet: `has()` and `NotAvailableError`), every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
@@ -64,8 +65,8 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `input.read`, `input.write` (turbo-remap),
   `camera.write` (photo-mode), `actors.read` (enemy-hud), the UI's, and the network's `net:<origin>` (echo-client),
   `net:*` and `net.lan`; `actors.write` arrives with its module.
-- **Labels over an actor in the world.** enemy-hud lists the enemies on the HUD; following an actor in the world waits
-  for the world layer (the spec's 10.2).
+- **Labels depth-tested in the world.** enemy-names puts a `World` label over each enemy, drawn over the picture: one
+  hidden behind a wall (the spec's 10.2 `occlude`) waits for the world layer.
 - **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet
   ([Camera](camera.md#pausing-the-game-and-hiding-the-hud)).
 - **The player's own bindings for an action.** An action's key is its keybind setting's default until the settings

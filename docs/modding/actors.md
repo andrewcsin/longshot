@@ -72,6 +72,7 @@ shows it a frame later.
 
 - **Writes** (`actors.write`: spawning an actor, setting its life or moving it): no point where a mod's write to an
   actor is safe was found yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#life-writes-from-a-mod-why-not-yet)).
-- **Labels in the world** over an actor (`<World at={actor}>`, the spec's 10.2) come with the world layer.
+- **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
+  each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
 - **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with
   [rules](rules.md), and sees their result in `life`.

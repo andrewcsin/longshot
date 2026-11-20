@@ -1,0 +1,89 @@
+// Enemy Names' tests, against the fake game: actors a test places (game.setActor) are spawned at the next frame's poll,
+// so a label is mounted a frame after; game.ui.worlds() is each World root as the game's host places it this frame,
+// through the fake camera (game.camera: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 unless a test sets it).
+
+const labels = (game) => game.ui.worlds().map((w) => game.ui.text(w.root));
+
+export default {
+  "a name over each enemy near Link, from its type, with its health": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Peahat_Larva", life: 4, maxLife: 8, position: { x: 1, y: 0, z: -4 } });
+    game.setActor("b", { type: "Enemy_DekuBaba", life: null, maxLife: null, position: { x: -2, y: 0, z: -6 } });
+    game.setActor("c", { type: "Enemy_ReDead", life: 40, maxLife: 40, position: { x: 0, y: 0, z: -8 } });
+    game.setActor("npc", { type: "Npc_Mido", life: 4, maxLife: 4, position: { x: 0, y: 0, z: -3 } });
+    await game.frames(3);
+    assert.deepEqual(labels(game).sort(), ["Deku Baba", "Peahat Larva", "ReDead"]);
+    const larva = game.ui.worlds().find((w) => game.ui.text(w.root) === "Peahat Larva");
+    const bar = game.ui.find({ type: "Progress" }, { within: larva.root });
+    assert.equal(bar.props.value, 4);
+    assert.equal(bar.props.max, 8);
+    assert.equal(game.ui.findAll({ type: "Progress" }).length, 2, "no bar for an enemy whose health is unknown");
+    assert.ok(larva.at.actor && larva.at.actor.id >= 1, "it follows the actor (its handle), not a point");
+    assert.deepEqual(larva.offset, { x: 0, y: 1.5, z: 0 });
+  },
+
+  "the host places each label over its enemy, and follows it with no new batch": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: -0.5, z: -5 } });
+    await game.frames(3);
+    let [w] = game.ui.worlds();
+    assert.ok(w.visible);
+    assert.ok(Math.abs(w.x - 960) < 0.5, `centred across the picture (x ${w.x})`);
+    assert.ok(w.y > 0 && w.y < 1080);
+    const commits = game.ui.commits;
+    game.setActor("a", { position: { x: 2, y: -0.5, z: -5 } });
+    await game.frames(2);
+    [w] = game.ui.worlds();
+    assert.ok(w.visible && w.x > 1100, `moved right with the enemy (x ${w.x})`);
+    assert.equal(game.ui.commits, commits, "the mod sent nothing: the host followed the actor");
+  },
+
+  "a label goes when its enemy leaves the range, is defeated or is removed": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    game.setActor("b", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 1, y: 0, z: -5 } });
+    game.setActor("c", { type: "Enemy_Tektite", life: 4, maxLife: 4, position: { x: -1, y: 0, z: -5 } });
+    await game.frames(3);
+    assert.equal(game.ui.worlds().length, 3);
+    game.setActor("a", { position: { x: 0, y: 0, z: -30 } });   // (past 25 m of Link)
+    game.damage({ target: "b", hit: 2 });
+    game.removeActor("c");
+    await game.frames(3);
+    assert.deepEqual(labels(game), []);
+  },
+
+  "a label behind the camera is hidden by the host": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: 10 } });
+    await game.frames(3);
+    const [w] = game.ui.worlds();
+    assert.ok(w && !w.visible, "mounted (within 25 m of Link) but not shown: it is behind the camera");
+  },
+
+  "health changes send the label again; nothing else does": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    await game.frames(3);
+    const idle = game.ui.commits;
+    await game.frames(5);
+    assert.equal(game.ui.commits, idle, "an idle frame sends no batch");
+    game.damage({ target: "a", hit: 6 });
+    await game.frames(2);
+    const bar = game.ui.find({ type: "Progress" });
+    assert.equal(bar.props.value, 2);
+    assert.equal(bar.props.color, "danger");
+  },
+
+  "no Link, no labels": async (game, assert) => {
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    await game.frames(3);
+    assert.deepEqual(game.ui.worlds(), []);
+  },
+
+  "without ui.hud the mod cannot mount its labels": async (game, assert) => {
+    game.revoke("ui.hud");
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    await assert.rejects(game.frames(3), /PermissionError/);
+  },
+};

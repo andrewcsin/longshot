@@ -1,0 +1,30 @@
+# Enemy Names
+
+Each enemy's name over its head in the world, with its health as a bar, for the enemies within 25 m of Link.
+
+What it shows:
+
+- `<World>` of `longshot/ui` ([World](../../../docs/modding/ui.md#world-labels-over-the-world)): a label placed over a
+  point of the world. `at={enemy.actor}` follows the actor: the game reads its position and places the label each
+  frame, with no script running, and hides it behind the camera, off the screen, past `maxDistance` (40 m here, faded
+  over its last 8) or once the actor is gone;
+- one World root a label (a mount each, at most 64 a mod): mounted when an enemy comes within 25 m of Link, unmounted
+  when it leaves, is defeated or is gone, and sent again only when its health changes (`handle.update`), so a frame where
+  enemies only move sends nothing;
+- a readable name made from the actor's type, `Enemy_Peahat_Larva` as "Peahat Larva", `Enemy_DekuBaba` as "Deku Baba",
+  with a small table for the few that read better otherwise (no text of the game's);
+- `list()` of `longshot/actors` once a frame, and `player.state()` for where Link is.
+
+Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
+the labels (a World is drawn with the HUD, over the picture).
+
+Its tests ([test/names.test.js](test/names.test.js)) place enemies with the fake game's `setActor`, move and hit them,
+and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a
+Longshot checkout (Node 22 or later):
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-names
+```
+
+In the game a label is not depth-tested yet: it shows through walls. An enemy's position is where it stands; the label
+sits 1.5 m above it, which suits most enemies of Link's size.

@@ -43,17 +43,16 @@ export default {
 
   // (UNCONFIRMED in the game: rules.actorLife. Lost Woods' actors with health are set up after the rule reached the
   // game, so each has 50 or more; skipped when none there has health)
+  // (UNCONFIRMED in the game: rules.actorLife. The rule is added at the mod's start, before the save loads, so every actor
+  // the Deku Tree's first room sets up has 50 or more)
   "actorLife in the game: the actors set up after the rule have 50 or more": { game: true, timeout: 3000, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
-    await game.teleport("LostWood_Child");
-    let line: string;
-    try {
-      line = await game.waitFor(() => said(game, "actorLife: ")[0], 600);
-    } catch {
-      return game.skip("no actor with health near the Lost Woods' arrival");
-    }
-    for (const part of line.slice("actorLife: ".length).split(", "))
-      assert.ok(Number(part.split(" ").pop()) >= 50, part);
+    await game.teleport("InsideTheDekuTree");
+    const big = game.actors().filter((a) => a.type !== "Player" && a.maxLife !== null);
+    if (!big.length)
+      return game.skip("no actor with health in the Deku Tree's first room");
+    for (const a of big)
+      assert.ok(a.maxLife! >= 50, `${a.type} ${a.maxLife}`);
   } },
 
   "rewards: a placement's drop is the reward for its location": { fake: true, run: async (game, assert) => {

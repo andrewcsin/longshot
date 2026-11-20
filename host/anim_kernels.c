@@ -84,21 +84,17 @@ static inline __m128 lane3_zero(__m128 v) { return _mm_blend_ps(v, _mm_setzero_p
 #define ANIM_HAVE_KERNELS 0
 #endif
 
+#if ANIM_HAVE_KERNELS
+static inline int blend_tail(Checks *kp, const uint8_t *res, uint8_t *rec, float w, __m128 RA, __m128 RB);
+#endif
+
 int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w) {
 #if ANIM_HAVE_KERNELS
     Checks k;
     checks_init(&k);
-    const __m128 W = _mm_set1_ps(w);
-    /* the inputs: the scale, translation and angles (lane 3 the game's zero), the record's four rows and weight sum */
-    const __m128 S = lane3_zero(_mm_loadu_ps((const float *)(res + 4)));
-    const __m128 T = lane3_zero(_mm_loadu_ps((const float *)(res + 0x10)));
+    /* the angles (lane 3 the game's zero); the scale, translation, record and weight are read by blend_tail */
     const __m128 A = lane3_zero(_mm_loadu_ps((const float *)(res + 0x20)));
-    const __m128 R0 = _mm_loadu_ps((const float *)rec), R1 = _mm_loadu_ps((const float *)(rec + 0x10));
-    const __m128 R2 = _mm_loadu_ps((const float *)(rec + 0x20)), R3 = _mm_loadu_ps((const float *)(rec + 0x30));
-    float wsum0;
-    memcpy(&wsum0, rec + 0x44, 4);
-    ACC(&k, W), ACC(&k, S), ACC(&k, T), ACC(&k, A), ACC(&k, R0), ACC(&k, R1), ACC(&k, R2), ACC(&k, R3);
-    ACC(&k, _mm_set_ss(wsum0));
+    ACC(&k, A);
     /* g3d's cosine and sine of each angle (main+0x14d6c88..0x14d6d18): the angle times 2^32 / 2 pi (0x4e22f983), FCVTZS to
        64 bits; the low 32 bits' top byte picks a table entry (cos, sin, and their steps to the next entry), the low 24 bits
        are the fraction (UCVTF #24: exact); cos and sin by FMADD. A turn count at or past 2^63 (FCVTZS would saturate and
@@ -134,7 +130,31 @@ int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, fl
                           _mm_xor_ps(c4, _mm_castsi128_ps(_mm_setr_epi32((int)0x80000000u, 0, 0, (int)0x80000000u))));
     const __m128 RA = lane3_zero(_mm_blend_ps(_mm_shuffle_ps(Z, Z, _MM_SHUFFLE(3, 1, 0, 0)), _mm_shuffle_ps(P, P, 0x55), 0x1));
     const __m128 RB = lane3_zero(_mm_blend_ps(_mm_shuffle_ps(Z, Z, _MM_SHUFFLE(3, 3, 2, 2)), Q, 0x1));   /* (q7, r17, r18, 0) (q2, r4, r0, 0) */
+    return blend_tail(&k, res, rec, w, RA, RB);
+#else
+    (void)res, (void)rec, (void)sincos, (void)w;
+    return 0;
+#endif
+}
+
+#if ANIM_HAVE_KERNELS
+/* the end of both blends (f_814f6c60 from main+0x14d6d54, f_814f7080 from main+0x14d71f4): the rows RA and RB, the scale and
+   the translation times the weight (vector FMUL by element), each added into the record (FADD, lane 3 too), the flags ORed
+   with the result's inverted ones, the weight added to the sum at +0x44. Reads the record and the result again, so the
+   inputs' checks are here; writes only when every check passed */
+static inline int blend_tail(Checks *kp, const uint8_t *res, uint8_t *rec, float w, __m128 RA, __m128 RB) {
+    Checks k = *kp;
+    const __m128 W = _mm_set1_ps(w);
+    const __m128 S = lane3_zero(_mm_loadu_ps((const float *)(res + 4)));
+    const __m128 T = lane3_zero(_mm_loadu_ps((const float *)(res + 0x10)));
+    const __m128 R0 = _mm_loadu_ps((const float *)rec), R1 = _mm_loadu_ps((const float *)(rec + 0x10));
+    const __m128 R2 = _mm_loadu_ps((const float *)(rec + 0x20)), R3 = _mm_loadu_ps((const float *)(rec + 0x30));
+    float wsum0;
+    memcpy(&wsum0, rec + 0x44, 4);
+    ACC(&k, W), ACC(&k, S), ACC(&k, T), ACC(&k, R0), ACC(&k, R1), ACC(&k, R2), ACC(&k, R3);
+    ACC(&k, _mm_set_ss(wsum0));
     /* the vector FMUL by the weight and FADD into the record, each lane two roundings, lane 3 too */
+    (void)kp;
     const __m128 M0 = mul(&k, S, W), M1 = mul(&k, T, W), M2 = mul(&k, RA, W), M3 = mul(&k, RB, W);
     const __m128 O0 = _mm_add_ps(R0, M0), O1 = _mm_add_ps(R1, M1), O2 = _mm_add_ps(R2, M2), O3 = _mm_add_ps(R3, M3);
     const float wsum = w + wsum0;
@@ -149,6 +169,33 @@ int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, fl
     _mm_storeu_ps((float *)rec, O0), _mm_storeu_ps((float *)(rec + 0x10), O1);
     memcpy(rec + 0x40, &flags, 4), memcpy(rec + 0x44, &wsum, 4);
     return 1;
+}
+#endif
+
+int anim_blend_7080(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w) {
+    if (!(res[2] & 0x30)) return anim_blend_euler(res, rec, sincos, w);   /* (its angle path: f_814f6c60's, op for op) */
+#if ANIM_HAVE_KERNELS
+    /* the rotation as a quaternion (x, y, z, w) at res+0x20 (main+0x14d70b0..0x14d7120), no fused operation:
+       x2 = x+x, y2 = y+y, z2 = z+z, w2 = w+w; rows (1 - y*y2 - z*z2, y*x2 - z*w2, z*x2 + y*w2) and
+       (y*x2 + z*w2, 1 - x*x2 - z*z2, y2*z - x*w2), the differences from 1 as the game pairs them */
+    Checks k;
+    checks_init(&k);
+    const __m128 X = _mm_loadu_ps((const float *)(res + 0x20));
+    ACC(&k, X);
+    const __m128 D = _mm_add_ps(X, X);   /* (x2, y2, z2, w2) */
+    ACC(&k, D);
+    const __m128 M1 = mul(&k, lane3_zero(X), lane3_zero(D));   /* (x x2, y y2, z z2, 0) */
+    const __m128 M2 = mul(&k, lane3_zero(_mm_shuffle_ps(X, X, _MM_SHUFFLE(3, 2, 2, 1))),   /* (y x2, z y2, z x2, 0) */
+                          lane3_zero(_mm_shuffle_ps(D, D, _MM_SHUFFLE(3, 0, 1, 0))));
+    const __m128 M3 = mul(&k, lane3_zero(_mm_shuffle_ps(X, X, _MM_SHUFFLE(3, 0, 2, 1))),   /* (y w2, z w2, x w2, 0) */
+                          lane3_zero(_mm_shuffle_ps(D, D, _MM_SHUFFLE(3, 3, 3, 3))));
+    float m1[4], m2[4], m3[4];
+    _mm_storeu_ps(m1, M1), _mm_storeu_ps(m2, M2), _mm_storeu_ps(m3, M3);
+    const float t0 = 1.0f - m1[1], t1 = 1.0f - m1[0];
+    const float a0 = t0 - m1[2], a1 = m2[0] - m3[1], a2 = m2[2] + m3[0];
+    const float b0 = m2[0] + m3[1], b1 = t1 - m1[2], b2 = m2[1] - m3[2];
+    ACC(&k, _mm_setr_ps(t0, t1, a0, a1)), ACC(&k, _mm_setr_ps(a2, b0, b1, b2));   /* (a zero sum is exact) */
+    return blend_tail(&k, res, rec, w, _mm_setr_ps(a0, a1, a2, 0.0f), _mm_setr_ps(b0, b1, b2, 0.0f));
 #else
     (void)res, (void)rec, (void)sincos, (void)w;
     return 0;

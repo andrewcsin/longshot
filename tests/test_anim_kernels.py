@@ -11,6 +11,8 @@ FNMSUB one fused rounding; FNMUL a rounded product negated; the vector adds lane
   into a sum (its pragmas, and an empty asm each product passes through, which -ffp-contract=fast cannot see past: a fused
   multiply-add rounds once where the game rounds twice), and fuses where the game does;
 - built without FMA: every call declined.
+anim_blend_7080 (the game's f_814f7080, the same blend whose rotation may be a quaternion) against a model of its
+quaternion path written the same way, on 200,000 random quaternions (unit, scaled, the identity).
 anim_bone_curves (the game's f_814f0620, one bone's animation curves at a frame) against a reference written here as plain
 g3d curve maths in binary64, on inputs where every step is exact (small dyadic frames, keys, scales): every frame type
 (float, s16 in 1/32, u8), key type (float, u16, u8), cubic, linear and step curves, every pre and post wrap mode (clamp, repeat,
@@ -113,6 +115,35 @@ static void model(const uint8_t *b, uint8_t *r, const uint8_t *t, float s21) {
     st(r, 0x44, s21 + ld(r, 0x44));
 }
 
+/* the game's f_814f7080, its quaternion path (main+0x14d70b0..0x14d7218, then f_814f6c60's tail), register by register */
+static void model_q(const uint8_t *b, uint8_t *r, float s21) {
+    float s1 = ld(b, 0x20), s0 = ld(b, 0x24), s4 = ld(b, 0x28), s5 = ld(b, 0x2c);
+    float s2 = s0 + s0, s7 = s1 + s1, s6 = s4 + s4;
+    float s3 = s0 * s2, s18 = s2 * s4;
+    s2 = s5 + s5;
+    const float s16 = s1 * s7, s17 = s0 * s7;
+    s7 = s4 * s7, s6 = s4 * s6, s0 = s0 * s2, s4 = s4 * s2, s5 = s1 * s2;
+    s2 = 1.0f;
+    s1 = s2 - s3, s2 = s2 - s16, s7 = s7 + s0, s3 = s17 - s4, s1 = s1 - s6, s2 = s2 - s6;
+    const float v0[4] = {s1, s3, s7, 0.0f};
+    s1 = s17 + s4, s3 = s18 - s5;
+    const float v4[4] = {s1, s2, s3, 0.0f};
+    const float sc[4] = {ld(b, 4), ld(b, 8), ld(b, 0xc), 0.0f}, tr[4] = {ld(b, 0x10), ld(b, 0x14), ld(b, 0x18), 0.0f};
+    for (int k = 0; k < 4; k++) {
+        const float a = v0[k] * s21, c = v4[k] * s21;
+        st(r, 0x20 + 4 * k, ld(r, 0x20 + 4 * k) + a), st(r, 0x30 + 4 * k, c + ld(r, 0x30 + 4 * k));
+    }
+    for (int k = 0; k < 4; k++) {
+        const float a = sc[k] * s21, c = tr[k] * s21;
+        st(r, 4 * k, ld(r, 4 * k) + a), st(r, 0x10 + 4 * k, ld(r, 0x10 + 4 * k) + c);
+    }
+    uint32_t w9, w8;
+    memcpy(&w9, r + 0x40, 4), memcpy(&w8, b, 4);
+    w8 = w9 | ~w8;
+    memcpy(r + 0x40, &w8, 4);
+    st(r, 0x44, s21 + ld(r, 0x44));
+}
+
 static float angle(void) {
     const uint32_t k = rnd() % 10;
     if (k == 0) return 0.0f;
@@ -174,6 +205,26 @@ int main(int argc, char **argv) {
     }
     CHECK(taken > 190000);
     printf("PASS: 200000 random blends, %ld taken, every record byte the model's\n", taken);
+    long qtaken = 0;   /* (f_814f7080: quaternions, unit and not; its angle path is f_814f6c60's, checked above) */
+    for (int i = 0; i < 200000; i++) {
+        make(b, r);
+        b[2] = (uint8_t)((b[2] & ~0x30) | (1 + rnd() % 3) << 4);
+        float q[4], n = 0.0f;
+        for (int k = 0; k < 4; k++) q[k] = unit() * 2.0f - 1.0f, n += q[k] * q[k];
+        n = sqrtf(n);
+        for (int k = 0; k < 4; k++) q[k] = i % 7 == 0 ? q[k] * 1.5f : n > 0.0f ? q[k] / n : 0.0f;
+        if (i % 11 == 0) q[0] = q[1] = q[2] = 0.0f, q[3] = 1.0f;
+        memcpy(b + 0x20, q, 16);
+        uint8_t want[80], got[80];
+        memcpy(want, r, 80), memcpy(got, r, 80);
+        const float w = i % 3 ? unit() : 1.0f;
+        if (!anim_blend_7080(b, got, table, w)) { CHECK(!memcmp(got, r, 80)); continue; }
+        model_q(b, want, w);
+        CHECK(!memcmp(got, want, 80));
+        qtaken++;
+    }
+    CHECK(qtaken > 190000);
+    printf("PASS: 200000 random quaternion blends (f_814f7080), %ld taken, every record byte the model's\n", qtaken);
     /* the edges: each declined, nothing written */
     const uint32_t bad[] = {0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7f800001u, 0x00000001u, 0x007fffffu, 0x80400000u,
                             0x00800000u, 0x80ffffffu};

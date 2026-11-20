@@ -27,6 +27,11 @@
    overlap (the game reads res after writing rec). */
 int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
 
+/* The game's f_814f7080 (main+0x14d7080), the same blend for results whose rotation may be a quaternion: with the
+   result's byte +2 bits 4-5 set the rows come from the quaternion at res+0x20 (sums and products, nothing fused);
+   otherwise its angle path, which is f_814f6c60's operation for operation (anim_blend_euler). Same contract. */
+int anim_blend_7080(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
+
 /* The game's f_814f0620 (main+0x14d0620), one bone's animation curves evaluated at a frame: for each curve of the bone's
    animation (0x30 bytes each at [anim+8], their count the byte anim+0x2e) the value at the frame, wrapped into the curve's
    span by its pre and post wrap modes, stored as a float at result + the curve's u32 +0x14; each curve's 32-byte cache

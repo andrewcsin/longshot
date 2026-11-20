@@ -1256,25 +1256,33 @@ def patch_cloth_solve(s):
 # has read the switch, then 0 unless it is on (one load and an untaken branch when off); hos_fxt_<addr>(c, f_<addr>)
 # returns 1 when it answered.
 FXT_GATES = ("8012ba70", "806fe5f0")
+# The game's reverb (0x8372a5a0, the audio engine's low-priority worker) that host/oot_reverb.c answers natively, sample
+# for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c): the same kind of gate
+REVERB_GATES = ("8372a5a0",)
+REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, f_%s)) return;   "
+               "/* (nx2/oot_patches.py: HOS_NATIVE_REVERB, host/oot_reverb.c) */\n")
+REVERB_DECL = "extern volatile int hos_reverb_on_%s;\nextern int hos_reverb_%s(Ctx *c, A64Fn lifted);\n"
 FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
 FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *c, A64Fn lifted);\n"
 
 
 def patch_fxtriggers(source):
-    """FXT_GATES' gates first in each of those functions found in source; (the text, the gates in it) or None without any"""
+    """FXT_GATES' and REVERB_GATES' gates first in each of those functions found in source; (the text, the gates in it) or
+    None without any"""
     out, found = source, 0
-    for addr in FXT_GATES:
-        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
-        start = out.find(head)
-        if start < 0:
-            continue
-        found += 1
-        gate = FXT_GATE % (addr, addr, addr)
-        if gate in out:   # (made before: a lift patched again)
-            continue
-        at = start + len(head)
-        out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + FXT_DECL % (addr, addr), 1)
+    for addrs, gate_text, decl_text in ((FXT_GATES, FXT_GATE, FXT_DECL), (REVERB_GATES, REVERB_GATE, REVERB_DECL)):
+        for addr in addrs:
+            head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
+            start = out.find(head)
+            if start < 0:
+                continue
+            found += 1
+            gate = gate_text % (addr, addr, addr)
+            if gate in out:   # (made before: a lift patched again)
+                continue
+            at = start + len(head)
+            out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + decl_text % (addr, addr), 1)
     return (out, found) if found else None
 
 
@@ -1943,9 +1951,10 @@ def report(paths, counts, protect_hearts=False):
     elif whole_sites != len(WHOLE_SITES):   # (the frames' own time without them: the pick-up indicator stays above 60 fps)
         print("oot_patches: WARNING: %d of %d frame counters found for the step's whole frames (above 60 fps a counter can stop: "
               "the pick-up indicator, the water ripples, the time of day, Scarecrow's Song, the floor web)" % (whole_sites, len(WHOLE_SITES)))
-    if protect_hearts and total["fxtriggers gates"] != len(FXT_GATES):
-        print("oot_patches: WARNING: the native effect trigger gates were found at %d of %d functions (HOS_NATIVE_FXTRIGGERS "
-              "does nothing at the others)" % (total["fxtriggers gates"], len(FXT_GATES)))
+    if protect_hearts and total["fxtriggers gates"] != len(FXT_GATES) + len(REVERB_GATES):
+        print("oot_patches: WARNING: the native effect trigger and reverb gates were found at %d of %d functions "
+              "(HOS_NATIVE_FXTRIGGERS / HOS_NATIVE_REVERB do nothing at the others)" %
+              (total["fxtriggers gates"], len(FXT_GATES) + len(REVERB_GATES)))
 
 
 def apply(gen, *, protect_hearts=False, required=False):

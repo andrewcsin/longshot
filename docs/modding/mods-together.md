@@ -57,8 +57,8 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
 - **The published types.** `longshot-mod types` writes the library's `mod.d.ts` beside its `mod.json` (with the
   library's `tsc`), declaring the module
-  `"mod:<id>"` with each export's return type wrapped in `Promise`, as dependents see it. The portal publishes it with
-  the release (spec 9.8).
+  `"mod:<id>"` with each export's return type wrapped in `Promise`, as dependents see it. Commit it: `longshot-mod check`
+  fails a library without it, and `pack` packs it. The portal publishes it with the release (spec 9.8).
 
 What a call can be refused with: `ModCallError`, whose `mod` is the mod called and whose `reason` says why:
 
@@ -97,6 +97,7 @@ it in its `dependencies`. The first is the [Discord status](system-mods.md#other
 
 ```ts
 import { setActivity } from "mod:system/discord";
+import log from "longshot/log";
 
 const r = await setActivity({ details: "Fishing: 12 caught", state: "Lake Hylia", priority: 60 });
 if (!r.shown) log.info(`not in the status: ${r.reason}`);
@@ -207,8 +208,8 @@ Raw game data (`romfs.read`, `memory.read`) and a way off the PC (any `net` perm
 held by one mod: such a manifest is refused. And a mod holding raw game data (in either permission list) never sends
 anything to a mod granted the network (spec 12.5): its answers and its errors alike are refused (`ModCallError`, reason
 `refused`, with no text or field of the callee's), a call from it to such a mod is refused, its events are not delivered
-to such a mod, and its registry entries are not listed to one. Neither raw permission is in this API version yet, so the
-rule is in place before its first user.
+to such a mod, and its registry entries are not listed to one. The raw permissions are the
+[unsafe tier](unsafe.md)'s.
 
 What the rule does not cover, stated plainly: a value can be passed on by a third mod that holds neither (the raw mod
 calls a mod without the network, which then calls one with it), and a mod can signal a bit at a time through what every
@@ -228,8 +229,8 @@ and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to sta
 
 ## For contributors
 
-The module is JavaScript Longshot ships, `modapi/together/runtime.js` (one source for `longshot/mods`, `longshot/net`
-and `longshot/worker`), made into `host/modapi/together_js.h` by `modapi/generate.py` and evaluated in a mod's runtime
+The module is JavaScript Longshot ships, `modapi/together/runtime.js` (one source for `longshot/mods`, `longshot/net`,
+`longshot/ipc` and `longshot/worker`), made into `host/modapi/together_js.h` by `modapi/generate.py` and evaluated in a mod's runtime
 at its first import of one of them (`host/modapi/ui_module.c`). It is a thin layer: every check is the host's, in C.
 
 | File | What it holds |
@@ -247,17 +248,20 @@ The native object's members, which the fake game's copy (`modapi/packages/mod-to
 | Member | Does |
 |---|---|
 | `context`, `self` | `"mod"` or `"worker"`; the mod's id |
-| `onDeliver(fn)` | What arrives is `fn(kind, ...)` at a serial phase: `event` (name, data, from), `registry` (name), `net-message` (socket, text, bytes), `net-close` (socket, code, reason, error), `worker-message` (worker, value), `worker-error` (worker, message, stopped), `worker-exit` (worker), and in a worker `parent-message` (value) |
+| `onDeliver(fn)` | What arrives is `fn(kind, ...)` at a serial phase: `event` (name, data, from), `registry` (name), `net-message` (socket, text, bytes), `net-close` (socket, code, reason, error), `ipc-open` (connection), `ipc-data`
+(connection, bytes), `ipc-closed` (connection, reason, error), `worker-message` (worker, value), `worker-error` (worker, message, stopped), `worker-exit` (worker), and in a worker `parent-message` (value) |
 | `running(id)`, `caller()`, `callerHas(p)`, `checkPermission(p)` | As above; `checkPermission` throws `ArgumentError` for a name that is not a permission |
 | `load(id)`, `call(id, name, args)` | Promises: the export names (or null), a call's answer |
 | `listen(name, on)`, `emit(local, data)` | The event names this mod hears; an event of its own, queued |
 | `regAdd`, `regRemove`, `regList`, `regWatch` | A registry's entries, and whether this mod hears its changes |
 | `claimant(c)`, `claims()` | `host/modapi/claims.c`'s holder, else `loader.c`'s `modrt_claim_declarer`; the manifest's `claims` |
 | `netConnect`, `netFetch`, `netSend`, `netClose`, `netLimits` | `host/modapi/net.c` |
+| `ipcConnect`, `ipcSend`, `ipcClose`, `ipcConnected`, `ipcLimits`, `ipcPid` | `host/modapi/net.c` ([ipc.md](ipc.md)) |
 | `workerStart`, `workerPost`, `workerStop`, `parentPost`, `workerLimits` | `host/modapi/worker.c` |
 
-**The together step** (`modtogether_frame`, from `host/modapi/loader.c`'s `on_update`, after `update` and the items'
-events, before the UI's flush and the writes): the network's events and the workers' messages, then up to 8 rounds while
+**The together step** (`modtogether_frame`, from `host/modapi/loader.c`'s `on_update`, after `update` and the game's
+events of that phase (items, actors, settings, permissions, input), before the UI's flush and the writes): the network's
+and the IPC's events and the workers' messages, then up to 8 rounds while
 anything waits. Each round hears the mods' events in the order emitted, tells the watchers of the registries that changed,
 then makes the calls between mods and settles their answers. What a round's callbacks emit, change or call is the next
 round's; what is left after 8 waits for the next frame. The fake game steps the same way.
@@ -277,7 +281,7 @@ parsed in the caller's runtime. A mod that stops answers what it owed with `not-
 - A call's values are the API's structured values, not a structured clone (no `Map`, `Date` or typed array), so they are
   the same in every language later.
 - `caller()` is a function, not a property, because module objects are frozen.
-- (2026-11-20, `mods/ipc`) A system mod is a library like any other; an optional dependency on one is imported (its
+- (2026-11-20) A system mod is a library like any other; an optional dependency on one is imported (its
   manifest, trusted by the build's table, gives the exports whether it loads or not: `modrt_system_manifest`), its calls
   refused `not-running` while it is off. No new `ModCallError` reason: `not-running` already says "not installed, off,
   failed or stopped". A dependency's range on a system mod is against its own version, not Longshot's.

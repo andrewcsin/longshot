@@ -106,8 +106,8 @@ flag = "PlayerStatus.MaxLife"
 since = "0.1"
 doc = """Link's heart containers. A heart is progress the game gives with a Heart Container or the fourth Piece of \
 Heart, with the pieces held beside it: written alone, the hearts and the pieces disagree for the rest of the save, \
-and the pieces-found count (host/oot_heart_containers.c) goes wrong. Giving hearts waits for `items.grant` \
-(plan M7, piece 3)."""
+and the pieces-found count (host/oot_heart_containers.c) goes wrong. A mod gives pieces of heart with \
+`items.grant` instead ([items.md](items.md)); heart containers are not items there."""
 
 [[deny]]
 flag = "OptionData.VoiceLanguage"

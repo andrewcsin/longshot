@@ -58,12 +58,13 @@ How to do one thing, each starting with an example:
 
 ## The tools and the details
 
-- [The author's guide](scripting.md): the TypeScript setup and the build, the fake game, the dev loop, the API's
+- [The author's guide](scripting.md): the TypeScript setup (no build: the game compiles `src/`), the fake game, the dev loop, the API's
   conventions, permissions and the prompt, phases and threads, errors, and the limits.
 - [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, `HOS_MODS_DEV=1`'s overlay, source maps, timers.
 - [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
   presses, replays, waits), and the game's test mode (`longshot --mod-tests`).
-- [The tools](tools.md): `longshot-mod dev`, `lint`, `add`, `publish` and `sites port`.
+- [The tools](tools.md): every `longshot-mod` command (`test`, `check`, `pack`, `types`, `shaders`, `dev`, `lint`,
+  `add`, `publish`, `sites port`).
 - [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a

@@ -19,7 +19,7 @@ since = "0.1"
 permission = "storage"
 contexts = ["mod"]
 doc = """Which save slot the data belongs to: the one the game loaded or last saved to. Null on a new game the game has \
-not saved yet, and (on builds with `game.state`) on the title screen, where the data starts empty."""
+not saved yet, and on the title screen (`game.state()`'s mode `title`), where the data starts empty."""
 returns = { type = "int?", doc = "The slot's number, from 0 (the game's `slot_00`), or null." }
 
 [[event]]

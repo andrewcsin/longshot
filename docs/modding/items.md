@@ -5,7 +5,7 @@ mod give him items. It is what a tracker, a randomizer's client or a multiworld 
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
 [docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; not yet played with. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's code; in the game so far only through the feature tests ([game tests](../dev/game-tests.md)). [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## Two events: a check, and an item
@@ -59,7 +59,7 @@ screen). It asks the game at the call, so ask it in `update` or an item event, n
 ```ts
 import { grant } from "longshot/items";
 
-// needs "items.grant" in mod.json's permissions
+// needs "items.grant" in mod.json's permissions, and "multiplayer": "all" or "host"
 const state = grant("Item_Bomb", { count: 5, key: "ap-item-42" });   // "queued", or "known" when this key was granted before
 grant("Item_Melody_SariaSong");                                       // one, with no key
 ```
@@ -95,7 +95,7 @@ granted.on((e) => {
   is `LimitError`, and the log says so.
 
 **Not yet:** `grant` returns its state (`"queued"` or `"known"`), not a Promise that resolves when the item arrives
-(the spec's form): the API's bindings have no asynchronous call yet. Listen to `granted` for your key instead. The queue
+(the spec's form): listen to `granted` for your key instead. The queue
 is one per mod, not one per save slot: play a multiworld seed in one slot until save profiles arrive.
 
 ## In the fake game

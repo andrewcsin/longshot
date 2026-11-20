@@ -105,8 +105,8 @@ follows it:
 - **When the game goes back to its save** (reading the slot's save file again, as loading it does), changes since the
   last save are dropped with the game's: a tracker never gets ahead of the save. `save.loaded` fires.
 - **On the title screen** there is no playthrough: `save` is empty, `slot()` is `null`, `save.loaded` fires with
-  `slot: null`, and a new game starts empty. (The game does not say yet when it is on the title screen: until the `game.state` service lands,
-  see [below](#what-a-game-run-must-confirm).)
+  `slot: null`, and a new game starts empty. The title screen is the one `game.state()` reports as its `mode`
+  (`"title"`).
 - **A new game** has no slot until its first save: `slot()` is `null`, and the data is kept until then.
 - **A slot deleted** takes its mod data along, and **a slot copied** by the launcher too ([For the
   launcher](#for-the-launcher)). A copy the game makes by reading one slot and saving it as another carries the data
@@ -174,6 +174,8 @@ Each scope carries a **data version**, a number of yours: 0 until you set one. W
 versions, give the new shape a new number and migrate data that has an older one:
 
 ```ts
+import { save } from "longshot/storage";
+
 const DATA_VERSION = 2;
 function migrateSave() {
   const from = save.dataVersion();
@@ -283,6 +285,6 @@ Written and tested without the game. These rest on the game's own save code and 
   copy is taken for a new game there and starts empty.
 - **The save request.** The data is taken at the save request site (the one Transition autosave uses), at the next
   frame; requests the game makes elsewhere fall back to the data as it is when the save is written.
-- **The title screen.** It is seen through the `game.state` service, which does not exist yet: until it does, a new
-  game started after playing another slot, without a restart and in a slot the game does not make anew, begins with
-  that slot's data.
+- **The title screen.** It is seen through `game.state()`'s `mode` (`"title"`). If that mode is late or missed at the
+  title, a new game started after playing another slot, without a restart and in a slot the game does not make anew,
+  begins with that slot's data.

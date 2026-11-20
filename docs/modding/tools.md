@@ -1,14 +1,15 @@
 # The tools: dev, lint, add, publish and sites port
 
 `longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`test`,
-`check`, `pack`, `types`) and these five, which take a mod from your editor into the game and out to players.
+`check`, `pack`, `shaders`; `types` is [below](#types)) and these five, which take a mod from your editor into the game
+and out to players. `longshot-mod --help` lists every command and its options.
 None of them sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
 says so and stops.
 
-They run on Node 22 or later. Install [mise](https://mise.jdx.dev), then in the mod's folder run `mise use node@26`
-(the current LTS line): it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later works too,
-from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
+They run on Node 22 or later; Node 26 is the one to use. Install [mise](https://mise.jdx.dev), then in the mod's folder
+run `mise use node@26`: it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later
+works too, from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
 not through mise. It is the type checker only: `check` and `dev` find the mod's `tsc` in its `node_modules`, else at
 `LONGSHOT_TSC`, else on the PATH ([checking types](scripting.md#checking-types)). Nothing is built: the game compiles a
 mod's TypeScript itself, and `test` and `dev` need no `tsc`. The fake game compiles with `oxc-transform`, the npm build
@@ -50,10 +51,13 @@ What to know:
 - **Only what changed is written**, each file through a dot file renamed over the old one, so the game never reads half
   a file; files gone from the mod are removed from the copy. A round that changes nothing copies nothing and the game
   does not reload. The game compiles the changed module again at the reload.
-- **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports or dependencies
-  change, `dev` says that the change takes a restart of the game; a reload runs the new code with the old manifest.
-- **A mod new to the game** is found at its next start, and is off until you turn it on in the Mods tab (and grant what
-  it asks for), like any mod found for the first time.
+- **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports, dependencies or
+  other fields a start reads change, `dev` says that the change takes a restart of the game; a reload runs the new code
+  with the old manifest.
+- **A mod new to the game** is found while the game runs (or at its next start), and is off until you turn it on in the
+  Mods tab and grant what it asks for, like any mod found for the first time. A script mod then starts at once when the
+  game runs confined, which it does when a script mod was on as it started; else it waits for a restart
+  ([Changes while you play](../user/using-mods.md#changes-while-you-play)).
 - The copy has a `.longshot-dev` file in it. `dev` replaces only such a folder, or one holding the same mod; a folder
   of another mod, or of files that are no mod, at that place is left alone and named.
 - The folder copy wins over a packed `.lsmod` of the same id in the mods folder, which is what development wants.
@@ -70,8 +74,8 @@ What the game, the launcher and the portal would say of the mod, without running
 (exit 1); `warning` and `hint` lines do not.
 
 - **The manifest**, by the rules of the game's reader ([manifest](manifest.md)): every problem at once, each with what
-  to change. First among them: a mod with **`state.write` or `items.grant` whose `"multiplayer"` is `"local"`, or
-  left out (its default)**, is refused by the game's loader and stays off. A mod that changes the game everyone in a
+  to change. First among them: a mod with **`state.write`, `items.grant`, `content.add` or `actors.spawn` whose
+  `"multiplayer"` is `"local"`, or left out (its default)**, is refused by the game's loader and stays off. A mod that changes the game everyone in a
   room shares cannot be one player's own choice: say `"multiplayer": "all"` (every player needs it) or `"host"`.
   Also the portal's: a `license`, a three-part `version`, an id that is not `longshot/...`.
 - **Permissions used against declared.** `lint` follows each `import` of a `longshot/...` module and the members you
@@ -184,7 +188,8 @@ It refuses a release whose id is `local/...` (a published mod's owner is the acc
 
 Who approves, as the portal will decide it: a person approves every release with replacement game files (`romfs/` or
 `romfs.provide`), every unsafe release, and a release that adds `net:*`, `net.lan` or a permission of medium risk or
-more (`state.write`, `items.grant`, `input.write`) that the last one did not have. Anything else goes out on the
+more (`state.write`, `items.grant`, `input.write`, `actors.write`, `actors.spawn`, ...) that the last one did not
+have. Anything else goes out on the
 automatic checks.
 
 ## sites port
@@ -217,6 +222,6 @@ else the checkout `@longshot/mod-tools` sits in; `LONGSHOT_PYTHON` names the Pyt
 ## What a run in the game must still confirm
 
 These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`). In the game, one run
-should confirm that a mod `longshot-mod dev --game <runtime>` copies is reloaded by a game started with
-`HOS_MODS_DEV=1` when a source changes, once per copy, that the game compiles the changed module again, and that its
-log lines reach the terminal.
+should confirm that a mod `longshot-mod dev --game <runtime>` copies is reloaded by the running game (hot reload is on
+by default) when a source changes, once per copy, that the game compiles the changed module again, and that its log
+lines reach the terminal.

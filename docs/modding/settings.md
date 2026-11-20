@@ -47,7 +47,7 @@ not know are kept for later versions):
 | `slider` | a number from `min` to `max`, on a step from `min` | `min`, `max` (both required, `min` < `max`), `step` (> 0, default 1, at most 10000 steps), `unit` | `min` |
 | `number` | a number, within `min` and `max` when given, on a step from `min` (or 0) when `step` is given | `min`, `max`, `step`, `unit` (up to 16 bytes) | `min`, or `0` |
 | `text` | a string of at most `maxLength` bytes, no control character (no line break) | `maxLength` (1 to 4096, default 256), `secret` | `""` |
-| `keybind` | `{ key, pad }`: a key's name and a controller button's name, each or both `null` | a default may be just a key's name, `"F6"` | `{ key: null, pad: null }` |
+| `keybind` | `{ key, pad }`: a key's name and a controller button's name, each or both `null` | a default may be just a key's name, `"F6"`; `pad` beside it, a controller chord for its [action](input.md) while the value has no button (`"L+R"`) | `{ key: null, pad: null }` |
 | `color` | `"#rrggbb"` (kept in lower case) | | `"#ffffff"` |
 
 A default must be one of its setting's values, or the manifest is refused and the mod stays off, saying which setting.
@@ -56,8 +56,8 @@ A default must be one of its setting's values, or the manifest is refused and th
 `Enter`, `Tab`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Up`, `Right`, `Down`, `Shift`,
 `Ctrl`, `Alt`, `LShift`, `RShift`, `LCtrl`, `RCtrl`, `LAlt`, `RAlt`, `Num*`, `Num+`, `Num-`, `Num.`, `Num/` and
 `; = , - . / ` [ \ ] '`. **Buttons**: `A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `Plus`, `Minus`, `Up`, `Down`, `Left`,
-`Right`, `LStick`, `RStick`. A keybind is a value for the mod to read: API 0.1 has no input module, so the game does
-not act on it by itself.
+`Right`, `LStick`, `RStick`. The game does not act on a keybind by itself: the mod reads it, or turns it into an action
+with `input.action(id)` of `longshot/input`, which is held while its key or its buttons are down ([Input](input.md)).
 
 **Secrets**: a `text` with `secret: true` is shown as stars, and the game never writes its value to the log. It is still
 kept in the mod's settings file on this PC, as any setting is: a password is better not kept at all.
@@ -66,14 +66,21 @@ kept in the mod's settings file on this PC, as any setting is: a password is bet
 
 ```ts
 import settings, { changed } from "longshot/settings";
+import { update } from "longshot/game";
+import player from "longshot/player";
+import log from "longshot/log";
 
-if (settings.get("enabled") && rupees >= settings.get("threshold")) alarm();
-
-changed.on(({ id, by }) => {     // by: "player", "mod" or "save"
-  if (id === "threshold") reset();
+update.on(() => {
+  const rupees = player.state()?.rupees ?? 0;
+  if (settings.get("enabled") && rupees >= settings.get("threshold")) log.info(settings.get("note"));
 });
 
-settings.set("badge", false);    // the mod changes one; null puts back its default
+changed.on(({ id, by }) => {     // by: "player", "mod" or "save"
+  if (id === "threshold") log.debug(`the amount is ${settings.get("threshold")} now (by ${by})`);
+});
+
+settings.set("badge", "#40a0e0"); // the mod changes one
+settings.set("note", null);       // null puts back its default
 ```
 
 - `get(id)` is its value now: the default while nothing is stored, and the default too when what is stored is not one
@@ -96,7 +103,7 @@ and `changed` as a hook ([Mods' UI](ui.md#hooks)).
 
 ### Types
 
-`longshot-mod types` (and `build` and `check`, which run it first) writes `longshot-env.d.ts` from `mod.json`, with each
+`longshot-mod types` (and `check` and `dev`, which write it too) writes `longshot-env.d.ts` from `mod.json`, with each
 setting's id and the type of its value:
 
 ```ts

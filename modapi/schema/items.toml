@@ -22,8 +22,8 @@ params = [
   { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
   { name = "options", type = "GrantOptions", optional = true, doc = "How many, and the grant's key; left out, one with no key." },
 ]
-# (spec 9.1 has grant return a Promise; the bindings have no asynchronous call yet, so it answers at once: queued, or
-# known. The grant's arrival is `granted`, with this mod's id and the key.)
+# (spec 9.1 has grant return a Promise; it answers at once instead: queued, or known. The grant's arrival is
+# `granted`, with this mod's id and the key.)
 returns = { type = "GrantState", doc = "Whether it was queued, or a grant with this key was made before." }
 throws = ["UnknownNameError", "LimitError"]
 unknown_name = { list = "items", param = "item" }

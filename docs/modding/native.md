@@ -17,7 +17,7 @@ A native mod is marked **Unsafe, native code** in the Mods tab (its line on the 
 
 > This mod brings native code: C or C++ that the build compiles on this PC and the game runs. It runs as you, with full
 > access to your PC: your files, your network, your other programs, and the game. Longshot cannot check, limit or stop
-> it. Only a mod whose source you trust is safe.
+> it. Only a mod whose source you trust is safe: read its native folder, or trust its author.
 
 Accepting it keeps a hash of its code in `mods.json`; a changed source asks again. Its code is compiled at the next
 **Rebuild for mods** (seconds a mod: the game itself is not compiled again). A mod whose code does not compile is left
@@ -37,14 +37,14 @@ mod's row, or on a row of its own for a mod with no script.
 ```
 my-mod/
   mod.json
-  main.js            (optional: its script)
+  src/main.ts        (optional: its script)
   native/
     hello.c          (any .c, .cc, .cpp, .cxx and headers; vendored code is fine)
 ```
 
 ```json
-{ "id": "me/my-mod", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js",
-  "permissions": ["native"], "native": { "entry": "hello.c", "std": "c17" } }
+{ "id": "me/my-mod", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.ts",
+  "permissions": ["native"], "requires": ["native.call"], "native": { "entry": "hello.c", "std": "c17" } }
 ```
 
 - `native.entry`: the source that holds `LSN_MOD_MAIN`. Every C and C++ source of `native/` is compiled.
@@ -75,7 +75,7 @@ LSN_MOD_MAIN(api, self) {
 }
 ```
 
-```js
+```ts
 import { call } from "longshot/native";
 call("add", [2, 3]);   // 5
 ```
@@ -101,7 +101,7 @@ each one's rules. The ones that matter most:
   arguments, 8 arrays deep, 256 KB of result).
 - A mod that depends on yours calls your functions as `call("me/my-mod:add", [...])`.
 - Storage (1.1): `storage_get(self, scope, key, out, cap, &need)` and `storage_set(self, scope, key, json)` read and write
-  your mod's [storage](scripting.md) as JSON text, in the scope `LSN_STORAGE_GLOBAL`, `LSN_STORAGE_PROFILE` or
+  your mod's [storage](storage.md) as JSON text, in the scope `LSN_STORAGE_GLOBAL`, `LSN_STORAGE_PROFILE` or
   `LSN_STORAGE_SAVE`. It is the same data your script's `longshot/storage` has, with the same quotas, and it needs
   `"storage"` in your permissions (`LSN_E_DENIED` without). A key is 1 to 256 bytes; a value any JSON of at most 1 MiB;
   `NULL` or `"null"` takes the key out. `LSN_E_LIMIT` past a quota (nothing changed) or for a buffer too small (`need`

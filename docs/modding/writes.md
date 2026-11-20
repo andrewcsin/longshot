@@ -1,7 +1,8 @@
 # Writes: changing the game from a script
 
-A script mod with the permission `state.write` can change the game's flags (`flags.set` of `longshot/game`) and two of
-Link's values, his life and his rupees (`player.set` of `longshot/player`). This page says what is allowed, why some flags are refused, and what a write means for the player's save.
+A script mod with the permission `state.write` can change the game's flags (`flags.set` of `longshot/game`), two of
+Link's values, his life and his rupees (`player.set` of `longshot/player`), and where he stands (`player.setPosition`).
+This page says what is allowed, why some flags are refused, and what a write means for the player's save.
 The tables themselves are in [the reference's Writes](reference.md#writes), generated from the same schema the game
 and the fake game apply, so the three never disagree. The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec)'s 9.3 ("Writes check type
@@ -19,7 +20,7 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 | `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
 | `player.setPosition(position)` (`longshot/player`) | where Link stands in his map: his character controller is asked to go there at his next update, as the Debug tab's Mark and Return move him | metres, finite, within 1,000 km of the origin |
 
-Both return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
+All three return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
 written (see [When](#when-a-write-lands)). A rule a write breaks whenever it is asked (the deny list, a kind no mod
 writes, a value out of range) throws instead.
 
@@ -41,10 +42,13 @@ not have is an `ArgumentError`.
 a medium risk (the spec's 12.4). Ask for it in `mod.json` beside `state.read`:
 
 ```json
-"permissions": ["state.read", "state.write"]
+"permissions": ["state.read", "state.write"],
+"multiplayer": "all"
 ```
 
-Without it every write throws `PermissionError`, before anything else is looked at.
+Without it every write throws `PermissionError`, before anything else is looked at. A mod that changes the game is not
+`"local"` (the default `multiplayer`): say `"all"` or `"host"`, or the manifest is refused
+([manifest.md](manifest.md)).
 
 ## When a write lands
 
@@ -94,7 +98,7 @@ is refused too. The full text is in [the reference](reference.md#flags-no-mod-wr
 | `Sequence_IsChildhood` | Link's age. The game changes it only together with a map change that loads the other age's Link and map; written alone it leaves the wrong Link in the map, and a save that loads him there. Longshot's own Debug tab writes it only with that map change |
 | `Sequence_IsLoadingBanc` | Whether a map is loading. The game's loader owns it, and Longshot's teleport and `game.state()` read it to keep out of a load |
 | `MapIconDeactivateByAreaActor` | A saved switch that hides the minimap in certain areas. Set anywhere else, the minimap stays hidden in that save for good (the bug the Debug tab's teleport works around) |
-| `PlayerStatus.MaxLife` | Link's heart containers. Hearts are progress: the game gives one with a Heart Container or a fourth Piece of Heart, with the pieces held beside them, and a heart written alone leaves the two out of step for the rest of the save. Giving hearts waits for `items.grant` (M7, piece 3) |
+| `PlayerStatus.MaxLife` | Link's heart containers. Hearts are progress: the game gives one with a Heart Container or a fourth Piece of Heart, with the pieces held beside them, and a heart written alone leaves the two out of step for the rest of the save. No mod gives hearts yet ([items](items.md) leaves them out) |
 | `OptionData.VoiceLanguage` | The Voice Language option, which Longshot follows to load the matching voices: a mod would change it under the player's choice |
 
 Every other switch and counter can be written. That includes progress (a song learned, a chest opened, a boss
@@ -119,8 +123,8 @@ undo:
 
 - turning the mod off, or removing it, does **not** take back what it wrote;
 - reloading a save made **before** the write gives the game back as it was;
-- the save's format does not change (a mod cannot add flags: that is the spec's `save.flags`, which does not exist yet),
-  so a save a mod wrote to stays loadable by the unmodded game.
+- the save's format does not change (a mod's own flags are its [save flags](storage.md#save-flags), kept beside the
+  game's save, never in it), so a save a mod wrote to stays loadable by the unmodded game.
 
 A debug mod (infinite rupees, full health) is therefore best played on a save you do not mind. The spec's profiles
 (9.6: a mod that changes progression playing in a profile of its own, so the player's saves are never opened) are not
@@ -159,7 +163,7 @@ error each one gets.
 | Link's position as a flag | Not a flag: `player.setPosition` moves him through his character controller's own method, as the Debug tab's Mark and Return do, within his map (a change of map is the game's own event's) |
 | Link's velocity | Read (`player.state().velocity`, his controller's), not written |
 | The wallet | Read (`player.state().maxRupees`), not written; the rupee range stays 999 |
-| Heart containers | Progress the game gives with its items: `items.grant` (M7, piece 3) |
+| Heart containers | Progress the game gives with its items; [items](items.md) leaves hearts out for now |
 | Options, floats, texts and other kinds of flag | Their meanings are not known well enough to check a value; refused with `WriteRefusedError` (`reason` `"kind"`) |
 
 ## Not yet checked in the game

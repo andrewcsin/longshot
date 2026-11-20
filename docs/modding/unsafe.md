@@ -22,17 +22,18 @@ one of these:
 | `memory.write` | Can change the running game's memory directly. Full access to the running game: only for mods you trust | unsafe |
 | `hooks.unsafe` | Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust | unsafe |
 | `romfs.read` | Can read the game's own files on this PC (never with the network) | high |
+| `native` | Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust | unsafe ([native mods](native.md)) |
 
 What that means, plainly:
 
 - **It can crash the game or damage a save.** Longshot checks every address and every write against the game's memory map,
   so a mistake is refused rather than a crash, but a mod that writes the wrong value in the right place can break your
-  game. Keep a copy of your saves, or use a profile.
+  game. Keep a copy of your saves.
 - **Your game data stays on your PC.** A mod that reads the game's memory or files (`memory.read`, `romfs.read`) cannot
   also hold the network or a co-op room (`net:...`, `net.lan`, `session`): the game refuses such a mod before it loads.
-- **The process sandbox is what bounds it**, where the game runs confined (on Linux, while a script mod is on, in the
-  builds that have it: [the spec's 12.2](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec)): its
-  own folders, and no network of its own. Without it, an unsafe mod can do what the game can.
+- **The process sandbox is what bounds it**, where the game runs confined (while a script mod is on: Landlock and
+  seccomp on Linux, an AppContainer on Windows; [the sandbox](../dev/reference/sandbox.md)): its own folders, and no
+  network of its own. Without it, an unsafe mod can do what the game can.
 
 A mod with **its own hook sites** (a `sites.toml` in its folder) changes the game's code, like an ExeFS patch:
 
@@ -131,7 +132,9 @@ where the player's build is listed, the signature must find that function, and w
 times, the listed one is taken. Found nowhere, or several times and not settled, and **the whole mod is left out**:
 "not available for your game version". So one release works on game versions you never saw, and never hooks a guess.
 `python -I nx2/mod_sites.py <your mod folder>` checks the table without a build, and finds each site in the game image an
-earlier build left on your PC (it reads your dump's image there and sends nothing anywhere).
+earlier build left on your PC (it reads your dump's image there and sends nothing anywhere). After a game update,
+`longshot-mod sites port --to <image>` finds your sites again in the new build's image and says which need a person
+([tools.md](tools.md)).
 
 **What a table may hold** is what the repository's tables hold: names, offsets and a few instruction words, most with
 their operands masked. Never more of the game's code than the signature needs, nor any other bytes of your dump.
@@ -210,6 +213,5 @@ The examples: [memory-viewer](../../modapi/examples/memory-viewer) (a window tha
 | The fake game | `modapi/packages/mod-tools/lib/fake-unsafe.js` |
 | The checks | `tests/test_mod_sites.py`, `tests/test_modrt.py` (`check_unsafe`), the examples' tests |
 
-Not built yet: `longshot-mod sites port --from <build> --to <build>` (re-finding a mod's sites in a newer build and naming
-the ones that need a person), a packaged mod's `sites.toml`, placing mods' new code so two mods do not claim the same free
+Not built yet: a packaged mod's `sites.toml` (the build takes a folder mod's), placing mods' new code so two mods do not claim the same free
 space (the plan's M11 piece 4, not designed), and several listeners a site.

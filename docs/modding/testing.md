@@ -6,7 +6,7 @@ A mod's tests are one file format, run in two places:
 |---|---|---|
 | Command | `longshot-mod test` | `longshot-mod test --game <game folder>` |
 | What runs it | Node, with the fake game (`@longshot/mod-tools`) | Longshot itself, in its test mode |
-| Needs | Node 22, no game, no dump | the game, a save, a few minutes |
+| Needs | Node (22 or later), no game, no dump | the game, a save, a few minutes |
 | `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
 | Good for | every change, in seconds | confirming the mod does what it should in the game |
 
@@ -16,7 +16,7 @@ and runs only there.
 
 ## A test file
 
-Tests live in `test/*.test.ts` (or `.js`). The default export maps each test's name to a function, or to an object with
+Tests live in `test/*.test.ts` (or `.mts`, `.js`, `.mjs`). The default export maps each test's name to a function, or to an object with
 options:
 
 ```ts
@@ -111,7 +111,7 @@ In its test mode the game:
 - loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md), granted what its
   manifest lists, with a mod list of the run's own (`modcache/mod-tests/mods.json`: your own `mods.json` is not touched);
 - loads your newest save, as Skip title screen does, and waits until Link is in play;
-- runs each test file of `test/` (`*.test.ts`, or `.js`), as it is, in a script runtime of the runner's own,
+- runs each test file of `test/` (`*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`), as it is, in a script runtime of the runner's own,
   beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs;
 - writes `logs/mod-tests/results.json` and `logs/mod-tests/junit.xml` in the game folder, and quits: exit code 0 when
   every test passed, 1 when one failed, 2 when the run did not finish (`HOS_MOD_TESTS_TIMEOUT`, 3600 s).

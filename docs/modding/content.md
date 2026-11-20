@@ -8,15 +8,15 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 [docs/dev/reference/content.md](../dev/reference/content.md). The example is
 [seven-rupee](../../modapi/examples/seven-rupee).
 
-> **Preview.** Built from reading the game's files; not yet played with. [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's files; in the game so far only through the feature tests ([game tests](../dev/game-tests.md)). [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## In short
 
-A new rupee worth seven, and a pot of the mod's own that drops it, declared by the mod's content module (`content.js`,
-named by `mod.json`'s `"content"`), which runs once while the game starts:
+A new rupee worth seven, and a pot of the mod's own that drops it, declared by the mod's content module
+(`src/content.ts`, named by `mod.json`'s `"content"`), which runs once while the game starts:
 
-```js
+```ts
 import { actor, item, place } from "longshot/content";
 
 const rupee = item({                        // a copy of the blue rupee, worth seven green ones
@@ -37,7 +37,7 @@ is [seven-rupee](../../modapi/examples/seven-rupee).
 
 ```json
 {
-  "id": "mooki/seven-rupee",
+  "id": "local/seven-rupee",
   "runtime": "js",
   "content": "src/content.ts",
   "entry": "src/main.ts",
@@ -85,7 +85,7 @@ the same at every start, on every PC: a save keeps them, and a placement's check
 
 Each declaration returns its game name, to use in the next: an item placed by a pot's `Drop__DropActor`, a model given to
 an actor. The runtime takes your ids too: `items.grant(":Rupee7")` (`:` and an id: your own mod's), or
-`items.grant("mooki/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same. A flag is
+`items.grant("local/seven-rupee:Rupee7")` from another mod; `items.held` and `actors.list({ type })` the same. A flag is
 named by its game name only (`game.flags` and `flagChanged` do not take `:id` yet).
 
 ## Actors
@@ -205,10 +205,16 @@ const lantern = model({ id: "Lantern", file: "models/lantern.bfres.zs", textures
 actor({ id: "Lamp", from: "Obj_Lamp", model: lantern });
 ```
 
-A model is **your own** `.bfres.zs` file (made with the community's model tools; Longshot does not make models), served as
-`Model/<its name>.<its name>.bfres.zs`. Its textures are your own `.bntx.zs` files, served as `Tex/<file name>`: each file
-is named `<your word>_<name>.bntx.zs`, so it can be no game texture's, and your model's materials must name them so. Only
-your own files ship: never a file of the game, or one made from it.
+A model is **your own** `.bfres.zs` file, served as `Model/<its name>.<its name>.bfres.zs`. Its textures are your own
+`.bntx.zs` files (at most 64), served as `Tex/<file name>`: each file is named `<your word>_<name>.bntx.zs`, so it can be
+no game texture's, and your model's materials must name them so. Only your own files ship: never a file of the game, or
+one made from it.
+
+**No tool makes these files yet.** The game's models are BFRES version 10.4, and its textures are BNTX files laid out
+for the Switch 2, whose texture tiling differs from the Switch's. The community's model and texture tools are made for
+the Switch's games: none is known to write these versions, and a Switch texture would come out scrambled here. Longshot
+makes no models either. Until a tool can, `content.model` is only for files you can write yourself, and no mod's model
+has been run in the game yet.
 
 ## Placements
 
@@ -263,6 +269,7 @@ code and data can then name it as one of theirs, and your entry reads and writes
 
 ```ts
 import { flags, flagChanged } from "longshot/game";
+import log from "longshot/log";
 
 const OPENED = "M37444242.ChestOpened";   // (content.flag's result: your word and the id)
 flagChanged.on((e) => log.info(`opened: ${e.value}`), { flag: OPENED });
@@ -301,7 +308,8 @@ network permissions (a multiworld client naming items).
 import { read } from "longshot/content";
 
 const row = await read.row("ActorInfo", "Enemy_Octorok");               // { CalcRadius: 80, ModelProjectName: ..., __RowId }
-const life = (await read.row("GameActorInfo", "Enemy_Octorok"))?.Life;  // null: no such row
+const info = await read.row("GameActorInfo", "Enemy_Octorok");          // null: no such row
+const life = info && typeof info === "object" && "Life" in info ? info.Life : null;    // (a row is a Value: narrow it)
 const name = await read.actorName("Enemy_Octorok");                     // "Octorok", in the game's language
 const mine = await read.actorName(":Rupee7");                           // your own item, by its id
 const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", { language: "fr" });

@@ -6,22 +6,27 @@ The module is `longshot/worker`. The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 7.4.
 
 ```ts
-// main.ts: the mod
+// src/main.ts: the mod
 import { start } from "longshot/worker";
 import log from "longshot/log";
 
 const gen = start("src/generate.ts");
-gen.message.on((m) => log.info(`placed ${m.placements.length} items`));
+gen.message.on((m) => {
+  const { placements } = m as { placements: number[] };   // a Value: say its shape
+  log.info(`placed ${placements.length} items`);
+});
 gen.error.on((e) => log.warn(`the generator failed: ${e.message}`));
 gen.post({ seed: 1234 });
 ```
 
 ```ts
-// generate.ts: the worker
+// src/generate.ts: the worker
 import { parent } from "longshot/worker";
+import { shuffle } from "./shuffle.js";   // the mod's own src/shuffle.ts, imported as .js
 
 parent.message.on((m) => {
-  const placements = shuffle(m.seed);   // seconds of work, off the game's threads
+  const { seed } = m as { seed: number };
+  const placements = shuffle(seed);       // seconds of work, off the game's threads
   parent.post({ placements });
 });
 ```
@@ -32,9 +37,10 @@ parent.message.on((m) => {
   the mod's 64 MB.
 - **No game API.** A worker imports `longshot` (the version, `has()`, the error classes), `longshot/log` and
   `longshot/worker`, and the mod's own files; importing anything else (`longshot/game`, `longshot/ui`, another mod's
-  `mod:` exports) is refused, and the worker does not start. So it cannot race the game. `longshot/mods` and
-  `longshot/net` throw `ContextError` in a worker: its mod does that.
-- **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. While they wait, they count
+  `mod:` exports) is refused, and the worker does not start. So it cannot race the game. `longshot/mods`,
+  `longshot/net` and `longshot/ipc` throw `ContextError` in a worker: its mod does that. A worker starts no workers.
+- **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. A message is a `Value`:
+  say its shape in TypeScript (`m as { seed: number }`), or check it. While they wait, they count
   against the mod's heap. A worker's message reaches its
   mod at the next serial phase of the frame (after `update`); a mod's message reaches its worker at the worker's next turn.
 - **Turns.** A worker runs its entry module, then one message at a time. One message's handling may take 10 seconds; the
@@ -57,9 +63,9 @@ parent.message.on((m) => {
 
 ## Starting and stopping
 
-- `start(path)` takes a module of the mod's own folder, by its path there (`"src/generate.ts"` or
-  `"./generate.ts"`): a `.ts`, `.tsx` or `.mts` file, which the game compiles as it loads it, or a `.js` or `.mjs`
-  one.
+- `start(path)` takes a module of the mod's own folder, by its path from the folder (where `mod.json` is), not from the
+  calling file: `"src/generate.ts"`, or the same as `"./src/generate.ts"`. It is a `.ts`, `.tsx` or `.mts` file, which
+  the game compiles as it loads it, or a `.js` or `.mjs` one. No `..`, no `\`, no absolute path: `ArgumentError`.
 - `terminate()` stops a worker at once; what it had not handled is dropped. A stopped mod's workers are stopped with it.
 - The same `Worker` object posts (`post`), and hears `message` and `error`.
 

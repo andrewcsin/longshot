@@ -17,7 +17,9 @@ spawned.on((e) => log.info(`an Octorok: ${e.key}`), { type: "Enemy_Octorok" }); 
 died.on((e) => log.info(`${e.type} defeated`));
 ```
 
-The [enemy-hud](../../modapi/examples/enemy-hud) example lists the enemies around Link with their health on the HUD.
+The [enemy-hud](../../modapi/examples/enemy-hud) example lists the enemies around Link with their health on the HUD. A
+label over an actor is `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)): it follows the actor each
+frame and hides behind walls.
 
 ## What an actor is here
 
@@ -195,7 +197,8 @@ that from outside the game's events was not shown safe.
 
 ## Spawning
 
-`spawn({ type, position, rotation? })` makes an actor appear, under the permission `actors.spawn` (apart from
+`spawn({ type, position, rotation? })` makes an actor appear, under the permission `actors.spawn` ("Can make
+characters, enemies and things appear in your game, and take away the ones it made", high risk; apart from
 `actors.write`: a mod that only heals or moves actors cannot add them). It asks the game's own create for the actor's
 type (the game's name of its actor file, `Enemy_Octorok`; or the mod's own actor, `:id`) at the place, as the game's
 events ask for one. The game loads the actor over the next frames; once it is made it is taken into the map at that place,
@@ -216,17 +219,22 @@ if (at) {
 ```
 
 It settles with **null** when the game makes nothing: no actor of that type, the game gave the request up, nothing made
-in 20 seconds, play stopped first (a map change, a load, the title screen), or the call came outside play. Spawning
+in 20 seconds, play stopped first (a map change, a load, the title screen), or the call came outside play. It is null
+too for an actor the game made but never updated where the list sees it (removed again after 120 frames). Spawning
 happens in play only: while a menu, a pause or an event holds the game, the request waits (at most those 20 seconds).
+
+`spawn` throws ArgumentError at the call for a `type` that is not 1 to 63 letters, digits and `_` (or a `:id` the mod's
+content lacks), a position not finite or beyond 1,000 km on an axis, or an angle not finite or beyond 3,600 degrees.
 
 What a mod spawned is **its own**. `remove(key)` takes it away again (the game's own delete, at Link's next update in
 play; `removed` tells when it is gone) and answers false for an actor of the game's or of another mod, and for one gone
 already. Everything a mod spawned goes when it **stops or reloads**; the game takes spawned actors with their **map**, as it
 takes its own, and by its own rules (an enemy defeated is gone, and its key with it).
 
-Limits: a mod has at most **16** actors spawned or waiting at once and calls `spawn` at most **8** times a second
+Limits: a mod has at most **16** actors spawned or waiting at once and calls `spawn` at most **8** times in 60 frames
 (LimitError past either); all mods together, 64. A mod with `actors.spawn` changes the world every player shares, so its
-manifest cannot say `"multiplayer": "local"`. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
+manifest must say `"multiplayer": "all"` or `"host"` ([the manifest](manifest.md)): `"local"`, the default, is
+refused. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
 `actors.spawn`): there an actor one player makes has to exist in every member's game, and spawning becomes a
 shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
 
@@ -264,7 +272,8 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
 ```
 
 - **The bone** is a name of the parent's model, as the game's data names its bones (1 to 63 printable ASCII
-  characters, no space). A name the model lacks leaves the child where it was: nothing tells the mod.
+  characters, no space). A name the model lacks leaves the child where it was: nothing tells the mod. `offset` is
+  within 1,000 m on each axis and `rotation`'s angles within 3,600 degrees (ArgumentError past either).
 - **The child** must be an actor the mod may write: **never Link** (ArgumentError: his place is the game's and
   `player.setPosition`'s), never the parent itself (ArgumentError). The **parent** can be any actor, Link too.
 - **Arbitration**: an actor the game holds already (one being carried, equipped, or bound by its own behaviour) is not
@@ -273,7 +282,7 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
 - **It ends** with `detach(child)` (true when it was this mod's; the game's clear, at the child's next update), when
   either actor **dies** or **goes** (a map change takes both), when the **game binds the child** itself (its bind stands;
   `attached()` turns false), and when the mod **stops or reloads**. `attached(child)` is true while this mod's
-  attachment stands.
+  attachment stands (it needs only `actors.read`).
 - **When**: in play only. Outside play, or for an actor that is gone or has no model bind, nothing is done and
   `attach` returns false.
 - **Limits**: a mod has at most **16** actors attached at once, all mods together **64** (LimitError past either). In a
@@ -332,6 +341,7 @@ mod's new actors by `content.actor`'s `scripts`, or to any of the game's types w
 
 ```ts
 import { attach, component } from "longshot/behaviour";
+import log from "longshot/log";
 
 const glow = component("mymod.Glow", {
   state: () => ({ hits: 0 }),
@@ -379,6 +389,4 @@ only one that never returns, after 2 s, as any callback); in the game each call 
 - **Removing an actor the mod did not spawn**: not offered.
 - **Bombs**: the fuse's time left: [Lifting and throwing](#lifting-and-throwing).
 - **Who lifted something**, an actor's behaviour tree's state, target and alertness: [What an actor reads](#what-an-actor-reads).
-- **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it
-  each frame, drawn over the picture; depth-tested ones (hidden behind a wall) come with the world layer (the spec's 10.2).
 - **Who dealt a hit** (`damaged`'s attacker): only its kind is read (`sourceKind`).

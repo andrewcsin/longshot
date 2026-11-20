@@ -269,10 +269,10 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
   tie. With none, the status is its own: the place and the hearts (the player's Status text).
 - **What a mod sets**: `details` and `state` (the two lines, which replace the player's lines while its slot shows),
   `smallImage` (an art asset's key of the Discord application, or an `https://` link) and `smallText`, and
-  `startTimestamp` (whole Unix seconds: the time Discord counts from, a split's start; else the game's start). The large
-  picture, its text and the application stay the player's: they say which game and which build this is, so a mod never
-  passes for another game or hides the version a bug report needs, and the application is the player's choice. Any other
-  field, or a field of the wrong type, is `ArgumentError`.
+  `startTimestamp` (whole Unix seconds, years 2001 to 2286: the time Discord counts from, a split's start; else the
+  game's start). The large picture, its text and the application stay the player's: they say which game and which
+  build this is, so a mod never passes for another game or hides the version a bug report needs, and the application
+  is the player's choice. Any other field, or a field of the wrong type, is `ArgumentError`.
 - **Discord's rules**: a line cut to 128 bytes at a whole letter and left out under 2 bytes, as the status's own; a
   small picture that is not a key or a link is `ArgumentError`.
 - **The rate.** One send queue for everything, as before: a change at once, never sooner than 15 s after the last send.

@@ -95,6 +95,8 @@ does nothing. Release sounds you are done with (a level's music, say), or the li
 | Sounds a mod holds (loaded, not released) | 64 | `load()` throws `LimitError` |
 | Voices a mod plays at once (or waiting for their sound) | 32 | `play()` throws `LimitError` |
 | Voices of every mod together | 128 | `play()` throws `LimitError` |
+| Sounds of every mod together | 512 | `load()` throws `LimitError` |
+| Mods using `longshot/audio` at once | 64 | `load()` throws `LimitError` |
 | Decoded sound a mod holds | 32 MB (16-bit samples: about 3 minutes of stereo at 48 kHz) | the sound past it is `failed` |
 | One file | 16 MB | the sound is `failed` |
 | Files waiting to be decoded, every mod's together | 64 | `load()` throws `LimitError`: load it a little later |

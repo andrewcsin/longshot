@@ -3,8 +3,8 @@
 [namespace]
 name = "log"
 since = "0.1"
-doc = """The mod's log. Lines go to the game's log under the mod's id, to the Mods tab, and in dev mode back to \
-`longshot-mod dev`. Each part is shown as text (strings as they are, other values as the runtime prints them) and \
+doc = """The mod's log. Lines go to the game's log under the mod's id and to the Mods tab; `longshot-mod dev` prints \
+the ones that name its mod. Each part is shown as text (strings as they are, other values as the runtime prints them) and \
 the parts are joined with spaces. It never throws for being called too often: past 100 lines a second a mod's lines \
 are dropped and counted, and once the second has passed the log says how many (spec 12.6)."""
 
@@ -37,5 +37,6 @@ name = "error"
 since = "0.1"
 permission = "none"
 contexts = ["mod", "worker", "content"]
-doc = "Something went wrong in the mod. It does not stop the mod: a thrown exception does that (spec 7.5)."
+doc = """Something went wrong in the mod. It does not stop the mod, and neither does one exception it throws: three \
+faults in a minute do (spec 7.5)."""
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]

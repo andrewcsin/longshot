@@ -221,8 +221,8 @@ The game never runs a model and never fetches anything for a recipe. A recipe is
 
 ## How it works
 
-For Longshot's developers: [design.md, section 15](../dev/reference/architecture.md#texture-packs-replace-at-upload) has the renderer's
-rules, `host/texture_packs.c` the pack's side (`host/ktx2_decode.c` its KTX2 images) and `nx2/texture_index.py` the
+For Longshot's developers: [the architecture's Texture packs replace at upload](../dev/reference/architecture.md#texture-packs-replace-at-upload)
+has the renderer's rules, `host/texture_packs.c` the pack's side (`host/ktx2_decode.c` its KTX2 images) and `nx2/texture_index.py` the
 index; recipes are `host/modapi/recipes.c` over the renderer's list in `gpu/vk/mod_gfx.h`, an upscale recipe's job and its
 results `host/texture_packs.c`, its pictures decoded by `gpu/vk/texture_decode.cpp` (`tests/test_gfx_world.py`,
 `tests/test_texture_packs_host.py`, `tests/test_texture_decode.py`)

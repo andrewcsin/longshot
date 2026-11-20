@@ -8,9 +8,9 @@ This page is for mod authors. It covers every field, the version and dependency 
 loads, with worked examples. How to pack a mod into a `.lsmod` file, and every reason an archive can be refused, is in
 [packages.md](packages.md).
 
-> **Where this stands.** The reader and the resolver described here are in Longshot's source (`host/mod_manifest.c`,
-> `host/mod_resolve.c`). The game does not load script mods yet: the loader that calls them is the next step of the
-> Modding API. The rules on this page are the ones that loader and the launcher will apply.
+> **Where this stands.** The reader and the resolver described here are Longshot's own (`host/mod_manifest.c`,
+> `host/mod_resolve.c`), and the game's loader applies them at every start and whenever the mod list changes. The
+> launcher applies the same rules with its own resolver ([below](#for-the-launcher-one-set-of-rules-two-implementations)).
 
 - [Three examples](#three-examples)
 - [Every field](#every-field)
@@ -45,7 +45,7 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
   "name": "Heart Tracker",
   "version": "1.2.0",
   "license": "MIT",
-  "api": "0.3",
+  "api": "0.1",
   "runtime": "js",
   "entry": "main.js",
   "permissions": ["state.read", "ui.hud", "ui.settings", "storage"],
@@ -64,7 +64,7 @@ old HUD mod, and needs Longshot 0.9 or newer:
   "name": "Item Randomizer",
   "version": "0.4.1",
   "license": "GPL-3.0-or-later",
-  "api": "0.3",
+  "api": "0.1",
   "runtime": "js",
   "entry": "src/main.ts",
   "permissions": ["state.read", "items.read", "items.grant", "ui.hud"],
@@ -209,12 +209,13 @@ Permission names are the API's, listed with what the player is told in the permi
 | `state.read`, `actors.read`, `items.read`, `input.read`, `content.read` | read what happens in the game |
 | `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
 | `session` | messages with players in your room |
-| `state.write`, `actors.write`, `actors.spawn`, `items.grant`, `input.write`, `camera.write`, `gfx.shader` | change the game |
+| `state.write`, `actors.write`, `actors.spawn`, `items.grant`, `input.write`, `camera.write`, `gfx.shader`, `content.add` | change the game |
 | `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). Scheme `wss` or `https` only: `ws:` and `http:` are refused. A lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |
 | `native` | its own C or C++ in `native/`, compiled by the player's build, runs as the player: full access to the PC, **unsafe** ([Native source mods](native.md)) |
+| `mods.inspect`, `mods.control`, `ipc` | [system mods only](system-mods.md#system-only-permissions): a manifest may name them, and the loader keeps every other mod that does off |
 
 An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
 

@@ -49,7 +49,8 @@ view.release();                               // the game's camera is back at it
 - `setTarget` refuses a point on the eye (less than a centimetre away) and `setPosition` an eye on the target; both refuse
   a point more than 100 km from the world's origin; `setFov` takes 5 to 140 degrees. The handle's
   setters after a release throw `StaleHandleError`.
-- With no gameplay camera (the title screen, a load) `override` is a `ContextError`.
+- With no gameplay camera (the title screen, a load) `override` is a `ContextError`, as is a second `override` from a
+  mod that holds one already.
 
 Steer it with your own input: an exclusive `input.pad.intercept` that reads the sticks and cancels the draft keeps the
 controller from Link while you fly ([input.md](input.md)), and a `pointer.capture()` gives the mouse while you hold the

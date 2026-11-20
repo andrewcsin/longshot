@@ -1,5 +1,5 @@
 // Item Tracker's tests, against the fake game. The placement ids and map names are made up; item names are the game's
-// own actor names, as docs/items.md lists them.
+// own actor names, as docs/dev/reference/items.md lists them.
 
 const lines = (game, level = "info") => game.logs.filter((l) => l.level === level).map((l) => l.text);
 const CHEST = "00a1b2c3d4e5f607";

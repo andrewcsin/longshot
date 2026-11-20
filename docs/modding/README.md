@@ -7,7 +7,7 @@ Two kinds of mod, at two stages:
 
 | Kind | State | Read |
 |---|---|---|
-| **File mods**: folders whose `romfs` replaces or adds the game's files (textures, models, text, sounds) | Work today | [Using mods](../using-mods.md) (players), [the file contract](../mods.md) (authors) |
+| **File mods**: folders whose `romfs` replaces or adds the game's files (textures, models, text, sounds) | Work today | [Using mods](../user/using-mods.md) (players), [the file contract](../dev/reference/mods.md) (authors) |
 | **Texture packs**: your own PNG images named for the game's textures, swapped in by the renderer at any resolution (no RomFS file changes) | Preview: read and replaced, not yet confirmed in a game run for every texture | [Texture packs](textures.md) |
 | **Script mods**: JavaScript or TypeScript that reads the game and reacts to it, through the `longshot` API and with the player's permission | Preview: the API, its types and a fake game to test against; the game runs them (not yet played with) | [The author's guide](scripting.md) |
 
@@ -47,7 +47,7 @@ For script mod authors:
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is
 generated from it, and where the next namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the
-renderer: the ops, the events, the caps, the elements and their props, and how mods fill each other's slots. [The hook sites](../hooks.md) are how the engine (and, later, a
+renderer: the ops, the events, the caps, the elements and their props, and how mods fill each other's slots. [The hook sites](../dev/reference/hooks.md) are how the engine (and, later, a
 mod) hooks a place in the game's code: the site tables per game build, the forms, inline data rules, and how to add a
 site. The design is the wiki's
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), and the order of work its

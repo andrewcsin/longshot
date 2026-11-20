@@ -1,4 +1,4 @@
-/* The controller between the player and the game, for mods (host/game/pad.c; docs/input.md): what the player holds each
+/* The controller between the player and the game, for mods (host/game/pad.c; docs/dev/reference/mods-input.md): what the player holds each
    time the game reads the controller (host/nn_hid.c npad_states), and what the game is to read instead or as well: a
    replacement (the mods' filters, input.pad.intercept), buttons kept from it (an action's `consume`) and buttons held for
    it until a time (input.press). host/modapi/input.c sets these at the acquire phase; nn_hid.c applies them at every read,

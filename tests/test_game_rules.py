@@ -1,4 +1,4 @@
-"""The mods' damage rules on the game's side, without a game (host/game/rules.c; docs/actors.md, docs/modding/rules.md).
+"""The mods' damage rules on the game's side, without a game (host/game/rules.c; docs/dev/reference/actors.md, docs/modding/rules.md).
 
 Source checks: the inline site rules.lifeHit (game/<build>/sites.toml) is where the Debug tab's Damage taken is
 (f_804bd8c0, before its first compare-and-swap; the other two only add to a life), reads the table host/game/sites.def's

@@ -133,5 +133,5 @@ folder> --romfs <romfs>` reports how many uploads the index knows and whether th
 
 ## How it works
 
-For Longshot's developers: [design.md, section 15](../design.md#15-texture-packs-replace-at-upload) has the renderer's
+For Longshot's developers: [design.md, section 15](../dev/reference/architecture.md#texture-packs-replace-at-upload) has the renderer's
 rules, `host/texture_packs.c` the pack's side and `nx2/texture_index.py` the index.

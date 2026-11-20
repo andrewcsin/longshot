@@ -22,4 +22,4 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-t
 ```
 
 In the game, the rules apply where the game writes an actor's life; the source's kind (`sourceKind`) is read from the
-game but not yet confirmed by a run ([docs/actors.md](../../../docs/actors.md)).
+game but not yet confirmed by a run ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)).

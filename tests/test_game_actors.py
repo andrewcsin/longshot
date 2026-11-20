@@ -1,4 +1,4 @@
-"""The actor service, without a game (host/game/actors.c; what the game gives and how sure it is: docs/actors.md).
+"""The actor service, without a game (host/game/actors.c; what the game gives and how sure it is: docs/dev/reference/actors.md).
 
 Source checks: the site actors.update (game/<build>/sites.toml) is GameActor's method's entry with the actor in x0, an
 event the host gives a flag and a slot (host/game/sites.def's HOS_SITE line), which only game_actors_watch turns on; and

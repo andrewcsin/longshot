@@ -1,5 +1,5 @@
 /* The module longshot/actors (modapi/schema/actors.toml): the game's live actors through the actor service
-   (host/game/actors.h). What the game gives, and how sure each part is: docs/actors.md.
+   (host/game/actors.h). What the game gives, and how sure each part is: docs/dev/reference/actors.md.
 
    While a running mod holds actors.read, the service watches (its site on) and is polled at the acquire phase after the
    items' events (loader.c, modrt_actors_frame): what it reports fires actors.removed, actors.spawned and actors.died, in

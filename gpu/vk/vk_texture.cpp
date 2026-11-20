@@ -2044,7 +2044,7 @@ uint64_t pack_frame_bytes = 0;           // (pack_mu: put on the GPU this frame)
 texture_pack::Counts pack_counts;
 int64_t pack_ns = 0, pack_attached = 0, pack_dropped = 0;
 
-/// The pack's decode thread (lsmod-texdec: the mod system's threads are named lsmod-*, docs/parity-gates.md): the host
+/// The pack's decode thread (lsmod-texdec: the mod system's threads are named lsmod-*, docs/dev/reference/parity-gates.md): the host
 /// decodes each queued image, one at a time
 void pack_decode_thread() {
     SetThreadDescription(GetCurrentThread(), L"lsmod-texdec");

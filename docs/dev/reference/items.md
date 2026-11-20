@@ -1,7 +1,7 @@
 # Items: the game's item path, and the item service
 
 How an item reaches Link in this game, what Longshot can see of it and how, and what the item service built on that
-does. For contributors; mod authors want [the items guide](modding/items.md). This page is spike S2 of the
+does. For contributors; mod authors want [the items guide](../../modding/items.md). This page is spike S2 of the
 [Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan) (the spec's open question 4,
 "how much of the item-give path can be found"), and the code is `host/game/items.c` (the service),
 `host/modapi/items.c` (the `items` namespace) and three sites in `game/<build>/sites.toml`.

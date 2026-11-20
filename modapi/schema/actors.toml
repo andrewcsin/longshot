@@ -1,5 +1,5 @@
 # The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (host/game/actors.h;
-# host/modapi/actors.c). What the game gives and how sure each part is: docs/actors.md. Writes (actors.write: spawning,
+# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: spawning,
 # life, position) come later: no point where a mod's write to an actor is safe was found yet.
 
 [namespace]
@@ -48,7 +48,7 @@ order = 5
 payload = "ActorEvent"
 filter = "ActorFilter"
 doc = """An actor is gone: the game deleted it, or stopped updating it for three frames in a row that updated others \
-(an actor frozen out of range is removed, and appears again with a new handle when it moves again: docs/actors.md). \
+(an actor frozen out of range is removed, and appears again with a new handle when it moves again: docs/dev/reference/actors.md). \
 Before `spawned` in a frame."""
 
 [[event]]

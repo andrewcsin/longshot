@@ -73,7 +73,7 @@ MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-
                "-DMINIZ_NO_TIME"]
 # (QuickJS-ng 0.18.0, third_party/quickjs-ng: the script runtime of script mods, host/modapi/. Its four sources, with the
 # definitions upstream's CMakeLists.txt gives them; Windows adds WIN32_LEAN_AND_MEAN and _WIN32_WINNT=0x0601 there too.
-# Always compiled: with no script mod on, nothing of it runs (docs/parity-gates.md, gate 5))
+# Always compiled: with no script mod on, nothing of it runs (docs/dev/reference/parity-gates.md, gate 5))
 QUICKJS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "quickjs-ng"))
 QUICKJS_SOURCES = ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")
 QUICKJS_FLAGS = ["-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char"]

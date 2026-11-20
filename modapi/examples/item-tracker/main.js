@@ -10,7 +10,7 @@ import { state, update } from "longshot/game";
 import { checked, granted, held } from "longshot/items";
 import log from "longshot/log";
 
-// Items to report at the start, by the game's own actor names (docs/items.md).
+// Items to report at the start, by the game's own actor names (docs/dev/reference/items.md).
 const WATCH = ["Item_Bomb", "Item_Arrow_Normal", "Item_DekuNut", "Item_Melody_SariaSong"];
 
 let checks = 0;      // lasting checks this session

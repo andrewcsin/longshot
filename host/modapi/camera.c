@@ -1,6 +1,6 @@
 /* longshot/camera (Modding API spec 9.10) and game.pause: the API's half. The game's half is services_input.c over
    host/game/camera.h, whose hooks sit where the free camera and the field-of-view row already do (hos_main.c
-   hos_oot_free_view, host/oot_fov.c); docs/camera.md says where each piece comes from, docs/modding/camera.md is the guide.
+   hos_oot_free_view, host/oot_fov.c); docs/dev/reference/camera.md says where each piece comes from, docs/modding/camera.md is the guide.
 
      camera.state()        the gameplay view as the game last built it (or the override's, while one is on), frozen per
                            frame by the adapter. Reading it starts recording the views the game builds.

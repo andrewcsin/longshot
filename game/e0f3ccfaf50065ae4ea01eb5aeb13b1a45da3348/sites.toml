@@ -1,9 +1,9 @@
 # The hook sites of build e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348 (Ocarina of Time, update v131072: the supported dump).
-# Read by nx2/hooks.py when the game is lifted; the format, how to add a site and what one costs: docs/hooks.md.
+# Read by nx2/hooks.py when the game is lifted; the format, how to add a site and what one costs: docs/dev/reference/hooks.md.
 # Each site's host side (its flag byte and callback slot) is a HOS_SITE line in host/game/sites.def.
 #
 # What this file holds of the game: function names, offsets and a few masked instruction words per site, as few as find
-# the site exactly once. No other byte of the game (docs/hooks.md, "What a table may hold").
+# the site exactly once. No other byte of the game (docs/dev/reference/hooks.md, "What a table may hold").
 format = 1
 build = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 
@@ -259,7 +259,7 @@ shape = "data"
 thread = "worker"
 args = ["w9:u32:format"]
 
-# The mods' damage rules (host/game/rules.c; how the damage path was found, and what is known and not: docs/actors.md).
+# The mods' damage rules (host/game/rules.c; how the damage path was found, and what is known and not: docs/dev/reference/actors.md).
 # f_804bd8c0 applies the frame's hits to an actor's life component (x19: the component an actor's components hold at
 # +0x2b8, through which the event query QueryActorLife reads an actor's life and maximum), called once a frame by
 # GameActor's method f_82c3d740 for each actor (Link and the enemies alike). Its first compare-and-swap (cas w11, w12,
@@ -1363,7 +1363,7 @@ rule = "mul_f32"
 value = "frame.seconds"
 args = ["s0:f32:out", "s1:f32:in"]
 
-# Items (host/game/items.c; what the game's item path is and how it was found: docs/items.md). f_8112d570 is the pouch's
+# Items (host/game/items.c; what the game's item path is and how it was found: docs/dev/reference/items.md). f_8112d570 is the pouch's
 # add, (pouch, &name, ?, count, reason, ...) -> bool: the event actions OneShotAddOrRemovePouchContent,
 # OneShotPouchContentPushToPouchOwnInEvent and SeqOneShotPushToPouch, an item actor taken by Link and the enemy museum all
 # reach it, and it is where the game reports its own play report "pouch_content_change" with the reason (w4, the game's
@@ -1405,7 +1405,7 @@ shape = "event"
 thread = "worker"
 args = ["x0:ptr:sequence"]
 
-# The actors (host/game/actors.c; docs/actors.md). f_82c3d740 is a method of GameActor (its vtable 0x84b45e18, slot 51;
+# The actors (host/game/actors.c; docs/dev/reference/actors.md). f_82c3d740 is a method of GameActor (its vtable 0x84b45e18, slot 51;
 # the class is registered under the name "GameActor" by f_83392300, with f_80ad3230 its creator), which Link and the other
 # actors share. It begins each actor's frame (it applies the hits above through the actor's life component). The site is
 # its entry: x0 the actor. Off until a mod holding actors.read runs; then each actor seen is recorded, and the service

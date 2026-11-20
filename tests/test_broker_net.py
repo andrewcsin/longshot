@@ -1,4 +1,4 @@
-"""Mods' network engine (host/broker_net.c, host/broker_net_frame.h; docs/broker-net.md): the frames and messages between the
+"""Mods' network engine (host/broker_net.c, host/broker_net_frame.h; docs/dev/reference/broker-net.md): the frames and messages between the
 game and the engine, with every malformed, oversized and out-of-order frame refused; the rules the engine keeps (origins,
 addresses only net.lan reaches, redirects joined, the headers and methods a mod may use); the in-process engine refusing
 opens it must refuse; and on Linux the engine on a socket pair, which ends the channel at a frame that breaks the rules.

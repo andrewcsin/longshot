@@ -1,5 +1,5 @@
 /* The module longshot/items (modapi/schema/items.toml): its events from the item service (host/game/items.h) and the mods'
-   grants, with their queue kept on the PC. What the game's item path is and what each piece covers: docs/items.md.
+   grants, with their queue kept on the PC. What the game's item path is and what each piece covers: docs/dev/reference/items.md.
 
    Events. While a running mod holds items.read or items.grant, the service watches (its sites on, the flags compared at
    each poll) and is polled after `update` at the acquire phase (loader.c, modrt_items_frame): each check it reports fires
@@ -15,7 +15,7 @@
 
    The queue is one file in the player's user folder (beside longshot_options.ini), longshot_mod_items.txt, written whole
    at each change (host/hos_atomic_file.h): a crash loses no grant. One line a grant, `<q|g|s> <count> <mod id> <item>
-   <key>`, the key %-escaped and `-` for none. It is per mod and not per save slot: two save slots share it (docs/items.md
+   <key>`, the key %-escaped and `-` for none. It is per mod and not per save slot: two save slots share it (docs/dev/reference/items.md
    says what that means; save profiles, milestone M6, give each its own). */
 #include "modrt_internal.h"
 

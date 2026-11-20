@@ -36,7 +36,7 @@ false when it was already removed), and so does the end of a `using` block. A mo
 | `add` | -1000 to 1000 quarter hearts | added after the scales (negative takes off) |
 | `min`, `max` | 0 to 1000 quarter hearts | the hit is at least `min` and at most `max` |
 | `where.target` | an actor's type | only hits on that type (`Enemy_Octorok`; the types `longshot/actors` shows). Link is `Player` |
-| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/actors.md](../actors.md)) |
+| `where.sourceKind` | `"player"` or `"other"` | only hits Link deals, or only the others (read from the game's code, **not confirmed by a run yet**: [docs/dev/reference/actors.md](../dev/reference/actors.md)) |
 | `where.damage` | `{ min?, max? }` | only hits of that size, the game's own, before any rule changed them |
 
 Every field may be left out, and every field of `where` given must hold for a hit to be changed. A rule is checked when

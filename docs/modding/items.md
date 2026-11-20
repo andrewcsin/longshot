@@ -3,9 +3,9 @@
 The module `longshot/items` tells a mod when Link checks a place and when an item reaches his inventory, and lets a
 mod give him items. It is what a tracker, a randomizer's client or a multiworld (Archipelago) client is built on. The
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
-[docs/items.md](../items.md).
+[docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; not yet played with. [docs/items.md](../items.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's code; not yet played with. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## Two events: a check, and an item

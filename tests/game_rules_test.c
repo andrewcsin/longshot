@@ -2,7 +2,7 @@
    the rules' arithmetic (game_rules_life_apply), the table published and taken back (game_rules_life_set), and the
    site's inline C as nx2/hooks.py emits it (hooks_lines.h, written by the test) calling hos_rules_life on a life
    component of its own: Link's and an enemy's, with their resources' names and their life and maximum. Nothing of the
-   game. The components are built from the offsets written out here (docs/actors.md's), not from rules.h's names, so an
+   game. The components are built from the offsets written out here (docs/dev/reference/actors.md's), not from rules.h's names, so an
    offset wrong there fails here. */
 #include "hos.h"
 #include "game/flags.h"

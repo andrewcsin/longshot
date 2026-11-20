@@ -345,7 +345,7 @@ export declare class FakeGame {
   hotReload(options?: { reason?: "files" | "request" }): Promise<this>;
   /** The hot reloads made so far. */
   readonly reloads: number;
-  /** Items (docs/items.md): each is reported to the mod at the next frame, as the game's own are. A save
+  /** Items (docs/dev/reference/items.md): each is reported to the mod at the next frame, as the game's own are. A save
    *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */
   checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
   takeItem(item: string, count?: number, reason?: ItemReason): this;

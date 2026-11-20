@@ -1,7 +1,7 @@
 /* (longshot) Mods' network (Modding API spec 9.4, 12.7): WebSockets and HTTPS made for script mods by the network broker,
    and the link the game talks to it over. host/broker_net.c is the engine (TLS through the system's own library: libcurl,
    loaded at run time, on Linux; WinHTTP on Windows) and its messages; host/modapi/net.c is the game's side (longshot/net:
-   the mods' grants, limits and promises). docs/broker-net.md describes the messages and the rules for contributors;
+   the mods' grants, limits and promises). docs/dev/reference/broker-net.md describes the messages and the rules for contributors;
    docs/modding/net.md is the authors' guide.
 
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
@@ -15,7 +15,7 @@
        the broker serves this engine's messages on it (broker_net_serve);
      - until then, and whenever no broker runs (a game the sandbox does not confine, Windows until it has a broker), on a
        thread of the game process (bnet_link_open's in-process engine), over the same messages.
-   JOIN NOTE (mods/sandbox): see docs/broker-net.md#joining-the-sandbox-branch.
+   JOIN NOTE (mods/sandbox): see docs/dev/reference/broker-net.md#joining-the-sandbox-branch.
 
    Plain C; every function is safe to call from the game's main thread at any time and never blocks on the network. */
 #pragma once

@@ -226,7 +226,7 @@ export class FakeGame {
     this.strict = options.strict ?? true;
     this.dt = options.dt ?? 1 / 60;
     this.echo = options.echo ?? false;
-    // (game.pause has no safe point in the game yet: absent here too unless a test says the game can, docs/camera.md)
+    // (game.pause has no safe point in the game yet: absent here too unless a test says the game can, docs/dev/reference/camera.md)
     this.removed = new Set(options.pausable ? [] : ["game.pause"]);
     this._hudHidable = options.hudHidable ?? false;
     /** Claims and their holders: another mod's (options.claims), and this mod's while it holds one. */
@@ -262,7 +262,7 @@ export class FakeGame {
     this.writes = [];
     /** The writes taken in this frame, made after its update listeners (_applyWrites), as the game makes them */
     this._pendingWrites = [];
-    // items (docs/items.md): what Link holds, the events waiting for the next frame, and the mod's grants
+    // items (docs/dev/reference/items.md): what Link holds, the events waiting for the next frame, and the mod's grants
     this._held = new Map();
     this._itemsQueued = { checked: [], granted: [] };
     this._itemsNow = { checked: [], granted: [] };
@@ -410,7 +410,7 @@ export class FakeGame {
   }
 
   /**
-   * What the game cannot do for a mod yet, done here as a later game would (docs/camera.md): game.pause (its feature is
+   * What the game cannot do for a mod yet, done here as a later game would (docs/dev/reference/camera.md): game.pause (its feature is
    * absent until then, as in the game) and longshot/ui's hideGameHud. Call before the first frames().
    */
   allowPause() {

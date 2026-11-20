@@ -1,5 +1,5 @@
 /* The mods' damage rules on the game's side (rules.h): the table the site rules.lifeHit reads, and the
-   C they call while one is published (hos_rules_life). How the damage path was found: docs/actors.md. */
+   C they call while one is published (hos_rules_life). How the damage path was found: docs/dev/reference/actors.md. */
 #include "../hos.h"
 #include "flags.h"
 #include "game.h"

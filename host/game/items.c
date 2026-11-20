@@ -3,7 +3,7 @@
 
    The Debug tab's Inventory page added and counted pouch contents with these calls before (host/hos_main.c
    oot_pouch_change and oot_pouch_count, now over game_items_pouch_change and game_items_pouch_count): its addresses moved
-   here, so no host file outside host/game/ holds them. What was found of the game's item path and how: docs/items.md. */
+   here, so no host file outside host/game/ holds them. What was found of the game's item path and how: docs/dev/reference/items.md. */
 #include "../hos.h"
 #include "flags.h"
 #include "game.h"

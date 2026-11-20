@@ -1,5 +1,5 @@
 /* The game's live actors (actors.h): the site actors.update's record of the actors updated, and the list the acquire
-   phase makes of it. What was found of the game's actors and how: docs/actors.md. */
+   phase makes of it. What was found of the game's actors and how: docs/dev/reference/actors.md. */
 #include "../hos.h"
 #include "actors.h"
 #include "flags.h"

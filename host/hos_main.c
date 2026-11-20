@@ -1869,7 +1869,7 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     oot_write_view(c, out, eye, yaw, pitch);
 }
 
-/* A script mod's camera.override (host/game/camera.h, docs/camera.md): the game's eye and target recorded for
+/* A script mod's camera.override (host/game/camera.h, docs/dev/reference/camera.md): the game's eye and target recorded for
    camera.state(), and the override's view written in place of the game's matrix. 1 when it wrote one */
 static int oot_mod_view(Ctx *c, uint64_t view) {
     if (!game_camera_active()) return 0;

@@ -9,7 +9,7 @@ What it shows:
 - `checked.on()` and `granted.on()` of `longshot/items`, two events for two things: a chest opened, and the item it gave
   (spec 8.2; in a multiworld one comes without the other);
 - the game's own names: items by their actor names (`Item_Bomb`), places by map and placement id, reasons as the game
-  gives them (`pickUp`, `buy`, `event`...). [docs/items.md](../../../docs/items.md) says where each comes from;
+  gives them (`pickUp`, `buy`, `event`...). [docs/dev/reference/items.md](../../../docs/dev/reference/items.md) says where each comes from;
 - `held()` asked once, not every frame, since it calls into the game;
 - `has()` per event, so a build that has items but not checks still logs items.
 

@@ -57,7 +57,7 @@ calling `list()` sees it all. When a mod starts listening, the actors already th
 them. Another actor in a gone one's place (a respawned enemy, or one whose type could not be read at first) is a new
 actor: `removed` for the old one, `spawned` for it, with a new key.
 
-**How the game shows its actors** ([docs/actors.md](../actors.md)): Longshot sees each actor the game updates in a
+**How the game shows its actors** ([docs/dev/reference/actors.md](../dev/reference/actors.md)): Longshot sees each actor the game updates in a
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
 a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run.
 
@@ -71,7 +71,7 @@ shows it a frame later.
 ## Not yet
 
 - **Writes** (`actors.write`: spawning an actor, setting its life or moving it): no point where a mod's write to an
-  actor is safe was found yet ([docs/actors.md](../actors.md#life-writes-from-a-mod-why-not-yet)).
+  actor is safe was found yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#life-writes-from-a-mod-why-not-yet)).
 - **Labels in the world** over an actor (`<World at={actor}>`, the spec's 10.2) come with the world layer.
 - **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with
   [rules](rules.md), and sees their result in `life`.

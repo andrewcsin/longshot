@@ -1,4 +1,4 @@
-# The module "longshot/input": the controller (spec 9.9). Where each piece comes from in the host: docs/input.md.
+# The module "longshot/input": the controller (spec 9.9). Where each piece comes from in the host: docs/dev/reference/mods-input.md.
 
 [namespace]
 name = "input"
@@ -32,7 +32,7 @@ since = "0.1"
 permission = "input.write"
 contexts = ["mod"]
 doc = """Holds a button for the game, as if the player held it, from the next time the game reads the controller (the \
-control bridge's press, docs/control.md). Presses add to what the player holds; a button pressed again while held is \
+control bridge's press, docs/dev/reference/control-bridge.md). Presses add to what the player holds; a button pressed again while held is \
 held until the later end."""
 params = [
   { name = "button", type = "PadButton", doc = "The button." },

@@ -484,7 +484,7 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
 2. **Nothing without a mod UI.** With no mod that has mounted anything there is no snapshot: `ui_snapshot` is one relaxed
    load that returns NULL, `modui_tick` returns after it, `modui_shown` is a pointer check, and the menu's record makes no
    ImGui frame for it (`menu_record`). Nothing in `host/modapi/ui.c` is allocated before a mod's first commit (gate 5,
-   [parity-gates.md](../../parity-gates.md)).
+   [parity-gates.md](parity-gates.md)).
 3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** Its keys are taken
    from the window's queue before the menu reads them (`modui_tick` runs first in `menu_tick`), so Esc closes the window
    instead of opening the menu; the game sees option 1 set (`MkwVkRenderer.option`) and the mouse is let go

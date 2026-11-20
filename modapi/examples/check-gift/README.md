@@ -9,7 +9,7 @@ What it shows:
   where the game can take an item; a second grant with the same key does nothing and says `known`;
 - `granted` with `mod` and `key`, which tell the mod its own grant arrived;
 - a save loaded after a grant and before the game saved gives the grant again, since that save does not have it.
-  [docs/items.md](../../../docs/items.md) says how the game tells each;
+  [docs/dev/reference/items.md](../../../docs/dev/reference/items.md) says how the game tells each;
 - `pending()`.
 
 Its tests ([test/gift.test.js](test/gift.test.js)) use the fake game's `checkPlace`, `saveGame` and `loadSlot`. Run them

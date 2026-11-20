@@ -260,6 +260,7 @@ typedef struct {
     char **start_origins;   /* the origins of its granted net:<origin> permissions, normalized (bnet_origin_of) */
     int nstart_origins;
     char why[320];          /* what the state says: written before the state */
+    int load_order;         /* its place in the resolver's load order (dependencies first): mods start in it */
     ModRt *rt;
     ModRtStats stats;       /* its runtime's numbers at the last frame's end, for the menu's thread (stats_lock) */
 } Row;
@@ -697,6 +698,7 @@ void modrt_resolve(const char *cache_dir) {
                        m->version.patch);
             continue;
         }
+        r->load_order = k;   /* (kept for a later start too: a grant answered, a reload) */
         prepare(r);
     }
     mod_resolve_free(&out);
@@ -726,9 +728,12 @@ int modrt_loads(const char *id) {
 /* The next mod that waits to start, started: one a frame, in load order, so the game's first frames do not carry every
    mod's entry module at once. 1 when one was looked at */
 static int start_pending(void) {
-    for (int i = 0; i < nrows; i++) {
-        Row *r = &rows[i];
-        if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != ROW_PENDING) continue;
+    Row *r = NULL;   /* (the first waiting in load order, not in the rows' order (mods.json's, then as found): a mod's
+                        dependencies are running before its entry module imports them) */
+    for (int i = 0; i < nrows; i++)
+        if (__atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE) == ROW_PENDING && (!r || rows[i].load_order < r->load_order))
+            r = &rows[i];
+    if (r) {
         const ModManifest *man = &r->chosen->man;
         char why[320];
         const int64_t t0 = hos_now_ns();

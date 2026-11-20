@@ -225,6 +225,8 @@ static int path_ok(const char *s) {
     }
 }
 
+static void free_list(char **l, int n);
+
 static int by_text(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
 static const char DUP_NOMEM[] = "";
 /* A string n records (size bytes apart, the string's pointer at offset in each) hold twice, found by sorting, or NULL;
@@ -302,6 +304,383 @@ static int has(char **list, int n, const char *s) {
     return 0;
 }
 
+/* ---- declared settings (spec 11.5; docs/modding/settings.md) ---- */
+
+static const char *const SETTING_TYPES[MOD_SETTING_TYPES] = {"toggle", "choice", "slider", "number", "text", "keybind",
+                                                              "color"};
+static const char *const SETTING_SCOPES[] = {"global", "profile", "save"};
+
+int mod_setting_type_of(const char *name) {
+    for (int i = 0; i < MOD_SETTING_TYPES; i++)
+        if (!strcmp(name, SETTING_TYPES[i])) return i;
+    return -1;
+}
+const char *mod_setting_type_name(int type) { return type >= 0 && type < MOD_SETTING_TYPES ? SETTING_TYPES[type] : "?"; }
+const char *mod_setting_scope_name(int scope) { return scope >= 0 && scope <= MOD_SCOPE_SAVE ? SETTING_SCOPES[scope] : "?"; }
+
+/* A key's name, as the menu's keybind rows and longshot/ui's Keybind name keys (gpu/vk/vk_modui.cpp key_name): A to Z, 0 to
+   9, F1 to F24, Num0 to Num9, and the named ones below */
+int mod_setting_key_ok(const char *k) {
+    static const char *const named[] = {"Backspace", "Tab", "Enter", "Shift", "Ctrl", "Alt", "Space", "PageUp", "PageDown",
+        "End", "Home", "Left", "Up", "Right", "Down", "Delete", "Num*", "Num+", "Num-", "Num.", "Num/", "LShift", "RShift",
+        "LCtrl", "RCtrl", "LAlt", "RAlt", ";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'"};
+    const size_t n = strlen(k);
+    if (n == 1 && ((k[0] >= 'A' && k[0] <= 'Z') || (k[0] >= '0' && k[0] <= '9'))) return 1;
+    if (n == 4 && !strncmp(k, "Num", 3) && k[3] >= '0' && k[3] <= '9') return 1;
+    if ((n == 2 || n == 3) && k[0] == 'F' && k[1] >= '1' && k[1] <= '9') {
+        const int f = n == 2 ? k[1] - '0' : (k[2] >= '0' && k[2] <= '9' ? (k[1] - '0') * 10 + k[2] - '0' : 0);
+        return f >= 1 && f <= 24;
+    }
+    for (size_t i = 0; i < sizeof named / sizeof *named; i++)
+        if (!strcmp(k, named[i])) return 1;
+    return 0;
+}
+
+/* A controller button's name, by the Switch's own labels (the game's controller: the player's own pad is mapped onto them) */
+int mod_setting_pad_ok(const char *p) {
+    static const char *const names[] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "Up", "Down", "Left",
+                                        "Right", "LStick", "RStick"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcmp(p, names[i])) return 1;
+    return 0;
+}
+
+static int color_ok(const char *c) {
+    if (strlen(c) != 7 || c[0] != '#') return 0;
+    for (int i = 1; i < 7; i++)
+        if (!((c[i] >= '0' && c[i] <= '9') || (c[i] >= 'a' && c[i] <= 'f') || (c[i] >= 'A' && c[i] <= 'F'))) return 0;
+    return 1;
+}
+
+/* v on a step of `step` from `from` (within a millionth of a step: decimal steps such as 0.1 are not exact in binary) */
+static int on_step(double v, double from, double step) {
+    const double k = (v - from) / step;
+    if (!(k < 1e15 && k > -1e15)) return 0;   /* (past where a double holds every step) */
+    const double r = k < 0 ? -(double)(long long)(-k + 0.5) : (double)(long long)(k + 0.5);
+    const double d = k - r;
+    return d < 1e-6 && d > -1e-6;
+}
+
+static int whole_in(const ModJson *v, double lo, double hi) {
+    return v->type == MOD_JSON_NUMBER && v->num >= lo && v->num <= hi && v->num == (double)(long long)v->num;
+}
+
+static int setting_text_ok(const char *s, size_t max) {
+    if (strlen(s) > max) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (*p < 0x20 || *p == 0x7F) return 0;
+    return 1;
+}
+
+int mod_setting_value_ok(const ModSetting *s, const ModJson *v, char *why, size_t cap) {
+    switch (s->type) {
+    case MOD_SETTING_TOGGLE:
+        if (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE) return 1;
+        return say(why, cap, "a toggle is true or false");
+    case MOD_SETTING_CHOICE:
+        if (whole_in(v, 0, s->noptions - 1)) return 1;
+        return say(why, cap, "a choice is the index of one of its %d options, 0 to %d", s->noptions, s->noptions - 1);
+    case MOD_SETTING_SLIDER:
+        if (v->type != MOD_JSON_NUMBER || v->num < s->min || v->num > s->max)
+            return say(why, cap, "a number from %g to %g", s->min, s->max);
+        if (!on_step(v->num, s->min, s->step)) return say(why, cap, "%g is not on a step of %g from %g", v->num, s->step, s->min);
+        return 1;
+    case MOD_SETTING_NUMBER:
+        if (v->type != MOD_JSON_NUMBER) return say(why, cap, "a number");
+        if ((s->has_min && v->num < s->min) || (s->has_max && v->num > s->max)) {
+            if (s->has_min && s->has_max) return say(why, cap, "a number from %g to %g", s->min, s->max);
+            return say(why, cap, s->has_min ? "a number of at least %g" : "a number of at most %g", s->has_min ? s->min : s->max);
+        }
+        if (s->step > 0 && !on_step(v->num, s->has_min ? s->min : 0, s->step))
+            return say(why, cap, "%g is not on a step of %g from %g", v->num, s->step, s->has_min ? s->min : 0);
+        return 1;
+    case MOD_SETTING_TEXT:
+        if (v->type != MOD_JSON_STRING) return say(why, cap, "a text is a string");
+        if (!setting_text_ok(v->str, (size_t)s->max_length))
+            return say(why, cap, "a text of at most %d bytes, with no control character (no line break)", s->max_length);
+        return 1;
+    case MOD_SETTING_KEYBIND: {
+        if (v->type != MOD_JSON_OBJECT) return say(why, cap, "a keybind is {\"key\": a key's name or null, \"pad\": a button's "
+                                                              "name or null}");
+        for (const ModJson *f = v->child; f; f = f->next) {
+            const int key = !strcmp(f->key, "key"), pad = !strcmp(f->key, "pad");
+            if (!key && !pad) return say(why, cap, "a keybind has \"key\" and \"pad\", not \"%.32s\"", f->key);
+            if (f->type == MOD_JSON_NULL) continue;
+            if (f->type != MOD_JSON_STRING || !(key ? mod_setting_key_ok(f->str) : mod_setting_pad_ok(f->str)))
+                return say(why, cap, key ? "\"key\" is a key's name, such as \"F6\", \"K\" or \"Space\", or null"
+                                         : "\"pad\" is a button's name, such as \"L\", \"ZR\" or \"Minus\", or null");
+        }
+        return 1;
+    }
+    case MOD_SETTING_COLOR:
+        if (v->type == MOD_JSON_STRING && color_ok(v->str)) return 1;
+        return say(why, cap, "a color is \"#rrggbb\"");
+    }
+    return say(why, cap, "an unknown type of setting");
+}
+
+/* ---- a value as JSON text ---- */
+
+typedef struct { char *p; size_t n, cap; int oom; } Text;
+
+static void tput(Text *t, const char *s, size_t n) {
+    if (t->oom) return;
+    if (t->n + n + 1 > t->cap) {
+        size_t cap = t->cap ? t->cap * 2 : 64;
+        while (cap < t->n + n + 1) cap *= 2;
+        char *g = (char *)realloc(t->p, cap);
+        if (!g) {
+            t->oom = 1;
+            return;
+        }
+        t->p = g, t->cap = cap;
+    }
+    memcpy(t->p + t->n, s, n);
+    t->n += n;
+    t->p[t->n] = 0;
+}
+static void tputs(Text *t, const char *s) { tput(t, s, strlen(s)); }
+static void tstring(Text *t, const char *s) {
+    tput(t, "\"", 1);
+    for (; *s; s++) {
+        char esc[8];
+        if (*s == '"' || *s == '\\') esc[0] = '\\', esc[1] = *s, tput(t, esc, 2);
+        else if ((unsigned char)*s < 0x20) snprintf(esc, sizeof esc, "\\u%04x", (unsigned char)*s), tput(t, esc, 6);
+        else tput(t, s, 1);
+    }
+    tput(t, "\"", 1);
+}
+static void tnumber(Text *t, double v) {
+    char b[40];
+    if (v == 0) v = 0;   /* (-0 is 0) */
+    if (v == (double)(long long)v && v < 9007199254740992.0 && v > -9007199254740992.0) snprintf(b, sizeof b, "%lld", (long long)v);
+    else snprintf(b, sizeof b, "%.17g", v);
+    tputs(t, b);
+}
+static char *tdone(Text *t) {
+    if (t->oom) {
+        free(t->p);
+        return NULL;
+    }
+    return t->p ? t->p : dup("null");
+}
+
+static void keybind_json(Text *t, const char *key, const char *pad) {
+    tputs(t, "{\"key\":");
+    if (key) tstring(t, key);
+    else tputs(t, "null");
+    tputs(t, ",\"pad\":");
+    if (pad) tstring(t, pad);
+    else tputs(t, "null");
+    tputs(t, "}");
+}
+
+char *mod_setting_json_of(const ModSetting *s, const ModJson *v) {
+    Text t = {NULL, 0, 0, 0};
+    switch (s->type) {
+    case MOD_SETTING_TOGGLE: tputs(&t, v->type == MOD_JSON_TRUE ? "true" : "false"); break;
+    case MOD_SETTING_CHOICE:
+    case MOD_SETTING_SLIDER:
+    case MOD_SETTING_NUMBER: tnumber(&t, v->num); break;
+    case MOD_SETTING_TEXT: tstring(&t, v->str); break;
+    case MOD_SETTING_COLOR: {
+        char c[8];
+        for (int i = 0; i < 7; i++) c[i] = (char)(v->str[i] >= 'A' && v->str[i] <= 'F' ? v->str[i] + 32 : v->str[i]);
+        c[7] = 0;
+        tstring(&t, c);
+        break;
+    }
+    case MOD_SETTING_KEYBIND: {
+        const ModJson *k = mod_json_get(v, "key"), *p = mod_json_get(v, "pad");
+        keybind_json(&t, k && k->type == MOD_JSON_STRING ? k->str : NULL, p && p->type == MOD_JSON_STRING ? p->str : NULL);
+        break;
+    }
+    default: tputs(&t, "null");
+    }
+    return tdone(&t);
+}
+
+char *mod_setting_default_json(const ModSetting *s) {
+    Text t = {NULL, 0, 0, 0};
+    switch (s->type) {
+    case MOD_SETTING_TOGGLE: tputs(&t, s->def_bool ? "true" : "false"); break;
+    case MOD_SETTING_CHOICE:
+    case MOD_SETTING_SLIDER:
+    case MOD_SETTING_NUMBER: tnumber(&t, s->def_num); break;
+    case MOD_SETTING_TEXT:
+    case MOD_SETTING_COLOR: tstring(&t, s->def_text ? s->def_text : ""); break;
+    case MOD_SETTING_KEYBIND: keybind_json(&t, s->def_key, s->def_pad); break;
+    default: tputs(&t, "null");
+    }
+    return tdone(&t);
+}
+
+static void setting_free(ModSetting *s) {
+    free(s->id), free(s->label), free(s->help), free(s->unit), free(s->def_text), free(s->def_key), free(s->def_pad);
+    free_list(s->options, s->noptions);
+    memset(s, 0, sizeof *s);
+}
+
+/* A setting's id: a lower-case letter, then letters, digits and _ (a property name in every language the API has) */
+static int setting_id_ok(const char *s) {
+    const size_t n = strlen(s);
+    if (!n || n > MOD_SETTING_ID || s[0] < 'a' || s[0] > 'z') return 0;
+    for (size_t i = 1; i < n; i++)
+        if (!lower_or_digit(s[i]) && !(s[i] >= 'A' && s[i] <= 'Z') && s[i] != '_') return 0;
+    return 1;
+}
+
+static int finite_number(const ModJson *v) { return v && v->type == MOD_JSON_NUMBER && v->num == v->num && v->num - v->num == 0; }
+
+/* One entry of "settings": its fields checked as docs/modding/settings.md says. 0 with the error set (field "settings") */
+static int read_setting(ModSetting *st, const ModJson *x, Err *e) {
+    char what[MOD_SETTING_ID + 16] = "a setting";
+    const ModJson *f;
+#define SBAD(...) bad(e, "settings", __VA_ARGS__)
+    if (x->type != MOD_JSON_OBJECT) return SBAD("an entry that is not an object");
+    if (!(f = mod_json_get(x, "id")) || f->type != MOD_JSON_STRING) return SBAD("a setting without an \"id\" (a string)");
+    if (!setting_id_ok(f->str))
+        return SBAD("\"%.80s\" is not a setting's id (a lower-case letter, then letters, digits and _, at most %d)", f->str,
+                    MOD_SETTING_ID);
+    if (!(st->id = dup(f->str))) return SBAD("out of memory");
+    snprintf(what, sizeof what, "\"%s\"", st->id);
+    if (!(f = mod_json_get(x, "type")) || f->type != MOD_JSON_STRING || (st->type = mod_setting_type_of(f->str)) < 0)
+        return SBAD("%s: \"type\" is one of toggle, choice, slider, number, text, keybind, color", what);
+    if (!(f = mod_json_get(x, "label")) || f->type != MOD_JSON_STRING || !text_ok(f->str, MOD_SETTING_LABEL))
+        return SBAD("%s: \"label\" is text of 1 to %d bytes, with no control character", what, MOD_SETTING_LABEL);
+    if (!(st->label = dup(f->str))) return SBAD("out of memory");
+    if ((f = mod_json_get(x, "help"))) {
+        if (f->type != MOD_JSON_STRING || !text_ok(f->str, MOD_SETTING_HELP))
+            return SBAD("%s: \"help\" is text of 1 to %d bytes, with no control character", what, MOD_SETTING_HELP);
+        if (!(st->help = dup(f->str))) return SBAD("out of memory");
+    }
+    st->scope = MOD_SCOPE_PROFILE;
+    if ((f = mod_json_get(x, "scope"))) {
+        int sc = -1;
+        for (int i = 0; f->type == MOD_JSON_STRING && i < 3; i++)
+            if (!strcmp(f->str, SETTING_SCOPES[i])) sc = i;
+        if (sc < 0) return SBAD("%s: \"scope\" is \"global\", \"profile\" or \"save\"", what);
+        st->scope = sc;
+    }
+    if ((f = mod_json_get(x, "restart"))) {
+        if (f->type != MOD_JSON_TRUE && f->type != MOD_JSON_FALSE) return SBAD("%s: \"restart\" is true or false", what);
+        st->restart = f->type == MOD_JSON_TRUE;
+    }
+    if ((f = mod_json_get(x, "secret"))) {
+        if (f->type != MOD_JSON_TRUE && f->type != MOD_JSON_FALSE) return SBAD("%s: \"secret\" is true or false", what);
+        if (st->type != MOD_SETTING_TEXT) return SBAD("%s: \"secret\" is for a text", what);
+        st->secret = f->type == MOD_JSON_TRUE;
+    }
+    /* (a field of another type's is refused, so a mistyped setting is found here and not by a player) */
+    static const struct { const char *field; unsigned types; } own[] = {
+        {"options", 1u << MOD_SETTING_CHOICE},
+        {"min", 1u << MOD_SETTING_SLIDER | 1u << MOD_SETTING_NUMBER},
+        {"max", 1u << MOD_SETTING_SLIDER | 1u << MOD_SETTING_NUMBER},
+        {"step", 1u << MOD_SETTING_SLIDER | 1u << MOD_SETTING_NUMBER},
+        {"unit", 1u << MOD_SETTING_SLIDER | 1u << MOD_SETTING_NUMBER},
+        {"maxLength", 1u << MOD_SETTING_TEXT}};
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+        if (mod_json_get(x, own[i].field) && !(own[i].types >> st->type & 1u))
+            return SBAD("%s: \"%s\" is not a field of a %s", what, own[i].field, SETTING_TYPES[st->type]);
+    if ((f = mod_json_get(x, "unit"))) {
+        if (f->type != MOD_JSON_STRING || !text_ok(f->str, MOD_SETTING_UNIT))
+            return SBAD("%s: \"unit\" is text of 1 to %d bytes", what, MOD_SETTING_UNIT);
+        if (!(st->unit = dup(f->str))) return SBAD("out of memory");
+    }
+    const ModJson *def = mod_json_get(x, "default");
+    switch (st->type) {
+    case MOD_SETTING_TOGGLE:
+        if (def && def->type != MOD_JSON_TRUE && def->type != MOD_JSON_FALSE) return SBAD("%s: its default is true or false", what);
+        st->def_bool = def && def->type == MOD_JSON_TRUE;
+        break;
+    case MOD_SETTING_CHOICE: {
+        if (!(f = mod_json_get(x, "options")) || f->type != MOD_JSON_ARRAY || f->count < 1 || f->count > MOD_SETTING_OPTIONS)
+            return SBAD("%s: \"options\" is a list of 1 to %d labels", what, MOD_SETTING_OPTIONS);
+        if (!(st->options = (char **)calloc((size_t)f->count + 1, sizeof *st->options))) return SBAD("out of memory");
+        for (const ModJson *o = f->child; o; o = o->next) {
+            if (o->type != MOD_JSON_STRING || !text_ok(o->str, MOD_SETTING_LABEL))
+                return SBAD("%s: an option is text of 1 to %d bytes, with no control character", what, MOD_SETTING_LABEL);
+            if (!(st->options[st->noptions++] = dup(o->str))) return SBAD("out of memory");
+        }
+        const char *twice = duplicate((const char *const *)st->options, st->noptions, sizeof *st->options, 0);
+        if (twice == DUP_NOMEM) return SBAD("out of memory");
+        if (twice) return SBAD("%s: the option \"%.80s\" twice", what, twice);
+        if (def && !whole_in(def, 0, st->noptions - 1))
+            return SBAD("%s: its default is an option's index, 0 to %d", what, st->noptions - 1);
+        st->def_num = def ? def->num : 0;
+        break;
+    }
+    case MOD_SETTING_SLIDER:
+    case MOD_SETTING_NUMBER: {
+        const ModJson *lo = mod_json_get(x, "min"), *hi = mod_json_get(x, "max"), *step = mod_json_get(x, "step");
+        if ((lo && !finite_number(lo)) || (hi && !finite_number(hi)) || (step && !finite_number(step)))
+            return SBAD("%s: \"min\", \"max\" and \"step\" are numbers", what);
+        if (st->type == MOD_SETTING_SLIDER && (!lo || !hi)) return SBAD("%s: a slider has \"min\" and \"max\"", what);
+        st->has_min = lo != NULL, st->has_max = hi != NULL;
+        st->min = lo ? lo->num : 0, st->max = hi ? hi->num : 0;
+        if (lo && hi && !(st->min < st->max || (st->type == MOD_SETTING_NUMBER && st->min == st->max)))
+            return SBAD("%s: \"min\" is less than \"max\"", what);
+        if (step && !(step->num > 0)) return SBAD("%s: \"step\" is more than 0", what);
+        st->step = step ? step->num : st->type == MOD_SETTING_SLIDER ? 1 : 0;
+        if (st->type == MOD_SETTING_SLIDER && (st->max - st->min) / st->step > MOD_SETTING_STEPS)
+            return SBAD("%s: more than %d steps from \"min\" to \"max\"", what, MOD_SETTING_STEPS);
+        if (def && !finite_number(def)) return SBAD("%s: its default is a number", what);
+        st->def_num = def ? def->num : st->has_min ? st->min : 0;
+        ModJson d;
+        memset(&d, 0, sizeof d);
+        d.type = MOD_JSON_NUMBER, d.num = st->def_num;
+        char why[160];
+        if (!mod_setting_value_ok(st, &d, why, sizeof why))
+            return SBAD("%s: its default%s is not one of its values: %s", what, def ? "" : " (none given: min, or 0)", why);
+        break;
+    }
+    case MOD_SETTING_TEXT:
+        st->max_length = MOD_SETTING_TEXT_DEFAULT;
+        if ((f = mod_json_get(x, "maxLength"))) {
+            if (!whole_in(f, 1, MOD_SETTING_TEXT_MAX)) return SBAD("%s: \"maxLength\" is 1 to %d (bytes)", what, MOD_SETTING_TEXT_MAX);
+            st->max_length = (int)f->num;
+        }
+        if (def && (def->type != MOD_JSON_STRING || !setting_text_ok(def->str, (size_t)st->max_length)))
+            return SBAD("%s: its default is text of at most %d bytes, with no control character", what, st->max_length);
+        if (!(st->def_text = dup(def ? def->str : ""))) return SBAD("out of memory");
+        break;
+    case MOD_SETTING_KEYBIND: {
+        const char *key = NULL, *pad = NULL;
+        if (def && def->type == MOD_JSON_STRING) {   /* ("F6": the key alone) */
+            key = def->str;
+            if (!mod_setting_key_ok(key)) return SBAD("%s: its default \"%.32s\" is not a key's name", what, key);
+        } else if (def) {
+            char why[160];
+            if (!mod_setting_value_ok(st, def, why, sizeof why)) return SBAD("%s: its default: %s", what, why);
+            const ModJson *k = mod_json_get(def, "key"), *p = mod_json_get(def, "pad");
+            key = k && k->type == MOD_JSON_STRING ? k->str : NULL;
+            pad = p && p->type == MOD_JSON_STRING ? p->str : NULL;
+        }
+        if ((key && !(st->def_key = dup(key))) || (pad && !(st->def_pad = dup(pad)))) return SBAD("out of memory");
+        break;
+    }
+    case MOD_SETTING_COLOR:
+        if (def && (def->type != MOD_JSON_STRING || !color_ok(def->str))) return SBAD("%s: its default is \"#rrggbb\"", what);
+        if (!(st->def_text = dup(def ? def->str : "#ffffff"))) return SBAD("out of memory");
+        for (char *c = st->def_text; *c; c++) *c = (char)(*c >= 'A' && *c <= 'F' ? *c + 32 : *c);
+        break;
+    }
+#undef SBAD
+    return 1;
+}
+
+static int read_settings(ModManifest *m, const ModJson *v, Err *e) {
+    if (v->type != MOD_JSON_ARRAY) return bad(e, "settings", "not an array");
+    if (v->count > MOD_SETTINGS_MAX) return bad(e, "settings", "more than %d settings", MOD_SETTINGS_MAX);
+    if (!(m->settings = (ModSetting *)calloc((size_t)v->count + 1, sizeof *m->settings))) return bad(e, "settings", "out of memory");
+    for (const ModJson *x = v->child; x; x = x->next)
+        if (!read_setting(&m->settings[m->nsettings++], x, e)) return 0;
+    const char *twice = duplicate(m->settings, m->nsettings, sizeof *m->settings, offsetof(ModSetting, id));
+    if (twice == DUP_NOMEM) return bad(e, "settings", "out of memory");
+    if (twice) return bad(e, "settings", "the id \"%.80s\" twice", twice);
+    return 1;
+}
+
 static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Err *e) {
     if (root->type != MOD_JSON_OBJECT) return bad(e, "", "the file is not a JSON object");
     int ok;
@@ -321,6 +700,11 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     if ((s = str_of(e, root, "license", 0, &ok))) {
         if (!text_ok(s, 128)) return bad(e, "license", "empty, longer than 128 bytes, or with a control character");
         if (!(m->license = dup(s))) return bad(e, "license", "out of memory");
+    } else if (!ok) return 0;
+
+    if ((s = str_of(e, root, "author", 0, &ok))) {
+        if (!text_ok(s, 128)) return bad(e, "author", "empty, longer than 128 bytes, or with a control character");
+        if (!(m->author = dup(s))) return bad(e, "author", "out of memory");
     } else if (!ok) return 0;
 
     if ((s = str_of(e, root, "runtime", 0, &ok))) {
@@ -423,12 +807,7 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         else return bad(e, "saves", "\"%.40s\" is not \"shared\" or \"separate\"", s);
     } else if (!ok) return 0;
 
-    if ((v = mod_json_get(root, "settings"))) {
-        if (v->type != MOD_JSON_ARRAY) return bad(e, "settings", "not an array");
-        for (const ModJson *x = v->child; x; x = x->next)
-            if (x->type != MOD_JSON_OBJECT) return bad(e, "settings", "an entry that is not an object");
-        m->nsettings = v->count;
-    }
+    if ((v = mod_json_get(root, "settings")) && !read_settings(m, v, e)) return 0;
 
     if ((s = str_of(e, root, "defaultLanguage", 0, &ok))) {
         if (strlen(s) != 4 || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' || s[2] < 'a' || s[2] > 'z' || s[3] < 'a' || s[3] > 'z')
@@ -478,5 +857,9 @@ void mod_manifest_free(ModManifest *m) {
     free_list(m->requires, m->nrequires);
     free_list(m->claims, m->nclaims);
     free_list(m->replaces, m->nreplaces);
+    free(m->author);
+    if (m->settings)
+        for (int i = 0; i < m->nsettings; i++) setting_free(&m->settings[i]);
+    free(m->settings);
     memset(m, 0, sizeof *m);
 }

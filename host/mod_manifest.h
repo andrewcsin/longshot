@@ -41,8 +41,68 @@ typedef struct {
 enum ModMultiplayer { MOD_MP_LOCAL, MOD_MP_ALL, MOD_MP_HOST };
 enum ModSaves { MOD_SAVES_SHARED, MOD_SAVES_SEPARATE };
 
+/* ---- declared settings (spec 11.5; docs/modding/settings.md has every rule for authors, and the launcher keeps the same
+   rules: tests/mod_vectors/manifest.json) ---- */
+
+enum ModSettingType {
+    MOD_SETTING_TOGGLE, MOD_SETTING_CHOICE, MOD_SETTING_SLIDER, MOD_SETTING_NUMBER, MOD_SETTING_TEXT, MOD_SETTING_KEYBIND,
+    MOD_SETTING_COLOR, MOD_SETTING_TYPES
+};
+enum ModSettingScope { MOD_SCOPE_GLOBAL, MOD_SCOPE_PROFILE, MOD_SCOPE_SAVE };   /* storage.c's three, in its order */
+enum {
+    MOD_SETTINGS_MAX = 64,          /* settings a mod declares */
+    MOD_SETTING_ID = 64,            /* bytes of an id */
+    MOD_SETTING_LABEL = 128,        /* bytes of a label, and of each choice's option */
+    MOD_SETTING_HELP = 1024,        /* bytes of a help text */
+    MOD_SETTING_OPTIONS = 64,       /* a choice's options */
+    MOD_SETTING_UNIT = 16,          /* bytes of a slider's or a number's unit */
+    MOD_SETTING_TEXT_MAX = 4096,    /* a text's maxLength, at most */
+    MOD_SETTING_TEXT_DEFAULT = 256, /* a text's maxLength when it gives none */
+    MOD_SETTING_KEY = 32,           /* bytes of a key's or a button's name */
+    MOD_SETTING_STEPS = 10000       /* a slider's steps from min to max, at most (the menu moves it a step a press) */
+};
+
+typedef struct {
+    char *id, *label, *help;      /* help: NULL when none */
+    int type;                     /* ModSettingType */
+    int scope;                    /* ModSettingScope; "profile" when not given */
+    int restart;                  /* takes effect at the next start (the page says so) */
+    int secret;                   /* text only: shown as dots, never logged */
+    char **options;               /* choice: its options' labels */
+    int noptions;
+    double min, max, step;        /* slider: min and max given, step 1 when not; number: has_min, has_max, step 0 none */
+    int has_min, has_max;
+    char *unit;                   /* slider, number: NULL when none */
+    int max_length;               /* text: bytes of UTF-8 */
+    /* the default: toggle def_bool; choice def_num (an option's index); slider, number def_num; text and color def_text;
+       keybind def_key and def_pad (NULL: none) */
+    int def_bool;
+    double def_num;
+    char *def_text, *def_key, *def_pad;
+} ModSetting;
+
+/* The names a keybind's key and its pad button may have (the menu's and longshot/ui's Keybind's): 1 when known */
+int mod_setting_key_ok(const char *name);
+int mod_setting_pad_ok(const char *name);
+/* A setting's type by name (-1 when unknown), and the names of a type and of a scope */
+int mod_setting_type_of(const char *name);
+const char *mod_setting_type_name(int type);
+const char *mod_setting_scope_name(int scope);
+/* A value for setting s, as a JSON tree (host/mod_json.h): 1 when it is one of its values, else 0 with why. toggle: true or
+   false; choice: an option's index; slider: min to max, on a step from min; number: a finite number within its bounds (and
+   on a step from min, or from 0, when it has a step); text: a string of at most max_length bytes with no control
+   character; keybind: {"key": name or null, "pad": name or null}; color: "#rrggbb" */
+struct ModJson;
+int mod_setting_value_ok(const ModSetting *s, const struct ModJson *v, char *why, size_t why_cap);
+/* The default as JSON text (malloc'd): what get() gives while nothing is stored. NULL when out of memory */
+char *mod_setting_default_json(const ModSetting *s);
+/* A value as JSON text, as a setting's value is kept (malloc'd; NULL when out of memory): what mod_setting_default_json
+   and the settings store write. For text and keybind names the JSON escapes are made here */
+char *mod_setting_json_of(const ModSetting *s, const struct ModJson *v);
+
 typedef struct {
     char *id, *name, *license, *runtime, *entry, *default_language;
+    char *author;                 /* who made it, as the Mods tab shows it: NULL when not given */
     ModVersion version;
     int has_api;                  /* api given: */
     uint32_t api_major, api_minor;
@@ -55,7 +115,9 @@ typedef struct {
     char **requires, **claims, **replaces;
     int nrequires, nclaims, nreplaces;
     int multiplayer, saves;       /* ModMultiplayer, ModSaves */
-    int nsettings, nsites;        /* (their contents are checked by their own readers: sections 11.5 and 8.3) */
+    ModSetting *settings;         /* declared settings (section 11.5), in mod.json's order */
+    int nsettings;
+    int nsites;                   /* (their contents are checked by the hook reader: section 8.3) */
 } ModManifest;
 
 enum {

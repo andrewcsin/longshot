@@ -1708,6 +1708,7 @@ void hos_cloth_81b8c000(Ctx *c) {
     else if (h == 1) cloth_count(K_CAPREC, S_ALL, 1);
     else cloth_count(K_CAPREC, S_PART, 1);
     cloth_count(K_CAPREC, S_REC_NATIVE, (long)native), cloth_count(K_CAPREC, S_REC_LIFTED, (long)(n - native));
+    cloth_dn.has = 0;   /* (HOS_CLOTH_DECLINES does not take these two passes: a reason noted here is not another's) */
     cloth_call_done();
 }
 
@@ -1816,6 +1817,7 @@ int hos_cloth_81b8c000_tail(Ctx *c) {
     else if (h == 2) cloth_count(K_CAPTAIL, S_PART, 1);
     else cloth_count(K_CAPTAIL, S_DECLINED, 1);
     cloth_count(K_CAPTAIL, S_REC_NATIVE, (long)native), cloth_count(K_CAPTAIL, S_REC_LIFTED, (long)(n - native));
+    cloth_dn.has = 0;
     cloth_call_done();
     return h;
 }

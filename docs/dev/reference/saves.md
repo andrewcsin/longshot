@@ -8,8 +8,9 @@ files, where they live, how the save script works and how a save gets into the r
 
 | Tool | What it does |
 |---|---|
-| [`scripts/longshot_saves.py`](../../../scripts/longshot_saves.py) | `list`, `import`, `export` between Longshot, Hookshot and the emulators; `scrub` and `check-repo-saves` for the repository's saves. Standard library only |
+| [`scripts/longshot_saves.py`](../../../scripts/longshot_saves.py) | `list`, `import`, `export` between Longshot, Hookshot, ReLink and the emulators; `scrub` and `check-repo-saves` for the repository's saves; `to-text`, `from-text` and `check-text` for [the text form](../../user/save-text.md). Standard library only |
 | [`scripts/longshot_save_editor.py`](../../../scripts/longshot_save_editor.py) | What each slot has and is missing, and edits (flags, items, hearts, rupees, where Link starts, a slot copied) outside the game, with JSON output and a reason code for each refusal; [its guide](../../user/save-editor.md). Its layer under it is [`scripts/oot_savefile.py`](../../../scripts/oot_savefile.py), the save file's format. Reads the game's own lists from your game folder (`--game`, or `LONGSHOT_GAME`) and ships none of them |
+| [`scripts/oot_save_text.py`](../../../scripts/oot_save_text.py) | The text form's format: its reader and writer, on `oot_savefile.py`'s reader of the files ([the text form](../../user/save-text.md)) |
 
 ## The files
 
@@ -43,8 +44,14 @@ python -I scripts/longshot_saves.py export <name> [...same options]
 python -I scripts/longshot_saves.py import --from DIR      # or: export --to DIR
 ```
 
-`<name>` is `hookshot`, `lichii`, `frizti` (or `fritchii`), `orchid`, `pokedinner`, `eden`, `eglantine` or `nx2navi`.
+`<name>` is `hookshot`, `relink`, `lichii`, `frizti` (or `fritchii`), `orchid`, `pokedinner`, `eden`, `eglantine` or `nx2navi`.
 `--longshot DIR` and `--hookshot DIR` name those sides' folders; `--backup-dir` moves the backup.
+
+ReLink ([Project ReLink](https://github.com/pixl27/ProjectReLink), a modified Longshot) keeps the same files in the same
+layout with the same user id, so a ReLink save is copied as it is, and checked before it is imported, as Hookshot's is. Its
+saves are in `$XDG_DATA_HOME/relink/save/<user id>/` on Linux (`~/.local/share/relink`; the game moves an older `user`
+folder there at its first start) and in `<game folder>\user\save\<user id>\` on Windows, the game folder
+`%USERPROFILE%\Games\ReLink` unless you chose another (`--from` or `--to`). A ReLink that has no save yet gets one made.
 
 How it works:
 

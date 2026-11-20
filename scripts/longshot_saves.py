@@ -1209,7 +1209,7 @@ def backup_folder(args, command, name):
     return backup
 
 
-# ---- The text form of a save (docs/save-text.md): to-text, from-text and check-text ----
+# ---- The text form of a save (docs/user/save-text.md): to-text, from-text and check-text ----
 # The format and its reader and writer are scripts/oot_save_text.py (on oot_savefile.py's reader of the files); this is the
 # command line: which folder, which slots, the guards and the backup every copy has.
 
@@ -1571,7 +1571,7 @@ def check_text(args):
 
 
 def text_main(argv):
-    p = argparse.ArgumentParser(prog="longshot_saves.py", description="The text form of a save (docs/save-text.md): to-text, "
+    p = argparse.ArgumentParser(prog="longshot_saves.py", description="The text form of a save (docs/user/save-text.md): to-text, "
                                 "from-text, check-text")
     sub = p.add_subparsers(dest="command", required=True)
 

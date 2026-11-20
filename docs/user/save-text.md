@@ -3,13 +3,13 @@
 A save as one JSON file (`*.ootsave.json`): every flag of its slots, with nothing of the game in it. It is for moving a save
 between Longshot, Hookshot, ReLink, NX2navi and the emulators, which keep the game's own files in different places, and for
 handing a save to a person you choose without handing over the game's own files. It is still a save: where it may be posted
-(an issue, a pull request, a chat) is what [CONTRIBUTING.md's rule](../CONTRIBUTING.md#the-rule-with-no-exceptions) says about
+(an issue, a pull request, a chat) is what [CONTRIBUTING.md's rule](../../CONTRIBUTING.md#the-rule-with-no-exceptions) says about
 saves, and this page does not change that rule. The commands
-are in [`scripts/longshot_saves.py`](../scripts/longshot_saves.py); the reader and writer are
-[`scripts/oot_save_text.py`](../scripts/oot_save_text.py), on the editor's
-[`oot_savefile.py`](../scripts/oot_savefile.py). Python 3 and nothing else: no game files are read.
+are in [`scripts/longshot_saves.py`](../../scripts/longshot_saves.py); the reader and writer are
+[`scripts/oot_save_text.py`](../../scripts/oot_save_text.py), on the editor's
+[`oot_savefile.py`](../../scripts/oot_savefile.py). Python 3 and nothing else: no game files are read.
 
-The game's own files are described in [Saves: the files, the script and the emulators](saves-script.md#the-files). This page
+The game's own files are described in [Saves: the files, the script and the emulators](../dev/reference/saves.md#the-files). This page
 is the text form, version 1.
 
 ## Use
@@ -26,10 +26,10 @@ python -I scripts/longshot_saves.py to-text --from-zip NX2navi-save-2026-11-12_1
 python -I scripts/longshot_saves.py from-text slot3.ootsave.json --to-zip for-nx2navi.zip
 ```
 
-`NAME` is any program [`import` and `export` take](saves-script.md#the-script): `longshot` (the default), `hookshot`,
+`NAME` is any program [`import` and `export` take](../dev/reference/saves.md#the-script): `longshot` (the default), `hookshot`,
 `relink`, `nx2navi` or an emulator; `--from DIR` and `--to DIR` name any folder instead, as there. `from-text` has the
 guards every copy has: it refuses while a game runs and while NX2navi has a save waiting, backs up what it replaces
-(`from-text-<name>-<date>-<time>`, in [the save script's backup folder](saves-script.md#the-script)), writes beside the target and swaps in, and `--dry-run` changes nothing.
+(`from-text-<name>-<date>-<time>`, in [the save script's backup folder](../dev/reference/saves.md#the-script)), writes beside the target and swaps in, and `--dry-run` changes nothing.
 
 | Option | What it does |
 |---|---|
@@ -49,7 +49,7 @@ guards every copy has: it refuses while a game runs and while NX2navi has a save
 The text holds what the game wrote into the player's own save files, as numbers and identifiers: each flag by the hash
 of its name and its value, the key run of the placed objects the player has taken (chests, Gold Skulltulas, heart pieces),
 and each slot's Load-screen fields (hearts, rupees, place, the saved date). It is made with the same care as the
-[scrubber](saves-script.md#what-scrub-changes), and a little more:
+[scrubber](../dev/reference/saves.md#saves-in-the-repository), and a little more:
 
 | | The scrubber (`scrub`) | The text form |
 |---|---|---|
@@ -70,7 +70,7 @@ and about a dozen more, which are in Longshot's source already) and the names yo
 `--names`, and `--no-names` leaves them all out. **The hashes are what count**: a reader never needs a name.
 
 A text file is still a save. Keep it where you keep your saves, and read
-[the rule](../CONTRIBUTING.md#the-rule-with-no-exceptions) before attaching one anywhere: it does not make a save fit for the
+[the rule](../../CONTRIBUTING.md#the-rule-with-no-exceptions) before attaching one anywhere: it does not make a save fit for the
 repository (only `scrub` does, for a Test Farm save).
 
 ## The format, version 1
@@ -112,7 +112,7 @@ repository (only `scrub` does, for a Test Farm save).
 
 A save file is a table of flags in the game's 32 type groups, then a data section for the values that do not fit a word,
 then, in `progress.sav`, the sorted keys of the placed objects the player took (the layout is in
-[`oot_savefile.py`](../scripts/oot_savefile.py)'s header). The text keeps the table's order and each flag's value:
+[`oot_savefile.py`](../../scripts/oot_savefile.py)'s header). The text keeps the table's order and each flag's value:
 
 | Member | Meaning |
 |---|---|
@@ -158,7 +158,7 @@ with the flags, and the flags are what is written.
 | `caption.sav` | the same file **except the picture**, which is the scrubber's mid-grey JPEG of the same size (the JPEG's length in its header follows), and **the date**, which is 2026-01-01 00:00:00 unless `--keep-date` |
 | the files' times, the folder, the user or profile id | made new: the target's own |
 
-`from-text` makes the files in the target's own layout ([where each program keeps them](saves-script.md#where-longshot-keeps-them)):
+`from-text` makes the files in the target's own layout ([where each program keeps them](saves.md#where-longshot-keeps-them)):
 Longshot, Hookshot and ReLink `save/<user id>/` (the same id), an emulator's `<profile id>`, NX2navi's `profile/save/<account>`.
 It replaces the slots the text has and keeps the target's others (`--replace-all` replaces all); the target's settings stay
 unless the text has them (`to-text --settings`). A target with no save yet gets one made for Longshot, Hookshot and ReLink

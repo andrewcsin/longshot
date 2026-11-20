@@ -1,5 +1,5 @@
 """scripts/oot_save_text.py and the to-text / from-text / check-text commands of scripts/longshot_saves.py, game-free: the
-text form of a save (docs/save-text.md), made-up saves only, built here byte by byte (not with the code under test).
+text form of a save (docs/user/save-text.md), made-up saves only, built here byte by byte (not with the code under test).
 
 python -I -B tests/test_save_text.py
 """

@@ -1,5 +1,5 @@
 """The text form of an Ocarina of Time save (the Switch 2 remake's): every flag of the game's save files as JSON, nothing of
-the game, the files made again from it. docs/save-text.md is the format; this is its reader and writer, and the layer under
+the game, the files made again from it. docs/user/save-text.md is the format; this is its reader and writer, and the layer under
 the `to-text`, `from-text` and `check-text` commands of scripts/longshot_saves.py. Standard library only.
 
 A save file is read with oot_savefile.SaveFile (its header, its table, its key run: no game files are needed) and then
@@ -13,7 +13,7 @@ every entry of the table is taken as it is, by the group it sits in (the game's 
   - the picture of caption.sav (the game's rendering of the screen) is NOT kept: it comes back as the scrubber's grey one.
 
 The table's order and the data section's order are the file's own (the game's, not sorted by hash), so a file read and
-written is byte for byte what it was. What is made again, and was not kept, is in docs/save-text.md ("Round trips").
+written is byte for byte what it was. What is made again, and was not kept, is in docs/user/save-text.md ("Round trips").
 """
 import base64
 import binascii

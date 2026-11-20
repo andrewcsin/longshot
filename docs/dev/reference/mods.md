@@ -186,6 +186,16 @@ hash, site, slot, thread, shape, at, can_return, rule, args, note; `*` for a mod
 (`host/modapi/hooks.c`) to hold back whole a mod whose sites it was not built with ("waits for a build") or could not
 place ("not available for your game version").
 
+A native source mod's `native/` folder ([docs/modding/native.md](../../modding/native.md)) is its code with its
+`sites.toml`: `host/mods.c` `manifest_code_hash` hashes every file of it (names with a leading `.` left out at every
+depth) beside `sites.toml`, in the order of the names' bytes, as above, and `nx2/mod_sites.py` `code_hash` is the same,
+which is what the build compares and `nx2/native_mods.py` builds. No hash, so never accepted: `"unnamed"` when a name
+under `native/` is not UTF-8 text or holds a tab, carriage return or line feed (no file is read; that comes first),
+`"unreadable"` when `native/` has no file, is more than 8 folders deep, holds more than 1024 files, or a file cannot be
+read or is over 64 MB. A folder that cannot be listed counts as one with nothing in it.
+`tests/test_native_code_hash.py` checks both against `tests/mod_vectors/native_code_hash.json`, which the launcher's
+`Core/ModsCode.cs` `ManifestHash` passes too (its copy is `tests/fixtures/mod_vectors/native_code_hash.json`).
+
 A code module of a mod that is not accepted is not read at all by the build (`unaccepted`). One that is
 accepted is read by the build (`nx2/exefs_modules.py`) within bounds, so that a broken or hostile file is left out
 with a note in `exefs_patches.txt` instead of making the build allocate gigabytes, run for ever or stop: the file at
@@ -325,7 +335,7 @@ size of the RomFS's files.
 ## What the build stamps for the launcher
 
 A game folder's `longshot_version.txt` (one `key=value` a line, written by `nx2/make_game.py`) tells the launcher about
-the build without starting it. For mods, two lines side by side:
+the build without starting it. For mods, three lines side by side:
 
 - `mods_api=<major>.<minor>`: the script mods' API version this game runs (`LSAPI_VERSION` of
   `host/modapi/longshot_api.h`, generated from `modapi/schema/api.toml`), as in `mods_api=0.1`. The launcher leaves out
@@ -334,6 +344,21 @@ the build without starting it. For mods, two lines side by side:
   header has no such line: the launcher then decides nothing from it.
 - `mods_switches=<names>`: the mods' switches this folder's game reads, comma-separated (`HOS_MODS_LIST,HOS_NO_MODS`,
   `MODS_SWITCHES` in `nx2/make_game.py`; [the list](#discovery-and-order)).
+- `system_mods=<name>:<sha256>:<flags>,...`: the system mods this game trusts
+  ([docs/modding/system-mods.md](../../modding/system-mods.md)), comma-separated in the table's order (by name), from
+  the table compiled into the game (`modrt_system_mods` of `host/modapi/system_mods.h`, which `modapi/generate.py`
+  writes from `modapi/system/`; `system_mods_trust` in `nx2/make_game.py`), as in
+  `system_mods=mod-inspector:cba8...bee9:1`. `<name>` is the folder `system_mods/<name>/` of the game folder and the id
+  `system/<name>` (`a-z`, `0-9`, `.`, `_`, `-`; never `:` or `,`). `<sha256>` is 64 lower-case hex digits, the tree
+  hash the game checks that folder against at every start (`host/modapi/system.c` `tree_hash`, `nx2/system_mods.py`
+  `tree_hash`): sha256 over `<path>\n<sha256 of the file's bytes>\n` for every file of the folder, `<path>` its
+  `/`-separated UTF-8 path under the folder, the paths sorted by their bytes. In the installed folder every file
+  counts, dot files too, and a link, a device, a mod's folder with no file, more than 256 files,
+  more than 8 folders deep or a file over 4 MB means the game does not trust it. `<flags>` is the decimal sum of
+  `MODRT_SYSTEM_*`: 1 on unless the player switched it off, 2 it loads in a game with no mod of the player's too, 4
+  required (no switch). A game with no system mod has the line with nothing after `=`; a folder built before the line
+  has none, and the launcher then decides nothing from it. A system mod's row the launcher shows as trusted only when
+  its folder hashes to the line's hash; one in `system_mods/` the line does not name, the game never reads.
 
 ## Log lines
 

@@ -824,6 +824,17 @@
     return o;
   }
 
+  /** PermissionError unless the mod holds the surface's permission (a slot: any of the three); host names the root */
+  function needSurface(surface, host) {
+    if (!P || typeof P.has !== "function")
+      return;
+    const need = PERMISSION_OF[surface];
+    if (need ? !P.has(need) : !UI_PERMISSIONS.some((p) => P.has(p)))
+      throw new L.PermissionError("longshot/ui: " + (need ? "a " + host + " needs the permission \"" + need + "\""
+        : "filling a slot needs ui.hud, ui.window or ui.settings") + ": mod.json's \"permissions\" must ask for it, "
+        + "and the player must grant it", { permission: need || "ui.hud" });
+  }
+
   /** The root's one host node, its surface, and the mount and unmount ops its state needs */
   function placeRoot(r) {
     const ids = collect(r.fiber.kids, []);
@@ -848,13 +859,7 @@
     if (r.opts.surface && r.opts.surface !== surface)
       throw uiError(new ErrorC("mount() was asked for the surface \"" + r.opts.surface + "\" and its root is a "
         + f.host), f, "cannot be mounted");
-    if (P && typeof P.has === "function") {
-      const need = PERMISSION_OF[surface];
-      if (need ? !P.has(need) : !UI_PERMISSIONS.some((p) => P.has(p)))
-        throw new L.PermissionError("longshot/ui: " + (need ? "a " + f.host + " needs the permission \"" + need + "\""
-          : "filling a slot needs ui.hud, ui.window or ui.settings") + ": mod.json's \"permissions\" must ask for it, "
-          + "and the player must grant it", { permission: need || "ui.hud" });
-    }
+    needSurface(surface, f.host);
     r.surface = surface;
     syncMount(r);
   }
@@ -933,6 +938,13 @@
     if (o.surface === "slot" && (typeof o.mod !== "string" || typeof o.name !== "string"))
       throw new TypeErrorC("a slot's mount() names its owner and the slot: { surface: \"slot\", mod: \"owner/mod\", "
         + "name: \"its-slot\" }");
+    {   // (a surface mount() can see, by its options or its element: refused here, as every call is; one a component of
+        // the mod's renders is refused at the flush, when its root is known)
+      const host = HOST.get(el.type);
+      const surface = o.surface === "slot" ? "slot" : o.surface || SURFACE_OF[host];
+      if (surface)
+        needSurface(surface, host || { hud: "Hud", window: "Window", settings: "SettingsPage" }[surface]);
+    }
     wire();
     const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false };

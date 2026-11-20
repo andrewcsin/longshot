@@ -15,6 +15,22 @@ doc = """What the game is doing now: the mode, the map, Link's age and the time 
 same object for every call within one game frame (its `frame` says which)."""
 returns = { type = "GameState", doc = "The game's state in this frame." }
 
+[[function]]
+name = "after"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Calls `fn` once, after `seconds` of game time: time that passes while the game is in play (`state().mode` is \
+`play`), not in menus, paused, loading or in a movie. It is called at the acquire phase of the frame the time is up, \
+after `frame` and before `update`, under the callback budget; the Subscription it returns cancels it (`off()`, or \
+leaving a `using` block). Real time, menus included, is `longshot/time`'s `after`."""
+params = [
+  { name = "seconds", type = "Seconds", doc = "Game time to wait, 0 to 31,536,000 (a year); 0 calls it at the next frame in play." },
+  { name = "fn", type = "callback", doc = "What to call." },
+]
+returns = { type = "subscription", doc = "Cancels it." }
+throws = ["LimitError"]
+
 [[event]]
 name = "frame"
 since = "0.1"

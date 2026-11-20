@@ -29,6 +29,7 @@
 
 #include "quickjs.h"
 #include "longshot_api.h"
+#include "mod_manifest.h"
 
 #define MODRT_HEAP_LIMIT ((size_t)64 << 20)
 #define MODRT_CALLBACK_NS 5000000LL
@@ -46,6 +47,7 @@
 #define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
 #define MODRT_REJECTIONS_KEPT 32   /* unhandled rejections a call keeps to describe; more are counted */
 #define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
+#define MODRT_PROMISES 256   /* the API's Promises a mod has waiting at once (permissions.request's) */
 
 /* ---- the host's, declared here so the runtime's files need nothing else of host/ (and its tests stub just these) ---- */
 enum { MODRT_LOG_ERROR, MODRT_LOG_WARN, MODRT_LOG_INFO, MODRT_LOG_DEBUG };   /* hos.h's HOS_LOG_* */
@@ -71,11 +73,42 @@ typedef struct {
 } ModRtHeap;
 
 typedef struct {
-    int event;            /* lsapi_event_id */
-    uint32_t id;          /* the subscription's number, for off() */
+    int event;            /* lsapi_event_id, or MODRT_CALLBACK: a callback argument the host keeps (a timer's) */
+    uint32_t id;          /* the subscription's number, for off(); a callback's lsapi_callback */
     JSValue fn;           /* JS_UNDEFINED once off: the slot is free for the next on() */
     uint64_t round;       /* the round of lsapi_host_fire it was made in (it waits for the next) */
 } ModRtSub;
+#define MODRT_CALLBACK (-1)
+
+/* A Promise of an asynchronous call (lsapi_host_promise), until the host settles it (lsapi_host_settle) */
+typedef struct {
+    uint64_t id;
+    JSValue resolve, reject;
+} ModRtPromise;
+
+/* A timer (host/modapi/timers.c): its callback's slot, when it is due, and its period */
+typedef struct {
+    uint32_t cb;          /* the callback (a ModRtSub of event MODRT_CALLBACK) */
+    int game;             /* 1: game time (game.after), 0: real time (time.after, time.every) */
+    double due;           /* seconds on its clock */
+    double period;        /* every's; 0 once */
+    uint64_t round;       /* the frame it was made in: it waits for the next */
+} ModRtTimer;
+
+/* A value of dev.keep's this instance holds (host/modapi/dev.c): taken as JSON when it stops for a reload */
+typedef struct {
+    char *key;
+    JSValue value;
+} ModRtKept;
+
+/* What the Mods tab and the dev overlay show of a running mod, published at each frame's end (modrt_frame_end) for the
+   menu's thread (host/modapi/loader.c reads it under its lock) */
+typedef struct {
+    int64_t frame_ns, frame_avg_ns, frame_max_ns;   /* its script's time in the last frame, a running average, the most */
+    size_t heap;          /* bytes of its heap in use */
+    int subs, faults;     /* live subscriptions (callbacks included), faults since it started */
+    char last_error[200]; /* its last fault, "" none */
+} ModRtStats;
 
 struct ModRt {
     char *id;             /* the manifest's id */
@@ -122,6 +155,25 @@ struct ModRt {
     int writes;           /* writes the game took from this mod (writes.c): the first is logged at info, the rest at debug */
     /* its UI (host/modapi/ui.h): made at its first commit, given back with it; NULL none */
     struct ModUi *ui;
+    /* asynchronous calls (bindings.c): the Promises not settled yet, and the running call's (lsapi_host_promise) */
+    ModRtPromise *promises;
+    int npromises, cappromises;
+    JSValue call_promise;
+    uint64_t call_promise_id;
+    /* the callback argument of the running call, for lsapi_host_callback_call (0 none), and its result's JSON text */
+    uint32_t call_callback;
+    char *callback_json;
+    /* timers (timers.c), in the order they were made */
+    ModRtTimer *timers;
+    int ntimers, captimers;
+    /* dev.keep's values (dev.c) */
+    ModRtKept *kept;
+    int nkept;
+    int reloading;        /* stopped for a reload (dev.c): its row starts it again rather than staying stopped */
+    /* the Mods tab's view of it (published at each frame's end) and its last fault, for it */
+    ModRtStats stats;
+    char last_error[200];
+    int64_t frame_max_ns;
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -130,6 +182,10 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
 /* Everything the mod made, its subscriptions with it, and the runtime itself, given back */
 void modrt_destroy(ModRt *m);
+/* Every value of the script's the runtime holds outside its heap's objects (subscriptions, callbacks, promises, kept values,
+   the API's objects, the caches) given back to its context, which stays: modrt_destroy's first half (and a test's, to read
+   what is left on the heap) */
+void modrt_free_values(ModRt *m);
 
 /* A callback of the mod's run under budget_ns, then the jobs it queued (promise reactions). A throw, an interrupt, an
    allocation refused, a promise rejected with nothing to handle it or a run past the budget is a fault, counted (at most one
@@ -178,6 +234,22 @@ JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v);
 /* The prelude (the language cuts, the error classes, the freeze of the built-ins and the API), run before any of the
    mod's code: 1, or 0 with why */
 int modrt_prelude(ModRt *m, char *why, size_t why_cap);
+/* A value of the script's as the JSON text of a structured value (reference.md#values), the checks of a `value` argument:
+   1 with *text (malloc'd) and *len; 0 with why when it is not one (nothing pending); -1 with the script's exception pending */
+int modrt_value_json(ModRt *m, JSValueConst v, char **text, size_t *len, char *why, size_t why_cap);
+
+/* Callbacks (a `callback` argument the adapter keeps: bindings.c). Called later, at the acquire phase, under the callback
+   budget: 1 when it was called (whatever it did: a throw is a fault), 0 when it is gone (off(), the mod stopped) */
+int modrt_callback_fire(ModRt *m, uint32_t cb, const char *where);
+/* Whether the callback is still kept (no off() yet) */
+int modrt_callback_live(const ModRt *m, uint32_t cb);
+/* Let go: it is never called again, and its Subscription's off() does nothing */
+void modrt_callback_release(ModRt *m, uint32_t cb);
+/* The Promises settled since the last time (lsapi_host_settle, any thread), handed to their mods' scripts: at the acquire
+   phase, before the frame event, each under the callback budget */
+void modrt_promises_settle(void);
+/* A running mod by its id, NULL when none runs */
+ModRt *modrt_running_find(const char *id);
 /* What a service's error says, for the exception's message (set by an lsapi_impl_* before it returns its status) */
 void modrt_message(lsapi_ctx *ctx, const char *fmt, ...);
 /* The fields of a service's own error, in the order lsapi_status_fields lists them (NULL: none, or ""); set with its message */
@@ -243,7 +315,65 @@ void modrt_items_frame(void);
 int modrt_items_parse_line(const char *line);
 char *modrt_items_format(size_t *len);
 
+/* ---- timers (timers.c): time.after, time.every and game.after ---- */
+
+/* At the acquire phase, after frame and storage.save.loaded and before update: the game clock moved on by dt when the game
+   is in play, and the timers that are due called, mods in load order */
+void modrt_timers_frame(double dt);
+/* The game's mode now (lsapi_game_mode), or -1 when this build cannot say (services_game.c; the tests' scripted game) */
+int modrt_game_mode(void);
+
+/* ---- settings (settings.c): the declared settings of mod.json, their values, settings.changed ---- */
+
+/* A mod that starts: its declared settings' store (host/modapi/storage.c, a store of its own beside the mod's data) opened */
+void modrt_settings_attach(const char *id, const ModManifest *man);
+/* At the acquire phase after update and the items' events: settings.changed for each running mod's settings that changed
+   (the player's, the mod's own, a save's), once a setting */
+void modrt_settings_fire(void);
+
+/* ---- permissions (perms.c): permissions.has and request, the prompt, permissions.changed ---- */
+
+/* At the acquire phase, before the frame event: the player's answers and switches since the last frame applied to the
+   running mods' grants (and the rows that waited for them started), and the requests' Promises settled */
+void modrt_perms_frame(void);
+/* At the acquire phase after settings.changed: permissions.changed for each grant that changed */
+void modrt_perms_fire(void);
+/* A mod that stopped: its prompts no longer wait for it */
+void modrt_perms_gone(const ModRt *m);
+/* The loader's: a mod's "granted" list as mods.json has it (NULL none), at modrt_listed */
+void modrt_perms_listed(const char *id, const char *granted_json);
+/* What the player granted the mod (bits of lsapi_permission): mods.json's, and the answers since */
+uint32_t modrt_perms_granted(const char *id);
+/* The loader's: a mod that is on waits for these permissions (its start, or an update that asks for more): the prompt asks */
+void modrt_prompt_start(const char *id, uint32_t missing, int update);
+/* (loader.c) the player granted a waiting mod these: it starts at the next frame when it waits for nothing more */
+void modrt_rows_granted(const char *id, uint32_t bits);
+/* (loader.c) whether the mod's script runs now: any thread */
+int modrt_runs(const char *id);
+/* (loader.c) the running mod k (load order) as the last frame's end published it, for the menu's thread: 1 with its id, its
+   numbers and whether it is a folder, 0 past the end */
+int modrt_stats(int k, char *id, size_t id_cap, ModRtStats *out, int *folder);
+
+/* ---- dev mode (dev.c): dev.keep, the watched folders, the reloads ---- */
+
+/* HOS_MODS_DEV=1: dev mode (read once) */
+int modrt_dev_mode(void);
+/* What dev.keep returns: the value this instance holds under key when it has one (out freed and replaced), else out kept
+   as this instance's (a new reference either way) */
+JSValue modrt_dev_kept(ModRt *m, JSValue out);
+/* At the acquire phase after the frame's events: each mod due for a reload (its folder changed, or asked) gets
+   dev.reloading, its kept values are taken, and it is stopped for a reload (m->reloading); the loader starts it again */
+void modrt_dev_frame(void);
+/* A mod's folder to watch (dev mode, a folder mod), from its start; NULL root stops watching it */
+void modrt_dev_watch(const char *id, const char *root);
+/* A reload asked for (the dev overlay): 1 when the mod runs */
+int modrt_dev_request(const char *id);
+
 /* ---- the loader (loader.c) ---- */
+
+/* The manifest of a mod the loader found (its chosen version when it loads), NULL when none: what the services read of it
+   (its settings, its optional permissions). Valid for the run; read-only */
+const ModManifest *modrt_manifest(const char *id);
 
 /* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated
    (malloc'd); NULL with why */

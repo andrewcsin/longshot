@@ -1,0 +1,169 @@
+// The fake game's side of Modding API M4 (tests/test_mod_settings.py runs it with Node 22 or later): declared settings
+// read by the manifest vectors' rules (lib/settings.js against tests/mod_vectors/manifest.json), then small mods written
+// to a temporary folder and run in the fake game: settings.get/set/changed by player, mod and save; timers in real and
+// game time, once and every, cancelled and delivered in order; permissions.request answered and settled at the next
+// frame; dev.keep across hotReload with dev.reloading first; and a surface's mount refused without its permission.
+//
+//   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
+// Prints "ok <name>" per case, "FAIL <name>: why" for a failure, and exits 1 when any failed.
+
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [root, tmp] = process.argv.slice(2);
+const lib = (name) => import(pathToFileURL(path.join(root, "modapi/packages/mod-tools/lib", name)).href);
+const { readSettings, valueProblem } = await lib("settings.js");
+const { FakeGame } = await lib("index.js");
+
+let failed = 0;
+const check = (ok, name, why) => {
+  if (ok)
+    console.log("ok " + name);
+  else {
+    failed += 1;
+    console.log(`FAIL ${name}: ${why}`);
+  }
+};
+
+// ---- the vectors: a valid manifest's settings are read; one refused for its settings is refused here too ----
+const vectors = JSON.parse(fs.readFileSync(path.join(root, "tests/mod_vectors/manifest.json"), "utf8")).cases;
+for (const c of vectors) {
+  const m = c.manifest ?? (() => {
+    try {
+      return JSON.parse(c.text);
+    } catch {
+      return null;
+    }
+  })();
+  if (!m || typeof m !== "object" || !("settings" in m) || !(c.valid || c.field === "settings"))
+    continue;
+  const r = readSettings(m.settings);
+  check(c.valid ? r.problem === null : r.problem !== null, `vector: ${c.name}`,
+    c.valid ? `refused: ${r.problem}` : "taken, and the game refuses it");
+}
+const slider = readSettings([{ id: "s", type: "slider", label: "S", min: 0, max: 10, step: 0.5 }]).settings[0];
+check(valueProblem(slider, 2.5) === null && valueProblem(slider, 2.25) !== null && valueProblem(slider, 11) !== null,
+  "a slider takes its steps only", JSON.stringify([valueProblem(slider, 2.5), valueProblem(slider, 2.25)]));
+
+// ---- mods in the fake game ----
+let serial = 0;
+function mod(main, manifest = {}) {
+  const dir = path.join(tmp, `mod${++serial}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "mod.json"), JSON.stringify({ id: `local/case${serial}`, name: "Case", version: "1.0.0",
+    license: "MIT", api: "0.1", runtime: "js", entry: "main.js", game: { builds: ["*"] }, ...manifest }));
+  fs.writeFileSync(path.join(dir, "main.js"), main);
+  return dir;
+}
+async function run(name, dir, options, body) {
+  try {
+    const game = new FakeGame({ modDir: dir, ...options });
+    await body(game);
+  } catch (err) {
+    check(false, name, err && err.stack ? err.stack.split("\n").slice(0, 3).join(" / ") : String(err));
+  }
+}
+const texts = (game) => game.logs.map((l) => l.text);
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+const SETTINGS = [
+  { id: "on", type: "toggle", label: "On" },
+  { id: "size", type: "slider", label: "Size", min: 0, max: 100, step: 5, default: 50 },
+  { id: "slot", type: "number", label: "Slot", scope: "save" },
+  { id: "key", type: "keybind", label: "Key", default: "F6", scope: "global" },
+  { id: "tint", type: "color", label: "Tint", default: "#AABBCC" },
+];
+await run("settings: get, set, changed by player, mod and save", mod(`
+  import settings from "longshot/settings";
+  import log from "longshot/log";
+  import { update } from "longshot/game";
+  settings.changed.on(({ id, by }) => log.info("changed " + id + " by " + by + " = " + JSON.stringify(settings.get(id))));
+  log.info(JSON.stringify([settings.get("on"), settings.get("size"), settings.get("key"), settings.get("tint")]));
+  let once = false;
+  update.on(() => { if (!once) { once = true; settings.set("size", 55); settings.set("size", 60); } });
+  try { settings.set("size", 61); } catch (e) { log.info(e.name); }
+  try { settings.get("nope"); } catch (e) { log.info(e.name); }
+`, { settings: SETTINGS }), {}, async (game) => {
+  await game.frames(1);
+  game.setSetting("on", true);
+  await game.frames(1);
+  game.loadSlot(0);
+  await game.frames(1);
+  const want = [
+    JSON.stringify([false, 50, { key: "F6", pad: null }, "#aabbcc"]), "ArgumentError", "UnknownNameError",
+    "changed size by mod = 60", "changed on by player = true", "changed slot by save = 0"];
+  check(eq(texts(game), want), "settings: get, set, changed by player, mod and save", JSON.stringify(texts(game)));
+  check(game.setting("size") === 60, "settings: the mod's set is kept", String(game.setting("size")));
+  let threw = false;
+  try {
+    game.setSetting("size", 7);
+  } catch {
+    threw = true;
+  }
+  check(threw, "settings: setSetting refuses a value off its steps", "taken");
+});
+
+await run("timers", mod(`
+  import { after, every } from "longshot/time";
+  import game from "longshot/game";
+  import log from "longshot/log";
+  after(1, () => log.info("after 1"));
+  const t = every(0.5, () => log.info("every"));
+  after(1.2, () => t.off());
+  game.after(1, () => log.info("game after 1"));
+  const gone = after(0.1, () => log.info("never"));
+  gone.off();
+  try { after(-1, () => {}); } catch (e) { log.info(e.name); }
+`, { permissions: ["state.read"] }), {}, async (game) => {
+  game.setState({ mode: "paused" });
+  await game.frames(15, { dt: 0.1 });   // (1.5 s of real time, none of game time)
+  game.setState({ mode: "play" });
+  await game.frames(11, { dt: 0.1 });
+  const want = ["ArgumentError", "every", "after 1", "every", "game after 1"];
+  check(eq(texts(game), want), "timers: real time, game time, cancelled, in order", JSON.stringify(texts(game)));
+});
+
+await run("permissions.request", mod(`
+  import permissions from "longshot/permissions";
+  import log from "longshot/log";
+  permissions.changed.on(({ permission, granted }) => log.info("changed " + permission + " " + granted));
+  log.info("has " + permissions.has("storage"));
+  permissions.request("storage").then((ok) => log.info("answered " + ok + " " + permissions.has("storage")));
+  try { permissions.request("state.write"); } catch (e) { log.info(e.name); }
+`, { optionalPermissions: ["storage"] }), {}, async (game) => {
+  await game.frames(1);
+  check(eq(game.prompts.map((p) => p.permission), ["storage"]), "permissions: a request waits for the player",
+    JSON.stringify(game.prompts));
+  game.answer(true);
+  await game.frames(1);
+  const want = ["has false", "ArgumentError", "answered true true", "changed storage true"];
+  check(eq(texts(game), want), "permissions: answered, settled the next frame, then changed", JSON.stringify(texts(game)));
+});
+
+await run("dev.keep across a hot reload", mod(`
+  import dev from "longshot/dev";
+  import log from "longshot/log";
+  const n = dev.keep("n", () => ({ count: 0 }));
+  n.count += 1;
+  log.info("count " + n.count + " " + (dev.keep("n", () => null) === n) + " " + dev.enabled());
+  dev.reloading.on(({ reason }) => log.info("reloading " + reason));
+`), { dev: true }, async (game) => {
+  await game.frames(1);
+  await game.hotReload({ reason: "files" });
+  await game.frames(1);
+  const want = ["count 1 true true", "reloading files", "count 2 true true"];
+  check(eq(texts(game), want) && game.reloads === 1, "dev: keep across a hot reload, reloading first",
+    JSON.stringify(texts(game)));
+});
+
+await run("a surface needs its permission", mod(`
+  import { Hud, Text, h, mount } from "longshot/ui";
+  import log from "longshot/log";
+  try { mount(h(Hud, null, h(Text, null, "x"))); } catch (e) { log.info(e.name); }
+`), {}, async (game) => {
+  await game.frames(1);
+  check(eq(texts(game), ["PermissionError"]), "ui: a Hud's mount needs ui.hud", JSON.stringify(texts(game)));
+});
+
+process.exit(failed ? 1 : 0);

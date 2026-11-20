@@ -1,0 +1,46 @@
+# The module "longshot/dev": what helps while a mod is being made (Modding API spec 7.6, 13): values kept across a hot
+# reload, and the event before one. Host: host/modapi/dev.c (the reload itself, the folder watched with HOS_MODS_DEV=1, the
+# dev overlay); the fake game: modapi/packages/mod-tools/lib/fake-game.js (game.hotReload). docs/modding/dev.md.
+
+[namespace]
+name = "dev"
+since = "0.1"
+doc = """Helpers for making a mod. With dev mode on (`HOS_MODS_DEV=1`), saving a file of a mod that is a folder \
+reloads it within the frame: `reloading` fires, the old instance is stopped (everything it made ends, its UI goes), \
+and its entry module runs again in a new interpreter. `keep` carries values over. Storage and settings persist anyway. \
+Works the same with dev mode off: nothing reloads, `keep` calls `init` once. See [dev mode](dev.md)."""
+
+[[function]]
+name = "keep"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """A value that survives a reload: the first time in a session, `init()`'s result (called at once); after a \
+reload, the value as the old instance last held it (taken when it stopped, as JSON: changes made to the object since \
+are kept). Each key has one value; asking again in the same instance returns the same object."""
+ts = "keep<T extends Value>(key: string, init: () => T): T"
+params = [
+  { name = "key", type = "string", doc = "1 to 256 bytes of text, the mod's own name for it." },
+  { name = "init", type = "callback", ts = "() => Value", doc = "Makes the first value: a [value](#values)." },
+]
+returns = { type = "value", doc = "The value kept under `key`." }
+throws = ["LimitError"]
+
+[[function]]
+name = "enabled"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Whether dev mode is on (`HOS_MODS_DEV=1`): files are watched, `log.debug` lines are shown, the dev overlay is there."
+returns = { type = "bool", doc = "Dev mode is on." }
+
+[[event]]
+name = "reloading"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 7
+scope = "mod"
+payload = "Reloading"
+doc = """The mod is about to be reloaded: the last callback of this instance, after which what it made ends and its \
+entry module runs again. Put what should survive in `keep`'s values, or in storage."""

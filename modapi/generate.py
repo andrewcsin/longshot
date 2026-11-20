@@ -58,6 +58,13 @@ ROOT_NS = "longshot"        # the namespace of the module "longshot"
 ROOT_MODULE = "longshot"
 SUBSCRIBE_OPTIONS = "SubscribeOptions"   # the options record every event's on() takes
 SCALARS = {"bool", "int", "number", "string", "bytes", "value", "feature"}
+# A function of the mod the host calls later (a timer's, dev.keep's init): a parameter only. The adapter keeps it and hands
+# the service an id (lsapi_callback); a function that returns `subscription` gives the script a Subscription that ends it
+CALLBACK = "callback"
+SUBSCRIPTION = "subscription"
+# What an asynchronous function's Promise may settle with (returns.async = true): the service settles it later, from any
+# thread, and the script's continuations run at the next acquire phase, under that callback's budget
+ASYNC_RESULTS = {"bool", "int", "number", "string", "enum", "value"}
 # What a list result may hold, with its C list type (lsapi_<x>_list) and the scratch field it lands in
 LIST_ITEMS = {"bool": "bool", "int": "int", "number": "number", "string": "str"}
 RISKS = ["low", "medium", "high", "unsafe"]
@@ -90,7 +97,8 @@ RESERVED = set("""
 
 # Type names the outputs already use, or that would shadow a JavaScript global in the declarations
 RESERVED_TYPES = set("""
-    Feature Permission ErrorName Subscription Event Opt RequiredFeatures Module Value
+    Feature Permission ErrorName Subscription Event Opt RequiredFeatures Module Value ModSettings SettingId SettingValue
+    KeybindValue
     Object Function Array String Number Boolean Symbol BigInt Error Promise Map Set WeakMap WeakSet WeakRef RegExp
     Date JSON Math Reflect Proxy ArrayBuffer DataView Uint8Array Int8Array Uint16Array Int16Array Uint32Array
     Int32Array Float32Array Float64Array Iterator Record Partial Readonly ErrorOptions InternalError TypeError
@@ -143,16 +151,16 @@ def parse_type(where, expr, records, enums, units):
     expr = expr.strip()
     if expr.endswith("?"):
         inner = parse_type(where, expr[:-1], records, enums, units)
-        if inner["kind"] in ("optional", "value", "void", "feature"):
+        if inner["kind"] in ("optional", "value", "void", "feature", CALLBACK, SUBSCRIPTION):
             fail(where, "'%s': %s cannot be optional" % (expr, inner["kind"]))
         return {"kind": "optional", "of": inner}
     m = re.fullmatch(r"list<(.+)>", expr)
     if m:
         inner = parse_type(where, m.group(1), records, enums, units)
-        if inner["kind"] in ("optional", "void", "feature"):
+        if inner["kind"] in ("optional", "void", "feature", CALLBACK, SUBSCRIPTION):
             fail(where, "'%s': a list's items cannot be %s" % (expr, inner["kind"]))
         return {"kind": "list", "of": inner}
-    if expr in SCALARS:
+    if expr in SCALARS or expr in (CALLBACK, SUBSCRIPTION):
         return {"kind": expr}
     if expr in records:
         return {"kind": "record", "name": expr}
@@ -311,7 +319,9 @@ def load():
         if needed not in {e["name"] for e in s["thrown"]}:
             fail("api.toml", "the bindings need the error %s" % needed)
 
-    s["permissions"] = named("permission", PERMNAME, ["risk", "told", "since"], doc=False)
+    # (host: a permission the host checks outside the schema's members, saying where: ui.hud is longshot/ui's mount, in
+    #  host/modapi/ui.c. Such a permission needs no member of its own)
+    s["permissions"] = named("permission", PERMNAME, ["risk", "told", "since"], ["host"], doc=False)
     for p in s["permissions"]:
         if p["risk"] not in RISKS:
             fail("permission " + p["name"], "risk must be one of %s" % ", ".join(RISKS))
@@ -375,7 +385,7 @@ def load():
                 fail(where, "declared twice")
             seen.add(f["name"])
             t = parse_type(where, f["type"], records, enums, units)
-            if t["kind"] in ("value", "bytes", "list", "feature"):
+            if t["kind"] in ("value", "bytes", "list", "feature", CALLBACK, SUBSCRIPTION):
                 fail(where, "a record field cannot be %s yet" % type_text(t))
             if options and base_type(t)["kind"] not in ("bool", "int", "number", "string", "enum"):
                 fail(where, "an options record's field is a scalar, an enum or a unit (it may be left out, never null)")
@@ -410,7 +420,14 @@ def load():
         """A [[function]] table: its checks, its params, result and errors. ns is its namespace (None for an
         interface's: its path and feature are its binding's, made when a namespace implements it)."""
         keys(where, f, ["name", "since", "permission", "contexts", "doc"],
-             ["params", "returns", "throws", "cache", "unknown_name"])
+             ["params", "returns", "throws", "cache", "unknown_name", "ts"])
+        # (ts: the TypeScript signature, when the generated one cannot say it: generics, as settings.get's typed ids.
+        #  Only the types; the bindings, the fake game and the reference keep the schema's)
+        ts_sig = f.get("ts")
+        if ts_sig is not None:
+            text(where + ".ts", ts_sig)
+            if not ts_sig.startswith(f["name"] + "(") and not ts_sig.startswith(f["name"] + "<"):
+                fail(where, "ts is the function's TypeScript signature, starting with its name: '%s(...)'" % f["name"])
         member_name(where, f["name"])
         check_since(where, f["since"], version)
         if f["permission"] != "none" and f["permission"] not in perms:
@@ -422,14 +439,18 @@ def load():
         params, pseen = [], set()
         for j, p in enumerate(f.get("params", [])):
             pw = "%s param %s" % (where, p.get("name"))
-            keys(pw, p, ["name", "type", "doc"], ["variadic", "optional"])
+            keys(pw, p, ["name", "type", "doc"], ["variadic", "optional", "ts"])
             member_name(pw, p["name"])
             if p["name"] in pseen:
                 fail(pw, "declared twice")
             pseen.add(p["name"])
             t = parse_type(pw, p["type"], records, enums, units)
-            if t["kind"] in ("list", "bytes") or (t["kind"] == "optional"):
+            if t["kind"] in ("list", "bytes", SUBSCRIPTION) or (t["kind"] == "optional"):
                 fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
+            if "ts" in p and t["kind"] != CALLBACK:
+                fail(pw, "ts (a callback's TypeScript type) is for a callback parameter")
+            if t["kind"] == CALLBACK and (p.get("variadic") or p.get("optional")):
+                fail(pw, "a callback is neither variadic nor optional")
             variadic = bool(p.get("variadic", False))
             # a record parameter is an options record with fields, every one of which may be left out (player.set's
             # changes): the adapter hands its fields over by name (LSAPI_V_FIELDS), the thunk checks each
@@ -451,13 +472,25 @@ def load():
                 fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
             params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
                            "structured": structured, "record": t["name"] if t["kind"] == "record" else None,
-                           "optional": optional})
+                           "optional": optional, "ts": p.get("ts", "() => void") if t["kind"] == CALLBACK else None})
+        callbacks = [k for k, p in enumerate(params) if p["type"]["kind"] == CALLBACK]
+        if len(callbacks) > 1:
+            fail(where, "a function takes at most one callback")
         returns = None
+        is_async = False
         if "returns" in f:
-            keys(where + " returns", f["returns"], ["type", "doc"])
+            keys(where + " returns", f["returns"], ["type", "doc"], ["async"])
             returns = {"type": parse_type(where + " returns", f["returns"]["type"], records, enums, units),
                        "doc": text(where + " returns", f["returns"]["doc"])}
             rt = returns["type"]
+            is_async = bool(f["returns"].get("async", False))
+            if rt["kind"] == CALLBACK:
+                fail(where, "a callback is a parameter, not a result")
+            if rt["kind"] == SUBSCRIPTION and (len(callbacks) != 1 or is_async):
+                fail(where, "a function that returns a subscription takes one callback (the subscription ends it), "
+                     "and is not async")
+            if is_async and base_type(rt)["kind"] not in ASYNC_RESULTS:
+                fail(where, "an async function's Promise settles with one of %s" % ", ".join(sorted(ASYNC_RESULTS)))
             if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and rt["of"]["kind"] not in LIST_ITEMS):
                 fail(where, "%s returns are not supported by the bindings yet (a list result holds %s)"
                      % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
@@ -467,6 +500,8 @@ def load():
             if rec and records[rec].get("options"):
                 fail(where, "an options record is only an argument")
         cache = f.get("cache")
+        if cache is not None and is_async:
+            fail(where, "an async function is not cached")
         if cache is not None:
             if cache != "frame":
                 fail(where, "cache is \"frame\" (the same frozen result within a game frame) or absent")
@@ -499,7 +534,9 @@ def load():
             "contexts": f["contexts"], "doc": text(where, f["doc"]), "params": params, "returns": returns,
             "throws": sorted(set(throws) | set(implied), key=lambda e: [x["name"] for x in s["thrown"]].index(e)),
             "feature": None if ns in (ROOT_NS, None) else path, "cache": cache, "unknown_name": unknown,
-            "interface": None, "binding": None}
+            "interface": None, "binding": None, "ts": ts_sig, "async": is_async,
+            "callback": callbacks[0] if callbacks else None,
+            "subscribes": bool(returns and returns["type"]["kind"] == SUBSCRIPTION)}
 
     # interfaces (types.toml [[interface]]): functions defined once and bound by each namespace that `implements` one,
     # so its bindings are objects (Lua: tables) with the same members, each a plain function (no `this`, no `self`)
@@ -612,7 +649,11 @@ def load():
 
         for i, e in enumerate(d.get("event", [])):
             where = "%s [[event]] #%d" % (fname, i + 1)
-            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"])
+            # (scope "mod": fired for one mod at a time, its own (settings.changed: that mod's setting), with
+            #  lsapi_fire_<event>(ctx, payload); "all", the default: for every mod that subscribed)
+            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"], ["scope"])
+            if e.get("scope", "all") not in ("all", "mod"):
+                fail(where, "scope is \"all\" (every mod that subscribed) or \"mod\" (one mod's own)")
             member_name(where, e["name"])
             if e["name"] in seen:
                 fail(where, "'%s' is already a member of %s" % (e["name"], ns))
@@ -634,7 +675,8 @@ def load():
             out["events"].append({"name": e["name"], "path": path, "since": e["since"],
                                   "permission": e["permission"], "phase": e["phase"],
                                   "thread": phases[e["phase"]]["thread"], "order": e["order"],
-                                  "payload": e["payload"], "doc": text(where, e["doc"]), "feature": path})
+                                  "payload": e["payload"], "doc": text(where, e["doc"]), "feature": path,
+                                  "scope": e.get("scope", "all")})
         s["namespaces"].append(out)
     for it in s["interfaces"]:
         if not it["bindings"]:
@@ -691,8 +733,11 @@ def load():
 
     used = {f["permission"] for n in s["namespaces"] for f in n["functions"] + n["events"]}
     for p in s["permissions"]:
-        if p["name"] not in used:
-            fail("permission " + p["name"], "nothing in the schema needs it; declare it with its first user")
+        if p["name"] not in used and not p.get("host"):
+            fail("permission " + p["name"], "nothing in the schema needs it; declare it with its first user (or say "
+                 "which host code checks it: host)")
+        if p["name"] in used and p.get("host"):
+            fail("permission " + p["name"], "host is for a permission no member of the schema needs")
     units_used = set()
 
     def walk(t):
@@ -827,7 +872,7 @@ def load_writes(d, s, version):
     return out
 # ---- C ----
 
-C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread phase phase_info permission
+C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread phase phase_info permission callback promise
     permission_info risk feature type_kind enum_desc field_desc record_desc scratch result ctx thunk function
     function_id event_id event_info constant const_thunk module namespace json bool_list int_list number_list
     str_list flag_kind flag_kind_info flag_range""".split())
@@ -902,7 +947,7 @@ def c_type(t):
     t = base_type(t)
     k = t["kind"]
     return {"bool": "bool", "int": "int64_t", "number": "double", "string": "lsapi_str", "bytes": "lsapi_bytes",
-            "value": "lsapi_value", "feature": "lsapi_feature"}.get(k) \
+            "value": "lsapi_value", "feature": "lsapi_feature", CALLBACK: "lsapi_callback"}.get(k) \
         or ("lsapi_" + c_ident(t["name"]) if k in ("record", "enum") else None)
 
 
@@ -1177,8 +1222,14 @@ def emit_header(s):
       "    LSAPI_V_TEXT,  /* any other script value, given as the text the runtime prints for it (log's parts) */\n"
       "    LSAPI_V_JSON,  /* a structured value (a `value` parameter or result) as JSON text: lsapi_json */\n"
       "    LSAPI_V_LIST,  /* a list result: count items of one scalar kind, a C array */\n"
-      "    LSAPI_V_FIELDS /* a record argument (an options record's): its fields by name, which the thunk checks */\n"
+      "    LSAPI_V_FIELDS,  /* a record argument (an options record's): its fields by name, which the thunk checks */\n"
+      "    LSAPI_V_CALLBACK /* a function of the script's, kept by the adapter: its id (a callback parameter) */\n"
       "} lsapi_value_kind;\n\n")
+    w("/* A function of the mod's the adapter keeps for the host to call later (a timer's), or now (dev.keep's init): an id,\n"
+      "   never a pointer. It ends with the mod, or when the script ends the Subscription a function returned for it. */\n")
+    w("typedef uint32_t lsapi_callback;\n")
+    w("/* An asynchronous call's Promise, as the host settles it (lsapi_host_settle): an id, 0 for none. */\n")
+    w("typedef uint64_t lsapi_promise;\n\n")
     w("/* One value crossing between a script and the host. The adapter makes these from its arguments (LSAPI_V_INT\n")
     w("   only for a value its language knows is whole; a whole LSAPI_V_NUMBER is accepted for an int too), and turns\n")
     w("   the result back. A record result points at a C struct and the descriptor that says how to read it. */\n")
@@ -1187,6 +1238,7 @@ def emit_header(s):
       "        lsapi_handle handle;\n        struct { const struct lsapi_record_desc *desc; const void *data; } record;\n"
       "        struct { lsapi_type_kind item; const void *items; size_t count; } list;  /* LSAPI_V_LIST */\n"
       "        struct { const lsapi_str *names; const struct lsapi_value *values; size_t count; } fields;  /* LSAPI_V_FIELDS */\n"
+      "        uint32_t callback;  /* LSAPI_V_CALLBACK */\n"
       "    } as;\n} lsapi_value;\n\n")
     w("/* The largest whole number every language holds exactly (an int's range). */\n")
     w("#define LSAPI_INT_MAX 9007199254740991LL\n\n")
@@ -1220,7 +1272,9 @@ def emit_header(s):
     for e in s["thrown"]:
         w("    LSAPI_E_%s,  /* %s */\n" % (c_upper(e["name"])[:-len("_ERROR")] if c_upper(e["name"]).endswith("_ERROR")
                                          else c_upper(e["name"]), " ".join(e["doc"].split()).replace("*/", "* /")))
-    w("    LSAPI_STATUS_COUNT\n} lsapi_status;\n\n")
+    w("    LSAPI_STATUS_COUNT,\n"
+      "    LSAPI_THREW  /* not an error class: the script's own exception is pending (a callback the host called threw), and\n"
+      "                    the adapter throws it on */\n} lsapi_status;\n\n")
     w("/* The error class's name a script sees (its `name`), by status; \"\" for LSAPI_OK. Every one extends the base. */\n")
     w("extern const char *const lsapi_status_names[LSAPI_STATUS_COUNT];\n")
     w("/* Its fields, in order, \",\" between them (\"list,value\"); \"\" for none. */\n")
@@ -1352,7 +1406,21 @@ def emit_header(s):
     w("/* Whether this game build has the feature (its hook site resolved, its service exists). A member's feature is\n   false whenever its namespace's is. */\n"
       "bool lsapi_host_feature(lsapi_feature feature);\n")
     w("/* Calls every subscriber of the event at its phase, in mod order. Never from a worker thread. */\n")
-    w("struct lsapi_event_info;\nvoid lsapi_host_fire(int event, const void *payload);\n\n")
+    w("struct lsapi_event_info;\nvoid lsapi_host_fire(int event, const void *payload);\n")
+    w("/* The same for one mod's own subscribers only (an event of scope \"mod\"). */\n")
+    w("void lsapi_host_fire_to(lsapi_ctx *ctx, int event, const void *payload);\n")
+    w("/* A callback argument of the running call, called now with no argument, inside the call (dev.keep's init): LSAPI_OK\n"
+      "   with its result as JSON text in *result (valid until the next call on ctx; a result that is not a structured value is\n"
+      "   LSAPI_E_ARGUMENT, with a message), or LSAPI_THREW when it threw: the service returns that on, and the script gets\n"
+      "   its own exception. */\n")
+    w("lsapi_status lsapi_host_callback_call(lsapi_ctx *ctx, lsapi_callback cb, lsapi_str *result);\n")
+    w("/* The Promise of the call being made (an async function's thunk asks for it before the service runs): the adapter\n"
+      "   hands it to the script when the service returns LSAPI_OK, and drops it otherwise. 0 when none can be made. */\n")
+    w("lsapi_promise lsapi_host_promise(lsapi_ctx *ctx);\n")
+    w("/* Settles a Promise, once: LSAPI_OK with its value (copied now), or an error status with its message. Any thread; the\n"
+      "   script sees it at the next acquire phase, its continuations under that callback's budget. A promise whose mod is\n"
+      "   gone, or settled already, is left alone. The typed lsapi_resolve_<function> below are the way to resolve one. */\n")
+    w("void lsapi_host_settle(lsapi_promise promise, int status, const struct lsapi_value *value, const char *message);\n\n")
 
     # functions
     fns = [f for n in nss for f in n["functions"]]
@@ -1375,7 +1443,9 @@ def emit_header(s):
                 args.append("const lsapi_%s *%s" % (c_ident(p["record"]), c_ident(p["name"])))
             else:
                 args.append("%s %s" % (c_type(p["type"]), c_ident(p["name"])))
-        if f["returns"]:
+        if f["async"]:   # (no result now: the service settles the call's Promise later, lsapi_resolve_<function>)
+            args.append("lsapi_promise promise")
+        elif f["returns"] and not f["subscribes"]:   # (a subscription is the adapter's: of the callback argument)
             t = f["returns"]["type"]
             if t["kind"] == "optional":
                 args.append("bool *present")
@@ -1414,6 +1484,10 @@ def emit_header(s):
       "    lsapi_thunk call;\n"
       "    uint32_t json_args;  /* bit i: fixed argument i is a structured value, which the adapter gives as LSAPI_V_JSON */\n"
       "    uint32_t record_args;  /* bit i: fixed argument i is a record, which the adapter gives as LSAPI_V_FIELDS */\n"
+      "    int callback_arg;  /* the argument that is a callback (the adapter keeps the function: LSAPI_V_CALLBACK), or -1 */\n"
+      "    bool subscribes;  /* its result is a Subscription of that callback, made by the adapter; else the callback is let\n"
+      "                         go when the call returns */\n"
+      "    bool async;  /* it returns a Promise (lsapi_host_promise), which the service settles later */\n"
       "} lsapi_function;\n")
     w("extern const lsapi_function lsapi_functions[LSAPI_FN_COUNT];\n\n")
     for f in fns:
@@ -1433,15 +1507,43 @@ def emit_header(s):
       "    const char *name;\n    lsapi_phase phase;\n    uint16_t order;  /* within the phase */\n"
       "    lsapi_thread thread;\n    lsapi_permission permission;  /* checked when a mod subscribes */\n"
       "    lsapi_feature feature;\n    const lsapi_record_desc *payload;\n    uint16_t since_major, since_minor;\n"
+      "    bool to_mod;  /* scope \"mod\": fired for one mod at a time (lsapi_host_fire_to) */\n"
       "} lsapi_event_info;\n")
     w("extern const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT];\n\n")
     w("/* What the game services call at the phase; typed, so a payload cannot be the wrong record. */\n")
     for e in evs:
-        w(c_comment("%s.on, at %s on the %s thread: %s" % (e["path"], e["phase"], e["thread"],
-                                                            " ".join(e["doc"].split()))))
-        w("static inline void lsapi_fire_%s(const lsapi_%s *e) { lsapi_host_fire(LSAPI_EVENT_%s, e); }\n"
-          % (c_ident(e["path"]), c_ident(e["payload"]), c_upper(e["path"])))
+        w(c_comment("%s.on, at %s on the %s thread%s: %s" % (e["path"], e["phase"], e["thread"],
+                                                              ", for one mod" if e["scope"] == "mod" else "",
+                                                              " ".join(e["doc"].split()))))
+        if e["scope"] == "mod":
+            w("static inline void lsapi_fire_%s(lsapi_ctx *ctx, const lsapi_%s *e) { lsapi_host_fire_to(ctx, LSAPI_EVENT_%s, e); }\n"
+              % (c_ident(e["path"]), c_ident(e["payload"]), c_upper(e["path"])))
+        else:
+            w("static inline void lsapi_fire_%s(const lsapi_%s *e) { lsapi_host_fire(LSAPI_EVENT_%s, e); }\n"
+              % (c_ident(e["path"]), c_ident(e["payload"]), c_upper(e["path"])))
     w("\n")
+    # (an async function's typed settling: what the service calls when its answer is known, from any thread)
+    asyncs = [f for n in nss for f in n["functions"] if f["async"]]
+    if asyncs:
+        w("/* ---- asynchronous functions: their Promises, settled by the host (lsapi_host_settle) ---- */\n\n")
+    for f in asyncs:
+        t = base_type(f["returns"]["type"])
+        k = t["kind"]
+        ctype = c_result_type(t)
+        set_value = {"bool": "v.kind = LSAPI_V_BOOL;\n    v.as.b = value;",
+                     "int": "v.kind = LSAPI_V_INT;\n    v.as.i = value;",
+                     "number": "v.kind = LSAPI_V_NUMBER;\n    v.as.n = value;",
+                     "string": "v.kind = LSAPI_V_STRING;\n    v.as.s = value;",
+                     "value": "v.kind = LSAPI_V_JSON;\n    v.as.s = value;"}.get(k)
+        if k == "enum":
+            set_value = ("v.kind = LSAPI_V_STRING;\n    v.as.s.ptr = lsapi_%s_names[value];\n"
+                         "    v.as.s.len = strlen(v.as.s.ptr);" % c_ident(t["name"]))
+        w(c_comment("%s's Promise resolved with its %s (%s)." % (f["path"], type_text(f["returns"]["type"]),
+                                                                 " ".join(f["returns"]["doc"].split()))))
+        w("static inline void lsapi_resolve_%s(lsapi_promise promise, %s value)\n{\n    lsapi_value v;\n    %s\n"
+          "    lsapi_host_settle(promise, LSAPI_OK, &v, NULL);\n}\n" % (c_ident(f["path"]), ctype, set_value))
+    if asyncs:
+        w("\n")
 
     consts = [(n, c) for n in nss for c in n["constants"]]
     w("/* ---- constants: a string's value is here, a record's is the host's (lsapi_impl_const_*, read once a runtime) ---- */\n\n")
@@ -1626,7 +1728,10 @@ def emit_header(s):
     w("/* A service's status, and what it returned, are checked too: a host bug is HostError, never a bad value\n"
       "   handed to a script. */\n")
     w("static inline lsapi_status lsapi_done(lsapi_status st)\n{\n"
-      "    return (unsigned)st < (unsigned)LSAPI_STATUS_COUNT ? st : %s;\n}\n\n" % E_HOST)
+      "    return (unsigned)st < (unsigned)LSAPI_STATUS_COUNT || st == LSAPI_THREW ? st : %s;\n}\n\n" % E_HOST)
+    w("static inline bool lsapi_arg_callback(const lsapi_value *v, lsapi_callback *out)\n{\n"
+      "    if (v->kind != LSAPI_V_CALLBACK || !v->as.callback)\n        return false;\n    *out = v->as.callback;\n"
+      "    return true;\n}\n\n")
     w("static inline bool lsapi_int_ok(int64_t i)\n{\n    return i >= -LSAPI_INT_MAX && i <= LSAPI_INT_MAX;\n}\n\n")
     w("static inline bool lsapi_str_ok(lsapi_str s)\n{\n    return (!s.len || s.ptr) && lsapi_utf8_ok(s);\n}\n\n")
     for item, check in (("bool", None), ("int", "lsapi_int_ok(l->ptr[i])"), ("number", "isfinite(l->ptr[i])"),
@@ -1814,7 +1919,16 @@ def emit_header(s):
             if unknown:
                 after = ("    if (st == %s) {\n        res->list = %s;\n        res->name_arg = %d;\n    }\n"
                          % (E_UNKNOWN, c_str(unknown["list"]), unknown["index"]))
-            if f["returns"]:
+            if f["async"]:
+                E_LIMIT = status(NEEDED_ERRORS["limit"])
+                w("    (void)scratch;\n    const lsapi_promise promise = lsapi_host_promise(ctx);\n"
+                  "    if (!promise)\n        return %s;\n" % E_LIMIT)
+                call.append("promise")
+                w("    st = lsapi_done(lsapi_impl_%s(%s));\n%s    return st;\n}\n\n" % (impl, ", ".join(call), after))
+            elif f["subscribes"]:   # (the adapter makes the Subscription of the callback when the call is LSAPI_OK)
+                w("    (void)scratch;\n    st = lsapi_done(lsapi_impl_%s(%s));\n%s    return st;\n}\n\n"
+                  % (impl, ", ".join(call), after))
+            elif f["returns"]:
                 t = f["returns"]["type"]
                 optional = t["kind"] == "optional"
                 inner = t["of"] if optional else t
@@ -1860,16 +1974,19 @@ def emit_header(s):
             feat = "LSAPI_FEATURE_" + c_upper(f["feature"]) if f["feature"] else "LSAPI_FEATURE_NONE"
             json_args = sum(1 << i for i, p in enumerate(f["params"]) if p["structured"])
             record_args = sum(1 << i for i, p in enumerate(f["params"]) if p["record"])
-            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu, %#xu },\n" % (
+            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu, %#xu, %d, %s, %s },\n" % (
                 c_str(f["path"]), ns_index[n["name"]], c_str(f["name"]), c_perm(f["permission"]), contexts, feat, ma, mi,
-                "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args, record_args))
+                "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args, record_args,
+                f["callback"] if f["callback"] is not None else -1, "true" if f["subscribes"] else "false",
+                "true" if f["async"] else "false"))
     w("};\n\n")
     w("const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT] = {\n")
     for e in evs:
         ma, mi = e["since"].split(".")
-        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s },\n" % (
+        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s, %s },\n" % (
             c_str(e["path"]), ns_index[e["path"].rsplit(".", 1)[0]], c_str(e["name"]), c_upper(e["phase"]), e["order"],
-            c_upper(e["thread"]), c_perm(e["permission"]), c_upper(e["feature"]), c_ident(e["payload"]), ma, mi))
+            c_upper(e["thread"]), c_perm(e["permission"]), c_upper(e["feature"]), c_ident(e["payload"]), ma, mi,
+            "true" if e["scope"] == "mod" else "false"))
     w("};\n\n")
     w("const lsapi_constant lsapi_constants[LSAPI_CONSTANT_COUNT] = {\n")
     for n, c in consts:
@@ -1914,7 +2031,8 @@ def ts_type(t, feature=None):
         inner = "readonly (%s)[]" % inner if " " in inner else "readonly %s[]" % inner
     else:
         inner = {"bool": "boolean", "int": "number", "number": "number", "string": "string", "bytes": "Uint8Array",
-                 "value": "Value", "feature": "Feature"}.get(k) or t["name"]
+                 "value": "Value", "feature": "Feature", CALLBACK: "() => void",
+                 SUBSCRIPTION: "Subscription"}.get(k) or t["name"]
     return 'Opt<"%s", %s>' % (feature, inner) if feature else inner
 
 
@@ -1948,6 +2066,10 @@ def ts_type_names(t, out):
         out.add(t["name"])
     elif k == "feature":
         out.add("Feature")
+    elif k == SUBSCRIPTION:
+        out.add("Subscription")
+    elif k == "value":
+        out.add("Value")
 
 
 def emit_dts(s):
@@ -1970,11 +2092,16 @@ def emit_dts(s):
         return wrap(item["doc"]) + [""] + extra + ["@since %s" % item["since"]]
 
     def fn_sig(f):
+        if f["ts"]:   # (the schema's own TypeScript signature: generics the schema's types cannot say)
+            return f["ts"]
         params = ", ".join(("...%s: %s[]" % (p["name"], "unknown" if p["type"]["kind"] == "value"
                                                else ts_type(p["type"]))) if p["variadic"]
-                           else "%s%s: %s" % (p["name"], "?" if p["optional"] else "", ts_type(p["type"]))
+                           else "%s%s: %s" % (p["name"], "?" if p["optional"] else "",
+                                              p["ts"] if p["ts"] else ts_type(p["type"]))
                            for p in f["params"])
         ret = ts_type(f["returns"]["type"]) if f["returns"] else "void"
+        if f["async"]:
+            ret = "Promise<%s>" % ret
         return "%s(%s): %s" % (f["name"], params, ret)
 
     def fn_extra(f):
@@ -2026,6 +2153,17 @@ def emit_dts(s):
                  "Give it a `type` alias rather than an `interface` for your own shapes: TypeScript lets a type alias, not "
                  "an interface, stand for an object of string keys."], ind))
         w(ind + "export type Value = null | boolean | number | string | readonly Value[] | { readonly [key: string]: Value };\n\n")
+        w(ts_doc(["The mod's declared settings by id, each with its value's type: empty here. A mod's `longshot-env.d.ts`",
+                  "(written by `longshot-mod types` from mod.json's `settings`) adds them, and `settings.get`, `settings.set`",
+                  "and `useSetting` are typed from it."], ind))
+        w(ind + "export interface ModSettings {}\n\n")
+        w(ts_doc(["A declared setting's id: one of {@link ModSettings}' keys, or any string while the mod has none."], ind))
+        w(ind + "export type SettingId = [keyof ModSettings] extends [never] ? string : Extract<keyof ModSettings, string>;\n\n")
+        w(ts_doc(["A declared setting's value: its type in {@link ModSettings}, or a {@link Value}."], ind))
+        w(ind + "export type SettingValue<K> = K extends keyof ModSettings ? ModSettings[K] : Value;\n\n")
+        w(ts_doc(["A keybind setting's value: a key's name (`\"F6\"`) and a controller button's (`\"ZL\"`), each null when",
+                  "not bound."], ind))
+        w(ind + "export type KeybindValue = { readonly key: string | null; readonly pad: string | null };\n\n")
     w(ts_doc(["What an event's `on()` returns. `off()` ends it, and so does leaving a `using` block (the same",
               "function as `[Symbol.dispose]`); calling it twice does nothing. Stopping a mod ends them all (spec 7.6)."],
              ind))
@@ -2099,12 +2237,21 @@ def emit_dts(s):
         ns = next(n for n in s["namespaces"] if n["name"] == m["ns"])
         names = set()
 
+        root_types = {"Value", "Subscription", "ModSettings", "SettingId", "SettingValue", "KeybindValue", "Feature"} \
+            | {x["name"] for x in s["records"] + s["enums"] + s["units"]}
+
         def collect(n):
             if n["implements"]:
                 names.add(n["implements"])
             for f in n["functions"]:
                 if f["interface"]:
                     continue
+                if f["ts"]:   # (a signature of the schema's own: the shared types it names)
+                    names.update(w_ for w_ in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", f["ts"]) if w_ in root_types)
+                    continue
+                for p in f["params"]:
+                    if p["ts"]:
+                        names.update(w_ for w_ in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", p["ts"]) if w_ in root_types)
                 for p in f["params"]:
                     ts_type_names(p["type"], names)
                 if f["returns"]:
@@ -2191,8 +2338,8 @@ def emit_json(s):
         "errors": [{"name": e["name"], "base": e["base"], "fields": [f["name"] for f in e["fields"]]}
                    for e in s["errors"]],
         "value": {"depth": s["value"]["depth"], "bytes": s["value"]["bytes"]} if s["value"] else None,
-        "permissions": [{"name": p["name"], "risk": p["risk"], "told": p["told"], "since": p["since"]}
-                        for p in s["permissions"]],
+        "permissions": [{"name": p["name"], "risk": p["risk"], "told": p["told"], "since": p["since"],
+                         "host": p.get("host")} for p in s["permissions"]],
         "features": s["features"],
         "units": [{"name": u["name"], "of": u["of"]} for u in s["units"]],
         "enums": [{"name": e["name"], "values": [v["name"] for v in e["values"]]} for e in s["enums"]],
@@ -2215,12 +2362,14 @@ def emit_json(s):
                                        "structured": p["structured"], "record": p["record"],
                                        "optional": p["optional"]} for p in f["params"]],
                            "returns": f["returns"]["type"] if f["returns"] else None,
+                           "async": f["async"], "callback": f["callback"], "subscribes": f["subscribes"],
                            "cache": f["cache"],
                            "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
                                            if f["unknown_name"] else None),
                            "throws": f["throws"], "interface": f["interface"]} for f in n["functions"]],
             "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"], "phase": e["phase"],
-                        "order": e["order"], "payload": e["payload"], "feature": e["feature"]} for e in n["events"]],
+                        "order": e["order"], "payload": e["payload"], "feature": e["feature"], "scope": e["scope"]}
+                       for e in n["events"]],
         } for n in s["namespaces"]],
         # (the write rules, as host/modapi/writes.c applies them: lib/services.js applies these)
         "writes": {
@@ -2256,6 +2405,8 @@ def md_sig(n, f):
                        else "%s%s: %s" % (p["name"], "?" if p["optional"] else "", type_text(p["type"]))
                        for p in f["params"])
     ret = type_text(f["returns"]["type"]) if f["returns"] else "void"
+    if f["async"]:
+        ret = "Promise<%s>" % ret
     return "%s(%s) -> %s" % (local_name(n, f["name"]), params, ret)
 
 
@@ -2271,6 +2422,10 @@ def md_type_link(t):
         return "[`feature`](#features)"
     if k == "value":
         return "[`value`](#values)"
+    if k == SUBSCRIPTION:
+        return "[`Subscription`](#subscription)"
+    if k == CALLBACK:
+        return "[`callback`](#callbacks)"
     return "`%s`" % k
 
 
@@ -2347,8 +2502,12 @@ def emit_reference(s):
                                  "%s: %s" % ("`value`" if p["variadic"] else md_type_link(p["type"]),
                                              " ".join(p["doc"].split()))))
                 if f["returns"]:
-                    rows.append(("Returns", "%s: %s" % (md_type_link(f["returns"]["type"]),
-                                                        " ".join(f["returns"]["doc"].split()))))
+                    rows.append(("Returns", "%s%s: %s" % ("a Promise of " if f["async"] else "",
+                                                          md_type_link(f["returns"]["type"]),
+                                                          " ".join(f["returns"]["doc"].split()))))
+                if f["async"]:
+                    rows.append(("Settles", "at the next [`acquire`](#phases) phase after the answer is known, its "
+                                 "continuations under that callback's budget ([async functions](#async-functions))"))
                 if f["cache"]:
                     rows.append(("Result", "frozen; the same object for every call within one game frame"))
                 rows.append(("Throws", ", ".join("`%s`" % e for e in f["throws"])))
@@ -2357,7 +2516,8 @@ def emit_reference(s):
                 w("### %s\n\n" % local_name(n, e["name"]))
                 w("```\n%s.on(listener: (e: %s) => void, options?: %s) -> Subscription\n```\n\n"
                   % (local_name(n, e["name"]), e["payload"], SUBSCRIBE_OPTIONS))
-                w("An [event](#event). " + " ".join(e["doc"].split()) + "\n\n")
+                w("An [event](#event)%s. " % (", fired for each mod on its own" if e["scope"] == "mod" else "")
+                  + " ".join(e["doc"].split()) + "\n\n")
                 rows = [("Phase", "[`%s`](#phases), the %s thread, #%d in its order" % (e["phase"], e["thread"], e["order"])),
                         ("Permission", "`%s`" % e["permission"]), ("Feature", "`%s`" % e["feature"]),
                         ("Payload", md_type_link({"kind": "record", "name": e["payload"]})), ("Since", e["since"]),
@@ -2397,8 +2557,19 @@ def emit_reference(s):
       "from the next time on, and returns a [Subscription](#subscription). Listeners run in the mods' load order, then in\n"
       "the order they subscribed, each with its own copy of the payload. `options` is a [%s](#%s).\n\n"
       % (SUBSCRIBE_OPTIONS, md_anchor(SUBSCRIBE_OPTIONS + " (record)")))
-    w("### Subscription\n\nWhat `on()` returns: `off()` ends the subscription, and so does leaving a `using` block (its\n"
-      "`[Symbol.dispose]` is the same function). Ending it twice does nothing; stopping a mod ends all of its own.\n\n")
+    w("### Subscription\n\nWhat `on()` returns, and a function that takes a callback (a timer): `off()` ends the\n"
+      "subscription, and so does leaving a `using` block (its `[Symbol.dispose]` is the same function). Ending it twice does\n"
+      "nothing; stopping a mod ends all of its own.\n\n")
+    w("### Callbacks\n\nA `callback` parameter is a function of the mod's that Longshot calls later (a timer's) or at once\n"
+      "(`dev.keep`'s `init`), with no argument, one callback at a time and under the callback budget, as a listener is. A\n"
+      "function that returns a [Subscription](#subscription) keeps its callback until the subscription ends; any other lets\n"
+      "it go when it returns. Callbacks count among the mod's subscriptions (at most 1,024 at once).\n\n")
+    w("### Async functions\n\nA function whose result is a `Promise<T>` answers later: its checks (where it runs, the\n"
+      "permission, the feature, the arguments) are made at the call and throw there, then the Promise settles at the next\n"
+      "[`acquire`](#phases) phase after the answer is known (a player's answer, a file), and what the mod does with it\n"
+      "(`await`, `then`) runs then, under that callback's budget of 5 ms. Nothing blocks: the game's frame never waits\n"
+      "for one. A Promise of a mod that stops is never settled. (Lua, after 1.0: such a call yields the calling\n"
+      "coroutine until it settles.)\n\n")
     for it in s["interfaces"]:
         w("### %s (interface)\n\n" % it["name"])
         w("An interface: functions written once and bound by %s, each binding an object with the same members (in Lua, "

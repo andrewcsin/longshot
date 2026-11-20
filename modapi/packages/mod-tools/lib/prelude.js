@@ -101,11 +101,67 @@
     return { name: "Error", message: display(err), stack: "" };
   }
 
+  // (a callback the host called inside a call threw: its own exception goes on to the caller, as in the game)
+  let rethrow = null;
   function ask(op, a, b) {
     const reply = JSON.parse(bridge(op, a, b));
+    if (reply && reply.error && reply.error.name === "__rethrow") {
+      const e = rethrow;
+      rethrow = null;
+      throw e;
+    }
     if (reply && reply.error)
       throw makeError(reply.error.name, reply.error.message, reply.error.fields);
     return reply ? reply.value : null;
+  }
+
+  // ---- callbacks (a `callback` argument: the host keeps it and calls it later, or at once) and the API's Promises ----
+  const callbacks = new Map();   // id -> the mod's function
+  let callbackSerial = 0;
+  const promises = new Map();    // id -> { resolve, reject }
+  const keptHere = new Map();    // dev.keep's values this instance holds, by key (the same object each time)
+
+  function callbackAdd(fn) {
+    ask("callbackAdd", "", "");   // (LimitError past the mod's subscriptions, as in the game: they share one count)
+    const id = ++callbackSerial;
+    callbacks.set(id, fn);
+    return id;
+  }
+  function callbackRelease(id) {
+    if (callbacks.delete(id))
+      ask("callbackOff", String(id), "");
+  }
+  function subscriptionOf(id) {
+    const off = { off() {
+      callbackRelease(id);
+    } }.off;
+    return Object.freeze({ off, [Symbol.dispose]: off });
+  }
+  function promiseOf(id) {
+    let resolve, reject;
+    const p = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    promises.set(id, { resolve, reject });
+    return p;
+  }
+  /** A callback called now, inside the host's call (dev.keep's init): its result as JSON, or why not */
+  function callNow(id) {
+    const fn = callbacks.get(id);
+    if (!fn)
+      return JSON.stringify({ problem: "the callback is not this call's" });
+    let r;
+    try {
+      r = fn();
+    } catch (err) {
+      rethrow = err;
+      return JSON.stringify({ threw: true });
+    }
+    const err = checkValue(schema, { kind: "value" }, r, "the callback's result");
+    if (err)
+      return JSON.stringify({ problem: err });
+    return JSON.stringify({ value: r });
   }
 
   const seen = new Set();
@@ -162,6 +218,12 @@
             : required + " or " + fixed.length) + " argument(s), given " + args.length);
         const sent = [];
         for (let i = 0; i < Math.min(fixed.length, args.length); i++) {
+          if (fixed[i].type.kind === "callback") {   // (kept below, once every other argument passed)
+            if (typeof args[i] !== "function")
+              throw makeError("ArgumentError", name + ": argument " + (i + 1) + " is not a function");
+            sent.push(null);
+            continue;
+          }
           const err = checkValue(schema, fixed[i].type, args[i], name + "'s " + fixed[i].name);
           if (err)
             throw makeError("ArgumentError", err);
@@ -176,7 +238,30 @@
               throw makeError("ArgumentError", err);
             sent.push(v);
           }
-        const value = ask("call", f.path, JSON.stringify(sent));
+        // (dev.keep: a value this instance holds already is the same object again, init not called: host/modapi/dev.c)
+        if (f.path === "dev.keep" && keptHere.has(args[0]))
+          return keptHere.get(args[0]);
+        const cb = f.callback !== null && f.callback < args.length ? callbackAdd(args[f.callback]) : 0;
+        if (cb)
+          sent[f.callback] = cb;
+        let value;
+        try {
+          value = ask("call", f.path, JSON.stringify(sent));
+        } catch (err) {
+          if (cb)
+            callbackRelease(cb);
+          throw err;
+        }
+        if (f.subscribes)
+          return subscriptionOf(cb);
+        if (cb)
+          callbackRelease(cb);
+        if (f.async)   // (the host's Promise: settled at a frame, lib/fake-game.js _settle)
+          return promiseOf(value);
+        if (f.path === "dev.keep") {
+          keptHere.set(args[0], value);
+          return value;
+        }
         if (!f.returns)
           return undefined;
         if (f.cache === "frame") {
@@ -250,10 +335,11 @@
       configurable: false });
 
   // ---- longshot/ui's native part, as host/modapi/ui.c modui_js_define makes it (commit, onEvents), with the two the
-  // reconciler asks the host for (requestFlush, settings): made in this realm, so the reconciler gets no host object.
-  // The reconciler itself (lib/ui-runtime.js, generated from modapi/ui/runtime.js) is evaluated by the fake game in
-  // this realm the first time the mod imports "longshot/ui" or its jsx-runtime, and called with this.
-  const uiFns = { events: null, flush: null, setting: null };
+  // reconciler asks the host for (requestFlush, and settings: longshot/settings' own, as host/modapi/ui_module.c gives it):
+  // made in this realm, so the reconciler gets no host object. The reconciler itself (lib/ui-runtime.js, generated from
+  // modapi/ui/runtime.js) is evaluated by the fake game in this realm the first time the mod imports "longshot/ui" or its
+  // jsx-runtime, and called with this.
+  const uiFns = { events: null, flush: null };
   function uiModules(factory) {
     const native = Object.assign(Object.create(null), {   // (no prototype, as the host's: host/modapi/ui_module.c)
       commit(ops) {
@@ -268,28 +354,52 @@
         uiFns.flush = fn;
         ask("uiRequestFlush", "", "");
       },
-      settings: {
-        get(id) {
-          return ask("settingGet", String(id), "");
-        },
-        set(id, value) {
-          ask("settingSet", String(id), JSON.stringify(value === undefined ? null : value));
-          if (uiFns.setting)
-            uiFns.setting(String(id));
-        },
+      settings: Object.freeze(Object.assign(Object.create(null), {
+        get: modules["longshot/settings"].get,
+        set: modules["longshot/settings"].set,
         onChange(fn) {
-          uiFns.setting = fn;
+          return modules["longshot/settings"].changed.on(fn);
         },
-      },
+      })),
     });
-    return factory(native, { game: modules["longshot/game"], longshot: modules.longshot });
+    return factory(native, { game: modules["longshot/game"], longshot: modules.longshot,
+      permissions: modules["longshot/permissions"] });
   }
 
-  // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON. The paths "ui:events",
-  // "ui:flush" and "ui:setting" call longshot/ui's functions instead (the fake game's host side).
+  // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON. The paths "ui:events"
+  // and "ui:flush" call longshot/ui's functions instead (the fake game's host side); "callback:fire" a callback ({ id,
+  // once }: a timer's), "promise:settle" settles one of the API's Promises ({ id, value } or { id, error }).
   function dispatch(path, payloadText) {
-    if (path === "ui:events" || path === "ui:flush" || path === "ui:setting") {
-      const fn = path === "ui:events" ? uiFns.events : path === "ui:flush" ? uiFns.flush : uiFns.setting;
+    if (path === "callback:fire") {
+      const p = JSON.parse(payloadText);
+      const fn = callbacks.get(p.id);
+      if (p.once)
+        callbacks.delete(p.id);   // (the host let it go: its count with it)
+      if (!fn)
+        return "[]";
+      try {
+        const r = fn();
+        if (r !== null && typeof r === "object" && typeof r.then === "function")
+          r.then(undefined, (err) => bridge("fault", path, JSON.stringify(describe(err))));
+        return "[]";
+      } catch (err) {
+        return JSON.stringify([describe(err)]);
+      }
+    }
+    if (path === "promise:settle") {
+      const p = JSON.parse(payloadText);
+      const waiting = promises.get(p.id);
+      if (!waiting)
+        return "[]";
+      promises.delete(p.id);
+      if (p.error)
+        waiting.reject(makeError(p.error.name, p.error.message, p.error.fields));
+      else
+        waiting.resolve(p.value);
+      return "[]";
+    }
+    if (path === "ui:events" || path === "ui:flush") {
+      const fn = path === "ui:events" ? uiFns.events : uiFns.flush;
       if (path === "ui:flush")
         uiFns.flush = null;
       try {
@@ -342,15 +452,28 @@
     modules,
     dispatch,
     uiModules,
+    callNow,
     describe(err) {
       return JSON.stringify(describe(err));
+    },
+    /** dev.keep's values this instance holds, as JSON for the next instance ({ key: { value } or { problem } }) */
+    takeKept() {
+      const out = {};
+      for (const [key, v] of keptHere) {
+        const err = checkValue(schema, { kind: "value" }, v, "dev.keep(" + JSON.stringify(key) + ")'s value");
+        out[key] = err ? { problem: err } : { value: v };
+      }
+      return JSON.stringify(out);
     },
     dispose() {
       for (const list of listeners.values())
         for (const entry of list)
           entry.active = false;
       listeners.clear();
-      uiFns.events = uiFns.flush = uiFns.setting = null;
+      callbacks.clear();
+      promises.clear();
+      keptHere.clear();
+      uiFns.events = uiFns.flush = null;
     },
   };
 })

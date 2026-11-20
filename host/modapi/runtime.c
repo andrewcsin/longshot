@@ -256,6 +256,7 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) m->cache[i].value = JS_UNDEFINED;
     m->js_modules = JS_UNDEFINED;
+    m->call_promise = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
     if (!m->rt) {
         say(why, why_cap, "its runtime could not be made (out of memory)");
@@ -364,18 +365,35 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
     return ok;
 }
 
+void modrt_free_values(ModRt *m) {
+    if (!m->cx) return;
+    for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn), m->subs[i].fn = JS_UNDEFINED;
+    m->nsubs = 0, m->livesubs = 0;
+    drop_rejections(m);
+    JS_FreeValue(m->cx, m->display);
+    JS_FreeValue(m->cx, m->make_error);
+    m->display = m->make_error = JS_UNDEFINED;
+    for (int i = 0; i < LSAPI_NS_COUNT; i++) JS_FreeValue(m->cx, m->ns[i]), m->ns[i] = JS_UNDEFINED;
+    JS_FreeValue(m->cx, m->js_modules);
+    m->js_modules = JS_UNDEFINED;
+    for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value), m->cache[i].value = JS_UNDEFINED;
+    /* (a Promise never settled stays pending: nothing of the mod's runs after its stop) */
+    for (int i = 0; i < m->npromises; i++) JS_FreeValue(m->cx, m->promises[i].resolve), JS_FreeValue(m->cx, m->promises[i].reject);
+    m->npromises = 0;
+    JS_FreeValue(m->cx, m->call_promise);
+    m->call_promise = JS_UNDEFINED;
+    for (int i = 0; i < m->nkept; i++) JS_FreeValue(m->cx, m->kept[i].value), free(m->kept[i].key);
+    m->nkept = 0;
+    if (m->atom_dispose != JS_ATOM_NULL) JS_FreeAtom(m->cx, m->atom_dispose);
+    m->atom_dispose = JS_ATOM_NULL;
+}
+
 void modrt_destroy(ModRt *m) {
     if (!m) return;
     modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
+    modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
     if (m->cx) {
-        for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn);
-        drop_rejections(m);
-        JS_FreeValue(m->cx, m->display);
-        JS_FreeValue(m->cx, m->make_error);
-        for (int i = 0; i < LSAPI_NS_COUNT; i++) JS_FreeValue(m->cx, m->ns[i]);
-        JS_FreeValue(m->cx, m->js_modules);
-        for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value);
-        if (m->atom_dispose != JS_ATOM_NULL) JS_FreeAtom(m->cx, m->atom_dispose);
+        modrt_free_values(m);
         JS_FreeContext(m->cx);
     }
     if (m->rt) {
@@ -384,6 +402,10 @@ void modrt_destroy(ModRt *m) {
     }
     free(m->subs);
     free(m->rejected);
+    free(m->promises);
+    free(m->timers);
+    free(m->kept);
+    free(m->callback_json);
     free(m->id);
     free(m->root);
     free(m);
@@ -486,6 +508,7 @@ void modrt_fault(ModRt *m, const char *where, const char *what) {
     memmove(&m->fault_at[1], &m->fault_at[0], sizeof m->fault_at[0] * (MODRT_FAULTS - 1));
     m->fault_at[0] = now;
     if (m->nfaults < MODRT_FAULTS) m->nfaults++;
+    snprintf(m->last_error, sizeof m->last_error, "%s: %s", where, what);
     hos_log_at(MODRT_LOG_WARN, "script runtime: %s: fault in %s: %s", m->id, where, what);
     if (m->nfaults == MODRT_FAULTS && now - m->fault_at[MODRT_FAULTS - 1] < MODRT_FAULT_WINDOW_NS) {
         char why[sizeof m->stop_why];
@@ -527,6 +550,15 @@ void modrt_frame_end(void) {
         ModRt *m = modrt_running[i];
         all += m->frame_ns;
         m->last_frame_ns = m->frame_ns;
+        /* (what the Mods tab and the dev overlay show: the loader hands it to the menu's thread) */
+        if (m->frame_ns > m->frame_max_ns) m->frame_max_ns = m->frame_ns;
+        m->stats.frame_ns = m->frame_ns;
+        m->stats.frame_avg_ns = m->stats.frame_avg_ns ? (m->stats.frame_avg_ns * 31 + m->frame_ns) / 32 : m->frame_ns;
+        m->stats.frame_max_ns = m->frame_max_ns;
+        m->stats.heap = __atomic_load_n(&m->heap.used, __ATOMIC_RELAXED);
+        m->stats.subs = m->livesubs;
+        m->stats.faults = m->faults_total;
+        snprintf(m->stats.last_error, sizeof m->stats.last_error, "%s", m->last_error);
         modrt_log_tick(m, now);
         if (m->stopped) continue;
         if (m->frame_ns > MODRT_MOD_FRAME_FAULT_NS) {

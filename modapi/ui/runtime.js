@@ -10,8 +10,11 @@
 //
 //   native  the host's part (host/modapi/ui.h modui_js_define): commit(ops) -> bool, onEvents(fn), and when the host has
 //           them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
-//           ({get(id), set(id, value), onChange(fn)}); without requestFlush a batch is committed from a promise job
-//   api     { game, longshot }: the mod's own (frozen) objects of the modules "longshot/game" and "longshot"
+//           ({get(id), set(id, value), onChange(fn)}: longshot/settings' get and set, and fn subscribed to its changed
+//           event, called with its payload { id, by } or, from an older host, the id); without requestFlush a batch is
+//           committed from a promise job
+//   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
+//           and "longshot/permissions" (its has(): a surface's permission is asked before a root is mounted)
 //
 // and returns { "longshot/ui": ..., "longshot/ui/jsx-runtime": ... }: the modules' objects by specifier, frozen, whose
 // own members are their exports (and the object itself their default).
@@ -28,7 +31,11 @@
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
     OBJECT_PROTO = ObjectC.prototype;
   const DISPOSE = typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : null;
-  const game = api.game, L = api.longshot;
+  const game = api.game, L = api.longshot, P = api.permissions;
+  // (each surface's permission, spec 11.6: the host refuses a mount without it, so it is asked here first and the mod gets
+  //  a PermissionError naming it; a slot is drawn in another mod's surface, and takes any of the three)
+  const PERMISSION_OF = { hud: "ui.hud", window: "ui.window", settings: "ui.settings" };
+  const UI_PERMISSIONS = ["ui.hud", "ui.window", "ui.settings"];
   const MAX_ID = 2147483647;
   const RENDER_PASSES = 50;   // re-renders of one flush before it is called an update loop
 
@@ -764,8 +771,10 @@
       if (!settingsWired) {
         settingsWired = true;
         s.onChange((changed) => {
+          const id = typeof changed === "string" ? changed : changed !== null && typeof changed === "object"
+            ? changed.id : undefined;
           for (const w of settingWatchers)
-            if (w.id === changed && w.f.alive)
+            if (w.id === id && w.f.alive)
               markDirty(w.f);
         });
       }
@@ -839,6 +848,13 @@
     if (r.opts.surface && r.opts.surface !== surface)
       throw uiError(new ErrorC("mount() was asked for the surface \"" + r.opts.surface + "\" and its root is a "
         + f.host), f, "cannot be mounted");
+    if (P && typeof P.has === "function") {
+      const need = PERMISSION_OF[surface];
+      if (need ? !P.has(need) : !UI_PERMISSIONS.some((p) => P.has(p)))
+        throw new L.PermissionError("longshot/ui: " + (need ? "a " + f.host + " needs the permission \"" + need + "\""
+          : "filling a slot needs ui.hud, ui.window or ui.settings") + ": mod.json's \"permissions\" must ask for it, "
+          + "and the player must grant it", { permission: need || "ui.hud" });
+    }
     r.surface = surface;
     syncMount(r);
   }

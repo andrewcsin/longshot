@@ -7,6 +7,6 @@
   "runtime": "js",
   "entry": "main.js",
   "game": { "builds": ["*"] },
-  "permissions": ["state.read"],
+  "permissions": ["state.read", "ui.hud", "ui.window"],
   "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"]
 }

@@ -136,6 +136,8 @@ export interface FakeGameOptions {
   echo?: boolean;
   /** The mod's stored data as an earlier game left it (`storageSnapshot()`): a restart. */
   storage?: StorageSnapshot;
+  /** Dev mode (HOS_MODS_DEV=1): what `dev.enabled()` says. Default false. */
+  dev?: boolean;
 }
 
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
@@ -143,6 +145,8 @@ export interface StorageSnapshot {
   readonly global: object;
   readonly profile: object;
   readonly slots: { readonly [slot: string]: object };
+  /** The declared settings' values, in a store of their own (its own global, profile and slots). */
+  readonly settings?: { readonly global: object; readonly profile: object; readonly slots: { readonly [slot: string]: object } };
 }
 
 export type StorageScope = "global" | "profile" | "save";
@@ -173,9 +177,22 @@ export declare class FakeGame {
   setFlag(name: string, value: number, options?: { kind?: FlagKind }): this;
   /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
   flag(name: string): number | undefined;
-  /** One of the mod's declared settings (mod.json "settings") changed as by the player; useSetting sees it next frame. */
-  setSetting(id: string, value: boolean | number | string): this;
-  setting(id: string): boolean | number | string | null;
+  /** One of the mod's declared settings (mod.json "settings") changed as by the player in the Mods tab (null: its
+   *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */
+  setSetting(id: string, value: Value): this;
+  /** A declared setting's value now: what settings.get gives the mod. */
+  setting(id: string): Value;
+  /** The permission requests (permissions.request) waiting for the player, the first first. */
+  readonly prompts: readonly { readonly permission: string }[];
+  /** The player answers the first request waiting: applied at the next frame, where the mod's request() settles. */
+  answer(allow: boolean): this;
+  /** Dev mode: what dev.enabled() says (the `dev` option). */
+  devMode: boolean;
+  /** A hot reload, as dev mode makes one: dev.reloading, dev.keep's values kept, everything the instance made ended,
+   *  its entry run again in a new realm. The game's state, storage and settings stay. */
+  hotReload(options?: { reason?: "files" | "request" }): Promise<this>;
+  /** The hot reloads made so far. */
+  readonly reloads: number;
   /** Items (docs/items.md): each is reported to the mod at the next frame, as the game's own are. A save
    *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */
   checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;

@@ -4,7 +4,7 @@
 // are the host's (docs/modding/ui-channel.md), and the guide is docs/modding/ui.md.
 
 declare module "longshot/ui" {
-  import type { Event, Frame } from "longshot";
+  import type { Event, Frame, SettingId, SettingValue } from "longshot";
 
   /** A key: what tells siblings apart across renders (`key={item.id}`). */
   export type Key = string | number;
@@ -344,7 +344,7 @@ declare module "longshot/ui" {
    */
   export function useGame<T>(selector: () => T, isEqual?: (previous: T, next: T) => boolean): T;
   /** A declared setting of the mod's (mod.json "settings") and its setter; renders again when it changes. */
-  export function useSetting<T = boolean | number | string>(id: string): [T, (value: T) => void];
+  export function useSetting<K extends SettingId>(id: K): [SettingValue<K>, (value: SettingValue<K> | null) => void];
   /** event.on(fn) for the component's life (fn may change between renders without subscribing again). */
   export function useEvent<T>(event: Event<T>, fn: (payload: T) => void): void;
   /** fn every game frame, for animation: the one hook that costs every frame. */

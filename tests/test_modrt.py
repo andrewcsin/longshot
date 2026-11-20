@@ -41,7 +41,9 @@ def build(cc, out):
     miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
              "-DMINIZ_NO_TIME"]
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
-    for name, src in (("storage.o", "host/modapi/storage.c"), ("win32_posix.o", "host/posix/win32_posix.c")):
+    # (dev.c's watcher thread too: dev mode's file watch)
+    for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
+                      ("win32_posix.o", "host/posix/win32_posix.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
@@ -49,6 +51,7 @@ def build(cc, out):
         objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
+            "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
@@ -843,6 +846,34 @@ def check_example(exe, tmp, c):
                for l in lines), "\n".join(lines))
 
 
+# ---- timers and dev.keep (host/modapi/timers.c, dev.c): callbacks the host keeps, fired at the acquire phase ----
+
+TIMERS = r"""
+import { after, every } from "longshot/time";
+import dev from "longshot/dev";
+let n = 0;
+after(0, () => log.info("after 0"));
+const e = every(0.000001, () => { n++; if (n === 3) { e.off(); log.info("every 3"); } });
+game.after(0, () => log.info("game after"));
+const g = after(0, () => log.info("never"));
+g.off();
+try { after(-1, () => {}); } catch (x) { log.info(x.name); }
+try { after(1); } catch (x) { log.info(x.name); }
+const k = dev.keep("k", () => ({ a: 1 }));
+log.info(JSON.stringify(k) + " " + (dev.keep("k", () => null) === k) + " " + dev.enabled());
+try { dev.keep("t", () => { throw new RangeError("mine"); }); } catch (x) { log.info("init threw " + x.name); }
+"""
+
+
+def check_timers(exe, tmp, c):
+    lines = run_direct(exe, tmp, "timers", TIMERS, before=["state play"], after=["frames 5", "stopall"])
+    c.eq("timers: once, every until off(), game time, cancelled, refused; dev.keep the same object",
+         mod_lines(lines, "local/timers"),
+         ["ArgumentError", "ArgumentError", '{"a":1} true false', "init threw RangeError", "after 0", "game after",
+          "every 3"])
+    c.true("timers: nothing left on the heap", "freed local/timers 0" in lines, "\n".join(lines))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -854,7 +885,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example):
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example, check_timers):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

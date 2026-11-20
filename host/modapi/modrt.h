@@ -21,6 +21,8 @@
 #pragma once
 #include <stddef.h>
 
+#include "../../gpu/vk/modpage.h"   /* (the Mods tab's page, the prompt and the dev overlay: MkwVkHost version 39) */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,6 +58,38 @@ void modrt_start(void);
 
 /* The Mods tab's two lines for one of the loader's rows: what it is, and what keeps it off or what it is doing */
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap);
+
+/* ---- the Mods tab's page of a script mod, the permission prompt and the dev overlay (MkwVkHost version 39, through
+   host/mods.c and host/rx_backend.c; gpu/vk/modpage.h). The menu's thread; every string valid until the next call ---- */
+
+/* The page of the mod with this id: 1, or 0 when it is no mod with a manifest (host/modapi/loader.c) */
+int modrt_page(const char *id, MkwVkModPage *out);
+/* Its declared setting k, with its value now: 1, or 0 past the end (host/modapi/settings.c) */
+int modrt_setting(const char *id, int k, MkwVkModSetting *out);
+/* The player's new value of setting k, as JSON text (null: its default): 1 when kept, 0 when it is not one of its values or
+   cannot be changed now. The mod's settings.changed fires at the next frame (by "player") */
+int modrt_setting_set(const char *id, int k, const char *json);
+/* Its permission k (its permissions, then its optional permissions): 1, or 0 past the end (host/modapi/perms.c) */
+int modrt_permission(const char *id, int k, MkwVkModPermission *out);
+/* An optional permission switched by the player: kept in mods.json at once, applied at the next frame (permissions.changed) */
+void modrt_permission_set(const char *id, int k, int on);
+
+/* host/mods.c, before it turns a script mod on in the Mods tab: 1 when the game now asks for the permissions it lacks (the
+   switch then waits for the answer: on a yes, the enable function given to modrt_grants_hook turns it on); 0 when nothing
+   needs asking */
+int modrt_prompt_on(const char *id);
+/* The prompt waiting for an answer: 1 with it, 0 none (host/modapi/perms.c) */
+int modrt_prompt(MkwVkModPrompt *out);
+/* The player's answer to the prompt shown: 1 allow, 0 deny */
+void modrt_prompt_answer(int allow);
+/* host/mods.c's part of a grant: save writes a mod's "granted" list (JSON text, every permission it holds) into mods.json
+   at once; enable turns a mod on (a yes to its ENABLE prompt). Called on the menu's thread */
+void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id));
+
+/* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c) */
+int modrt_dev(int k, MkwVkModDev *out);
+/* A reload of running mod k asked for (the overlay's key): done at the next frame */
+void modrt_reload(int k);
 
 #ifdef __cplusplus
 }

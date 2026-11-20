@@ -195,9 +195,14 @@ const HANDLER = { press: "onPress", change: "onChange", submit: "onSubmit", focu
  */
 
 export class FakeUi {
-  /** @param {string} modId  the mod's own id (what its slots are filled by) */
-  constructor(modId) {
+  /**
+   * @param {string} modId  the mod's own id (what its slots are filled by)
+   * @param {(p: string) => boolean} [granted]  whether the mod holds a permission (a surface needs its own: ui.hud,
+   *   ui.window, ui.settings; a slot any of them), as host/modapi/ui.c's mount checks; all granted when not given
+   */
+  constructor(modId, granted = () => true) {
     this.modId = modId;
+    this._granted = granted;
     /** @type {Map<number, any>} */
     this._nodes = new Map();
     /** mounts: {node, surface, opts, order, closed} */
@@ -409,6 +414,10 @@ export class FakeUi {
     const opts = a.length === 4 ? a[3] : null;
     refuseIf(opts !== null && (typeof opts !== "object" || Array.isArray(opts)), "opts are an object");
     refuseIf(n.parent, `node ${n.id} is in a tree: a root is mounted, not a child`);
+    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"],
+      slot: ["ui.hud", "ui.window", "ui.settings"] }[sname];
+    refuseIf(!need.some((p) => this._granted(p)), `mounting on "${sname}" needs the permission ${need.join(" or ")}`
+      + " (mod.json's permissions)");
     const own = { hud: "Hud", window: "Window", settings: "SettingsPage", slot: null }[sname];
     refuseIf(SURFACES.has(n.type) && n.type !== own, `a ${n.type} cannot be mounted on "${sname}"`);
     const want = { node: n.id, surface: sname, opts: {}, focus: true, closed: false };

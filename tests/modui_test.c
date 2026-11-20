@@ -47,6 +47,8 @@ int modrt_nrunning;
 static ModRt *mod(const char *id) {
     ModRt *m = (ModRt *)calloc(1, sizeof *m);
     m->id = strdup(id);
+    /* (the surfaces' permissions: a mod here may mount on all of them; one test takes them away) */
+    m->granted = 1u << LSAPI_PERM_UI_HUD | 1u << LSAPI_PERM_UI_WINDOW | 1u << LSAPI_PERM_UI_SETTINGS;
     return m;
 }
 
@@ -462,6 +464,25 @@ int main(void) {
         CHECK(refused(d, "[[\"text\",2,\"x\"]]") && refused(d, "[[\"remove\",3]]"));
         CHECK(commit(d, "[[\"create\",1,\"Hud\",{}],[\"mount\",1,\"hud\",{}]]"));   /* (its ids free again) */
         CHECK(commit(d, "[[\"reset\"],[\"create\",9,\"Hud\",{}],[\"mount\",9,\"hud\",{}]]"));
+    }
+
+    /* ---- the surfaces' permissions (spec 11.6): each surface its own, a slot any of the three; refused whole ---- */
+    {
+        ModRt *p = mod("p");
+        p->granted = 1u << LSAPI_PERM_UI_HUD;
+        CHECK(commit(p, "[[\"create\",1,\"Hud\",{}],[\"mount\",1,\"hud\",{}]]"));
+        CHECK(refused(p, "[[\"create\",2,\"Window\",{\"id\":\"w\"}],[\"mount\",2,\"window\",{}]]"));
+        CHECK(refused(p, "[[\"create\",3,\"SettingsPage\",{}],[\"mount\",3,\"settings\",{}]]"));
+        CHECK(commit(p, "[[\"create\",4,\"Text\",null],[\"mount\",4,\"slot\",{\"mod\":\"a\",\"name\":\"panel\"}]]"));
+        p->granted = 1u << LSAPI_PERM_UI_SETTINGS;
+        CHECK(commit(p, "[[\"create\",5,\"SettingsPage\",{}],[\"mount\",5,\"settings\",{}]]"));
+        CHECK(refused(p, "[[\"create\",6,\"Hud\",{}],[\"mount\",6,\"hud\",{}]]"));
+        p->granted = 0;
+        CHECK(refused(p, "[[\"create\",7,\"Text\",null],[\"mount\",7,\"slot\",{\"mod\":\"a\",\"name\":\"panel\"}]]"));
+        CHECK(commit(p, "[[\"create\",8,\"Text\",null]]"));   /* (a tree not mounted needs nothing) */
+        p->granted = 1u << LSAPI_PERM_UI_HUD | 1u << LSAPI_PERM_UI_SETTINGS;
+        CHECK(commit(p, "[[\"reset\"]]"));
+        frame();
     }
 
     printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, events, the snapshot's handoff\n",

@@ -28,6 +28,22 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_GAME:
     case LSAPI_FEATURE_GAME_FRAME:    /* (the acquire phase: host/game/phases.h) */
     case LSAPI_FEATURE_GAME_UPDATE:
+    /* (the host's own: settings.c, perms.c, dev.c, timers.c) */
+    case LSAPI_FEATURE_SETTINGS:
+    case LSAPI_FEATURE_SETTINGS_GET:
+    case LSAPI_FEATURE_SETTINGS_SET:
+    case LSAPI_FEATURE_SETTINGS_CHANGED:
+    case LSAPI_FEATURE_PERMISSIONS:
+    case LSAPI_FEATURE_PERMISSIONS_HAS:
+    case LSAPI_FEATURE_PERMISSIONS_REQUEST:
+    case LSAPI_FEATURE_PERMISSIONS_CHANGED:
+    case LSAPI_FEATURE_DEV:
+    case LSAPI_FEATURE_DEV_KEEP:
+    case LSAPI_FEATURE_DEV_ENABLED:
+    case LSAPI_FEATURE_DEV_RELOADING:
+    case LSAPI_FEATURE_TIME:
+    case LSAPI_FEATURE_TIME_AFTER:
+    case LSAPI_FEATURE_TIME_EVERY:
         return true;
     default:
         return modstore_has(f) || modrt_game_has(f);   /* (storage is the host's own: host/modapi/storage.c) */

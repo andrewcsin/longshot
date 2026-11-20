@@ -63,6 +63,7 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_GAME_FLAGS_HAS:
         return true;
     case LSAPI_FEATURE_GAME_STATE: return (state & GAME_STATE_MODE) != 0;
+    case LSAPI_FEATURE_GAME_AFTER: return (state & GAME_STATE_MODE) != 0;   /* (game time passes in play: the mode says when) */
     case LSAPI_FEATURE_GAME_STATE_TIME_OF_DAY: return (state & GAME_STATE_TIME_OF_DAY) != 0;
     case LSAPI_FEATURE_PLAYER:
     case LSAPI_FEATURE_PLAYER_STATE: return (player & GAME_PLAYER_PRESENT) != 0;
@@ -85,6 +86,19 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ITEMS_PENDING: return (items & GAME_ITEMS_GIVE) != 0;
     case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
     default: return false;
+    }
+}
+
+int modrt_game_mode(void) {
+    GameState s;
+    game_state_read(&s);
+    if (!(s.have & GAME_STATE_MODE)) return -1;
+    switch (s.mode) {
+    case GAME_MODE_LOADING: return LSAPI_GAME_MODE_LOADING;
+    case GAME_MODE_PLAY: return LSAPI_GAME_MODE_PLAY;
+    case GAME_MODE_PAUSED: return LSAPI_GAME_MODE_PAUSED;
+    case GAME_MODE_MOVIE: return LSAPI_GAME_MODE_MOVIE;
+    default: return LSAPI_GAME_MODE_TITLE;
     }
 }
 

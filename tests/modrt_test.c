@@ -112,6 +112,7 @@ static int takes = 1;
 static char removed[16][48];
 static int nremoved;
 
+int modrt_game_mode(void) { return (int)state.mode; }   /* (game.after's clock: host/modapi/timers.c) */
 bool modrt_game_has(lsapi_feature f) {
     for (int i = 0; i < nremoved; i++)
         if (!strcmp(removed[i], lsapi_feature_names[f])) return false;
@@ -372,17 +373,10 @@ int main(void) {
                 ModRt *m = modrt_running[i];
                 ModRtHeap *h = &m->heap;
                 /* (the counter outlives the runtime here only to be read: modrt_destroy frees m, so read it first by
-                   freeing the runtime's parts by hand) */
-                for (int k = 0; k < m->nsubs; k++) JS_FreeValue(m->cx, m->subs[k].fn);
-                m->nsubs = 0;
-                JS_FreeValue(m->cx, m->display);
-                m->display = JS_UNDEFINED;
-                JS_FreeValue(m->cx, m->make_error);
-                m->make_error = JS_UNDEFINED;
-                for (int k = 0; k < LSAPI_NS_COUNT; k++) JS_FreeValue(m->cx, m->ns[k]), m->ns[k] = JS_UNDEFINED;
-                for (int k = 0; k < LSAPI_FN_COUNT; k++) JS_FreeValue(m->cx, m->cache[k].value), m->cache[k].value = JS_UNDEFINED;
-                JS_FreeAtom(m->cx, m->atom_dispose);
-                m->atom_dispose = JS_ATOM_NULL;
+                   freeing the runtime's parts by hand: its values as modrt_destroy frees them, then the context) */
+                modui_mod_gone(m);
+                modrt_perms_gone(m);
+                modrt_free_values(m);
                 JS_FreeContext(m->cx);
                 m->cx = NULL;
                 JS_FreeRuntime(m->rt);

@@ -20,4 +20,17 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     if (detail_cap) detail[0] = 0;
     if (note_cap) note[0] = 0;
 }
+/* (gpu/vk/modpage.h's types, by name only: mods.c passes them through) */
+typedef struct MkwVkModPage MkwVkModPage;
+typedef struct MkwVkModSetting MkwVkModSetting;
+typedef struct MkwVkModPermission MkwVkModPermission;
+int modrt_page(const char *id, struct MkwVkModPage *out) { (void)id; (void)out; return 0; }
+int modrt_setting(const char *id, int k, struct MkwVkModSetting *out) { (void)id; (void)k; (void)out; return 0; }
+int modrt_setting_set(const char *id, int k, const char *json) { (void)id; (void)k; (void)json; return 0; }
+int modrt_permission(const char *id, int k, struct MkwVkModPermission *out) { (void)id; (void)k; (void)out; return 0; }
+void modrt_permission_set(const char *id, int k, int on) { (void)id; (void)k; (void)on; }
+int modrt_prompt_on(const char *id) { (void)id; return 0; }
+void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id)) {
+    (void)save; (void)enable;
+}
 '''

@@ -251,8 +251,11 @@ typedef struct {
     int state;              /* ROW_*: written by the main thread, read by the Mods tab's (__atomic) */
     char root[1024];        /* the folder the runtime reads (a package's unpacked folder) */
     uint32_t start_grants;
+    uint32_t missing;       /* (ROW_WAITS) the permissions it waits for */
+    int had_granted;        /* mods.json had a "granted" list for it: a prompt for more is an update's */
     char why[320];          /* what the state says: written before the state */
     ModRt *rt;
+    ModRtStats stats;       /* its runtime's numbers at the last frame's end, for the menu's thread (stats_lock) */
 } Row;
 
 static Found *found;
@@ -261,6 +264,8 @@ static Row *rows;
 static int nrows;
 static char cache_root[1024];
 static int npending, phase_frame, phase_update;
+static int want_start;      /* a row became ROW_PENDING since start_pending last found none (main thread) */
+static char stats_lock;     /* the rows' stats, written at the frame's end and read by the menu's thread */
 
 static char *dupstr(const char *s) {
     if (!s) return NULL;
@@ -390,6 +395,8 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     }
     r->listed = 1;
     r->enabled = enabled;
+    r->had_granted = granted_json != NULL;
+    modrt_perms_listed(id, granted_json);   /* (host/modapi/perms.c: what the page shows and the prompt adds to) */
     char why[128];
     if (version_json) {
         ModJson *v = mod_json_parse(version_json, strlen(version_json), why, sizeof why);
@@ -447,13 +454,13 @@ static int can_start(Row *r) {
     }
     char unknown[160] = "", missing[160] = "", listed[200] = "";
     size_t u = 0, k = 0, l = 0;
-    uint32_t grants = 0;
+    uint32_t grants = 0, lacks = 0;
 #define ADD(buf, at, ...) (at += (size_t)snprintf(buf + at, at < sizeof buf ? sizeof buf - at : 0, __VA_ARGS__), \
                            at = at < sizeof buf ? at : sizeof buf - 1)
     for (int i = 0; i < m->npermissions; i++) {
         const int p = permission_of(m->permissions[i]);
         if (!p) ADD(unknown, u, "%s%s", u ? ", " : "", m->permissions[i]);
-        else if (!(r->granted >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]);
+        else if (!(r->granted >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]), lacks |= 1u << p;
         else grants |= 1u << p;
         if (p) ADD(listed, l, "%s\"%s\"", l ? ", " : "", m->permissions[i]);
     }
@@ -467,8 +474,9 @@ static int can_start(Row *r) {
         return 0;
     }
     if (k) {
-        set_state(r, ROW_WAITS, "it waits for the player to grant: %s. Until the game asks for them itself (a later version), "
-                  "they are granted in mods.json, in the mod's entry: \"granted\": [%s]", missing, listed);
+        r->missing = lacks;
+        set_state(r, ROW_WAITS, "it waits for the player to grant: %s. The game asks; they can be granted in mods.json too, "
+                  "in the mod's entry: \"granted\": [%s]", missing, listed);
         return 0;
     }
     r->start_grants = grants;
@@ -498,6 +506,34 @@ static int unpack(Row *r, char *why, size_t cap) {
     if (ok && !mod_archive_unpack(a, dir, r->root, sizeof r->root, hold, sizeof hold)) ok = say(why, cap, "it cannot be unpacked: %s", hold);
     mod_archive_close(a);
     return ok;
+}
+
+/* A mod the resolver loads, with a script: its grants checked, its package unpacked, and it waits for the next frame to
+   start (ROW_PENDING: 1). 0 with its state and the log saying why not; one that waits for permissions has the prompt ask */
+static int prepare(Row *r) {
+    const ModManifest *m = &r->chosen->man;
+    if (!can_start(r)) {
+        hos_log_at(MODRT_LOG_WARN, "mods: %s %u.%u.%u: not started: %s", r->id, m->version.major, m->version.minor,
+                   m->version.patch, r->why);
+        if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_WAITS) modrt_prompt_start(r->id, r->missing, r->had_granted);
+        return 0;
+    }
+    char why[300];
+    int ready = 1;
+    if (r->chosen->package) ready = unpack(r, why, sizeof why);
+    else if (snprintf(r->root, sizeof r->root, "%s", r->chosen->path) >= (int)sizeof r->root)
+        ready = say(why, sizeof why, "its folder's path is too long");
+    if (!ready) {
+        set_state(r, ROW_CANNOT, "%s", why);
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: not started: %s", r->id, why);
+        return 0;
+    }
+    set_state(r, ROW_PENDING, NULL);
+    npending++;
+    want_start = 1;
+    hos_log_at(MODRT_LOG_INFO, "mods: %s %u.%u.%u: its script starts at the first frame (%s, in %s)", r->id,
+               m->version.major, m->version.minor, m->version.patch, m->entry, r->root);
+    return 1;
 }
 
 void modrt_resolve(const char *cache_dir) {
@@ -588,25 +624,7 @@ void modrt_resolve(const char *cache_dir) {
                        m->version.patch);
             continue;
         }
-        if (!can_start(r)) {
-            hos_log_at(MODRT_LOG_WARN, "mods: %s %u.%u.%u: not started: %s", r->id, m->version.major, m->version.minor,
-                       m->version.patch, r->why);
-            continue;
-        }
-        char why[300];
-        int ready = 1;
-        if (r->chosen->package) ready = unpack(r, why, sizeof why);
-        else if (snprintf(r->root, sizeof r->root, "%s", r->chosen->path) >= (int)sizeof r->root)
-            ready = say(why, sizeof why, "its folder's path is too long");
-        if (!ready) {
-            set_state(r, ROW_CANNOT, "%s", why);
-            hos_log_at(MODRT_LOG_WARN, "mods: %s: not started: %s", r->id, why);
-            continue;
-        }
-        set_state(r, ROW_PENDING, NULL);
-        npending++;
-        hos_log_at(MODRT_LOG_INFO, "mods: %s %u.%u.%u: its script starts at the first frame (%s, in %s)", r->id,
-                   m->version.major, m->version.minor, m->version.patch, m->entry, r->root);
+        prepare(r);
     }
     mod_resolve_free(&out);
     free(installed), free(list), free(features);
@@ -640,6 +658,7 @@ static int start_pending(void) {
            store is the files of its three scopes read, and the save moments acted on for it) */
         if (r->start_grants >> LSAPI_PERM_STORAGE & 1u)
             modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
+        modrt_settings_attach(r->id, man);   /* (its declared settings' values: host/modapi/settings.c, no permission) */
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
         if (m && !modrt_run_entry(m, man->entry, why, sizeof why)) {
             modrt_destroy(m);
@@ -650,6 +669,8 @@ static int start_pending(void) {
             modrt_destroy(m);
             m = NULL;
         }
+        if (!r->chosen->package) modrt_dev_watch(r->id, r->root);   /* (dev mode: a folder reloads when it changes, even after a
+                                                                         reload's entry failed) */
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
             hos_log_at(MODRT_LOG_WARN, "script runtime: %s did not start: %s", r->id, why);
@@ -670,8 +691,25 @@ static void on_gone(const ModRt *m) {
     for (int i = 0; i < nrows; i++)
         if (rows[i].rt == m) {
             rows[i].rt = NULL;
+            while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+            memset(&rows[i].stats, 0, sizeof rows[i].stats);
+            __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+            if (m->reloading) {   /* (dev mode: started again at the next frame, its entry module afresh: host/modapi/dev.c) */
+                set_state(&rows[i], ROW_PENDING, NULL);
+                want_start = 1;
+                continue;
+            }
+            modrt_dev_watch(rows[i].id, NULL);
             set_state(&rows[i], ROW_STOPPED, "%s", m->stop_why);
         }
+}
+
+/* The rows' stats from their runtimes, for the menu's thread (after modrt_frame_end made them) */
+static void publish_stats(void) {
+    while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+    for (int i = 0; i < nrows; i++)
+        if (rows[i].rt) rows[i].stats = rows[i].rt->stats;
+    __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
 }
 
 /* The game frame's payload, the same for frame and update: made at frame, given again at update */
@@ -679,7 +717,7 @@ static lsapi_frame frame_payload;
 
 static void on_frame(void *user, uint64_t frame) {
     (void)user;
-    static int started, told;   /* started: every mod that waited has been started (or failed to) */
+    static int told;
     static int64_t last;
     if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) {   /* (the contract says it is: a script never runs elsewhere) */
         if (!told++) hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase ran off the game's main thread: no "
@@ -687,15 +725,18 @@ static void on_frame(void *user, uint64_t frame) {
         return;
     }
     modstore_frame();   /* (the game's save moments since the last frame, before any script sees storage.save) */
-    if (!started) started = !start_pending();
+    modrt_perms_frame();   /* (the player's answers: a mod that waited for a grant may start now, below) */
+    if (want_start) want_start = start_pending();
     if (!modrt_nrunning) return;
     const int64_t now = hos_now_ns();
     frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
     last = now;
     modrt_frame_begin(frame_payload.frame);
     modui_frame_begin();   /* (the UI's events of the last frame first: the frame's callbacks see their state) */
+    modrt_promises_settle();   /* (the API's Promises answered since: permissions.request's; each under its own budget) */
     lsapi_fire_game_frame(&frame_payload);
     modstore_fire_loaded();   /* (storage.save.loaded, order 1: after frame, before update; host/modapi/storage.c) */
+    modrt_timers_frame(frame_payload.dt);   /* (time.after, time.every, game.after: after frame, before update) */
 }
 
 static void on_update(void *user, uint64_t frame) {
@@ -713,15 +754,21 @@ static void on_update(void *user, uint64_t frame) {
     }
     lsapi_fire_game_update(&frame_payload);
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
+    modrt_settings_fire();  /* (settings.changed, order 5: host/modapi/settings.c) */
+    modrt_perms_fire();     /* (permissions.changed, order 6: host/modapi/perms.c) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
+    modrt_dev_frame();      /* (dev.reloading, order 7, and the reloads: stopped here, reaped below, started next frame) */
     modrt_frame_end();
+    publish_stats();
     modrt_reap(on_gone);
     modui_frame_end();   /* (after the reap: a stopped mod's UI is gone from the snapshot the frame it stops) */
 }
 
 void modrt_start(void) {
-    if (!npending || phase_frame) return;
+    int waits = 0;   /* (a mod that waits for the player's grant may start once the prompt is answered) */
+    for (int i = 0; i < nrows; i++) waits |= __atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE) == ROW_WAITS;
+    if ((!npending && !waits) || phase_frame) return;
     /* (orders 100 and 110: the script runtime's, after the engine's own 0 to 99; host/game/phases.h) */
     phase_frame = game_phase_add(GAME_PHASE_ACQUIRE, 100, on_frame, NULL);
     phase_update = phase_frame ? game_phase_add(GAME_PHASE_ACQUIRE, 110, on_update, NULL) : 0;
@@ -775,4 +822,61 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     default: break;
     }
 #undef ADD
+}
+
+/* ---- what the services and the menu read of the rows ---- */
+
+const ModManifest *modrt_manifest(const char *id) {
+    const Row *r = row_of(id);
+    if (r && r->chosen) return &r->chosen->man;
+    for (int i = 0; i < nfound; i++)   /* (not loaded: the first one found, as the Mods tab names it) */
+        if (found[i].ok && !strcmp(found[i].id, id)) return &found[i].man;
+    return NULL;
+}
+
+int modrt_runs(const char *id) {
+    const Row *r = row_of(id);
+    return r && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_RUNNING;
+}
+
+void modrt_rows_granted(const char *id, uint32_t bits) {
+    Row *r = row_of(id);
+    if (!r) return;
+    r->granted |= bits;
+    if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_WAITS && r->chosen) prepare(r);
+}
+
+int modrt_stats(int k, char *id, size_t id_cap, ModRtStats *out, int *folder) {
+    int seen = 0;
+    for (int i = 0; i < nrows; i++) {
+        if (__atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE) != ROW_RUNNING || seen++ != k) continue;
+        snprintf(id, id_cap, "%s", rows[i].id);
+        while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+        *out = rows[i].stats;
+        __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+        *folder = rows[i].chosen && !rows[i].chosen->package;
+        return 1;
+    }
+    return 0;
+}
+
+int modrt_page(const char *id, MkwVkModPage *out) {
+    static char version[24], detail[8], note[400];
+    const ModManifest *m = modrt_manifest(id);
+    const Row *r = row_of(id);
+    if (!m) return 0;
+    memset(out, 0, sizeof *out);
+    snprintf(version, sizeof version, "%u.%u.%u", m->version.major, m->version.minor, m->version.patch);
+    modrt_tab(id, detail, sizeof detail, note, sizeof note);
+    out->id = m->id, out->name = m->name ? m->name : m->id, out->version = version, out->author = m->author ? m->author : "";
+    out->state = note[0] ? note : r && r->enabled ? "On: applies at the next start." : "Off.";
+    out->running = r && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_RUNNING;
+    out->settings = m->nsettings;
+    out->permissions = m->npermissions + m->noptional_permissions;
+    if (r && out->running) {
+        while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
+        out->frame_ms = (double)r->stats.frame_ns / 1e6, out->frame_avg_ms = (double)r->stats.frame_avg_ns / 1e6;
+        __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+    }
+    return 1;
 }

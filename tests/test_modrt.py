@@ -2548,6 +2548,18 @@ t("declare", () => item({ id: "A", from: "Obj_B" }));
 """
 
 
+def check_log_lines_whole(exe, tmp, c):
+    """Each log line comes out whole while another thread logs (content_read.c's reader, audio.c's decoder): a line cut
+    by another's is lost to mod_lines, as check_content_read's "badtable" once was"""
+    n = 3000
+    lines = drive(exe, ["logstorm %d" % n])
+    want = {"LOG 1 storm %s %d" % (w, i) for w in "ab" for i in range(n)}
+    got = [l for l in lines if "storm" in l]
+    c.true("log: every line of two threads logging at once whole, none cut by the other's",
+           "logstorm done 1" in lines and len(got) == 2 * n + 1 and want <= set(got),
+           "%d of %d whole; cut: %r" % (len(want & set(got)), 2 * n, [l for l in got if l not in want][:5]))
+
+
 def check_content_read(exe, tmp, c):
     """longshot/content's read (host/modapi/content_read.c) in the real runtime: a mod's entry imports longshot/content,
     its reads answered by the reader thread at a later frame from the RomFS's files; the refusals at the call"""
@@ -2677,7 +2689,7 @@ def main():
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
-                      check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):
+                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):
             if a.only and a.only not in check.__name__:
                 continue
             sub = tmp / check.__name__

@@ -234,7 +234,7 @@ class Game:
             env["HOS_MODS_DEV"] = "1"
         self.p = subprocess.Popen([str(exe)], env=env, cwd=g, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True)
-        self.start = self.cmd("folders")
+        self.start = [ln for ln in self.cmd("folders") if ln.startswith("folder ")]   # (the start's log lines left out)
 
     def cmd(self, line):
         self.p.stdin.write(line + "\n")

@@ -723,8 +723,11 @@ static Registry *registry_for(ModRt *m, const char *name) {
     Registry *r = registry_of(name, 0);
     if (r) return r;
     if (!built_in_registry(name)) {
-        const size_t idl = strrchr(name, ':') ? (size_t)(strrchr(name, ':') - name) : 0;
-        if (idl != strlen(m->id) || strncmp(name, m->id, idl)) {
+        /* (its owner: the part before the last ':', registry_ok checked it is "owner/name:reg") */
+        const char *colon = strrchr(name, ':');
+        const size_t idl = colon ? (size_t)(colon - name) : 0;
+        const int own = colon && idl == strlen(m->id) && !memcmp(name, m->id, idl);
+        if (!own) {
             modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "registry \"%s\": no such registry (%.*s has not made it: a mod's "
                         "registry exists once that mod adds to it or watches it)", name, (int)idl, name);
             return NULL;

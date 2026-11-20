@@ -42,11 +42,11 @@ def build(cc, out):
              "-DMINIZ_NO_TIME"]
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
     # (dev.c's watcher thread too: dev mode's file watch; worker.c's pool and the network engine, host/broker_net.c, take
-    #  their threads and locks from the same windows.h)
+    #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it)
     for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
                       ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
                       ("ui_images.o", "host/modapi/ui_images.c"),
-                      ("broker_net.o", "host/broker_net.c")):
+                      ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
@@ -58,7 +58,7 @@ def build(cc, out):
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/gfx.c", "host/modapi/recipes.c",
             "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
-            "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/content.c", "host/mod_content.c",
+            "host/modapi/memory.c", "host/modapi/hooks.c", "host/mod_content.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)

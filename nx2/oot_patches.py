@@ -833,14 +833,15 @@ CROWD_NATIVE = {
     "820e2520": "    if (hos_crowd_820e2520(c, f_820e2520)) return;",   # the capsule obstacles' time to impact, a leaf
     "820e1d60": "    if (hos_crowd_820e1d60(c, f_820e1d60)) return;",   # the neighbours' time to collision and penalty, a leaf
 }
-CROWD_NATIVE_DECL = "extern int hos_crowd_%s(Ctx *c, A64Fn lifted);\n"
+CROWD_NATIVE_DECL = "extern int hos_crowd_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
+CROWD_NATIVE_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the function a hook passes: split_giants.py writes a giant function's pieces before it)
 CROWD_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 # Loops hooked inside their function: (label, text put after the label's line) pairs, and the declarations. A function is
 # patched whole or not at all: each label once, every label its text jumps to present.
 CROWD_NATIVE_LOOPS = {
     "820e3140": ((("L_820e33d4", "    if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;"),   # the head, first entry
                   ("L_820e35d4", "    hos_crowd_820e3140_exit(c);")),   # the exit (check mode compares here)
-                 "extern int hos_crowd_820e3140(Ctx *c);\nextern void hos_crowd_820e3140_exit(Ctx *c);\n"),
+                 "extern int hos_crowd_820e3140(Ctx *A64_NOESC c);\nextern void hos_crowd_820e3140_exit(Ctx *A64_NOESC c);\n"),
 }
 
 
@@ -866,7 +867,7 @@ def patch_crowd_native(s):
             continue
         s = s[:first] + call + CROWD_NATIVE_TAG + s[first:]
         if CROWD_NATIVE_DECL % addr not in s:
-            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + CROWD_NATIVE_DECL % addr, 1)
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + CROWD_NATIVE_DECL % addr + CROWD_NATIVE_FWD % addr, 1)
         done.append(addr)
     for addr, (labels, decl) in CROWD_NATIVE_LOOPS.items():
         at = _function(s, CROWD_NATIVE_HEAD % addr)

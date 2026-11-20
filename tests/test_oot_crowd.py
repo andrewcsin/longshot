@@ -41,9 +41,9 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 HOOK = "    if (hos_crowd_820e2520(c, f_820e2520)) return;"
-DECL = "extern int hos_crowd_820e2520(Ctx *c, A64Fn lifted);\n"
+DECL = "extern int hos_crowd_820e2520(Ctx *A64_NOESC c, A64Fn lifted);\n"
 HOOK2 = "    if (hos_crowd_820e1d60(c, f_820e1d60)) return;"
-DECL2 = "extern int hos_crowd_820e1d60(Ctx *c, A64Fn lifted);\n"
+DECL2 = "extern int hos_crowd_820e1d60(Ctx *A64_NOESC c, A64Fn lifted);\n"
 
 
 def lifted_text(with_fn=True):
@@ -64,20 +64,20 @@ def check_patches():
     import io
     text = lifted_text()
     out, counts, _ = oot_patches.patch_file(text, "code_026.c", True)
-    fn = out[out.index("void f_820e2520("):]
+    fn = out[out.index("void f_820e2520(Ctx *__restrict A64_NOESC c) {"):]
     assert fn.split("\n")[1] == HOOK + oot_patches.CROWD_NATIVE_TAG.rstrip("\n"), "the hook is not first in f_820e2520"
     assert out.count(HOOK) == 1 and out.count(DECL) == 1, "the hook or its declaration is not there once"
     assert counts["crowd native 820e2520"] == 1
-    fn2 = out[out.index("void f_820e1d60("):]
+    fn2 = out[out.index("void f_820e1d60(Ctx *__restrict A64_NOESC c) {"):]
     assert fn2.split("\n")[1] == HOOK2 + oot_patches.CROWD_NATIVE_TAG.rstrip("\n"), "the hook is not first in f_820e1d60"
     assert out.count(HOOK2) == 1 and out.count(DECL2) == 1 and counts["crowd native 820e1d60"] == 1
-    fn3 = out[out.index("void f_820e3140("):]
+    fn3 = out[out.index("void f_820e3140(Ctx *__restrict A64_NOESC c) {"):]
     lines = fn3.split("\n")
     i = lines.index("L_820e33d4:; A64_POLL(c);")
     assert lines[i + 1].startswith("    if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;"), lines[i + 1]
     i = lines.index("L_820e35d4:;")
     assert lines[i + 1].startswith("    hos_crowd_820e3140_exit(c);"), lines[i + 1]
-    assert out.count("hos_crowd_820e3140(c)") == 1 and out.count("extern int hos_crowd_820e3140(Ctx *c);") == 1
+    assert out.count("hos_crowd_820e3140(c)") == 1 and out.count("extern int hos_crowd_820e3140(Ctx *A64_NOESC c);") == 1
     assert counts["crowd native 820e3140"] == 1
     import contextlib as _cl
     import io as _io
@@ -88,7 +88,7 @@ def check_patches():
     with _cl.redirect_stdout(buf):
         oot_patches.report(["code_026.c"], [counts_b], True)
     assert "f_820e3140 was hooked 0 times" in buf.getvalue(), buf.getvalue()
-    assert "c->x[1] = 1;" in out and out.index(DECL) < out.index("void f_820e2350("), "other code moved"
+    assert "c->x[1] = 1;" in out and out.index(DECL) < out.index("void f_820e2350(Ctx *__restrict A64_NOESC c) {"), "other code moved"
     again, counts2, _ = oot_patches.patch_file(out, "code_026.c", True)
     assert again == out and counts2["crowd native 820e2520"] == 1, "a second run changed the file"
     plain, counts3, _ = oot_patches.patch_file(text, "code_026.c", False)

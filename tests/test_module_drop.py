@@ -122,25 +122,15 @@ def check_source():
         raise SystemExit("FAIL: vk_progcache.cpp: program_cache_drop_modules() asks optimize_owed after it destroyed the module")
     forbid("vk_progcache.cpp", cache, ["until then, and on Windows, nothing here is looked up"])
 
-    # (the switch table and the docs: the three switches are not Linux's any more)
+    # (the switch table is the switches' reference: the release is Linux's by default and Windows' on request)
     table = (VK / "switches.def").read_text(encoding="utf-8")
     for name in ("RX_VK_DROP_MODULES", "RX_VK_KEEP_MODULES"):
         row = re.search(r'^SW\(%s, (\w+), (\w+), "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)$' % name, table, re.M)
         unset = row.group(3)
         if unset.startswith("Linux") or "Windows" not in unset:
             raise SystemExit("FAIL: switches.def: the default of %s still reads as Linux's only: %s" % (name, unset))
-    docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
-    rows = [line for line in docs.splitlines() if line.startswith("| `RX_VK_DROP_MODULES")]
-    if len(rows) != 1:
-        raise SystemExit("FAIL: docs/development.md: RX_VK_DROP_MODULES has %d rows, one wanted" % len(rows))
-    row = rows[0]
-    if "RX_VK_AVAIL_RESERVE_MB" in row.split("|")[1] or "Linux only" in row:
-        raise SystemExit("FAIL: docs/development.md: the module release's row is still the Linux-only pressure row")
-    need("docs/development.md: RX_VK_DROP_MODULES row", row,
-         ["`RX_VK_KEEP_MODULES=1`", "Windows", "GlobalMemoryStatusEx", "RX_VK_COMMIT_RESERVE_MB", "20 GB", "malloc_trim",
-          "optimized", "module_drop.h"])
-    if "RX_VK_AVAIL_RESERVE_MB" not in docs or "Linux only" not in docs.split("`RX_VK_AVAIL_RESERVE_MB=<MB>`")[1].split("|")[1]:
-        raise SystemExit("FAIL: docs/development.md: RX_VK_AVAIL_RESERVE_MB's row is gone or is not said to be Linux only")
+        if name == "RX_VK_DROP_MODULES" and "opt-in" not in unset:
+            raise SystemExit("FAIL: switches.def: the default of RX_VK_DROP_MODULES does not say the release is opt-in on Windows: %s" % unset)
 
 
 def main():

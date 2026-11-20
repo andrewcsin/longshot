@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "a70bfc80f29c1e51076b4307e452a6610c2ae07540e00c6ef22645f42d720a13",
+ "schemaSha256": "8ae5dfd60b5d9b0df3c61513e6908a93c8442c7509e12b526e9865da9a267dab",
  "version": "0.1",
  "modules": [
   {
@@ -189,34 +189,6 @@
    ]
   },
   {
-   "name": "QuotaError",
-   "base": false,
-   "fields": [
-    "scope"
-   ]
-  },
-  {
-   "name": "NewerDataError",
-   "base": false,
-   "fields": [
-    "scope",
-    "version"
-   ]
-  },
-  {
-   "name": "WriteRefusedError",
-   "base": false,
-   "fields": [
-    "flag",
-    "reason"
-   ]
-  },
-  {
-   "name": "StaleHandleError",
-   "base": false,
-   "fields": []
-  },
-  {
    "name": "ClaimError",
    "base": false,
    "fields": [
@@ -225,7 +197,7 @@
    ]
   },
   {
-   "name": "LimitError",
+   "name": "StaleHandleError",
    "base": false,
    "fields": []
   },
@@ -244,6 +216,34 @@
     "url",
     "reason"
    ]
+  },
+  {
+   "name": "NewerDataError",
+   "base": false,
+   "fields": [
+    "scope",
+    "version"
+   ]
+  },
+  {
+   "name": "QuotaError",
+   "base": false,
+   "fields": [
+    "scope"
+   ]
+  },
+  {
+   "name": "WriteRefusedError",
+   "base": false,
+   "fields": [
+    "flag",
+    "reason"
+   ]
+  },
+  {
+   "name": "LimitError",
+   "base": false,
+   "fields": []
   },
   {
    "name": "HostError",
@@ -2956,8 +2956,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "QuotaError",
-      "NewerDataError"
+      "NewerDataError",
+      "QuotaError"
      ],
      "interface": "Store",
      "handle": null
@@ -3247,8 +3247,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "QuotaError",
-      "NewerDataError"
+      "NewerDataError",
+      "QuotaError"
      ],
      "interface": "Store",
      "handle": null
@@ -3538,8 +3538,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "QuotaError",
-      "NewerDataError"
+      "NewerDataError",
+      "QuotaError"
      ],
      "interface": "Store",
      "handle": null
@@ -3996,8 +3996,8 @@
       "ContextError",
       "NotAvailableError",
       "UnknownNameError",
-      "QuotaError",
-      "NewerDataError"
+      "NewerDataError",
+      "QuotaError"
      ],
      "interface": null,
      "handle": null

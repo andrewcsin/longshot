@@ -190,36 +190,6 @@ fields = [
 ]
 
 [[error]]
-name = "QuotaError"
-doc = """A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, \
-12.6). The message says how much."""
-fields = [{ name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." }]
-
-[[error]]
-name = "NewerDataError"
-doc = """The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it \
-is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions."""
-fields = [
-  { name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." },
-  { name = "version", type = "string", doc = "The version of the mod that wrote it, such as `1.2.0`." },
-]
-
-[[error]]
-name = "WriteRefusedError"
-doc = """Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a \
-kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the \
-call returns false. The message says why."""
-fields = [
-  { name = "flag", type = "string", doc = "The flag's name (for `player.set`, the flag its field is). (Not `name`: an error's `name` is its class's.)" },
-  { name = "reason", type = "string", doc = "Why: `deny` (on the deny list) or `kind` (a kind of flag no mod writes)." },
-]
-
-[[error]]
-name = "StaleHandleError"
-doc = """The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod \
-stopped (spec 9.2). Releasing it again is no error; anything else it is asked is."""
-
-[[error]]
 name = "ClaimError"
 doc = """Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`), or names it in its \
 manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or \
@@ -230,8 +200,9 @@ fields = [
 ]
 
 [[error]]
-name = "LimitError"
-doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
+name = "StaleHandleError"
+doc = """The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod \
+stopped (spec 9.2). Releasing it again is no error; anything else it is asked is."""
 
 [[error]]
 name = "ModCallError"
@@ -250,6 +221,35 @@ fields = [
   { name = "url", type = "string", doc = "The URL it was for." },
   { name = "reason", type = "string", doc = "`refused`, `address`, `redirect`, `failed`, `timeout`, `limit`, `not-text` or `unavailable`." },
 ]
+
+[[error]]
+name = "NewerDataError"
+doc = """The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it \
+is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions."""
+fields = [
+  { name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." },
+  { name = "version", type = "string", doc = "The version of the mod that wrote it, such as `1.2.0`." },
+]
+
+[[error]]
+name = "QuotaError"
+doc = """A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, \
+12.6). The message says how much."""
+fields = [{ name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." }]
+
+[[error]]
+name = "WriteRefusedError"
+doc = """Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a \
+kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the \
+call returns false. The message says why."""
+fields = [
+  { name = "flag", type = "string", doc = "The flag's name (for `player.set`, the flag its field is). (Not `name`: an error's `name` is its class's.)" },
+  { name = "reason", type = "string", doc = "Why: `deny` (on the deny list) or `kind` (a kind of flag no mod writes)." },
+]
+
+[[error]]
+name = "LimitError"
+doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
 
 [[error]]
 name = "HostError"

@@ -1096,7 +1096,9 @@ static const char *apply_row(Byml *doc, const ModPatch *p, const ModPatchOp *op)
             free(row->items[an]->str);
             row->items[an]->str = name, row->items[an]->len = strlen(name);
         }
-        for (int i = 0; i < op->value->n; i++) {   /* (each path of "set": set where the row has it, else added) */
+        /* (each path of "set": set where the row has it, else added. No "set": the copy as it is; a copy with no set has
+           no value, and was read past (NULL + n) by every start that applied it: the game's crash at its start) */
+        for (int i = 0; op->value && i < op->value->n; i++) {
             ModPatchOp parts;
             memset(&parts, 0, sizeof parts);
             Scan sc = {NULL, 0, 0, 0, NULL, 0, 0};

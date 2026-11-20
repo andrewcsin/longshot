@@ -385,8 +385,9 @@ static void walk_apply(Ctx *c, const SolverWalk *w) {
     memcpy(b + 0x950, w->tri[0], 16), memcpy(b + 0x95c, w->tri[1], 16), memcpy(b + 0x968, w->tri[2], 16);
     memcpy(b + 0x974, w->tri[3], 12);
     st16(b + 0x98c, w->flags), st16(b + 0x118, w->material);
-    HOS_WRITTEN(b + 0x118, 2);
-    HOS_WRITTEN(b + 0x950, 0x3e);
+    A64_MARK(w->buf + 0x118, 2);
+    A64_MARK(w->buf + 0x950, 0x30);
+    A64_MARK(w->buf + 0x98c, 2);
     c->x[0] = w->x[0], c->x[1] = w->x[1], c->x[8] = w->x[8], c->x[9] = w->x[9], c->x[10] = w->x[10], c->x[11] = w->x[11];
     c->x[12] = w->x[12], c->x[23] = w->x[23], c->x[30] = w->x[30];
     if (w->xm & 1u << 13) c->x[13] = w->x[13], c->x[14] = w->x[14];
@@ -517,14 +518,16 @@ static const uint8_t tri_vreg[13] = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20}
 static void tri_apply(Ctx *c, const SolverTri *t) {
     uint8_t *const v = (uint8_t *)GP(t->vert), *const p = (uint8_t *)GP(t->plane), *const m = (uint8_t *)GP(t->marks),
             *const s = (uint8_t *)GP(t->x1);
-    memcpy(v, t->verts, 48);
+    memcpy(v, t->verts, 32);
+    A64_MARK(t->vert, 32);
+    memcpy(v + 32, t->verts + 32, 16);
+    A64_MARK(t->vert + 32, 16);
     m[3] = 3, m[7] = 3;
+    A64_MARK(t->marks + 3, 5);
     memcpy(p, t->pl, 16), memcpy(p + 16, t->npl, 16), memcpy(p + 32, t->pl, 16), memcpy(p + 48, t->pl, 16);
+    A64_MARK(t->plane, 64);
     st16(s + 0x1a, t->flags), st64(s + 0x30, t->f980), st32(s + 0x68, t->f988), st32(s + 0x3c, t->quad ? 4 : 3);
-    HOS_WRITTEN(v, 48);
-    HOS_WRITTEN(m + 3, 5);
-    HOS_WRITTEN(p, 64);
-    HOS_WRITTEN(s + 0x1a, 0x52);
+    A64_MARK(t->x1 + 0x1a, 0x52);
     c->x[0] = t->x1, c->x[8] = t->x8, c->x[9] = 3, c->x[10] = t->x10, c->x[11] = t->x1 + 0x50, c->x[12] = t->x12;
     for (int i = 0; i < 13; i++) memcpy(c->vreg[tri_vreg[i]], t->v[i], 16);
     c->n = t->n, c->z = 0, c->c = 1, c->v = 0;
@@ -692,7 +695,7 @@ static int corner_answer(const Ctx *c, SolverCorner *t) {
 
 static void corner_apply(Ctx *c, const SolverCorner *t) {
     memcpy(GP(t->out), t->m, 16);
-    HOS_WRITTEN(GP(t->out), 16);
+    A64_MARK(t->out, 16);
     c->x[0] = t->x0, c->x[8] = t->x8, c->x[9] = t->x9, c->x[10] = t->x10, c->x[11] = 12;
     for (int i = 0; i < 6; i++) memcpy(c->vreg[i], t->v[i], 16);
 }
@@ -753,7 +756,7 @@ static int capbox_answer(const Ctx *c, SolverCapbox *t) {
 
 static void capbox_apply(Ctx *c, const SolverCapbox *t) {
     memcpy(GP(t->out), t->m, 32);
-    HOS_WRITTEN(GP(t->out), 32);
+    A64_MARK(t->out, 32);
     c->x[0] = t->x0, c->x[8] = t->x8;
     for (int i = 0; i < 8; i++) memcpy(c->vreg[i], t->v[i], 16);
 }
@@ -848,7 +851,7 @@ int hos_solver_80168130(Ctx *c, A64Fn lifted) {
     }
     if (r <= 0) return 0;
     memcpy(GP(t.out), t.m, 48);
-    HOS_WRITTEN(GP(t.out), 48);
+    A64_MARK(t.out, 48);
     for (int i = 0; i < 13; i++) memcpy(c->vreg[quat_vreg[i]], t.v[i], 16);
     return 1;
 #else

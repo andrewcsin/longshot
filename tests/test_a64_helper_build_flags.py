@@ -34,7 +34,8 @@ class HelperBuildFlagsTests(unittest.TestCase):
         self.work = Path(temporary.name)
         self.gen = self.work / "gen"
         self.gen.mkdir()
-        for name in ("code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c", "a64_suyu.c"):
+        # (a64_switch.c: every lift writes it, with no switches too (nx2/exefs_switch.py write), and the build compiles it)
+        for name in ("code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c", "a64_suyu.c", "a64_switch.c"):
             (self.gen / name).write_text("/* authored planning fixture, not lifted game code */\n", encoding="utf-8")
         image = self.work / "image"
         image.mkdir()
@@ -92,7 +93,7 @@ class HelperBuildFlagsTests(unittest.TestCase):
             split = build.split_giants_flags()
             light = list(build.LIGHT_FLAGS) if light_passes and hasattr(build, "LIGHT_FLAGS") else []
         self.assertEqual(set(jobs), {"code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c",
-                                     "a64_suyu.c", "a64_rt.c", "eden_shim.c", "mkw_info.c"})
+                                     "a64_suyu.c", "a64_switch.c", "a64_rt.c", "eden_shim.c", "mkw_info.c"})
         for flag in ("-fno-strict-aliasing", "-ffp-contract=off", "-DA64_POLLING", "-DA64_WRITE_TRACK",
                      "-mcx16", "-rotation-max-header-size=0", "-capture-tracking-max-uses-to-explore=5000"):
             self.assertIn(flag, base)

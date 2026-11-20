@@ -408,10 +408,11 @@ def patch_zstd_frames(source):
 
 
 # The game's visibility routines that host/oot_visibility.c answers natively, bit for bit (HOS_NATIVE_VISIBILITY, off by
-# default; host/visibility_kernels.c): the box-against-view test of the render calc's per-model visibility job (0x80029240).
+# default; host/visibility_kernels.c, host/visibility_occlusion.c): the box-against-view test of the render calc's per-model
+# visibility job (0x80029240) and the occlusion depth grid's build (0x808226e0).
 # Each gets a gate first in its lifted function: hos_vis_on_<addr> is 1 until the first call has read the switch, then 0
 # unless it is on (one load and an untaken branch when off); hos_vis_<addr>(c, f_<addr>) returns 1 when it answered.
-VIS_GATES = ("80029240",)
+VIS_GATES = ("80029240", "808226e0")
 VIS_GATE = ("    if (__builtin_expect(hos_vis_on_%s, 0) && hos_vis_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_VISIBILITY, host/oot_visibility.c) */\n")
 VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *c, A64Fn lifted);\n"

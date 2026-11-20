@@ -9,13 +9,17 @@
      the view's culling volume (a box, up to six planes, their count), x1 the model's world box; answers in w0 whether the
      model can be seen (1) or is culled (0). It writes no memory; the hook writes the registers it leaves (x0, x8, x9,
      x10, v0..v3, NZCV) as the game's routine leaves them, so nothing depends on which registers a caller reads after.
+   - f_808226e0 (main+0x8026e0): the occlusion depth grid's build, once a frame from f_80822260 (x0 the occlusion object,
+     x1 the view's source block; host/visibility_occlusion.h). It writes the object, the grid, the tiles, the occluders'
+     bounds and the plane records; registers: the callee-saved ones as on entry (v8..v15's upper halves cleared, as its
+     LDP d8.. restore leaves them); its one caller reads nothing else after the call (read: f_80822260 returns).
 
      HOS_NATIVE_VISIBILITY=1      on the host when the call is in visibility_kernels.h's class (the lift's own gate for
                                   native float, RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set; every
                                   value ordinary); anything else runs as lifted (a decline writes nothing)
-     HOS_NATIVE_VISIBILITY=check  both: the host kernel's registers into a copy, then the lifted routine, then the two
-                                  compared (the lifted result is the one kept); a difference is logged. Slow, for a look
-                                  in the game
+     HOS_NATIVE_VISIBILITY=check  both: the host kernel's result into a copy (registers; for the grid, every region it
+                                  wrote, which is then put back), then the lifted routine, then the two compared (the
+                                  lifted result is the one kept); a difference is logged. Slow, for a look in the game
      HOS_NATIVE_VISIBILITY_LOG=1  the counts (calls, taken, declined by reason) every 2^20 calls of a routine (always
                                   with check) */
 #include "hos.h"
@@ -23,18 +27,21 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "visibility_kernels.h"
+#include "visibility_occlusion.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define VIS_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (nx2/oot_patches.py LIFE_BUILD_ID: the addresses' build) */
 
-volatile int hos_vis_on_80029240 = 1;   /* (nx2/oot_patches.py VIS_GATES: 1 until the first call has read the switch) */
+/* (nx2/oot_patches.py VIS_GATES: 1 until the first call has read the switch) */
+volatile int hos_vis_on_80029240 = 1, hos_vis_on_808226e0 = 1;
 
 enum { VIS_OFF, VIS_ON, VIS_CHECK };
-enum { WHY_TAKEN, WHY_FLOAT_MODE, WHY_RANGE, WHY_INPUT, WHY_DIFF, WHY_COUNT };
-static const char *const why_name[WHY_COUNT] = {"taken", "FPCR/FPSR", "memory", "inputs", "DIFFERENT"};
-#define VIS_LOG_EVERY (1L << 20)
+enum { WHY_TAKEN, WHY_FLOAT_MODE, WHY_RANGE, WHY_INPUT, WHY_PATH, WHY_DIFF, WHY_COUNT };
+static const char *const why_name[WHY_COUNT] = {"taken", "FPCR/FPSR", "memory", "inputs", "other path", "DIFFERENT"};
 static int vis_mode = -1, vis_log;
-static long counts[WHY_COUNT], calls;
+typedef struct VisStats { const char *name; long every, counts[WHY_COUNT], calls; } VisStats;
+static VisStats stats_box = {.name = "f_80029240", .every = 1L << 20}, stats_occ = {.name = "f_808226e0", .every = 1L << 12};
 
 static int started;   /* 0: not yet, 2: being read, 1: read */
 static void vis_start(void) {
@@ -53,25 +60,27 @@ static void vis_start(void) {
     }
     vis_log = m == VIS_CHECK || (m && env_on("HOS_NATIVE_VISIBILITY_LOG"));
     if (m)
-        hos_log("visibility: the box-against-view test (f_80029240) on the host%s (HOS_NATIVE_VISIBILITY)",
+        hos_log("visibility: the box-against-view test (f_80029240) and the occlusion grid (f_808226e0) on the host%s "
+                "(HOS_NATIVE_VISIBILITY)",
                 m == VIS_CHECK ? ", each call checked against the lifted routine" : "");
     vis_mode = m;
-    hos_vis_on_80029240 = m != VIS_OFF;
+    hos_vis_on_80029240 = hos_vis_on_808226e0 = m != VIS_OFF;
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
 }
 
 /* (the counts only when they are logged: the module workers calling this at once would share one cache line) */
-static void vis_count(int why) {
+static void vis_count(VisStats *st, int why) {
     if (!vis_log) return;
-    __atomic_fetch_add(&counts[why], 1, __ATOMIC_RELAXED);
-    const long n = __atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);
-    if ((n & (VIS_LOG_EVERY - 1)) == 0) {
+    __atomic_fetch_add(&st->counts[why], 1, __ATOMIC_RELAXED);
+    const long n = __atomic_add_fetch(&st->calls, 1, __ATOMIC_RELAXED);
+    if ((n & (st->every - 1)) == 0) {
         long k[WHY_COUNT];
-        for (int i = 0; i < WHY_COUNT; i++) k[i] = __atomic_load_n(&counts[i], __ATOMIC_RELAXED);
-        hos_log("visibility: f_80029240 %ld calls: %s %ld, lifted for %s %ld, %s %ld, %s %ld%s%s %ld", n, why_name[WHY_TAKEN],
-                k[WHY_TAKEN], why_name[WHY_FLOAT_MODE], k[WHY_FLOAT_MODE], why_name[WHY_RANGE], k[WHY_RANGE],
-                why_name[WHY_INPUT], k[WHY_INPUT], vis_mode == VIS_CHECK ? ", checked: " : "",
-                vis_mode == VIS_CHECK ? why_name[WHY_DIFF] : "", vis_mode == VIS_CHECK ? k[WHY_DIFF] : 0);
+        for (int i = 0; i < WHY_COUNT; i++) k[i] = __atomic_load_n(&st->counts[i], __ATOMIC_RELAXED);
+        hos_log("visibility: %s %ld calls: %s %ld, lifted for %s %ld, %s %ld, %s %ld, %s %ld%s%s %ld", st->name, n,
+                why_name[WHY_TAKEN], k[WHY_TAKEN], why_name[WHY_FLOAT_MODE], k[WHY_FLOAT_MODE], why_name[WHY_RANGE],
+                k[WHY_RANGE], why_name[WHY_INPUT], k[WHY_INPUT], why_name[WHY_PATH], k[WHY_PATH],
+                vis_mode == VIS_CHECK ? ", checked: " : "", vis_mode == VIS_CHECK ? why_name[WHY_DIFF] : "",
+                vis_mode == VIS_CHECK ? k[WHY_DIFF] : 0);
     }
 }
 
@@ -99,20 +108,20 @@ static void regs_to(Ctx *c, const VisBoxRegs *r) {
 int hos_vis_80029240(Ctx *c, A64Fn lifted) {
     if (vis_mode < 0) vis_start();
     if (vis_mode == VIS_OFF || (vis_mode == VIS_CHECK && vis_inside)) return 0;   /* (the thread-local only in check mode: it can be a call) */
-    if (!RECOMP_FPX_OPEN(c)) return vis_count(WHY_FLOAT_MODE), 0;
+    if (!RECOMP_FPX_OPEN(c)) return vis_count(&stats_box, WHY_FLOAT_MODE), 0;
     const uint64_t vol = c->x[0];
     const uint8_t *o = vis_range(vol, 0xe8), *b = vis_range(c->x[1], 0x20);
-    if (!o || !b) return vis_count(WHY_RANGE), 0;
+    if (!o || !b) return vis_count(&stats_box, WHY_RANGE), 0;
     int32_t n;
     memcpy(&n, o + 0xe0, 4);
     uint64_t obj_n = 0xe8;
     if (n > 6) {   /* (planes past the volume's six: the game reads on into what follows) */
         obj_n = 0x34 + 32 * (uint64_t)(n - 1);
-        if (!(o = vis_range(vol, obj_n))) return vis_count(WHY_RANGE), 0;
+        if (!(o = vis_range(vol, obj_n))) return vis_count(&stats_box, WHY_RANGE), 0;
     }
     VisBoxRegs r;
     regs_from(c, &r);
-    if (!vis_box_80029240(o, obj_n, b, &r)) return vis_count(WHY_INPUT), 0;
+    if (!vis_box_80029240(o, obj_n, b, &r)) return vis_count(&stats_box, WHY_INPUT), 0;
     if (vis_mode == VIS_CHECK) {
         vis_inside = 1;
         lifted(c);
@@ -127,13 +136,71 @@ int hos_vis_80029240(Ctx *c, A64Fn lifted) {
                     (unsigned long long)r.x9, (unsigned long long)g.x9, (unsigned long long)r.x10, (unsigned long long)g.x10,
                     (unsigned long long)r.q[2][0], (unsigned long long)g.q[2][0], (unsigned long long)vol,
                     (unsigned long long)c->x[1]);
-            vis_count(WHY_DIFF);
+            vis_count(&stats_box, WHY_DIFF);
         } else {
-            vis_count(WHY_TAKEN);
+            vis_count(&stats_box, WHY_TAKEN);
         }
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     regs_to(c, &r);
-    vis_count(WHY_TAKEN);
+    vis_count(&stats_box, WHY_TAKEN);
+    return 1;
+}
+
+/* ---- f_808226e0 ---- */
+static void *occ_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+static void occ_mark(void *p, uint64_t n, void *ctx) { (void)ctx, HOS_WRITTEN(p, (size_t)n); }
+
+/* (check mode: the regions the host wrote, kept to compare with the lifted routine's) */
+typedef struct OccCopy { int n; struct { uint8_t *p; uint64_t len; uint8_t *mine; } r[16]; } OccCopy;
+static void occ_keep(void *p, uint64_t n, void *ctx) {
+    OccCopy *k = (OccCopy *)ctx;
+    if (k->n == 16) return;
+    uint8_t *mine = (uint8_t *)malloc((size_t)n);
+    if (!mine) return;
+    memcpy(mine, p, (size_t)n);
+    k->r[k->n].p = (uint8_t *)p, k->r[k->n].len = n, k->r[k->n].mine = mine;
+    k->n++;
+}
+
+int hos_vis_808226e0(Ctx *c, A64Fn lifted) {
+    VisStats *const st = &stats_occ;
+    if (vis_mode < 0) vis_start();
+    if (vis_mode == VIS_OFF || (vis_mode == VIS_CHECK && vis_inside)) return 0;
+    if (!RECOMP_FPX_OPEN(c)) return vis_count(st, WHY_FLOAT_MODE), 0;
+    static const int why_of[VIS_OCC_REASONS] = {WHY_TAKEN, WHY_PATH, WHY_RANGE, WHY_INPUT, WHY_FLOAT_MODE};
+    if (vis_mode == VIS_CHECK) {
+        OccCopy keep = {0};
+        const int r = vis_occlusion_808226e0(c->x[0], c->x[1], occ_range, occ_keep, &keep, 1);
+        if (r != VIS_OCC_OK) {
+            for (int i = 0; i < keep.n; i++) free(keep.r[i].mine);
+            return vis_count(st, why_of[r]), 0;
+        }
+        vis_inside = 1;
+        lifted(c);
+        vis_inside = 0;
+        int diff = -1;
+        uint64_t at = 0;
+        for (int i = 0; i < keep.n; i++) {
+            if (diff < 0 && memcmp(keep.r[i].mine, keep.r[i].p, (size_t)keep.r[i].len)) {
+                diff = i;
+                while (keep.r[i].mine[at] == keep.r[i].p[at]) at++;
+            }
+        }
+        if (diff >= 0) {
+            hos_log("visibility: f_808226e0 DIFFERENT from the lifted routine: region %d byte %#llx (host %02x, lifted %02x), "
+                    "object %#llx source %#llx", diff, (unsigned long long)at, keep.r[diff].mine[at], keep.r[diff].p[at],
+                    (unsigned long long)c->x[0], (unsigned long long)c->x[1]);
+            vis_count(st, WHY_DIFF);
+        } else {
+            vis_count(st, WHY_TAKEN);
+        }
+        for (int i = 0; i < keep.n; i++) free(keep.r[i].mine);
+        return 1;   /* (the lifted routine ran: its result stays) */
+    }
+    const int r = vis_occlusion_808226e0(c->x[0], c->x[1], occ_range, occ_mark, 0, 0);
+    if (r != VIS_OCC_OK) return vis_count(st, why_of[r]), 0;
+    for (int i = 8; i <= 15; i++) c->vreg[i][1] = 0;   /* (its LDP d8..d15 restore clears their upper halves) */
+    vis_count(st, WHY_TAKEN);
     return 1;
 }

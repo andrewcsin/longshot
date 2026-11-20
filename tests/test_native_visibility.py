@@ -1,8 +1,9 @@
-"""HOS_NATIVE_VISIBILITY: the native box-against-view test (host/visibility_kernels.c, host/oot_visibility.c,
-nx2/oot_patches.py patch_visibility), compiled as it is over a small stand-in guest memory (no game data):
+"""HOS_NATIVE_VISIBILITY: the native box-against-view test and occlusion grid (host/visibility_kernels.c,
+host/visibility_occlusion.c, host/oot_visibility.c, nx2/oot_patches.py patch_visibility), compiled as they are over a small
+stand-in guest memory (no game data):
 
-- nx2/oot_patches.py puts one gate first in f_80029240 (once, again on a patched text changes nothing), with its
-  declarations, on the supported build only;
+- nx2/oot_patches.py puts one gate first in f_80029240 and one in f_808226e0 (once, again on a patched text changes
+  nothing), with their declarations, on the supported build only;
 - the kernel, both versions (SSE2 and plain C), against a model of the game's instructions written here (FCMGT / ADDV,
   CMP, FCMGE / BSL / FMUL, EXT + FADD .2s, FADDP, FADD, FCMP, CSET, the loop's SUBS / CSET HS; every register they
   leave), on random view frusta with model boxes inside, outside and across them, boxes exactly on a plane (zeros of
@@ -15,7 +16,12 @@ nx2/oot_patches.py patch_visibility), compiled as it is over a small stand-in gu
   writing nothing, an FPCR with a bit but FZ (the host's inhibit bit too), FPSR.IXC clear, a volume or box past the
   window, planes past the window, a volume across a 4 GB line, a NaN plane; check: the lifted routine runs and its
   registers stay, a difference is logged; another game build: off.
-
+- the occlusion grid's build (host/visibility_occlusion.c, f_808226e0's gate): off, it answers nothing; on, the path that
+  is off writes the source's value into both depth bounds; an empty scene (no occluder columns) gives the game's result
+  worked out by hand: every cell partial (flag 2, the far value), the counts 0 / 1 / 0 / 0, both depth bounds the far
+  value, every tile of both levels (far, far), the top level byte, v8..v15's upper halves cleared, the pages marked; a
+  NaN height, the cycle counter's and the set-up's flags, a grid over the object, another float mode are left to the
+  lifted routine with memory as it was (every byte); check: the lifted routine's result stays, a difference is logged.
 Bit-for-bit equality with the game's own routine (Unicorn on the game's image: every register, NZCV, FPSR, memory)
 needs the game: checked locally, not here (longshot-dev notes of the visibility session).
 
@@ -42,6 +48,8 @@ LIFTED = ('#include "a64.h"\n'
           "    c->x[8]=recomp_load32(c,c->x[0] + 228);\n"
           "}\n"
           "void f_800292f0(Ctx *__restrict A64_NOESC c) {\n"
+          "}\n"
+          "void f_808226e0(Ctx *__restrict A64_NOESC c) {\n"
           "}\n")
 
 HOS_H = r'''
@@ -53,12 +61,17 @@ typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x40000ull   /* (64 pages of guest memory) */
 extern uint8_t *window;
 extern int alias_4g;   /* (the 4 GB line's test: every address answered by its low 16 bits, so only the hook's own rule declines) */
+extern uint8_t image_k[0x1000], image_l[0x1000];   /* (the two image pages the grid's build reads its constants from) */
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a >= 0x83e60000ull && a < 0x83e61000ull) return n <= 0x83e61000ull - a ? image_k + (a - 0x83e60000ull) : (void *)0;
+    if (a >= 0x85c7e000ull && a < 0x85c7f000ull) return n <= 0x85c7f000ull - a ? image_l + (a - 0x85c7e000ull) : (void *)0;
     if (alias_4g) return n <= WINDOW - (a & 0xffffull) ? window + (a & 0xffffull) : (void *)0;
     return a < WINDOW && n <= WINDOW - a ? window + a : (void *)0;
 }
 extern char hos_main_build_id[];
 void hos_log(const char *fmt, ...);
+void test_written(const void *p, size_t n);
+#define HOS_WRITTEN(p, n) test_written((p), (n))
 @GATE@
 '''
 
@@ -74,6 +87,8 @@ int hos_vis_80029240(Ctx *c, A64Fn lifted);
 extern volatile int hos_vis_on_80029240;
 uint8_t *window;
 int alias_4g;
+uint8_t image_k[0x1000], image_l[0x1000];
+void test_written(const void *p, size_t n) { (void)p, (void)n; }
 char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 static int logged_diff, lifted_calls, lifted_bad;
 void hos_log(const char *fmt, ...) {
@@ -374,6 +389,157 @@ int main(int argc, char **argv) {
 '''
 
 
+OCC_FIXTURE = r'''
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "hos.h"
+#include "visibility_occlusion.h"
+int hos_vis_808226e0(Ctx *c, A64Fn lifted);
+extern volatile int hos_vis_on_808226e0;
+uint8_t *window;
+int alias_4g;
+uint8_t image_k[0x1000], image_l[0x1000];
+static uint8_t marks[0x40];
+void test_written(const void *p, size_t n) {
+    const size_t a = (size_t)((const uint8_t *)p - window);
+    if (a < WINDOW) for (size_t q = a >> 12; q <= (a + n - 1) >> 12 && q < 0x40; q++) marks[q] = 1;
+}
+char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+static int logged_diff, lifted_calls, lifted_bad;
+void hos_log(const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
+    if (strstr(line, "DIFFERENT from")) logged_diff++;
+    printf("  log: %s\n", line);
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+static void putf(uint64_t a, float v) { memcpy(window + a, &v, 4); }
+static void put32(uint64_t a, uint32_t v) { memcpy(window + a, &v, 4); }
+static void put64(uint64_t a, uint64_t v) { memcpy(window + a, &v, 8); }
+static float getf(uint64_t a) { float v; memcpy(&v, window + a, 4); return v; }
+enum { O = 0x1000, S = 0x2000, G = 0x3000, T = 0x5000, L = 0x6000, B = 0x6800, C1 = 0x9000, R1 = 0xa000, C2 = 0xb000,
+       R2 = 0xc000, H = 0xd000, F = 0xe000, GC = 6, GR = 4, SUB = 2 };
+static const float FAR = 2.5f;
+/* an empty scene: a 6x4 grid of 2x2 sub-cells, two tile levels (3x2 then 2x1), no occluder column (a row of none) */
+static void scene(uint32_t flags) {
+    memset(window, 0, WINDOW);
+    memset(window + G, 0x5a, 0x1000), memset(window + T, 0xa5, 0x400);   /* (stale contents: the game clears them) */
+    put32(O, flags);
+    put32(O + 0x5c0, GC), put32(O + 0x5c4, GR), window[O + 0x6dd] = SUB;
+    put32(O + 0x510, 0), put32(O + 0x514, 1);
+    putf(O + 0x1d8, 0.5f), putf(O + 0x1dc, 4.0f), putf(O + 0x1ec, 1.0f);           /* (near, far, P1+0x1dc) */
+    putf(S + 0x1c8, 0.25f), putf(S + 0x1cc, FAR), putf(S + 0x1dc, 1.0f);           /* (O+0x448, the far value, P2+0x1dc) */
+    for (int k = 0; k < 2; k++) {   /* (the strips' corners: P1 = O+0x10 and P2, copied from S) */
+        const uint64_t p = k ? S : O + 0x10;
+        putf(p + 0x4c, -1), putf(p + 0x54, -1), putf(p + 0x58, 1), putf(p + 0x5c, 0.5f), putf(p + 0x60, 1);
+        putf(p + 0x7c, -1), putf(p + 0x84, -1), putf(p + 0x88, 1), putf(p + 0x8c, -0.5f), putf(p + 0x90, 1);
+    }
+    put64(O + 0x668, G), put32(O + 0x6b0, 8), put64(O + 0x6b8, T), put32(O + 0x6c0, 2), put64(O + 0x6c8, L);
+    const uint16_t lv[6] = {3, 2, 0, 2, 1, 6};
+    memcpy(window + L, lv, sizeof lv);
+    window[O + 0x6d8] = 2, window[O + 0x6d9] = 7;
+    put32(O + 0x6e8, 4), put64(O + 0x6f0, B);
+    put32(O + 0x4f0, 1), put64(O + 0x4f8, C1), put32(O + 0x500, 1), put64(O + 0x508, R1);
+    put32(O + 0x5a0, GC), put64(O + 0x5a8, C2), put32(O + 0x5b0, GR), put64(O + 0x5b8, R2);
+    put64(O + 0x650, H), put64(O + 0x658, F);
+    const float k = 0.999f;
+    memcpy(image_k + 0xac4, &k, 4);   /* (the threshold factor at 0x83e60ac4; logf's table: zeros, a plain -1 result) */
+    memset(marks, 0, sizeof marks);
+}
+static Ctx ctx(void) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    for (int i = 0; i < 32; i++) c.x[i] = 0x1000 + i, c.vreg[i][0] = 0x55 + i, c.vreg[i][1] = 0x77 + i;
+    c.x[0] = O, c.x[1] = S, c.fpsr = 0x10;
+    return c;
+}
+static void *rng(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+/* the lifted routine's stand-in: the kernel's own result (a bad variant changes one cell's depth), counted */
+static void lifted(Ctx *c) {
+    lifted_calls++;
+    CHECK(vis_occlusion_808226e0(c->x[0], c->x[1], rng, 0, 0, 0) == VIS_OCC_OK);
+    if (lifted_bad) putf(G + 8, 9.0f);
+}
+static uint8_t before[WINDOW];
+
+static void empty_scene_on(void) {
+    scene(0x1);
+    Ctx c = ctx(), keep = c;
+    CHECK(hos_vis_808226e0(&c, lifted) == 1 && lifted_calls == 0 && c.fpsr == 0x10);
+    for (int i = 0; i < GC * GR; i++) {
+        const uint8_t *cell = window + G + 8 * i;
+        CHECK(getf(G + 8 * i) == FAR && cell[4] == 0 && cell[5] == 0 && cell[6] == 2 && cell[7] == 0);
+    }
+    CHECK(getf(O + 0x690) == 0.0f && getf(O + 0x694) == 1.0f && getf(O + 0x698) == 0.0f && getf(O + 0x69c) == 0.0f);
+    CHECK(getf(O + 0x6a0) == FAR && getf(O + 0x6a4) == FAR && window[O + 0x6a8] == 0);
+    for (int i = 0; i < 8; i++) CHECK(getf(T + 12 * i) == FAR && getf(T + 12 * i + 4) == FAR && window[T + 12 * i + 8] == 0);
+    CHECK(window[O + 0x6da] == 1);   /* (min(7, 2) - 1) */
+    for (int i = 0; i < 32; i++) if (i < 8 || i > 15) CHECK(c.vreg[i][0] == keep.vreg[i][0] && c.vreg[i][1] == keep.vreg[i][1]);
+    for (int i = 8; i <= 15; i++) CHECK(c.vreg[i][0] == keep.vreg[i][0] && c.vreg[i][1] == 0);
+    for (int i = 0; i < 32; i++) CHECK(c.x[i] == keep.x[i]);
+    CHECK(marks[G >> 12] && marks[O >> 12] && marks[T >> 12]);
+    puts("PASS: on: an empty scene gives the game's result worked out by hand (cells, counts, bounds, tiles, top level), "
+         "v8..v15's upper halves cleared, the pages marked");
+    scene(0x21), c = ctx();
+    CHECK(hos_vis_808226e0(&c, lifted) == 1 && getf(O + 0x6a0) == FAR && getf(O + 0x6a4) == FAR && window[O + 0x6a8] == 0);
+    puts("PASS: on: the path that is off writes the source's value into both depth bounds");
+    struct { const char *why; uint32_t flags; uint64_t fpcr; int nan, overlap; } no[] = {
+        {"the cycle counter's flag", 0x101, 0, 0, 0}, {"the set-up's flag", 0x81, 0, 0, 0},
+        {"default NaN", 0x1, 1u << 25, 0, 0}, {"a NaN height", 0x1, 0, 1, 0}, {"a grid over the object", 0x1, 0, 0, 1},
+    };
+    for (unsigned i = 0; i < sizeof no / sizeof no[0]; i++) {
+        scene(no[i].flags);
+        if (no[i].nan) {   /* (one occluder column of height NaN, seen through a plain view) */
+            put32(O + 0x510, 1), put32(O + 0x514, 1), put32(H, 0x7fc00000u);
+            const float rows[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            memcpy(window + S + 0xa8, rows, sizeof rows), memcpy(window + O + 0xe8, rows, sizeof rows);
+            putf(S + 0x148, 1), putf(S + 0x15c, 1), putf(S + 0x184, 1);
+        }
+        if (no[i].overlap) put64(O + 0x668, O + 0x100);
+        memcpy(before, window, WINDOW);
+        Ctx c2 = ctx();
+        c2.fpcr = no[i].fpcr;
+        if (hos_vis_808226e0(&c2, lifted) != 0 || memcmp(before, window, WINDOW)) {
+            fprintf(stderr, "FAIL: the grid's hook answered (or wrote) for %s\n", no[i].why);
+            exit(1);
+        }
+    }
+    CHECK(lifted_calls == 0);
+    puts("PASS: on: the cycle counter's and the set-up's flags, another float mode, a NaN height and a grid over the "
+         "object are left to the lifted routine, memory as it was");
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "off";
+    window = calloc(1, WINDOW);
+    CHECK(window != NULL);
+    if (!strcmp(mode, "off")) {
+        scene(0x1);
+        memcpy(before, window, WINDOW);
+        Ctx c = ctx();
+        CHECK(hos_vis_808226e0(&c, lifted) == 0 && !memcmp(before, window, WINDOW) && hos_vis_on_808226e0 == 0);
+        puts("PASS: off: the grid's hook answers nothing and its gate reads 0 after the first call");
+        return 0;
+    }
+    if (!strcmp(mode, "on")) {
+        empty_scene_on();
+        return 0;
+    }
+    scene(0x1);
+    Ctx c = ctx();
+    CHECK(hos_vis_808226e0(&c, lifted) == 1 && lifted_calls == 1 && logged_diff == 0);
+    lifted_bad = 1;
+    scene(0x1), c = ctx();
+    CHECK(hos_vis_808226e0(&c, lifted) == 1 && lifted_calls == 2 && logged_diff == 1 && getf(G + 8) == 9.0f);
+    puts("PASS: check: the grid's lifted routine runs and is kept, a difference from the host is logged");
+    return 0;
+}
+'''
+
 def gate():
     """RECOMP_FPX_OPEN and its masks, as the vendored translator defines them for the lifted code"""
     t = (ROOT / "third_party" / "a64-kit" / "lift" / "suyu" / "arm64_to_c.h").read_text(encoding="utf-8")
@@ -389,17 +555,19 @@ def main():
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
-    assert counts["visibility gates"] == len(oot_patches.VIS_GATES) == 1
-    head = "void f_80029240(Ctx *__restrict A64_NOESC c) {\n"
-    g = oot_patches.VIS_GATE % (("80029240",) * 3)
-    assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_80029240's first statement"
-    assert out.count(oot_patches.VIS_DECL % ("80029240", "80029240")) == 1
-    assert "hos_vis_" not in out[out.index("void f_800292f0("):], "another function was gated"
+    assert counts["visibility gates"] == len(oot_patches.VIS_GATES) == 2
+    for f in oot_patches.VIS_GATES:
+        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % f
+        g = oot_patches.VIS_GATE % ((f,) * 3)
+        assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_%s's first statement" % f
+        assert out.count(oot_patches.VIS_DECL % (f, f)) == 1
+    assert "hos_vis_" not in out[out.index("void f_800292f0("):out.index("void f_808226e0(")], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
-    assert again == out and counts2["visibility gates"] == 1, "a second run changed the text"
+    assert again == out and counts2["visibility gates"] == 2, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
-    assert plain == LIFTED and not counts3["visibility gates"], "the gate is made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: the gate first in f_80029240, once, with its declarations, the supported build only")
+    assert plain == LIFTED and not counts3["visibility gates"], "the gates are made on builds other than the supported one"
+    print("PASS: nx2/oot_patches.py: a gate first in f_80029240 and in f_808226e0, once each, with their declarations, "
+          "the supported build only")
 
     cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
     if not cc:
@@ -410,12 +578,20 @@ def main():
         (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ("oot_visibility.c", "visibility_kernels.c", "visibility_kernels.h"):
+        (tmp / "occ_fixture.c").write_text(OCC_FIXTURE, encoding="utf-8")
+        for f in ("oot_visibility.c", "visibility_kernels.c", "visibility_kernels.h", "visibility_occlusion.c",
+                  "visibility_occlusion.h"):
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
-                        ENV_ON_H, "-I", str(tmp), str(tmp / "fixture.c"), str(tmp / "oot_visibility.c"),
-                        str(tmp / "visibility_kernels.c"), "-lm", "-o", str(exe)], check=True)
+        occ = tmp / ("occ_fixture.exe" if os.name == "nt" else "occ_fixture")
+        # (-mfma where the compiler takes it: the grid's build needs a fused multiply-add, as the game's build has)
+        fma = ["-mfma"] if subprocess.run([cc, "-mfma", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+                                          capture_output=True, text=True).returncode == 0 else []
+        for fx, out_exe in (("fixture.c", exe), ("occ_fixture.c", occ)):
+            subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
+                            ENV_ON_H, "-I", str(tmp)] + fma + [str(tmp / fx), str(tmp / "oot_visibility.c"),
+                            str(tmp / "visibility_kernels.c"), str(tmp / "visibility_occlusion.c"), "-lm", "-o", str(out_exe)],
+                           check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_VISIBILITY"}
         for mode, value in (("kernels", None), ("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VISIBILITY=value)
@@ -423,6 +599,15 @@ def main():
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))
             if r.returncode:
                 raise SystemExit("FAIL (%s, %s):\n%s%s" % (mode, value, r.stdout, r.stderr))
+        if not fma:
+            print("SKIP: the grid's build: the compiler takes no -mfma (the kernel declines every call without one)")
+            return
+        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+            run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VISIBILITY=value)
+            r = subprocess.run([str(occ), mode], env=run_env, capture_output=True, text=True)
+            print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))
+            if r.returncode:
+                raise SystemExit("FAIL (grid %s, %s):\n%s%s" % (mode, value, r.stdout, r.stderr))
 
 
 if __name__ == "__main__":

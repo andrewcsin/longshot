@@ -48,7 +48,7 @@ unsupported pass features. [Upstream ReShade shaders](https://github.com/crosire
 
 Try **TintedHighlights** for an example with two passes. The first makes a half-size RGBA16F highlight mask.
 The second samples the mask and blends its tint over the gameplay scene. Use the same import steps with
-[TintedHighlights.ini](../scripts/reshade/examples/TintedHighlights.ini) and [TintedHighlights.fx](../scripts/reshade/examples/TintedHighlights.fx).
+[TintedHighlights.ini](../../scripts/reshade/examples/TintedHighlights.ini) and [TintedHighlights.fx](../../scripts/reshade/examples/TintedHighlights.fx).
 
 ## Supported effects
 
@@ -66,7 +66,7 @@ scene untouched for that frame.
 **Expanded HDR** uses the SDR presets before Longshot's HDR expansion. **Native HDR** expects effects explicitly
 written for linear light, such as **HDR Vibrance**. Add `LongshotColorSpace=LinearHDR` in the global section of an
 imported INI to opt in. The scene input and output stay linear, including values above 1.0, using RGBA16F
-intermediates. Use linear samplers and output; the runtime rejects sRGB conversion on the Native HDR scene.
+intermediates. Native HDR scene passes use linear samplers and output. The runtime rejects sRGB conversion on that scene.
 The display and driver must expose an HDR10 surface to Longshot for Native HDR to activate.
 
 Effects run after the gameplay upscaler, before the HUD and before frame generation consumes the scene. The

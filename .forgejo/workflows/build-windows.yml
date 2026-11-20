@@ -186,10 +186,10 @@ jobs:
       # Sign the setup, the builder's apphost and its LongshotBuilder.dll before either copy of the setup is packaged, and
       # before release.yml hashes the zip. No signing secret is passed to a PR step, including same-repository PRs and
       # pull_request_target.
-      # Known limitation (RELEASING.md, "Optional Windows Authenticode"): this is the job that ran dotnet publish (NuGet
-      # restore and MSBuild targets), apt-get, and later Wine, so build-time code shares a runner with the token. The
-      # follow-up is a signing job of its own that only downloads the unsigned files, checks their hashes, signs and
-      # verifies; dotnet publish runs with --disable-build-servers so no build server outlives it.
+      # Known limitation (docs/dev/reference/releases.md, "Known limitation and what is open"): this is the job that ran
+      # dotnet publish (NuGet restore and MSBuild targets), apt-get, and later Wine, so build-time code shares a runner
+      # with the token. The follow-up is a signing job of its own that only downloads the unsigned files, checks their
+      # hashes, signs and verifies; dotnet publish runs with --disable-build-servers so no build server outlives it.
       - name: Authenticode (optional)
         if: inputs.authenticode && github.event_name == 'push' && github.repository == 'MagicBeanDev/Longshot' && inputs.ref == github.sha && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:

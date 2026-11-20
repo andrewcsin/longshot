@@ -4,6 +4,10 @@ CI is moving from Forgejo Actions (`.forgejo/workflows/`) to CircleCI (`.circlec
 CircleCI runs the checks, and Forgejo Actions still publishes the releases and deploys the website. Neither needs the
 game: every check is game-free.
 
+Windows Authenticode signing ([releases](releases.md#windows-authenticode-optional)) is in Forgejo's `release.yml` flow
+only: CircleCI's `windows-builder` and `release-windows` jobs have no signing step, so a cutover before those steps are
+placed there publishes unsigned Windows zips.
+
 **Run CI's checks yourself:** `mise run ci` runs what CI checks on every change: the pinned test tools (`test-deps`),
 every game-free check (`tests/run_all.py --strict`, the same line CI runs in parts) and the website's build and checks
 (`scripts/website_check.sh`). `mise run test` runs the checks alone, and takes `run_all.py`'s arguments.
@@ -78,11 +82,17 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 | `ubuntu-latest`, `ubuntu-24.04` | the checks |
 | `quick` | jobs of a few minutes (title, description, third-party, a release's version and publish), on a runner kept for them with capacity 1 so they never wait behind a build |
 | `release` | the builders' builds, on a runner that carries no other label, so CI never takes it. It needs about 50 GB of disk |
+| `linux-signing` (optional) | the Windows package job only when a certificate is configured on a matching release push: the `release` runner's environment plus reviewed OpenSSL 3 PKCS#11 provider and token-service libraries at the paths `AUTHENTICODE_PKCS11_PROVIDER` and `AUTHENTICODE_PKCS11_MODULE` name (the *Signing runner* step stops a signed release on a runner without them). Runner admission and the provider's authorization must exclude pull request jobs, not merely a label ([Windows Authenticode](releases.md#windows-authenticode-optional)) |
 
 Register a runner with `forgejo-runner register --instance https://git.magicbean.dev --token <token> --labels ...` from
 MagicBeanDev's *Settings > Actions > Runners*, and run `forgejo-runner daemon`. git.magicbean.dev is behind Cloudflare,
 which cuts uploads at 100 MB: the organization variable `RELEASE_UPLOAD_API` gives a release runner the server's
 direct address ([one-time setup](releases.md#one-time-setup)).
+
+The optional Authenticode path is Linux-native too: a pinned `osslsigncode` signs through a PKCS#11 token or service
+before packaging, and the Windows-file checker verifies the finished zip's project signatures when it is enabled. No
+Windows signing runner is introduced. A self-signed software-key and loopback-timestamp stand-in is no proof of Windows
+trust or of the chosen provider; keep the real authorization off ordinary pull request runners.
 
 ## Before you push
 

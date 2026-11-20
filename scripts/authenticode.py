@@ -1,4 +1,4 @@
-"""Optional Authenticode on the Linux runner, before packaging (docs/releases.md).
+"""Optional Authenticode on the Linux runner, before packaging (docs/dev/reference/releases.md, "Windows Authenticode").
 
     python -I scripts/authenticode.py plan
         writes enabled=true/false to GITHUB_OUTPUT

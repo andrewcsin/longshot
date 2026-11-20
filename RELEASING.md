@@ -12,6 +12,7 @@ release is, versions and the two channels (stable and nightly), and the steps.
 | Bump a tool in `tools.lock` | [Bumping a tool](docs/dev/reference/releases.md#bumping-a-tool) |
 | Rotate the release key | [Rotating the key](docs/dev/reference/releases.md#rotating-the-key) |
 | Set up a repository's secret, upload address and limits | [One-time setup](docs/dev/reference/releases.md#one-time-setup) |
+| Sign the Windows builder's files with an Authenticode certificate (optional) | [Windows Authenticode](docs/dev/reference/releases.md#windows-authenticode-optional) |
 | Fix a failed release run | [Troubleshooting](docs/dev/reference/releases.md#troubleshooting) |
 
 Agents: the [release skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/release/SKILL.md)

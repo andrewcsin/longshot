@@ -13,6 +13,8 @@ FNMSUB one fused rounding; FNMUL a rounded product negated; the vector adds lane
 - built without FMA: every call declined.
 anim_blend_7080 (the game's f_814f7080, the same blend whose rotation may be a quaternion) against a model of its
 quaternion path written the same way, on 200,000 random quaternions (unit, scaled, the identity).
+anim_rot_rows (the game's f_814f5430, a bone's rotation to its matrix rows) against a model of both its paths (the
+angles' reduction, folding and polynomial lane by lane), on 200,000 random rotations.
 anim_bone_curves (the game's f_814f0620, one bone's animation curves at a frame) against a reference written here as plain
 g3d curve maths in binary64, on inputs where every step is exact (small dyadic frames, keys, scales): every frame type
 (float, s16 in 1/32, u8), key type (float, u16, u8), cubic, linear and step curves, every pre and post wrap mode (clamp, repeat,
@@ -144,6 +146,56 @@ static void model_q(const uint8_t *b, uint8_t *r, float s21) {
     st(r, 0x44, s21 + ld(r, 0x44));
 }
 
+/* the game's f_814f5430 (main+0x14d5430), lane by lane (the coefficients g3d's, made up here: any will do) */
+static const float SC[5] = {2.4728431e-08f, 2.7582978e-06f, 0.00019842289f, 0.0083333459f, 0.16666667f};
+static const float CC[5] = {2.6211953e-07f, 2.4770297e-05f, 0.0013888587f, 0.041666657f, 0.5f};
+static void model_rot(const uint8_t *b, uint8_t *o) {
+    float rows[12];
+    if (b[2] & 0x30) {
+        const float x = ld(b, 0x20), y = ld(b, 0x24), z = ld(b, 0x28), w = ld(b, 0x2c);
+        float B[3] = {y * y, x * x, x * x}, Cc[3] = {z * z, z * z, y * y}, A[3] = {y * x, z * y, x * z}, W[3] = {z * w, x * w, y * w};
+        float D[4], P[3], M[3];
+        for (int i = 0; i < 3; i++) {
+            B[i] = B[i] + B[i], Cc[i] = Cc[i] + Cc[i], A[i] = A[i] + A[i], W[i] = W[i] + W[i];
+            D[i] = 1.0f - (Cc[i] + B[i]), P[i] = A[i] + W[i], M[i] = A[i] - W[i];
+        }
+        D[3] = 0.0f - ((0.0f * 0.0f + 0.0f * 0.0f) + (0.0f * 0.0f + 0.0f * 0.0f));
+        const float r[12] = {D[0], P[0], M[2], D[3], M[0], D[1], P[1], D[3], P[2], M[1], D[2], D[3]};
+        memcpy(rows, r, 48);
+    } else {
+        float s[3], c[3];
+        for (int i = 0; i < 3; i++) {
+            const float a = ld(b, 0x20 + 4 * i);
+            const float n = nearbyintf(a * 0.159154937f);
+            float r = fmaf(-6.28318548f, n, a);
+            int flip = 0;
+            if (r > 1.57079637f) r = 3.14159274f - r, flip = 1;
+            if (-1.57079637f > r) r = -3.14159274f - r, flip = 1;
+            const float r2 = r * r;
+            float t = fmaf(-r2, SC[0], SC[1]), u = fmaf(r2, t, -SC[2]);
+            t = fmaf(r2, u, SC[3]), u = fmaf(r2, t, -SC[4]);
+            s[i] = r * fmaf(r2, u, 1.0f);
+            t = fmaf(-r2, CC[0], CC[1]), u = fmaf(r2, t, -CC[2]);
+            t = fmaf(r2, u, CC[3]), u = fmaf(r2, t, -CC[4]);
+            const float co = fmaf(r2, u, 1.0f);
+            c[i] = flip ? -co : co;
+        }
+        /* (main+0x14d5698..0x14d572c, all four lanes as the game's vectors hold them) */
+        const float x2[4] = {c[1], c[1], s[1], 0.0f}, x6[4] = {c[2], s[2], -1.0f, 0.0f};
+        const float x3[4] = {s[1], s[1], c[1], 0.0f}, x5[4] = {c[2], s[2], 1.0f, 0.0f};
+        const float x4[4] = {s[2], c[2], 0.0f, 0.0f}, k7[4] = {-1.0f, 1.0f, 0.0f, 0.0f}, k3[4] = {1.0f, -1.0f, 0.0f, 0.0f};
+        float r[12];
+        for (int l = 0; l < 4; l++) {
+            const float v3 = x3[l] * x5[l], v6 = (x4[l] * c[0]) * k7[l], v0 = (x4[l] * s[0]) * k3[l];
+            r[l] = x2[l] * x6[l];
+            r[4 + l] = v3 * s[0] + v6;
+            r[8 + l] = v3 * c[0] + v0;
+        }
+        memcpy(rows, r, 48);
+    }
+    memcpy(o, rows, 48);
+}
+
 static float angle(void) {
     const uint32_t k = rnd() % 10;
     if (k == 0) return 0.0f;
@@ -225,6 +277,28 @@ int main(int argc, char **argv) {
     }
     CHECK(qtaken > 190000);
     printf("PASS: 200000 random quaternion blends (f_814f7080), %ld taken, every record byte the model's\n", qtaken);
+    long rtaken = 0;   /* (f_814f5430: angles and quaternions to rows) */
+    for (int i = 0; i < 200000; i++) {
+        make(b, r);
+        if (i % 2) {
+            b[2] = (uint8_t)((b[2] & ~0x30) | 0x20);
+            float q[4], n = 0.0f;
+            for (int k = 0; k < 4; k++) q[k] = unit() * 2.0f - 1.0f, n += q[k] * q[k];
+            n = sqrtf(n);
+            for (int k = 0; k < 4; k++) q[k] = n > 0.0f ? q[k] / n : 0.0f;
+            memcpy(b + 0x20, q, 16);
+        } else {
+            b[2] &= (uint8_t)~0x30;
+        }
+        uint8_t want[48], got[48];
+        memcpy(got, r, 48);
+        if (!anim_rot_rows(b, got, (const uint8_t *)SC, (const uint8_t *)CC)) { CHECK(!memcmp(got, r, 48)); continue; }
+        model_rot(b, want);
+        CHECK(!memcmp(got, want, 48));
+        rtaken++;
+    }
+    CHECK(rtaken > 190000);
+    printf("PASS: 200000 random rotations to rows (f_814f5430), %ld taken, every byte the model's\n", rtaken);
     /* the edges: each declined, nothing written */
     const uint32_t bad[] = {0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7f800001u, 0x00000001u, 0x007fffffu, 0x80400000u,
                             0x00800000u, 0x80ffffffu};

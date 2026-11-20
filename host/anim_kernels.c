@@ -202,6 +202,91 @@ int anim_blend_7080(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, flo
 #endif
 }
 
+/* ---- f_814f5430: a bone's rotation (angles or quaternion) to the three rows of its local matrix ---- */
+int anim_rot_rows(const uint8_t *res, uint8_t *out, const uint8_t *sin_coef, const uint8_t *cos_coef) {
+#if ANIM_HAVE_KERNELS
+    Checks k;
+    checks_init(&k);
+    __m128 R0, R1, R2;
+    if (res[2] & 0x30) {
+        /* the quaternion (x, y, z, w) at res+0x20 (main+0x14d543c..0x14d5564): f_814f9460's quaternion rows, nothing fused.
+           B = (y y, x x, x x) doubled, C = (z z, z z, y y) doubled, S = C + B, D = (1, 1, 1, 0) - S; A = (y x, z y, x z)
+           doubled; W = (z w, x w, y w) doubled; P = A + W, M = A - W; rows (D0, P0, M2, D3), (M0, D1, P1, D3),
+           (P2, M1, D2, D3) */
+        const __m128 Q = _mm_loadu_ps((const float *)(res + 0x20));
+        ACC(&k, Q);
+        const __m128 V = lane3_zero(Q);                                          /* (x, y, z, 0) */
+        const __m128 b0 = _mm_shuffle_ps(V, V, _MM_SHUFFLE(3, 0, 0, 1));         /* (y, x, x, 0) */
+        const __m128 c0 = _mm_shuffle_ps(V, V, _MM_SHUFFLE(3, 1, 2, 2));         /* (z, z, y, 0) */
+        __m128 B = mul(&k, b0, b0), C = mul(&k, c0, c0);
+        B = _mm_add_ps(B, B), C = _mm_add_ps(C, C);
+        const __m128 S = _mm_add_ps(C, B);
+        const __m128 D = _mm_sub_ps(_mm_setr_ps(1.0f, 1.0f, 1.0f, 0.0f), S);
+        __m128 A = mul(&k, _mm_shuffle_ps(V, V, _MM_SHUFFLE(3, 0, 2, 1)), V);   /* (y x, z y, x z, 0) */
+        A = _mm_add_ps(A, A);
+        __m128 W = mul(&k, _mm_shuffle_ps(V, V, _MM_SHUFFLE(3, 1, 0, 2)), _mm_shuffle_ps(Q, Q, 0xff));   /* (z w, x w, y w, 0 w) */
+        W = _mm_add_ps(W, W);
+        const __m128 P = _mm_add_ps(A, W), M = _mm_sub_ps(A, W);
+        ACC(&k, B), ACC(&k, C), ACC(&k, S), ACC(&k, D), ACC(&k, A), ACC(&k, W), ACC(&k, P), ACC(&k, M);
+        float d[4], p[4], m[4];
+        _mm_storeu_ps(d, D), _mm_storeu_ps(p, P), _mm_storeu_ps(m, M);
+        R0 = _mm_setr_ps(d[0], p[0], m[2], d[3]);
+        R1 = _mm_setr_ps(m[0], d[1], p[1], d[3]);
+        R2 = _mm_setr_ps(p[2], m[1], d[2], d[3]);
+    } else {
+        /* the angles (a0, a1, a2) at res+0x20 (main+0x14d5570..0x14d5730): each reduced by FRINTN of a / 2 pi to [-pi, pi]
+           (one FMLA), folded into [-pi/2, pi/2] (pi - r above pi/2, -pi - r below -pi/2, the cosine's sign flipped there),
+           sine and cosine by the coefficients at [0x84ca2be8] and [0x84ca2bf0] (FMLS, then FMLA by the negated ones),
+           then the rotation rows by products (no fused one) */
+        const __m128 A = lane3_zero(_mm_loadu_ps((const float *)(res + 0x20)));
+        ACC(&k, A);
+        float sc[5], cc[5];
+        memcpy(sc, sin_coef, 20), memcpy(cc, cos_coef, 20);
+        ACC(&k, _mm_loadu_ps(sc)), ACC(&k, _mm_loadu_ps(sc + 1)), ACC(&k, _mm_loadu_ps(cc)), ACC(&k, _mm_loadu_ps(cc + 1));
+        const __m128 T = mul(&k, A, _mm_set1_ps(0.159154937f));   /* (0x3e22f983) */
+        const __m128 N = _mm_round_ps(T, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);   /* (FRINTN) */
+        ACC(&k, N);
+        __m128 r = fma4(&k, _mm_set1_ps(-6.28318548f), N, A);   /* (0xc0c90fdb) */
+        const __m128 m1 = _mm_cmpgt_ps(r, _mm_set1_ps(1.57079637f));   /* (0x3fc90fdb) */
+        const __m128 f1 = _mm_sub_ps(_mm_set1_ps(3.14159274f), r);      /* (0x40490fdb) */
+        ACC(&k, f1);
+        r = _mm_blendv_ps(r, f1, m1);
+        const __m128 m2 = _mm_cmpgt_ps(_mm_set1_ps(-1.57079637f), r);
+        const __m128 f2 = _mm_sub_ps(_mm_set1_ps(-3.14159274f), r);
+        ACC(&k, f2);
+        r = _mm_blendv_ps(r, f2, m2);
+        const __m128 pos = _mm_andnot_ps(m2, _mm_andnot_ps(m1, _mm_castsi128_ps(_mm_set1_epi32(-1))));
+        const __m128 r2 = mul(&k, r, r);
+        __m128 t = fma4(&k, _mm_xor_ps(r2, _mm_set1_ps(-0.0f)), _mm_set1_ps(sc[0]), _mm_set1_ps(sc[1]));   /* (FMLS) */
+        __m128 u = fma4(&k, r2, t, _mm_set1_ps(-sc[2]));
+        t = fma4(&k, r2, u, _mm_set1_ps(sc[3]));
+        u = fma4(&k, r2, t, _mm_set1_ps(-sc[4]));
+        const __m128 si = mul(&k, r, fma4(&k, r2, u, _mm_set1_ps(1.0f)));
+        t = fma4(&k, _mm_xor_ps(r2, _mm_set1_ps(-0.0f)), _mm_set1_ps(cc[0]), _mm_set1_ps(cc[1]));
+        u = fma4(&k, r2, t, _mm_set1_ps(-cc[2]));
+        t = fma4(&k, r2, u, _mm_set1_ps(cc[3]));
+        u = fma4(&k, r2, t, _mm_set1_ps(-cc[4]));
+        const __m128 c4 = fma4(&k, r2, u, _mm_set1_ps(1.0f));
+        const __m128 co = _mm_blendv_ps(_mm_xor_ps(c4, _mm_set1_ps(-0.0f)), c4, pos);   /* (FNEG, BSL) */
+        float s[4], c[4];
+        _mm_storeu_ps(s, si), _mm_storeu_ps(c, co);
+        R0 = mul(&k, _mm_setr_ps(c[1], c[1], s[1], 0.0f), _mm_setr_ps(c[2], s[2], -1.0f, 0.0f));   /* (c1 c2, c1 s2, -s1, 0) */
+        const __m128 v3 = mul(&k, _mm_setr_ps(s[1], s[1], c[1], 0.0f), _mm_setr_ps(c[2], s[2], 1.0f, 0.0f));   /* (s1 c2, s1 s2, c1, 0) */
+        const __m128 v4 = _mm_setr_ps(s[2], c[2], 0.0f, 0.0f);
+        const __m128 v6 = mul(&k, mul(&k, v4, _mm_set1_ps(c[0])), _mm_setr_ps(-1.0f, 1.0f, 0.0f, 0.0f));   /* (-s2 c0, c2 c0, 0, 0) */
+        R1 = _mm_add_ps(mul(&k, v3, _mm_set1_ps(s[0])), v6);
+        R2 = _mm_add_ps(mul(&k, v3, _mm_set1_ps(c[0])), mul(&k, mul(&k, v4, _mm_set1_ps(s[0])), _mm_setr_ps(1.0f, -1.0f, 0.0f, 0.0f)));
+    }
+    ACC(&k, R0), ACC(&k, R1), ACC(&k, R2);
+    if (checks_fail(&k)) return 0;
+    _mm_storeu_ps((float *)out, R0), _mm_storeu_ps((float *)(out + 0x10), R1), _mm_storeu_ps((float *)(out + 0x20), R2);
+    return 1;
+#else
+    (void)res, (void)out, (void)sin_coef, (void)cos_coef;
+    return 0;
+#endif
+}
+
 /* ---- the animation curves of one bone (f_814f0620 and the curve evaluation below it) ----
    Scalar: a curve is a handful of operations. Each float the game reads into an operation (not a plain copy, which moves
    bits only) and each result goes through chk(); the checks are the file's rule, the same as ACC's. Control flow follows

@@ -32,6 +32,14 @@ int anim_blend_euler(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, fl
    otherwise its angle path, which is f_814f6c60's operation for operation (anim_blend_euler). Same contract. */
 int anim_blend_7080(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
 
+/* The game's f_814f5430 (main+0x14d5430): one bone's rotation from its animation result res (48 bytes) as the three rows
+   of its local matrix (48 bytes at out), for an animation that is not blended: from the quaternion at res+0x20 when the
+   result's byte +2 bits 4-5 are set (f_814f9460's quaternion rows), else from the three angles there (each reduced to
+   [-pi/2, pi/2], sine and cosine by g3d's polynomial with the coefficients sin_coef and cos_coef, 5 floats each, the
+   game's [0x84ca2be8] and [0x84ca2bf0], read each call as the game does). The game returns 1 (the caller sets x0). 1: out
+   written; 0: declined, nothing written. All reads come before the write, so out may overlap res. */
+int anim_rot_rows(const uint8_t *res, uint8_t *out, const uint8_t *sin_coef, const uint8_t *cos_coef);
+
 /* The game's f_814f0620 (main+0x14d0620), one bone's animation curves evaluated at a frame: for each curve of the bone's
    animation (0x30 bytes each at [anim+8], their count the byte anim+0x2e) the value at the frame, wrapped into the curve's
    span by its pre and post wrap modes, stored as a float at result + the curve's u32 +0x14; each curve's 32-byte cache

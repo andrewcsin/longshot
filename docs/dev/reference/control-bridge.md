@@ -51,7 +51,9 @@ See [switches](switches.md) for how switches are set.
   socket a live game answers on; a stale socket is removed.
 - **What a client can do:** anything the player can do with a controller and the Insert menu's settings, plus the
   teleport and age switch, writing a PNG anywhere you can write, listing the save folder, reading every GameDataMgr
-  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), and quitting or relaunching the game.
+  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), quitting or relaunching the game, and explicitly offering or
+  downloading a checkpoint with `coop_save` ([below](#coop_save)). That last action discloses full progress to trusted
+  room-secret holders; it never mounts a download or overwrites a normal save.
 - **Guest memory is a second opt-in** (`HOS_CONTROL_MEM`). `ro` exposes all game and runtime memory; `rw` can corrupt
   or crash the game, and the corruption can be saved. Use a throwaway save. Any same-user process could already reach
   this memory: the opt-in limits what the bridge does, not who connects.
@@ -204,6 +206,9 @@ none comes, so the last snapshot is returned with its original `frame` and `t`. 
 Unreadable fields are `null`, except that `status` keeps `event`, `loading` and `age` typed from their last known
 values; with no value known for them, `game` is `null`. Guest reads happen in Link's update, never on the socket thread. A snapshot is not atomic across the whole game.
 
+`coop_status` is the Co-op tab's session status text, including the hosted relay's automatic-mapping result when enabled. It is copied from
+host state, not guest memory, and never includes the room secret. Empty when co-op is off.
+
 ### wait
 
 | `event` | Until |
@@ -312,6 +317,33 @@ needing `HOS_CONTROL_MEM`. `unavailable` until the game has opened its saves.
 Slots come newest first; `newest` is what Continue loads. Times are Unix seconds. `caption` appears only when
 `caption.sav` has the known layout; its thumbnail is the JPEG at that offset. A slot being written may show
 in-between sizes.
+
+### coop_save
+
+`coop_save` is a local, explicit opt-in API for the bounded transfer layer of [co-op](../../coop.md). It is not a whose-save picker and has no
+load, import or progress-return command.
+
+- `{"cmd":"coop_save","action":"status"}` returns the verified room preview's `room_offer`, `rules_epoch`, member names/key fingerprints,
+  transfer state, actual byte counts and exact `manifest` hash. State values: 0 idle, 1 offered, 2 transferring, 3 verified on disk,
+  4 cancelled. `mounted` is always false. The preview also includes `maker_key`, `unidentified`, `disagree` and the received `rules`
+  array, ordered progress, items, songs, quest, keys, rupees, ammo (0 own, 1 shared, 2 pool). These are received terms, not local
+  defaults. `features` preserves every received numbered rule as `{"id":80,"value":0}`, including unknown IDs; `refusal` gives the
+  signed-room admission reason. Missing/off/unknown modes and format-4 peers refuse download identity acceptance just as they refuse
+  ordinary acceptance. A changed rule revokes old download consent. A supported PvP setup may exchange an approved copy, but this
+  opens no gameplay writer.
+- After checking the preview, each side explicitly sends `{"cmd":"coop_save","action":"identity","token":77}` with its current offer
+  number. This accepts identities for downloading only, never room progress.
+- The owner sends `{"cmd":"coop_save","action":"offer","member":2,"slot":0}`. This is approval to disclose exactly the named saved slot
+  to that member. There is no default/newest slot. A busy save barrier refuses; save and retry later. The owner keeps a separate
+  immutable export copy.
+- The recipient reads status and sends `action:"accept"` with `manifest` set to the exact 64 lowercase hexadecimal digits shown. Only
+  then is data staged.
+- `{"cmd":"coop_save","action":"cancel"}` cancels unfinished incoming/outgoing work. A verified copy cannot be retracted, and no
+  command loads it.
+
+The two slot files only are sent, never accounts, options, keys or paths. Room encryption hides them from the relay, not from another
+room-secret holder. A correct signature proves who offered the bytes, not that the native save parser can safely load a malicious
+friend's save. Only trusted people should exchange full checkpoints. See [co-op storage and limits](../../coop.md).
 
 ### quit and relaunch
 

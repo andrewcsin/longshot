@@ -47,6 +47,10 @@ only `0` is off. A switch that takes a number or a list reads its value as its r
 
 - `vk: switches set (n): NAME=value (kind), ...` lists every switch the run set. A set `RX_` or `HOS_` name that is no
   switch (misspelt, from another build) gets a line of its own, and a removed one says what replaced it.
+  A value that names a file or folder is said as `<a path>`, and the co-op room's secret, the player's name, the relay's address, the STUN servers, an
+  invite code, a restart's ticket and the portmap tests' addresses (`HOS_COOP_ROOM`, `_NAME`, `_SERVER`, `_STUN`, `_STUN_PUBLIC`, `_INVITE`,
+  `_PROFILE_TICKET`, `_PORTMAP_TEST_GATEWAY`, `_PORTMAP_TEST_UPNP`) as `<private>`: those are never logged, so a copy of the log in a report holds none
+  of them. The other co-op switches hold a flag, a number or a choice, and say their value.
 - `vk: policy:` lines show the hardware rules and mark with `*` any value a switch set ([architecture](architecture.md)).
 
 ## The switch table
@@ -116,6 +120,14 @@ A new row on the Graphics, Audio, Gameplay, Controls or NFC tab needs its line i
 (`tests/test_settings_table.py`; the website builds its settings page from that table). Saved keys are names, independent of the option IDs in `gpu/vk/vk_api.h`, so
 renumbering an option doesn't break a player's file.
 
+Co-op's `coop`, `coop_name`, `coop_server` and `coop_port` are read at the start by `host/coop.c`. `coop_name` and `coop_server` are the Co-op tab's
+Your name and Relay, which the menu writes (an empty field, no line; a `coop_server` longer than the field's 63 characters is kept as it is), `coop` is its
+Room rules page's Co-op at start, and the menu keeps `coop_port` as it keeps every line it does not write ([co-op](../../coop.md)). The page's other rows are
+a room's rules, `coop_progress`, `coop_items`, `coop_songs`, `coop_quest` (0 Per player, 1 Shared) and `coop_keys`, `coop_rupees`, `coop_ammo` (0 Per
+player, 2 One pool), which `host/oot_coop.c` reads from the file when the room's maker signs its rules. The page's first row, **Preset**, is saved as
+`coop_preset` (0 Co-op classic, 1 Shared world, 2 Down but not out, 3 PvP: Quick duel, 4 PvP: Native, 5 Custom) as the row shows it, and never trusted
+when read: the menu works the preset out from the rules at each start, so only the rule lines decide what a room signs ([co-op](../../coop.md#room-presets)).
+
 ## Switches developers use
 
 The switches players are pointed to (`RX_VK_ASTC_RGBA8`, `RX_VK_MESH_NOCULL` on the Steam Deck, `HOS_DAV1D_THREADS`,
@@ -146,6 +158,25 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_TEST_ALLOC_REFUSE=<label text>` | Refuse host allocations whose label contains the text, to see what a player sees at the commit limit |
 | `RX_VK_UI_GAME_FONT=0` | The menu, counter and start-up screen in the included Libertinus, even where the game's files have its own fonts |
 | `RX_VK_UI_PROMPTS=pad\|keys` | The menu's button prompts for a controller or the keyboard, whatever was used last (screenshots) |
+
+### Co-op switches
+
+Every co-op switch (`HOS_COOP*`) has its row in [`gpu/vk/switches.def`](../../../gpu/vk/switches.def), and [co-op](../../coop.md) says
+what each does for a room. Set them only in the player's own launch environment, or in a file `HOS_ENV_FILE` names for a test: the
+shared `longshot_env.txt` takes none of them. Leave the test and development ones unset for ordinary play.
+
+| What they are | Switches |
+|---|---|
+| The player's settings, over the options file's `coop_*` keys | `HOS_COOP` (Co-op at start), `HOS_COOP_NAME`, `HOS_COOP_SERVER`, `HOS_COOP_PORT`, `HOS_COOP_HOST`, `HOS_COOP_RELAY_STUN`, `HOS_COOP_DIRECT`, `HOS_COOP_STUN`, `HOS_COOP_STUN_PUBLIC`, `HOS_COOP_DIRECT_PORT`, `HOS_COOP_DIRECT_LAN`, `HOS_COOP_PORTMAP`, `HOS_COOP_PLAYERS`, `HOS_COOP_CLOCK_FOLLOW`, `HOS_COOP_WORLD_SHARE` |
+| The maker's room rules: inputs to the rules the room signs, nothing applies before acceptance and a completed backup. A nonempty value beats the saved `coop_*` key | `HOS_COOP_PROGRESS`, `HOS_COOP_ITEMS`, `HOS_COOP_SONGS`, `HOS_COOP_QUEST`, `HOS_COOP_KEYS`, `HOS_COOP_RUPEES`, `HOS_COOP_AMMO` |
+| Tests and automation, off when unset | `HOS_COOP_AUTO`, `HOS_COOP_ROOM`, `HOS_COOP_INVITE`, `HOS_COOP_ACCEPT`, `HOS_COOP_DEMO`, `HOS_COOP_DROP`, `HOS_COOP_DIRECT_DROP`, `HOS_COOP_PORTMAP_TEST_GATEWAY`, `HOS_COOP_PORTMAP_TEST_UPNP`, `HOS_COOP_PLAYERS_TEST`, `HOS_COOP_ARENA_FILE`, `HOS_COOP_TEST_SET`, `HOS_COOP_TEST_DIE`, `HOS_COOP_TEST_DOWN`, `HOS_COOP_TEST_HOLD`, `HOS_COOP_TEST_BOSS_HIT`, `HOS_COOP_TEST_BOSS_DEATH`, `HOS_COOP_TEST_LINK_HIT` |
+| Diagnostics and development overrides | `HOS_COOP_PROBE`, `HOS_COOP_TRACE`, `HOS_COOP_POSE_TRACE`, `HOS_COOP_HITS_TRACE`, `HOS_COOP_EQUIP_PROBE`, `HOS_COOP_PLAYERS_ANIM`, `HOS_COOP_PLAYERS_ACTOR`, `HOS_COOP_PLAYERS_OUTFIT`, `HOS_COOP_FOLLOW`, `HOS_COOP_PVP_NATIVE`, `HOS_COOP_PVP_TUNE`, `HOS_COOP_PVP_TRACE`, `HOS_COOP_PVP_NOSHIELD` |
+| Set by the game itself | `HOS_COOP_PROFILE_TICKET`, the restart of a temporary co-op save |
+
+Go to friend uses the maker's `coop_warp` setting (0 off, 1 allowed), not a debug travel switch, and no `HOS_COOP_WARP`
+override exists. `HOS_OOT_TELEPORT_EVENT` and `HOS_OOT_TELEPORT_STARTER` are local overrides of the debug Teleport (the
+event it uses, and whether Link is its starter; exactly `0` in the second omits him): Go to friend refuses while either has any
+nonempty value, and a peer never selects an event. They are not co-op travel workarounds.
 
 ### Settings for one run
 

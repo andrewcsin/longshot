@@ -74,6 +74,11 @@ If the table can't be made, the last enabled mod's own table is served, with `ho
 prompts' entries into it (the larger size of each), keyed by the game's own table name; a table it cannot merge is
 served as it is, and the game's own button icons are used.
 
+When co-op's generated player files are in use (`coop-players/romfs`, see [co-op](../../coop.md)) and a mod replaces the size table, `host/mods.c`
+first merges the generated table's entries into the mod's the same way (each file the larger of the two entries), and the prompts' entries then go
+into that: one table is served and the mod's own larger entries stay. A mod's table that cannot take them, or a mod that replaces another of the
+generated files, leaves the generated files out (`tests/test_coop_players_assets.py` and the co-op cases of `tests/test_mods_size_table.py`).
+
 `host/texts.c` rewords one of the game's texts for PC; a mod with its own copy of that file wins.
 
 ## Log lines
@@ -113,6 +118,15 @@ the order is the paths'.
 
 It also disables mods one by one, runs with and without `HOS_MODS`, and checks that `HOS_MODS` pointed at one mod
 loads nothing. On Windows and macOS the file-system part is skipped.
+
+## Mods in co-op
+
+A co-op room refuses a player whose loaded mods differ from yours, because a chest, a text or a model that means one thing in one game and
+another in the other makes progress sharing meaningless. Each game hashes its mods once at start (every file below each mod's `romfs`: its path, size
+and bytes; the folder's name; nothing of the files or of paths leaves the game) and says the result to the other players in the room. A pair whose
+mods differ is refused with words that say who has which (for two Clawshot seeds: `Bob has "Clawshot-seed-17"; you have "Clawshot-seed-16".`), nothing
+crosses between the two games, and the Co-op tab, a notice and the log tell the player. Both players need exactly the same mods, files included; the
+order of the folders does not matter, and neither does the folder's case or where it lies on the disk. [co-op](../../coop.md), "Mods", has the details.
 
 ## Not part of the contract
 

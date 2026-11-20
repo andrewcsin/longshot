@@ -25,6 +25,6 @@ How each part is implemented.
 | [Releases](reference/releases.md) | versions, channels, the release workflow, making a release, signing, `tools.lock` |
 | [CI](reference/ci.md) | what CircleCI and Forgejo Actions run, when, and on which runners |
 
-Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
+Features: [co-op](../coop.md) · [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
 [input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [saves](reference/saves.md) ·
 [upscalers and frame generation](reference/upscalers.md)

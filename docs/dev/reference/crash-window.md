@@ -57,12 +57,18 @@ press nothing.
 | `map` | The last `map:` line before the crash |
 | `options` | Every setting, changed ones first, up to 4000 characters |
 | `crash` | The `CRASH:` lines, up to 80; a library is named by its module, not its path |
-| `log_tail` | The 150 lines before the first `CRASH:` line, 300 characters each |
+| `log_tail` | The 150 lines before the first `CRASH:` line, 300 characters each, without the lines about a co-op room (the last of the 150 says how many were left out) |
 | `client` | Always `"Longshot"` |
 
 **Never sent:** register and memory rows (they hold game memory), key and pad bindings, the microphone's name, hardware
-hashes, audio device names, any file. The user's name and home folder are replaced (`~`, `%USERPROFILE%`, `<user>`);
-the server does it again. After the run, the helper also rewrites its own run's `longshot_log.txt` with the same rule.
+hashes, audio device names, the co-op keys that hold a name or an address (`coop_name`, `coop_server`, `coop_stun`,
+`coop_stun_public`: a nickname or a relay can be digits only, which the rule for a number's value would let in), the log's
+lines about a co-op room (they start with `coop:`: the player's nickname, the other players' names and keys, a room's first
+characters, this PC's addresses when it hosts; the same in Report manually's text and the Bug report's copies of the log:
+[co-op](../../coop.md#what-leaves-your-pc), `gpu/vk/compat/longshot_coop_lines.h`; one line, `coop: on; <n> log lines left out of
+this report (player names, room codes and addresses)`, says co-op was on), any file. The user's name and home folder are replaced
+(`~`, `%USERPROFILE%`, `<user>`); the server does it again. After the run, the helper also rewrites its own run's `longshot_log.txt`
+with the same rule.
 
 ## Out of memory (Linux)
 

@@ -48,7 +48,7 @@ const char* hn_nfc(int, int variant) {
     if (st & 1) return "The game is not asking for an NFC tag now. Open its NFC screen first, or tap one ahead.";
     return "The game has not started its NFC reader yet.";
 }
-/* The Scan row: what the scan is doing, or did (variant 0: the longest) */
+/* The Scan row: variant 0 measures the fixed hint; a negative variant shows the live scan status. */
 const char* nfc_scan_says(int variant) {
     // Startup measures hint variants until nullptr; only -1 asks for the live scan state.
     if (variant > 0) return nullptr;

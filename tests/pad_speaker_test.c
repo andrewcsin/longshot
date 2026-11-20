@@ -28,6 +28,7 @@ int hos_sdl_pad_headphones(void *pad) { (void)pad; return pad_headphones; }
 
 static int hint_frames;   /* (SDL_AUDIO_DEVICE_SAMPLE_FRAMES while an open runs: set for it, cleared after) */
 static int endpoints = 1, endpoint_channels = 4, alive = 1, opened, closed, open_fails;
+static void *unmatched_pad;
 static const char *endpoint_name = "Speakers (DualSense Wireless Controller)";
 static void (*pull)(void *user, uint8_t *out, int len);
 static uint8_t report[64];
@@ -43,6 +44,7 @@ int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int na
 }
 int hos_sdl_output_channels(int index) { return index == 0 ? 2 : endpoint_channels; }
 int hos_sdl_output_resolve(const char *id) { return !strcmp(id, "pad") ? 9 : 7; }
+int hos_sdl_pad_audio_endpoint(void *pad) { return pad && pad != unmatched_pad && endpoints && endpoint_channels >= 4 ? 9 : -1; }
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, void (*p)(void *user, uint8_t *out, int len), void *user) {
     CHECK(device == 9 && freq == 48000 && channels == 4 && !s16 && !user && hint_frames == (getenv("HOS_PAD_SPEAKER_LOW_LATENCY") ? 0 : 256));
     if (open_fails) return NULL;
@@ -215,10 +217,11 @@ int main(int argc, char **argv) {
     hos_pad_speaker_pad(&pad_a, 0); second();
     endpoints = 0; hos_pad_speaker_pad(&pad_a, 1); second();
     endpoints = 1; endpoint_channels = 2; hos_pad_speaker_pad(&pad_a, 1); second();
+    endpoint_channels = 4; unmatched_pad = &pad_a; hos_pad_speaker_pad(&pad_a, 1); second();
     CHECK(!opened && !reports && !hos_pad_speaker_active());
     for (int i = 0; i < 240; i++) in[i] = 0.5f;
     hos_pad_speaker_write(in, 240);   /* (not open: dropped) */
-    endpoint_channels = 4; open_fails = 1; second(); second(); hos_pad_speaker_pad(&pad_a, 1);
+    unmatched_pad = NULL; open_fails = 1; second(); second(); hos_pad_speaker_pad(&pad_a, 1);
     CHECK(!opened && !reports);
     open_fails = 0; hos_pad_speaker_pad(&pad_a, 1);
     CHECK(!opened);   /* (asked again only two seconds later) */

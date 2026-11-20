@@ -338,22 +338,14 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
        strength above, which is the vibration's and not theirs */
     hos_pad_speaker_fill(f, frames);
 }
-int rh_usb_find(void) {
+int rh_usb_find(void *pad) {
     if (!rh_ok) return 0;
-    int found = -1, named = 0;
-    char id[512], name[256];
-    const int n = hos_sdl_output_count();
-    for (int i = 0; i < n; i++) {
-        if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name)) continue;
-        if (!strstr(name, "DualSense") && !strstr(name, "Wireless Controller")) continue;
-        named++;
-        if (found < 0 && hos_sdl_output_channels(i) >= 4) found = hos_sdl_output_resolve(id);
-    }
+    int found = hos_sdl_pad_audio_endpoint(pad);
     static int said = -2;   /* (said when it changes, not at every look) */
     if (found != said) {
         said = found;
         hos_log(found >= 0 ? "vibration: the DualSense's four-channel sound card is there"
-                           : "vibration: %d playback devices, %d named for a DualSense, none with four channels", n, named);
+                           : "vibration: no matching four-channel sound card for the DualSense");
     }
     usb_token = found;
     return found >= 0;

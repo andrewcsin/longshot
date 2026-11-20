@@ -367,23 +367,6 @@ static int pad_route_own(void *pad, int to) {
    the third and fourth channels) when it plays the pad, and the speaker's first two ride on it (hos_pad_speaker_fill);
    else our own, opened here, its last two silent. When the vibration opens its stream ours goes, and when it lets its go
    ours opens again, within a second. */
-static int find_endpoint(unsigned *device) {
-    char id[512], name[256];
-    const int n = hos_sdl_output_count();
-    for (int i = 0; i < n; i++) {
-        if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name)) continue;
-        if (!strstr(name, "DualSense") && !strstr(name, "Wireless Controller")) continue;
-        const int channels = hos_sdl_output_channels(i);
-        if (channels < 4) continue;
-        const int token = hos_sdl_output_resolve(id);
-        if (token < 0) continue;
-        *device = (unsigned)token;
-        hos_log("pad speaker: audio endpoint \"%s\", %d channels", name, channels);
-        return 1;
-    }
-    return 0;
-}
-
 static int vibration_stream(void *pad) { return pad && rh_usb_owner() == pad && rh_usb_alive(); }
 
 static void close_endpoint(const char *why) {
@@ -478,10 +461,10 @@ static void speaker_pad(void *pad, int wired) {
     const int64_t now = hos_now_ns();
     if (now < retry_at) return;
     retry_at = now + 2LL * RETRY_NS_PER_S;
-    unsigned device = 0;
+    const int device = hos_sdl_pad_audio_endpoint(pad);
     static int said;
-    if (!find_endpoint(&device)) {
-        if (!said++) hos_log("pad speaker: a DualSense is open, but no four-channel audio endpoint of it is there (a cable and SDL3 are needed)");
+    if (device < 0) {
+        if (!said++) hos_log("pad speaker: no matching four-channel audio endpoint for the DualSense");
         return;
     }
     /* SDL asks for 1024 frames at a time by default (21 ms); 256 lets the ring be short. Set for this open only. */

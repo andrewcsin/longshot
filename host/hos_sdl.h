@@ -68,6 +68,7 @@ int hos_sdl_output_count(void);
 int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int name_capacity);
 int hos_sdl_output_resolve(const char *id);
 int hos_sdl_output_channels(int index);   /* (longshot) the index'th device's channels, after hos_sdl_output_count; 0 unknown */
+int hos_sdl_pad_audio_endpoint(void *pad); /* token for this pad's four-channel endpoint, or -1 */
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
                          void (*pull)(void *user, uint8_t *out, int len), void *user);
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */

@@ -285,8 +285,9 @@ helper asks you to.
   and the TV is silent, Controller sounds sends them only what would play on the speaker, Off leaves them out; they have
   their own volume. While an ocarina sound plays on the speaker the vibration is at half, as the motors would shake it into
   crackling. With **DualSense HD Haptics** on, its taps play on the speaker together with these sounds; off, the speaker
-  plays these sounds alone. The controller must be on a USB cable: its sound card is not there over Bluetooth. Wireless: works with a Pico
-  2 W dongle running DS5Dongle (awalol). The sounds are told apart by the archives of your own copy of the game, read at
+  plays these sounds alone. On Windows, the controller must be on a USB cable and Windows must identify its sound card as
+  belonging to it. The speaker and USB voice-coil vibration are unavailable when the devices cannot be matched, including
+  on Linux; ordinary vibration still works. Its sound card is not there over Bluetooth. The sounds are told apart by the archives of your own copy of the game, read at
   the start.
 - **Mouse camera:** Native turns the camera with the mouse one to one, as in a PC game; As the stick uses the mouse in
   the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the mouse out.

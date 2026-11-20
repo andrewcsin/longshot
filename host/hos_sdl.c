@@ -11,6 +11,13 @@
 #include "fullscreen_monitor.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifdef _WIN32
+#include <setupapi.h>
+#include <devpropdef.h>
+#include <mmdeviceapi.h>
+#include <propsys.h>
+#include <objbase.h>
+#endif
 
 static int version;   /* 3, 2, or 0 none */
 static struct {
@@ -624,6 +631,98 @@ int hos_sdl_output_resolve(const char *id) {
         if (p->present && !strcmp(p->id, id)) { token = (int)p->token; break; }
     ReleaseSRWLockExclusive(&playback_lock);
     return token;
+}
+
+/* Match the HID interface and the Windows audio endpoint by device container. SDL exposes only the endpoint's
+   display name, so require that name to be unique in both lists; never guess when either identity is unavailable. */
+int hos_sdl_pad_audio_endpoint(void *pad) {
+#ifdef _WIN32
+    static const DEVPROPKEY container = {{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2};
+    static const PROPERTYKEY label = {{0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}},14};
+    static const GUID clsid = {0xbcde0395,0xe52f,0x467c,{0x8e,0x3d,0xc4,0x57,0x92,0x91,0x69,0x2e}};
+    static const GUID iid = {0xa95664d2,0x9614,0x4f35,{0xa7,0x46,0xde,0x8d,0xb6,0x36,0x17,0xe6}};
+    const char *path = hos_sdl_pad_path(pad);
+    WCHAR wide[1024];
+    if (!*path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024)) return -1;
+    HDEVINFO set = SetupDiCreateDeviceInfoList(NULL, NULL);
+    if (set == INVALID_HANDLE_VALUE) return -1;
+    SP_DEVICE_INTERFACE_DATA iface = {.cbSize = sizeof iface};
+    SP_DEVINFO_DATA dev = {.cbSize = sizeof dev};
+    GUID pad_container;
+    static const GUID no_container = {0};
+    DEVPROPTYPE type = 0;
+    union { SP_DEVICE_INTERFACE_DETAIL_DATA_W d; WCHAR room[2048]; } detail;
+    detail.d.cbSize = sizeof detail.d;
+    int ok = SetupDiOpenDeviceInterfaceW(set, wide, 0, &iface) &&
+             SetupDiGetDeviceInterfaceDetailW(set, &iface, &detail.d, sizeof detail, NULL, &dev) &&
+             SetupDiGetDevicePropertyW(set, &dev, &container, &type, (BYTE *)&pad_container, sizeof pad_container, NULL, 0) &&
+             type == DEVPROP_TYPE_GUID && memcmp(&pad_container, &no_container, sizeof pad_container);
+    SetupDiDestroyDeviceInfoList(set);
+    if (!ok) return -1;
+    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *e = NULL;
+    IMMDeviceCollection *list = NULL;
+    int token = -1, matches = 0;
+    char matched_name[HOS_OUTPUT_NAME_CAP] = "";
+    if (SUCCEEDED(CoCreateInstance(&clsid, NULL, CLSCTX_ALL, &iid, (void **)&e)) && e &&
+        SUCCEEDED(e->lpVtbl->EnumAudioEndpoints(e, eRender, DEVICE_STATE_ACTIVE, &list)) && list) {
+        UINT count = 0;
+        list->lpVtbl->GetCount(list, &count);
+        for (UINT i = 0; i < count; i++) {
+            IMMDevice *d = NULL;
+            IPropertyStore *p = NULL;
+            PROPVARIANT c, n;
+            memset(&c, 0, sizeof c), memset(&n, 0, sizeof n);
+            if (SUCCEEDED(list->lpVtbl->Item(list, i, &d)) && d &&
+                SUCCEEDED(d->lpVtbl->OpenPropertyStore(d, STGM_READ, &p)) && p &&
+                SUCCEEDED(p->lpVtbl->GetValue(p, (const PROPERTYKEY *)&container, &c)) && c.vt == VT_CLSID && c.puuid &&
+                !memcmp(c.puuid, &pad_container, sizeof pad_container) &&
+                SUCCEEDED(p->lpVtbl->GetValue(p, &label, &n)) && n.vt == VT_LPWSTR && n.pwszVal) {
+                char name[HOS_OUTPUT_NAME_CAP];
+                if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, n.pwszVal, -1, name, sizeof name, NULL, NULL)) {
+                    int total = hos_sdl_output_count();
+                    for (int j = 0; j < total; j++) {
+                        char id[HOS_OUTPUT_ID_CAP], sdl_name[HOS_OUTPUT_NAME_CAP];
+                        if (hos_sdl_output_info(j, id, sizeof id, sdl_name, sizeof sdl_name) &&
+                            !strcmp(name, sdl_name) && hos_sdl_output_channels(j) >= 4) {
+                            token = hos_sdl_output_resolve(id);
+                            if (token >= 0) matches++, strcpy(matched_name, name);
+                        }
+                    }
+                }
+            }
+            PropVariantClear(&c), PropVariantClear(&n);
+            if (p) p->lpVtbl->Release(p);
+            if (d) d->lpVtbl->Release(d);
+        }
+        /* An SDL name cannot distinguish two Windows endpoints with the same label. */
+        int labels = 0;
+        for (UINT i = 0; matches == 1 && i < count; i++) {
+            IMMDevice *d = NULL;
+            IPropertyStore *p = NULL;
+            PROPVARIANT n;
+            memset(&n, 0, sizeof n);
+            if (SUCCEEDED(list->lpVtbl->Item(list, i, &d)) && d &&
+                SUCCEEDED(d->lpVtbl->OpenPropertyStore(d, STGM_READ, &p)) && p &&
+                SUCCEEDED(p->lpVtbl->GetValue(p, &label, &n)) && n.vt == VT_LPWSTR && n.pwszVal) {
+                char name[HOS_OUTPUT_NAME_CAP];
+                if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, n.pwszVal, -1, name, sizeof name, NULL, NULL) &&
+                    !strcmp(name, matched_name)) labels++;
+            }
+            PropVariantClear(&n);
+            if (p) p->lpVtbl->Release(p);
+            if (d) d->lpVtbl->Release(d);
+        }
+        if (labels != 1) matches = 0;
+    }
+    if (list) list->lpVtbl->Release(list);
+    if (e) e->lpVtbl->Release(e);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return matches == 1 ? token : -1;
+#else
+    (void)pad;
+    return -1;
+#endif
 }
 typedef struct {
     void (*pull)(void *user, uint8_t *out, int len);

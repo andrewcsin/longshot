@@ -53,6 +53,8 @@ static struct {
        that; a backend that would not open, and when to try it again; an Xbox pad's four motors as last sent */
     int8_t vib, vib_kind, wireless, vib_failed;
     int64_t vib_retry_ns, four_ns;
+    int usb_found;        /* its four-channel sound card was there at the last look */
+    int64_t usb_next_look;
     uint16_t four[4];
     uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE];
     int64_t hd_ns;
@@ -342,8 +344,6 @@ static void motion_only_used(int i, int64_t now) {
 
 /* ---- (longshot) what plays each pad's vibration (host/vibration.h); RenHDrum's backends are host/rumble_renhdrum.c ---- */
 static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
-static int usb_found;        /* a DualSense's four-channel sound card was there at the last look */
-static int64_t usb_next_look;
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
@@ -377,7 +377,7 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (pads[i].vib == VIB_RH_DS_USB && !rh_usb_alive()) {
         hos_log("vibration: the DualSense's sound card went away: its motors until it is back");
         vib_leave(i, now);
-        usb_found = 0, usb_next_look = now + 2000000000LL;
+        pads[i].usb_found = 0, pads[i].usb_next_look = now + 2000000000LL;
     } else if (pads[i].vib == VIB_RH_DS_BT && !rh_bt_alive()) {
         vib_leave(i, now);
         pads[i].vib_failed = VIB_RH_DS_BT, pads[i].vib_retry_ns = now + 30000000000LL;
@@ -391,8 +391,10 @@ static void vib_choose(int i, int mode, int64_t now) {
         void *owner = rh_usb_owner();
         if (owner == gc) ds_usb = 1;
         else if (!owner && pads[i].wireless != 1) {
-            if (now >= usb_next_look) usb_found = rh_usb_find(), usb_next_look = now + 2000000000LL;
-            ds_usb = usb_found;
+            if (now >= pads[i].usb_next_look) {
+                pads[i].usb_found = rh_usb_find(gc), pads[i].usb_next_look = now + 2000000000LL;
+            }
+            ds_usb = pads[i].usb_found;
         }
         owner = rh_bt_owner();
         ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
@@ -482,6 +484,7 @@ static void pads_poll(void) {
                 hd_open(slot, gc);
                 /* (longshot) what plays its vibration is chosen by the poll below (host/vibration.h) */
                 pads[slot].vib = -1, pads[slot].vib_failed = -1, pads[slot].vib_retry_ns = 0;
+                pads[slot].usb_found = 0, pads[slot].usb_next_look = 0;
                 pads[slot].product = hos_sdl_pad_product(gc);
                 pads[slot].vib_kind = (int8_t)vibration_pad_kind(hos_sdl_load(), hos_sdl_pad_type(gc), hos_sdl_pad_name(gc),
                                                                  hos_sdl_pad_vendor(gc), pads[slot].product);

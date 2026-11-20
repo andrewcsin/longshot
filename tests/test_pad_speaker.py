@@ -73,7 +73,7 @@ def main():
         assert "if (id == HOS_OPT_PAD_SPEAKER_" + row in replay, row
     # the vibration's stream carries the speaker's channels (host/rumble_renhdrum.c), both ways out of its pull
     vib = (ROOT / "host/rumble_renhdrum.c").read_text(encoding="utf-8")
-    pull = vib[vib.index("static void usb_pull("):vib.index("int rh_usb_find(void)")]
+    pull = vib[vib.index("static void usb_pull("):vib.index("int rh_usb_find(void *pad)")]
     assert pull.count("hos_pad_speaker_fill(f, frames);") == 2, "usb_pull does not hand the speaker its channels"
     # one speaker block for HD Haptics and the game's sounds: opened and given back in usb_speaker_sync alone
     assert vib.count("rh.hd_haptics_speaker_block(") == 1, "the cable's speaker is opened in more than one place"

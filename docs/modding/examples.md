@@ -20,7 +20,7 @@ writes it from `"requires"` and `"settings"`. The two test mods, **misbehaving a
 on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsc` checks that they
 still refuse it, and the build (which only strips types) hands the game the call as written.
 
-first-mod also has the `mise.toml` [your first mod](getting-started.md) makes (`mise use node@24`). Run an example's
+first-mod also has the `mise.toml` [your first mod](getting-started.md) makes (`mise use node@26`). Run an example's
 tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the root of a Longshot
 checkout with a TypeScript 7 `tsc`: the example's own after `npm install` in its folder, or one named by `LONGSHOT_TSC`
 (`npm install --save-dev typescript@7.0.2` in any folder, then `LONGSHOT_TSC=<that folder>/node_modules/.bin/tsc`), or

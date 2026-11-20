@@ -6,8 +6,8 @@ None of them sends anything anywhere: the mod portal does not exist yet (it is m
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
 says so and stops.
 
-They run on Node 22 or later. Install [mise](https://mise.jdx.dev), then in the mod's folder run `mise use node@24`
-(an LTS line): it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later works too,
+They run on Node 22 or later. Install [mise](https://mise.jdx.dev), then in the mod's folder run `mise use node@26`
+(the current LTS line): it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later works too,
 from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
 not through mise: it is pinned per mod, since the mod's `dist/` must be what that exact version builds. `build`, `test`,
 `check` and `dev` find the mod's `tsc` in its `node_modules`, else at `LONGSHOT_TSC`, else on the PATH

@@ -3609,6 +3609,10 @@ bool trace_tex_wanted(const Texture* t) {
         if (t->width == want[i].first && t->height == want[i].second) trace_tex_mask |= 1u << i;
     return !want.empty() && trace_tex_mask == (1u << want.size()) - 1;   // (a draw with all of them)
 }
+bool trace_tex_on() {   // (RX_VK_TRACE_TEX is set at all: unset, trace_tex_wanted looks at nothing and says no)
+    static const bool on = getenv("RX_VK_TRACE_TEX") != nullptr;
+    return on;
+}
 thread_local VkFormat last_view_format = VK_FORMAT_UNDEFINED;   // (longshot: RX_VK_LOG_IMG, the view last made)
 bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,...>: its texture and image bindings, 8 times
     static const char* want = getenv("RX_VK_LOG_IMG");
@@ -4234,6 +4238,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
         return w;
     };
     const uint64_t salign = storage_binding_align();   // (the translator's: vk_internal.h)
+    // (longshot) what the texture and image bindings' diagnostics ask, asked once a build and not at every binding (five
+    // calls each): whether a frame dump is on (it is armed at a present), and whether this program's bindings are logged,
+    // watched or traced (its key and a switch read once). All of them off in play
+    const bool dumping = dump_on(), img_logged = log_img_wanted(p.key), tracing = trace_tex_on();
+    const bool watching = watch_prog() && p.key == watch_prog();
     for (const Stage& st : p.stages) {
         const Shader::Info& info = st.info;
         const int ns = st.nvn_stage;
@@ -4562,9 +4571,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              "entries than the array, and those take this texture (said once)", k, (unsigned long long)p.key,
                              tex ? tex->id : 0);
                 }
-                if (dump_on()) dump_input('t', (uint32_t)(out.imgs.size() - 0), handle, view ? tex : nullptr);
-                if (view && tex && trace_tex_wanted(tex)) trace_tex_hit = tex;
-                if (log_img_wanted(p.key)) {
+                if (dumping) dump_input('t', (uint32_t)(out.imgs.size() - 0), handle, view ? tex : nullptr);
+                if (tracing && view && tex && trace_tex_wanted(tex)) trace_tex_hit = tex;
+                if (img_logged) {
                     static std::atomic<int> told{0};
                     if (told++ < 40)
                         logf("vk: img prog %016llx texture %u: handle %#x, shader integer %d type %d depth %d, view format "
@@ -4574,14 +4583,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              tex ? tex->depth : 0, tex ? tex->layers : 0, tex ? tex->levels : 0, tex ? (int)tex->sparse : 0,
                              (void*)view);
                 }
-                if (dump_on() && view && tex && dump_sampled_wanted(p.key)) {
+                if (dumping && view && tex && dump_sampled_wanted(p.key)) {
                     static std::unordered_set<uint32_t> done;
                     static int last_seq = 0;
                     if (dump_seq() < last_seq) done.clear();
                     last_seq = dump_seq();
                     if (done.size() < 96 && done.insert(tex->id).second) dump_sampled().push_back(tex);
                 }
-                if (watch_prog() && p.key == watch_prog())
+                if (watching)
                     watch_note("vk: watch %016llx: texture %u handle %#x -> #%u %#llx %ux%ux%u image %p view %p%s",
                                (unsigned long long)p.key, k, handle, tex ? tex->id : 0, (unsigned long long)(tex ? tex->gpu : 0),
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
@@ -4608,7 +4617,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
-                if (log_img_wanted(p.key)) {
+                if (img_logged) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
                         logf("vk: img prog %016llx image %u: handle %#x, shader integer %d format %d (view as %d), "
@@ -4623,8 +4632,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
                              view ? "view made" : "NO view");
                 }
-                if (view && tex && d.is_written && (dump_on() || probe_on())) dump_written().push_back({tex, level});
-                if (dump_on()) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
+                if (view && tex && d.is_written && (dumping || probe_on())) dump_written().push_back({tex, level});
+                if (dumping) dump_input(d.is_written ? 'W' : 'R', (uint32_t)out.imgs.size(), handle, view ? tex : nullptr);
                 if (!view && !dev.null_descriptor) view = dummies.view[(int)vt];
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
             }

@@ -26,7 +26,8 @@ nx2/oot_patches.py patch_fxtriggers), compiled as they are over a small stand-in
   stand-in arctangent table made here, on listeners' matrices and positions around them, exact positions on the
   axes and diagonals, the matrix's own origin, every axis pair, limits in and out of order: equal; it declines,
   writing nothing, a singular matrix, a NaN, a subnormal or an out-of-range value, an axis number above 2. The hook
-  on: the frame, x8..x11, v0..v7, v16..v24 and NZCV written, one page mark, nothing else; declines for the float
+  on: the frame, x8..x11, v0..v7, v16..v24 and NZCV written, no page mark for the lifted routine's stack stores,
+  nothing else; declines for the float
   mode, memory past the window, a position or a matrix inside the routine's own frame; check: a difference in the
   answer, the frame or a register is logged. Built without fused multiply-add every call is declined.
 
@@ -82,6 +83,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
+#define A64_MARK(a, n) test_written(window + (uint64_t)(a), (size_t)(n))
 extern char hos_main_build_id[];
 void hos_log(const char *fmt, ...);
 @GATE@
@@ -705,11 +707,11 @@ static void angle_hook_on(void) {
         memcpy(&k.x[8], w.x, sizeof w.x), memcpy(k.vreg[0], w.v, sizeof w.v), memcpy(k.vreg[16], w.w, sizeof w.w);
         k.n = (uint8_t)(w.nzcv >> 3 & 1), k.z = (uint8_t)(w.nzcv >> 2 & 1), k.c = (uint8_t)(w.nzcv >> 1 & 1), k.v = (uint8_t)(w.nzcv & 1);
         CHECK(!memcmp(&c, &k, sizeof c));                        /* (x8..x11, v0..v7, v16..v24, NZCV; the rest as it was) */
-        CHECK(marks == 1 && marked[0][0] == ASP - 0x60 + 0x50 && marked[0][1] == 8);
+        CHECK(marks == 0);
         taken++;
     }
     CHECK(taken > 3900);
-    puts("PASS: f_806fe5f0 on: the frame, x8..x11, v0..v7, v16..v24 and NZCV as the routine leaves them, one page mark, FPSR and everything else as it was");
+    puts("PASS: f_806fe5f0 on: the frame, x8..x11, v0..v7, v16..v24 and NZCV as the routine leaves them, no page mark, FPSR and everything else as it was");
     struct { const char *why; uint64_t pos, mtx, sp, fpcr, fpsr; int nan; } no[] = {
         {"default NaN", APOS, AMTX, ASP, 1u << 25, 0x10, 0},
         {"round toward zero", APOS, AMTX, ASP, 3u << 22, 0x10, 0},

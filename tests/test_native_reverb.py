@@ -70,6 +70,8 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
+#define A64_MEM window
+#define A64_MARK(a, n) test_written(window + (uint64_t)(a), (size_t)(n))
 extern char hos_main_build_id[];
 void hos_log(const char *fmt, ...);
 '''

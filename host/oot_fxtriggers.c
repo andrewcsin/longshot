@@ -163,8 +163,8 @@ int hos_fxt_8012ba70(Ctx *c, A64Fn lifted) {
     }
     memcpy(o, m, sizeof m);
     memcpy(o + 0x200, r.out, sizeof r.out);
-    HOS_WRITTEN(o, sizeof m);
-    HOS_WRITTEN(o + 0x200, sizeof r.out);
+    A64_MARK(obj + 0x70, sizeof m);
+    A64_MARK(obj + 0x270, sizeof r.out);
     mtx_to(c, &r);
     fxt_count(R_MTX, WHY_TAKEN);
     return 1;
@@ -231,7 +231,7 @@ int hos_fxt_806fe5f0(Ctx *c, A64Fn lifted) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     memcpy(f, r.frame, sizeof r.frame);
-    HOS_WRITTEN(f + 0x50, 8);   /* (of the frame's stores the lift marks this pair's page, STP s5, s4: the same here) */
+    /* The frame is guest stack memory. The lift uses its unmarked _sp stores for all of it. */
     memcpy(&c->x[8], r.x, sizeof r.x);
     memcpy(c->vreg[0], r.v, sizeof r.v);
     memcpy(c->vreg[16], r.w, sizeof r.w);

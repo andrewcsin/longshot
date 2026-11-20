@@ -96,6 +96,15 @@ static uint8_t *rv_range(uint64_t a, uint64_t n) {
 static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
+static void reverb_written(const void *p, uint64_t n) {
+    uint64_t a = (uint64_t)((const uint8_t *)p - A64_MEM);
+    while (n) {
+        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
+        A64_MARK(a, k);
+        a += k, n -= k;
+    }
+}
+
 /* a block of bytes the routine writes; stage: 0 the sample buffers and the frame, 1 or 2 what only that stage writes */
 typedef struct { uint8_t *p; uint32_t n; int stage; } Seg;
 typedef struct { Seg s[RV_MAX_SEGS]; int n; size_t bytes; } Plan;
@@ -313,7 +322,8 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     }
     {
         const int on[3] = {1, o[0x300] && o[0x2a1] != 1, o[0x450] && o[0x2a1] != 1};
-        for (int i = 0; i < pl.n - 1; i++) if (on[pl.s[i].stage]) HOS_WRITTEN(pl.s[i].p, pl.s[i].n);
+        for (int i = 0; i < pl.n - 1; i++)
+            if (on[pl.s[i].stage]) reverb_written(pl.s[i].p, pl.s[i].n);
     }
     *c = got;
     rv_count(WHY_TAKEN);

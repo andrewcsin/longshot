@@ -95,11 +95,13 @@ MAX_WORDS = 16   # (a signature names as few words as make it unique: docs/hooks
 
 FORMS = ("entry", "return", "after", "before", "replace", "branch")
 AT_OFFSET = ("after", "before", "replace", "branch")   # (the forms at an instruction inside the function)
-# (the life rules' C: %%(table)s is the table's ident, %%(sym)s its symbol, %s the hit each template fills in)
+# (the life rules' C: %%(table)s is the table's ident, %%(sym)s its symbol, %s the hit each template fills in. The write
+# must lower the life before anything else is looked at: the game writes every actor's life each frame, a hit of 0 most
+# frames, so that test is all most writes cost)
 LIFE_RULES = (
     "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
     "extern uint32_t hos_rules_life(Ctx *, const void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t); "
-    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "if ((uint32_t)c->x[%%(next)s] < (uint32_t)c->x[%%(old)s] && __atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
     "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
     "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
     "if (_t) c->x[%%(next)s] = hos_rules_life(c, _t, c->x[%%(target)s], c->x[%%(life)s], (uint32_t)c->x[%%(old)s], "
@@ -122,18 +124,13 @@ RULES = {
     "note_u64": ("uint64_t", {"what": "x"},
                  "    { extern volatile uint64_t %(sym)s; %(sym)s = c->x[%(what)s]; }   /* (nx2/hooks.py: rule %(name)s) */"),
     # An actor's life about to be written by a compare-and-swap (old: the life loaded, next: the life it writes, hit: the
-    # damage before the game clamped next at 0, target: the actor's life component, life: the address written), with the
-    # mods' damage rules: a table (a HOS_TABLE line; "table" is its type here), read only while one is published. Off (no
-    # table) is one load and a predicted branch; on, the host's C applies the table (host/game/rules.c hos_rules_life,
-    # never script) and answers the life to write, inside the table's reader count (sites.h's hos_table_enter and
-    # hos_table_leave, written out: a lifted file includes only a64.h). The relaxed load first keeps the count's two atomic
-    # adds off every write while no rule is set
+    # hit, max(raw, 0), target: the actor's life component, life: the address written), with the mods' damage rules: a
+    # table (a HOS_TABLE line; "table" is its type here). A write that does not lower the life costs one compare; one that
+    # does, while no table is published, one load more. On, the host's C applies the table (host/game/rules.c
+    # hos_rules_life, never script) and answers the life to write, inside the table's reader count (sites.h's
+    # hos_table_enter and hos_table_leave, written out: a lifted file includes only a64.h)
     "life_rules_hit": ("table", {"target": "x", "life": "x", "old": "w", "next": "w", "hit": "w"},
                        LIFE_RULES % "(uint32_t)c->x[%(hit)s]"),
-    # the same at a write whose hit is what it takes off (old - next; host/game/rules.c applies nothing unless next is
-    # below old)
-    "life_rules": ("table", {"target": "x", "life": "x", "old": "w", "next": "w"},
-                   LIFE_RULES % "(uint32_t)c->x[%(old)s] - (uint32_t)c->x[%(next)s]"),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 

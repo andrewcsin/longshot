@@ -9,20 +9,21 @@ actors (the Debug tab's Damage taken and heart protection, Link's update). **Not
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
 The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/modapi/rules.c` and
-`host/modapi/actors.c` (the `longshot/rules` and `longshot/actors` modules), three sites in `game/<build>/sites.toml`
-(`rules.lifeHit`, `rules.lifeWrite`, `actors.update`).
+`host/modapi/actors.c` (the `longshot/rules` and `longshot/actors` modules), two sites in `game/<build>/sites.toml`
+(`rules.lifeHit`, `actors.update`).
 
 ## The answer, short
 
 | Question | Answer | Confidence |
 |---|---|---|
-| Is there one place where an actor's life is lowered by a hit? | **Yes, for every GameActor**: `f_804bd8c0`, the life component's apply of a hit, writes the life with one of two compare-and-swaps. The Debug tab's Damage taken has scaled Link's hits there for years | High for Link (tested in the game by that feature); medium-high for the other actors (the code is GameActor's, shared; not run) |
-| Is the hit's size there? | **Yes**: at the first write `x9` is the whole hit before the game clamped the life at 0; at the second the difference is | High (the Debug tab relies on it) |
+| Is there one place where an actor's life is lowered by a hit? | **Yes, for every GameActor**: the first compare-and-swap of `f_804bd8c0`, the life component's apply of the frame's hits. The Debug tab's Damage taken has scaled Link's hits there for years | High for Link (tested in the game by that feature); medium-high for the other actors (the code is GameActor's, shared; not run) |
+| Is the hit's size there? | **Yes**: at that write `x9` is the hit, `max(raw, 0)` (`bic w9, w9, w9, asr #31` at `+0x3fc`); the game's new life is `min(life - hit, max)`, 0 when below | High (the Debug tab relies on it) |
 | Is the hit actor's type there? | **Yes, by name**: the life component's resource record (`+0x10`) holds the actor's name inline at `+0x58` (`Player` for Link) | High for Link (Longshot's player check reads it); medium for the others' names being their actor names (`Enemy_Octorok`) |
-| Is the source (who hit) there? | **Its kind, perhaps**: a byte of the life component (`+0x18b8`, bit 0) is what the event query `QueryGetLastInternalDamageIsDamagedFromPlayer` reads. **Which actor hit was not found** (it is behind the "external damage calculator"'s last-attacker record, an actor link not resolved here) | Low for the byte being set before the write of the same hit; none for the attacker's type |
+| Is the source (who hit) there? | **Its kind**: bit 0 of the life component's byte `+0x1370`, set from the hits registered this frame (`bfxil` at `+0xa54`, on the path that registers them, before the write). After the write the apply copies it to `+0x18b8` (`ldrb w8, [x21]; strb w8, [x21, #0x548]` at `+0x1188`, `x21` the component plus `0x1370`), the byte `QueryGetLastInternalDamageIsDamagedFromPlayer` reads: at the write `+0x18b8` still holds the last hit's. **Which actor hit was not found** (it is behind the "external damage calculator"'s last-attacker record, an actor link not resolved here) | Medium for `+0x1370` meaning "from Link" (read from the code, not run); none for the attacker's type |
 | Damage type (sword, fire, bomb)? | A bitmask at `+0x1320` (`QueryGetLastDamageTypeFromExternalDamageCalculator` tests bit *n* of it), but the names of the bits are in the game's data, not read | Low; **not offered** |
 | How does the game keep its live actors? | Every actor here is a **GameActor** (the class the game registers by that name, Link's too). Its list was not found; each frame the game calls GameActor's method `f_82c3d740` per actor, on its job threads | High for the class and the method's callers being GameActors; medium for "called once a frame for every live actor" |
 | Type, position, health of an actor? | Type: its life component's resource name (above). Position: the floats at `+0x31c` (Link's are read there by `host/game/player.c`). Life and maximum: the life component's `+0x1c10` and `+0x1c18`, each a pointer to a parameter whose value is at `+8` (the event query `QueryActorLife` reads exactly these) | High for life (`QueryActorLife`); high for Link's position, medium for the others' |
+| A creation serial, to tell a new actor at an old one's address? | **Not found** in GameActor's creator (`f_80ad3230`); the service uses the actor's components and life component, its type and its life instead (below) | — |
 | Spawning? | The class registry and the event actions that create actors were found (below); a safe way for host code to create one was **not** built | Found, not built |
 | A safe point to write an actor's life or position? | **Not found.** Actors are updated on the job threads through the acquire phase; a write from the main thread there races the actor's own update | So `actors.write` is not offered |
 
@@ -44,40 +45,52 @@ in the repository beyond function names, offsets and the masked words of each si
   enemy's action sequence, which fits a method every actor class shares. Nothing points at `f_804bd8c0` from data.
 - **Its object.** `f_82c3d740` passes `components[+0x2b8]`, where `components` is the actor's `+0x270`. The getter
   `f_80853e00` (`actor -> [actor+0x270] -> [+0x2b8]`, 120 callers) is what the event queries use to reach an actor's
-  **life component**; its class's vtable is `0x84b6c460` (`f_809c4880`, its destructor, stores it). So `f_804bd8c0` is
-  the life component's apply of the hits of this frame, called by each actor's frame.
-- **The writes.** The life is `[component+0x1c10]`'s `+8`, its maximum `[component+0x1c18]`'s `+8`: the event query
-  `QueryActorLife` (its execute `f_829cfbc0`) reads both there, and divides one by the other for its ratio. `f_804bd8c0`
-  computes the new life as `min(life - hit, max)`, 0 when below, and writes it with `cas w11, w12, [x13]` at `+0x438`
-  (the hit in `x9`: `[+0x1350] + [+0x228]`, the hit record the component holds at `+0x220` onwards); a second
-  compare-and-swap at `+0x610` adds `w10` to the life (a change of another kind; a heal when positive). These are the two
-  writes `nx2/oot_patches.py` `patch_life` guards for the Debug tab (and the hook conversions' `player.lifeHit` and
-  `player.lifeWrite`, the same two places).
-- **The source.** The component copies a "last internal damage" record (`+0x1360..+0x136c` into `+0x18a8..+0x18b4`) on
-  one path of `f_804bd8c0`; `QueryGetLastInternalDamageIsDamagedFromPlayer` (`f_82a361a0`) reads bit 0 of `+0x18b8`
-  beside it. Who sets that byte, and whether before the write of the same hit, was **not** traced: the rules read it at
-  the write and say so (`sourceKind`, unconfirmed). The attacker itself is behind `QueryGetLastAttackerInfoFromExternalDamageCalculator`
-  (`f_80d17100`), whose record is an actor link; resolving it at the write was not attempted, so a rule cannot name the
-  attacker's type yet (`where.source` is left out of the API, not faked).
-- **A heal or a kill.** Neither compare-and-swap knows why; the rules change only a write that lowers the life (the
-  new life below the old), so a heal is never changed. A life written as 0 is a kill; the actor's death has its own
-  component (`components[+0x1c0]`, read by `QueryDeathIsDead`), not used here.
+  **life component**; its class's vtable is `0x84b6c460` (`f_809c4880`, its destructor, stores it).
+- **The damage write.** The life is `[component+0x1c10]`'s `+8`, its maximum `[component+0x1c18]`'s `+8`: the event
+  query `QueryActorLife` (its execute `f_829cfbc0`) reads both there. At `+0x3f0` the hit is
+  `[+0x1350] + [+0x228] (+ more on one path)`, `max(raw, 0)` at `+0x3fc`; then `w12 = min(life - hit, max)`, 0 when
+  below, and `cas w11, w12, [x13]` at `+0x438`. It runs **every frame for every actor with a life parameter**, with a hit
+  of 0 most frames (then `w12` is the life itself, or the maximum when the life is above it: a clamp that lowers the
+  life with a hit of 0). A failed swap (`b.ne` at `+0x440`) takes the life it found (`mov w10, w11` at `+0x1294`) and goes
+  back to `+0x410`, which computes `w12` from `w9` again and reaches the write, and its hooks, again: neither the rule
+  nor the Debug tab's guard may change `x9`.
+- **The other life writes.** A second compare-and-swap at `+0x610` adds `min([+0x18d8] (+ more), max - life)` to the life:
+  a heal, which lowers the life only when it is above the maximum (a clamp). A third at `+0x14a4` is the same kind of
+  addition on another path. `f_82e68030` lowers the maximum by `w1` (its own compare-and-swaps at `[+0x1c18]+8`) and then
+  holds the life to the new maximum (`and w10, w10, w10, asr #31` and a compare-and-swap at `[+0x1c10]+8`): a clamp, not
+  a hit. No rule applies at any of these: they are not hits. (The Debug tab's `patch_life` guards the second, scaling
+  what it takes off when it lowers Link's life; that is the Debug tab's choice and unchanged.)
+- **The source.** `+0x1370` bit 0 is set (`bfxil w9, w8, #0, #1` from a local the hits' registration filled, at
+  `+0xa54`) on the path that registers this frame's hits, which comes before the damage write; the apply copies it to
+  `+0x18b8` at `+0x1188`, after the write, where `QueryGetLastInternalDamageIsDamagedFromPlayer` (`f_82a361a0`) reads
+  it. So at the write `+0x1370` is this hit's and `+0x18b8` the last hit's: the rules read `+0x1370`. That bit 0 means
+  "Link dealt it" is the query's name for the copy, read from the code; a run confirms it (below). The attacker itself
+  is behind `QueryGetLastAttackerInfoFromExternalDamageCalculator` (`f_80d17100`), whose record is an actor link;
+  resolving it at the write was not attempted, so a rule cannot name the attacker's type yet (`where.source` is left
+  out of the API, not faked).
+- **A kill.** A life written as 0 is a kill; the actor's death has its own component (`components[+0x1c0]`, read by
+  `QueryDeathIsDead`), not used here.
 
 ### The actors: GameActor and its method
 
 - **No list found.** `"ActorMgr"`, `"ActorList"` and `createActorAndConnectSync` are named in the code, but which object
   holds the live actors and in what order was not traced to the end. The service does not need it: every GameActor's
   frame calls `f_82c3d740` (above), so a hook at its entry sees each live actor that the game updates.
-- **Each frame?** `f_82c3d740` clears and recomputes its component's per-frame fields first (`str wzr, [x0, #0x1c20]` in
-  `f_804bd8c0`, its flags cleared with `ldclr`), which is what a once-a-frame method does. Whether the game skips actors
-  far from Link (frozen out of range) was not read: the service treats an actor not updated for three frames that
-  updated others as gone, and says so.
+- **Each frame?** `f_82c3d740` applies the frame's hits through `f_804bd8c0`, which clears and recomputes its
+  per-frame fields first (`str wzr, [x0, #0x1c20]`, its flags cleared with `ldclr`): a once-a-frame method. Whether the
+  game skips actors far from Link (frozen out of range) was not read: the service treats an actor not updated for three
+  frames that updated others as gone, and says so.
 - **What is read.** The type from the life component's resource (`+0x10`, its name at `+0x58`: a word of letters, digits
   and `_`, as the game names actors; anything else is "not readable"), the position from `+0x31c` (three floats in
   metres, finite and within 1e6), life and maximum from the life component. All through bounded reads
   (`game_peek`), at the acquire phase, while the job threads may be updating or deleting actors: a deleted actor's
   memory may be read, which is never a crash and at worst a value one frame late; an actor whose memory no longer holds
   GameActor's vtable is removed at once.
+- **A new actor at an old address.** GameActor's creator keeps no serial the service could find, so another actor in a
+  deleted one's memory is told by what changed: its components or its life component at other addresses (the game makes
+  them with each actor), another type, a type readable for the first time, or a dead actor alive again (a reused one of
+  the same type, or one the game revived: a new actor either way). What none of these tells (the same type, its
+  components at the same addresses, not dead) is taken for the same actor: a run says how often that happens.
 
 ### Spawning: what exists
 
@@ -100,30 +113,40 @@ in the actor's own update, as Link's writes would need) is the open question, so
 
 | Site | Function, form | What is done there |
 |---|---|---|
-| `rules.lifeHit` | `f_804bd8c0`, before `+0x438` (the first compare-and-swap) | the inline table rule `life_rules_hit`: while a table is published, `w12` (the life to write) is what `hos_rules_life` answers for the component `x19`, the address `x13`, the life `w11`, the game's new life `w12` and the hit `x9` |
-| `rules.lifeWrite` | `f_804bd8c0`, before `+0x610` (the second) | the same with `life_rules`, the hit being the difference |
+| `rules.lifeHit` | `f_804bd8c0`, before `+0x438` (the damage's compare-and-swap) | the inline table rule `life_rules_hit`: for a write that lowers the life while a table is published, `w12` (the life to write) is what `hos_rules_life` answers for the component `x19`, the address `x13`, the life `w11`, the game's new life `w12` and the hit `x9` |
 | `actors.update` | `f_82c3d740`, entry | a callback (off until watched): `x0`, the actor, added to a lock-free set |
 
-The two rule sites use the same signatures as the hook conversions' `player.lifeHit` and `player.lifeWrite` (the
-Debug tab's), at the same instructions: when both are in one table, the mods' rule runs first and the Debug tab's
-scale and heart protection after it (protection wins). Today the Debug tab's is still the text patch `patch_life`, whose
-guard lands between the rule's line and the compare-and-swap: the same order.
+`rules.lifeHit` uses the same signature as the hook conversions' `player.lifeHit` (the Debug tab's), at the same
+instruction: both run there, the mods' rule first. Both are `worker` sites: the job threads reach them, so nothing
+there takes a lock or calls script.
 
-All three are `worker` sites: the job threads reach them, so nothing there takes a lock or calls script.
+### The rules and the Debug tab's Damage taken
+
+The Debug tab's guard (`nx2/oot_patches.py` `patch_life` here; `player.lifeHit`'s callback where that is a site) runs
+after the rule, on the same write, and scales a hit itself (`host/oot_damage.c`: Half, Double, Quadruple; heart
+protection keeps the life). It scales **the hit the rules made**: `hos_rules_life` keeps it in a per-thread record
+(the component, the life, the game's hit, the ruled hit: whole, even when it was lethal), and the guard asks
+`hos_rules_hit`, which gives it once for that same write and the game's `x9` otherwise. So the two compose as the
+mods' doc says: the rules, then the Debug tab's scale, then heart protection; a failed swap goes through both again
+with the same result. A ruled hit of 0 leaves the life as it was, and the guard (which acts only on a write that lowers
+the life) does nothing. `tests/test_rules_debug_damage.py` checks the two together. (When the hook conversions make
+`patch_life` a site, its callback asks `hos_rules_hit` the same way.)
 
 ## The damage rules (`host/game/rules.c`)
 
-The inline template ([hooks.md](hooks.md#inline-data-rules)) reads one table, `rules.life` (`host/game/sites.def`'s
-`HOS_TABLE`), published by `game_rules_life_set`. Off is the template's relaxed load of the pointer and a predicted
-branch; the reader count's two atomic adds happen only once a table is there, and a hit is rare next to everything else
-the game does. On, `hos_rules_life` checks the write is the component's life (the address), tells Link (the component's
-class and the name `Player`) from the rest, reads the type's hash, the source byte and the maximum, and
-`game_rules_life_apply` combines the rules: [rules.md](modding/rules.md#how-rules-combine) says how, and
-`tests/test_game_rules.py` checks it over made-up components, the template's C compiled as the lift emits it.
+The inline template ([hooks.md](hooks.md#inline-data-rules)) first tests that the write lowers the life (`w12 < w11`,
+as the Debug tab's guard does): every actor's life is written every frame, a hit of 0 most frames, so that compare is
+all most writes cost. A lowering write then loads the table's pointer (relaxed); only with a table published does it
+count itself a reader and call `hos_rules_life`. That checks the write is the component's life (the address), reads the
+type (an unreadable one leaves the write as the game had it: never taken for another actor), tells Link (the
+component's class and the name `Player`) from the rest, and reads the source bit and the maximum;
+`game_rules_life_apply` combines the rules ([rules.md](modding/rules.md#how-rules-combine)). A hit of 0 (the clamp of a
+life above its maximum) is never changed. `tests/test_game_rules.py` checks it over made-up components built from the
+offsets written out (so a wrong offset in `rules.h` fails), the template's C compiled as the lift emits it.
 
 The script side (`host/modapi/rules.c`) keeps each running mod's rules (64 a mod, 1,024 in all), and after `update` and
 the writes, when a rule was added or removed or a mod with rules went, makes the table in load order and publishes it.
-No rule ever set: nothing published. The last rule gone: the table taken back (NULL), and the sites back to one load.
+No rule ever set: nothing published. The last rule gone: the table taken back (NULL).
 
 `rules.rewards` (a reward per placement) waits for the game's own placement of a chest's reward, which the items
 research did not find ([items.md](items.md)): it is documented as later, not built.
@@ -131,19 +154,22 @@ research did not find ([items.md](items.md)): it is documented as later, not bui
 ## The actor service (`host/game/actors.c`)
 
 While a running mod holds `actors.read`, the site is on and each actor the game updates is added to one of two sets (a
-compare-and-swap into an open-addressed table; an actor added twice in a frame is one entry). At the acquire phase the
-poll swaps the sets and reads the old one:
+compare-and-swap into an open-addressed table of 4,096; an actor added twice in a frame is one entry). At the acquire
+phase the poll swaps the sets and reads the old one, and finds the actors it knows by address in a hash:
 
 - a frame where no actor was updated (pause, loading, a menu) changes nothing;
-- an actor not seen for 3 such frames, or whose memory is no longer a GameActor, is **removed**;
+- a frame whose set had no room for an actor (more than the set holds) removes none, so the list does not churn;
+- an actor not seen for 3 frames that saw actors, or whose memory is no longer a GameActor, is **removed**;
 - an actor seen for the first time is **spawned**, with a handle (its slot from 1, and a generation never given twice);
-- another actor at a known address (its type changed) is the old one removed and a new one spawned;
+  past 1,024 the rest are left out (said once in the log), and the list keeps the ones it has;
+- another actor at a known address ([above](#the-actors-gameactor-and-its-method)) is the old one removed and a new one
+  spawned, with a new generation, so a handle or key never reaches another actor and a death is never carried over;
 - each actor's type, position, life and maximum are read again; a life gone from above 0 to 0 **died**, once until it
   comes back above 0.
 
-The events fire in that order (`removed`, `spawned`, `died`), after the items', and `list()` and `info()` read the list
-for the rest of the frame. With no mod holding `actors.read` the site is off, the list empty, nothing read. At most
-1,024 actors; more are said once in the log.
+The events are kept until the list is whole, then fired: all `removed`, then all `spawned`, then all `died` (after the
+items' events), so a listener asking `list()` or `info()` sees this frame's whole list. With no mod holding
+`actors.read` the site is off, the list empty, nothing read.
 
 ## What a game run has to confirm
 
@@ -154,11 +180,12 @@ for the rest of the frame. With no mod holding `actors.read` the site is off, th
    (`actors.list()` shows its life unchanged). Then `{ scale: 2, where: { target: "<its type>" } }` with the type the
    list shows: that it is the type name the game uses (`Enemy_...`), and that a rule for another type does nothing to it.
 3. **sourceKind**: `{ scale: 0, where: { sourceKind: "player" } }` on `damageDealt`: Link's hits do nothing, while an
-   enemy hit by something else (a bomb flower) still loses life. If the byte is not set before the write, this rule
-   never or always applies: the field's doc says it is unconfirmed until this run.
+   enemy hit by something else (a bomb flower) still loses life: that `+0x1370` bit 0 is "from Link" for the hit being
+   written.
 4. **The actor list**: the enemy-hud example in Kokiri Forest and in a dungeon room: the enemies there are listed with
    their health, the count per frame is steady while standing still, a defeated enemy fires `died` once and later
-   `removed`, and walking away does not make the list churn (or, if the game freezes far actors, how far).
-5. **Parity (gates 2 and 5)**: with no script mod, the three sites cost what they say (a relaxed load and a branch at
-   each life write, a flag byte at each actor's frame), the speed is inside the 2% band (the update site is reached once
-   per actor per frame: measured with the `measure` skill), and no table is published and no actor read.
+   `removed`, walking away does not make the list churn (or, if the game freezes far actors, how far), and enemies that
+   respawn in a room come back as new actors.
+5. **Parity (gates 2 and 5)**: with no script mod, the two sites cost what they say (a compare at each life write, a
+   load more at a lowering one; a flag byte at each actor's frame), the speed is inside the 2% band (both sites are
+   reached once per actor per frame: measured with the `measure` skill), and no table is published and no actor read.

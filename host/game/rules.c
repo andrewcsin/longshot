@@ -1,4 +1,4 @@
-/* The mods' damage rules on the game's side (rules.h): the table the sites rules.lifeHit and rules.lifeWrite read, and the
+/* The mods' damage rules on the game's side (rules.h): the table the site rules.lifeHit reads, and the
    C they call while one is published (hos_rules_life). How the damage path was found: docs/actors.md. */
 #include "../hos.h"
 #include "flags.h"
@@ -37,9 +37,8 @@ int game_rules_life_set(const GameLifeRule *rules, int n) {
     return 0;
 }
 
-uint32_t game_rules_life_apply(const GameLifeRule *rules, int n, int player, uint32_t type, int from, uint32_t old,
-                               uint32_t next, uint32_t hit, int64_t cap) {
-    if (next >= old || !rules || n <= 0) return next;   /* (not a lowering: a heal, or the same life) */
+int64_t game_rules_hit(const GameLifeRule *rules, int n, int player, uint32_t type, int from, uint32_t hit) {
+    if (!hit || !rules || n <= 0) return -1;
     const int side = player ? GAME_RULE_TAKEN : GAME_RULE_DEALT;
     int any = 0, has_lo = 0, has_hi = 0;
     double h = (double)hit;
@@ -57,7 +56,7 @@ uint32_t game_rules_life_apply(const GameLifeRule *rules, int n, int player, uin
         if (r->has_min && (!has_lo || r->min > lo)) lo = r->min, has_lo = 1;
         if (r->has_max && (!has_hi || r->max < hi)) hi = r->max, has_hi = 1;
     }
-    if (!any) return next;
+    if (!any) return -1;
     /* (scales are finite and 0 or more, so h is too; held to 2^40 before it is a whole number: far past any life) */
     if (!(h >= 0)) h = 0;
     if (h > 1099511627776.0) h = 1099511627776.0;
@@ -66,6 +65,15 @@ uint32_t game_rules_life_apply(const GameLifeRule *rules, int n, int player, uin
     if (has_lo && q < lo) q = lo;
     if (has_hi && q > hi) q = hi;   /* (after the min: the smallest max wins when the two cross) */
     if (q < 0) q = 0;               /* (a rule never heals) */
+    return q;
+}
+
+uint32_t game_rules_life_apply(const GameLifeRule *rules, int n, int player, uint32_t type, int from, uint32_t old,
+                               uint32_t next, uint32_t hit, int64_t cap) {
+    /* (not a lowering: a heal, or the same life; or a hit of 0: the game lowering a life above its maximum) */
+    if (next >= old || !hit) return next;
+    const int64_t q = game_rules_hit(rules, n, player, type, from, hit);
+    if (q < 0) return next;
     int64_t life = (int64_t)old - q;
     if (life < 0) life = 0;
     if (cap >= 0 && life > cap) life = cap;
@@ -96,27 +104,36 @@ uint32_t game_life_type(uint64_t component, char *name, int cap) {
     return game_flag_hash(buf, len);
 }
 
-/* Link's life component: its class, and its resource named "Player" (host/hos_main.c hos_oot_is_player reads the same) */
-static int life_is_player(uint64_t component) {
-    uint64_t vtable = 0;
-    char name[8];
-    return game_peek(component, &vtable, 8) && vtable == GAME_LIFE_VTABLE && game_life_type(component, name, sizeof name) &&
-           !strcmp(name, "Player");
+/* The last hit the rules made on this thread (the write's component, its life and the game's hit, and the ruled hit), for
+   the Debug tab's guard that follows at the same write (hos_rules_hit). One a thread: a hook and its guard run on the
+   thread that runs the write */
+static _Thread_local struct { uint64_t target; uint32_t old, raw, ruled; int set; } last;
+
+uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit) {
+    const int mine = last.set && last.target == target && last.old == old && last.raw == hit &&
+                     __atomic_load_n(&hos_rules_life_table, __ATOMIC_RELAXED);
+    last.set = 0;
+    return mine ? last.ruled : hit;
 }
 
-/* (the sites' inline C, while a table is published: nx2/hooks.py life_rules_hit and life_rules) The life to write: next
-   as the game had it, unless a rule applies. target: the life component; life: the address the game writes, which must
-   be the component's life (the compare-and-swap writes other fields too) */
+/* (the site's inline C, for a write that lowers a life while a table is published: nx2/hooks.py life_rules_hit) The life
+   to write: next as the game had it, unless a rule applies. target: the life component; life: the address the game
+   writes, which must be the component's life (the compare-and-swap writes other fields too). An actor whose type cannot
+   be read (a record mid-change) is left as the game had it: never taken for another actor */
 uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t life, uint32_t old, uint32_t next,
                         uint32_t hit) {
     (void)c;
     const LifeTable *t = (const LifeTable *)table;
-    if (!t || next >= old) return next;
-    uint64_t at = 0;
+    last.set = 0;
+    if (!t || next >= old || !hit) return next;
+    uint64_t at = 0, vtable = 0;
     if (!game_peek(target + GAME_LIFE_CURRENT_AT, &at, 8) || !at || life != at + 8) return next;
-    const int player = life_is_player(target);
+    char name[GAME_RULE_TYPE_NAME];
+    const uint32_t type = game_life_type(target, name, sizeof name);
+    if (!type) return next;
+    /* Link: his component's class, and its resource named "Player" (host/hos_main.c hos_oot_is_player reads the same) */
+    const int player = game_peek(target, &vtable, 8) && vtable == GAME_LIFE_VTABLE && !strcmp(name, "Player");
     if (player ? !t->taken : !t->dealt) return next;
-    const uint32_t type = game_life_type(target, NULL, 0);
     uint8_t flags = 0;
     const int from = game_peek(target + GAME_LIFE_FROM_PLAYER_AT, &flags, 1)
                          ? ((flags & 1) ? GAME_RULE_FROM_PLAYER : GAME_RULE_FROM_OTHER) : -1;
@@ -124,5 +141,10 @@ uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t lif
     int32_t max = 0;
     const int64_t cap = game_peek(target + GAME_LIFE_MAX_AT, &maxp, 8) && maxp && game_peek(maxp + 8, &max, 4) && max >= 0
                             ? (int64_t)max : -1;
+    const int64_t q = game_rules_hit(t->rules, (int)t->n, player, type, from, hit);
+    if (q < 0) return next;   /* (no rule matched: the game's life, and the Debug tab scales the game's hit) */
+    /* (the ruled hit itself, whole even when lethal, for the Debug tab's guard that follows: hos_rules_hit) */
+    last.target = target, last.old = old, last.raw = hit, last.ruled = q > UINT32_MAX ? UINT32_MAX : (uint32_t)q;
+    last.set = 1;
     return game_rules_life_apply(t->rules, (int)t->n, player, type, from, old, next, hit, cap);
 }

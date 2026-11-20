@@ -91,14 +91,17 @@ def patch_life(source):
              "        hos_oot_is_player(c, c->x[19]) &&\n"
              "        c->x[13] == recomp_load64(c,c->x[19] + 7184) + 8)\n"
              "        c->x[12] = hos_oot_damage((uint32_t)c->x[11], (uint32_t)c->x[12], {hit});\n")
-    # The first CAS is damage: x9 still holds the full hit, before life was clamped.
+    # The first CAS is damage: x9 still holds the full hit, before life was clamped. The mods' damage rule (the site
+    # rules.lifeHit, just before this guard) may have changed x12: the Debug tab scales the hit the rules made
+    # (hos_rules_hit: x9 itself when no rule applied), never x9 itself, which a failed CAS computes w12 from again.
     # The second is healing: x9 has another meaning there; keep its guarded delta.
     sites = source[start:end].split(LIFE_CAS)
-    body = (sites[0] + guard.replace("{hit}", "(uint32_t)c->x[9]") + LIFE_CAS + sites[1] +
-            guard.replace("{hit}", "(uint32_t)c->x[11] - (uint32_t)c->x[12]") + LIFE_CAS + sites[2])
+    body = (sites[0] + guard.replace("{hit}", "hos_rules_hit(c->x[19], (uint32_t)c->x[11], (uint32_t)c->x[9])") +
+            LIFE_CAS + sites[1] + guard.replace("{hit}", "(uint32_t)c->x[11] - (uint32_t)c->x[12]") + LIFE_CAS + sites[2])
     return (source[:start] + body + source[end:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);\n'
-        'extern int hos_oot_is_player(Ctx *c, uint64_t actor);\n', 1)
+        'extern int hos_oot_is_player(Ctx *c, uint64_t actor);\n'
+        'extern uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit);\n', 1)
 
 
 def patch_movement(source):

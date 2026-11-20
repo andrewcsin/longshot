@@ -12,7 +12,7 @@ plan's M2; the spec's sections 4 and 8).
 | Each site's flag byte and callback slot | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
 | The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, and each converted feature's own (`tests/test_text_speed.py`) |
 | The first named hooks for mods: the items' (`items.pouchAdd`, `items.pouchAdded`, `save.load`) | `host/game/items.c`; how they were found and what they cover: [items.md](items.md) |
-| The damage rules' (`rules.lifeHit`, `rules.lifeWrite`: inline rules over a table) and the actors' (`actors.update`) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
+| The damage rules' (`rules.lifeHit`: an inline rule over a table) and the actors' (`actors.update`) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no folder gets no hooks, as today an
@@ -115,8 +115,7 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `mul_f32` | `sN:f32:out`, `sM:f32:in` | `uint32_t`, a float's bits | `out = in * value` when the value is not 0 (after a divide: the divide still runs, its flags as before) |
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
-| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write ([actors.md](actors.md)) |
-| `life_rules` | the same without `hit` | a table | the same, the hit being `old - next` |
+| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write ([actors.md](actors.md)) |
 
 A table names a template and its registers, never C: a mod's rule (later) is the same data. Templates are added to
 `RULES` in `nx2/hooks.py` with their first user.
@@ -129,9 +128,10 @@ How the host fills a rule, with no lock on the game's side (`host/game/sites.h`)
 - a **table** (`HOS_TABLE(<ident>, "<name>", <symbol>)`, for rules over many keys: rewards, damage by source) is built
   whole by the host or a mod, never written again, and published with one atomic exchange of the pointer
   (`hos_table_publish`); a hook that loaded the old pointer finishes with the old table, so the old one is retired and
-  freed only once no hook can still hold it (below). The first templates that read one are `life_rules_hit` and
-  `life_rules` (the mods' damage rules): they test the pointer with a relaxed load first, so with no table published
-  they cost that load and a branch, and only then enter and leave the table as below (written out in the template, as
+  freed only once no hook can still hold it (below). The first template that reads one is `life_rules_hit` (the mods'
+  damage rules): it tests that the write lowers the life (most of the writes it sits at do not), then the pointer with a
+  relaxed load, so with no table published it costs those and a branch, and only then enters and leaves the table as
+  below (written out in the template, as
   `hos_table_enter` and `hos_table_leave` do it: a lifted file includes only `a64.h`). On, the template calls the
   host's C (`hos_rules_life`), never script: a table rule that needs more than a few instructions does its work in a
   host function, called only while a table is there.

@@ -49,7 +49,11 @@
    before its entry sees the table. LSN_HAS(api, member) says whether the game's table has a member.
 
      1.0  the first table: who and where, the log, frame points, functions for JavaScript, hook sites, guest memory, settings
-     1.1  storage_get, storage_set: the mod's storage (longshot/storage's three scopes, the same data as its script's) */
+     1.1  storage_get, storage_set: the mod's storage (longshot/storage's three scopes, the same data as its script's);
+          and listen_site's named sites as they are now: several listeners a site, called after the engine's own callback
+          and the game services' (in 1.0, before the engine's, read-only), the site's one answerer able to write at a
+          serial site (site_writable), and site_nargs, site_arg and site_set_arg given a named site's table args (in 1.0,
+          an own site's alone). No game with the 1.0 table shipped, so 1.1 holds both changes */
 #ifndef LONGSHOT_NATIVE_H
 #define LONGSHOT_NATIVE_H
 

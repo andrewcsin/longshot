@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "b1de35442076840403b73e0c4a2480d8fa95ef31d50319432bef1aff5128beda",
+ "schemaSha256": "488daf124c0eb7e834f171785132a00c17c49567af2f26c6b751bceb678c1ecb",
  "version": "0.1",
  "modules": [
   {
@@ -383,6 +383,14 @@
    "system": false
   },
   {
+   "name": "actors.spawn",
+   "risk": "high",
+   "told": "Can make characters, enemies and things appear in your game, and take away the ones it made",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "items.read",
    "risk": "low",
    "told": "Can see the items you find and the places you take them from",
@@ -613,6 +621,10 @@
    "kind": "function"
   },
   {
+   "name": "actors.remove",
+   "kind": "function"
+  },
+  {
    "name": "actors.removed",
    "kind": "event"
   },
@@ -634,6 +646,10 @@
   },
   {
    "name": "actors.setVisible",
+   "kind": "function"
+  },
+  {
+   "name": "actors.spawn",
    "kind": "function"
   },
   {
@@ -3651,6 +3667,74 @@
      "name": "limit",
      "type": {
       "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorAngles",
+   "options": true,
+   "fields": [
+    {
+     "name": "yaw",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pitch",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "roll",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorSpawn",
+   "options": true,
+   "fields": [
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "record",
+      "name": "ActorPoint"
+     },
+     "feature": null
+    },
+    {
+     "name": "rotation",
+     "type": {
+      "kind": "record",
+      "name": "ActorAngles"
      },
      "feature": null
     }
@@ -8283,6 +8367,86 @@
      "interface": null,
      "handle": null,
      "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "spawn",
+     "path": "actors.spawn",
+     "permission": "actors.spawn",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.spawn",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "record",
+        "name": "ActorSpawn"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ActorSpawn",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "remove",
+     "path": "actors.remove",
+     "permission": "actors.spawn",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.remove",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
      "dispose": false
     }
    ],

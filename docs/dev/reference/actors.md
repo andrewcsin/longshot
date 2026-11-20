@@ -24,7 +24,7 @@ The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/
 | How does the game keep its live actors? | Every actor here is a **GameActor** (the class the game registers by that name, Link's too). Its list was not found; each frame the game calls GameActor's method `f_82c3d740` per actor, on its job threads | High for the class and the method's callers being GameActors; medium for "called once a frame for every live actor" |
 | Type, position, health of an actor? | Type: its life component's resource name (above). Position: the floats at `+0x31c` (Link's are read there by `host/game/player.c`). Life and maximum: the life component's `+0x1c10` and `+0x1c18`, each a pointer to a parameter whose value is at `+8` (the event query `QueryActorLife` reads exactly these) | High for life (`QueryActorLife`); high for Link's position, medium for the others' |
 | A creation serial, to tell a new actor at an old one's address? | **Not found** in GameActor's creator (`f_80ad3230`); the service uses the actor's components and life component, its type and its life instead (below) | — |
-| Spawning? | The game's general create (`f_80392a70`, what `ExecuteGenericRequestCreateActor` calls) and the actor holders' were read ([below](#spawning)): the create is asynchronous, its request and the actor link it turns into are the caller's to keep and release across frames, and the holders create only what the owning actor declared. **Not built**: no safe way for host code was shown | Medium-high for what the functions do (read from the code); not run |
+| Spawning? | **Yes, as co-op's #68 makes its bodies**: the general create `f_80392a70` asked from Link's update, the request followed and taken (`f_8038fbd0`) once made, cancelled while pending, the actor placed with `f_80c8fd60` and deleted with `f_800c6490` ([below](#spawning)); `actors.spawn` and `actors.remove` over `host/game/spawn.c`, under #68's gate | High for the calls and their order (proven by #68's two-game runs for its bodies); **not run for a mod's types yet** |
 | A safe point to write an actor's life or position? | **Yes: the actor's own update.** The entry of GameActor's per-frame method (`f_82c3d740`, where `actors.update` records) runs on the thread about to update that actor, before the frame's hits; an inline rule there makes the writes the main thread queued ([below](#writes-to-actors)) | High that the place is the actor's own thread; medium for a life written there holding (read from the code, not run) |
 | Moving an actor? | Through its **character controller's** own method (vtable `+0xe8`, `f_806d2530`): what `OneShotPhysicsCctChangePosition` calls, and the Debug tab's flight (tested in the game, for Link). An actor without one but with a main rigid body (a bomb, a pot): the body's transform setter `f_806d21c0` (`OneShotPhysicsRigidBodyChangePositionAndRotation`'s), given the whole 3x4 with the rotation the actor has | High for Link (the flight); medium for the other actors with a controller; medium for rigid bodies (the notes below saw it on screen on their build) |
 | Its rotation, scale, velocity, ground, visibility? | Rotation: a 3x3 by rows at `+0x328`; scale `+0x34c`; velocity the main rigid body's `+0xe0`; ground and visibility from the controller and the model controller ([below](#the-actors-other-fields)) | Per field, below |
@@ -118,13 +118,46 @@ What the game creates actors with, read from its code (nothing of it run):
   `...WithActorFileName` one `f_80d472f0`) create only what the event's own actor's holder (`components[+0x110]`, a
   table by the name's hash) declared, beside that actor: not a type at a position of the caller's choosing.
 
-Why it is not built: a host spawn would have to own a request and a link in guest memory across frames (the host can
-allocate it: `hos_sys_alloc`), poll and convert the request at the right moment, release both exactly once (on the
-mod's stop too, and on a map change, which deletes the actor under the link), and delete the actor itself, mirroring an
-event's whole life outside the event system. A release at the wrong time is a use after free in the game that the host
-cannot see, and which threads the event system runs those steps on, against the actor create thread, was not read. The
-next step is a spike: one request from the acquire phase, on a save in Kokiri Forest, with the link's layout read
-first. Removing an actor (`OneShotGenericDeleteThisActor`, `f_80c906f0`'s execute) is in the same state.
+**How it is built** (`host/game/spawn.c`, taken from co-op's pull request
+[#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68) by mooki, whose `host/oot_coop_players.c` makes the other
+players' bodies this way, proven in two-game runs). The steps the paragraph above called for, as #68 found them:
+
+- **The cells** live in the host's block of the guest's system region (`hos_sys_alloc`, never freed: the game keeps their
+  addresses over frames), one block of `0x120` bytes a slot: the name cell (the create's `x1` points at it, and it at the
+  name's text), the request cell (`x3`), the outcome word, the placement (`x2`: `+0x00` the position, `+0x0c` the 3x3 by
+  rows, `+0x30` the scale 1, 1, 1, `+0x40` a pointer to `""` at `0x83f04f8c`, `+0x98` the byte 1, as the game's own node
+  that makes an actor in play sets it) and the matcher.
+- **The create**: `f_80392a70([0x84eb1888], &name, &placement, &request, 1, 0, 0, 0)` with `0`, `&outcome`, `0` on the
+  stack (below the hook's stack pointer, `x31 - 0x100`); bit 0 of its answer and a request in the cell say it was taken.
+- **The take**: the request's state is the low 16 bits of its first word; at 3 (made) `f_8038fbd0(request, 1, 0)` hands
+  over the actor, which then enters the map (state 4 at `+0x2c`); at 4 (given up) the request is dropped
+  (`f_8038fde0(request)`); at 5 or 6 (failed) cancelled. Not made in 20 s: cancelled.
+- **The cancel** of a request not taken: `f_80b4e020([[0x84eb0d90] + 0x458], &{0x84c795e0, &request})` finds it in the
+  queue of pending creates; found, `f_80b4e6e0(request, 1)` frees it, else `f_80b4e2e0(request, 1)` deletes its actor.
+- **The placement**, once at the take: `f_80c8fd60(actor, 3x4 by rows, 0)`, and the actor's own copies (`+0x31c`,
+  `+0x328`, `+0x2ec`, `+0x2f8`).
+- **The delete**: `f_800c6490(actor, 0)`, only while the actor is still the one taken: its number (`+0x18`) and file name
+  (`[+0x260]`) as noted at the take, its state 3 or 4. That is the engine's own stale-handle test (the model bind's
+  `f_829108c0` checks an actor link the same way: an id that must still match, a state not 7 to 11, being torn down),
+  made on the actor, as the take hands over the actor, not a link; an actor the game removed (killed, gone with its
+  map), or another in its memory, is never deleted again. The same create and delete are what the game's own
+  equipment uses (`f_82e17b20` calls `f_80392a70` directly; replacing a piece reaches `f_800c6490`), read from the code.
+- **The threads**: every call is made from Link's update (`hos_oot_lift_player`), on the guest worker that updates him,
+  as #68 does and as the game's own actors ask for actors from their updates; the acquire phase only fills a slot and
+  reads what came of it (a slot's state is the hand-over, stored with release and read with acquire).
+- **The gate** (#68's): closed while no save is played (the script API's game mode and save), a save loads (the Bool
+  `0xf5deef0a`), a scene changes (the Bools `0x9a9506e7`, `0xf8633c7f`, `0xf96989b6`, `0xe19dfdd6`), or the play clock
+  (the UInt `0xe573f564`) has not ticked since it was first read or jumped: what was asked is cancelled and what exists
+  deleted at once, as #68 removes its bodies at a map change or a load. Held while the clock stands 2.5 s (a menu, a
+  pause) or an event plays (EventMgr `+104`): nothing asked, taken, placed or removed. Active otherwise.
+- **Parity (gate 5)**: with no slot in use Link's update reads one word and returns, and the acquire phase one more.
+
+The script API (`host/modapi/spawn.c`) keeps each mod's spawns: its Promise settled with the actor service's key once
+the list has the actor (found by its address; the service is watched while a key is wanted), null when the slot ends
+first; `remove` of the mod's own only; everything a mod spawned removed when it stops or reloads; 16 a mod at once, 8
+calls a second, 64 slots in all. In a co-op room (`modrt_coop_room`, 0 until co-op lands) `spawn_route` refuses with
+NotAvailableError: the one place where a spawn becomes a shared-world event of co-op's when #68 lands.
+`OneShotGenericDeleteThisActor` (`f_80c906f0`'s execute) is not used: `f_800c6490` is #68's.
 
 ### Writes to actors
 
@@ -445,4 +478,13 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     the sword's, `sourceKind` `player`) and per hit he takes (an enemy's, `other`), none at a heal, none twice for one hit.
 18. **actorLife**: `rules.actorLife.add({ scale: 2, where: { target: "Enemy_Octorok" } })` before entering a map with
     Octoroks: `actors.list` shows their `maxLife` doubled and their `life` full; other actors unchanged; Link unchanged.
-
+19. **Spawning** (UNCONFIRMED: no game run of a mod's spawn yet): the octorok-ambush example in Kokiri Forest. Three
+    seconds after the map is entered an Octorok appears 6 m from Link (`spawn: Enemy_Octorok is made at ...` in the
+    log, its time in ms), facing him, behaves and can be hit and defeated as a placed one does; its Promise settles with
+    a key `list({ key })` finds; a minute later it goes (`spawn: Enemy_Octorok is removed (as asked)`) with `removed`
+    fired, and nothing is left (no invisible actor, no crash). Then: a type the game has no actor file for
+    (`Enemy_Nothing`) settles with null and logs the request's end (given up, failed or 20 s), with no crash; a map
+    change through a door while one stands deletes it at once (`play stopped`) and the next map has none; a mod turned
+    off in the Mods tab, and a dev-mode reload, take theirs; a spawn asked during the pause menu or a cutscene is made
+    only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
+    the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).

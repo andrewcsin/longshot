@@ -1,7 +1,7 @@
 # Game tests: the Modding API's feature tests
 
 `tests/game-features/` is the Modding API's feature-test suite: one TypeScript mod per area (items, actors, rules, ui,
-text, world, audio, content, flags, input, camera, storage, events, gfx), each with its own tests in the mods' test format
+text, world, audio, content, flags, input, camera, storage, events, gfx, spawn), each with its own tests in the mods' test format
 (`test/*.test.ts`, `satisfies Tests`). The same files run in two places ([testing your mod](../modding/testing.md) is the
 author's side):
 

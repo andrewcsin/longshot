@@ -705,6 +705,7 @@ void modrt_destroy(ModRt *m) {
         modrt_claims_gone(m);
         modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
         modrt_actor_writes_mod_gone(m);   /* (its writes to actors not handed over yet: actors.c) */
+        modrt_spawn_mod_gone(m);   /* (what it spawned or asked for: removed from the game at Link's next update, spawn.c) */
         modrt_memory_gone(m);      /* (its memory writes not made yet: memory.c) */
         modrt_hooks_gone(m);       /* (its sites' listeners and values: hooks.c) */
         modrt_audio_gone(m);   /* (its voices stop at once, its sounds' memory is given back: audio.c) */

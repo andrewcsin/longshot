@@ -1171,6 +1171,7 @@ static void on_update(void *user, uint64_t frame) {
         modrt_world_frame_end();   /* (the last mod's world shapes out of the list; one load when none was ever made) */
         modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
+        modrt_spawn_frame();    /* (the last mod's spawns still going away: their slots freed; one load when none) */
         modrt_actor_writes_flush();   /* (its writes still pending dropped as they age: nothing when none) */
         modrt_rules_frame();
         modrt_game_events_frame();   /* (and the map, save and flag watches off: host/modapi/game_events.c) */
@@ -1186,6 +1187,8 @@ static void on_update(void *user, uint64_t frame) {
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
     modrt_actors_frame();   /* (actors.removed, spawned, died, lifted, thrown, dropped and damaged, orders 5 to 11: after the
                                items'; host/modapi/actors.c) */
+    modrt_spawn_frame();    /* (actors.spawn's Promises, from what the game made since: after the poll, whose list has the
+                               keys; host/modapi/spawn.c) */
     modrt_hooks_frame();    /* (what the mods' worker sites recorded since the last frame: host/modapi/hooks.c) */
     modrt_settings_fire();  /* (settings.changed, order 12: host/modapi/settings.c) */
     modrt_perms_fire();     /* (permissions.changed, order 13: host/modapi/perms.c) */

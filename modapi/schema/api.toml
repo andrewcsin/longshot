@@ -399,6 +399,15 @@ since = "0.1"
 # actor (docs/modding/actors.md).
 
 [[permission]]
+name = "actors.spawn"
+risk = "high"
+told = "Can make characters, enemies and things appear in your game, and take away the ones it made"
+since = "0.1"
+# What it allows: longshot/actors' spawn and remove, the game's own create and delete made from Link's update
+# (host/game/spawn.h, taken from co-op's #68). Apart from actors.write: a mod that only moves or heals actors does not
+# gain the power to add them. It changes the world everyone in a room plays in, so a mod with it is not "local".
+
+[[permission]]
 name = "items.read"
 risk = "low"
 told = "Can see the items you find and the places you take them from"

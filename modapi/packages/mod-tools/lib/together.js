@@ -141,7 +141,7 @@ export function manifestProblems(manifest) {
   if (!["local", "all", "host"].includes(mp))
     problems.push(`"multiplayer": ${JSON.stringify(mp)} is not "local", "all" or "host"`);
   else if (mp === "local")
-    for (const p of ["state.write", "items.grant", "content.add"])
+    for (const p of ["state.write", "items.grant", "content.add", "actors.spawn"])
       if (all.includes(p)) {
         problems.push(`"multiplayer": a mod with ${p} cannot be "local" (say "all" or "host"; "local" is the default)`);
         break;

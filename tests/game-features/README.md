@@ -21,6 +21,7 @@ those lines (`game.logs`) in both places.
 | `text` | `game.textShown`'s filter; `content.read`'s `actorName` and `text` |
 | `ui` | a HUD that follows the game (`useGame`), a window opened and closed, a button |
 | `world` | `player.setPosition`, the teleport, `world.ray` |
+| `spawn` | `actors.spawn` (the game's create, from Link's update) settling with the key, `remove`, a type the game lacks, a map change taking what was spawned |
 
 ## Skips that need a route of their own
 

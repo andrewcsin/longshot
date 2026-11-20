@@ -63,6 +63,10 @@
                                   <stringify ns> <parse ns> <apply ns>", then "uisnap <builds> <ns> <nodes>" (modui_cost)
      actorgone <address>          it has it no more
      nolife                       this build has no life component (actors.died absent)
+     spawnmade <slot> <address>   the spawner's slot made and taken: the actor at that address (an `actor` line lists it)
+     spawnend <slot> <why>        the slot ended (GameSpawnWhy's number)
+     spawnfull                    the spawner has no slot free from now on
+     cooproom <0|1>               this game is in a co-op room (modrt_coop_room), or not
      rules                        the table the game was last given: "rules <n>", then "rule <side> <scale|-> <add|->
                                   <min|-> <max|-> <target hash|-> <source|-> <damage min|-> <damage max|->" each
      published                    how many times the game was given a table: "published <n>"
@@ -698,6 +702,46 @@ int game_actors_writes(const GameActorWrite *w, int n) {
     return n;
 }
 
+/* (spawning: host/game/spawn.c's place. Each slot the runtime asks for is printed, "spawnask <slot> <type> <x,y,z>
+   <forward x,z>", and so are its removals and releases ("spawnremove <slot>", "spawnrelease <slot>") and the gate's
+   first input when it changes ("spawnplay <0|1>"); the script says what the game made of each slot: "spawnmade <slot>
+   <address>" (made and taken: an `actor` line at that address lists it), "spawnend <slot> <why>". "spawnfull" leaves no
+   slot free, "cooproom <0|1>" puts the game in a co-op room or out of it) */
+#include "game/spawn.h"
+static struct { int state; uint64_t actor; GameSpawnWhy why; } sslots[GAME_SPAWN_SLOTS + 1];
+static int spawn_full, coop_room, spawn_played = -1;
+unsigned game_spawn_features(void) { return GAME_SPAWN_ON; }
+int game_spawn_ask(const char *type, const float pos[3], const float rot[9]) {
+    if (spawn_full) return 0;
+    for (int i = 1; i <= GAME_SPAWN_SLOTS; i++)
+        if (!sslots[i].state) {
+            sslots[i].state = GAME_SPAWN_WAITING, sslots[i].actor = 0, sslots[i].why = GAME_SPAWN_WHY_NONE;
+            printf("spawnask %d %s %g,%g,%g %.2f,%.2f\n", i, type, pos[0], pos[1], pos[2], fabs(rot[2]) < 1e-4 ? 0.0 : rot[2],
+                   fabs(rot[8]) < 1e-4 ? 0.0 : rot[8]);
+            return i;
+        }
+    return 0;
+}
+void game_spawn_remove(int slot) {
+    printf("spawnremove %d\n", slot);
+    if (sslots[slot].state == GAME_SPAWN_WAITING) sslots[slot].state = GAME_SPAWN_ENDED, sslots[slot].why = GAME_SPAWN_WHY_CANCELLED;
+}
+GameSpawnState game_spawn_poll(int slot, GameSpawnInfo *out) {
+    GameSpawnInfo info = {(GameSpawnState)sslots[slot].state, sslots[slot].why, sslots[slot].actor, 1};
+    if (out) *out = info;
+    return info.state;
+}
+void game_spawn_release(int slot) {
+    if (sslots[slot].state != GAME_SPAWN_ENDED) return;
+    printf("spawnrelease %d\n", slot);
+    sslots[slot].state = GAME_SPAWN_NONE;
+}
+void game_spawn_play(int on) {
+    if (on != spawn_played) printf("spawnplay %d\n", on);
+    spawn_played = on;
+}
+int modrt_coop_room(void) { return coop_room; }
+
 /* (rewards: host/game/rewards.c's place. The table handed over is printed: "rewards <n>", then "reward <id> <item>") */
 int game_rewards_set(const GameReward *r, int n) {
     printf("rewards %d\n", n);
@@ -864,6 +908,7 @@ static void step(void) {
     lsapi_fire_game_update(&fe);
     modrt_items_frame();
     modrt_actors_frame();
+    modrt_spawn_frame();
     modrt_hooks_frame();
     modrt_settings_fire();
     modrt_perms_fire();
@@ -1516,6 +1561,16 @@ int main(void) {
                     nscripted--;
                     break;
                 }
+        } else if (!strcmp(c, "spawnmade") && argc == 3) {
+            const int k = atoi(argv[1]);
+            if (k >= 1 && k <= GAME_SPAWN_SLOTS) sslots[k].state = GAME_SPAWN_MADE, sslots[k].actor = strtoull(argv[2], NULL, 0);
+        } else if (!strcmp(c, "spawnend") && argc == 3) {
+            const int k = atoi(argv[1]);
+            if (k >= 1 && k <= GAME_SPAWN_SLOTS) sslots[k].state = GAME_SPAWN_ENDED, sslots[k].why = (GameSpawnWhy)atoi(argv[2]);
+        } else if (!strcmp(c, "spawnfull")) {
+            spawn_full = 1;
+        } else if (!strcmp(c, "cooproom") && argc == 2) {
+            coop_room = atoi(argv[1]);
         } else if (!strcmp(c, "nolife")) {
             life_component = 0;
         } else if (!strcmp(c, "rules")) {

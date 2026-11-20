@@ -736,6 +736,13 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
         return r;
     }
     case LSAPI_E_NOT_AVAILABLE: {
+        if (res->feature == LSAPI_FEATURE_NONE && said && m->fields[0][0]) {   /* (a service's own: not here for now, as
+                                                                                  actors.spawn in a co-op room) */
+            JSValue f = JS_NewString(m->cx, m->fields[0]);
+            JSValue r = throw_error(m, st, 1, &f, "%s: %s", what, said);
+            JS_FreeValue(m->cx, f);
+            return r;
+        }
         const char *name = lsapi_feature_names[(unsigned)res->feature < LSAPI_FEATURE_COUNT ? res->feature : 0];
         JSValue f = JS_NewString(m->cx, name);
         JSValue r = throw_error(m, st, 1, &f, "%s: this game build has no \"%s\" (has() says false)", what, name);

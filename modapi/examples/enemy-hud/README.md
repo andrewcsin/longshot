@@ -4,7 +4,8 @@ The enemies around Link with their health, on the HUD (top right), and how many 
 
 What it shows:
 
-- `list()` of `longshot/actors`: this frame's live actors as frozen snapshots (type, position, life, maximum, key),
+- `list({ typePrefix: "Enemy_" })` of `longshot/actors`: this frame's live enemies as frozen snapshots (type, position,
+  life, maximum, key), chosen by the host before any object is made,
   read inside `useGame` with an equality of its own, so the HUD is drawn again only when an enemy or its health changes;
 - `died`, an actor's life going to 0, counted once;
 - a filtered event: `spawned.on(fn, { type: "Enemy_BigOcto" })` hears that type only;

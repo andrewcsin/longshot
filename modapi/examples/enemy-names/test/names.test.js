@@ -74,6 +74,21 @@ export default {
     assert.equal(bar.props.color, "danger");
   },
 
+  "at most 32 labels, the nearest, among hundreds of actors": async (game, assert) => {
+    game.enterMap("test-field");
+    // (Link stands at the origin in the fake game: 40 enemies 1 m apart in a line ahead of him, and 300 others)
+    for (let i = 0; i < 40; i++)
+      game.setActor("e" + i, { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -1 - i * 0.5 } });
+    for (let i = 0; i < 300; i++)
+      game.setActor("o" + i, { type: i % 2 ? "Npc_Mido" : "Obj_Pot", life: null, maxLife: null,
+        position: { x: (i % 20) - 10, y: 0, z: -(i / 20) } });
+    await game.frames(3);
+    const worlds = game.ui.worlds();
+    assert.equal(worlds.length, 32);
+    assert.ok(worlds.every((w) => game.ui.text(w.root) === "Keese"), "enemies only");
+    assert.equal(new Set(worlds.map((w) => w.at.actor.id)).size, 32, "one label an enemy");
+  },
+
   "no Link, no labels": async (game, assert) => {
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
     await game.frames(3);

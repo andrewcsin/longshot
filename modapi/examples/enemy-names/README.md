@@ -13,7 +13,8 @@ What it shows:
   enemies only move sends nothing;
 - a readable name made from the actor's type, `Enemy_Peahat_Larva` as "Peahat Larva", `Enemy_DekuBaba` as "Deku Baba",
   with a small table for the few that read better otherwise (no text of the game's);
-- `list()` of `longshot/actors` once a frame, and `player.state()` for where Link is.
+- `list({ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 })` of `longshot/actors` once a
+  frame, with `player.state()` for where Link is: the host chooses the 32 nearest enemies before any object is made.
 
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
 the labels (a World is drawn with the HUD, over the picture).

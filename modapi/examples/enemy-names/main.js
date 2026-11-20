@@ -9,7 +9,7 @@ import { Column, Progress, Text, World, h, mount } from "longshot/ui";
 
 const ENEMY = /^Enemy_/;   // (the game names its enemies' actors Enemy_<name>)
 const RANGE = 25;          // metres from Link
-const MOST = 64;           // World roots a mod may have
+const MOST = 32;           // labels at once (a mod may have 64 World roots)
 const HEAD = { x: 0, y: 1.5, z: 0 };   // (over an enemy's feet, where its position is)
 
 // A few names read better spelt otherwise than the type's parts; every other type is cut into its words
@@ -26,16 +26,14 @@ function nameOf(type) {
     .join(" ");
 }
 
-const far = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2 > RANGE * RANGE;
-
-/** The live enemies within RANGE of Link, nearest first (at most MOST): this frame's snapshots */
+/** The live enemies within RANGE of Link, nearest first (at most MOST): this frame's snapshots. The host chooses them
+    (type, distance, order, count) before any object is made, so the hundreds of other actors in a map cost nothing */
 function nearby() {
-  const me = player.state()?.position;
-  if (!me)
+  const position = player.state()?.position;
+  if (!position)
     return [];
-  const d = (a) => (a.position.x - me.x) ** 2 + (a.position.y - me.y) ** 2 + (a.position.z - me.z) ** 2;
-  return list().filter((a) => ENEMY.test(a.type) && a.position && (a.life === null || a.life > 0) && !far(a.position, me))
-    .sort((a, b) => d(a) - d(b)).slice(0, MOST);
+  return list({ typePrefix: "Enemy_", near: { position, within: RANGE }, nearest: true, limit: MOST })
+    .filter((a) => a.life === null || a.life > 0);
 }
 
 function Label({ enemy }) {
@@ -48,7 +46,7 @@ function Label({ enemy }) {
 }
 
 // key -> { handle, life, maxLife }: one World root each, mounted when the enemy comes near and unmounted when it goes.
-// Each frame costs one list(); a root is sent again only when its enemy's health changes (its place is the host's)
+// Each frame costs one list() of at most MOST; a root is sent again only when its enemy's health changes (its place is the host's)
 const shown = new Map();
 
 game.update.on(() => {

@@ -40,6 +40,9 @@ For script mod authors:
   and deals, how several mods' rules combine, and testing them.
 - [Actors](actors.md): the game's live actors (`longshot/actors`): a frozen list each frame, handles, and their
   spawned, removed and died events with filters.
+- The world (`longshot/world`): `ray(from, to)` against the game's own collision. No game build answers it yet
+  (`has("world.ray")` is false and a call throws `NotAvailableError`); the [reference](reference.md) has its record, and
+  the fake game casts against a world a test gives it (`game.allowRay`).
 - [Mods working together](mods-together.md): a library's exports (`import ... from "mod:owner/name"`), mods' events,
   registries several mods add to, and claims.
 - [System mods](system-mods.md): the mods that ship with Longshot (`system/<id>`), how the game trusts them (the

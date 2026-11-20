@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "lifecycle"]
+              "world", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -106,6 +106,10 @@ doc = "The game's live actors (spec 9.3): a frozen list each frame, handles, and
 [[module]]
 name = "longshot/lifecycle"
 doc = "The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it."
+
+[[module]]
+name = "longshot/world"
+doc = "The game's world (spec 9): a ray against its own collision. No game build answers it yet (`has(\"world.ray\")`)."
 
 [[module]]
 name = "longshot/mods"

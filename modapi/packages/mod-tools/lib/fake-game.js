@@ -269,6 +269,10 @@ export class FakeGame {
     this.echo = options.echo ?? false;
     // (game.pause has no safe point in the game yet: absent here too unless a test says the game can, docs/dev/reference/camera.md)
     this.removed = new Set(options.pausable ? [] : ["game.pause"]);
+    // (world.ray: no game build answers it yet, docs/dev/reference/world.md: absent here too unless a test gives the world
+    // to cast against, options.ray or allowRay)
+    this._ray = options.ray ?? null;
+    if (!this._ray) this.removed.add("world.ray");
     this._hudHidable = options.hudHidable ?? false;
     /** Claims and their holders: another mod's (options.claims), and this mod's while it holds one. */
     this.claims = { ...(options.claims ?? {}) };
@@ -489,6 +493,30 @@ export class FakeGame {
   allowHideHud() {
     this._hudHidable = true;
     return this;
+  }
+
+  /**
+   * world.ray as a later game would answer it: cast(from, to) gives the first hit as { position, normal, distance? }, null
+   * for none (the miss then reads as the game's: the ray's end, no normal, the whole length), or undefined for no world to
+   * ask. Without it world.ray is absent, as in every game build today (has("world.ray") false: docs/dev/reference/world.md).
+   * Call before the first frames().
+   */
+  allowRay(cast) {
+    this._ray = cast;
+    this.removed.delete("world.ray");
+    return this;
+  }
+
+  // (world.ray's fake: the test's cast)
+  _castRay(from, to) {
+    const len = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    const h = this._ray ? this._ray(from, to) : undefined;
+    if (h === undefined) return null;
+    if (!h) return { hit: false, position: { x: to.x, y: to.y, z: to.z }, normal: null, distance: len };
+    const p = h.position;
+    return { hit: true, position: { x: p.x, y: p.y, z: p.z },
+      normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null,
+      distance: h.distance ?? Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) };
   }
 
   /** Another mod holds a claim (spec 9.8): this mod's call that needs it is refused with ClaimError naming it. */

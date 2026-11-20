@@ -757,6 +757,17 @@ fields = [
   { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
 ]
 
+[[record]]
+name = "RayHit"
+since = "0.1"
+doc = "Where a ray against the game's collision first hit (`world.ray`). Frozen."
+fields = [
+  { name = "hit", type = "bool", doc = "True when the ray hit something before its end." },
+  { name = "position", type = "Vec3", doc = "Where it hit, in metres; the ray's end when it hit nothing." },
+  { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface); null when it hit nothing." },
+  { name = "distance", type = "number", doc = "Metres from the ray's start to `position`." },
+]
+
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----
 
 [[handle]]

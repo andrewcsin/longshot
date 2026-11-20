@@ -54,7 +54,7 @@ def build(cc, out):
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
-            "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c",
+            "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c",
             "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
@@ -1525,6 +1525,18 @@ def check_world(exe, tmp, c):
                        'try { mount(h(World, { at: { x: 0, y: 0, z: 0 } }, h(Text, null, "x"))); } catch (e) { log.info(e.name); }\n',
                        grant=("state.read",), after=["frames 2"])
     c.eq("world: a World needs ui.hud", mod_lines(lines, "local/worldn"), ["PermissionError"])
+    # longshot/world's ray (host/modapi/world.c): no game build casts one yet. The export is there; a build without it says
+    # has() false and throws NotAvailableError naming world.ray (the feature check); the host's own answer, reached only
+    # where a stand-in game says the feature is there, is null (no world to ask)
+    ray = ('import world, { ray } from "longshot/world";\n'
+           'log.info(typeof ray, world.ray === ray, has("world.ray"));\n'
+           'try { log.info(String(ray({ x: 0, y: 1, z: 0 }, { x: 0, y: -5, z: 0 }))); } catch (e) { log.info(e.name, e.feature); }\n')
+    lines = run_direct(exe, tmp / "ray", "worldray", ray, grant=("state.read",), before=["remove world.ray"])
+    c.eq("world: ray is absent on this build (has() false, NotAvailableError naming it)", mod_lines(lines, "local/worldray"),
+         ["function true false", "NotAvailableError world.ray"])
+    lines = run_direct(exe, tmp / "ray2", "worldray2", ray, grant=("state.read",))
+    c.eq("world: the host's own world.ray answers null (no world to ask)", mod_lines(lines, "local/worldray2"),
+         ["function true true", "null"])
 
 
 def check_first_flush(exe, tmp, c):

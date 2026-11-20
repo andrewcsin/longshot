@@ -1,0 +1,24 @@
+# The module "longshot/world": questions about the game's world itself (spec 9's longshot/world). A ray against the game's
+# own collision first (host/modapi/world.c). No game build answers it yet: the game's synchronous query takes its physics
+# world's lock, and whether the main thread may take it at the acquire phase is not known (docs/dev/reference/world.md),
+# so has("world.ray") is false and ray() throws NotAvailableError until a build's run has shown it.
+
+[namespace]
+name = "world"
+since = "0.1"
+doc = "The game's world: a ray against its own collision."
+
+[[function]]
+name = "ray"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Casts a ray from `from` to `to` against the game's own collision (the ground, walls, the scenery Link stands on \
+and bumps into), as the game's own checks see it this frame, and gives where it first hits. A ray that hits nothing \
+gives `hit` false with `to`, no normal and the whole length. Null when the game has no world to ask (the title screen, \
+a load). No game build has it yet: `has("world.ray")` says so."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+]
+returns = { type = "RayHit?", doc = "Where it hit, or null with no world to ask." }

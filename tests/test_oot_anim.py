@@ -426,10 +426,10 @@ def main():
         head, call = oot_patches.ANIM_HEAD % f, oot_patches.ANIM_CALL % (f, f)
         assert out.count(call) == 1 and out.count(oot_patches.ANIM_DECLS[f]) == 1, f
         assert out.index(call) == out.index(head) + len(head), "the hook is not f_%s's first statement" % f
-    assert "hos_anim_" not in out[out.index("void f_814f6c00("):out.index("void f_814f6c60(")], "another function was hooked"
-    assert "hos_anim_" not in out[out.index("void f_814f6ea0("):out.index("void f_814f7080(")], "another function was hooked"
+    assert "hos_anim_" not in out[out.index("void f_814f6c00(Ctx *__restrict A64_NOESC c) {"):out.index("void f_814f6c60(Ctx *__restrict A64_NOESC c) {")], "another function was hooked"
+    assert "hos_anim_" not in out[out.index("void f_814f6ea0(Ctx *__restrict A64_NOESC c) {"):out.index("void f_814f7080(Ctx *__restrict A64_NOESC c) {")], "another function was hooked"
     assert counts["anim hook 81500200"] == 1
-    body = out[out.index("void f_81500200("):out.index("void f_814f0620(")]
+    body = out[out.index("void f_81500200(Ctx *__restrict A64_NOESC c) {"):out.index("void f_814f0620(Ctx *__restrict A64_NOESC c) {")]
     assert body.index("if (hos_anim_81500200(c)) goto L_81500530;") > body.index("f_800a8df0(c);") and \
         body.index("hos_anim_81500200_exit(c);") > body.index("L_81500530:;"), "the palette's hooks are not in their places"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)

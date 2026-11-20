@@ -1585,10 +1585,11 @@ def patch_sprint_press(s):
 ANIM_FUNCS = ("814f6c60", "814f7080", "814f0620", "814f5430")   # (the blends of one bone; one bone's curves; its rotation rows)
 ANIM_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 ANIM_CALL = "    if (hos_anim_%s(c, f_%s)) return;   /* (nx2/oot_patches.py: HOS_NATIVE_ANIM, host/oot_anim.c) */\n"
-ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *c, A64Fn lifted);\n",
-              "814f7080": "extern int hos_anim_814f7080(Ctx *c, A64Fn lifted);\n",
-              "814f5430": "extern int hos_anim_814f5430(Ctx *c, A64Fn lifted);\n",
-              "814f0620": "extern int hos_anim_814f0620(Ctx *c, A64Fn lifted);\n"}   # (literal: test_patch_hooks_defined reads them)
+ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *A64_NOESC c, A64Fn lifted);\n",
+              "814f7080": "extern int hos_anim_814f7080(Ctx *A64_NOESC c, A64Fn lifted);\n",
+              "814f5430": "extern int hos_anim_814f5430(Ctx *A64_NOESC c, A64Fn lifted);\n",
+              "814f0620": "extern int hos_anim_814f0620(Ctx *A64_NOESC c, A64Fn lifted);\n"}   # (literal: test_patch_hooks_defined reads them)
+ANIM_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the function a hook passes: split_giants.py writes a giant function's pieces before it)
 
 
 # (a routine whose pure part sits between calls: hooks at places inside it, each after a line of the lift's text, and every
@@ -1596,7 +1597,7 @@ ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *c, A64Fn lifted);\n
 ANIM_PLACES = {"81500200": ((r"^c->x\[30\] = 0x81500230ULL; f_800a8df0\(c\);[^\n]*\n",
                              "    if (hos_anim_81500200(c)) goto L_81500530;"),
                             (r"^L_81500530:;[^\n]*\n", "    hos_anim_81500200_exit(c);"))}
-ANIM_PLACES_DECLS = {"81500200": "extern int hos_anim_81500200(Ctx *c);\nextern void hos_anim_81500200_exit(Ctx *c);\n"}
+ANIM_PLACES_DECLS = {"81500200": "extern int hos_anim_81500200(Ctx *A64_NOESC c);\nextern void hos_anim_81500200_exit(Ctx *A64_NOESC c);\n"}
 ANIM_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_ANIM, host/oot_anim.c) */\n"
 
 
@@ -1640,7 +1641,7 @@ def patch_anim(source):
         if call in source:   # (made before: a lift patched again)
             continue
         at = start + len(head)
-        source = (source[:at] + call + source[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + ANIM_DECLS[a], 1)
+        source = (source[:at] + call + source[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + ANIM_DECLS[a] + ANIM_FWD % a, 1)
     return source, found
 
 

@@ -28,6 +28,7 @@
 #include "../gpu/vk/vk_api.h"
 #include "modapi/modrt.h"
 #include "png_decode.h"
+#include "ktx2_decode.h"   /* (a pack's KTX2 images, beside PNG) */
 #include "texture_packs.h"
 
 /* (hos.h's; declared here so tests/test_texture_packs_host.py builds this file without the game's headers) */
@@ -478,13 +479,16 @@ static void walk(const char *dir, const char *rel, int depth, const char *mod, i
             continue;
         }
         const size_t sl = strlen(sub);
-        if (sl < 5 || ci_cmp(sub + sl - 4, ".png")) continue;
+        /* (a PNG, or a KTX2 file: host/ktx2_decode.h) */
+        const int ktx2 = sl >= 6 && !ci_cmp(sub + sl - 5, ".ktx2");
+        if (!ktx2 && (sl < 5 || ci_cmp(sub + sl - 4, ".png"))) continue;
         npngs++, (*pngs)++;
-        sub[sl - 4] = 0;
+        const char *const ext = ktx2 ? ".ktx2" : ".png";
+        sub[sl - (ktx2 ? 5 : 4)] = 0;
         char why[300];
         const int k = resolve(sub, why, sizeof why);
         if (k < 0) {
-            if ((*refused)++ < 40) hos_log_at(HOS_LOG_WARN, "texture packs: %s: textures/%s.png is not used: %s", mod, sub, why);
+            if ((*refused)++ < 40) hos_log_at(HOS_LOG_WARN, "texture packs: %s: textures/%s%s is not used: %s", mod, sub, ext, why);
             continue;
         }
         if (picks[k].png && strcmp(picks[k].mod, mod))
@@ -574,7 +578,10 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
         snprintf(tex, sizeof tex, "%s/textures", root);
         const DWORD at = GetFileAttributesA(tex);
         if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
-            hos_log("texture packs: %s asks for " PERMISSION " but has no textures folder", ids[i]);
+            char recipe[MAX_PATH];   /* (a mod with a render-target recipe alone: host/modapi/recipes.c reads it) */
+            snprintf(recipe, sizeof recipe, "%s/recipe.json", root);
+            if (GetFileAttributesA(recipe) == INVALID_FILE_ATTRIBUTES)
+                hos_log("texture packs: %s asks for " PERMISSION " but has no textures folder", ids[i]);
             continue;
         }
         snprintf(roots[npacks], MAX_PATH, "%s", tex);
@@ -698,7 +705,11 @@ void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint3
     size_t n = 0;
     char *file = read_all(repl[i].image, TEXTURE_PACK_MAX_FILE, &n);
     char why[200] = "it cannot be read, or is over 64 MB";
-    uint8_t *px = file ? png_decode_rgba((const uint8_t *)file, n, max_side, w, h, why, sizeof why) : NULL;
+    const size_t il = strlen(repl[i].image);
+    const int ktx2 = il >= 5 && !ci_cmp(repl[i].image + il - 5, ".ktx2");
+    uint8_t *px = !file ? NULL
+                : ktx2  ? ktx2_decode_rgba((const uint8_t *)file, n, max_side, w, h, why, sizeof why)
+                        : png_decode_rgba((const uint8_t *)file, n, max_side, w, h, why, sizeof why);
     free(file);
     if (!px) hos_log_at(HOS_LOG_WARN, "texture packs: %s: %s: %s (the game's own texture is drawn)", repl[i].mod, repl[i].image, why);
     return px;

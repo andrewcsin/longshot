@@ -46,11 +46,11 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule")
 
 
 def lifted_text(skip_label=None):
-    """A lifted file with the nine functions as the lift writes them, as far as the patch reads them"""
+    """A lifted file with the hooked functions as the lift writes them, as far as the patch reads them"""
     def fn(addr, labels):
         body = "".join("%s:;\n    c->x[9] = c->x[9];\n" % l for l in labels if l != skip_label)
         return "void f_%s(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n%s}\n" % (addr, body)
@@ -64,7 +64,8 @@ def lifted_text(skip_label=None):
             fn("81b38800", ["L_81b3893c", "L_81b389ac", "L_81b38a14"]) +
             fn("81b5a3c0", ["L_81b5a638", "L_81b5a674", "L_81b5a75c"]) +
             fn("81cdff40", ["L_81ce190c"]) +
-            fn("81c66a60", ["L_81c66ec8", "L_81c66f00", "L_81c670b0"]))
+            fn("81c66a60", ["L_81c66ec8", "L_81c66f00", "L_81c670b0"]) +
+            fn("81b8c000", ["L_81b8c39c", "L_81b918bc", "L_81b918e8", "L_81b9d068"]))
 
 
 def check_patches():
@@ -131,7 +132,8 @@ def check_counts_patch():
             at = text.index(oot_patches.CLOTH_NATIVE_HEAD % addr)
             assert not oot_patches.touches(text[at:text.index("\n}\n", at) + 3]), "f_%s touched without A64_CLOTH_COUNTS" % addr
             size = {"81b8c000": 17427, "81c1a240": 17052, "81db9a40": 13526}[addr]   # (instructions)
-            assert not [a for a in oot_patches.mentioned_addresses() if int(addr, 16) <= a < int(addr, 16) + 4 * size],                 "f_%s: an address of it named in the patch file (its locals form lost in every build)" % addr
+            assert addr in oot_patches.CLOTH_NATIVE or not [   # (a hooked function is named on purpose)
+                a for a in oot_patches.mentioned_addresses() if int(addr, 16) <= a < int(addr, 16) + 4 * size],                 "f_%s: an address of it named in the patch file (its locals form lost in every build)" % addr
         os.environ["A64_CLOTH_COUNTS"] = "1"
         out, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
         for addr, sites in oot_patches.CLOTH_COUNT_SITES.items():
@@ -613,7 +615,7 @@ static void run_check(void) {
     puts("PASS: check: the bend link, tether, bending and anchor passes compared; an NZCV difference alone in a leaf routine is the lift's");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
-    CHECK(logged_lines == 2 && strstr(all_lines, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));
+    CHECK(logged_lines == 3 && strstr(all_lines, "link f_81c86720: calls 4 (native 3") && strstr(last_line, "MISMATCHES in all 6"));   /* (three lines: eleven passes) */
     puts("PASS: check: the oot: cloth line, every 10 s, with each pass's counts and the mismatches");
 }
 

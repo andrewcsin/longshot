@@ -42,7 +42,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule")
 
 KFIX = r'''
 #include <stdint.h>
@@ -587,7 +587,7 @@ static void run_check(void) {
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
     CHECK(logged_lines >= 2 && !long_line && strstr(all_lines, "verlet f_81c66a60: calls 2") && strstr(all_lines, "pm f_81cdff40: calls 2"));
-    puts("PASS: check: the oot: cloth lines name all nine pieces with their counts, each under 1023 characters");
+    puts("PASS: check: the oot: cloth lines name every piece with its counts, each under 1023 characters");
 }
 
 static void run_counts(void) {

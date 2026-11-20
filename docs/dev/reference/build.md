@@ -37,6 +37,12 @@ generated objects can still be reused from the object cache.
   `work/longshot_vk.profdata`, or `RX_VK_PGO` set by hand, goes first. A function changed since the recording compiles
   without profile data ([recording one](../developing.md#record-the-renderers-play-profile)).
 - **CPU level**: `-march=native` on a CPU with `x86-64-v3`'s features, else `x86-64-v2`, else `x86-64` (`RX_MARCH`).
+- **Hand-written x86-64 kernels**: every `.S` in `host/asm` goes into the game, every one in `gpu/vk/asm` into the
+  renderer, and `gpu/asm`'s into both (`asm_jobs` in `nx2/build.py`), preprocessed with the build's CPU level, which
+  picks each kernel's AVX2 or SSE2 body. A kernel is written once, in Intel syntax against the System V registers, with
+  `gpu/asm/lsasm.h`'s macros, which make the Win64 convention and its SEH unwind data on Windows and the DWARF CFI on
+  Linux. Its check runs it against the C it stands for at both levels and, on Windows, in both conventions
+  (`tests/asm_kit.py`); `tests/test_asm_abi.py` checks the macros themselves.
 
 Each build writes `work/sa/build/compile_commands.json` for clangd and clang-tidy (the lifted C left out).
 

@@ -656,6 +656,20 @@ def zstd_jobs(cc, flags, obj_dir, prefix, extra=b""):
                       "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c")]
 
 
+def asm_jobs(cc, folder, obj_dir, prefix):
+    """The hand-written x86-64 kernels of folder (its *.S, written with gpu/asm/lsasm.h) as compile jobs, objects
+    <prefix><name>.o. Preprocessed with the build's CPU flags, which pick each kernel's AVX2 or SSE2 body. gpu/asm's own
+    kernels are linked into each module that calls them, the game and the renderer alike"""
+    if not os.path.isdir(folder):
+        return []
+    common = os.path.join(GPU, "asm")
+    deps = b"".join(open(os.path.join(d, f), "rb").read() for d in sorted({common, folder}) for f in sorted(os.listdir(d))
+                    if f.endswith(".h"))
+    return [(cc, os.path.join(folder, f), os.path.join(obj_dir, prefix + f[:-2] + ".o"),
+             target() + CPU + ["-x", "assembler-with-cpp"], deps)
+            for f in sorted(os.listdir(folder)) if f.endswith(".S")]
+
+
 def cpm_dirs(work=None):
     """CPM packages: RX_CPM, packaged tools/cpm, then legacy project caches.
     The packages provide Vulkan and SPIR-V headers, VMA and FFmpeg."""
@@ -1897,6 +1911,9 @@ def main():
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
+    if host_srcs:   # (the runtime's hand-written x86-64 kernels: host/asm, and gpu/asm's, which both modules call)
+        jobs += asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_") + \
+            asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "host_lsasm_")
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
     # the build's own; a chunk whose listed function's indirect calls are zones too (`calls`) is compiled again with a
     # header that says where; the chunks' objects are given their wrappers' names after the compile (tracy_patch, below).
@@ -2113,6 +2130,8 @@ def main():
         vk_jobs.append((cc, zstd_src, os.path.join(obj_dir, "vk_zstd.o"),
                         target() + THIRD_PARTY_CPU + (["-fPIC"] if LINUX else []) +
                         ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-fvisibility=hidden", "-I" + zbic], zstd_deps + tp_deps))
+        vk_jobs += asm_jobs(cc, os.path.join(vk, "asm"), obj_dir, "vk_asm_") + \
+            asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "vk_lsasm_")   # (the renderer's hand-written x86-64 kernels)
         if NGX_SDK and not LINUX and toolchain.mingw():
             # (llvm-mingw: NVIDIA's static library was built with Microsoft's compiler for its static runtime (/MT). What it asks
             # of that runtime: the C parts as for the static FFmpeg (host/mingw_msvc_shims.c), the C++ ones in vk_ngx_msvc_rt.cpp)

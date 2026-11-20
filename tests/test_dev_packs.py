@@ -224,6 +224,8 @@ def test_inputs_beside_the_objects():
     check("nor build.py's flags", lic("nx2/build.py"))
     check("nor a library", lic("third_party/sdl2/SDL2.lib"))
     check("nor a shader source", lic("gpu/vk/shaders/blit.comp"))
+    check("a hand-written kernel shows in its module's objects (nx2/build.py asm_jobs)",
+          not lic("host/asm/kernel.S", "gpu/asm/kernel.S", "gpu/vk/asm/kernel.S"))
     data = sorted(f for f in lift if f.endswith((".txt", ".json")))
     check("a translator data file shows in the objects (%s)" % data[:1], data and not lic(data[0]))
     md = packs.stamped_may_differ
@@ -246,6 +248,8 @@ def test_renderer_untouched():
     check("the renderer's own copy of the POSIX layer", not ru(["host/posix/win32_posix.c"]))
     check("the renderer's counters' writer", not ru(["host/pgo_rt.c"]))
     check("a renderer file", not ru(["host/hos_thread.c", "gpu/vk/vk_draw.cpp"]))
+    check("a renderer kernel", not ru(["gpu/vk/asm/kernel.S"]))
+    check("a kernel of both modules", not ru(["gpu/asm/kernel.S"]))
     check("the op stream", not ru(["gpu/render/x.h"]))
     check("a build script", not ru(["nx2/build.py"]))
     check("a renderer profile for the pack", not ru(["host/hos_thread.c"], {"RX_VK_PGO": "gen"}))

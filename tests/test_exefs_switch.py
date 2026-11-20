@@ -68,6 +68,7 @@ import exefs_patches as ep  # noqa: E402
 import exefs_switch as sw  # noqa: E402
 import image as eden_image  # noqa: E402
 import nso  # noqa: E402
+import hooks  # noqa: E402
 import oot_patches  # noqa: E402
 
 BID = "00112233445566778899aabbccddeeff00112233"
@@ -302,15 +303,21 @@ void a64_trap(Ctx *c, uint64_t pc, uint32_t insn);
 static inline uint64_t recomp_load64(Ctx *c, uint64_t a) { (void)c; return a * 3 + 1; }
 '''
 
-# (hos_oot_menu_tick and hos_oot_cct_speed: the host calls nx2/oot_patches.py puts into the functions it names; counted)
+# (the hook sites finding 2 places, as the game's site table places Longshot's own hooks (nx2/hooks.py): the menus' update
+# at its entry, the speed's two functions after their second instruction; on, their callbacks counted)
+PORT_SITES = (("port.menuTick", TICK, "entry", 0), ("port.speed2", SPD2, "after", 4), ("port.speed3", SPD3, "after", 4))
 MAIN_C = r'''#include "a64.h"
 #include <stdio.h>
 extern const uint32_t hos_patch_count;
 extern uint8_t hos_patch_on[];
 static int ticks, speeds;
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) { (void)insn; printf("TRAP %%llx\n", (unsigned long long)pc); c->halted = 1; }
-void hos_oot_menu_tick(Ctx *c, uint64_t screen) { (void)c; (void)screen; ticks++; }
-void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) { (void)c; (void)controller; (void)per_second; speeds++; }
+static int tick_site(Ctx *c) { (void)c; ticks++; return 0; }
+static int speed_site(Ctx *c) { (void)c; speeds++; return 0; }
+volatile uint8_t hos_site_on_port_menuTick = 1, hos_site_on_port_speed2 = 1, hos_site_on_port_speed3 = 1;
+int (*volatile hos_site_fn_port_menuTick)(Ctx *) = tick_site;
+int (*volatile hos_site_fn_port_speed2)(Ctx *) = speed_site;
+int (*volatile hos_site_fn_port_speed3)(Ctx *) = speed_site;
 %(decls)s
 static void run(const char *what, void (*f)(Ctx *), int state, uint64_t x1) {
     static Ctx c;
@@ -444,16 +451,20 @@ def expected(img, switch, hooked=False):
     return lines
 
 
-def case(cc, tmp, name, mods, state="", without=()):
-    """One build: (collect's files, the lifter, the image, the Switch, the lift's log, the program's output, its folder)"""
+def case(cc, tmp, name, mods, state="", without=(), prepare=None, hooked=False):
+    """One build: (collect's files, the lifter, the image, the Switch, the lift's log, the program's output, its folder).
+    prepare(L): before the switches are made, as nx2/lift.py places the hook sites (hooks.apply) before
+    exefs_switch.install; hooked: the program's counts with them (expected)"""
     files, said = collect(game_folder(tmp, name, mods, state))
     os.makedirs(os.path.join(tmp, name + "-lift"))
     L, img = lifted(files, os.path.join(tmp, name + "-lift"), without)
+    if prepare:
+        prepare(L)
     log = list(said)
     switch = sw.install(L, img, log=log.append, translate=translate)
     got, d = build_and_run(cc, tmp, name + "-c", L, switch)
-    need(got == expected(img, switch), "%s: the program printed\n%s\nthe interpreter gives\n%s" % (
-        name, "\n".join(got), "\n".join(expected(img, switch))))
+    need(got == expected(img, switch, hooked), "%s: the program printed\n%s\nthe interpreter gives\n%s" % (
+        name, "\n".join(got), "\n".join(expected(img, switch, hooked))))
     return files, L, img, switch, log, got, d
 
 
@@ -608,22 +619,35 @@ def main():
         need("0x%xu" % (F + 9) in tables and "hos_patch_plan[] = {0, 1, %d}" % sw.LEFT_OUT in tables,
              "a mod left out: its places are not set back, or the plan does not say it: %s" % tables[:400])
 
-        # ---- finding 2: Longshot's own edits of the lifted C (nx2/oot_patches.py, as the supported build's lift runs them) on
-        # functions two mods switch. Each host call must run once a call, in every state
-        files, L, img, s, log, got, d = case(a.cc, tmp, "port", {"01-pt1": ips(MOD_PT1), "02-pt2": ips(MOD_PT2)})
-        need(s.funcs[BASE + TICK][0] == [0, 1] and len(s.funcs[BASE + TICK][1]) == 3 and BASE + SPD2 in s.funcs and BASE + SPD3 in s.funcs,
-             "the functions Longshot's edits name are not switched: %r" % s.funcs)
-        through, said, gen = through_the_lift(a.cc, tmp, "port-chunks", L, s, supported=True)
+        # ---- finding 2: Longshot's own hooks (the hook sites, nx2/hooks.py, which took the place of nx2/oot_patches.py's
+        # edits of the lifted C) on functions two mods switch. Each hook must run once a call, in every state: the versions
+        # are emitted with the sites' hooks as the function is, and the function as written dispatches before its own
+        sites = hooks.parse_table('format = 1\nbuild = "%s"\n' % BID + "".join(
+            '[[site]]\nname = "%s"\ndoc = "d"\nfunction = "f_%08x"\n%ssignature = "d503201f"\nshape = "event"\n'
+            'thread = "worker"\n' % (n, BASE + e, 'at = "after"\noffset = %d\n' % o if at == "after" else "")
+            for n, e, at, o in PORT_SITES), "port", BID)
+        place = lambda L: hooks.place(sites, L, {n: BASE + e for n, e, _, _ in PORT_SITES}, log=lambda *_: None)  # noqa: E731
+        with mock.patch.object(a64_lift.Lifter, "emit_function", a64_lift.Lifter.emit_function), \
+                mock.patch.object(hooks, "_installed", False):
+            hooks.install()   # (the wrapper nx2/lift.py installs, undone after this block)
+            files, L, img, s, log, got, d = case(a.cc, tmp, "port", {"01-pt1": ips(MOD_PT1), "02-pt2": ips(MOD_PT2)},
+                                                 prepare=place, hooked=True)
+            need(s.funcs[BASE + TICK][0] == [0, 1] and len(s.funcs[BASE + TICK][1]) == 3 and BASE + SPD2 in s.funcs
+                 and BASE + SPD3 in s.funcs, "the functions Longshot's hooks are in are not switched: %r" % s.funcs)
+            through, said, gen = through_the_lift(a.cc, tmp, "port-chunks", L, s, supported=True)
         need(through == expected(img, s, hooked=True),
-             "Longshot's edits and the switches: the program printed (..., the menus' calls, the speed's calls)\n%s\nwanted\n%s\n%s"
+             "Longshot's hooks and the switches: the program printed (..., the menus' calls, the speed's calls)\n%s\nwanted\n%s\n%s"
              % ("\n".join(through), "\n".join(expected(img, s, hooked=True)), said))
-        need("the movement speed's places were found 2 times" in said, "the speed's two places in the functions as written: %s" % said)
         chunk = "".join(open(os.path.join(gen, n), encoding="utf-8").read() for n in sorted(os.listdir(gen)) if n.startswith("code_"))
-        at = chunk.index(oot_patches.MENU_TICK_HEAD) + len(oot_patches.MENU_TICK_HEAD)
-        need(chunk.startswith("{ extern uint8_t hos_patch_on[];", at) and chunk.index("hos_oot_menu_tick(c,", at) > chunk.index("\n", at),
-             "the line is not the first thing the menus' update does: %r" % chunk[at:at + 300])
-        need(switch_text(gen).count("hos_oot_menu_tick(c, c->x[0]);") == 3,
-             "the menus' call is not in each of the three other versions")
+        head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % (BASE + TICK)
+        at = chunk.index(head) + len(head)
+        tick = hooks.line(sites[0])
+        need(chunk.startswith("{ extern uint8_t hos_patch_on[];", at) and chunk.index(tick, at) > chunk.index("\n", at),
+             "the switch's line is not the first thing the menus' update does, before its hook: %r" % chunk[at:at + 300])
+        need(switch_text(gen).count(tick) == 3, "the menus' hook is not in each of the three other versions")
+        need(all(switch_text(gen).count(hooks.line(x)) == switch_text(gen).count("#define f_%08x " % (BASE + e))
+                 for x, (_, e, _, _) in zip(sites[1:], PORT_SITES[1:])),
+             "the speed's hooks are not in each version of their functions")
         # (review point 2: one version of a function a file, so a giant's versions are compiled side by side, each cut into
         # pieces as the chunks' are; the menus' update has three other versions: three files)
         need([os.path.basename(p) for p in sw.files(gen)] == [sw.FILE, "a64_switch_1.c", "a64_switch_2.c", "a64_switch_3.c"]

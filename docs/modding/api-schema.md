@@ -262,7 +262,11 @@ scope = "mod"                      # fired to one mod by the host (lsapi_fire_se
 - **`scope = "mod"`** on an event: the host fires it to one mod (`lsapi_fire_<event>(ctx, &payload)` through
   `lsapi_host_fire_to`), for what is the mod's own (its settings, its permissions, its reload).
 - A **permission's `host`** key names where it is checked when no function of the schema needs it: the UI's
-  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by `host/modapi/ui.c`'s mount and the reconciler's).
+  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by `host/modapi/ui.c`'s mount and the reconciler's). A
+  JavaScript module's `permissions` (`longshot/net`'s `net:<origin>`, `net:*`, `net.lan`) are its users too: every
+  permission has a user (a member, a JavaScript module, or its `host`), and one with a member or a module has no
+  `host`. These features of the schema came with settings (callback, subscription, async, ts, scope, host) and with
+  mods together (JavaScript modules beside `longshot/ui`'s, patterned permissions, the modules' features and guides).
 
 **Lua**: a `callback` is a Lua function and a `subscription` the same object with `off`. An async function **yields**:
 called in a coroutine (every callback the host makes runs in one), it suspends it until the host settles the Promise at

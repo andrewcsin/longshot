@@ -204,14 +204,36 @@ It is hidden while its point is behind the camera or off the picture, while it i
 `maxDistance` (30 m by default, at most 1,000), while its actor is gone, and while there is no gameplay camera (the title
 screen, a load); it fades out over its last `fade` metres (a fifth of `maxDistance` by default; 0 none).
 
+**Behind walls.** The game tests each World root's point against the scene's own depth, the same picture the game drew,
+and `occlude` says what happens when something of the scene is in front of it:
+
+| `occlude` | Behind a wall, a hill, a pillar |
+|---|---|
+| `"hide"` (the default, or `occlude` / `true`) | hidden |
+| `"fade"` | dimmed to under a third, still readable: a waypoint you want through walls but not over them |
+| `"none"` (or `false`) | drawn as if nothing were there |
+
+```tsx
+<World at={chest.position} offset={{ x: 0, y: 1, z: 0 }} occlude="fade">
+  <Badge color="accent">Chest</Badge>
+</World>
+```
+
+The test is the point itself and four around it, so a label half behind a corner is half faded; it comes a frame or two
+late and eases over about a tenth of a second, so a label passing a pillar does not blink. A root that just appeared
+fades in once the first test of it is in. The point is where the label stands, not the label itself: a label above an
+enemy behind a low wall still shows when the enemy's head clears the wall. A frame with no 3D scene to test against (a
+menu over the game, a movie) leaves the roots as they were.
+
 While any mod has a World root, the game's log says once a second how many there are, how many are drawn, and why the
 others are not, each by its first reason:
 
 ```text
-mods: world: 3 roots, 2 visible; hidden: 0 behind, 1 off screen, 0 far, 0 gone, 0 no view (the view: the game's matrix)
+mods: world: 3 roots, 1 visible; hidden: 0 behind, 1 off screen, 0 far, 0 gone, 0 no view, 1 occluded (the view: the game's matrix)
 ```
 
-`far` is past `maxDistance` (or faded out), `gone` an actor no longer in the game's list, `no view` no gameplay camera;
+`far` is past `maxDistance` (or faded out), `gone` an actor no longer in the game's list, `no view` no gameplay camera,
+`occluded` placed on the picture but behind the scene by the last depth test (hidden, or dimmed with `occlude="fade"`);
 the end says what the frame's view was made from (the game's own view matrix, or its eye and target), or why there was
 none. A label that never shows is then one line away from its cause.
 
@@ -219,7 +241,8 @@ none. A label that never shows is then one line away from its cause.
   later; a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
   handle comes from `longshot/actors`.
 - **Display only**: a World never takes input or the focus, as the HUD. 64 roots a mod.
-- **Not depth-tested yet**: a label shows through walls. Keep `maxDistance` short where that matters.
+- **Depth-tested at its point, not drawn in the scene**: it is hidden or dimmed behind the scene as a whole, never cut by
+  a wall's edge across the label, and it is always drawn over the game's own picture, under the HUD.
 - Where it is comes from the game's own view and projection of that frame, read by the game at the frame's start
   (`docs/dev/reference/camera.md`), so a label is never more than the frame's own camera behind.
 

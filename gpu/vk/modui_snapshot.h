@@ -16,7 +16,8 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 2   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout) */
+#define MKWVK_UI_SNAPSHOT_VERSION 3   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+                                         3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -97,7 +98,11 @@ typedef struct MkwVkUiSurface {
        (0 to 1); depth metres from the camera along its view (nearer ones are drawn over farther ones) */
     float fx, fy, depth, alpha;
     uint8_t visible;
+    /* World: its occlude prop (MKWVK_UI_OCCLUDE_*): the renderer tests its point against the scene's depth (gpu/vk/
+       vk_world_depth.h) and hides it (HIDE, the default), dims it (FADE) or leaves it (NONE) where the scene is in front */
+    uint8_t occlude;
 } MkwVkUiSurface;
+enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE };
 
 typedef struct MkwVkUiMod {
     uint32_t serial;          /* the mod's UI, for events (never reused in a run) */
@@ -116,9 +121,11 @@ typedef struct MkwVkUiSnapshot {
     const MkwVkUiMod *mods;           /* in load order */
 } MkwVkUiSnapshot;
 
-/* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns */
+/* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns. OCCLUDED is the host's
+   own (a World root's point went behind the scene's depth, value bool true, or came out, false; its node the root's): it
+   keeps the count for the "mods: world:" line and never reaches the mod */
 enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
-       MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_COUNT };
+       MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_COUNT };
 enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE };
 typedef struct MkwVkUiEvent {
     uint32_t mod;             /* MkwVkUiMod.serial */

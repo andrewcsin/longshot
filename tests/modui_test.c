@@ -561,7 +561,7 @@ int main(void) {
         CHECK(!p3->visible);   /* (35 m: past the default 30) */
         /* the line once a second while any World root exists: how many, how many shown, why the others are not */
         CHECK(world_lines == 1 && !strcmp(world_said, "mods: world: 4 roots, 2 visible; hidden: 1 behind, 0 off screen, 1 far, "
-                                                      "0 gone, 0 no view (the view: the test's)"));
+                                                      "0 gone, 0 no view, 0 occluded (the view: the test's)"));
         const uint64_t layout = s->layout;
         CHECK(frame() == s);   /* (nothing moved: no new snapshot) */
         CHECK(world_lines == 1);   /* (not again within the second) */
@@ -573,18 +573,55 @@ int main(void) {
         const MkwVkUiSnapshot *t3 = frame();
         CHECK(t3 != t2 && !world_of(t3, 1)->visible && t3->layout == layout);
         CHECK(world_lines == 2 && !strcmp(world_said, "mods: world: 4 roots, 1 visible; hidden: 1 behind, 0 off screen, 1 far, "
-                                                      "1 gone, 0 no view (the view: the test's)"));
+                                                      "1 gone, 0 no view, 0 occluded (the view: the test's)"));
         view_on = 0;   /* no gameplay view: all hidden */
         now_ns = 2000000000LL;
         const MkwVkUiSnapshot *t4 = frame();
         CHECK(!world_of(t4, 0)->visible && t4->layout == layout);
         CHECK(world_lines == 3 && !strcmp(world_said, "mods: world: 4 roots, 0 visible; hidden: 0 behind, 0 off screen, 0 far, "
-                                                      "1 gone, 3 no view (the view: none in the test)"));
+                                                      "1 gone, 3 no view, 0 occluded (the view: none in the test)"));
         view_on = 1;
         /* a fade: 27 m of 30 with the default fade (a fifth, 6 m) is half shown */
         CHECK(commit(g, "[[\"set\",1,{\"at\":{\"x\":0,\"y\":0,\"z\":-27}}]]"));
         const MkwVkUiSnapshot *t5 = frame();
         CHECK(t5->layout != layout && fabsf(world_of(t5, 0)->alpha - 0.5f) < 1e-4f);
+        /* occlude: "hide" when not given; a World's prop ("hide", "fade", "none", or true and false as the spec writes it) or
+           its mount's opts, over the prop; anything else refused */
+        CHECK(world_of(t5, 0)->occlude == MKWVK_UI_OCCLUDE_HIDE && world_of(t5, 2)->occlude == MKWVK_UI_OCCLUDE_HIDE);
+        CHECK(commit(g, "[[\"set\",3,{\"occlude\":\"fade\"}]]"));
+        CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_FADE);
+        CHECK(commit(g, "[[\"set\",3,{\"occlude\":false}]]"));
+        CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_NONE);
+        CHECK(commit(g, "[[\"set\",3,{\"occlude\":true}]]"));
+        CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_HIDE);
+        CHECK(refused(g, "[[\"set\",3,{\"occlude\":\"sometimes\"}]]"));
+        CHECK(refused(g, "[[\"create\",8,\"Text\",{\"occlude\":\"none\"}]]"));   /* (a World's alone) */
+        CHECK(commit(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":\"none\"}]]"));
+        CHECK(world_of(frame(), 3)->occlude == MKWVK_UI_OCCLUDE_NONE);   /* (mounted again: the last of the four) */
+        CHECK(refused(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":3}]]"));
+        /* the renderer's OCCLUDED event (a root's point behind the scene's depth): the host's own, counted in the line as
+           placed but occluded, never the mod's; out again, it is visible again */
+        modrt_ui_set_event_sink(g, sink, NULL);
+        ngot = 0;
+        const uint32_t sg = serial_of(frame(), "g");   /* (the newest snapshot: t5 is freed by now) */
+        memset(&e, 0, sizeof e);
+        e.mod = sg, e.node = 1, e.kind = MKWVK_UI_EVENT_OCCLUDED, e.value_kind = MKWVK_UI_VALUE_BOOL, e.a = 1;
+        modui_host_post(&e);
+        now_ns = 3000000000LL;
+        modui_frame_begin();
+        frame();
+        CHECK(ngot == 0 && !strcmp(modui_event_name(MKWVK_UI_EVENT_OCCLUDED), "occluded"));
+        CHECK(world_lines == 4 && !strcmp(world_said, "mods: world: 4 roots, 0 visible; hidden: 1 behind, 0 off screen, 1 far, "
+                                                      "1 gone, 0 no view, 1 occluded (the view: the test's)"));
+        e.a = 0;
+        modui_host_post(&e);
+        now_ns = 4000000000LL;
+        modui_frame_begin();
+        frame();
+        CHECK(ngot == 0 && world_lines == 5 &&
+              !strcmp(world_said, "mods: world: 4 roots, 1 visible; hidden: 1 behind, 0 off screen, 1 far, 1 gone, 0 no view, "
+                                  "0 occluded (the view: the test's)"));
+        modrt_ui_set_event_sink(g, NULL, NULL);
         /* a World is display only: no child that is a surface; a World root has no focus (it is no window) */
         CHECK(refused(g, "[[\"create\",7,\"Window\",{\"id\":\"x\"}],[\"insert\",1,7,0]]"));
         CHECK(!modui_window_open(g));

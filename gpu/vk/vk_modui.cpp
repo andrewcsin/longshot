@@ -18,6 +18,7 @@
 // A mod never gets ImGui, a Vulkan handle, a font atlas or a pixel: it gets events.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,8 @@
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
 #include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
 #include "modui_layout.h"
+#include "vk_world_depth.h"   // (World roots tested against the scene's depth)
+#include "world_depth.h"
 
 namespace mkwvk {
 HWND app_window();   // (vk_main.cpp: the windows' places for its thread, WM_APP + 13)
@@ -104,6 +107,27 @@ std::vector<int64_t> rects_told;       // (the windows' places last told to the 
 bool settings_focused = false;         // (the focusables are the settings page's, drawn focused: modui_settings_input)
 float drawn_scale = 1;                 // (pixels per virtual px, as last drawn)
 
+// ---- World roots behind the scene (vk_world_depth.h: the scene's depth at each root's point, a frame or more late) ----
+
+struct Occlusion {
+    float share = 1.0f;     // (of its point's taps the scene does not hide, as the last copy read said)
+    float factor = 0.0f;    // (what its alpha is scaled by as drawn: easing towards its mode's target, world_depth::ease; a
+                            // root starts at 0 and fades in, so one behind a wall never flashes before its first copy is read)
+    bool known = false;     // (a copy has been read for it)
+    bool occluded = false;  // (as last told to the host: MKWVK_UI_EVENT_OCCLUDED)
+    uint64_t since = 0;     // (the present it was first tested at)
+    uint64_t seen = 0;      // (the present it was last tested at)
+};
+std::unordered_map<uint64_t, Occlusion> occlusion;   // (a World root's key)
+uint64_t occlusion_present = 0;
+// (a root with no copy read for this many presents is drawn as if shown: the frame has no gameplay upscale the test can find,
+// or the GPU is that far behind)
+constexpr uint64_t kOcclusionUnknown = 12;
+/// The share of a root's point to draw by: the copy's, or before the first, none while one may still come
+float occlusion_share(const Occlusion& o) {
+    return o.known ? o.share : occlusion_present - o.since > kOcclusionUnknown ? 1.0f : 0.0f;
+}
+
 // ---- events ----
 
 void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a = 0, double b = 0, const std::string* text = nullptr) {
@@ -114,6 +138,42 @@ void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a
     e.a = a, e.b = b;
     if (text) e.text = text->data(), e.text_len = (uint32_t)text->size();
     host->ui_post(&e);
+}
+
+/// Once a present (modui_tick): the World roots drawn that ask for the depth test handed to the recording (world_depth_publish:
+/// none, and nothing is copied), the newest copy the GPU has done read into their shares, and the host told each root that
+/// went behind the scene or came out (MKWVK_UI_EVENT_OCCLUDED, for its "mods: world:" line). Without a snapshot: none
+void occlusion_tick() {
+    occlusion_present++;
+    static std::vector<WorldAnchor> anchors;
+    anchors.clear();
+    if (snap)
+        for (uint32_t i = 0; i < snap->nsurfaces; i++) {
+            const MkwVkUiSurface& sf = snap->surfaces[i];
+            if (sf.kind != MKWVK_UI_SURFACE_WORLD || !sf.visible || sf.occlude == MKWVK_UI_OCCLUDE_NONE) continue;
+            const uint64_t k = key_of(sf.root);
+            anchors.push_back(WorldAnchor{k, sf.fx, sf.fy, sf.depth, sf.occlude});
+            Occlusion& o = occlusion[k];
+            if (!o.seen) o.since = occlusion_present;
+            o.seen = occlusion_present;
+        }
+    world_depth_publish(anchors);
+    if (occlusion.empty()) return;
+    static std::vector<std::pair<uint64_t, float>> got;
+    if (world_depth_collect(got))
+        for (const auto& [k, share] : got)
+            if (const auto it = occlusion.find(k); it != occlusion.end()) it->second.share = share, it->second.known = true;
+    for (auto it = occlusion.begin(); it != occlusion.end();) {
+        Occlusion& o = it->second;
+        if (o.seen != occlusion_present) {   // (not tested now: hidden by the host, unmounted, its occlude "none")
+            if (o.occluded && snap) post(it->first, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_VALUE_BOOL, 0);
+            it = occlusion.erase(it);
+            continue;
+        }
+        const bool now = o.known && world_depth::occluded(o.share);
+        if (now != o.occluded) o.occluded = now, post(it->first, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_VALUE_BOOL, now ? 1 : 0);
+        ++it;
+    }
 }
 bool wants(uint64_t key, uint32_t want) {
     const int n = node_of(key);
@@ -855,10 +915,12 @@ void modui_tick() {
         }
         drawn.clear();
         post_rects(false);   // (no window for the window's thread to hand a click to; the mouse goes back with captures)
+        if (!occlusion.empty()) occlusion.clear(), world_depth_publish({});   // (nothing tested from now on)
         return;
     }
     // (a snapshot of moved World points only has the last one's trees: the same nodes at the same indexes)
     if (snap->layout != snap_serial) snap_serial = snap->layout, adopt();
+    occlusion_tick();   // (the World roots' depth test: what to copy at the next upscale, what the last copy said)
     if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) focus_window("");
     const bool menu_open = menu_is_open();
     post_rects(menu_open);
@@ -1077,14 +1139,28 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                              [](int a, int b) { return snap->surfaces[a].depth > snap->surfaces[b].depth; });
             const Rect pic = modui::picture_rect(c.w, c.h, host && host->aspect_ratio ? host->aspect_ratio() : 0.0f);
             const Rect whole{-scr.ox / scr.scale, -scr.oy / scr.scale, c.w / scr.scale, c.h / scr.scale};
+            // (behind the scene's depth: its mode's target, eased over the presents, vk_world_depth.h)
+            static auto last = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const float dt = std::min(0.25f, std::chrono::duration<float>(now - last).count());
+            last = now;
             for (int i : worlds) {
                 const MkwVkUiSurface& sf = snap->surfaces[i];
+                float occluded_by = 1.0f;
+                if (sf.occlude != MKWVK_UI_OCCLUDE_NONE)
+                    if (const auto it = occlusion.find(key_of(sf.root)); it != occlusion.end()) {
+                        Occlusion& o = it->second;
+                        o.factor = world_depth::ease(o.factor, world_depth::target((world_depth::Mode)sf.occlude,
+                                                                                    occlusion_share(o)), dt);
+                        occluded_by = o.factor;
+                    }
+                if (std::clamp(sf.alpha, 0.0f, 1.0f) * occluded_by < 0.004f) continue;   // (wholly behind the scene: not drawn)
                 float w = 0, h = 0;
                 lay.measure(sf.root, std::min(whole.w, 960.0f), -1, &w, &h);
                 lay.place(sf.root, modui::world_place(scr, pic, sf.fx, sf.fy, w, h), whole);
                 const int v0 = c.d->VtxBuffer.Size;
                 draw_node(d, sf.root, ui::kInk, true);
-                const float alpha = std::clamp(sf.alpha, 0.0f, 1.0f);
+                const float alpha = std::clamp(sf.alpha, 0.0f, 1.0f) * occluded_by;
                 if (alpha < 0.999f)
                     for (int v = v0; v < c.d->VtxBuffer.Size; v++) {
                         ImU32& col = c.d->VtxBuffer[v].col;

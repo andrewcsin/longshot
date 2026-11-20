@@ -83,6 +83,7 @@
 #include "xess_rules.h"
 #include "vk_menu.h"
 #include "vk_texture.h"
+#include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_actor_frag_spv.h"
@@ -946,7 +947,10 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
-    if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
+    // (and for the mods' World roots' depth test: temporal_world_depth)
+    if (!temporal_scene_format(color0->format) ||
+        (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted()))
+        return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
@@ -1738,6 +1742,21 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
 }  // namespace
 
 bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames_wanted() != 0; }
+
+void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, const Texture* out, uint32_t out_level) {
+    if (!world_depth_wanted() || !in || !out) return;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    // (the gameplay networks' formats, a picture larger than the input unless the network is a known one: as temporal_upscale)
+    if (!temporal_colour_pair(in->format, out->format) || (!known && (out->width >> out_level) <= in->width)) return;
+    note_output(out, out_level);   // (the scene sizes temporal_note_scene_draw takes follow from it, with no engine too)
+    const Camera& c = s.cam;
+    if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height || !c.depth ||
+        c.depth_gen != texture_destroy_generation())
+        return;
+    world_depth_record(cmd, c.depth->image, c.depth->format, c.depth->aspect, c.depth->samples, c.depth->width,
+                       c.depth->height, c.width, c.height, c.projection);
+}
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {

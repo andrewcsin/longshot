@@ -68,8 +68,9 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `input.read`, `input.write` (turbo-remap),
   `camera.write` (photo-mode), `actors.read` (enemy-hud), `actors.write` (pack-heal, spin-lift), the UI's, and the network's
   `net:<origin>` (echo-client), `net:*` and `net.lan`.
-- **Labels depth-tested in the world.** enemy-names puts a `World` label over each enemy, drawn over the picture: one
-  hidden behind a wall (the spec's 10.2 `occlude`) waits for the world layer.
+- **Labels drawn inside the world.** enemy-names puts a `World` label over each enemy, drawn over the picture and hidden
+  when its point is behind the scene (`occlude`, [World](ui.md#world-labels-over-the-world)); one cut by a wall's edge,
+  drawn in the scene itself, waits for the world layer.
 - **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet
   ([Camera](camera.md#pausing-the-game-and-hiding-the-hud)).
 - **The player's own bindings for an action.** An action's key is its keybind setting's default until the settings

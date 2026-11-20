@@ -48,7 +48,7 @@ enum {
     P_WIDTH, P_HEIGHT, P_GROW, P_GAP, P_PADDING, P_ALIGN, P_JUSTIFY, P_WRAP, P_COLUMNS, P_COLOR, P_SIZE, P_WEIGHT, P_OUTLINE,
     P_TITLE, P_LABEL, P_HELP, P_PLACEHOLDER, P_VALUE, P_MIN, P_MAX, P_STEP, P_UNIT, P_OPTIONS, P_SELECTED, P_MAX_LENGTH,
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
-    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE,
+    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
     P_COUNT
 };
@@ -60,6 +60,8 @@ static const char *const action_names[] = {"confirm", "back", "updown", "leftrig
 static const char *const region_names[] = {"top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom",
                                            "bottom-right", NULL};
 static const char *const anchor_names[] = {"start", "center", "end", NULL};   /* (+1: MKWVK_UI_ALIGN_START..END) */
+/* (MKWVK_UI_OCCLUDE_*; true is "hide" and false "none", as the spec's 10.2 writes it: occlude) */
+static const char *const occlude_names[] = {"hide", "fade", "none", NULL};
 
 typedef struct {
     const char *name;
@@ -114,6 +116,7 @@ static const Prop props_table[P_COUNT] = {
     [P_OFFSET] = {"offset", K_VEC, -1, -100, 100, NULL, E(WORLD)},
     [P_MAX_DISTANCE] = {"maxDistance", K_NUM, -1, 0.5, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_FADE] = {"fade", K_NUM, -1, 0, MODUI_WORLD_FAR, NULL, E(WORLD)},
+    [P_OCCLUDE] = {"occlude", K_ENUM, -1, 0, 0, occlude_names, E(WORLD)},
     [P_ON_PRESS] = {"onPress", K_EVENT, -1, MKWVK_UI_WANT_PRESS, 0, NULL, E(BUTTON) | E(LIST)},
     [P_ON_CHANGE] = {"onChange", K_EVENT, -1, MKWVK_UI_WANT_CHANGE, 0, NULL,
                      E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST) | E(TABS)},
@@ -153,6 +156,7 @@ typedef struct UiProps {
     WorldAt at;               /* World (P_AT) */
     double offset[3];         /* World (P_OFFSET): metres added to at */
     float max_distance, fade; /* World (P_MAX_DISTANCE, P_FADE): metres */
+    uint8_t occlude;          /* World (P_OCCLUDE): MKWVK_UI_OCCLUDE_* */
 } UiProps;
 
 /* ---- a mod's arena ---- */
@@ -187,12 +191,14 @@ typedef struct UiMount {
     uint64_t order;           /* when it was mounted: a mod's surfaces in that order */
     uint64_t opened;
     /* World: its opts (over the World element's props), and where it was this frame (world_resolve) */
-    uint8_t has_at, has_offset, has_max, has_fade;
+    uint8_t has_at, has_offset, has_max, has_fade, has_occlude;
     WorldAt at;
     double offset[3];
     float max_distance, fade;
+    uint8_t occlude;          /* (MKWVK_UI_OCCLUDE_*) */
     float fx, fy, depth, alpha;
     uint8_t visible;
+    uint8_t occluded;         /* (the renderer says its point is behind the scene's depth: MKWVK_UI_EVENT_OCCLUDED) */
 } UiMount;
 
 #define HASH_SIZE 16384       /* (twice the nodes a batch can hold at once: the live ones and as many created after removals) */
@@ -443,6 +449,7 @@ static void clear_prop(UiProps *p, int k) {
     case P_OFFSET: memset(p->offset, 0, sizeof p->offset); break;
     case P_MAX_DISTANCE: p->max_distance = 0; break;
     case P_FADE: p->fade = 0; break;
+    case P_OCCLUDE: p->occlude = 0; break;
     default:
         if (d->kind == K_EVENT) n->events &= ~(uint32_t)d->lo;
         break;
@@ -558,6 +565,10 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         if (!set_str(p, d->str, v->str, strlen(v->str))) return refuse(b, "out of memory");
         break;
     case K_ENUM: {
+        if (k == P_OCCLUDE && (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE)) {   /* (occlude, occlude={false}) */
+            p->occlude = v->type == MOD_JSON_TRUE ? MKWVK_UI_OCCLUDE_HIDE : MKWVK_UI_OCCLUDE_NONE;
+            break;
+        }
         const int e = enum_of(v, d->names);
         if (e < 0) {
             char list[160] = "";
@@ -573,6 +584,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_ACTION: n->prompt = (uint8_t)e; break;
         case P_REGION: p->region = (uint8_t)e; break;
         case P_ANCHOR: p->anchor = (uint8_t)(e + 1); break;
+        case P_OCCLUDE: p->occlude = (uint8_t)e; break;
         }
         break;
     }
@@ -1134,6 +1146,10 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
             else if (surface == SURF_WORLD && !strcmp(k, "fade") && v->type == MOD_JSON_NUMBER && v->num >= 0 &&
                      v->num <= MODUI_WORLD_FAR)
                 want.fade = (float)v->num, want.has_fade = 1;
+            else if (surface == SURF_WORLD && !strcmp(k, "occlude") && (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE))
+                want.occlude = v->type == MOD_JSON_TRUE ? MKWVK_UI_OCCLUDE_HIDE : MKWVK_UI_OCCLUDE_NONE, want.has_occlude = 1;
+            else if (surface == SURF_WORLD && !strcmp(k, "occlude") && enum_of(v, occlude_names) >= 0)
+                want.occlude = (uint8_t)enum_of(v, occlude_names), want.has_occlude = 1;
             else
                 return refuse(b, "\"%s\"'s opts take no \"%.40s\" of that value (docs/modding/ui-channel.md, Surfaces)", sname, k);
         }
@@ -1377,7 +1393,8 @@ void modui_mod_gone(ModRt *m) {
 }
 
 const char *modui_event_name(int kind) {
-    static const char *const names[MKWVK_UI_EVENT_COUNT] = {"", "press", "change", "submit", "focus", "blur", "close", "layout"};
+    static const char *const names[MKWVK_UI_EVENT_COUNT] = {"", "press", "change", "submit", "focus", "blur", "close", "layout",
+                                                            "occluded"};
     return kind > 0 && kind < MKWVK_UI_EVENT_COUNT ? names[kind] : "";
 }
 
@@ -1443,6 +1460,11 @@ void modui_frame_begin(void) {
         int32_t node = u ? find(u, taken[i].e.node) : -1;
         while (node >= 0 && u->nodes[node].parent >= 0) node = u->nodes[node].parent;   /* (its tree's root) */
         UiMount *mt = node >= 0 && u->nodes[node].mount >= 0 ? &u->mounts[u->nodes[node].mount] : NULL;
+        if (taken[i].e.kind == MKWVK_UI_EVENT_OCCLUDED) {   /* (the host's own: a World root behind the scene, or out) */
+            if (mt && mt->surface == SURF_WORLD) mt->occluded = taken[i].e.a != 0;
+            taken[i].e.kind = 0;   /* (never the mod's) */
+            continue;
+        }
         if (!mt || mt->surface != SURF_WINDOW) continue;
         if (taken[i].e.kind == MKWVK_UI_EVENT_CLOSE) {
             if (mt->closed) taken[i].e.kind = 0;   /* (closed already: one notice) */
@@ -1663,6 +1685,9 @@ static void surfaces_of(Build *bd, int kind) {
             if (kind == SURF_WORLD) {
                 s.fx = mt->fx, s.fy = mt->fy, s.depth = mt->depth, s.alpha = mt->alpha;
                 s.visible = mt->visible;
+                const int world_el = u->nodes[mt->node].type == MKWVK_UI_WORLD && p;
+                s.occlude = mt->has_occlude ? mt->occlude
+                          : world_el && (p->has >> P_OCCLUDE & 1) ? p->occlude : MKWVK_UI_OCCLUDE_HIDE;
             }
             if (kind == SURF_WINDOW) {
                 const char *title = mt->title ? mt->title : p && p->s[S_TITLE] ? p->s[S_TITLE] : "";
@@ -1687,13 +1712,14 @@ static void surfaces_of(Build *bd, int kind) {
 
    While any World root exists, a line once a second says how many there are, how many are shown, and why the others are
    not (the first reason of each: its actor gone, no gameplay view, behind the camera, off the picture, too far or faded
-   out): what a run where labels do not appear needs to say where they went */
+   out, or placed but behind the scene's depth as the renderer last said: MKWVK_UI_EVENT_OCCLUDED, a frame or more late,
+   whether its occlude hides it or only dims it): what a run where labels do not appear needs to say where they went */
 #define WORLD_LOG_NS 1000000000LL
 static int world_resolve(void) {
     static const double zero[3] = {0, 0, 0};
     static int64_t log_next;
     int changed = 0;
-    int roots = 0, shown = 0, behind = 0, off = 0, distant = 0, gone = 0, no_view = 0;
+    int roots = 0, shown = 0, behind = 0, off = 0, distant = 0, gone = 0, no_view = 0, occluded = 0;
     for (int r = 0; r < modrt_nrunning; r++) {
         ModRt *m = modrt_running[r];
         ModUi *u = m->ui;
@@ -1727,8 +1753,9 @@ static int world_resolve(void) {
                     fx = (float)pr.fx, fy = (float)pr.fy, depth = (float)pr.depth;
                     alpha = fade > 0 ? (float)fmin(1.0, (far - pr.distance) / fade) : 1.0f;
                     vis = alpha > 0.004f;
-                    if (vis) shown++;
-                    else distant++;   /* (faded out: at its maxDistance) */
+                    if (!vis) distant++;   /* (faded out: at its maxDistance) */
+                    else if (mt->occluded) occluded++;   /* (placed, and the renderer said its point is behind the scene) */
+                    else shown++;
                 }
             }
             if (!vis) fx = fy = depth = alpha = 0;
@@ -1744,7 +1771,7 @@ static int world_resolve(void) {
             log_next = now + WORLD_LOG_NS;
             if (!log_next) log_next = 1;   /* (0 is "never said") */
             hos_log_at(MODRT_LOG_INFO, "mods: world: %d roots, %d visible; hidden: %d behind, %d off screen, %d far, %d gone, "
-                       "%d no view (the view: %s)", roots, shown, behind, off, distant, gone, no_view,
+                       "%d no view, %d occluded (the view: %s)", roots, shown, behind, off, distant, gone, no_view, occluded,
                        roots > gone ? modrt_camera_view_said() : "not needed: every actor is gone");
         }
     } else log_next = 0;   /* (the next World root is said at once) */

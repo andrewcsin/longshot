@@ -35,6 +35,9 @@ const WEIGHT = ["regular", "bold"];
 const ACTION = ["confirm", "back", "updown", "leftright", "tabs", "key"];
 const REGION = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 const ANCHOR = ["start", "center", "end"];
+const OCCLUDE = ["hide", "fade", "none"];   // (host/modapi/ui.c occlude_names; true is "hide", false "none")
+/** A World's occlude as the host takes it: "hide", "fade" or "none" */
+const occludeOf = (v) => (v === true || v === undefined || v === null ? "hide" : v === false ? "none" : v);
 const COLORS = ["accent", "muted", "danger", "ink"];
 const SIZES = ["small", "body", "large", "title"];
 
@@ -80,6 +83,7 @@ const P = {
   offset: ["vec", -100, 100, set("World")],
   maxDistance: ["num", 0.5, WORLD_FAR, set("World")],
   fade: ["num", 0, WORLD_FAR, set("World")],
+  occlude: ["enum", 0, OCCLUDE, set("World")],
   onPress: ["event", 0, 0, set("Button", "List")],
   onChange: ["event", 0, 0, set("Toggle", "Choice", "Slider", "TextInput", "Keybind", "List", "Tabs")],
   onSubmit: ["event", 0, 0, set("TextInput")],
@@ -143,6 +147,8 @@ function checkProp(type, name, v) {
         `${type}'s "id" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'`);
       break;
     case "enum":
+      if (name === "occlude" && typeof v === "boolean")   // (occlude, occlude={false}: "hide" and "none")
+        break;
       refuseIf(!hi.includes(v), `${type}'s "${name}" is one of ${hi.map((x) => JSON.stringify(x)).join(", ")}`);
       break;
     case "color":
@@ -480,7 +486,7 @@ export class FakeUi {
           || (k === "name" && typeof v === "string" && NAME.test(v))))
         || (sname === "world" && ((k === "at" && isAt(v)) || (k === "offset" && isVec(v, -100, 100))
           || (k === "maxDistance" && isNum(v) && v >= 0.5 && v <= WORLD_FAR) || (k === "fade" && isNum(v) && v >= 0
-          && v <= WORLD_FAR)));
+          && v <= WORLD_FAR) || (k === "occlude" && (typeof v === "boolean" || OCCLUDE.includes(v)))));
       refuseIf(!ok, `"${sname}"'s opts take no "${k.slice(0, 40)}" of that value (docs/modding/ui-channel.md, Surfaces)`);
       want.opts[k] = v;
     }
@@ -579,7 +585,7 @@ export class FakeUi {
 
   /**
    * The World roots, in the order mounted, each placed as the game's host places it this frame (host/modapi/ui.c
-   * world_resolve): {root, at, offset, maxDistance, fade, visible, x, y (the 1920x1080 virtual space), fx, fy (fractions
+   * world_resolve): {root, at, offset, maxDistance, fade, occlude ("hide", "fade", "none"), occluded, visible, x, y (the 1920x1080 virtual space), fx, fy (fractions
    * of the picture), depth, distance, alpha}. Hidden (visible false) behind the camera, off the picture, beyond
    * maxDistance, its actor gone, or with no camera. The fake game gives the camera and the actors (this._world).
    */
@@ -590,8 +596,11 @@ export class FakeUi {
       const at = m.opts.at ?? el.at ?? null, offset = m.opts.offset ?? el.offset ?? { x: 0, y: 0, z: 0 };
       const far = m.opts.maxDistance ?? el.maxDistance ?? WORLD_DISTANCE;
       const fade = m.opts.fade ?? el.fade ?? far * WORLD_FADE_SHARE;
-      const out = { root: this.node(m.node), at, offset, maxDistance: far, fade, visible: false, x: 0, y: 0, fx: 0, fy: 0,
-        depth: 0, distance: 0, alpha: 0 };
+      // (occlude: as the host sends it to the renderer. The fake game draws no scene, so nothing is behind one: occluded
+      // stays false, as the game's own is until the renderer's first depth copy is read)
+      const occlude = occludeOf(m.opts.occlude ?? el.occlude);
+      const out = { root: this.node(m.node), at, offset, maxDistance: far, fade, occlude, occluded: false, visible: false,
+        x: 0, y: 0, fx: 0, fy: 0, depth: 0, distance: 0, alpha: 0 };
       const w = this._world;
       const base = !at || !w ? null : at.actor ? w.actorPosition(at.actor.id, at.actor.generation) : at;
       const pr = base ? w.project({ x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z }) : null;

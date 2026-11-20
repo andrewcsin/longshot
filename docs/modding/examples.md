@@ -1,6 +1,6 @@
 # Example mods
 
-Thirteen example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Twenty example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../dev/reference/items.md)).
@@ -12,7 +12,7 @@ rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` 
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
 save-tally, rupee-rain, item-tracker, check-gift, seven-rupee, turbo-remap, photo-mode, damage-tuner, enemy-hud,
-enemy-names, minimap and sepia-photo are plain JavaScript (each a mod with no build), link-hud is TSX
+enemy-names, map-journal, minimap and sepia-photo are plain JavaScript (each a mod with no build), link-hud is TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
 JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
 
@@ -35,6 +35,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
 | [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes, each a `Store` (`global`, `profile`, `save` of `longshot/storage`): per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration by `dataVersion` when the mod starts and at `save.loaded`, and a newer version's data refused (`NewerDataError`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
+| [map-journal](../../modapi/examples/map-journal) | [The game's moments](game-events.md): `mapLoading` and `mapLoaded` (the map left, a load's time), `saveWriting` (the maps since the last save), `flagChanged` on two flags named one listener each (a name the build lacks refused at `on()`), and the `textShown` filter where the build has it (not yet) and the optional `state.write` is granted; tests with `setState({ mode: "loading" })`, `enterMap`, `saveGame`, `setFlag` and `showText` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/map-journal` |
 | [item-tracker](../../modapi/examples/item-tracker) | `checked` and `granted` of `longshot/items`, two events for two things (a chest opened, and its item), the game's own names and reasons, `held()` asked once, and a fallback per event with `has()` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/item-tracker` |
 | [check-gift](../../modapi/examples/check-gift) | A multiworld client's core: `grant(item, { key })` with a key that makes a grant once only, its queue (given in play only, one a frame), `granted` naming the mod and the key, and a save loaded before the game saved giving the grant again | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/check-gift` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | [Mods together](mods-together.md): a library with `"exports"` and an event, a mod that imports it (`import { count } from "mod:local/example-lib"`, a Promise answered at the serial phase) and hears the event, the library's published `dist/mod.d.ts`, `ModCallError` when the library has stopped; tests with `game.addMod` and `game.fakeMod`; and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
@@ -77,6 +78,8 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
 - **Labels drawn inside the world.** enemy-names puts a `World` label over each enemy, drawn over the picture and hidden
   when its point is behind the scene (`occlude`, [World](ui.md#world-labels-over-the-world)); one cut by a wall's edge,
   drawn in the scene itself, waits for the world layer.
+- **Changing a message box's text.** map-journal's `textShown` filter runs only in the fake game: the game's point where
+  a message box takes its text is not found yet ([what is missing](../dev/reference/game-events.md#textshown)).
 - **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet
   ([Camera](camera.md#pausing-the-game-and-hiding-the-hud)).
 - **The player's own bindings for an action.** An action's key is its keybind setting's default until the settings

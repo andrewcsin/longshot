@@ -6,6 +6,7 @@ with a text while the host's scan state was not "none" (0), and on a host with n
 non-Windows build): the count never ended, the render thread spun at the menu's first open and the game stopped presenting.
 This check compiles the function from the source with a stub host, for every scan state the host can report, and runs the menu's
 loop with a bound: it must end within the two lines the function documents (0 the longest, 1 the one now).
+Also cover a host with no scan callback and check that measuring hints preserves live status for states 0 through 7.
 
     python -I -B tests/test_nfc_scan_hint.py [--cxx g++]
 """

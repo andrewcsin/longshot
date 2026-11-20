@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "f4e9c9d24276bded4f19ea55abe8ba6e355f128b0ccee2352c32d24dc082e5bb",
+ "schemaSha256": "780e7b68ddbb23f768b6ef759797acca3337ae83a1a7978a37362fcd17495fea",
  "version": "0.1",
  "modules": [
   {
@@ -48,6 +48,30 @@
   {
    "name": "longshot/items",
    "namespace": "items",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/settings",
+   "namespace": "settings",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/permissions",
+   "namespace": "permissions",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/dev",
+   "namespace": "dev",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/time",
+   "namespace": "time",
    "reserved": false,
    "js": false
   },
@@ -152,37 +176,83 @@
    "name": "state.read",
    "risk": "low",
    "told": "Can see what happens in your game",
-   "since": "0.1"
+   "since": "0.1",
+   "host": null
   },
   {
    "name": "storage",
    "risk": "low",
    "told": "Can keep its own data on this PC",
-   "since": "0.1"
+   "since": "0.1",
+   "host": null
   },
   {
    "name": "state.write",
    "risk": "medium",
    "told": "Can change your game and what gets saved",
-   "since": "0.1"
+   "since": "0.1",
+   "host": null
   },
   {
    "name": "items.read",
    "risk": "low",
    "told": "Can see the items you find and the places you take them from",
-   "since": "0.1"
+   "since": "0.1",
+   "host": null
   },
   {
    "name": "items.grant",
    "risk": "medium",
    "told": "Can give you items, and keeps a list of what it gave",
-   "since": "0.1"
+   "since": "0.1",
+   "host": null
+  },
+  {
+   "name": "ui.hud",
+   "risk": "low",
+   "told": "Can draw on your screen over the game",
+   "since": "0.1",
+   "host": "longshot/ui's mount() of a Hud (host/modapi/ui.c)"
+  },
+  {
+   "name": "ui.window",
+   "risk": "low",
+   "told": "Can open its own windows",
+   "since": "0.1",
+   "host": "longshot/ui's mount() of a Window (host/modapi/ui.c)"
+  },
+  {
+   "name": "ui.settings",
+   "risk": "low",
+   "told": "Can show its own page in the Mods tab",
+   "since": "0.1",
+   "host": "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
   }
  ],
  "features": [
   {
+   "name": "dev",
+   "kind": "namespace"
+  },
+  {
+   "name": "dev.enabled",
+   "kind": "function"
+  },
+  {
+   "name": "dev.keep",
+   "kind": "function"
+  },
+  {
+   "name": "dev.reloading",
+   "kind": "event"
+  },
+  {
    "name": "game",
    "kind": "namespace"
+  },
+  {
+   "name": "game.after",
+   "kind": "function"
   },
   {
    "name": "game.flags",
@@ -261,6 +331,22 @@
    "kind": "function"
   },
   {
+   "name": "permissions",
+   "kind": "namespace"
+  },
+  {
+   "name": "permissions.changed",
+   "kind": "event"
+  },
+  {
+   "name": "permissions.has",
+   "kind": "function"
+  },
+  {
+   "name": "permissions.request",
+   "kind": "function"
+  },
+  {
    "name": "player",
    "kind": "namespace"
   },
@@ -295,6 +381,22 @@
   {
    "name": "player.state.velocity",
    "kind": "field"
+  },
+  {
+   "name": "settings",
+   "kind": "namespace"
+  },
+  {
+   "name": "settings.changed",
+   "kind": "event"
+  },
+  {
+   "name": "settings.get",
+   "kind": "function"
+  },
+  {
+   "name": "settings.set",
+   "kind": "function"
   },
   {
    "name": "storage",
@@ -415,6 +517,18 @@
   {
    "name": "storage.save.usedBytes",
    "kind": "function"
+  },
+  {
+   "name": "time",
+   "kind": "namespace"
+  },
+  {
+   "name": "time.after",
+   "kind": "function"
+  },
+  {
+   "name": "time.every",
+   "kind": "function"
   }
  ],
  "units": [
@@ -447,6 +561,21 @@
    "values": [
     "child",
     "adult"
+   ]
+  },
+  {
+   "name": "SettingSource",
+   "values": [
+    "player",
+    "mod",
+    "save"
+   ]
+  },
+  {
+   "name": "ReloadReason",
+   "values": [
+    "files",
+    "request"
    ]
   },
   {
@@ -737,6 +866,61 @@
    ]
   },
   {
+   "name": "SettingChanged",
+   "options": false,
+   "fields": [
+    {
+     "name": "id",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "by",
+     "type": {
+      "kind": "enum",
+      "name": "SettingSource"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PermissionChanged",
+   "options": false,
+   "fields": [
+    {
+     "name": "permission",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "granted",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "Reloading",
+   "options": false,
+   "fields": [
+    {
+     "name": "reason",
+     "type": {
+      "kind": "enum",
+      "name": "ReloadReason"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "SubscribeOptions",
    "options": true,
    "fields": []
@@ -887,6 +1071,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -928,6 +1115,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -959,6 +1149,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -990,6 +1183,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1021,6 +1217,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1054,6 +1253,9 @@
       "kind": "record",
       "name": "GameState"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": "frame",
      "unknownName": null,
      "throws": [
@@ -1061,6 +1263,57 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "after",
+     "path": "game.after",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.after",
+     "params": [
+      {
+       "name": "seconds",
+       "type": {
+        "kind": "unit",
+        "name": "Seconds",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "fn",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "subscription"
+     },
+     "async": false,
+     "callback": 1,
+     "subscribes": true,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null
     }
@@ -1073,7 +1326,8 @@
      "phase": "acquire",
      "order": 0,
      "payload": "Frame",
-     "feature": "game.frame"
+     "feature": "game.frame",
+     "scope": "all"
     },
     {
      "name": "update",
@@ -1082,7 +1336,8 @@
      "phase": "acquire",
      "order": 2,
      "payload": "Frame",
-     "feature": "game.update"
+     "feature": "game.update",
+     "scope": "all"
     }
    ]
   },
@@ -1117,6 +1372,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": {
       "list": "flags",
@@ -1154,6 +1412,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1197,6 +1458,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": {
       "list": "flags",
@@ -1239,6 +1503,9 @@
        "name": "PlayerState"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": "frame",
      "unknownName": null,
      "throws": [
@@ -1273,6 +1540,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1328,6 +1598,9 @@
      "returns": {
       "kind": "value"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1362,6 +1635,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1404,6 +1680,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1437,6 +1716,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1463,6 +1745,9 @@
        "kind": "string"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1486,6 +1771,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1509,6 +1797,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1541,6 +1832,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1586,6 +1880,9 @@
      "returns": {
       "kind": "value"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1620,6 +1917,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1662,6 +1962,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1695,6 +1998,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1721,6 +2027,9 @@
        "kind": "string"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1744,6 +2053,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1767,6 +2079,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1799,6 +2114,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1844,6 +2162,9 @@
      "returns": {
       "kind": "value"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1878,6 +2199,9 @@
      "returns": {
       "kind": "bool"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1920,6 +2244,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1953,6 +2280,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -1979,6 +2309,9 @@
        "kind": "string"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2002,6 +2335,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2025,6 +2361,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2057,6 +2396,9 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2083,6 +2425,9 @@
        "kind": "int"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2102,7 +2447,8 @@
      "phase": "acquire",
      "order": 1,
      "payload": "SaveLoaded",
-     "feature": "storage.save.loaded"
+     "feature": "storage.save.loaded",
+     "scope": "all"
     }
    ]
   },
@@ -2149,6 +2495,9 @@
       "kind": "enum",
       "name": "GrantState"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": {
       "list": "items",
@@ -2176,6 +2525,9 @@
      "returns": {
       "kind": "int"
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": null,
      "throws": [
@@ -2212,6 +2564,9 @@
        "kind": "int"
       }
      },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
      "cache": null,
      "unknownName": {
       "list": "items",
@@ -2235,7 +2590,8 @@
      "phase": "acquire",
      "order": 3,
      "payload": "ItemCheckedEvent",
-     "feature": "items.checked"
+     "feature": "items.checked",
+     "scope": "all"
     },
     {
      "name": "granted",
@@ -2244,9 +2600,415 @@
      "phase": "acquire",
      "order": 4,
      "payload": "ItemGrantedEvent",
-     "feature": "items.granted"
+     "feature": "items.granted",
+     "scope": "all"
     }
    ]
+  },
+  {
+   "name": "settings",
+   "module": "longshot/settings",
+   "parent": null,
+   "member": "settings",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "settings.get",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "settings.get",
+     "params": [
+      {
+       "name": "id",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "settings",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "set",
+     "path": "settings.set",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "settings.set",
+     "params": [
+      {
+       "name": "id",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "settings",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "QuotaError",
+      "NewerDataError"
+     ],
+     "interface": null
+    }
+   ],
+   "events": [
+    {
+     "name": "changed",
+     "path": "settings.changed",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 5,
+     "payload": "SettingChanged",
+     "feature": "settings.changed",
+     "scope": "mod"
+    }
+   ]
+  },
+  {
+   "name": "permissions",
+   "module": "longshot/permissions",
+   "parent": null,
+   "member": "permissions",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "has",
+     "path": "permissions.has",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "permissions.has",
+     "params": [
+      {
+       "name": "permission",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "request",
+     "path": "permissions.request",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "permissions.request",
+     "params": [
+      {
+       "name": "permission",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
+     ],
+     "interface": null
+    }
+   ],
+   "events": [
+    {
+     "name": "changed",
+     "path": "permissions.changed",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 6,
+     "payload": "PermissionChanged",
+     "feature": "permissions.changed",
+     "scope": "mod"
+    }
+   ]
+  },
+  {
+   "name": "dev",
+   "module": "longshot/dev",
+   "parent": null,
+   "member": "dev",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "keep",
+     "path": "dev.keep",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "dev.keep",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "init",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": false,
+     "callback": 1,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "enabled",
+     "path": "dev.enabled",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "dev.enabled",
+     "params": [],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
+     ],
+     "interface": null
+    }
+   ],
+   "events": [
+    {
+     "name": "reloading",
+     "path": "dev.reloading",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 7,
+     "payload": "Reloading",
+     "feature": "dev.reloading",
+     "scope": "mod"
+    }
+   ]
+  },
+  {
+   "name": "time",
+   "module": "longshot/time",
+   "parent": null,
+   "member": "time",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "after",
+     "path": "time.after",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "time.after",
+     "params": [
+      {
+       "name": "seconds",
+       "type": {
+        "kind": "unit",
+        "name": "Seconds",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "fn",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "subscription"
+     },
+     "async": false,
+     "callback": 1,
+     "subscribes": true,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "every",
+     "path": "time.every",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "time.every",
+     "params": [
+      {
+       "name": "seconds",
+       "type": {
+        "kind": "unit",
+        "name": "Seconds",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "fn",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "subscription"
+     },
+     "async": false,
+     "callback": 1,
+     "subscribes": true,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null
+    }
+   ],
+   "events": []
   }
  ],
  "writes": {

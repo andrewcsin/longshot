@@ -128,6 +128,51 @@ fields = [
   { name = "slot", type = "int?", doc = "The slot's number, from 0, or null: a new game not saved yet, or the title screen." },
 ]
 
+[[enum]]
+name = "SettingSource"
+since = "0.1"
+doc = "Who changed a setting, as `settings.changed` says."
+values = [
+  { name = "player", doc = "The player, in the mod's page of the Mods tab (or the launcher, while the game ran)." },
+  { name = "mod", doc = "The mod itself, with `settings.set` (or a SettingsPage's useSetting)." },
+  { name = "save", doc = "A setting of scope `save` took a save's value: a slot was loaded, or the game went back to the title screen." },
+]
+
+[[record]]
+name = "SettingChanged"
+since = "0.1"
+doc = "What `settings.changed` carries: which of the mod's settings changed, and who changed it. `settings.get` reads the value."
+fields = [
+  { name = "id", type = "string", doc = "The setting's id, as mod.json declares it." },
+  { name = "by", type = "SettingSource", doc = "Who changed it." },
+]
+
+[[record]]
+name = "PermissionChanged"
+since = "0.1"
+doc = "What `permissions.changed` carries: a permission of the mod's the player granted or took back."
+fields = [
+  { name = "permission", type = "string", doc = "The permission, as the manifest names it." },
+  { name = "granted", type = "bool", doc = "Whether the mod holds it now." },
+]
+
+[[enum]]
+name = "ReloadReason"
+since = "0.1"
+doc = "Why a mod is reloaded (spec 7.6)."
+values = [
+  { name = "files", doc = "A file in its folder changed, with dev mode on (HOS_MODS_DEV=1)." },
+  { name = "request", doc = "Someone asked for it: the dev overlay's reload key, or a tool." },
+]
+
+[[record]]
+name = "Reloading"
+since = "0.1"
+doc = "What `dev.reloading` carries: why the mod is about to be reloaded."
+fields = [
+  { name = "reason", type = "ReloadReason", doc = "Why." },
+]
+
 [[record]]
 name = "SubscribeOptions"
 since = "0.1"

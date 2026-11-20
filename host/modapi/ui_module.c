@@ -11,6 +11,39 @@
 #include "ui.h"
 #include "ui_js.h"
 
+/* native.settings.onChange(fn): fn subscribed to longshot/settings' changed (data[0], the event's object), its payload
+   { id, by }; the Subscription is the mod's, ended with it */
+static JSValue settings_on_change(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                                  JSValueConst *data) {
+    (void)this_val, (void)magic;
+    JSValue on = JS_GetPropertyStr(cx, data[0], "on");
+    if (JS_IsException(on)) return on;
+    JSValue r = JS_Call(cx, on, data[0], argc > 0 ? 1 : 0, argv);
+    JS_FreeValue(cx, on);
+    return r;
+}
+
+/* native.settings: longshot/settings' get and set, and onChange over its changed event (useSetting's) */
+static int define_settings(ModRt *m, JSValueConst native) {
+    JSContext *cx = m->cx;
+    JSValueConst ns = m->ns[lsapi_modules[LSAPI_MODULE_LONGSHOT_SETTINGS].ns];
+    JSValue s = JS_NewObjectProto(cx, JS_NULL);
+    if (JS_IsException(s)) return 0;
+    JSValue changed = JS_GetPropertyStr(cx, ns, "changed");
+    JSValue on_change = JS_IsException(changed) ? JS_EXCEPTION
+                                                : JS_NewCFunctionData(cx, settings_on_change, 1, 0, 1, &changed);
+    JS_FreeValue(cx, changed);
+    /* (each define takes its value, also when it fails: onChange first, so nothing is left unfreed) */
+    const int ok = !JS_IsException(on_change) &&
+                   JS_DefinePropertyValueStr(cx, s, "onChange", on_change, JS_PROP_ENUMERABLE) >= 0 &&
+                   JS_DefinePropertyValueStr(cx, s, "get", JS_GetPropertyStr(cx, ns, "get"), JS_PROP_ENUMERABLE) >= 0 &&
+                   JS_DefinePropertyValueStr(cx, s, "set", JS_GetPropertyStr(cx, ns, "set"), JS_PROP_ENUMERABLE) >= 0 &&
+                   JS_FreezeObject(cx, s) >= 0 &&
+                   JS_DefinePropertyValueStr(cx, native, "settings", JS_DupValue(cx, s), JS_PROP_ENUMERABLE) >= 0;
+    JS_FreeValue(cx, s);
+    return ok;
+}
+
 JSValue modrt_js_module(ModRt *m, const char *name) {
     JSContext *cx = m->cx;
     if (JS_IsUndefined(m->js_modules)) {
@@ -21,7 +54,10 @@ JSValue modrt_js_module(ModRt *m, const char *name) {
            never a name a mod put on Object.prototype before its first import) */
         JSValue native = JS_NewObjectProto(cx, JS_NULL), api = JS_NewObject(cx), r = JS_EXCEPTION;
         const int ok = JS_IsFunction(cx, fn) && !JS_IsException(native) && !JS_IsException(api) &&
-                       modui_js_define(m, native) &&
+                       modui_js_define(m, native) && define_settings(m, native) &&
+                       JS_DefinePropertyValueStr(cx, api, "permissions",
+                                                 JS_DupValue(cx, m->ns[lsapi_modules[LSAPI_MODULE_LONGSHOT_PERMISSIONS].ns]),
+                                                 JS_PROP_ENUMERABLE) >= 0 &&
                        JS_DefinePropertyValueStr(cx, api, "game",
                                                  JS_DupValue(cx, m->ns[lsapi_modules[LSAPI_MODULE_LONGSHOT_GAME].ns]),
                                                  JS_PROP_ENUMERABLE) >= 0 &&

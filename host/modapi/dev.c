@@ -1,0 +1,352 @@
+/* Dev mode (Modding API spec 7.6, 13): the module "longshot/dev" (keep, enabled, reloading), the folders of script mods
+   watched for changes, hot reload, and what the dev overlay shows. HOS_MODS_DEV=1 turns it on (gpu/vk/switches.def); with
+   it off nothing here runs past one load of the switch, and no thread is made.
+
+   A reload, at the acquire phase after the frame's events (modrt_dev_frame, host/modapi/loader.c on_update): the mod gets
+   dev.reloading, the values it gave dev.keep are taken as JSON (a value that cannot be is logged and keeps its last copy),
+   and it is stopped for a reload: everything it made ends (subscriptions, callbacks, timers, its UI), its runtime is freed
+   at the reap, and the loader starts it again at the next frame, its entry module run afresh in a new interpreter, whose
+   dev.keep hands back those values. Storage and settings are on the disk and in memory, untouched. The log says
+   "script runtime: <id>: reloading (...)" and then "script runtime: started ...".
+
+   A folder mod is watched while it runs in dev mode (a package is not: it is unpacked once). One thread, "lsmod-dev",
+   walks each watched folder every half second (not node_modules, src, test or names starting with '.': the game loads
+   what is built) and keeps a hash of every file's path, size and time of writing; a change is reloaded once the folder has
+   been quiet for 300 ms, so an editor's or a build's several writes make one reload. */
+#include <windows.h>   /* (host/posix's on Linux: the thread, the folder walk) */
+
+#include "modrt_internal.h"
+#include "modrt.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define KEEP_KEYS 256            /* dev.keep's keys a mod may hold */
+#define KEEP_KEY_BYTES 256
+#define WATCHED 64               /* folders watched at once */
+#define WALK_FILES 4096          /* files hashed in one folder, at most (a folder with more is hashed this far) */
+#define WALK_DEPTH 12
+#define QUIET_NS 300000000LL     /* a change is reloaded once its folder has been quiet this long */
+#define POLL_MS 500
+
+int modrt_dev_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *v = getenv("HOS_MODS_DEV");
+        mode = v && !strcmp(v, "1");
+    }
+    return mode;
+}
+
+/* ---- dev.keep: the values kept for the session, by mod and key, as JSON (main thread) ---- */
+
+typedef struct {
+    char *mod, *key, *json;
+} Kept;
+static Kept *kept;
+static int nkept, capkept;
+static char *keep_key;           /* the key of the dev.keep call that runs (modrt_dev_kept takes it) */
+
+static Kept *kept_find(const char *mod, const char *key) {
+    for (int i = 0; i < nkept; i++)
+        if (!strcmp(kept[i].mod, mod) && !strcmp(kept[i].key, key)) return &kept[i];
+    return NULL;
+}
+
+static void kept_put(const char *mod, const char *key, char *json) {
+    Kept *k = kept_find(mod, key);
+    if (k) {
+        free(k->json);
+        k->json = json;
+        return;
+    }
+    if (nkept == capkept) {
+        const int cap = capkept ? capkept * 2 : 16;
+        Kept *g = (Kept *)realloc(kept, sizeof *g * (size_t)cap);
+        if (!g) {
+            free(json);
+            return;
+        }
+        kept = g, capkept = cap;
+    }
+    kept[nkept].mod = strdup(mod), kept[nkept].key = strdup(key), kept[nkept].json = json;
+    if (!kept[nkept].mod || !kept[nkept].key) {
+        free(kept[nkept].mod), free(kept[nkept].key), free(json);
+        return;
+    }
+    nkept++;
+}
+
+static int held_index(const ModRt *m, const char *key) {
+    for (int i = 0; i < m->nkept; i++)
+        if (!strcmp(m->kept[i].key, key)) return i;
+    return -1;
+}
+
+lsapi_status lsapi_impl_dev_keep(lsapi_ctx *ctx, lsapi_str key, lsapi_callback init, lsapi_json *out) {
+    ModRt *m = ctx->mod;
+    static char *copy;   /* (the kept JSON handed out: valid until the next call) */
+    *out = (lsapi_json){"null", 4};
+    if (key.len < 1 || key.len > KEEP_KEY_BYTES || memchr(key.ptr, 0, key.len)) {
+        modrt_message(ctx, "a key is 1 to %d bytes of text (this one is %zu)", KEEP_KEY_BYTES, key.len);
+        return LSAPI_E_ARGUMENT;
+    }
+    char *k = (char *)malloc(key.len + 1);
+    if (!k) {
+        modrt_message(ctx, "out of memory");
+        return LSAPI_E_LIMIT;
+    }
+    memcpy(k, key.ptr, key.len);
+    k[key.len] = 0;
+    free(keep_key);
+    keep_key = k;
+    if (held_index(m, k) >= 0) return LSAPI_OK;   /* (this instance's own: modrt_dev_kept hands back the same object) */
+    if (m->nkept >= KEEP_KEYS) {
+        modrt_message(ctx, "a mod may keep %d values", KEEP_KEYS);
+        return LSAPI_E_LIMIT;
+    }
+    const Kept *was = kept_find(m->id, k);
+    if (was) {   /* (a reload's: the value as the last instance held it) */
+        free(copy);
+        copy = strdup(was->json);
+        if (!copy) {
+            modrt_message(ctx, "out of memory");
+            return LSAPI_E_LIMIT;
+        }
+        *out = (lsapi_json){copy, strlen(copy)};
+        return LSAPI_OK;
+    }
+    lsapi_str made;
+    const lsapi_status st = lsapi_host_callback_call(ctx, init, &made);
+    if (st != LSAPI_OK) return st;   /* (init threw, or gave what is not a value) */
+    *out = made;
+    return LSAPI_OK;
+}
+
+JSValue modrt_dev_kept(ModRt *m, JSValue out) {
+    char *key = keep_key;
+    keep_key = NULL;
+    if (!key) return out;
+    const int at = held_index(m, key);
+    if (at >= 0) {
+        free(key);
+        JS_FreeValue(m->cx, out);
+        return JS_DupValue(m->cx, m->kept[at].value);
+    }
+    ModRtKept *grown = (ModRtKept *)realloc(m->kept, sizeof *grown * (size_t)(m->nkept + 1));
+    if (!grown) {   /* (not kept for a reload: it is still handed out) */
+        free(key);
+        return out;
+    }
+    m->kept = grown;
+    m->kept[m->nkept++] = (ModRtKept){key, JS_DupValue(m->cx, out)};
+    return out;
+}
+
+lsapi_status lsapi_impl_dev_enabled(lsapi_ctx *ctx, bool *out) {
+    (void)ctx;
+    *out = modrt_dev_mode() != 0;
+    return LSAPI_OK;
+}
+
+/* The values the mod holds taken as JSON for its next instance (main thread; under a short deadline: a getter is the mod's
+   code) */
+static void take_kept(ModRt *m) {
+    for (int i = 0; i < m->nkept; i++) {
+        char *text = NULL, why[200] = "";
+        size_t len = 0;
+        JS_UpdateStackTop(m->rt);
+        const int64_t saved = m->deadline;
+        m->deadline = hos_now_ns() + MODRT_CALLBACK_NS;
+        m->depth++;
+        const int ok = modrt_value_json(m, m->kept[i].value, &text, &len, why, sizeof why);
+        m->depth--;
+        m->deadline = saved;
+        m->interrupted = 0;
+        if (ok < 0) {
+            JS_FreeValue(m->cx, JS_GetException(m->cx));
+            snprintf(why, sizeof why, "it threw or ran out of time while it was read");
+        }
+        if (ok > 0) kept_put(m->id, m->kept[i].key, text);
+        else hos_log_at(MODRT_LOG_WARN, "script runtime: %s: dev.keep(\"%s\") is not kept across the reload (%s): the next "
+                        "instance gets its last copy, or init's", m->id, m->kept[i].key, why);
+    }
+}
+
+/* ---- the watched folders ---- */
+
+typedef struct {
+    char id[136];
+    char root[1024];
+    uint64_t sig;         /* the hash of its files the last walk found */
+    int has_sig;
+    int64_t changed_at;   /* the walk that found a change (hos_now_ns), 0 none waiting */
+    int asked;            /* a reload asked for (the overlay's key) */
+} Watched;
+static Watched watched[WATCHED];
+static int nwatched;
+static char wlock;
+static int thread_started;
+
+static void wtake(void) { while (__atomic_test_and_set(&wlock, __ATOMIC_ACQUIRE)) {} }
+static void wgive(void) { __atomic_clear(&wlock, __ATOMIC_RELEASE); }
+
+static void mix(uint64_t *h, const void *p, size_t n) {
+    for (size_t i = 0; i < n; i++) *h = (*h ^ ((const unsigned char *)p)[i]) * 0x100000001b3ULL;
+}
+
+/* The folder's files hashed into h, in the order the system lists them (each folder's sorted by the hash being order-free:
+   every entry's own hash is added, not mixed in turn) */
+static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *files) {
+    if (depth > WALK_DEPTH || *files >= WALK_FILES) return;
+    char pattern[1100];
+    if (snprintf(pattern, sizeof pattern, "%s/*", dir) >= (int)sizeof pattern) return;
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pattern, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        const char *n = fd.cFileName;
+        if (n[0] == '.' || (!depth && (!strcmp(n, "node_modules") || !strcmp(n, "src") || !strcmp(n, "test")))) continue;
+        char path[1100], sub[600];
+        if (snprintf(path, sizeof path, "%s/%s", dir, n) >= (int)sizeof path ||
+            snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", n) >= (int)sizeof sub)
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(path, sub, depth + 1, h, files);
+            continue;
+        }
+        uint64_t e = 0xcbf29ce484222325ULL;
+        mix(&e, sub, strlen(sub) + 1);
+        mix(&e, &fd.nFileSizeLow, sizeof fd.nFileSizeLow);
+        mix(&e, &fd.nFileSizeHigh, sizeof fd.nFileSizeHigh);
+        mix(&e, &fd.ftLastWriteTime, sizeof fd.ftLastWriteTime);
+        *h += e;
+        ++*files;
+    } while (*files < WALK_FILES && FindNextFileA(f, &fd));
+    FindClose(f);
+}
+
+static DWORD WINAPI watch_main(void *arg) {
+    (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"lsmod-dev");
+    for (;;) {
+        Sleep(POLL_MS);
+        for (int i = 0;; i++) {
+            char id[136], root[1024];
+            wtake();
+            const int have = i < nwatched;
+            if (have) snprintf(id, sizeof id, "%s", watched[i].id), snprintf(root, sizeof root, "%s", watched[i].root);
+            wgive();
+            if (!have) break;
+            uint64_t h = 0;
+            int files = 0;
+            walk(root, "", 0, &h, &files);
+            wtake();
+            for (int k = 0; k < nwatched; k++)   /* (found again by id: the list may have changed during the walk) */
+                if (!strcmp(watched[k].id, id)) {
+                    if (watched[k].has_sig && watched[k].sig != h) watched[k].changed_at = hos_now_ns();
+                    watched[k].sig = h, watched[k].has_sig = 1;
+                }
+            wgive();
+        }
+    }
+    return 0;
+}
+
+void modrt_dev_watch(const char *id, const char *root) {
+    if (!modrt_dev_mode()) return;
+    wtake();
+    int at = -1;
+    for (int i = 0; i < nwatched && at < 0; i++)
+        if (!strcmp(watched[i].id, id)) at = i;
+    if (!root) {
+        if (at >= 0) memmove(&watched[at], &watched[at + 1], sizeof *watched * (size_t)(nwatched-- - at - 1));
+    } else if (at < 0 && nwatched < WATCHED) {
+        Watched *w = &watched[nwatched++];
+        memset(w, 0, sizeof *w);
+        snprintf(w->id, sizeof w->id, "%s", id);
+        snprintf(w->root, sizeof w->root, "%s", root);
+        for (char *c = w->root; *c; c++)
+            if (*c == '\\') *c = '/';
+    }
+    const int start = root && !thread_started;
+    if (start) thread_started = 1;
+    wgive();
+    if (start) {
+        HANDLE t = CreateThread(NULL, 256u << 10, watch_main, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        else hos_log_at(MODRT_LOG_WARN, "script runtime: dev mode: the thread that watches the mods' folders could not be "
+                        "made: no mod reloads by itself");
+        hos_log_at(MODRT_LOG_INFO, "script runtime: dev mode: a script mod that is a folder reloads when its files change");
+    }
+}
+
+int modrt_dev_request(const char *id) {
+    if (!modrt_dev_mode()) return 0;
+    wtake();
+    int found = 0;
+    for (int i = 0; i < nwatched; i++)
+        if (!strcmp(watched[i].id, id)) watched[i].asked = 1, found = 1;
+    wgive();
+    return found;
+}
+
+/* ---- reloading (main thread, at the acquire phase) ---- */
+
+void modrt_dev_frame(void) {
+    if (!modrt_dev_mode() || !__atomic_load_n(&nwatched, __ATOMIC_RELAXED)) return;   /* (the list itself is read under its lock) */
+    const int64_t now = hos_now_ns();
+    char due[WATCHED][136];
+    int reasons[WATCHED], ndue = 0;
+    wtake();
+    for (int i = 0; i < nwatched; i++) {
+        Watched *w = &watched[i];
+        const int files = w->changed_at && now - w->changed_at >= QUIET_NS;
+        if (!files && !w->asked) continue;
+        snprintf(due[ndue], sizeof due[ndue], "%s", w->id);
+        reasons[ndue++] = files ? LSAPI_RELOAD_REASON_FILES : LSAPI_RELOAD_REASON_REQUEST;
+        w->changed_at = 0, w->asked = 0;
+    }
+    wgive();
+    for (int i = 0; i < ndue; i++) {
+        ModRt *m = modrt_running_find(due[i]);
+        if (!m || m->stopped) continue;
+        const lsapi_reloading e = {(lsapi_reload_reason)reasons[i]};
+        lsapi_fire_dev_reloading(&m->api, &e);   /* (the old instance's last callback) */
+        if (m->stopped) continue;   /* (it faulted its way out: it stays stopped) */
+        take_kept(m);
+        m->reloading = 1;
+        snprintf(m->stop_why, sizeof m->stop_why, "reloading (%s)", reasons[i] == LSAPI_RELOAD_REASON_FILES
+                                                                       ? "its files changed" : "asked for");
+        __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
+        hos_log_at(MODRT_LOG_INFO, "script runtime: %s: %s", m->id, m->stop_why);
+    }
+}
+
+/* ---- the dev overlay (the menu's thread: what the loader published at the last frame's end) ---- */
+
+int modrt_dev(int k, MkwVkModDev *out) {
+    if (!modrt_dev_mode()) return -1;
+    static char id[136], err[200];
+    ModRtStats st;
+    int folder = 0;
+    if (!modrt_stats(k, id, sizeof id, &st, &folder)) return 0;
+    snprintf(err, sizeof err, "%s", st.last_error);
+    memset(out, 0, sizeof *out);
+    out->id = id;
+    out->frame_ms = (double)st.frame_ns / 1e6, out->frame_avg_ms = (double)st.frame_avg_ns / 1e6;
+    out->frame_max_ms = (double)st.frame_max_ns / 1e6;
+    out->heap_kb = (double)st.heap / 1024.0;
+    out->subs = st.subs, out->faults = st.faults;
+    out->last_error = err;
+    out->folder = folder;
+    return 1;
+}
+
+void modrt_reload(int k) {
+    char id[136];
+    ModRtStats st;
+    int folder = 0;
+    if (modrt_dev_mode() && modrt_stats(k, id, sizeof id, &st, &folder)) modrt_dev_request(id);
+}

@@ -933,6 +933,32 @@ static ModsListMod written_entry(int i, int entry, const char *id) {
    that is there goes with its mod; a mod the file did not name gets an entry, after the others. A file that is not a list
    is kept aside as mods.json.bad first, never written over. 1 when the file is written; 0 with the change kept for the next
    write (unsaved) */
+/* (longshot) the "granted" lists the player's answers and switches gave in this run (host/modapi/perms.c, through
+   modrt_grants_hook): each written into its mod's entry at every write, over what the file has */
+typedef struct { char *id, *json; } Granted;
+static Granted *granted_now;
+static int ngranted_now;
+
+static void put_granted(ModsListMod *m) {
+    for (int g = 0; g < ngranted_now; g++) {
+        if (strcmp(granted_now[g].id, m->id)) continue;
+        int x = 0;
+        while (x < m->nextra && strcmp(m->extra[x].key, "granted")) x++;
+        if (x == m->nextra) {
+            ModsListExtra *grown = (ModsListExtra *)realloc(m->extra, sizeof *grown * (size_t)(m->nextra + 1));
+            if (!grown) return;
+            m->extra = grown;
+            m->extra[x].key = _strdup("granted"), m->extra[x].value = NULL;
+            if (!m->extra[x].key) return;
+            m->nextra++;
+        }
+        char *v = _strdup(granted_now[g].json);
+        if (!v) return;
+        free(m->extra[x].value);
+        m->extra[x].value = v;
+    }
+}
+
 static int write_state(void) {
     if (!state_path[0]) return 0;
     const DWORD at = GetFileAttributesA(state_path);
@@ -1000,6 +1026,7 @@ static int write_state(void) {
     }
     free(list.mods), free(ids), free(entry), free(owner);
     list.mods = out, list.nmods = n;
+    for (int e = 0; e < n; e++) put_granted(&list.mods[e]);
     for (int i = 0; i < ncheat_switches; i++) mods_list_cheat_set(&list, cheat_switches[i].key, cheat_switches[i].on);
     size_t len = 0;
     char *text = mods_list_write(&list, &len);
@@ -2017,6 +2044,9 @@ static void resolve_manifests(void) {
     if (any) modrt_resolve(cache_dir);
 }
 
+static void grants_save(const char *id, const char *json);   /* (the Mods tab's, below) */
+static void grants_enable(const char *id);
+
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
@@ -2043,6 +2073,7 @@ void hos_mods_init(const char *image_path) {
     if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
     find_mods(root_dir, "", 0);
     merge_ids();
+    modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
     if (!nmods) {
         hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                 ".lsmod package)", root_dir);
@@ -2224,13 +2255,48 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
     return 1;
 }
 
+/* (longshot) a grant of the player's (the permission prompt's yes, a switch on the mod's page): its "granted" list kept for
+   every write from now on, and written now */
+static void grants_save(const char *id, const char *json) {
+    int g = 0;
+    while (g < ngranted_now && strcmp(granted_now[g].id, id)) g++;
+    if (g == ngranted_now) {
+        Granted *grown = (Granted *)realloc(granted_now, sizeof *grown * (size_t)(ngranted_now + 1));
+        if (!grown) return;
+        granted_now = grown;
+        granted_now[g].id = _strdup(id), granted_now[g].json = NULL;
+        if (!granted_now[g].id) return;
+        ngranted_now++;
+    }
+    char *v = _strdup(json);
+    if (!v) return;
+    free(granted_now[g].json);
+    granted_now[g].json = v;
+    write_state();
+}
+
+/* (longshot) the yes to a mod's ENABLE prompt: it is turned on, as the switch asked */
+static void grants_enable(const char *id) {
+    for (int i = 0; i < nmods; i++)
+        if (mods[i].id && !strcmp(mods[i].id, id) && !mods[i].enabled) {
+            mods[i].enabled = 1;
+            hos_log("mods: %s switched on, its permissions granted (at the next start)", mods[i].name);
+            write_state();
+        }
+}
+
 /* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning and on; kept in
    mods.json at once, applied at the next start. A mod that asks (its code not accepted) is not turned on by 1: only by 4,
-   which keeps its code's hash in its entry ("accepted") */
+   which keeps its code's hash in its entry ("accepted"). (longshot) A script mod turned on that lacks a grant waits for the
+   player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks */
 void hos_mod_edit(int i, int op) {
     if (i < 0 || i >= nmods) return;
     if (op == 1 && mods[i].asks) {
         hos_log("mods: %s: not switched on: its code's warning is not accepted", mods[i].name);
+        return;
+    }
+    if (op == 1 && !mods[i].enabled && mods[i].id && modrt_prompt_on(mods[i].id)) {
+        hos_log("mods: %s: the game asks for its permissions before it is switched on", mods[i].name);
         return;
     }
     if (op == 4) {
@@ -2303,6 +2369,22 @@ int hos_mod_build(int i) {
     const Mod *m = &mods[i];
     if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
     return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
+}
+
+/* (longshot, version 39) a script mod's page: its header, its declared settings and its permissions (host/modapi/modrt.h);
+   0 for an emulator mod or past the end */
+int hos_mod_page(int i, MkwVkModPage *out) { return i >= 0 && i < nmods && mods[i].id && modrt_page(mods[i].id, out); }
+int hos_mod_setting(int i, int k, MkwVkModSetting *out) {
+    return i >= 0 && i < nmods && mods[i].id && modrt_setting(mods[i].id, k, out);
+}
+int hos_mod_setting_set(int i, int k, const char *json) {
+    return i >= 0 && i < nmods && mods[i].id && modrt_setting_set(mods[i].id, k, json);
+}
+int hos_mod_permission(int i, int k, MkwVkModPermission *out) {
+    return i >= 0 && i < nmods && mods[i].id && modrt_permission(mods[i].id, k, out);
+}
+void hos_mod_permission_set(int i, int k, int on) {
+    if (i >= 0 && i < nmods && mods[i].id) modrt_permission_set(mods[i].id, k, on);
 }
 
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */

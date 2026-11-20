@@ -97,8 +97,7 @@ void modui_host_post(const MkwVkUiEvent *e);
    onEvents(fn): fn([[nodeId, eventName, payload], ...]) once a frame with the frame's events, under the callback budget.
    requestFlush(fn): fn() once, at the end of this frame's update round (modui_update_end), under the callback budget; a
    request made during that call counts for the next frame, as the fake game's (modapi/packages/mod-tools/lib/prelude.js).
-   The settings registry (native.settings: useSetting) comes with the settings service: without it useSetting throws
-   NotAvailableError */
+   native.settings (useSetting's: longshot/settings' get, set and changed) is host/modapi/ui_module.c's, beside this */
 int modui_js_define(ModRt *m, JSValueConst obj);
 
 #ifdef __cplusplus

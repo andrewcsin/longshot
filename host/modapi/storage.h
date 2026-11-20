@@ -54,6 +54,22 @@ void modstore_flush(int64_t timeout_ns);
 /* The storage namespace's features: all of them, always (the service is the host's own). f is an lsapi_feature */
 int modstore_has(int feature);
 
+/* ---- the values of a mod's declared settings (host/modapi/settings.c): a store of their own, "<id>+settings" beside the
+   mod's data (<owner>~<name>+settings.json in each scope's folder), whatever the mod's permissions. Any thread ---- */
+
+/* A mod that starts with declared settings: their store opened (its global and profile values read now) */
+void modstore_settings_attach(const char *mod, uint32_t major, uint32_t minor, uint32_t patch);
+/* A setting's stored value: 1 with its JSON text in *json (malloc'd), 0 when none is stored, -1 when the scope's file is
+   refused (a newer version's: NewerDataError). scope: 0 global, 1 profile, 2 save */
+int modstore_setting_get(const char *mod, int scope, const char *key, char **json);
+/* A setting's value kept (json NULL: taken out, its default again): 1, 0 when it could not be kept (out of memory, the
+   scope full), -1 when the scope's file is refused. now: handed to the writer at once (the Mods tab's) */
+int modstore_setting_put(const char *mod, int scope, const char *key, const char *json, int now);
+/* A number that changes each time storage.save's working data becomes a slot's (or none): settings.c's save scope */
+unsigned modstore_save_serial(void);
+/* 1 while a playthrough's data is open (a slot loaded or saved, or play begun since the title screen) */
+int modstore_save_open(void);
+
 #ifdef __cplusplus
 }
 #endif

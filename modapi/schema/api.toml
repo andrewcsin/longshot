@@ -14,7 +14,7 @@ version = "0.1"
 # in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
-              "storage.save", "items"]
+              "storage.save", "items", "settings", "permissions", "dev", "time"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -62,6 +62,23 @@ doc = "The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each 
 [[module]]
 name = "longshot/items"
 doc = "Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives."
+
+[[module]]
+name = "longshot/settings"
+doc = """The mod's declared settings (spec 11.5): their values, which the player sets in the mod's page of the Mods tab \
+(or the launcher), and `changed`."""
+
+[[module]]
+name = "longshot/permissions"
+doc = "The permissions the player granted the mod, and asking for an optional one at run time (spec 12.4)."
+
+[[module]]
+name = "longshot/dev"
+doc = "Helpers for making a mod: values that survive a hot reload, and `reloading` (spec 7.6)."
+
+[[module]]
+name = "longshot/time"
+doc = "Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included."
 
 [[module]]
 name = "longshot/worker"
@@ -212,3 +229,27 @@ name = "items.grant"
 risk = "medium"
 told = "Can give you items, and keeps a list of what it gave"
 since = "0.1"
+
+# The surfaces of longshot/ui (spec 11.6), checked by the host when a mod mounts a tree there (host/modapi/ui.c, mount):
+# JavaScript the host ships, so no schema member names them.
+
+[[permission]]
+name = "ui.hud"
+risk = "low"
+told = "Can draw on your screen over the game"
+since = "0.1"
+host = "longshot/ui's mount() of a Hud (host/modapi/ui.c)"
+
+[[permission]]
+name = "ui.window"
+risk = "low"
+told = "Can open its own windows"
+since = "0.1"
+host = "longshot/ui's mount() of a Window (host/modapi/ui.c)"
+
+[[permission]]
+name = "ui.settings"
+risk = "low"
+told = "Can show its own page in the Mods tab"
+since = "0.1"
+host = "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"

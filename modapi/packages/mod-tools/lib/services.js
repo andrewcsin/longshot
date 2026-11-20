@@ -9,6 +9,7 @@
 //
 // An event's payload is built only when something listens; undefined means it did not happen in this frame.
 
+import { valueProblem } from "./settings.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,6 +169,29 @@ export const services = {
   "storage.save.setDataVersion": (game, version) => game._storage.setDataVersion("save", version),
   "storage.save.slot": (game) => game._storage.slot,
 
+  // (longshot/settings: the mod's declared settings, kept per scope beside its data; lib/fake-game.js holds them)
+  "settings.get": (game, id) => game._settingValue(game._settingDeclOf(id)),
+  "settings.set": (game, id, value) => {
+    const s = game._settingDeclOf(id);
+    if (value !== null) {
+      const p = valueProblem(s, value);
+      if (p)
+        throw new ApiError("ArgumentError", `longshot/settings set(): "${id}" (a ${s.type}): ${p}`);
+    }
+    game._putSetting(s, value, "mod");
+  },
+
+  // (longshot/permissions: what the player granted; a request waits for game.answer(), the next frame settles it)
+  "permissions.has": (game, permission) => game.granted.has(permission),
+  "permissions.request": (game, permission, promise) => game._request(permission, promise),
+
+  // (longshot/dev and longshot/time; game.after counts game time: lib/fake-game.js _timer)
+  "dev.enabled": (game) => game.devMode,
+  "dev.keep": (game, key, cb) => game._keep(key, cb),
+  "time.after": (game, seconds, cb) => game._timer(seconds, cb, { what: "longshot/time after()" }),
+  "time.every": (game, seconds, cb) => game._timer(seconds, cb, { every: true, what: "longshot/time every()" }),
+  "game.after": (game, seconds, cb) => game._timer(seconds, cb, { game: true, what: "longshot/game after()" }),
+
   "items.grant": (game, item, options = {}) => game._grantItem(item, options),
   "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
   "items.held": (game, item) => {
@@ -188,6 +212,12 @@ export function itemName(item) {
 
 // An event's payload, or a list of payloads for an event that can fire several times in a frame (each delivered in
 // turn, as the game does; an empty list delivers nothing).
+function takeChanges(game) {
+  const out = [...game._settingChanges].map(([id, by]) => ({ id, by }));
+  game._settingChanges.clear();
+  return out;
+}
+
 export const events = {
   "game.frame": (game) => ({ frame: game.frame, dt: game.lastDt }),
   "game.update": (game) => ({ frame: game.frame, dt: game.lastDt }),
@@ -195,6 +225,10 @@ export const events = {
   "storage.save.loaded": (game) => (game._loaded && game._loaded.frame === game.frame
     ? { slot: game._loaded.slot } : undefined),
   "items.checked": (game) => game._itemsNow.checked,
+  // (the mod's own events: what changed since the last frame, one payload each; dev.reloading only from hotReload())
+  "settings.changed": (game) => takeChanges(game),
+  "permissions.changed": (game) => game._permChanges.splice(0),
+  "dev.reloading": () => undefined,
   "items.granted": (game) => game._itemsNow.granted,
 };
 

@@ -1,0 +1,263 @@
+/* The module "longshot/settings" (Modding API spec 11.5): a mod's declared settings, as its mod.json's "settings" declares
+   them (host/mod_manifest.c reads and checks them, by the rules the launcher keeps too: docs/modding/settings.md), their
+   values, and settings.changed. The values live in a store of the mod's own beside its data (host/modapi/storage.c
+   modstore_setting_*), each setting in its scope's file, so they persist across reloads and restarts and the launcher can
+   read and write them with the game closed; a value read back is checked against its setting again, and one that is not
+   one of its values any more (the launcher's, a newer mod's) reads as the default.
+
+   Three places change a value: the mod (settings.set, on the game's main thread at the acquire phase), the player in the
+   mod's page of the Mods tab (modrt_setting_set, on the menu's thread), and a save (a setting of scope "save" follows the
+   game's save slot). Each change is queued, and settings.changed is fired for it at the next acquire phase after update and
+   the items' events (modrt_settings_fire, host/modapi/loader.c), once a setting a frame, to the mod alone (scope "mod").
+
+   longshot/ui's useSetting reads and sets them through the same functions (host/modapi/ui_module.c: native.settings). The
+   fake game's twin is modapi/packages/mod-tools/lib/fake-game.js (setSetting, the services' settings.*). */
+#include "modrt_internal.h"
+#include "modrt.h"
+#include "storage.h"
+#include "mod_json.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- the changes waiting for settings.changed: any thread, under a short spin lock ---- */
+
+#define CHANGES 256   /* changes waiting at once; more are dropped (logged): a mod hears of them as its next change */
+
+typedef struct {
+    char mod[136];
+    int setting;          /* its index in the manifest's settings */
+    int by;               /* lsapi_setting_source */
+} Change;
+static Change changes[CHANGES];
+static int nchanges, dropped;
+static char lock;
+
+static void queue_change(const char *mod, int setting, int by) {
+    while (__atomic_test_and_set(&lock, __ATOMIC_ACQUIRE)) {}
+    int i = 0;
+    while (i < nchanges && !(changes[i].setting == setting && !strcmp(changes[i].mod, mod))) i++;
+    if (i < nchanges) changes[i].by = by;   /* (once a frame: the last who changed it) */
+    else if (nchanges < CHANGES) {
+        snprintf(changes[nchanges].mod, sizeof changes[nchanges].mod, "%s", mod);
+        changes[nchanges].setting = setting, changes[nchanges].by = by;
+        nchanges++;
+    } else {
+        dropped++;
+    }
+    __atomic_clear(&lock, __ATOMIC_RELEASE);
+}
+
+/* ---- the declared settings and their values ---- */
+
+static const ModSetting *find(const ModManifest *man, const char *id, size_t len, int *index) {
+    for (int i = 0; man && i < man->nsettings; i++)
+        if (strlen(man->settings[i].id) == len && !memcmp(man->settings[i].id, id, len)) {
+            if (index) *index = i;
+            return &man->settings[i];
+        }
+    return NULL;
+}
+
+/* A setting's value now, as JSON text (malloc'd; NULL out of memory): what is stored when it is still one of its values,
+   else its default. *stored: something valid was stored */
+static char *value_of(const char *mod, const ModSetting *s, int *stored) {
+    char *json = NULL;
+    if (stored) *stored = 0;
+    if (modstore_setting_get(mod, s->scope, s->id, &json) == 1) {
+        char why[160];
+        ModJson *v = mod_json_parse(json, strlen(json), why, sizeof why);
+        const int ok = v && mod_setting_value_ok(s, v, why, sizeof why);
+        mod_json_free(v);
+        if (ok) {
+            if (stored) *stored = 1;
+            return json;
+        }
+        free(json);
+    }
+    return mod_setting_default_json(s);
+}
+
+/* A new value from JSON text (NULL or "null": the default again), checked: 1 kept (*was_new: it changed), 0 refused with
+   why (status for the API), -1 refused because its scope's file is a newer one's */
+static int put(const char *mod, const ModSetting *s, const char *json, size_t len, int now, int *was_new, char *why,
+               size_t why_cap, lsapi_status *status) {
+    *was_new = 0;
+    *status = LSAPI_E_ARGUMENT;
+    char *before = value_of(mod, s, NULL), *text = NULL;
+    int r;
+    if (!json || (len == 4 && !memcmp(json, "null", 4))) {
+        r = modstore_setting_put(mod, s->scope, s->id, NULL, now);
+        text = mod_setting_default_json(s);
+    } else {
+        ModJson *v = mod_json_parse(json, len, why, why_cap);
+        if (!v || !mod_setting_value_ok(s, v, why, why_cap)) {
+            mod_json_free(v);
+            free(before);
+            return 0;
+        }
+        text = mod_setting_json_of(s, v);
+        mod_json_free(v);
+        r = text ? modstore_setting_put(mod, s->scope, s->id, text, now) : 0;
+    }
+    if (r == 1) *was_new = !before || !text || strcmp(before, text);
+    else if (r < 0) {
+        snprintf(why, why_cap, "the %s settings of this mod were written by a newer version (of the mod or of Longshot): "
+                 "they are kept as they are and not changed", mod_setting_scope_name(s->scope));
+        *status = LSAPI_E_NEWER_DATA;
+    } else {
+        snprintf(why, why_cap, "it could not be kept (out of memory, or the scope holds too many keys)");
+        *status = LSAPI_E_QUOTA;
+    }
+    free(before);
+    free(text);
+    return r == 1 ? 1 : r < 0 ? -1 : 0;
+}
+
+void modrt_settings_attach(const char *id, const ModManifest *man) {
+    if (man && man->nsettings)
+        modstore_settings_attach(id, man->version.major, man->version.minor, man->version.patch);
+}
+
+/* ---- the API (main thread, at the acquire phase) ---- */
+
+lsapi_status lsapi_impl_settings_get(lsapi_ctx *ctx, lsapi_str id, lsapi_json *out) {
+    static char *held;   /* (valid until the next call: the adapter copies it into the script's at once) */
+    *out = (lsapi_json){"null", 4};
+    const ModSetting *s = find(modrt_manifest(ctx->mod->id), id.ptr, id.len, NULL);
+    if (!s) {
+        modrt_message(ctx, "mod.json declares no setting \"%.*s\"", (int)(id.len > 64 ? 64 : id.len), id.ptr);
+        return LSAPI_E_UNKNOWN_NAME;
+    }
+    char *text = value_of(ctx->mod->id, s, NULL);
+    if (!text) {
+        modrt_message(ctx, "out of memory");
+        return LSAPI_E_LIMIT;
+    }
+    free(held);
+    held = text;
+    *out = (lsapi_json){text, strlen(text)};
+    return LSAPI_OK;
+}
+
+lsapi_status lsapi_impl_settings_set(lsapi_ctx *ctx, lsapi_str id, lsapi_json value) {
+    int index = -1;
+    const ModSetting *s = find(modrt_manifest(ctx->mod->id), id.ptr, id.len, &index);
+    if (!s) {
+        modrt_message(ctx, "mod.json declares no setting \"%.*s\"", (int)(id.len > 64 ? 64 : id.len), id.ptr);
+        return LSAPI_E_UNKNOWN_NAME;
+    }
+    char why[200] = "";
+    int was_new = 0;
+    lsapi_status st;
+    const int r = put(ctx->mod->id, s, value.ptr, value.len, 0, &was_new, why, sizeof why, &st);
+    if (r != 1) {
+        modrt_message(ctx, "setting \"%s\" (a %s): %s", s->id, mod_setting_type_name(s->type), why);
+        if (st == LSAPI_E_NEWER_DATA) modrt_error_fields(ctx, mod_setting_scope_name(s->scope), "unknown");
+        if (st == LSAPI_E_QUOTA) modrt_error_fields(ctx, mod_setting_scope_name(s->scope), NULL);
+        return st;
+    }
+    if (was_new) queue_change(ctx->mod->id, index, LSAPI_SETTING_SOURCE_MOD);
+    return LSAPI_OK;
+}
+
+void modrt_settings_fire(void) {
+    /* a save's values: each running mod's settings of scope "save" took the slot's (or none's) */
+    static unsigned save_seen;
+    const unsigned save_now = modstore_save_serial();
+    if (save_now != save_seen) {
+        save_seen = save_now;
+        for (int k = 0; k < modrt_nrunning; k++) {
+            const ModManifest *man = modrt_manifest(modrt_running[k]->id);
+            for (int i = 0; man && i < man->nsettings; i++)
+                if (man->settings[i].scope == MOD_SCOPE_SAVE) queue_change(modrt_running[k]->id, i, LSAPI_SETTING_SOURCE_SAVE);
+        }
+    }
+    while (__atomic_test_and_set(&lock, __ATOMIC_ACQUIRE)) {}
+    Change now[CHANGES];
+    const int n = nchanges, lost = dropped;
+    memcpy(now, changes, sizeof *now * (size_t)n);
+    nchanges = 0, dropped = 0;
+    __atomic_clear(&lock, __ATOMIC_RELEASE);
+    if (lost) hos_log_at(MODRT_LOG_WARN, "script runtime: %d settings changes were not told (more than %d in a frame)", lost, CHANGES);
+    for (int i = 0; i < n; i++) {
+        ModRt *m = modrt_running_find(now[i].mod);
+        const ModManifest *man = m ? modrt_manifest(m->id) : NULL;
+        if (!m || m->stopped || !man || now[i].setting >= man->nsettings) continue;
+        const char *id = man->settings[now[i].setting].id;
+        const lsapi_setting_changed e = {{id, strlen(id)}, (lsapi_setting_source)now[i].by};
+        lsapi_fire_settings_changed(&m->api, &e);
+    }
+}
+
+/* ---- the Mods tab (the menu's thread) ---- */
+
+int modrt_setting(const char *id, int k, MkwVkModSetting *out) {
+    static char *text;   /* (the value's strings: valid until the next call) */
+    static char key[MOD_SETTING_KEY + 1], pad[MOD_SETTING_KEY + 1], str[MOD_SETTING_TEXT_MAX + 1];
+    const ModManifest *man = modrt_manifest(id);
+    if (!man || k < 0 || k >= man->nsettings) return 0;
+    const ModSetting *s = &man->settings[k];
+    memset(out, 0, sizeof *out);
+    out->id = s->id, out->label = s->label, out->help = s->help ? s->help : "";
+    out->type = s->type, out->scope = s->scope, out->restart = s->restart, out->secret = s->secret;
+    out->noptions = s->noptions, out->options = (const char *const *)s->options;
+    out->min = s->min, out->max = s->max, out->step = s->step, out->has_min = s->has_min, out->has_max = s->has_max;
+    out->unit = s->unit ? s->unit : "";
+    out->max_length = s->max_length;
+    /* (a save's setting is changed here only while a playthrough is open, and its mod runs to hear of it: else the change
+       would go to no save) */
+    out->editable = s->scope != MOD_SCOPE_SAVE || (modrt_runs(id) && modstore_save_open());
+    int stored = 0;
+    free(text);
+    text = value_of(id, s, &stored);
+    out->is_default = !stored;
+    str[0] = key[0] = pad[0] = 0;
+    out->text = str, out->key = key, out->pad = pad;
+    char why[64];
+    ModJson *v = text ? mod_json_parse(text, strlen(text), why, sizeof why) : NULL;
+    if (v) {
+        switch (s->type) {
+        case MOD_SETTING_TOGGLE: out->on = v->type == MOD_JSON_TRUE; break;
+        case MOD_SETTING_CHOICE:
+        case MOD_SETTING_SLIDER:
+        case MOD_SETTING_NUMBER: out->number = v->type == MOD_JSON_NUMBER ? v->num : 0; break;
+        case MOD_SETTING_TEXT:
+        case MOD_SETTING_COLOR:
+            if (v->type == MOD_JSON_STRING) snprintf(str, sizeof str, "%s", v->str);
+            break;
+        case MOD_SETTING_KEYBIND: {
+            const ModJson *kk = mod_json_get(v, "key"), *pp = mod_json_get(v, "pad");
+            if (kk && kk->type == MOD_JSON_STRING) snprintf(key, sizeof key, "%s", kk->str);
+            if (pp && pp->type == MOD_JSON_STRING) snprintf(pad, sizeof pad, "%s", pp->str);
+            break;
+        }
+        }
+    }
+    mod_json_free(v);
+    return 1;
+}
+
+int modrt_setting_set(const char *id, int k, const char *json) {
+    const ModManifest *man = modrt_manifest(id);
+    if (!man || k < 0 || k >= man->nsettings) return 0;
+    MkwVkModSetting row;
+    if (!modrt_setting(id, k, &row) || !row.editable) return 0;
+    const ModSetting *s = &man->settings[k];
+    char why[200] = "";
+    int was_new = 0;
+    lsapi_status st;
+    const int r = put(id, s, json, json ? strlen(json) : 0, 1, &was_new, why, sizeof why, &st);
+    if (r != 1) {
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: the setting %s was not changed: %s", id, s->id, why);
+        return 0;
+    }
+    if (was_new) {
+        /* (a secret's value never reaches the log) */
+        hos_log_at(MODRT_LOG_INFO, "mods: %s: the player set %s%s%s", id, s->id, s->secret ? "" : " to ",
+                   s->secret ? "" : json ? json : "its default");
+        queue_change(id, k, LSAPI_SETTING_SOURCE_PLAYER);
+    }
+    return 1;
+}

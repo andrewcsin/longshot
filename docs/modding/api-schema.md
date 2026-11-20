@@ -145,10 +145,11 @@ the entry's budget), so a mod that never imports it never pays for it, and calls
 
 - `native`: the host's part, `modui_js_define`'s object (the UI's host side, [the channel](ui-channel.md)): `commit(ops)`,
   `onEvents(fn)` and `requestFlush(fn)` (call `fn` once at the end of this frame's update round; a host without it
-  would have the reconciler commit from a promise job); and, when the host has it, `settings` (`get(id)`,
-  `set(id, value)`, `onChange(fn)`: the settings service's, not built yet; without it `useSetting` throws
-  `NotAvailableError`);
-- `api`: `{ game, longshot }`, the mod's own frozen objects of those modules (events to subscribe to, error classes).
+  would have the reconciler commit from a promise job); and `settings` (`get(id)`, `set(id, value)`, `onChange(fn)`:
+  `longshot/settings`' `get`, `set` and `changed.on`, the mod's own functions, so `useSetting` is the same service;
+  a host without it would have `useSetting` throw `NotAvailableError`);
+- `api`: `{ game, longshot, permissions }`, the mod's own frozen objects of those modules (events to subscribe to, error
+  classes, and `permissions.has`, which `mount` asks for the surface's permission before it sends anything).
 
 It returns each module's object, frozen; `bindings.c` makes a C module of it as of a schema namespace (its own members
 named exports, the object the default). The fake game does the same in the mod's realm (`lib/prelude.js` makes the
@@ -192,6 +193,50 @@ order = 2                          # within the phase: frame is 0, storage.save.
 payload = "Frame"                  # a record of types.toml (frame and update share it)
 doc = "..."
 ```
+
+```toml
+[[function]]                       # in time.toml: a function that keeps a callback
+name = "every"
+params = [{ name = "seconds", type = "Seconds", doc = "..." }, { name = "fn", type = "callback", doc = "..." }]
+returns = { type = "subscription", doc = "..." }   # off() lets the callback go; the mod's stop ends it too
+
+[[function]]                       # in permissions.toml: an async function
+name = "request"
+params = [{ name = "permission", type = "string", doc = "..." }]
+returns = { type = "bool", async = true, doc = "..." }   # a Promise<boolean>, settled later by the host
+
+[[function]]                       # in settings.toml: the TypeScript signature written by hand
+name = "get"
+ts = "get<K extends SettingId>(id: K): SettingValue<K>"   # the C side keeps the schema's types (value)
+
+[[event]]
+name = "changed"                   # in settings.toml
+scope = "mod"                      # fired to one mod by the host (lsapi_fire_settings_changed(ctx, &payload)), not to all
+```
+
+- **`callback`** is a parameter type: a function of the mod's the host keeps (`lsapi_callback`, an id; at most one per
+  function). The host calls it with `lsapi_host_callback_call` (dev.keep's `init`, at once, its result as JSON) or fires
+  it later (`modrt_callback_fire`: a timer's, at a serial point, under the mod's budget), and lets it go with
+  `modrt_callback_release`. It counts among the mod's subscriptions (1024).
+- **`subscription`** is a result type: the function returns a `Subscription` whose `off()` (and `[Symbol.dispose]`)
+  releases its callback, as an event's `on()` does.
+- **`async = true`** on a result: the thunk makes a Promise and hands the service an `lsapi_promise`, which it settles
+  later, from any thread, with the typed `lsapi_resolve_<fn>(promise, value)` (or `lsapi_host_settle` to reject). The
+  settlements are queued and delivered at the next serial point of the acquire phase (`modrt_promises_settle`, before
+  `frame`), each one's continuations run there under the mod's budget: a mod's code after an `await` runs at a serial
+  point, on the main thread, as the rest of it does. A mod that stops leaves its Promises pending.
+- **`ts`** writes a function's TypeScript signature by hand (generics over a mod's own types: `ModSettings`); a
+  param's `ts` its type. The C side and the checks keep the schema's types.
+- **`scope = "mod"`** on an event: the host fires it to one mod (`lsapi_fire_<event>(ctx, &payload)` through
+  `lsapi_host_fire_to`), for what is the mod's own (its settings, its permissions, its reload).
+- A **permission's `host`** key names where it is checked when no function of the schema needs it: the UI's
+  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by `host/modapi/ui.c`'s mount and the reconciler's).
+
+**Lua**: a `callback` is a Lua function and a `subscription` the same object with `off`. An async function **yields**:
+called in a coroutine (every callback the host makes runs in one), it suspends it until the host settles the Promise at
+the serial point, and resumes it there with the value (or raises the error), under the resuming callback's budget, as a
+JavaScript continuation runs; called outside a coroutine it is an error. So Lua's `local ok = permissions.request("ui.hud")`
+reads as the JavaScript `const ok = await permissions.request("ui.hud")`.
 
 An event is a value: the export `update` is an object whose `on(listener, options?)` returns a `Subscription`, whose
 `off()` is also its `[Symbol.dispose]` (so `using sub = update.on(fn)` works). `options` is the record

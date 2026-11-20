@@ -390,6 +390,32 @@ static int to_json(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char 
     return 1;
 }
 
+int modrt_value_json(ModRt *m, JSValueConst v, char **text, size_t *len, char *why, size_t why_cap) {
+    *text = NULL, *len = 0;
+    JSValue probe = JS_NewObject(m->cx);
+    if (JS_IsException(probe)) return -1;
+    JSValue plain = JS_GetPrototype(m->cx, probe);
+    JS_FreeValue(m->cx, probe);
+    if (JS_IsException(plain)) return -1;
+    Json j = {NULL, 0, 0, ""};
+    const int r = json_value(m, v, &j, plain, "the value", 0);
+    JS_FreeValue(m->cx, plain);
+    if (r <= 0 || !json_put(&j, "", 0)) {
+        if (!r) snprintf(why, why_cap, "%s", j.why);
+        free(j.buf);
+        return r < 0 ? -1 : 0;
+    }
+    char *t = (char *)realloc(j.buf, j.len + 1);   /* (NUL-terminated for the services that keep it as a C string) */
+    if (!t) {
+        free(j.buf);
+        snprintf(why, why_cap, "out of memory");
+        return 0;
+    }
+    t[j.len] = 0;
+    *text = t, *len = j.len;
+    return 1;
+}
+
 /* A record argument as LSAPI_V_FIELDS: a plain object's own enumerable string keys, a field holding undefined left out
    (as TypeScript's optional fields are). Anything that is not such an object goes as any argument does, and the thunk
    refuses it. Refused here (LSAPI_V_NULL, with why): more than MODRT_RECORD_FIELDS fields. 0 with the script's exception
@@ -533,7 +559,8 @@ static JSValue from_value(ModRt *m, const lsapi_value *v, int frozen) {
         js_free(m->cx, text);
         return r;
     }
-    case LSAPI_V_FIELDS: return JS_UNDEFINED;   /* (an argument's kind only: no result is one) */
+    case LSAPI_V_FIELDS:
+    case LSAPI_V_CALLBACK: return JS_UNDEFINED;   /* (an argument's kinds only: no result is one) */
     case LSAPI_V_LIST: {
         JSValue arr = JS_NewArray(m->cx);
         for (size_t i = 0; !JS_IsException(arr) && i < v->as.list.count; i++) {
@@ -682,6 +709,12 @@ static void member_what(char *out, size_t cap, int ns, const char *name, const c
 
 /* ---- the API's functions ---- */
 
+/* (below, with the events: a callback argument is kept as a slot of the mod's subscriptions) */
+static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, const char *what);
+static void slot_free(ModRt *m, uint32_t id);
+static JSValue subscription(ModRt *m, uint32_t id, int slot);
+static void promise_drop(ModRt *m, uint64_t id);
+
 static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     (void)this_val;
     ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
@@ -708,13 +741,34 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     /* a structured argument the adapter refused: which, and why (its message, when the thunk refuses that argument) */
     int refused = -1;
     char refused_why[200] = "";
+    /* the callback argument, kept as a slot of the mod's subscriptions while the call runs (and after it, as the
+       Subscription the call returns, when it returns one) */
+    uint32_t cb = 0;
+    int cb_slot = -1;
     for (int i = 0; i < argc; i++) {
+        if (i == f->callback_arg) {
+            memset(&vals[i], 0, sizeof vals[i]);
+            memset(&held[i], 0, sizeof held[i]);
+            if (!JS_IsFunction(cx, argv[i])) {   /* (LSAPI_V_NULL: the thunk refuses it, with this) */
+                if (refused < 0) refused = i, snprintf(refused_why, sizeof refused_why, "is not a function");
+                continue;
+            }
+            cb_slot = sub_slot(m, MODRT_CALLBACK, argv[i], &cb, what);
+            if (cb_slot < 0) {
+                release(cx, held, i);
+                return JS_EXCEPTION;
+            }
+            vals[i].kind = LSAPI_V_CALLBACK;
+            vals[i].as.callback = cb;
+            continue;
+        }
         const int structured = i < 32 && (f->json_args >> i & 1u), record = i < 32 && (f->record_args >> i & 1u);
         char why[200] = "";
         if (structured ? !to_json(m, argv[i], &vals[i], &held[i], why, sizeof why)
             : record ? !to_fields(m, argv[i], &vals[i], &held[i], why, sizeof why)
                      : !to_value(m, argv[i], &vals[i], &held[i])) {
             release(cx, held, i + 1);   /* (this one's too: each converter set its Held first) */
+            if (cb) slot_free(m, cb);
             return JS_EXCEPTION;
         }
         if (why[0] && refused < 0) refused = i, snprintf(refused_why, sizeof refused_why, "%s", why);
@@ -723,6 +777,12 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     lsapi_scratch scratch;
     memset(&res, 0, sizeof res);
     res.arg = -1, res.name_arg = -1;
+    /* (a callback the service calls at once can call the API again: what this call holds is put back after it) */
+    const uint32_t outer_cb = m->call_callback;
+    JSValue outer_promise = m->call_promise;
+    const uint64_t outer_promise_id = m->call_promise_id;
+    m->call_callback = cb;
+    m->call_promise = JS_UNDEFINED, m->call_promise_id = 0;
     lsapi_status st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
     if (st == LSAPI_E_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
@@ -738,8 +798,22 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
         m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
         st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
     }
-    JSValue out = st == LSAPI_OK ? from_value(m, &res.value, f->cache_frame)
-                                 : throw_status(m, what, st, &res, argc, argv);
+    m->call_callback = outer_cb;
+    JSValue promise = m->call_promise;
+    const uint64_t promise_id = m->call_promise_id;
+    m->call_promise = outer_promise, m->call_promise_id = outer_promise_id;
+    JSValue out;
+    if (st == LSAPI_THREW) out = JS_EXCEPTION;   /* (a callback the service called threw: its exception is pending) */
+    else if (st != LSAPI_OK) out = throw_status(m, what, st, &res, argc, argv);
+    else if (f->async && !JS_IsUndefined(promise)) out = JS_DupValue(cx, promise);
+    else if (f->async) out = throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: no Promise was made for it (a bug in Longshot)", what);
+    else if (f->subscribes) out = cb_slot >= 0 ? subscription(m, cb, cb_slot)
+                                                : throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: no callback (a bug in Longshot)", what);
+    else out = from_value(m, &res.value, f->cache_frame);
+    if (promise_id && (st != LSAPI_OK || JS_IsException(out))) promise_drop(m, promise_id);   /* (never handed out) */
+    JS_FreeValue(cx, promise);
+    if (cb && (!f->subscribes || st != LSAPI_OK || JS_IsException(out))) slot_free(m, cb);   /* (let go: the call is over) */
+    if (magic == LSAPI_FN_DEV_KEEP && !JS_IsException(out)) out = modrt_dev_kept(m, out);
     release(cx, held, argc);
     if (f->cache_frame && !JS_IsException(out)) {
         JS_FreeValue(cx, m->cache[magic].value);
@@ -756,6 +830,104 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
    one the round has not reached yet) */
 static uint64_t fire_round;
 
+/* A slot of the mod's subscriptions for fn (an event's listener, or a callback: event MODRT_CALLBACK), its id in *id: the
+   slot's index, or -1 with the script's exception pending (LimitError past MODRT_SUBSCRIPTIONS, out of memory). A free slot
+   (one taken off) first, else a new one: the slots stored are bounded, not only the live ones */
+static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, const char *what) {
+    JSContext *cx = m->cx;
+    int slot = 0;
+    while (slot < m->nsubs && !JS_IsUndefined(m->subs[slot].fn)) slot++;
+    if (slot == m->nsubs && m->nsubs >= MODRT_SUBSCRIPTIONS) {
+        throw_error(m, LSAPI_E_LIMIT, 0, NULL, "%s: a mod may have %d subscriptions and callbacks at once", what,
+                    MODRT_SUBSCRIPTIONS);
+        return -1;
+    }
+    if (slot == m->nsubs && m->nsubs == m->capsubs) {
+        const int cap = m->capsubs ? m->capsubs * 2 : 8;
+        ModRtSub *grown = (ModRtSub *)realloc(m->subs, sizeof *grown * (size_t)cap);
+        if (!grown) {
+            JS_ThrowOutOfMemory(cx);
+            return -1;
+        }
+        m->subs = grown, m->capsubs = cap;
+    }
+    /* an id from 1 to 2^31 - 1 that no live subscription has (so a stale off() never takes another one off) */
+    uint32_t id;
+    for (;;) {
+        id = ++m->next_sub & 0x7fffffffu;
+        if (!id) continue;
+        int taken = 0;
+        for (int i = 0; i < m->nsubs && !taken; i++) taken = !JS_IsUndefined(m->subs[i].fn) && m->subs[i].id == id;
+        if (!taken) break;
+    }
+    m->subs[slot] = (ModRtSub){event, id, JS_DupValue(cx, fn), fire_round};
+    if (slot == m->nsubs) m->nsubs++;
+    m->livesubs++;
+    *id_out = id;
+    return slot;
+}
+
+/* The slot of a live callback, or -1 */
+static int callback_slot(const ModRt *m, uint32_t cb) {
+    for (int i = 0; cb && i < m->nsubs; i++)
+        if (m->subs[i].id == cb && m->subs[i].event == MODRT_CALLBACK && !JS_IsUndefined(m->subs[i].fn)) return i;
+    return -1;
+}
+
+/* A slot let go (its id no longer live) */
+static void slot_free(ModRt *m, uint32_t id) {
+    for (int i = 0; i < m->nsubs; i++)
+        if (m->subs[i].id == id && !JS_IsUndefined(m->subs[i].fn)) {
+            JS_FreeValue(m->cx, m->subs[i].fn);
+            m->subs[i].fn = JS_UNDEFINED;
+            m->livesubs--;
+            return;
+        }
+}
+
+int modrt_callback_live(const ModRt *m, uint32_t cb) { return callback_slot(m, cb) >= 0; }
+
+void modrt_callback_release(ModRt *m, uint32_t cb) {
+    if (callback_slot(m, cb) >= 0) slot_free(m, cb);
+}
+
+int modrt_callback_fire(ModRt *m, uint32_t cb, const char *where) {
+    const int slot = callback_slot(m, cb);
+    if (slot < 0 || m->stopped) return 0;
+    JSValue fn = JS_DupValue(m->cx, m->subs[slot].fn);   /* (it may take itself off while it runs) */
+    JS_UpdateStackTop(m->rt);
+    modrt_call(m, fn, 0, NULL, where, MODRT_CALLBACK_NS);
+    JS_FreeValue(m->cx, fn);
+    return 1;
+}
+
+lsapi_status lsapi_host_callback_call(lsapi_ctx *ctx, lsapi_callback cb, lsapi_str *result) {
+    ModRt *m = ctx->mod;
+    const int slot = callback_slot(m, cb);
+    *result = (lsapi_str){"null", 4};
+    if (slot < 0 || cb != m->call_callback) {
+        modrt_message(ctx, "the callback is not this call's");
+        return LSAPI_E_HOST;
+    }
+    JSValue fn = JS_DupValue(m->cx, m->subs[slot].fn);
+    JSValue r = JS_Call(m->cx, fn, JS_UNDEFINED, 0, NULL);   /* (inside the mod's call: under its budget and its deadline) */
+    JS_FreeValue(m->cx, fn);
+    if (JS_IsException(r)) return LSAPI_THREW;
+    char *text = NULL, why[200] = "";
+    size_t len = 0;
+    const int ok = modrt_value_json(m, r, &text, &len, why, sizeof why);
+    JS_FreeValue(m->cx, r);
+    if (ok < 0) return LSAPI_THREW;
+    if (!ok) {
+        modrt_message(ctx, "the callback's result is not a value (reference.md#values): %s", why);
+        return LSAPI_E_ARGUMENT;
+    }
+    free(m->callback_json);
+    m->callback_json = text;
+    *result = (lsapi_str){text, len};
+    return LSAPI_OK;
+}
+
 /* off(), and [Symbol.dispose], of one subscription: the same function. Taking it off twice does nothing */
 static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
     (void)this_val, (void)argc, (void)argv, (void)magic;
@@ -770,6 +942,22 @@ static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueCo
         m->livesubs--;
     }
     return JS_UNDEFINED;
+}
+
+/* The Subscription of slot (id): a frozen object whose off() and [Symbol.dispose] are one function */
+static JSValue subscription(ModRt *m, uint32_t id, int slot) {
+    JSContext *cx = m->cx;
+    JSValue data[2] = {JS_NewInt32(cx, (int32_t)id), JS_NewInt32(cx, slot)};
+    JSValue sub = JS_NewObject(cx), off = JS_NewCFunctionData(cx, api_off, 0, 0, 2, data);
+    if (JS_IsException(sub) || JS_IsException(off) ||
+        JS_DefinePropertyValueStr(cx, sub, "off", JS_DupValue(cx, off), JS_PROP_ENUMERABLE) < 0 ||
+        JS_DefinePropertyValue(cx, sub, m->atom_dispose, JS_DupValue(cx, off), 0) < 0 || JS_FreezeObject(cx, sub) < 0) {
+        JS_FreeValue(cx, off);
+        JS_FreeValue(cx, sub);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(cx, off);
+    return sub;
 }
 
 /* An event's on(listener, options): magic is the event's index in lsapi_events */
@@ -813,77 +1001,203 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
             return r;
         }
     }
-    /* a free slot (one taken off), else a new one: the slots stored are bounded, not only the live ones */
-    int slot = 0;
-    while (slot < m->nsubs && !JS_IsUndefined(m->subs[slot].fn)) slot++;
-    if (slot == m->nsubs && m->nsubs >= MODRT_SUBSCRIPTIONS)
-        return throw_error(m, LSAPI_E_LIMIT, 0, NULL, "%s: a mod may have %d subscriptions at once", what,
-                           MODRT_SUBSCRIPTIONS);
-    if (slot == m->nsubs && m->nsubs == m->capsubs) {
-        const int cap = m->capsubs ? m->capsubs * 2 : 8;
-        ModRtSub *grown = (ModRtSub *)realloc(m->subs, sizeof *grown * (size_t)cap);
-        if (!grown) return JS_ThrowOutOfMemory(cx);
-        m->subs = grown, m->capsubs = cap;
-    }
-    /* an id from 1 to 2^31 - 1 that no live subscription has (so a stale off() never takes another one off) */
     uint32_t id;
-    for (;;) {
-        id = ++m->next_sub & 0x7fffffffu;
-        if (!id) continue;
-        int taken = 0;
-        for (int i = 0; i < m->nsubs && !taken; i++) taken = !JS_IsUndefined(m->subs[i].fn) && m->subs[i].id == id;
-        if (!taken) break;
-    }
-    JSValue data[2] = {JS_NewInt32(cx, (int32_t)id), JS_NewInt32(cx, slot)};
-    JSValue sub = JS_NewObject(cx), off = JS_NewCFunctionData(cx, api_off, 0, 0, 2, data);
-    if (JS_IsException(sub) || JS_IsException(off) ||
-        JS_DefinePropertyValueStr(cx, sub, "off", JS_DupValue(cx, off), JS_PROP_ENUMERABLE) < 0 ||
-        JS_DefinePropertyValue(cx, sub, m->atom_dispose, JS_DupValue(cx, off), 0) < 0 || JS_FreezeObject(cx, sub) < 0) {
-        JS_FreeValue(cx, off);
-        JS_FreeValue(cx, sub);
-        return JS_EXCEPTION;
-    }
-    JS_FreeValue(cx, off);
-    m->subs[slot] = (ModRtSub){magic, id, JS_DupValue(cx, argv[0]), fire_round};
-    if (slot == m->nsubs) m->nsubs++;
-    m->livesubs++;
+    const int slot = sub_slot(m, magic, argv[0], &id, what);
+    if (slot < 0) return JS_EXCEPTION;
+    JSValue sub = subscription(m, id, slot);
+    if (JS_IsException(sub)) slot_free(m, id);
     return sub;
 }
 
 /* Each subscriber of the event, mod by mod in load order, each mod's in the order it subscribed, one callback at a time
    with its own copy of the payload and its own budget. A listener added during the round waits for the next one; one
    taken off is not called. Called by the game services at the event's phase (lsapi_fire_*), on the game's main thread */
+/* The event's payload checked (a host bug is never delivered): 1 when it may go out */
+static int payload_ok(const lsapi_event_info *ev, const void *payload) {
+    static int told;
+    if (payload && record_ok(ev->payload, payload)) return 1;
+    if (!told++) hos_log_at(MODRT_LOG_ERROR, "script runtime: the host gave %s a payload that fails the API's checks: "
+                            "not delivered (a bug in Longshot)", ev->path);
+    return 0;
+}
+
+/* One mod's subscribers of the event, in the order it subscribed, each with its own copy of the payload */
+static void fire_mod(ModRt *m, int event, const void *payload, uint64_t round, const char *where) {
+    const lsapi_event_info *ev = &lsapi_events[event];
+    if (m->stopped || !lsapi_host_granted(&m->api, ev->permission)) return;
+    const int n = m->nsubs;
+    for (int i = 0; i < n && !m->stopped; i++) {
+        if (m->subs[i].event != event || JS_IsUndefined(m->subs[i].fn) || m->subs[i].round == round) continue;
+        JSValue fn = JS_DupValue(m->cx, m->subs[i].fn);
+        JS_UpdateStackTop(m->rt);
+        JSValue arg = record_to_js(m, ev->payload, payload, 0);
+        if (JS_IsException(arg)) {
+            JS_FreeValue(m->cx, JS_GetException(m->cx));
+            modrt_fault(m, where, "its payload could not be made: out of memory");
+        } else {
+            modrt_call(m, fn, 1, &arg, where, MODRT_CALLBACK_NS);
+        }
+        JS_FreeValue(m->cx, arg);
+        JS_FreeValue(m->cx, fn);
+    }
+}
+
 void lsapi_host_fire(int event, const void *payload) {
     if (event < 0 || event >= LSAPI_EVENT_COUNT) return;
     const lsapi_event_info *ev = &lsapi_events[event];
-    if (!lsapi_host_feature(ev->feature)) return;
-    static int told;
-    if (!payload || !record_ok(ev->payload, payload)) {
-        if (!told++) hos_log_at(MODRT_LOG_ERROR, "script runtime: the host gave %s a payload that fails the API's checks: "
-                                "not delivered (a bug in Longshot)", ev->path);
-        return;
-    }
+    if (!lsapi_host_feature(ev->feature) || !payload_ok(ev, payload)) return;
     char where[96];
     member_what(where, sizeof where, ev->ns, ev->name, " listener");
     const uint64_t round = ++fire_round;
-    for (int k = 0; k < modrt_nrunning; k++) {
-        ModRt *m = modrt_running[k];
-        if (m->stopped || !lsapi_host_granted(&m->api, ev->permission)) continue;
-        const int n = m->nsubs;
-        for (int i = 0; i < n && !m->stopped; i++) {
-            if (m->subs[i].event != event || JS_IsUndefined(m->subs[i].fn) || m->subs[i].round == round) continue;
-            JSValue fn = JS_DupValue(m->cx, m->subs[i].fn);
+    for (int k = 0; k < modrt_nrunning; k++) fire_mod(modrt_running[k], event, payload, round, where);
+}
+
+/* An event of scope "mod": one mod's own subscribers (settings.changed, permissions.changed, dev.reloading) */
+void lsapi_host_fire_to(lsapi_ctx *ctx, int event, const void *payload) {
+    if (!ctx || event < 0 || event >= LSAPI_EVENT_COUNT) return;
+    const lsapi_event_info *ev = &lsapi_events[event];
+    if (!lsapi_host_feature(ev->feature) || !payload_ok(ev, payload)) return;
+    char where[96];
+    member_what(where, sizeof where, ev->ns, ev->name, " listener");
+    fire_mod(ctx->mod, event, payload, ++fire_round, where);
+}
+
+ModRt *modrt_running_find(const char *id) {
+    for (int k = 0; k < modrt_nrunning; k++)
+        if (!strcmp(modrt_running[k]->id, id)) return modrt_running[k];
+    return NULL;
+}
+
+/* ---- asynchronous calls: their Promises, and their settling at the acquire phase ---- */
+
+static uint64_t promise_serial;   /* (main thread: the ids lsapi_host_promise gives, never 0) */
+
+lsapi_promise lsapi_host_promise(lsapi_ctx *ctx) {
+    ModRt *m = ctx->mod;
+    if (!JS_IsUndefined(m->call_promise)) return 0;   /* (one a call) */
+    if (m->npromises >= MODRT_PROMISES) {
+        modrt_message(ctx, "a mod may have %d of the API's Promises waiting at once", MODRT_PROMISES);
+        return 0;
+    }
+    if (m->npromises == m->cappromises) {
+        const int cap = m->cappromises ? m->cappromises * 2 : 4;
+        ModRtPromise *grown = (ModRtPromise *)realloc(m->promises, sizeof *grown * (size_t)cap);
+        if (!grown) {
+            modrt_message(ctx, "out of memory");
+            return 0;
+        }
+        m->promises = grown, m->cappromises = cap;
+    }
+    JSValue funcs[2];
+    JSValue p = JS_NewPromiseCapability(m->cx, funcs);
+    if (JS_IsException(p)) {
+        JS_FreeValue(m->cx, JS_GetException(m->cx));
+        modrt_message(ctx, "out of memory");
+        return 0;
+    }
+    const uint64_t id = ++promise_serial;
+    m->promises[m->npromises++] = (ModRtPromise){id, funcs[0], funcs[1]};
+    m->call_promise = p, m->call_promise_id = id;
+    return id;
+}
+
+/* A Promise taken out of its mod's table: 1 with its functions in *out (the caller's to free), 0 when it is not there */
+static int promise_take(ModRt *m, uint64_t id, ModRtPromise *out) {
+    for (int i = 0; i < m->npromises; i++)
+        if (m->promises[i].id == id) {
+            *out = m->promises[i];
+            memmove(&m->promises[i], &m->promises[i + 1], sizeof *m->promises * (size_t)(m->npromises - i - 1));
+            m->npromises--;
+            return 1;
+        }
+    return 0;
+}
+
+static void promise_drop(ModRt *m, uint64_t id) {
+    ModRtPromise p;
+    if (!promise_take(m, id, &p)) return;
+    JS_FreeValue(m->cx, p.resolve);
+    JS_FreeValue(m->cx, p.reject);
+}
+
+/* The settlements waiting for the next acquire phase: from any thread, under a short spin lock */
+typedef struct Settled {
+    uint64_t id;
+    int status;
+    lsapi_value_kind kind;
+    bool b;
+    int64_t i;
+    double n;
+    char *text;           /* a string's or a JSON value's text, or an error's message (malloc'd) */
+    size_t len;
+    struct Settled *next;
+} Settled;
+static Settled *settled_first, **settled_last = &settled_first;
+static char settled_lock;
+
+void lsapi_host_settle(lsapi_promise promise, int status, const lsapi_value *value, const char *message) {
+    if (!promise) return;
+    Settled *s = (Settled *)calloc(1, sizeof *s);
+    if (!s) return;   /* (out of memory: the Promise stays pending, as a stopped mod's does) */
+    s->id = promise, s->status = status, s->kind = value ? value->kind : LSAPI_V_NULL;
+    const char *text = NULL;
+    size_t len = 0;
+    if (status != LSAPI_OK) text = message ? message : "", len = strlen(text);
+    else if (value && (value->kind == LSAPI_V_STRING || value->kind == LSAPI_V_JSON))
+        text = value->as.s.ptr ? value->as.s.ptr : "", len = value->as.s.len;
+    else if (value) s->b = value->as.b, s->i = value->as.i, s->n = value->as.n;
+    if (text && !(s->text = (char *)malloc(len + 1))) {
+        free(s);
+        return;
+    }
+    if (text) memcpy(s->text, text, len), s->text[len] = 0, s->len = len;
+    while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
+    *settled_last = s;
+    settled_last = &s->next;
+    __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+}
+
+void modrt_promises_settle(void) {
+    while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
+    Settled *list = settled_first;
+    settled_first = NULL, settled_last = &settled_first;
+    __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+    while (list) {
+        Settled *s = list;
+        list = s->next;
+        ModRtPromise p;
+        ModRt *m = NULL;
+        for (int k = 0; k < modrt_nrunning && !m; k++)
+            if (!modrt_running[k]->stopped && promise_take(modrt_running[k], s->id, &p)) m = modrt_running[k];
+        if (m) {
+            JSValue arg;
             JS_UpdateStackTop(m->rt);
-            JSValue arg = record_to_js(m, ev->payload, payload, 0);
+            if (s->status != LSAPI_OK) {   /* (an instance of the mod's own error class, as a refused call throws) */
+                throw_error(m, (lsapi_status)s->status, 0, NULL, "%s", s->text ? s->text : "");
+                arg = JS_GetException(m->cx);
+            } else if (s->kind == LSAPI_V_JSON || s->kind == LSAPI_V_STRING) {
+                const lsapi_value v = {s->kind, {.s = {s->text, s->len}}};
+                arg = from_value(m, &v, 0);
+            } else {
+                lsapi_value v = {s->kind, {0}};
+                if (s->kind == LSAPI_V_BOOL) v.as.b = s->b;
+                else if (s->kind == LSAPI_V_INT) v.as.i = s->i;
+                else if (s->kind == LSAPI_V_NUMBER) v.as.n = s->n;
+                arg = from_value(m, &v, 0);
+            }
             if (JS_IsException(arg)) {
                 JS_FreeValue(m->cx, JS_GetException(m->cx));
-                modrt_fault(m, where, "its payload could not be made: out of memory");
+                modrt_fault(m, "a Promise's settlement", "its value could not be made: out of memory");
             } else {
-                modrt_call(m, fn, 1, &arg, where, MODRT_CALLBACK_NS);
+                modrt_call(m, s->status == LSAPI_OK ? p.resolve : p.reject, 1, &arg, "a Promise's continuation",
+                           MODRT_CALLBACK_NS);
             }
             JS_FreeValue(m->cx, arg);
-            JS_FreeValue(m->cx, fn);
+            JS_FreeValue(m->cx, p.resolve);
+            JS_FreeValue(m->cx, p.reject);
         }
+        free(s->text);
+        free(s);
     }
 }
 

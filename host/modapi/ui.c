@@ -994,6 +994,16 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
                       : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "slot") ? SURF_SLOT : 0;
     if (!strcmp(sname, "world")) return refuse(b, "the World surface is not there yet (spec 10.2: a later piece)");
     if (!surface) return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\" or \"slot\"", sname);
+    /* each surface's permission (spec 11.6; api.toml's ui.*): longshot/ui's mount() throws PermissionError first, so a batch
+       refused here is a reconciler that did not ask (a fault). A slot is drawn inside another mod's surface: any of the three */
+    const uint32_t g = u->m ? u->m->granted : 0;
+    const uint32_t ui_any = 1u << LSAPI_PERM_UI_HUD | 1u << LSAPI_PERM_UI_WINDOW | 1u << LSAPI_PERM_UI_SETTINGS;
+    const int need = surface == SURF_HUD ? LSAPI_PERM_UI_HUD : surface == SURF_WINDOW ? LSAPI_PERM_UI_WINDOW
+                   : surface == SURF_SETTINGS ? LSAPI_PERM_UI_SETTINGS : -1;
+    if (need >= 0 ? !(g >> need & 1u) : !(g & ui_any))
+        return refuse(b, "mounting on \"%s\" needs the permission %s (mod.json's \"permissions\", granted by the player)", sname,
+                      surface == SURF_HUD ? "ui.hud" : surface == SURF_WINDOW ? "ui.window"
+                      : surface == SURF_SETTINGS ? "ui.settings" : "ui.hud, ui.window or ui.settings");
     const ModJson *opts = n == 4 ? a[3] : NULL;
     if (opts && opts->type != MOD_JSON_OBJECT && opts->type != MOD_JSON_NULL) return refuse(b, "opts are an object");
     if (nd->parent >= 0) return refuse(b, "node %u is in a tree: a root is mounted, not a child", nd->id);

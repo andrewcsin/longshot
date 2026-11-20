@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `f4e9c9d24276bded`).
+This guide describes API **0.1** (schema sha256 `780e7b68ddbb23f7`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -337,8 +337,10 @@ Today the loop is: edit, `longshot-mod test` (and your editor's red marks, or `l
 and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
 stamps, so the same files make the same package).
 
-Planned, not yet there: `longshot-mod dev` will watch your files, type-check, build into the game's `mods` folder and
-tell the running game to reload the mod, with errors and logs streamed back to the terminal; `longshot-mod lint` will
+In the game, [dev mode](dev.md) (`HOS_MODS_DEV=1`) reloads a folder mod when its files change, keeps what you ask it to
+across the reload (`dev.keep`), and shows each mod's frame time, heap and faults (F8). Planned, not yet there:
+`longshot-mod dev` will watch your files, type-check and build into the game's `mods` folder, with errors and logs
+streamed back to the terminal; `longshot-mod lint` will
 compare the permissions your code uses with those it declares. The game does not read source maps yet, so the build
 writes none.
 
@@ -350,13 +352,17 @@ The API is a few modules, each imported by name. *From the schema:*
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
 | `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `WriteRefusedError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
-| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
+| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and other mods' slots. | [Mods' UI](ui.md) | (none yet) | [longshot/ui](reference.md#longshotui) |
 | `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [Mods' UI](ui.md) | (none yet) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 | `longshot/items` | Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives. | `grant`, `pending`, `held`, `checked`, `granted` | `items.grant`, `items.read` | [longshot/items](reference.md#longshotitems) |
+| `longshot/settings` | The mod's declared settings (spec 11.5): their values, which the player sets in the mod's page of the Mods tab (or the launcher), and `changed`. | `get`, `set`, `changed` | `none` | [longshot/settings](reference.md#longshotsettings) |
+| `longshot/permissions` | The permissions the player granted the mod, and asking for an optional one at run time (spec 12.4). | `has`, `request`, `changed` | `none` | [longshot/permissions](reference.md#longshotpermissions) |
+| `longshot/dev` | Helpers for making a mod: values that survive a hot reload, and `reloading` (spec 7.6). | `keep`, `enabled`, `reloading` | `none` | [longshot/dev](reference.md#longshotdev) |
+| `longshot/time` | Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included. | `after`, `every` | `none` | [longshot/time](reference.md#longshottime) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/worker`.
 <!-- /generated:modules -->
@@ -488,9 +494,9 @@ many were dropped. So do not log every frame. In a test, `game.logs` has them al
 
 ## Permissions
 
-Your manifest lists the permissions the mod needs, and the player is asked for them, in the game's own words, when
-enabling it. A call without its permission throws `PermissionError`, whose `permission` names it. Each grant can be
-revoked in the Mods tab, and an update that asks for more is asked about again. *From the schema:*
+Your manifest lists the permissions the mod needs (`permissions`) and those it may ask for while it runs
+(`optionalPermissions`). A call without its permission throws `PermissionError`, whose `permission` names it.
+*From the schema:*
 
 <!-- generated:permissions -->
 | Permission | The player is told | Risk |
@@ -500,10 +506,54 @@ revoked in the Mods tab, and an update that asks for more is asked about again. 
 | `state.write` | Can change your game and what gets saved | medium |
 | `items.read` | Can see the items you find and the places you take them from | low |
 | `items.grant` | Can give you items, and keeps a list of what it gave | medium |
+| `ui.hud` | Can draw on your screen over the game | low |
+| `ui.window` | Can open its own windows | low |
+| `ui.settings` | Can show its own page in the Mods tab | low |
 <!-- /generated:permissions -->
 
-The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version` and the `frame`
-event need none. The spec's other permissions (actors, items, UI, the network...) arrive with the modules that use
+The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version`, the `frame`
+event, [settings](settings.md), `longshot/permissions`, `longshot/dev` and `longshot/time` need none.
+
+### The permission prompt
+
+The game asks the player, in its own window over everything (a mod cannot draw over it, and only the player's keys,
+mouse and controller answer it), with the mod's name and version and what each permission lets it do, in the words
+above, marked by their risk. **Not now** is chosen first; **Allow** grants them. It asks:
+
+- when the player turns the mod on in the Mods tab: Not now leaves it off;
+- when a mod that is on (from the launcher, or an older list) has not been granted its `permissions`: it waits, off,
+  until the player answers;
+- when a new version asks for more than the player granted the old one: it waits for those;
+- when the mod asks for an optional permission while it runs (below).
+
+The grants are kept in `mods.json` (`"granted"`, per mod), and the Mods tab lists them in the mod's page under
+"Permissions:". An optional one can be switched there, which the mod hears; a required one goes with the mod's switch.
+
+### Asking while it runs
+
+```ts
+import permissions from "longshot/permissions";
+
+if (!permissions.has("ui.hud") && !(await permissions.request("ui.hud"))) return;   // the player said no
+mount(<Badge />);
+```
+
+- `has(permission)` says whether it is granted now.
+- `request(permission)` asks the player for one of the manifest's (`optionalPermissions`, or a `permissions` one
+  taken back): a `Promise<boolean>` that settles at a later frame with their answer, `true` at once when it is granted,
+  and `false` at once when the player said no to it earlier in this session (the game asks once) or this Longshot does
+  not have it. A name the manifest does not list is `ArgumentError`. At most 32 requests wait at once (`LimitError`).
+- `changed` fires (order 6) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
+  in the prompt or the Mods tab. A permission taken back stops what needed it from the next call: its events are no
+  longer delivered and its calls throw `PermissionError`.
+
+### Async functions and Promises
+
+`request` is the API's first **async** function: it returns a Promise the game settles later. The game settles them at a
+serial point, in the acquire phase before `frame`, and runs what waits on each (`then`, the rest of an `async` function
+after its `await`) at once, under that frame's budget for the mod, as any listener. So the code after an `await` runs on
+the main thread, at a serial point, as the rest of your code does: nothing changes under it but what the game does
+between frames. A Promise of a mod that stops is never settled. The spec's other permissions (actors, items, UI, the network...) arrive with the modules that use
 them. What `state.write` allows, and refuses, is in [Writes](writes.md).
 
 ## When your code runs: phases and threads
@@ -530,6 +580,9 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `update.on(listener)` | `longshot/game` | at the `acquire` phase | main | 2 | `state.read` | [Frame](reference.md#frame-record) |
 | `checked.on(listener)` | `longshot/items` | at the `acquire` phase | main | 3 | `items.read` | [ItemCheckedEvent](reference.md#itemcheckedevent-record) |
 | `granted.on(listener)` | `longshot/items` | at the `acquire` phase | main | 4 | `items.read` | [ItemGrantedEvent](reference.md#itemgrantedevent-record) |
+| `changed.on(listener)` | `longshot/settings` | at the `acquire` phase | main | 5 | `none` | [SettingChanged](reference.md#settingchanged-record) |
+| `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 6 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
+| `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 7 | `none` | [Reloading](reference.md#reloading-record) |
 <!-- /generated:events -->
 
 What that means for you:
@@ -556,7 +609,7 @@ TypeScript catches a typo; at run time `has()` takes any text and says `false` f
 have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
+`dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`
 <!-- /generated:features -->
 
 ```js
@@ -683,8 +736,8 @@ One faulting callback does not stop the others, and does not stop the mod until 
 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
 module arrives when the game service under it exists. `longshot/ui` (HUD, windows, a settings page, slots) is here:
-[Mods' UI](ui.md). In rough order: the settings service in the rest of milestone M4 (`longshot/storage` is here:
-[storage](storage.md)); data rules, the rest of items (the reward table, the whole
+[Mods' UI](ui.md), and so are [settings](settings.md), the permission prompt, timers and [dev mode](dev.md). In rough
+order: data rules, the rest of items (the reward table, the whole
 inventory: [the items guide](items.md) has what is here), actors, content, input, the camera and the network in M7 (writing flags and
 Link's values is here: [writes](writes.md)); multiplayer in M9; graphics in M10. Workers, when they come, import only
 `longshot/worker`. Later and additive: `once()` and filters on events. How the API is put together, for people working

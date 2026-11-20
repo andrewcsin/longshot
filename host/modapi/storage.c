@@ -218,6 +218,7 @@ static int watching;                   /* a mod started: the file system's notes
 static int cur_slot = -1;              /* the playthrough's slot: loaded or last saved; -1 none */
 static int title_was;                  /* (game.state's title, at the last frame) */
 static int loaded_pending;             /* storage.save's data became a slot's (or none) since the last firing */
+static unsigned save_serial;           /* each time the working data became a slot's (or none): settings.c's save scope */
 static int loaded_slot = -1;
 
 static void put_ver(char *out, size_t cap, const uint32_t v[3]) { snprintf(out, cap, "%u.%u.%u", v[0], v[1], v[2]); }
@@ -1059,7 +1060,7 @@ static void act(int what, int slot) {
     case MODSTORE_READ:
         for (int i = 0; i < nstores; i++) work_from_slot(stores[i], slot);
         cur_slot = slot;
-        loaded_pending = 1, loaded_slot = slot;
+        save_serial++, loaded_pending = 1, loaded_slot = slot;
         break;
     case MODSTORE_WRITTEN:
         for (int i = 0; i < nstores; i++) commit(stores[i], slot);
@@ -1072,7 +1073,7 @@ static void act(int what, int slot) {
         if (cur_slot < 0 || cur_slot == slot) break;
         for (int i = 0; i < nstores; i++) work_empty(stores[i]);
         cur_slot = -1;
-        loaded_pending = 1, loaded_slot = -1;
+        save_serial++, loaded_pending = 1, loaded_slot = -1;
         break;
     case MODSTORE_DELETED: {
         Job *j = (Job *)calloc(1, sizeof *j);
@@ -1133,7 +1134,7 @@ static void watch_title(void) {
     if (title && !title_was) {
         for (int i = 0; i < nstores; i++) work_empty(stores[i]);
         cur_slot = -1;
-        loaded_pending = 1, loaded_slot = -1;
+        save_serial++, loaded_pending = 1, loaded_slot = -1;
     }
     title_was = title;
 }
@@ -1426,4 +1427,92 @@ lsapi_status lsapi_impl_storage_save_slot(lsapi_ctx *ctx, bool *present, int64_t
     *out = cur_slot >= 0 ? cur_slot : 0;
     ReleaseSRWLockExclusive(&lock);
     return LSAPI_OK;
+}
+
+/* ---- a mod's settings' values (host/modapi/settings.c): a store of their own beside the mod's data ----
+
+   The values of a mod's declared settings (mod.json "settings", spec 11.5) are kept as a second store of the mod's, under
+   the id "<owner>/<name>+settings" (a '+' no mod's id has), so in the same three folders, with the same save moments, as
+   <owner>~<name>+settings.json: a setting's scope is the folder it is kept in, and the launcher reads and writes the same
+   files with the game closed. They never count against the mod's own data, and need no permission. Any thread: the
+   Mods tab changes them from the menu's. */
+
+static void settings_name(const char *mod, char *out, size_t cap) { snprintf(out, cap, "%s+settings", mod); }
+
+void modstore_settings_attach(const char *mod, uint32_t major, uint32_t minor, uint32_t patch) {
+    char name[200];
+    settings_name(mod, name, sizeof name);
+    modstore_attach(name, major, minor, patch);
+}
+
+int modstore_setting_get(const char *mod, int scope, const char *key, char **json) {
+    char name[200];
+    settings_name(mod, name, sizeof name);
+    *json = NULL;
+    if (scope < SC_GLOBAL || scope > SC_SAVE) return 0;
+    AcquireSRWLockExclusive(&lock);
+    Store *s = store_find(name);
+    if (!s) s = store_make(name, (const uint32_t[3]){0, 0, 0}, 0);   /* (a mod that is not running: the Mods tab's) */
+    int r = 0;
+    if (s && s->sc[scope].refused) {
+        r = -1;
+    } else if (s) {
+        const int at = data_find(&s->sc[scope].d, key, strlen(key));
+        if (at >= 0 && (*json = (char *)malloc(s->sc[scope].d.v[at]->vlen + 1))) {
+            memcpy(*json, EVAL(s->sc[scope].d.v[at]), s->sc[scope].d.v[at]->vlen);
+            (*json)[s->sc[scope].d.v[at]->vlen] = 0;
+            r = 1;
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
+int modstore_setting_put(const char *mod, int scope, const char *key, const char *json, int now) {
+    char name[200];
+    settings_name(mod, name, sizeof name);
+    if (scope < SC_GLOBAL || scope > SC_SAVE) return 0;
+    AcquireSRWLockExclusive(&lock);
+    Store *s = store_find(name);
+    if (!s) s = store_make(name, (const uint32_t[3]){0, 0, 0}, 0);
+    int r = 0;
+    Scope *c = s ? &s->sc[scope] : NULL;
+    if (c && c->refused) {
+        r = -1;
+    } else if (c && !json) {
+        if (data_remove(&c->d, key, strlen(key))) changed(c);
+        r = 1;
+    } else if (c) {
+        Ent *e = ent_new(key, strlen(key), json, strlen(json));
+        if (e && c->d.n < MODSTORE_KEYS && data_put(&c->d, e)) {
+            changed(c);
+            r = 1;
+        } else {
+            free(e);
+        }
+    }
+    /* (the Mods tab's change: handed to the writer at once, as no frame may come to do it) */
+    if (r == 1 && now && scope != SC_SAVE && c->dirty) {
+        Data snap;
+        if (data_copy(&snap, &c->d)) {
+            c->dirty = 0;
+            write_scope(s, scope, 0, &snap);
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
+unsigned modstore_save_serial(void) {
+    AcquireSRWLockExclusive(&lock);
+    const unsigned n = save_serial;
+    ReleaseSRWLockExclusive(&lock);
+    return n;
+}
+
+int modstore_save_open(void) {
+    AcquireSRWLockExclusive(&lock);
+    const int open = cur_slot >= 0 || title_was == 0;
+    ReleaseSRWLockExclusive(&lock);
+    return open;
 }

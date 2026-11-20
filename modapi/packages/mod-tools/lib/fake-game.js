@@ -24,6 +24,7 @@ import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, source
 import { FakeUi } from "./fake-ui.js";
 import { ApiError, WRITES, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
+import { canonical, readSettings, valueProblem } from "./settings.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -73,9 +74,12 @@ const FLAG_KINDS = ["bool", "int", "enum", "uint", "float", "text"];
 })();
 
 const ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-// The game's limits the fake game holds too (host/modapi/modrt_internal.h)
+// The game's limits the fake game holds too (host/modapi/modrt_internal.h, timers.c, perms.c, dev.c)
 const LOG_LINES = 100;
 const SUBSCRIPTIONS = 1024;
+const TIMER_MAX_S = 31536000;
+const PROMPTS = 32;
+const KEEP_KEY_BYTES = 256;
 
 /** A member as the messages name it: "longshot/game flags.get()" (the C bindings' words). */
 function memberName(path, suffix) {
@@ -128,6 +132,10 @@ export function readManifest(modDir) {
   for (const f of manifest.requires ?? [])
     if (!FEATURES.has(f))
       warnings.push(`"requires" names "${f}", which API ${schema.version} does not have: the game would keep the mod off`);
+  // (the declared settings, by the rules of the game's manifest reader and the launcher's: lib/settings.js)
+  const settings = readSettings(manifest.settings);
+  if (settings.problem)
+    problems.push(settings.problem);
   if (problems.length)
     throw new Error(`${file}:\n  ${problems.join("\n  ")}`);
   return { manifest, warnings };
@@ -172,6 +180,7 @@ export class FakeGame {
    * @param {number} [options.dt]        seconds per game frame (default 1/60)
    * @param {boolean} [options.echo]     also print the mod's log lines
    * @param {object} [options.storage]  the mod's stored data as an earlier game left it (storageSnapshot()): a restart
+   * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
    */
   constructor(options = {}) {
     this.modDir = path.resolve(options.modDir ?? ".");
@@ -224,18 +233,34 @@ export class FakeGame {
 
     /** The mod's UI as the game's host would hold it: its tree, surfaces and slots, and the player's side (press,
      *  change, close...: delivered at the next frame). See lib/fake-ui.js */
-    this.ui = new FakeUi(this.manifest.id);
+    this.ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
     this._uiFlush = false;
     this._uiModules = null;
-    /** The mod's declared settings (mod.json "settings"), at their defaults */
-    this._settingRows = new Map();
-    this._settings = new Map();
-    for (const row of Array.isArray(this.manifest.settings) ? this.manifest.settings : [])
-      if (row && typeof row.id === "string") {
-        this._settingRows.set(row.id, row);
-        this._settings.set(row.id, row.default ?? null);
-      }
-    this._settingChanges = [];
+    /** The mod's declared settings (mod.json "settings", read as the game reads them: lib/settings.js), their values in a
+     *  store of their own beside its data (host/modapi/storage.c's "<id>+settings"), and this frame's changes (id -> by) */
+    const declared = readSettings(this.manifest.settings);
+    if (declared.problem)
+      throw new Error(`mod.json: ${declared.problem}`);
+    this._settingDecl = new Map(declared.settings.map((s) => [s.id, s]));
+    this._settingsStore = new FakeStorage(this.manifest.version, options.storage?.settings);
+    this._settingChanges = new Map();
+    /** The API's Promises: settled since the last frame, delivered at the next (permissions.request's) */
+    this._promiseSerial = 0;
+    this._settled = [];
+    /** Timers (time.after, time.every, game.after) and the callbacks the mod's subscriptions share a count with */
+    this._timers = [];
+    this._timerRound = 0;
+    this._gameTime = 0;
+    this._callbackCount = 0;
+    /** The permission requests waiting for the player: {permission} each (answer() answers the first) */
+    this.prompts = [];
+    this._answers = [];
+    this._declined = new Set();
+    this._permChanges = [];
+    /** Dev mode: dev.enabled(), dev.keep's values across hotReload(), and how many reloads */
+    this.devMode = options.dev ?? false;
+    this._kept = new Map();
+    this.reloads = 0;
     this._storage = new FakeStorage(this.manifest.version, options.storage);
     /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
     this._loaded = null;
@@ -243,20 +268,38 @@ export class FakeGame {
 
   // ---- what a test scripts ----
 
-  /** Grants permissions (names from the API's permission table). */
+  /** Grants permissions (names from the API's permission table). Once the mod runs, as the player does in the Mods tab:
+   *  permissions.changed tells it at the next frame. */
   grant(...permissions) {
     for (const p of permissions) {
       if (!PERMISSIONS.has(p))
         throw new Error(`grant: "${p}" is not a permission of API ${schema.version}`);
+      if (this.started && !this.granted.has(p))
+        this._permChanges.push({ permission: p, granted: true });
       this.granted.add(p);
     }
     return this;
   }
 
-  /** Takes permissions back, as the player can in the Mods tab. */
+  /** Takes permissions back, as the player can in the Mods tab (permissions.changed at the next frame, once it runs). */
   revoke(...permissions) {
-    for (const p of permissions)
+    for (const p of permissions) {
+      if (this.started && this.granted.has(p))
+        this._permChanges.push({ permission: p, granted: false });
       this.granted.delete(p);
+    }
+    return this;
+  }
+
+  /**
+   * The player answers the first permission request waiting (game.prompts[0]), as in the game's own prompt: applied at the
+   * next frame, before its events, where the mod's request() settles with the answer.
+   */
+  answer(allow) {
+    const pr = this.prompts.shift();
+    if (!pr)
+      throw new Error("answer: no permission request waits (the mod calls permissions.request first)");
+    this._answers.push({ pr, allow: Boolean(allow) });
     return this;
   }
 
@@ -315,6 +358,7 @@ export class FakeGame {
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
     this._player = null;
     this._storage.title();
+    this._settingsStore.title();
     if (!was)
       this._dataLoaded(null);
     return this;
@@ -322,9 +366,13 @@ export class FakeGame {
 
   // ---- the save slots and storage (docs/modding/storage.md) ----
 
-  /** storage.save's data is a slot's now (or none): `storage.save.loaded` fires at the next frame, as in the game. */
+  /** storage.save's data is a slot's now (or none): `storage.save.loaded` fires at the next frame, as in the game, and the
+   *  settings of scope "save" took the slot's values (settings.changed, by "save") */
   _dataLoaded(slot) {
     this._loaded = { frame: this.frame + 1, slot };
+    for (const s of this._settingDecl.values())
+      if (s.scope === "save")
+        this._settingChanges.set(s.id, "save");
   }
 
   /**
@@ -334,6 +382,7 @@ export class FakeGame {
   saveGame(slot = this._storage.slot ?? 0) {
     checkSlot("saveGame", slot);
     this._storage.save(slot);
+    this._settingsStore.save(slot);
     this._grantsSaved();
     return this;
   }
@@ -342,6 +391,7 @@ export class FakeGame {
   loadSlot(slot) {
     checkSlot("loadSlot", slot);
     this._storage.load(slot);
+    this._settingsStore.load(slot);
     this._dataLoaded(slot);
     this._grantsReloaded();
     return this;
@@ -351,6 +401,7 @@ export class FakeGame {
   reload() {
     if (this._storage.slot === null)
       throw new Error("reload: no slot is loaded (loadSlot or saveGame first)");
+    this._settingsStore.load(this._storage.slot);
     this._storage.load(this._storage.slot);
     this._dataLoaded(this._storage.slot);
     this._grantsReloaded();
@@ -362,6 +413,7 @@ export class FakeGame {
     checkSlot("copySlot", from);
     checkSlot("copySlot", to);
     this._storage.copySlot(from, to);
+    this._settingsStore.copySlot(from, to);
     return this;
   }
 
@@ -369,6 +421,7 @@ export class FakeGame {
   deleteSlot(slot) {
     checkSlot("deleteSlot", slot);
     this._storage.deleteSlot(slot);
+    this._settingsStore.deleteSlot(slot);
     return this;
   }
 
@@ -392,7 +445,7 @@ export class FakeGame {
 
   /** What the disk holds (global, profile, every slot's committed data): a later game's `storage` option. */
   storageSnapshot() {
-    return this._storage.snapshot();
+    return { ...this._storage.snapshot(), settings: this._settingsStore.snapshot() };
   }
 
   /**
@@ -411,36 +464,60 @@ export class FakeGame {
   }
 
   /**
-   * Changes one of the mod's declared settings as the player does in its page of the Mods tab: the mod's useSetting
-   * hooks see it at the next frame.
+   * Changes one of the mod's declared settings as the player does in its page of the Mods tab (null: its default):
+   * settings.changed (by "player") and the mod's useSetting hooks see it at the next frame. A value that is not one of
+   * the setting's fails the test at once.
    */
   setSetting(id, value) {
-    const err = this._checkSetting(id, value);
-    if (err)
-      throw new Error(`setSetting: ${err.message}`);
-    this._settings.set(id, value);
-    this._settingChanges.push(id);
+    const s = this._settingDecl.get(id);
+    if (!s)
+      throw new Error(`setSetting: mod.json declares no setting "${id}"`);
+    const p = value === null ? null : valueProblem(s, value);
+    if (p)
+      throw new Error(`setSetting: "${id}" (a ${s.type}): ${p}`);
+    this._putSetting(s, value, "player");
     return this;
   }
 
-  /** A declared setting's value now. */
+  /** A declared setting's value now: what settings.get gives the mod. */
   setting(id) {
-    if (!this._settingRows.has(id))
+    const s = this._settingDecl.get(id);
+    if (!s)
       throw new Error(`setting: mod.json declares no setting "${id}"`);
-    return this._settings.get(id);
+    return this._settingValue(s);
   }
 
-  _checkSetting(id, value) {
-    const row = this._settingRows.get(id);
-    if (!row)
-      return new ApiError("UnknownNameError", `no setting "${id}" in mod.json's "settings"`, { list: "settings", value: id });
-    const t = row.type;
-    const ok = t === "toggle" ? typeof value === "boolean"
-      : t === "choice" ? Number.isInteger(value) && value >= 0 && value < (row.options ?? []).length
-      : t === "slider" || t === "number" ? typeof value === "number" && Number.isFinite(value)
-        && (row.min === undefined || value >= row.min) && (row.max === undefined || value <= row.max)
-      : typeof value === "string";
-    return ok ? null : new ApiError("ArgumentError", `the setting "${id}" (${t}) cannot be ${JSON.stringify(value)}`);
+  // A setting's value: what is stored while it is one of its values, else its default (a newer one's file: the default)
+  _settingValue(s) {
+    let v = null;
+    try {
+      v = this._settingsStore.get(s.scope, s.id);
+    } catch {
+      v = null;
+    }
+    return v !== null && !valueProblem(s, v) ? v : structuredClone(s.default);
+  }
+
+  // Kept, and queued for settings.changed when it changed (null: the default again)
+  _putSetting(s, value, by) {
+    const before = JSON.stringify(this._settingValue(s));
+    try {
+      this._settingsStore.set(s.scope, s.id, value === null ? null : canonical(s, value));
+    } catch (err) {
+      if (err instanceof ApiError && err.name === "NewerDataError")
+        throw new ApiError("NewerDataError", `longshot/settings set(): the ${s.scope} settings of this mod were written by a `
+          + "newer version (of the mod or of Longshot): they are kept as they are and not changed", err.fields);
+      throw err;
+    }
+    if (JSON.stringify(this._settingValue(s)) !== before)
+      this._settingChanges.set(s.id, by);
+  }
+
+  _settingDeclOf(id) {
+    const s = this._settingDecl.get(id);
+    if (!s)
+      throw new ApiError("UnknownNameError", `mod.json declares no setting "${id}"`, { list: "settings", value: id });
+    return s;
   }
 
   /** A flag's value as the game holds it now (after the mod's writes), or undefined when there is no such flag. */
@@ -610,16 +687,26 @@ export class FakeGame {
       this.frame += 1;
       this.lastDt = dt ?? this.dt;
       this.time += this.lastDt;
+      if (this._state.mode === "play" && this.lastDt > 0 && this.lastDt < 10)
+        this._gameTime += this.lastDt;   // (game time: in play, as host/modapi/timers.c counts it)
       this._logTick();
-      // (the settings the player changed, then the UI's events of the last frame: before the frame event, as in the game)
-      for (const id of this._settingChanges.splice(0))
-        this._realmCall("ui:setting", id, "longshot/ui settings");
+      // (the player's answers to permission requests (host/modapi/perms.c modrt_perms_frame), the UI's events of the last
+      // frame, and the API's Promises settled since, their continuations run: before the frame event, as in the game)
+      this._applyAnswers();
       const uiEvents = this.ui._take();
       if (uiEvents.length)
         this._realmCall("ui:events", uiEvents, "longshot/ui events");
+      for (const s of this._settled.splice(0))
+        this._realmCall("promise:settle", s, "a Promise's continuation");
+      await tick();
       this._itemsNow = this._itemsQueued;  // (what the game did since the last frame's serial point)
       this._itemsQueued = { checked: [], granted: [] };
+      let timers = false;   // (the timers: after frame and storage.save.loaded, before update)
       for (const e of order) {
+        if (!timers && e.order >= 2 && !this.stopped) {
+          timers = true;
+          this._fireTimers();
+        }
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
         if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
@@ -646,6 +733,10 @@ export class FakeGame {
             this._fault(e.path, fault);
         }
       }
+      if (!timers && !this.stopped)
+        this._fireTimers();
+      this._settingChanges.clear();   // (no listener this frame: the changes are not kept for a later one, as in the game)
+      this._permChanges = [];
       // (the reconciler's batch: once, at the end of the update round, when it asked for one)
       if (this._uiFlush && !this.stopped) {
         this._uiFlush = false;
@@ -659,12 +750,53 @@ export class FakeGame {
     return this;
   }
 
-  /** Stops the mod: every subscription it made ends (spec 7.6). */
+  /** Stops the mod: every subscription it made ends (spec 7.6), its timers and callbacks too. */
   stop() {
     if (this._realm)
       this._realm.dispose();
     this._subscribers.clear();
+    this._timers = [];
+    this._callbackCount = 0;
     this.stopped = true;
+    return this;
+  }
+
+  /**
+   * A hot reload, as dev mode makes one when the mod's files change (spec 7.6; host/modapi/dev.c): dev.reloading fires,
+   * dev.keep's values are taken (as JSON), everything the instance made ends (subscriptions, timers, callbacks, its UI,
+   * its Promises and its permission requests), and its entry module runs again in a new realm, from its files as they
+   * are now. The game's state, storage and settings stay. reason: "request" (the default) or "files".
+   */
+  async hotReload({ reason = "request" } = {}) {
+    await this.start();
+    if (this.stopped)
+      throw new Error("hotReload: the mod is stopped");
+    if (reason !== "request" && reason !== "files")
+      throw new Error('hotReload: reason is "request" or "files"');
+    if (this._subscribers.get("dev.reloading"))
+      for (const fault of this._dispatch("dev.reloading", { reason }))
+        this._fault("dev.reloading", fault);
+    if (this.stopped)
+      return this;   // (it faulted its way out: it stays stopped, as in the game)
+    for (const [key, r] of Object.entries(JSON.parse(this._realm.takeKept()))) {
+      if (r.problem)
+        this._pushLog("warn", `dev.keep("${key}") is not kept across the reload (${r.problem}): the next instance gets `
+          + "its last copy, or init's");
+      else
+        this._kept.set(key, r.value);
+    }
+    this._realm.dispose();
+    this._subscribers.clear();
+    this._timers = [];
+    this._callbackCount = 0;
+    this._settled = [];
+    this.prompts = [];
+    this._uiFlush = false;
+    this._uiModules = null;
+    this.ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
+    this.reloads += 1;
+    this.started = false;
+    await this.start();
     return this;
   }
 
@@ -678,6 +810,106 @@ export class FakeGame {
       this._uiModules = this._realm.uiModules(factory);
     }
     return this._uiModules;
+  }
+
+  // An event's listeners called in the realm, under the time limit: the faults
+  _dispatch(path, payload) {
+    try {
+      return JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(payload))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+    } catch (err) {
+      return [{ name: "Timeout", message: `${path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`, stack: "" }];
+    }
+  }
+
+  // The player's answers since the last frame, applied (permissions.changed, and the requests' Promises settled)
+  _applyAnswers() {
+    for (const { pr, allow } of this._answers.splice(0)) {
+      if (allow && !this.granted.has(pr.permission)) {
+        this.granted.add(pr.permission);
+        this._permChanges.push({ permission: pr.permission, granted: true });
+      }
+      if (!allow)
+        this._declined.add(pr.permission);
+      for (const id of pr._promises)
+        this._settled.push({ id, value: allow });
+    }
+  }
+
+  // The timers that are due, in the order they were made (a timer made while they are called waits for the next frame)
+  _fireTimers() {
+    const round = ++this._timerRound;
+    for (const t of [...this._timers]) {
+      if (this.stopped)
+        break;
+      if (!t.live || t.round === round || t.due > (t.game ? this._gameTime : this.time))
+        continue;
+      if (t.period > 0) {
+        let next = t.due + t.period;
+        if (next <= this.time)
+          next = this.time + t.period;
+        t.due = next;
+        this._realmCall("callback:fire", { id: t.cb, once: false }, "longshot/time every() callback");
+      } else {
+        t.live = false;
+        this._callbackCount -= 1;
+        this._realmCall("callback:fire", { id: t.cb, once: true },
+          t.game ? "longshot/game after() callback" : "longshot/time after() callback");
+      }
+    }
+    this._timers = this._timers.filter((t) => t.live);
+  }
+
+  // time.after, time.every, game.after (host/modapi/timers.c): its checks, then kept until it is due or cancelled
+  _timer(seconds, cb, { game = false, every = false, what }) {
+    if (!(seconds >= 0 && seconds <= TIMER_MAX_S) || (every && seconds <= 0))
+      throw new ApiError("ArgumentError", `${what}: ` + (every ? `seconds is more than 0, up to ${TIMER_MAX_S} (a year), not `
+        + seconds : `seconds is 0 to ${TIMER_MAX_S} (a year), not ${seconds}`));
+    this._timers.push({ cb, game, due: (game ? this._gameTime : this.time) + seconds, period: every ? seconds : 0,
+      round: this._timerRound, live: true });
+  }
+
+  // permissions.request (host/modapi/perms.c): one of the manifest's; settled at once (next frame) when the answer is known
+  _request(permission, promise) {
+    const listed = [...(this.manifest.optionalPermissions ?? []), ...(this.manifest.permissions ?? [])];
+    if (!listed.includes(permission))
+      throw new ApiError("ArgumentError", `longshot/permissions request(): "${permission}" is not one of mod.json's `
+        + "optionalPermissions: a mod asks only for what its manifest names");
+    if (!PERMISSIONS.has(permission))
+      return promise.resolve(false);
+    if (this.granted.has(permission))
+      return promise.resolve(true);
+    if (this._declined.has(permission))
+      return promise.resolve(false);
+    const waiting = this.prompts.find((p) => p.permission === permission);
+    if (waiting) {
+      waiting._promises.push(promise.id);
+      return undefined;
+    }
+    if (this.prompts.length >= PROMPTS)
+      throw new ApiError("LimitError", `longshot/permissions request(): too many permission requests wait for the player `
+        + `(${PROMPTS} at most)`);
+    const pr = { permission };
+    Object.defineProperty(pr, "_promises", { value: [promise.id], enumerable: false });
+    this.prompts.push(pr);
+    return undefined;
+  }
+
+  // dev.keep (host/modapi/dev.c): the value the last instance held, else init()'s, checked as a value
+  _keep(key, cb) {
+    const n = new TextEncoder().encode(key).length;
+    if (n < 1 || n > KEEP_KEY_BYTES || key.includes("\0"))
+      throw new ApiError("ArgumentError", `longshot/dev keep(): a key is 1 to ${KEEP_KEY_BYTES} bytes of text (this one is ${n})`);
+    if (this._kept.has(key))
+      return structuredClone(this._kept.get(key));
+    const r = JSON.parse(this._realm.callNow(cb));
+    if (r.threw)
+      throw new ApiError("__rethrow", "");
+    if (r.problem)
+      throw new ApiError("ArgumentError", `longshot/dev keep(): the callback's result is not a value (reference.md#values): `
+        + r.problem);
+    return r.value;
   }
 
   // Calls one of longshot/ui's functions in the realm (as the host does, under a time limit); a throw is a fault
@@ -770,17 +1002,19 @@ export class FakeGame {
         this._uiFlush = true;
         return "null";
       }
-      if (op === "settingGet") {
-        if (!this._settingRows.has(a))
-          throw this._checkSetting(a, null);
-        return JSON.stringify({ value: this._settings.get(a) });
+      if (op === "callbackAdd") {   // (a callback argument kept: it counts among the mod's subscriptions, as in the game)
+        const live = [...this._subscribers.values()].reduce((sum, n) => sum + n, 0) + this._callbackCount;
+        if (live >= SUBSCRIPTIONS)
+          throw new ApiError("LimitError", `a mod may have ${SUBSCRIPTIONS} subscriptions and callbacks at once`);
+        this._callbackCount += 1;
+        return "null";
       }
-      if (op === "settingSet") {
-        const value = JSON.parse(b);
-        const err = this._checkSetting(a, value);
-        if (err)
-          throw err;
-        this._settings.set(a, value);
+      if (op === "callbackOff") {   // (its Subscription's off(), or the call is over: a timer of it never fires)
+        const id = Number(a);
+        for (const t of this._timers)
+          if (t.cb === id && t.live)
+            t.live = false;
+        this._callbackCount = Math.max(0, this._callbackCount - 1);
         return "null";
       }
       if (op === "fault") {
@@ -812,8 +1046,23 @@ export class FakeGame {
   _call(fnPath, args) {
     const f = FUNCTIONS.get(fnPath);
     this._enter(memberName(fnPath, "()"), f.permission, f.feature, f.contexts);
+    if (f.async) {   // (the service settles its Promise later: lib/prelude.js makes it, the next frame delivers it)
+      const id = ++this._promiseSerial;
+      const promise = {
+        id,
+        resolve: (v) => {
+          const err = checkValue(schema, f.returns, v, `${memberName(fnPath, "()")}'s result`);
+          if (err)
+            throw new Error(`fake game: ${err}`);
+          this._settled.push({ id, value: v });
+        },
+        reject: (name, message, fields = {}) => this._settled.push({ id, error: { name, message, fields } }),
+      };
+      services[fnPath](this, ...args, promise);
+      return id;
+    }
     let value = services[fnPath](this, ...args);
-    if (!f.returns)
+    if (!f.returns || f.subscribes)
       return undefined;
     value = this._withoutMissing(f.returns, value);
     const err = checkValue(schema, f.returns, value, `${memberName(fnPath, "()")}'s result`);

@@ -36,7 +36,9 @@ int main(int argc, char **argv) {
     size_t len;
     char *text = slurp(argv[2], &len), why[512];
     if (!text) return 2;
-    ModJson *root = mod_json_parse(text, len, why, sizeof why);
+    /* (a vectors file holds manifests past MOD_JSON_MEMBERS values in a container, which mod_manifest_parse must
+       refuse: the file itself is read with a larger cap) */
+    ModJson *root = mod_json_parse_members(text, len, 1 << 16, why, sizeof why);
     if (!root) return fprintf(stderr, "%s: %s\n", argv[2], why), 2;
     const ModJson *cases = mod_json_get(root, "cases");
     int n = 0;

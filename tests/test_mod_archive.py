@@ -40,9 +40,11 @@ def build(cc, out):
 
 def make(entries):
     """entries: (name, data) or dicts {name (str or bytes), data, method, flags, attr, system, extra}. A bytes name, or one
-    zipfile would change (a NUL, a backslash), is written as a placeholder and patched in place afterwards"""
+    zipfile would change (a NUL, a backslash), is written as a placeholder and patched in place afterwards; so are the
+    flags, which zipfile's writestr sets itself"""
     buf = io.BytesIO()
     raws = []
+    flags = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # (zipfile warns of a duplicate name: some of these are on purpose)
         with zipfile.ZipFile(buf, "w") as z:
@@ -55,7 +57,7 @@ def make(entries):
                     raw = name.encode("utf-8")
                 info = zipfile.ZipInfo("p" * len(raw) if raw is not None else name, date_time=(2026, 1, 1, 0, 0, 0))
                 info.compress_type = e.get("method", zipfile.ZIP_DEFLATED)
-                info.flag_bits = e.get("flags", 0)
+                flags.append(e.get("flags", 0))
                 if "system" in e:
                     info.create_system = e["system"]
                 if "attr" in e:
@@ -67,6 +69,12 @@ def make(entries):
     for i, raw in enumerate(raws):
         if raw is not None:
             patch_name(blob, i, raw)
+    for i, bits in enumerate(flags):
+        if bits:
+            at = central(blob)[0][i]
+            local_at = struct.unpack_from("<I", blob, at + 42)[0]
+            for off in (at + 8, local_at + 6):
+                struct.pack_into("<H", blob, off, struct.unpack_from("<H", blob, off)[0] | bits)
     return bytes(blob)
 
 

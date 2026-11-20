@@ -97,6 +97,16 @@ static void anim_compare(AnimStats *s, int took, const uint8_t *mine, const uint
 
 static int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 
+/* Match the lifted store path: test the GPU-page bitmap and mark after the bytes are written. Split bulk host writes at
+   page boundaries because A64_MARK itself only marks the first and last page of one lifted-store group. */
+static void anim_written(uint64_t a, uint64_t n) {
+    while (n) {
+        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
+        A64_MARK(a, k);
+        a += k, n -= k;
+    }
+}
+
 #define SINCOS_PTR 0x84cb4dc8ULL   /* (main's pointer to g3d's sine table) */
 
 typedef int (*BlendKernel)(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w);
@@ -137,7 +147,7 @@ static int blend_hook(Ctx *c, A64Fn lifted, AnimStats *s, BlendKernel kernel) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     if (!kernel(r, d, t, w)) return anim_count(s, WHY_INPUT), 0;
-    HOS_WRITTEN(d, 0x48);
+    anim_written(rec, 0x48);
     anim_count(s, WHY_TAKEN);
     return 1;
 }
@@ -180,18 +190,15 @@ int hos_anim_814f0620(Ctx *c, A64Fn lifted) {
     }
     if (!took) return anim_count(s, WHY_INPUT), 0;
     /* (the game's writes, in its order: a curve's record, then its value; none lands on another's, or the kernel declined) */
-    uint32_t lo = 0xffffffffu, hi = 0;
     for (uint32_t i = 0; i < plan.n; i++) {
         if (plan.changed[i]) {
             uint8_t *const g = (uint8_t *)hos_guest_range(cache + 32ull * i, 32);
             memcpy(g, plan.rec[i], 32);
-            HOS_WRITTEN(g, 32);
+            anim_written(cache + 32ull * i, 32);
         }
         memcpy(hos_guest_range(result + plan.off[i], 4), &plan.val[i], 4);
-        if (plan.off[i] < lo) lo = plan.off[i];
-        if (plan.off[i] > hi) hi = plan.off[i];
+        anim_written(result + plan.off[i], 4);
     }
-    if (plan.n) HOS_WRITTEN(hos_guest_range(result + lo, (uint64_t)(hi - lo) + 4), (size_t)(hi - lo) + 4);
     anim_count(s, WHY_TAKEN);
     return 1;
 }
@@ -225,7 +232,7 @@ int hos_anim_814f5430(Ctx *c, A64Fn lifted) {
         return 1;
     }
     if (!anim_rot_rows(r, d, sc, cc)) return anim_count(s, WHY_INPUT), 0;
-    HOS_WRITTEN(d, 48);
+    anim_written(out, 48);
     c->x[0] = 1;   /* (the game's return value) */
     anim_count(s, WHY_TAKEN);
     return 1;
@@ -254,7 +261,7 @@ int hos_anim_81500200(Ctx *c) {
     if (bytes) {
         uint8_t *const d = (uint8_t *)hos_guest_range(out, bytes);
         memcpy(d, palette_scratch, bytes);
-        HOS_WRITTEN(d, bytes);
+        anim_written(out, bytes);
     }
     c->x[10] = (uint64_t)(int64_t)(int32_t)c->x[20];
     anim_count(s, WHY_TAKEN);

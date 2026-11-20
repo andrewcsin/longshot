@@ -68,6 +68,7 @@ typedef void (*A64Fn)(Ctx *);
 #define COEF 0x84ca2000ull  /* (and the page of main's pointers to the sine and cosine coefficients) */
 extern uint8_t *window, *high, *tabs, *coef;
 extern uint8_t marks[WINDOW >> 12];
+extern uint8_t watched[WINDOW >> 12];
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a < WINDOW && n <= WINDOW - a) return window + a;
     if (a >= HIGH && a - HIGH < 0x1000 && n <= 0x1000 - (a - HIGH)) return high + (a - HIGH);
@@ -77,6 +78,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
+#define A64_MARK(a, n) do { if (watched[(uint64_t)(a) >> 12]) test_written(window + (uint64_t)(a), (size_t)(n)); } while (0)
 void hos_log(const char *fmt, ...);
 @GATE@
 '''
@@ -97,6 +99,7 @@ int hos_anim_81500200(Ctx *c);
 void hos_anim_81500200_exit(Ctx *c);
 uint8_t *window, *high, *tabs, *coef;
 uint8_t marks[WINDOW >> 12];
+uint8_t watched[WINDOW >> 12];
 static int lifted_calls, logged_diff, lifted_bad;
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -136,7 +139,7 @@ static void scene(void) {
     memcpy(window + RES, &flags, 4), memcpy(window + RES + 4, v, 44);
     for (int b = 0; b < 4; b++)
         for (int k = 0; k < 16; k++) { const float x = 0.25f * k - 1.0f + b; memcpy(window + RECS + 0x50 * b + 4 * k, &x, 4); }
-    memset(marks, 0, sizeof marks);
+    memset(marks, 0, sizeof marks), memset(watched, 1, sizeof watched);
 }
 static Ctx ctx(uint64_t recs, uint64_t res, int32_t bone) {
     Ctx c;
@@ -158,6 +161,10 @@ static void on(void) {
     CHECK(!memcmp(window + RECS + 0x50 * 2, want, 0x50));
     CHECK(marks[RECS >> 12] && !marks[(RECS >> 12) - 1] && !marks[(RECS >> 12) + 1]);
     puts("PASS: on: a blend is answered with the kernel's bytes, its page marked, FPSR as it was");
+    scene(), watched[(RECS + 0x50) >> 12] = 0;
+    c = ctx(RECS, RES, 1);
+    CHECK(hos_anim_814f6c60(&c, lifted_blend) == 1 && !marks[(RECS + 0x50) >> 12]);
+    puts("PASS: marks use the lifted store's GPU-page filter");
     scene(), memcpy(want, window + RECS, 0x50);
     CHECK(anim_blend_euler(window + RES, want, window + TABLE, 0.5f) == 1);
     c = ctx(RECS + 0x50, RES, -1), c.fpcr = 1u << 24;   /* (a negative bone: SMADDL; FZ is no reason to decline) */

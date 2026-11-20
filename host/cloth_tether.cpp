@@ -120,3 +120,38 @@ extern "C" void cloth_tether_81c88940(ClothTether *t) {
     cloth_tether_81c88940_scalar(t);
 #endif
 }
+
+/* ---- HOS_CLOTH_DECLINES: record k's first failing check (cloth_why.h) ------------------------------------------------ */
+/* The scalar kernel's record, its checks named, in its order and with its arithmetic; nothing is written. */
+extern "C" int cloth_tether_81c88940_why(const ClothTether *t, uint32_t k, ClothWhy *out) {
+    ClothWhyFirst W(out);
+    W.r(bf(t->s0), "s0 (v0)");
+    if (W.hit || k >= t->n) return W.hit;
+    const float s0 = bf(t->s0);
+    const uint8_t *r = t->rec + (size_t)12 * k;
+    const uint32_t i = ld16(r), j = ld16(r + 2);
+    const float rest = ld1(r + 4), stiff = ld1(r + 8);
+    float Pj[4], Pi[4], D[4], SQ[4];
+    memcpy(Pj, t->pos + 16 * (size_t)j, 16), memcpy(Pi, t->pos + 16 * (size_t)i, 16);
+    W.r(rest, "rest"), W.r(stiff, "stiffness");
+    for (int q = 0; q < 4; q++) {
+        D[q] = Pj[q] - Pi[q], SQ[q] = D[q] * D[q];
+        W.r(Pj[q], "Pj", q), W.r(Pi[q], "Pi", q), W.r(D[q], "D = Pj-Pi", q);
+    }
+    const float L01 = SQ[0] + SQ[1], L = L01 + SQ[2];
+    W.r(SQ[0], "D^2", 0), W.r(SQ[1], "D^2", 1), W.r(SQ[2], "D^2", 2), W.r(L01, "D^2 partial sum"), W.r(L, "L = |D|^2");
+    unsigned bad = 0;
+    const float rr = rsq_step(L, bad);
+    W.flag(bad != 0, CW_RSQRTS, "L*e (rsqrt step)", -1, L);
+    const float len = L * rr;
+    W.r(rr, "r = rsqrt(L)"), W.r(len, "len = L*r");
+    const float e = rest - len;
+    W.r(e, "rest - len");
+    const float m = fmin_arm(e, 0.0f);
+    float DD[4];
+    for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, W.r(DD[q], "D*r", q);
+    const float f = stiff * m, g = f * s0;
+    W.r(f, "stiffness*min(rest - len, 0)"), W.r(g, "g = stiffness*min(rest - len, 0)*s0");
+    for (int q = 0; q < 4; q++) W.r(DD[q] * g, "D*r*g", q);
+    return W.hit;
+}

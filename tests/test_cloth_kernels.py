@@ -10,6 +10,12 @@
   of it.
 - Two kernels against a plain model of the game's instructions written here (the link constraints and the tethers: each
   operation one IEEE rounding, FRSQRTS as one rounding of 3 - L*e then halved, Arm's FMIN), record by record.
+- The why functions (HOS_CLOTH_DECLINES, host/cloth_why.h): every record of every trial, one at a time on the evolving
+  cloth, is put to the pass's why function and then to its scalar kernel: the kernel stops at it exactly when the why
+  function names a failing value, and the value named fails its rule; where a whole call stops, the why function names
+  that record too. A second round of trials ("harsh") puts values at and around every bound into records, particles,
+  particle data and the entry values and scales whole cloths by 2^-90 .. 2^90, and must reach every class (subnormals of
+  both signs, tiny, huge, infinity, NaN, the link kernel's 2^-74 floor).
 - Built four ways: for this CPU, for x86-64-v2 (SSE4.1 without FMA: FRSQRTS in binary64), for baseline x86-64 (the scalar
   kernels alone) and with -ffp-contract=on, the compilers' default (the files' pragmas must keep products from being fused
   into sums; -ffp-contract=fast disregards pragmas by design, so the build itself passes -ffp-contract=off). Every
@@ -79,6 +85,49 @@ static void sheet(int side, float spacing) {
 static void edge_into(uint8_t *p, int floats) { const uint32_t e = EDGE[rnd() % 9]; memcpy(p + 4 * (rnd() % floats), &e, 4); }
 static void ab(void) { memcpy(posA, pos0, SLOTS), memcpy(posB, pos0, SLOTS); }
 
+/* ---- the why functions (HOS_CLOTH_DECLINES): record by record on the same cloth, each record's answer is the scalar
+   kernel's (it stops there exactly when the why function names a value), and the named value fails its rule ---- */
+static int harsh;   /* (the second round: values at and around every bound, scaled cloth) */
+static long why_records, why_declined, why_cls[CW_COUNT];
+static const uint32_t HARSH[] = {0x1a000000u, 0x17800000u, 0x1fffffffu, 0x20000000u, 0x5effffffu, 0x5f000000u, 0x00800000u,
+                                 0x00400000u, 0x80000001u, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x0f000000u, 0x01000000u,
+                                 0x00ffffffu, 0x62000000u};
+static uint32_t harsh_value(void) { return HARSH[rnd() % 16]; }
+static void harsh_into(uint8_t *p, size_t bytes, int k) {
+    for (int i = 0; i < k; i++) { const uint32_t e = harsh_value(); memcpy(p + 4 * (rnd() % (bytes / 4)), &e, 4); }
+}
+static void harsh_data(uint8_t *r, size_t rb, int np) {
+    if (rnd() % 3 == 0) {   /* the whole cloth scaled by 2^-90 .. 2^90 */
+        const float s = ldexpf(1.0f, (int)(rnd() % 181) - 90);
+        for (int i = 0; i < 4 * np; i++) { float v; memcpy(&v, pos0 + 4 * i, 4), v *= s, memcpy(pos0 + 4 * i, &v, 4); }
+    }
+    if (rnd() & 1) harsh_into(r, rb, 1 + (int)(rnd() % 3));
+    if (rnd() & 1) harsh_into(pos0, 16 * (size_t)np, 1 + (int)(rnd() % 2));
+    if (rnd() % 4 == 0) harsh_into(pdata, 16 * (size_t)np, 1);
+}
+static void why_note(int bad, int stopped, const ClothWhy *w) {
+    CHECK(bad == stopped);
+    why_records++;
+    if (!bad) { CHECK(w->cls == CW_NONE); return; }
+    CHECK(w->what && w->cls > CW_NONE && w->cls < CW_CALL);
+    if (w->cls <= CW_FLOOR)   /* (a value's class: its bits fail a rule) */
+        CHECK(!cloth_why_rule_ok(w->bits, CR_R) || !cloth_why_rule_ok(w->bits, CR_P) || !cloth_why_rule_ok(w->bits, CR_PLAIN));
+    why_declined++, why_cls[w->cls]++;
+    dig(&w->cls, 4), dig(&w->lane, 4), dig(&w->bits, 4), dig(w->what, strlen(w->what));
+}
+#define WHY_EACH(T, why, scalar, size)                                                                  \
+    do {                                                                                                \
+        memcpy(posB, pos0, SLOTS);                                                                      \
+        for (uint32_t i_ = 0; i_ < t.n; i_++) {                                                         \
+            T s_ = t;                                                                                   \
+            ClothWhy w_;                                                                                \
+            s_.pos = posB, s_.rec = t.rec + (size_t)(size) * i_, s_.n = 1;                              \
+            const int bad_ = why(&s_, 0, &w_);                                                          \
+            scalar(&s_);                                                                                \
+            why_note(bad_, s_.done == 0, &w_);                                                          \
+        }                                                                                               \
+    } while (0)
+
 /* ---- the plain models (the game's instructions, one IEEE rounding each) ---- */
 static uint32_t rsqrte(uint32_t bits) { return cloth_link_81c86720_frsqrte(bits); }   /* (checked against the pseudocode) */
 static float rsq(float L) {   /* FRSQRTE, x*x, FRSQRTS (one rounding of 3 - L*e, halved), x*step */
@@ -133,21 +182,25 @@ static void t_link(void) {
         }
     }
     if (edge) { if (rnd() & 1) edge_into(rec + 12 * (rnd() % n) + 4, 2); else edge_into(pos0 + 16 * (rnd() % (side * side)), 4); }
+    if (harsh) harsh_data(rec, 12 * (size_t)n, side * side);
     ab();
-    const float s0 = 0.5f + unit();
+    const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
     ClothLink a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
     a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1);
     b = a, b.pos = posB;
+    const ClothLink t = a;
     cloth_link_81c86720(&a), cloth_link_81c86720_scalar(&b);
     CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
     if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
     if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge) CHECK(a.done == n);
+    if (!edge && !harsh) CHECK(a.done == n);
+    if (a.done < n) { ClothWhy w; CHECK(cloth_link_81c86720_why(&a, a.done, &w) == 1); }
     memcpy(posB, pos0, SLOTS);
     for (uint32_t i = 0; i < a.done; i++) model_link(posB, pdata, rec + 12 * i, s0);
     CHECK(!memcmp(posA, posB, SLOTS));
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
+    WHY_EACH(ClothLink, cloth_link_81c86720_why, cloth_link_81c86720_scalar, 12);
 }
 
 static void t_tether(void) {
@@ -164,21 +217,25 @@ static void t_tether(void) {
         memcpy(r, &a, 2), memcpy(r + 2, &b, 2), memcpy(r + 4, &rest, 4), memcpy(r + 8, &st, 4);
     }
     if (edge) edge_into(rec + 12 * (rnd() % n) + 4, 2);
+    if (harsh) harsh_data(rec, 12 * (size_t)n, side * side);
     ab();
-    const float s0 = 0.5f + unit();
+    const float s0 = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : 0.5f + unit();
     ClothTether a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
     a.pos = posA, a.rec = rec, a.n = n, a.s0 = fb(s0), a.fz = (int)(rnd() & 1);
     b = a, b.pos = posB;
+    const ClothTether t = a;
     cloth_tether_81c88940(&a), cloth_tether_81c88940_scalar(&b);
     CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
     if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
     if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge) CHECK(a.done == n);
+    if (!edge && !harsh) CHECK(a.done == n);
+    if (a.done < n) { ClothWhy w; CHECK(cloth_tether_81c88940_why(&a, a.done, &w) == 1); }
     memcpy(posB, pos0, SLOTS);
     for (uint32_t i = 0; i < a.done; i++) model_tether(posB, rec + 12 * i, s0);
     CHECK(!memcmp(posA, posB, SLOTS));
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
+    WHY_EACH(ClothTether, cloth_tether_81c88940_why, cloth_tether_81c88940_scalar, 12);
 }
 
 static void t_bend_link(void) {
@@ -196,17 +253,22 @@ static void t_bend_link(void) {
     }
     if (!n) return;
     if (edge) edge_into(rec + 20 * (rnd() % n) + 4, 4);
+    if (harsh) harsh_data(rec, 20 * (size_t)n, side * side);
     ab();
     ClothBendLink a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
     a.pos = posA, a.pdata = pdata, a.rec = rec, a.n = n, a.s0 = fb(0.5f + unit()), a.fz = (int)(rnd() & 1);
+    if (harsh && rnd() % 8 == 0) a.s0 = harsh_value();
     b = a, b.pos = posB;
+    const ClothBendLink t = a;
     cloth_link_81c7d2e0(&a), cloth_link_81c7d2e0_scalar(&b);
     CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
     if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
     if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge) CHECK(a.done == n);
+    if (!edge && !harsh) CHECK(a.done == n);
+    if (a.done < n) { ClothWhy w; CHECK(cloth_link_81c7d2e0_why(&a, a.done, &w) == 1); }
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
+    WHY_EACH(ClothBendLink, cloth_link_81c7d2e0_why, cloth_link_81c7d2e0_scalar, 20);
 }
 
 static void t_bend(void) {
@@ -223,18 +285,23 @@ static void t_bend(void) {
             memcpy(r, w, 24), memcpy(r + 24, s, 8);
         }
     if (edge) edge_into(rec + 32 * (rnd() % n), 6);
+    if (harsh) harsh_data(rec, 32 * (size_t)n, side * side);
     ab();
-    float k = unit();
+    float k = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : unit();
     ClothBend a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
     a.pos = posA, a.pdata = pdata, a.rec = rec, a.k = (const uint8_t *)&k, a.n = n, a.fz = (int)(rnd() & 1);
     a.v0[0] = a.v0[1] = fb(unit() * 0.1f), a.v1[0] = a.v1[1] = fb(1.0f), a.v2[0] = a.v2[1] = 0;
+    if (harsh && rnd() % 8 == 0) (rnd() & 1 ? a.v0 : rnd() & 1 ? a.v1 : a.v2)[rnd() & 1] = harsh_value();
     b = a, b.pos = posB;
+    const ClothBend t = a;
     cloth_bend_81c7f880(&a), cloth_bend_81c7f880_scalar(&b);
     CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
     if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
     if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
+    if (a.done < n) { ClothWhy w; CHECK(cloth_bend_81c7f880_why(&a, a.done, &w) == 1); }
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
+    WHY_EACH(ClothBend, cloth_bend_81c7f880_why, cloth_bend_81c7f880_scalar, 32);
 }
 
 static void t_anchor(void) {
@@ -257,6 +324,8 @@ static void t_anchor(void) {
         if (s20) memcpy(r + 16, &st, 4);   /* (the 20-byte records' stiffness) */
     }
     if (edge) edge_into(rec + (s20 ? 20 : 16) * (rnd() % n) + 4, 1);
+    if (harsh) harsh_data(rec, (s20 ? 20 : 16) * (size_t)n, side * side);
+    if (harsh && rnd() % 4 == 0) harsh_into(verts, stride * (size_t)n, 1);
     ab();
     ClothAnchor a, b;
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
@@ -264,13 +333,20 @@ static void t_anchor(void) {
     for (int q = 0; q < 16; q++) a.m[q] = fb(m[q]);
     for (int q = 0; q < 4; q++) a.eps[q] = 0x34000000u;   /* 2^-23 */
     a.v2[0] = a.v2[1] = 0, a.s0 = fb(0.25f + unit()), a.sel = scaled ? fb(0.5f + unit()) : 0, a.fz = (int)(rnd() & 1);
+    if (harsh && rnd() % 8 == 0) {
+        const uint32_t v = harsh_value();
+        switch (rnd() % 4) { case 0: a.m[rnd() % 16] = v; break; case 1: a.eps[rnd() % 4] = v; break; case 2: a.s0 = v; break; default: a.sel = v; }
+    }
     b = a, b.pos = posB;
+    const ClothAnchor t = a;
     cloth_anchor_81c7bd00(&a), cloth_anchor_81c7bd00_scalar(&b);
     CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
     if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
     if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge) CHECK(a.done == n);
+    if (!edge && !harsh) CHECK(a.done == n);
+    if (a.done < n) { ClothWhy w; CHECK(cloth_anchor_81c7bd00_why(&a, a.done, &w) == 1); }
     dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * n);
+    WHY_EACH(ClothAnchor, cloth_anchor_81c7bd00_why, cloth_anchor_81c7bd00_scalar, t.size);
 }
 
 int main(int argc, char **argv) {
@@ -288,6 +364,16 @@ int main(int argc, char **argv) {
     }
     const int trials = argc > 1 ? atoi(argv[1]) : 300;
     for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();
+    const long plain_declined = why_declined;
+    harsh = 1;
+    for (trial = 0; trial < trials; trial++) t_link(), t_tether(), t_bend_link(), t_bend(), t_anchor();
+    /* (the harsh round must have reached each kind of failing value) */
+    static const int need[] = {CW_POS_SUB, CW_NEG_SUB, CW_TINY, CW_HUGE, CW_INF, CW_NAN, CW_FLOOR};
+    for (unsigned i = 0; i < sizeof need / sizeof need[0]; i++)
+        if (!why_cls[need[i]]) { fprintf(stderr, "FAIL: no record declined as %s\n", cloth_why_class_name(need[i])); return 1; }
+    printf("why %ld %ld %ld", why_records, why_declined, plain_declined);
+    for (int c = 0; c < CW_COUNT; c++) if (why_cls[c]) printf(" %s=%ld", cloth_why_class_name(c), why_cls[c]);
+    printf("\n");
     printf("simd %d %d %d %d\n", cloth_bend_has_simd(), cloth_link_81c86720_has_simd(), cloth_link_81c7d2e0_has_simd(), trials);
     printf("digest %016llx\n", (unsigned long long)digest);
     return 0;
@@ -356,9 +442,12 @@ def main():
             if r.returncode:
                 raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
             simd = [line for line in r.stdout.splitlines() if line.startswith("simd")][0]
+            why = [line for line in r.stdout.splitlines() if line.startswith("why ")][0].split(" ", 4)
             digests[name] = [line for line in r.stdout.splitlines() if line.startswith("digest")][0]
             print("PASS: %s (%s): vector and scalar kernels the same on %d trials of each, the link and tether models too"
                   % (name, "vector kernels" if simd.split()[1] == "1" else "scalar only", a.trials))
+            print("PASS: %s: the why functions (HOS_CLOTH_DECLINES) answer as the scalar kernels, record by record: %s records, "
+                  "%s declined (%s in the plain trials; %s)" % (name, why[1], why[2], why[3], why[4] if len(why) > 4 else ""))
         if len(set(digests.values())) != 1:
             raise SystemExit("FAIL: the builds disagree: %s" % digests)
         print("PASS: every build gives the same bytes (%s)" % ", ".join(digests))

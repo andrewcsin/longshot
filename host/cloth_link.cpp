@@ -282,3 +282,61 @@ out:
     cloth_link_81c86720_scalar(b);
 #endif
 }
+
+/* ---- HOS_CLOTH_DECLINES: record i's first failing check (cloth_why.h) ------------------------------------------------ */
+/* The scalar kernel's link, its checks named, in its order and with its arithmetic (rsq's too); nothing is written. */
+extern "C" int cloth_link_81c86720_why(const ClothLink *b, uint32_t i, ClothWhy *out) {
+    ClothWhyFirst W(out);
+    const float s0 = bf(b->s0);
+    W.f(s0, "s0 (v0)");
+    if (W.hit || i >= b->n) return W.hit;
+    const uint8_t *r = b->rec + (size_t)12 * i;
+    const uint32_t ib = ld16(r + 2), ia = ld16(r);
+    float B[4], A[4], D[4];
+    memcpy(B, b->pos + 16 * ib, 16), memcpy(A, b->pos + 16 * ia, 16);
+    float SQ[4];
+    for (int q = 0; q < 4; q++) {
+        W.f(A[q], "A", q), W.f(B[q], "B", q);
+        D[q] = B[q] - A[q];
+        SQ[q] = D[q] * D[q];
+        W.p(D[q], "D = B-A", q), W.f(SQ[q], "D^2", q);
+    }
+    const float s01 = SQ[0] + SQ[1], L = s01 + SQ[2];
+    W.f(s01, "D^2 partial sum"), W.f(L, "L = |D|^2");
+    float rr = 0.0f;
+    if (L > 0.0f) {   /* (rsq) */
+        const float v = bf(frsqrte_bits(fb(L)));
+        const float e = v * v;
+        const double le = (double)L * (double)e;
+        W.flag(!(le >= 0.125 && le <= 8.0), CW_RSQRTS, "L*e (rsqrt step)", -1, L);
+#if LINK_FRSQRTS_FMA
+        const float s = __builtin_fmaf(-L, e, 3.0f) * 0.5f;
+#else
+        const float s = (float)(3.0 - le) * 0.5f;
+#endif
+        rr = v * s;
+        W.f(e, "e = FRSQRTE(L)^2"), W.f(s, "FRSQRTS(L, e)"), W.f(rr, "r = rsqrt(L)");
+        W.flag(uz(e, v, v) != 0, CW_UFLOW, "e = FRSQRTE(L)^2", -1, e), W.flag(uz(rr, v, s) != 0, CW_UFLOW, "r = rsqrt(L)", -1, rr);
+    }
+    const float len = L * rr;
+    const float ima = ld1(b->pdata + 16 * ia + 4), imb = ld1(b->pdata + 16 * ib + 4);
+    const float rl = ld1(r + 4), kk = ld1(r + 8);
+    W.f(len, "len = L*r"), W.p(ima, "invmass a"), W.p(imb, "invmass b"), W.f(rl, "rest length"), W.f(kk, "stiffness");
+    W.p(rr, "r = rsqrt(L)");
+    W.flag(uz(len, L, rr) != 0, CW_UFLOW, "len = L*r", -1, len);
+    const float dif = len - rl;
+    float DN[4];
+    for (int q = 0; q < 4; q++) DN[q] = D[q] * rr, W.p(DN[q], "D*r", q);
+    const float c1 = dif * kk, cc = c1 * s0;
+    W.f(dif, "len - rest"), W.f(c1, "(len - rest)*k"), W.p(cc, "cc = (len - rest)*k*s0");
+    W.flag(uz(c1, dif, kk) != 0, CW_UFLOW, "(len - rest)*k", -1, c1), W.flag(uz(cc, c1, s0) != 0, CW_UFLOW, "cc = (len - rest)*k*s0", -1, cc);
+    float TB[4], A2[4], Br[4];
+    for (int q = 0; q < 4; q++) {
+        const float T = DN[q] * cc, TA = T * ima;
+        TB[q] = T * imb, A2[q] = A[q] + TA;
+        W.p(T, "T = D*r*cc", q), W.f(TA, "T*invmass a", q), W.f(TB[q], "T*invmass b", q), W.f(A2[q], "A + T*invmass a", q);
+    }
+    memcpy(Br, ib == ia ? A2 : B, 16);
+    for (int q = 0; q < 4; q++) W.f(Br[q] - TB[q], "B - T*invmass b", q);
+    return W.hit;
+}

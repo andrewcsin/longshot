@@ -297,3 +297,58 @@ extern "C" void cloth_link_81c7d2e0(ClothBendLink *b) {
     cloth_link_81c7d2e0_scalar(b);
 #endif
 }
+
+/* ---- HOS_CLOTH_DECLINES: link i's first failing check (cloth_why.h) -------------------------------------------------- */
+/* The scalar kernel's link, its checks named, in its order and with its arithmetic; nothing is written. */
+extern "C" int cloth_link_81c7d2e0_why(const ClothBendLink *b, uint32_t i, ClothWhy *out) {
+    ClothWhyFirst W(out);
+    W.r(bf(b->c[0]), "c table+0x50", 0), W.r(bf(b->c[1]), "c table+0x50", 1), W.r(bf(b->s0), "s0 (v0)");   /* (entry_ok) */
+    if (W.hit || i >= b->n) return W.hit;
+    const float c[2] = {bf(b->c[0]), bf(b->c[1])}, s0 = bf(b->s0);
+    const uint8_t *r = b->rec + (size_t)20 * i;
+    const uint32_t p2 = ld16(r + 2), p1 = ld16(r);
+    float P2[4], P1[4];
+    memcpy(P2, b->pos + 16 * p2, 16), memcpy(P1, b->pos + 16 * p1, 16);
+    float d[4];
+    for (int k = 0; k < 4; k++) {
+        W.r(P1[k], "P1", k), W.r(P2[k], "P2", k);
+        d[k] = P2[k] - P1[k];
+        W.r(d[k], "d = P2-P1", k), W.r(d[k] * d[k], "d^2", k);
+    }
+    const float S = d[0] * d[0] + d[1] * d[1], L = S + d[2] * d[2];
+    W.r(S, "d^2 partial sum"), W.r(L, "L = |d|^2");
+    unsigned bad = 0;
+    const float rr = L > 0.0f ? rsq_step(L, bad) : 0.0f;
+    W.flag(bad != 0, CW_RSQRTS, "L*e (rsqrt step)", -1, L);
+    const float len = L * rr;
+    W.r(rr, "r = rsqrt(L)"), W.r(len, "len = L*r");
+    const float lo = ld1(r + 4), hi = ld1(r + 8);
+    W.r(lo, "lo (min length)"), W.r(hi, "hi (max length)");
+    for (int k = 0; k < 4; k++) W.r(d[k] * rr, "d*r", k);
+    const float klo = ld1(r + 12), khi = ld1(r + 16);
+    W.r(klo, "k_lo"), W.r(khi, "k_hi");
+    float corr[2];
+    for (int j = 0; j < 2; j++) {
+        const float a0 = lo - len, b0 = len - hi;
+        W.r(a0, "lo - len", j), W.r(b0, "len - hi", j);
+        const float a = fmax_arm(c[j], a0), bb = fmax_arm(c[j], b0);
+        const float as = a * klo, bs = bb * khi, df = bs - as;
+        corr[j] = df * s0;
+        W.r(as, "max(c, lo - len)*k_lo", j), W.r(bs, "max(c, len - hi)*k_hi", j), W.r(df, "the two's difference", j);
+        W.r(corr[j], "corr = difference*s0", j);
+    }
+    float dn2[4];
+    for (int k = 0; k < 4; k++) dn2[k] = (d[k] * rr) * corr[k & 1], W.r(dn2[k], "d*r*corr", k);
+    const float m1 = ld1(b->pdata + 16 * p1 + 4), m2 = ld1(b->pdata + 16 * p2 + 4);
+    W.r(m1, "invmass p1"), W.r(m2, "invmass p2");
+    float P1n[4], P2r[4];
+    for (int k = 0; k < 4; k++) {
+        const float dv1 = dn2[k] * m1;
+        W.r(dv1, "d*r*corr*invmass p1", k);
+        P1n[k] = P1[k] + dv1;
+        W.r(dn2[k] * m2, "d*r*corr*invmass p2", k);
+    }
+    memcpy(P2r, p1 == p2 ? P1n : P2, 16);
+    for (int k = 0; k < 4; k++) W.r(P2r[k], "P2 reloaded", k);
+    return W.hit;
+}

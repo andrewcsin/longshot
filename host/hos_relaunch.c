@@ -194,6 +194,7 @@ void hos_close_finish(void) {
     hos_sdl_vibration_shutdown();
     hos_log("stop: close work done (a file the game was writing waited for, at most 3 s)");
     hos_ab_end();   /* (longshot) HOS_AB: the sides' sums in the log (host/hos_ab.c) */
+    hos_cloth_end();   /* (longshot) HOS_CLOTH_DECLINES: the cloth passes' last counts (host/oot_cloth.c) */
     hos_log_flush();
     void hos_crash_clean_end(void);
     hos_crash_clean_end();

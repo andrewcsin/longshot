@@ -444,3 +444,128 @@ extern "C" void cloth_bend_81c7f880(ClothBend *b) {
     cloth_bend_81c7f880_scalar(b);
 #endif
 }
+
+/* ---- HOS_CLOTH_DECLINES: record i's first failing check (cloth_why.h) ------------------------------------------------ */
+/* The scalar kernel's record, its checks named, in its order and with its arithmetic; nothing is written. A, B, C, D are
+   the slots a, b, c, d; N1, N2 are held in the Arm's lane order (z, x, y, junk), N' = (x, y, z, 0). */
+extern "C" int cloth_bend_81c7f880_why(const ClothBend *b, uint32_t i, ClothWhy *out) {
+    ClothWhyFirst W(out);
+    for (int j = 0; j < 2; j++) {   /* (entry_ok) */
+        W.plain(bf(b->v0[j]), "v0 threshold [x4]", j);
+        W.r(bf(b->v1[j]), "v1 table+0x60", j);
+        W.r(bf(b->v2[j]), "v2 table+0x50", j);
+    }
+    if (W.hit || i >= b->n) return W.hit;
+    const float v1[2] = {bf(b->v1[0]), bf(b->v1[1])};
+    static const int Y[4] = {1, 2, 0, 1};
+    static const char *const WN[6] = {"w0", "w1", "w2", "w3", "w4", "w5"};
+    const uint8_t *r = b->rec + (size_t)32 * i;
+    const uint32_t ia = ld16(r + 0x18), id = ld16(r + 0x1a), ib = ld16(r + 0x1c), ic = ld16(r + 0x1e);
+    float A[4], B[4], C[4], D[4], Wt[6];
+    memcpy(A, b->pos + 16 * ia, 16), memcpy(D, b->pos + 16 * id, 16), memcpy(B, b->pos + 16 * ib, 16), memcpy(C, b->pos + 16 * ic, 16);
+    for (int q = 0; q < 6; q++) Wt[q] = ld1(r + 4 * q);
+    const float kk = ld1(b->k);
+    const float ima = ld1(b->pdata + 16 * ia + 4), imd = ld1(b->pdata + 16 * id + 4);
+    const float imb = ld1(b->pdata + 16 * ib + 4), imc = ld1(b->pdata + 16 * ic + 4);
+    for (int q = 0; q < 4; q++) W.r(A[q], "A", q), W.r(B[q], "B", q), W.r(C[q], "C", q), W.r(D[q], "D", q);
+    for (int q = 0; q < 6; q++) W.r(Wt[q], WN[q]);
+    W.r(kk, "k [x5]"), W.r(ima, "invmass a"), W.r(imd, "invmass d"), W.r(imb, "invmass b"), W.r(imc, "invmass c");
+    float e1[4], e2[4], e3[4], n1[4], n2[4];
+    for (int q = 0; q < 4; q++) {
+        e1[q] = A[q] - B[q], e2[q] = C[q] - B[q], e3[q] = D[q] - B[q];
+        W.r(e1[q], "E1 = A-B", q), W.r(e2[q], "E2 = C-B", q), W.r(e3[q], "E3 = D-B", q);
+    }
+    for (int q = 0; q < 4; q++) {
+        const float P = e2[q] * e1[Y[q]], Q = e1[q] * e2[Y[q]], P2 = e3[q] * e2[Y[q]], Q2 = e2[q] * e3[Y[q]];
+        n1[q] = P - Q, n2[q] = P2 - Q2;
+        W.r(P, "E2*E1.yzxy", q), W.r(Q, "E1*E2.yzxy", q), W.r(P2, "E3*E2.yzxy", q), W.r(Q2, "E2*E3.yzxy", q);
+        if (q < 3) W.r(n1[q], "N1", q), W.r(n2[q], "N2", q);
+    }
+    const float n1p[4] = {n1[1], n1[2], n1[0], 0.0f}, n2p[4] = {n2[1], n2[2], n2[0], 0.0f};
+    const float s0 = n1[0] * n1[0], s1 = n1[1] * n1[1], s2 = n1[2] * n1[2];
+    const float S1 = s1 + s2, L1 = S1 + s0;
+    W.r(s0, "N1^2", 0), W.r(s1, "N1^2", 1), W.r(s2, "N1^2", 2), W.r(S1, "N1^2 partial sum"), W.r(L1, "L1 = |N1|^2");
+    unsigned bad = 0;
+    const float r1 = rsq_step(L1, bad);
+    W.flag(bad != 0, CW_RSQRTS, "L1*e (rsqrt step)", -1, L1);
+    const float q0 = n2p[0] * n2p[0], q1 = n2p[1] * n2p[1], q2 = n2p[2] * n2p[2];
+    const float S2 = q0 + q1, L2 = q2 + S2;
+    W.r(q0, "N2'^2", 0), W.r(q1, "N2'^2", 1), W.r(q2, "N2'^2", 2), W.r(S2, "N2^2 partial sum"), W.r(L2, "L2 = |N2|^2");
+    bad = 0;
+    const float r2 = rsq_step(L2, bad);
+    W.flag(bad != 0, CW_RSQRTS, "L2*e (rsqrt step)", -1, L2);
+    W.r(r1, "r1 = rsqrt(L1)"), W.r(r2, "r2 = rsqrt(L2)");
+    const float len1 = L1 * r1, len2 = L2 * r2;
+    W.r(len1, "len1 = L1*r1"), W.r(len2, "len2 = L2*r2");
+    float m[4];
+    for (int q = 0; q < 4; q++) {
+        const float a1 = n1p[q] * r1, a2 = n2p[q] * r2;
+        m[q] = a1 + a2;
+        W.r(a1, "N1'*r1", q), W.r(a2, "N2'*r2", q), W.r(m[q], "M = N1'*r1 + N2'*r2", q);
+    }
+    const float ms0 = m[0] * m[0], ms1 = m[1] * m[1], ms2 = m[2] * m[2];
+    const float Lm1 = ms0 + ms1, Lm = Lm1 + ms2;
+    W.r(ms0, "M^2", 0), W.r(ms1, "M^2", 1), W.r(ms2, "M^2", 2), W.r(Lm1, "M^2 partial sum"), W.r(Lm, "Lm = |M|^2");
+    bad = 0;
+    const float rm = rsq_step(Lm, bad);
+    W.flag(bad != 0, CW_RSQRTS, "Lm*e (rsqrt step)", -1, Lm);
+    W.r(rm, "rm = rsqrt(Lm)");
+    const float es0 = e2[0] * e2[0], es1 = e2[1] * e2[1], es2 = e2[2] * e2[2];
+    const float ll = len1 * len2;
+    const float Le2a = es0 + es1, Le2 = es2 + Le2a;
+    W.r(es0, "E2^2", 0), W.r(es1, "E2^2", 1), W.r(es2, "E2^2", 2), W.r(ll, "len1*len2"), W.r(Le2a, "E2^2 partial sum");
+    W.r(Le2, "|E2|^2");
+    float Aw[4], AD[4], nm[4];
+    for (int q = 0; q < 4; q++) {
+        const float Dw = D[q] * Wt[1];
+        Aw[q] = A[q] * Wt[0], nm[q] = m[q] * rm, AD[q] = Aw[q] + Dw;
+        W.r(Dw, "D*w1", q), W.r(Aw[q], "A*w0", q), W.r(nm[q], "Nm = M*rm", q), W.r(AD[q], "A*w0 + D*w1", q);
+    }
+    const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
+    float sel[2];
+    for (int j = 0; j < 2; j++) {
+        const float inv = v1[j] / Le2;
+        sel[j] = le2_nz ? inv : 0.0f;
+        if (le2_nz) W.r(inv, "v1/|E2|^2", j);
+    }
+    const float kq = Wt[4] * kk;
+    W.r(kq, "w4*k");
+    float t[2], stiff[2];
+    for (int j = 0; j < 2; j++) {
+        t[j] = ll * sel[j];
+        const float u = t[j] * Wt[5];
+        W.r(t[j], "t = len1*len2*v1/|E2|^2", j), W.r(u, "u = t*w5", j);
+        const uint32_t mask = u * u > bf(b->v0[j]) ? 0xffffffffu : 0u;
+        stiff[j] = bf((fb(kq) & ~mask) | (b->v2[j] & mask));
+    }
+    float cvp[4];
+    for (int q = 0; q < 4; q++) {
+        const float Bw = B[q] * Wt[2], ABD = AD[q] + Bw, Cw = C[q] * Wt[3], cv = ABD + Cw;
+        const float tn = nm[q] * t[q & 1], g = tn * Wt[5];
+        cvp[q] = g + cv;
+        W.r(Bw, "B*w2", q), W.r(ABD, "A*w0 + D*w1 + B*w2", q), W.r(Cw, "C*w3", q), W.r(cv, "cv", q), W.r(tn, "Nm*t", q);
+        W.r(g, "Nm*t*w5", q), W.r(cvp[q], "cv' = cv + Nm*t*w5", q);
+    }
+    float ka2[2], kd2[2], kb[2], kc[2];
+    for (int j = 0; j < 2; j++) {
+        const float ka = Wt[0] * stiff[j], kd0 = stiff[j] * Wt[1], kb0 = stiff[j] * Wt[2], kc0 = stiff[j] * Wt[3];
+        ka2[j] = ka * ima, kd2[j] = kd0 * imd, kb[j] = kb0 * imb, kc[j] = kc0 * imc;
+        W.r(ka, "w0*s", j), W.r(kd0, "s*w1", j), W.r(kb0, "s*w2", j), W.r(kc0, "s*w3", j);
+        W.r(ka2[j], "w0*s*invmass a", j), W.r(kd2[j], "s*w1*invmass d", j), W.r(kb[j], "s*w2*invmass b", j);
+        W.r(kc[j], "s*w3*invmass c", j);
+    }
+    float dD[4], dB[4], A2[4], D2[4], B2[4], Dr[4], Br[4], Cr[4];
+    for (int q = 0; q < 4; q++) {
+        const float dA = ka2[q & 1] * cvp[q], dC = cvp[q] * kc[q & 1];
+        dD[q] = cvp[q] * kd2[q & 1], dB[q] = cvp[q] * kb[q & 1];
+        W.r(dA, "dA", q), W.r(dD[q], "dD", q), W.r(dB[q], "dB", q), W.r(dC, "dC", q);
+        A2[q] = A[q] + dA;
+    }
+    memcpy(Dr, id == ia ? A2 : D, 16);
+    for (int q = 0; q < 4; q++) D2[q] = Dr[q] + dD[q];
+    memcpy(Br, ib == id ? D2 : ib == ia ? A2 : B, 16);
+    for (int q = 0; q < 4; q++) B2[q] = Br[q] + dB[q];
+    memcpy(Cr, ic == ib ? B2 : ic == id ? D2 : ic == ia ? A2 : C, 16);
+    for (int q = 0; q < 4; q++) W.r(Dr[q], "D reloaded", q), W.r(Br[q], "B reloaded", q), W.r(Cr[q], "C reloaded", q);
+    return W.hit;
+}

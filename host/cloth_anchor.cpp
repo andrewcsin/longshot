@@ -184,3 +184,63 @@ extern "C" void cloth_anchor_81c7bd00(ClothAnchor *a) {
     cloth_anchor_81c7bd00_scalar(a);
 #endif
 }
+
+/* ---- HOS_CLOTH_DECLINES: record i's first failing check (cloth_why.h) ------------------------------------------------ */
+/* entry_ok, then run_scalar's record (both lists, scaled or not), its checks named, in its order and with its
+   arithmetic; nothing is written. P is the particle's slot, V the anchor vertex, c0..c3 the skin matrix's columns. */
+extern "C" int cloth_anchor_81c7bd00_why(const ClothAnchor *a, uint32_t i, ClothWhy *out) {
+    ClothWhyFirst W(out);
+    static const char *const MN[4] = {"matrix c0 [x3+0x90]", "matrix c1 [x3+0xa0]", "matrix c2 [x3+0xb0]", "matrix c3 [x3+0xc0]"};
+    for (int q = 0; q < 16; q++) W.r(bf(a->m[q]), MN[q >> 2], q & 3);
+    for (int q = 0; q < 4; q++) W.r(bf(a->eps[q]), "eps table+0x270", q);
+    W.plain(bf(a->v2[0]), "v2 table+0x50", 0), W.plain(bf(a->v2[1]), "v2 table+0x50", 1);
+    W.r(bf(a->s0), "s0 = [x0+0x6c]*[x4]");
+    if (a->scaled) W.r(bf(a->sel), "sel = scale x");
+    if (!W.hit && a->size != 16 && a->size != 20) W.set("record size", -1, CW_ORDER, a->size);
+    if (W.hit || i >= a->n) return W.hit;
+    const bool s20 = a->size == 20, scaled = a->scaled != 0;
+    const float v2[2] = {bf(a->v2[0]), bf(a->v2[1])}, s0 = bf(a->s0), sel = bf(a->sel);
+    float M[16], EPS[4];
+    for (int q = 0; q < 16; q++) M[q] = bf(a->m[q]);
+    for (int q = 0; q < 4; q++) EPS[q] = bf(a->eps[q]);
+    const uint8_t *r = a->rec + (size_t)a->size * i;
+    const uint32_t p = ld16(r), av = ld16(r + 2);
+    const float rad = ld1(r + 4), st = s20 ? ld1(r + 16) : 0.0f;
+    const uint8_t *ap = a->anchor + (size_t)a->stride * av;
+    const float vx = ld1(ap), vy = ld1(ap + 4), vz = ld1(ap + 8);
+    float P[4];
+    memcpy(P, a->pos + 16 * (size_t)p, 16);
+    W.r(vx, "V", 0), W.r(vy, "V", 1), W.r(vz, "V", 2), W.r(rad, "radius");
+    if (s20) W.r(st, "stiffness");
+    float D[4], sq[4];
+    for (int q = 0; q < 4; q++) {
+        const float t0 = M[q] * vx, t1 = M[4 + q] * vy, t2 = M[8 + q] * vz;
+        const float w1 = M[12 + q] + t0, w2 = w1 + t1, Wv = w2 + t2;
+        const float d1 = P[q] - Wv;
+        D[q] = EPS[q] + d1;
+        sq[q] = D[q] * D[q];
+        W.r(P[q], "P", q), W.r(t0, "c0*V.x", q), W.r(t1, "c1*V.y", q), W.r(t2, "c2*V.z", q), W.r(w1, "c3 + c0*V.x", q);
+        W.r(w2, "c3 + c0*V.x + c1*V.y", q), W.r(Wv, "W (the skinned vertex)", q), W.r(d1, "P - W", q);
+        W.r(D[q], "D = eps + (P - W)", q);
+    }
+    const float L01 = sq[0] + sq[1], L = L01 + sq[2];
+    W.r(sq[0], "D^2", 0), W.r(sq[1], "D^2", 1), W.r(sq[2], "D^2", 2), W.r(L01, "D^2 partial sum"), W.r(L, "L = |D|^2");
+    unsigned bad = 0;
+    const float rr = rsq_step(L, bad);
+    W.flag(bad != 0, CW_RSQRTS, "L*e (rsqrt step)", -1, L);
+    W.r(rr, "r = rsqrt(L)");
+    const float radp = scaled ? sel * rad : rad;
+    const float len = L * rr;
+    W.r(radp, "radius'"), W.r(len, "len = L*r");
+    float DD[4];
+    for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, W.r(DD[q], "D*r", q);
+    const float e = radp - len;
+    const float k = s20 ? s0 * st : s0;
+    W.r(e, "radius' - len"), W.r(k, s20 ? "k = s0*stiffness" : "k = s0");
+    const float ek = e * k;
+    const float c0 = fmin_arm(ek, v2[0]), c1 = fmin_arm(ek, v2[1]);
+    W.r(c0, "c = FMIN((radius' - len)*k, v2)", 0), W.r(c1, "c = FMIN((radius' - len)*k, v2)", 1);
+    const float cc[4] = {c0, c1, c0, c1};
+    for (int q = 0; q < 4; q++) W.r(DD[q] * cc[q], "D*r*c", q);
+    return W.hit;
+}

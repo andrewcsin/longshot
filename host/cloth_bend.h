@@ -13,6 +13,7 @@
 #define CLOTH_BEND_H
 #include <stddef.h>
 #include <stdint.h>
+#include "cloth_why.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,6 +47,10 @@ typedef struct ClothBend {
 /* The vector kernel (SSE4.1) where the build has it, else the scalar one. Both give the same answers. */
 void cloth_bend_81c7f880(ClothBend *b);
 void cloth_bend_81c7f880_scalar(ClothBend *b);
+/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry
+   checks first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. Writes
+   nothing. */
+int cloth_bend_81c7f880_why(const ClothBend *b, uint32_t i, ClothWhy *w);
 /* (tests) 1 when the vector kernel is compiled in */
 int cloth_bend_has_simd(void);
 /* (tests) the FRSQRTE estimate of a positive normal float as the kernels compute it */

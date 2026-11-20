@@ -16,6 +16,7 @@
 #define CLOTH_ANCHOR_H
 #include <stddef.h>
 #include <stdint.h>
+#include "cloth_why.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -55,6 +56,9 @@ void cloth_anchor_81c7bd00(ClothAnchor *a);          /* SSE4.1 where the build h
 void cloth_anchor_81c7bd00_scalar(ClothAnchor *a);
 /* 1 when the entry values are in the class (else the kernel does nothing) */
 int cloth_anchor_81c7bd00_entry_ok(const ClothAnchor *a);
+/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry checks
+   first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */
+int cloth_anchor_81c7bd00_why(const ClothAnchor *a, uint32_t i, ClothWhy *w);
 
 #ifdef __cplusplus
 }

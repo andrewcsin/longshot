@@ -16,6 +16,7 @@
 #define CLOTH_LINK_H
 #include <stddef.h>
 #include <stdint.h>
+#include "cloth_why.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,6 +50,9 @@ typedef struct ClothLink {
 /* The vector kernel (SSE4.1) where the build has it, else the scalar one. Both give the same answers. */
 void cloth_link_81c86720(ClothLink *b);
 void cloth_link_81c86720_scalar(ClothLink *b);
+/* (HOS_CLOTH_DECLINES, host/oot_cloth.c) record i's first failing check as the scalar kernel makes them, the entry
+   check first (cloth_why.h); 1 when one fails (the kernel stops there), 0 when the record is in the class. */
+int cloth_link_81c86720_why(const ClothLink *b, uint32_t i, ClothWhy *w);
 /* (tests) 1 when the vector kernel is compiled in */
 int cloth_link_81c86720_has_simd(void);
 /* (tests) the FRSQRTE estimate of a positive normal float as the kernel computes it */

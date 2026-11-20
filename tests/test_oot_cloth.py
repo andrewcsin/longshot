@@ -15,7 +15,14 @@
     after the lifted routine (the bending and anchor passes): an exact lift counts as compared, a byte or register that
     differs is a MISMATCH (logged once, counted), an NZCV difference alone in the two leaf routines is the lift's (it keeps
     only the flags a later instruction reads) and counted apart; records among the particles a call writes: not compared;
-    the "oot: cloth" line every 10 s with the counts.
+    the "oot: cloth" line every 10 s with the counts;
+  - HOS_CLOTH_DECLINES=1 with HOS_CLOTH_CAPTURE (a folder) and HOS_CLOTH_CAPTURE_N=3: the hooks answer as without them;
+    each declined call is put down to its reason (the kernel's first failing value: its name, lane and class, e.g. a NaN
+    rest length, a subnormal stiffness, D under the link kernel's 2^-74 floor; or the whole call's: the gate, memory, the
+    anchor's s0 factor) with the records it left to the lifted code; an "oot: cloth declines" line a pass with the
+    "oot: cloth" line and at the end (hos_cloth_end), the failing values' range as powers of two; the capture files hold
+    at most 3 calls a pass and one a reason, each from its declined record (x0/x3 or x9 for the rest), with its regions
+    and reason, read back here as the replay tool reads them. Without the switches nothing is counted or logged.
 The gate the hooks use is the lift's own RECOMP_FPX_OPEN, cut from the vendored translator (third_party/a64-kit).
 
 python -I -B tests/test_oot_cloth.py [--cc gcc] [--cxx c++]
@@ -26,6 +33,7 @@ import io
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -121,8 +129,8 @@ FIXTURE = r'''
 uint8_t *window, table_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
-static int logged_first, logged_lines;
-static char last_line[2048];
+static int logged_first, logged_lines, dx_lines;
+static char last_line[2048], dx_last[K_COUNT][2048], cap_line[2048];
 int64_t hos_now_ns(void) { return now_ns; }
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -135,6 +143,11 @@ void hos_log(const char *fmt, ...) {
     va_start(ap, fmt), vsnprintf(line, sizeof line, fmt, ap), va_end(ap);
     if (strstr(line, "MISMATCH (the first)")) logged_first++;
     if (strstr(line, "oot: cloth (HOS_NATIVE_CLOTH=")) logged_lines++, strcpy(last_line, line);
+    for (int k = 0; k < K_COUNT; k++)   /* (HOS_CLOTH_DECLINES: each pass's last line) */
+        if (!strncmp(line, "oot: cloth declines ", 20) && !strncmp(line + 20, cloth_name[k], strlen(cloth_name[k])) &&
+            line[20 + strlen(cloth_name[k])] == ':')
+            strcpy(dx_last[k], line), dx_lines++;
+    if (strstr(line, "oot: cloth capture: ")) strcpy(cap_line, line);
     printf("  log: %.300s\n", line);
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -370,6 +383,110 @@ static void run_on(void) {
     CHECK(cloth_total[K_LINK][S_ALL] >= 2 && cloth_total[K_LINK][S_PART] == 1 && cloth_total[K_LINK][S_GATE] >= 4);
     CHECK(cloth_total[K_BEND][S_PART] == 1 && cloth_total[K_ANCHOR][S_PART] == 1 && cloth_total[K_TETHER][S_PART] == 1);
     puts("PASS: on: the counts (native, partly, lifted and why)");
+    CHECK(cloth_dx_now == 0 && dx_lines == 0 && !cap_line[0] && cloth_dn.has == 0);
+    for (int k = 0; k < K_COUNT; k++) CHECK(cloth_dx_tab[k].calls == 0 && cloth_dx_tab[k].nkeys == 0);
+    hos_cloth_end();
+    CHECK(dx_lines == 0);
+    puts("PASS: on without HOS_CLOTH_DECLINES: no decline is counted, noted or logged");
+}
+
+/* ---- HOS_CLOTH_DECLINES=1, HOS_CLOTH_CAPTURE=<folder>, HOS_CLOTH_CAPTURE_N=3 (the test's environment) ---- */
+static ClothDxKey *find_key(int k, const char *what, int lane, int cls) {
+    for (int i = 0; i < cloth_dx_tab[k].nkeys; i++) {
+        ClothDxKey *e = &cloth_dx_tab[k].key[i];
+        if (!strcmp(e->why.what, what) && e->why.lane == lane && e->why.cls == cls) return e;
+    }
+    fprintf(stderr, "FAIL: no reason \"%s\" lane %d %s in %s; there are:\n", what, lane, cloth_why_class_name(cls), cloth_name[k]);
+    for (int i = 0; i < cloth_dx_tab[k].nkeys; i++)
+        fprintf(stderr, "  %s lane %d %s\n", cloth_dx_tab[k].key[i].why.what, cloth_dx_tab[k].key[i].why.lane,
+                cloth_why_class_name(cloth_dx_tab[k].key[i].why.cls));
+    exit(1);
+}
+static uint64_t fnv(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+static void run_declines(void) {
+    CHECK(cloth_dx() == 1 && !strcmp(cloth_cap_dir, getenv("HOS_CLOTH_CAPTURE")) && cloth_cap_max == 3);
+    /* the link loop, a NaN rest length at link 5, three times: the same answer as without the switch; one reason, three
+       calls, 3 x 51 records; one captured (a quarter of HOS_CLOTH_CAPTURE_N a reason) */
+    uint32_t n = 0;
+    Ctx c;
+    for (int rep = 0; rep < 3; rep++) {
+        setup(), n = link_recs(SIDE * (SIDE - 1)), put32(REC + 12 * 5 + 4, 0x7fc00000u), begin();
+        CHECK(link_want(n).done == 5);
+        c = link_ctx(n);
+        CHECK(hos_cloth_81c86720(&c) == 2 && c.x[9] == n - 5 && c.x[10] == REC + 4 + 60 && c.x[11] == 0x7fffff);
+        CHECK(!memcmp(window + SLOTS, want_slots, SPAN));
+        if (!rep) printf("EXPECT link slots %016llx\n", (unsigned long long)fnv(window + SLOTS + 16 * 5, 16 * 59));
+    }
+    ClothDxKey *e = find_key(K_LINK, "rest length", -1, CW_NAN);
+    CHECK(e->calls == 3 && e->records == 3 * (long)(n - 5) && e->captured == 1);
+    /* a subnormal stiffness at link 0 (the call declined whole after the kernel ran), D = B - A of 2^-80 at link 0 (under
+       the product operands' floor 2^-74), a third reason for the link file (now full: 3 a pass) */
+    setup(), n = link_recs(20), put32(REC + 8, 0x00000003u), c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 0);
+    e = find_key(K_LINK, "stiffness", -1, CW_POS_SUB);
+    CHECK(e->calls == 1 && e->records == 20 && e->captured == 1 && e->lo == 3 && e->hi == 3);
+    setup(), n = link_recs(20), memset(window + SLOTS, 0, 32), putf(SLOTS + 16, 0x1p-80f), c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 0);
+    CHECK(find_key(K_LINK, "D = B-A", 0, CW_FLOOR)->captured == 1);
+    setup(), n = link_recs(20), put32(REC + 12 * 2 + 8, 0x7f800000u), c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 2 && find_key(K_LINK, "stiffness", -1, CW_INF)->captured == 0 && cloth_dx_tab[K_LINK].captured == 3);
+    /* whole calls before the kernel: counted, not captured */
+    setup(), n = link_recs(20), c = link_ctx(n), c.fpcr = 1u << 25;
+    CHECK(hos_cloth_81c86720(&c) == 0);
+    setup(), n = link_recs(20), c = link_ctx(n), c.x[23] = WINDOW - 0x1000;
+    CHECK(hos_cloth_81c86720(&c) == 0);
+    CHECK(find_key(K_LINK, "gate: FPCR/FPSR", -1, CW_CALL)->records == 20);
+    CHECK(find_key(K_LINK, "memory: particle slots (1 MB)", -1, CW_CALL)->calls == 1);
+    /* all native: counted, not declined */
+    setup(), n = link_recs(20), c = link_ctx(n);
+    CHECK(hos_cloth_81c86720(&c) == 1);
+    CHECK(cloth_dx_tab[K_LINK].calls == 9 && cloth_dx_tab[K_LINK].declined == 8 && cloth_dx_tab[K_LINK].nkeys == 6);
+    puts("PASS: declines: the link loop's reasons (a value, its lane and class; the gate; memory), the same answers as without");
+
+    /* the other passes: a subnormal stiffness at tether 7, a huge max length at bend link 2, an infinite w0 at bend record 3,
+       a NaN radius at anchor record 4 and a huge s0 factor (the anchor's whole call, checked by the hook) */
+    setup(), tether_recs(30), put32(REC + 12 * 7 + 8, 1u), c = link_ctx(30);
+    CHECK(hos_cloth_81c88940(&c) == 2 && c.x[9] == 23);
+    CHECK(find_key(K_TETHER, "stiffness", -1, CW_POS_SUB)->records == 23);
+    setup(), bend_link_recs(40), putf(REC + 20 * 2 + 8, 1e30f), c = link_ctx(40);
+    CHECK(hos_cloth_81c7d2e0(&c) == 2 && c.x[9] == 38);
+    CHECK(find_key(K_BEND_LINK, "hi (max length)", -1, CW_HUGE)->records == 38);
+    lifted_calls = 0;
+    setup(), bend_recs(SIDE - 1), put32(REC + 32 * 3, 0x7f800000u), c = bend_ctx(SIDE - 1);
+    CHECK(hos_cloth_81c7f880(&c, lifted_bend) == 1 && lifted_calls == 1 && lifted_x0 == SIDE - 1 - 3 && c.x[0] == SIDE - 1);
+    CHECK(find_key(K_BEND, "w0", -1, CW_INF)->records == SIDE - 1 - 3);
+    setup(), anchor_setup(40), put32(REC + 16 * 4 + 4, 0x7fc00000u), c = anchor_ctx();
+    CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 3 && c.x[8] == REC + 64);
+    hos_cloth_81c7bd00_exit(&c);
+    CHECK(find_key(K_ANCHOR, "radius", -1, CW_NAN)->records == 36);
+    setup(), anchor_setup(40), putf(AOBJ + 0x6c, 1e30f), c = anchor_ctx();
+    CHECK(hos_cloth_81c7bd00(&c, lifted_anchor) == 0);
+    CHECK(find_key(K_ANCHOR, "s0 factor [x0+0x6c]", -1, CW_HUGE)->calls == 1);
+    for (int k = 0; k < K_COUNT; k++) CHECK(cloth_dx_tab[k].cap_failed == 0 && cloth_dx_tab[k].cap_skipped == 0);
+    CHECK(cloth_dx_tab[K_TETHER].captured == 1 && cloth_dx_tab[K_BEND_LINK].captured == 1 && cloth_dx_tab[K_BEND].captured == 1);
+    CHECK(cloth_dx_tab[K_ANCHOR].captured == 1);
+    puts("PASS: declines: the tether, bend link, bending and anchor passes' reasons; the anchor's whole-call value");
+
+    /* the lines: with the "oot: cloth" line every 10 s, and at the end of the run */
+    cloth_flush();   /* (the first starts the clock) */
+    now_ns += CLOTH_LOG_NS * 2;
+    cloth_flush();
+    CHECK(strstr(dx_last[K_LINK], "oot: cloth declines link f_81c86720: calls 9 (declined 8), records ") &&
+          strstr(dx_last[K_LINK], "; rest length NaN: calls 3, records 153 (") && strstr(dx_last[K_LINK], "; D = B-A [x] under 2^-74: calls 1"));
+    CHECK(strstr(dx_last[K_LINK], "stiffness +subnormal: calls 1, records 20 (") && strstr(dx_last[K_LINK], "|v| 2^-148..2^-148") &&
+          strstr(dx_last[K_LINK], "under 2^-74: calls 1, records 20 (6.9 %), |v| 2^-80..2^-80"));
+    CHECK(strstr(dx_last[K_BEND], "; w0 inf: calls 1, records 4 (") && strstr(dx_last[K_ANCHOR], "s0 factor [x0+0x6c] huge: calls 1"));
+    CHECK(strstr(cap_line, "bend f_81c7f880 1 (skipped 0), link f_81c86720 3 (skipped 0)"));
+    const int before = dx_lines;
+    hos_cloth_end();
+    CHECK(dx_lines == before + K_COUNT);
+    puts("PASS: declines: an oot: cloth declines line a pass every 10 s and at the end, by records, with the values' range");
+    printf("EXPECT bend x0 %d x3 %llu\n", SIDE - 1 - 3, (unsigned long long)(REC + 96));
 }
 
 static void run_check(void) {
@@ -436,6 +553,7 @@ int main(int argc, char **argv) {
     mode_is_check = !strcmp(mode, "check");
     if (!strcmp(mode, "off")) run_off();
     else if (!strcmp(mode, "on")) run_on();
+    else if (!strcmp(mode, "declines")) run_declines();
     else run_check();
     return 0;
 }
@@ -468,7 +586,7 @@ def main():
         (tmp / "fixture.c").write_text(FIXTURE.replace("static int lifted_calls", "static int mode_is_check;\nstatic int lifted_calls")
                                        + FIXTURE_MAIN, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ["oot_cloth.c", "cloth_common.hpp"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []
@@ -485,13 +603,82 @@ def main():
                        ["-c", str(tmp / "fixture.c"), "-o", str(fo)], check=True)
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([cxx, str(fo)] + objs + ["-o", str(exe)], check=True)
-        env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH"}
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+        env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
+        cap = tmp / "capture"
+        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("declines", "1")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CLOTH=value)
+            if mode == "declines":
+                run_env.update(HOS_CLOTH_DECLINES="1", HOS_CLOTH_CAPTURE=str(cap), HOS_CLOTH_CAPTURE_N="3")
             r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))
             if r.returncode:
-                raise SystemExit("FAIL (HOS_NATIVE_CLOTH=%s):\n%s%s" % (value, r.stdout, r.stderr))
+                raise SystemExit("FAIL (HOS_NATIVE_CLOTH=%s, %s):\n%s%s" % (value, mode, r.stdout, r.stderr))
+            if mode == "declines":
+                check_capture(cap, r.stdout)
+
+
+def fnv(data):
+    h = 1469598103934665603
+    for b in data:
+        h = ((h ^ b) * 1099511628211) & (2 ** 64 - 1)
+    return h
+
+
+def read_capture(path):
+    """A HOS_CLOTH_CAPTURE file (host/oot_cloth.c, cloth_cap_write): (version, pass, name, cases)"""
+    data = path.read_bytes()
+    assert data[:8] == b"OOTCLCAP", path
+    ver, pas = struct.unpack_from("<II", data, 8)
+    name = data[16:40].rstrip(b"\0").decode()
+    at, cases = 40, []
+    while at < len(data):
+        assert data[at:at + 4] == b"CASE", (path, at)
+        nreg, n, done = struct.unpack_from("<3I", data, at + 4)
+        meta = struct.unpack_from("<4Q", data, at + 16)
+        why = data[at + 48:at + 144].rstrip(b"\0").decode()
+        x = struct.unpack_from("<32Q", data, at + 144)
+        nzcv, fpcr, fpsr, _ = struct.unpack_from("<4I", data, at + 912)
+        at += 928
+        regions = []
+        for _ in range(nreg):
+            a, ln, role = struct.unpack_from("<QII", data, at)
+            regions.append((a, role, data[at + 16:at + 16 + ln]))
+            at += 16 + ln
+        cases.append(dict(n=n, done=done, meta=meta, why=why, x=x, nzcv=nzcv, fpcr=fpcr, fpsr=fpsr, regions=regions))
+    return ver, pas, name, cases
+
+
+def check_capture(cap, out):
+    """The declines run's capture files against what the fixture did (its EXPECT lines)"""
+    expect = dict((line.split()[1], line.split()[2:]) for line in out.splitlines() if line.startswith("EXPECT "))
+    REC, OBJ, SLOTS = 0x10000, 0x1000, 0x100000
+    files = sorted(p.name for p in cap.iterdir())
+    assert files == ["cloth_81c7bd00.bin", "cloth_81c7d2e0.bin", "cloth_81c7f880.bin", "cloth_81c86720.bin", "cloth_81c88940.bin"], files
+    ver, pas, name, link = read_capture(cap / "cloth_81c86720.bin")
+    assert (ver, pas, name) == (1, 1, "link f_81c86720") and len(link) == 3, (ver, pas, name, len(link))
+    c = link[0]
+    assert (c["n"], c["done"], c["why"], c["x"][9], c["meta"][:2], c["fpsr"]) == (56, 5, "rest length NaN", 51, (REC + 60, 51), 0x10), c
+    roles = {r: (a, b) for a, r, b in c["regions"]}
+    assert sorted(roles) == [1, 2, 3, 4], roles.keys()
+    assert roles[3][0] == REC + 60 and len(roles[3][1]) == 12 * 51
+    assert roles[1][0] == SLOTS + 16 * 5 and len(roles[1][1]) == 16 * 59 and "%016x" % fnv(roles[1][1]) == expect["link"][1]
+    assert roles[4] == (OBJ + 0x28, struct.pack("<Q", REC)), roles[4]
+    assert [k["why"] for k in link[1:]] == ["stiffness +subnormal", "D = B-A [x] under 2^-74"] and link[1]["done"] == 0
+    _, _, _, bend = read_capture(cap / "cloth_81c7f880.bin")
+    b = bend[0]
+    assert len(bend) == 1 and b["why"] == "w0 inf" and b["x"][0] == int(expect["bend"][1]) and b["x"][3] == int(expect["bend"][3])
+    assert b["meta"][0] == REC + 96 and sorted(r for _, r, _ in b["regions"]) == [1, 2, 3, 5, 6, 7, 8]
+    _, _, _, anchor = read_capture(cap / "cloth_81c7bd00.bin")
+    a = anchor[0]
+    assert (len(anchor), a["why"], a["done"], a["meta"][1:3]) == (1, "radius NaN", 4, (36, 16)), a
+    assert sorted(r for _, r, _ in a["regions"]) == [1, 3, 4, 5, 7, 8, 9, 10, 11]
+    _, _, _, tether = read_capture(cap / "cloth_81c88940.bin")
+    assert (len(tether), tether[0]["why"], tether[0]["x"][9]) == (1, "stiffness +subnormal", 23)
+    _, _, _, bl = read_capture(cap / "cloth_81c7d2e0.bin")
+    assert (len(bl), bl[0]["why"], bl[0]["x"][9]) == (1, "hi (max length) huge", 38)
+    assert sorted(r for _, r, _ in bl[0]["regions"]) == [1, 2, 3, 4, 7, 8]
+    print("PASS: declines: the capture files (HOS_CLOTH_CAPTURE_N=3, a quarter a reason): each declined call from its declined "
+          "record, its registers (x0/x3, x9 for the rest), regions and reason")
 
 
 if __name__ == "__main__":

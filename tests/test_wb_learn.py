@@ -52,10 +52,12 @@ def check_source():
           "for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});"])
     if "wb_max" in bind:
         raise SystemExit("vk_memory.cpp: the plain size cap is back beside the learned one")
-    # (each dirty page a mirror sync copies is a CPU write the table hears of, before the copy is queued)
+    # (each dirty page a mirror sync copies is a CPU write the table hears of, before the copy is queued: the walk gives the
+    # written pages only, next_written_page)
     sync = block(mem, "void mirror_sync(Pool& p)")
-    note = "if (dirty && note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);"
-    need("vk_memory.cpp: mirror_sync()", sync, ["const bool note_writes = memory_wb_followed(p.lo, p.hi);", note])
+    note = "if (note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);"
+    need("vk_memory.cpp: mirror_sync()", sync, ["const bool note_writes = memory_wb_followed(p.lo, p.hi);",
+                                                "for (uint64_t page = next_written_page(", note])
     if not sync.index(note) < sync.index("st_sync_live_pages++;"):
         raise SystemExit("vk_memory.cpp: mirror_sync() notes the CPU's writes only after it copies them")
     # (the CPU's reads: every invalidate, before its wait for the write-back)

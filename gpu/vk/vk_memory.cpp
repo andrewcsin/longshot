@@ -50,6 +50,9 @@
 #include "linux_pressure.h"
 #include "page_marks.h"   // (wb_ever: invalidate_quick)
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
+#if defined(__x86_64__) || defined(_M_X64)
+#include "asm/mirror.h"      // (lsasm_mirror_next: mirror_sync's walk)
+#endif
 #include "mem_account.h"
 #include <atomic>
 #include <unordered_set>
@@ -782,7 +785,8 @@ void memory_sync() {
 namespace {
 constexpr uint64_t kPageShift = 12, kChunkPages = 1u << 16, kRegionPages = 512;
 constexpr uint64_t kPages = 1ull << 27;
-std::vector<std::unique_ptr<uint64_t[]>> gen_chunks(kPages / kChunkPages);
+// (plain pointers, made once and kept for the process: lsasm_mirror_next reads the table as it is)
+std::vector<uint64_t*> gen_chunks(kPages / kChunkPages);
 std::vector<uint64_t> region_gen(kPages / kRegionPages);
 // (and the generation every page of a region was written at, at least: a large stamp (a storage buffer a dispatch may
 // write, hundreds of MB) marks whole regions, not 512 pages each; it took dispatches 8-150 ms)
@@ -817,12 +821,24 @@ std::mutex collect_mu;
 void stamp_page(uint64_t p, uint64_t g) {
     if (p >= kPages) return;
     auto& c = gen_chunks[p / kChunkPages];
-    if (!c) {
-        c.reset(new uint64_t[kChunkPages]);
-        std::fill(c.get(), c.get() + kChunkPages, uint64_t{0});
-    }
+    if (!c) c = new uint64_t[kChunkPages]();
     store_gen(c[p % kChunkPages], g);
     region_gen[p / kRegionPages] = g;
+}
+/// (longshot) The first page in [page, end) written after synced, or end: a region whose region_gen is synced or older is
+/// passed over whole, then page_gen decides (mirror_sync's walk). gpu/vk/asm/mirror.S on x86-64; the same walk in C elsewhere
+uint64_t next_written_page(uint64_t page, uint64_t end, uint64_t synced) {
+#if defined(__x86_64__) || defined(_M_X64)
+    static_assert(kRegionPages == 512 && kChunkPages == 1u << 16, "gpu/vk/asm/mirror.S's shifts");
+    return lsasm_mirror_next(region_gen.data(), region_full.data(), gen_chunks.data(), page, end, synced);
+#else
+    while (page < end) {
+        if (region_gen[page / kRegionPages] <= synced) page = std::min(end, (page / kRegionPages + 1) * kRegionPages);
+        else if (page_gen(page) > synced) return page;
+        else page++;
+    }
+    return end;
+#endif
 }
 } // namespace
 
@@ -4730,14 +4746,11 @@ void mirror_sync(Pool& p) {
     uint64_t run_lo = 0, run_hi = 0;
     const uint64_t end_page = (p.hi + 4095) >> kPageShift;
     const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
-    for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
-        if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
-            page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
-            continue;
-        }
+    // (longshot) the pages written since the sync, in order: clean 2 MB regions and clean pages passed over by next_written_page
+    for (uint64_t page = next_written_page(p.lo >> kPageShift, end_page, p.synced_gen); page < end_page;
+         page = next_written_page(page + 1, end_page, p.synced_gen)) {
         const uint64_t pg = page_gen(page);
-        const bool dirty = pg > p.synced_gen;
-        if (dirty && gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
+        if (gpu_page(page)) {   // (diagnostic: see memory_stamp_gpu)
             st_sync_gpu_pages++;
             const CapEntry e0 = cap_entry(page);
             const bool live = !(e0.gen && e0.gen == pg && cap_bufs.count(e0.gen));
@@ -4751,13 +4764,12 @@ void mirror_sync(Pool& p) {
         }
         // (longshot) the CPU wrote this page: in a large binding whose write-back may be left out, the copy below would bring
         // guest memory's stale rest of the page over the GPU's: that binding is written back from now on (wb_learn.h)
-        if (dirty && note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
-        if (dirty && protect_bare_on() && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
+        if (note_writes) memory_note_cpu_access(page << kPageShift, 1ull << kPageShift, true);
+        if (protect_bare_on() && prot_page_since(page, p.synced_gen)) {   // (the GPU's records kept: see prot_pages)
             st_prot_kept++;
-            page++;
             continue;
         }
-        if (dirty) {   // (as a capture took it, if the page was not written since)
+        {   // (as a capture took it, if the page was not written since)
             const CapEntry e = cap_entry(page);
             if (e.gen && e.gen == pg) {
                 auto b = cap_bufs.find(e.gen);
@@ -4769,39 +4781,35 @@ void mirror_sync(Pool& p) {
                     (e.gen == cur_cap_gen ? st_sync_cap_pages : st_sync_old_pages)++;
                     if (mem_check_on())   // (RX_VK_MEM_CHECK: over a newer GPU write?)
                         mem_check_sync(p, page, true, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096, pg);
-                    page++;
                     continue;
                 }
             }
         }
-        if (dirty) {
-            st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
-            live_by_pool[p.lo]++;
-            if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
+        st_sync_live_pages++;   // (dirty, not in this submit's capture: guest memory as it is now)
+        live_by_pool[p.lo]++;
+        if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
+            const CapEntry e = cap_entry(page);
+            mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
+            mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
+        }
+        {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
+            static const bool log_live = env_on("RX_VK_LOG_LIVE");
+            static int logged;
+            if (log_live && logged < 300 && (++live_seen % 97) == 0) {
+                logged++;
                 const CapEntry e = cap_entry(page);
-                mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
-                mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
-            }
-            {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
-                static const bool log_live = env_on("RX_VK_LOG_LIVE");
-                static int logged;
-                if (log_live && logged < 300 && (++live_seen % 97) == 0) {
-                    logged++;
-                    const CapEntry e = cap_entry(page);
-                    logf("vk: live page %#llx: gen %llu, entry gen %llu (buffer %s), current capture %llu, pool synced at %llu, gen now %llu",
-                         (unsigned long long)(page << kPageShift), (unsigned long long)pg, (unsigned long long)e.gen,
-                         e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", (unsigned long long)cur_cap_gen,
-                         (unsigned long long)p.synced_gen, (unsigned long long)gen_now);
-                }
-            }
-            const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
-            if (run_hi == a && run_hi) run_hi = b;
-            else {
-                if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
-                run_lo = a, run_hi = b;
+                logf("vk: live page %#llx: gen %llu, entry gen %llu (buffer %s), current capture %llu, pool synced at %llu, gen now %llu",
+                     (unsigned long long)(page << kPageShift), (unsigned long long)pg, (unsigned long long)e.gen,
+                     e.gen ? (cap_bufs.count(e.gen) ? "kept" : "gone") : "-", (unsigned long long)cur_cap_gen,
+                     (unsigned long long)p.synced_gen, (unsigned long long)gen_now);
             }
         }
-        page++;
+        const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
+        if (run_hi == a && run_hi) run_hi = b;
+        else {
+            if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
+            run_lo = a, run_hi = b;
+        }
     }
     if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
     for (const auto& [buf, rs] : cap_runs) {

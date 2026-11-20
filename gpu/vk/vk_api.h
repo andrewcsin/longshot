@@ -10,8 +10,8 @@
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
-#include "modpage.h"              /* (version 39: a script mod's page, the permission prompt, the dev overlay) */
-#include "mod_gfx.h"              /* (version 41: mods' screen effects and render-target recipes) */
+#include "modpage.h"              /* (version 36: a script mod's page, the permission prompt, the dev overlay) */
+#include "mod_gfx.h"              /* (version 36: mods' screen effects and render-target recipes) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -439,19 +439,19 @@ typedef struct MkwVkHost {
        code or whose code is accepted. Such a mod is off and mod_edit's op 1 does not turn it on: op 4 accepts the warning,
        keeps the code's hash in mods.json and turns the mod on */
     int (*mod_code)(int i, const char **warning);
-    /* (version 37, longshot) whether mod i, as it is switched now, has code a restart does not switch (host/mods.c): 1 on, with
+    /* (version 36, longshot) whether mod i, as it is switched now, has code a restart does not switch (host/mods.c): 1 on, with
        ExeFS patches or code modules not in the game yet (or in another order than at the build with a mod writing the same
        bytes), or off, with code built in for good; 0 for a mod whose switch a restart applies whole (RomFS, cheats, the ExeFS
        patches the build made a switch). The restart line and question say "needs a build" for it */
     int (*mod_build)(int i);
-    /* (version 38, longshot) script mods' UI (host/modapi/ui.h, gpu/vk/modui_snapshot.h; docs/modding/ui-channel.md). ui_snapshot: the
+    /* (version 36, longshot) script mods' UI (host/modapi/ui.h, gpu/vk/modui_snapshot.h; docs/modding/ui-channel.md). ui_snapshot: the
        newest snapshot of every mod's mounted trees, NULL while no mod has mounted anything; the renderer reads it on the thread
        that presents until its next call, which may give back a newer one (the older is then the host's again: no pointer into
        it is kept). One relaxed load while nothing changed. ui_post: an event for the mod that owns a node (a press, a change,
        a window closed by the player), copied before it returns and delivered at the next frame phase */
     const struct MkwVkUiSnapshot *(*ui_snapshot)(void);
     void (*ui_post)(const struct MkwVkUiEvent *event);
-    /* (version 39, longshot) script mods in the Mods tab (gpu/vk/modpage.h; host/modapi/modrt.h through host/mods.c): mod_page,
+    /* (version 36, longshot) script mods in the Mods tab (gpu/vk/modpage.h; host/modapi/modrt.h through host/mods.c): mod_page,
        mod i of mod_info's list as a script mod's page (0 for an emulator mod); its declared setting k (mod_setting) and the
        player's new value of it as JSON text, null its default (mod_setting_set: 1 kept, 0 not one of its values); its
        permission k (mod_permission: its permissions, then its optional ones) and an optional one switched (mod_permission_set).
@@ -470,14 +470,14 @@ typedef struct MkwVkHost {
     void (*mod_prompt_answer)(uint32_t serial, int allow);
     int (*mod_dev)(int k, struct MkwVkModDev *out);
     void (*mod_reload)(int k);
-    /* (version 40, longshot) texture packs (host/texture_packs.c; docs/dev/reference/architecture.md#texture-packs-replace-at-upload): replacement
+    /* (version 36, longshot) texture packs (host/texture_packs.c; docs/dev/reference/architecture.md#texture-packs-replace-at-upload): replacement
        i of the packs that are on, 0 past the end (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
        image of replacement i decoded to RGBA8, *w x *h, no side over max_side (malloc'd; NULL when it cannot be read, and the
        host's log says why), given back with texture_replacement_free. Any thread */
     int (*texture_replacement)(int i, struct MkwVkTextureReplacement *out);
     void *(*texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
     void (*texture_replacement_free)(void *pixels);
-    /* (version 41, longshot) script mods switched while the game runs (host/mods.c, host/modapi/modrt.h; Modding API spec
+    /* (version 36, longshot) script mods switched while the game runs (host/mods.c, host/modapi/modrt.h; Modding API spec
        7.6). mod_live: 1 when mod i's switch (mod_edit's op 0 and 1) takes effect at once, a script mod with nothing a start
        makes; 0 at the next start (files, texture packs, code: the Mods tab says "Takes effect when you restart"). mod_dependents:
        the running mods that turning mod i off stops too (they need it), how many, their names in *names (", " between, the
@@ -487,7 +487,7 @@ typedef struct MkwVkHost {
     int (*mod_live)(int i);
     int (*mod_dependents)(int i, const char **names);
     int (*mod_restart)(int i);
-    /* (version 41, longshot) script mods' screen effects (host/modapi/gfx.c, gpu/vk/mod_gfx.h; drawn by gpu/vk/vk_effects.cpp,
+    /* (version 36, longshot) script mods' screen effects (host/modapi/gfx.c, gpu/vk/mod_gfx.h; drawn by gpu/vk/vk_effects.cpp,
        docs/dev/reference/architecture.md#screen-effects). fx_generation: a number that changes whenever an effect is made,
        changed or released, 0 while no mod ever made one (one relaxed load: the renderer asks once a present). fx_list: the
        effects now, copied into out (at most cap), in the order they run; their count. fx_code: effect id's SPIR-V (checked by
@@ -498,11 +498,11 @@ typedef struct MkwVkHost {
     int (*fx_list)(struct MkwVkEffect *out, int cap);
     size_t (*fx_code)(uint32_t id, uint32_t *words, size_t cap);
     void (*fx_note)(uint32_t id, int state, uint32_t gpu_us, const char *why);
-    /* (version 41, longshot) render-target recipes of the mods that are on (host/modapi/recipes.c): target's size as its index
+    /* (version 36, longshot) render-target recipes of the mods that are on (host/modapi/recipes.c): target's size as its index
        in mod_gfx.h's mkwvk_target_scales (MKWVK_TARGET_SUN_SHADOW: 0 the game's 1600, 1 2200, 2 3072), or -1 when no mod's
        recipe sizes it; *mod (when not NULL) the mod's id. Fixed from the mods' start on; any thread */
     int (*gfx_recipe)(int target, const char **mod);
-    /* (version 41, longshot) what the renderer asks the network broker for when one serves the game (a run the sandbox confines:
+    /* (version 36, longshot) what the renderer asks the network broker for when one serves the game (a run the sandbox confines:
        host/broker.c; docs/dev/reference/sandbox.md#the-broker), each -1 when none does (the renderer then does it itself, as
        before). broker_perf_send: a performance summary's file (path) posted to longshot_version.txt's perf_reports= address:
        the HTTP status, 0 no answer. broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the

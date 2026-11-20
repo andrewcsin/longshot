@@ -2732,7 +2732,7 @@ int hos_mod_build(int i) {
     return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
 }
 
-/* (longshot, version 39) a script mod's page: its header, its declared settings and its permissions (host/modapi/modrt.h);
+/* (longshot, version 36) a script mod's page: its header, its declared settings and its permissions (host/modapi/modrt.h);
    0 for an emulator mod or past the end */
 int hos_mod_page(int i, MkwVkModPage *out) { return i >= 0 && i < nmods && mods[i].id && modrt_page(mods[i].id, out); }
 int hos_mod_setting(int i, int k, MkwVkModSetting *out) {
@@ -2748,7 +2748,7 @@ void hos_mod_permission_set(int i, int k, int on) {
     if (i >= 0 && i < nmods && mods[i].id) modrt_permission_set(mods[i].id, k, on);
 }
 
-/* (longshot, version 41) how mod i's switch applies: 1 at once (a script mod with nothing a start makes: modrt_live), 0 at
+/* (longshot, version 36) how mod i's switch applies: 1 at once (a script mod with nothing a start makes: modrt_live), 0 at
    the next start (files, texture packs, code; the Mods tab says so) */
 int hos_mod_live(int i) { return i >= 0 && i < nmods && mods[i].id && modrt_live(mods[i].id); }
 /* the running mods that turning mod i off stops too (they need it): how many, their names in *names (", " between; valid

@@ -143,7 +143,7 @@ from a mod.
 - **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
 - **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start, but for the switch
   of a live script mod (below).
-- **Script mods switched while the game runs** (MkwVkHost version 41; spec 7.6). A manifest mod is **live** when it is a
+- **Script mods switched while the game runs** (MkwVkHost version 36; spec 7.6). A manifest mod is **live** when it is a
   script mod and nothing else: `"runtime": "js"` and an entry, no `romfs` or `patches` folder (`modrt_files`, from
   `resolve_manifests`), no `gfx.textures` permission, and no mod that is not live needs it (a required dependency,
   through others too: `decide_live`, once at `modrt_resolve`). Its switch on the tab takes effect at once:

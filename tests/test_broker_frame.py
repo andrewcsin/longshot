@@ -22,7 +22,7 @@ running:
   performance summary's curl to the stamp's perf_reports= address only, a plain file under 1 MiB, one at a time; a file
   saved in the player's Downloads folder (user-dirs.dirs' or ~/Downloads) under a name of Longshot's only, never over a
   link, the folder opened after, one every 2 s; the names and the user-dirs.dirs reading themselves;
-- MkwVkHost's version 41: the broker's three functions last, in the struct and in host/rx_backend.c's table;
+- MkwVkHost's version 36: the broker's three functions last, in the struct and in host/rx_backend.c's table;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
@@ -539,12 +539,12 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
-    # (version 41: the broker's three functions last in MkwVkHost and in host/rx_backend.c's vk_host, which fills it by position)
+    # (version 36: the broker's three functions last in MkwVkHost and in host/rx_backend.c's vk_host, which fills it by position)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 41 or re.findall(r"\(\*(\w+)\)", host)[-4:] != [
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or re.findall(r"\(\*(\w+)\)", host)[-4:] != [
             "texture_replacement_free", "broker_perf_send", "broker_save_download", "broker_open"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 41's, after version 40's")
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 36's, last")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]

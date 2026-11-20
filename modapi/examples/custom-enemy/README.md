@@ -14,7 +14,9 @@ life, drop, behaviour tree and a behaviour written in TypeScript.
   - the mod's scripted component `custom-enemy.Flee` on every one (`scripts`).
 - [src/flee.ts](src/flee.ts) is that component: below half its life, an enemy runs from Link for three seconds
   (`actors.write`'s `setVelocity`, every frame), with a state of its own each.
-- [src/main.ts](src/main.ts) imports it, which declares it.
+- [src/main.ts](src/main.ts) imports it, which declares it, and since the game places no Brave Octorok of its own, asks
+  for one 3 s after Link enters a map, 8 m from him ([spawning](../../../docs/modding/actors.md#spawning): `spawn({ type:
+  ":Brave", ... })`, the mod's own actor by its id, under `actors.spawn`); the game takes it with its map.
 
 `longshot-mod types --game <your dump>` writes `longshot-components.d.ts` from your own game, and the `components`
 above are then checked by TypeScript and the fake game: it is made of your game files, so it stays out of git and out

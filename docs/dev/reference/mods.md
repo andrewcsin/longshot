@@ -123,6 +123,15 @@ from a mod.
   this rule wrote: the builds that ask start `exefs_patches.txt` with `# exefs_patches.txt 2:` (`LIST_HEADER`), and
   neither side migrates from such a list. Nor from an older list with a line of more than its five fields (a name with
   a tab, which could forge another mod's line). A mod that is on but was never built, or whose files changed since, asks.
+- **Script mods beside code mods.** A folder with `mod.json`, or a `.lsmod` package, is a script mod (the loader of
+  `host/modapi/`, [modding/manifest.md](../../modding/manifest.md)): one row of the Mods tab under its manifest's id, off
+  until its entry turns it on. Its entry's `granted` lists the permissions the player gave it (the permission prompt
+  writes it), as `accepted` keeps a code mod's acceptance; both are keys of the same entry, and the game and the launcher
+  keep every key they do not write. The two never meet in one mod: a script mod brings no code by the emulator path (its
+  `exefs` patches and `cheats` are not applied, in the game, `find_mods`, or the build, `nx2/exefs_patches.py`
+  `find_mods`), so it never asks for `accepted`, and an emulator mod has no manifest, so it is never asked for permissions.
+  The Mods tab turns a code mod on only with its warning accepted (`hos_mod_edit` op 4) and a script mod only with its
+  permissions granted (the prompt first); `HOS_NO_MODS` starts neither.
 - **`exefs_patches.txt`'s names:** a line a file, its fields between tabs. The build leaves out the line of a file
   whose mod's name or own name is not UTF-8 text or holds a tab, a carriage return or a line feed (a comment line
   counts them and the build's log names them), so no name makes a line or a field that the game reads as another

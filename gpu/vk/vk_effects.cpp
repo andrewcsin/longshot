@@ -512,7 +512,7 @@ bool fx_run(VkCommandBuffer cmd, int point, Texture* target, VkFormat view_forma
     const bool rgba = target->format == VK_FORMAT_R16G16B16A16_SFLOAT;
     copy_pass(cmd, s, s.store[rgba][root], s.img[c][at].view, view, w, h);
     full_barrier(cmd);
-    texture_written(target, "screen effects");
+    texture_written(target);   // (no reason: the picture is the upscale's output, as the upscalers' stand-ins write it)
     return true;
 }
 

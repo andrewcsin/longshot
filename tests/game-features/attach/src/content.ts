@@ -9,4 +9,5 @@ const ask = flag({ id: "Ask", kind: "int" });
 const bone = flag({ id: "Bone", kind: "int" });
 const detach = flag({ id: "Detach", kind: "int" });
 const answer = flag({ id: "Answer", kind: "int" });
-log.info(`flags: ${ask}, ${bone}, ${detach}, ${answer}`);
+const found = flag({ id: "Found", kind: "int" });
+log.info(`flags: ${ask}, ${bone}, ${detach}, ${answer}, ${found}`);

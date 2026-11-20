@@ -1,6 +1,6 @@
 // Feature tests: longshot/actors' spawn and remove. When a flag of the mod's changes (its own flags in the game's list,
 // content.ts: game.setFlag("Ma405dbba.Ask", n)), the mod spawns the type the flag "Ma405dbba.Type" names (1:
-// Enemy_Octorok, 2: Obj_Pot, 3: a type the game has none of) 4 m ahead of Link (+z), and logs what came of it (its
+// Enemy_Octorok, 2: Obj_Pot_A_01, 3: a type the game has none of) 4 m ahead of Link (+z), and logs what came of it (its
 // `spawned` comes in the frame its Promise settles, before the mod knows its key: the key is what the Promise gives);
 // "Ma405dbba.Remove" takes away the last one it spawned.
 
@@ -9,7 +9,7 @@ import { flags, update } from "longshot/game";
 import log from "longshot/log";
 import { state } from "longshot/player";
 
-const TYPES = ["", "Enemy_Octorok", "Obj_Pot", "Enemy_NoSuchActor"];
+const TYPES = ["", "Enemy_Octorok", "Obj_Pot_A_01", "Enemy_NoSuchActor"];
 // (content.flag's names: the mod's word, "M" and the FNV-1a 32 of "features/spawn", then the flag's id)
 const ASK = "Ma405dbba.Ask", TYPE = "Ma405dbba.Type", REMOVE = "Ma405dbba.Remove";
 let asked = 0, removes = 0;

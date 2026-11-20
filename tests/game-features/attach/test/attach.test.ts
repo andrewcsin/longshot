@@ -5,14 +5,17 @@
 import type { FakeGame, Tests } from "@longshot/mod-tools";
 
 // (the mod's own flags in the game's list, content.ts: the game has no flag of a name its list lacks)
-const ASK = "Mc2887b0a.Ask", DETACH = "Mc2887b0a.Detach", ANSWER = "Mc2887b0a.Answer";
+const ASK = "Mc2887b0a.Ask", BONE = "Mc2887b0a.Bone", DETACH = "Mc2887b0a.Detach", ANSWER = "Mc2887b0a.Answer",
+  FOUND = "Mc2887b0a.Found";
+// (main.ts's BONES: the flag Mc2887b0a.Bone's values 1 to 4)
+const BONES = ["", "Weapon_R", "Head", "Spine_2", "Root"];
 const said = (game: FakeGame, prefix: string) => game.logs.filter((l) => l.text.startsWith(prefix)).map((l) => l.text);
 
 export default {
   "the nearest pot is attached to Link's bone, then detached": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
-      .setActor("pot", { type: "Obj_Pot", position: { x: 2, y: 0, z: 0 } });
+      .setActor("pot", { type: "Pot", position: { x: 2, y: 0, z: 0 } });
     await game.frames(2);
     game.setFlag(ASK, 1);
     await game.frames(3);
@@ -29,12 +32,12 @@ export default {
   "a pot the game holds is not attached; one that goes ends its attachment": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
-      .setActor("pot", { type: "Obj_Pot", position: { x: 2, y: 0, z: 0 } }).holdActor("pot");
+      .setActor("pot", { type: "Pot", position: { x: 2, y: 0, z: 0 } }).holdActor("pot");
     await game.frames(2);
     game.setFlag(ASK, 1);
     await game.frames(2);
     assert.deepEqual(said(game, "attach "), ["attach Weapon_R: false"]);
-    game.setActor("pot2", { type: "Obj_Pot", position: { x: 1, y: 0, z: 0 } });
+    game.setActor("pot2", { type: "Pot", position: { x: 1, y: 0, z: 0 } });
     await game.frames(1);
     game.setFlag(ASK, 2);
     await game.frames(2);
@@ -57,41 +60,72 @@ export default {
   } },
 
   // (UNCONFIRMED in the game: no game run has attached an actor for a mod yet. The bind is the game's own (f_808b01e0, as
-  // its action asks it), made at the pot's update; the bone's name is the game's data, and "Weapon_R" is a guess: a pot
-  // that stays where it was means the name is not one of Link's bones (try the flag Mc2887b0a.Bone at 2 and 3). This
-  // attaches a pot (spawned 2 m ahead when none is near), moves Link 3 m and checks the pot came with him, then detaches
-  // it and moves him back: the pot stays)
-  "a pot attached to Link follows him, and stays once detached": { game: true, timeout: 3600, run: async (game, assert) => {
+  // its action asks it), made at the pot's update. The bone's name is the game's data: Link's child model has bones named
+  // Weapon_R, Head, Spine_2 and Root, and which one the bind follows is not known without a run, so this tries each in
+  // turn: the pot (the nearest within 10 m, or one spawned 2 m ahead) attached to it, Link moved 3 m, the pot at his bone
+  // after; the first that holds is the answer, told to the mod (Mc2887b0a.Found: "the pot followed Link's <bone>" in the
+  // log). Then it is detached and Link moved again: the pot stays. A failure names what each bone did; the host's
+  // "actors.attach of ...: false (...)" and "attached ...: the bone ..." lines say why)
+  "a pot attached to Link follows him, and stays once detached": { game: true, timeout: 7200, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
-    const made = game.waitFor(() => said(game, "attached: true").length > 0, 1200);
-    game.setFlag(ASK, 1);
-    await made;
+    const asks = () => game.logs.filter((l) => /^attach( |:)/.test(l.text)).map((l) => l.text);
+    const key = () => said(game, "pot ").slice(-1).map((l) => l.slice(4))[0] ?? "";
     const link = () => game.player()!.position!;
-    const pot = () => game.actors({ type: "Obj_Pot" }).find((a) => a.position !== null
-      && Math.hypot(a.position.x - link().x, a.position.z - link().z) < 1.5);
-    await game.frames(30);
-    assert.ok(pot(), "the pot is at Link's bone");
+    const apart = () => {   // (the pot's distance from Link on the ground, or null when it is not listed)
+      const [p] = key() ? game.actors({ key: key() }) : [];
+      return p?.position ? Math.hypot(p.position.x - link().x, p.position.z - link().z) : null;
+    };
+    const tried: string[] = [];
+    let bone = 0;
+    for (let i = 1; i < BONES.length && !bone; i++) {
+      const n = asks().length;
+      game.setFlag(BONE, i);
+      game.setFlag(ASK, i);
+      await game.waitFor(() => asks().length > n, 1200);
+      const line = asks()[asks().length - 1];
+      if (!line.endsWith(": true")) {
+        tried.push(line);
+        if (line.startsWith("attach:"))
+          break;   // (no pot, or no Link: no bone would do)
+        continue;
+      }
+      await game.frames(30);
+      const at = apart();
+      const from = link();
+      await game.setPosition({ x: from.x + 3, y: from.y, z: from.z });
+      await game.frames(30);
+      const after = apart();
+      if (at !== null && at < 1.5 && after !== null && after < 1.5)
+        bone = i;
+      else
+        tried.push(`${BONES[i]}: the pot ${at?.toFixed(1) ?? "-"} m from Link, ${after?.toFixed(1) ?? "-"} m after he moved`);
+      await game.setPosition(from);
+      await game.frames(10);
+    }
+    assert.ok(bone, `no bone of Link's took the pot along: ${tried.join("; ")}`);
+    game.setFlag(FOUND, bone);
+    game.setFlag(DETACH, 1);
+    await game.waitFor(() => said(game, "attached: false").length > 0, 300);
     const from = link();
     await game.setPosition({ x: from.x + 3, y: from.y, z: from.z });
     await game.frames(30);
-    assert.ok(pot(), "the pot came with him");
-    game.setFlag(DETACH, 1);
-    await game.waitFor(() => said(game, "attached: false").length > 0, 300);
-    await game.setPosition(from);
-    await game.frames(30);
-    assert.ok(!pot(), "once detached it stays where it was");
+    const left = apart();
+    assert.ok(left === null || left >= 1.5, `once detached it stays where it was (${left?.toFixed(1)} m from Link)`);
   } },
 
   // (UNCONFIRMED in the game: no game run has answered a query for a mod yet. QueryDeathIsDead's store is the site; what
   // an Octorok's tree does when told it is dead is its own (its death, then gone, is what the notes expect). This spawns
-  // an Octorok 3 m ahead of Link, answers isDead true for it, and waits for it to be removed)
+  // an Octorok 3 m ahead of Link, answers isDead true for it, and waits for it to be removed. A failure says whether the
+  // mod's hook answered true at all; the host's "mods: answers: isDead" lines say whether the answer was published and
+  // whether the query's site was reached, and of the Octorok)
   "an Octorok told it is dead by its own tree goes": { game: true, timeout: 3600, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
     const made = game.waitFor(() => said(game, "octorok: ").length > 0, 1200);
     game.setFlag(ANSWER, 2);
     await made;
     assert.deepEqual(said(game, "octorok: "), ["octorok: true"]);
-    await game.waitFor(() => said(game, "removed Enemy_Octorok").length > 0, 1800);
-    assert.ok(said(game, "removed Enemy_Octorok").length > 0);
+    const gone = await game.waitFor(() => said(game, "removed Enemy_Octorok").length > 0, 1800).then(() => true, () => false);
+    assert.ok(gone, `the Octorok stayed 30 s: ${said(game, "answered isDead true").length ? "the hook answered true for it"
+      : "the hook never answered true (it was not within 4 m of Link, or not asked)"}`);
   } },
 } satisfies Tests;

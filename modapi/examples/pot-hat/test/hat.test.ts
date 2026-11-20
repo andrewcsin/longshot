@@ -6,8 +6,8 @@ import type { FakeGame, Tests } from "@longshot/mod-tools";
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
 const scene = (game: FakeGame) => game.enterMap("HyruleField_Child").setPlayer({ life: 12, position: { x: 0, y: 0, z: 0 } })
   .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
-  .setActor("near", { type: "Obj_Pot", position: { x: 2, y: 0, z: 0 } })
-  .setActor("far", { type: "Obj_Pot", position: { x: 4, y: 0, z: 3 } });
+  .setActor("near", { type: "Pot", position: { x: 2, y: 0, z: 0 } })
+  .setActor("far", { type: "Pot", position: { x: 4, y: 0, z: 3 } });
 
 export default {
   "the nearest pot goes on Link's head 2 s after a map is entered": async (game, assert) => {

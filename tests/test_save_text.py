@@ -304,7 +304,6 @@ class Codec(unittest.TestCase):
         self.refused(dup, "is in the table twice")
         # a gap in the data section, a value that overlaps another, data offsets out of order
         data = bytearray(good)
-        start = struct.unpack_from("<I", data, 8)[0]
         o = 0x28
         found = 0
         while found < 2:

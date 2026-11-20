@@ -14,6 +14,7 @@ export const STORAGE_LIMITS = Object.freeze({
   global: 16 * 1024 * 1024,
   profile: 4 * 1024 * 1024,
   save: 4 * 1024 * 1024,
+  saveFlags: 256,   // (mod.json's saveFlags: host/mod_manifest.h MOD_SAVE_FLAGS_MAX)
 });
 
 const DATA_VERSION_MAX = 2147483647;
@@ -44,6 +45,53 @@ function compareVersions(a, b) {
     if ((pa[i] ?? 0) !== (pb[i] ?? 0))
       return (pa[i] ?? 0) < (pb[i] ?? 0) ? -1 : 1;
   return 0;
+}
+
+/** The key of storage.save's data the mod's save flags are kept under (host/modapi/storage.c FLAGS_KEY): the empty key,
+ *  which no mod's key can be (a key is 1 to 256 bytes), so keys() never lists it and get() never reads it */
+export const FLAGS_KEY = "";
+const FLAG_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const INT32 = [-2147483648, 2147483647];
+
+/**
+ * mod.json's "saveFlags" read as host/mod_manifest.c reads it (read_save_flags): { flags: Map(id -> {id, kind, min, max,
+ * def}), problem } with problem a string naming what is refused (the game refuses the whole manifest then), else null.
+ */
+export function readSaveFlags(list, permissions = []) {
+  const flags = new Map();
+  if (list === undefined)
+    return { flags, problem: null };
+  const bad = (why) => ({ flags: new Map(), problem: "saveFlags: " + why });
+  if (!Array.isArray(list))
+    return bad("not an array");
+  if (list.length > STORAGE_LIMITS.saveFlags)
+    return bad(`more than ${STORAGE_LIMITS.saveFlags} flags`);
+  const whole = (v, lo, hi) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+  for (const x of list) {
+    if (x === null || typeof x !== "object" || Array.isArray(x))
+      return bad("an entry that is not an object");
+    if (typeof x.id !== "string")
+      return bad('a flag without an "id" (a string)');
+    if (!FLAG_ID.test(x.id))
+      return bad(`"${x.id.slice(0, 80)}" is not a flag's id (1 to 64 of letters, digits, . _ -)`);
+    if (x.kind !== "switch" && x.kind !== "counter")
+      return bad(`"${x.id}": "kind" is "switch" or "counter"`);
+    if (x.kind === "switch" && (x.min !== undefined || x.max !== undefined))
+      return bad(`"${x.id}": a switch has no "min" or "max" (it is 0 or 1)`);
+    if ((x.min !== undefined && !whole(x.min, ...INT32)) || (x.max !== undefined && !whole(x.max, ...INT32)))
+      return bad(`"${x.id}": "min" and "max" are whole numbers of 32 bits`);
+    const min = x.kind === "switch" ? 0 : x.min ?? 0, max = x.kind === "switch" ? 1 : x.max ?? INT32[1];
+    if (min > max)
+      return bad(`"${x.id}": "min" is more than "max"`);
+    if (x.default !== undefined && !whole(x.default, min, max))
+      return bad(`"${x.id}": its default is a whole number from ${min} to ${max}`);
+    if (flags.has(x.id))
+      return bad(`the id "${x.id}" twice`);
+    flags.set(x.id, { id: x.id, kind: x.kind, min, max, def: x.default ?? (min > 0 ? min : max < 0 ? max : 0) });
+  }
+  if (flags.size && !permissions.includes("storage"))
+    return bad('save flags need "storage" in "permissions" (they are kept in storage.save)');
+  return { flags, problem: null };
 }
 
 /** One scope's data: keys to JSON text, the data's version number, the mod version that last wrote it. */
@@ -155,8 +203,8 @@ export class FakeStorage {
   }
 
   keys(name) {
-    // (byte order of the UTF-8 text, as the game sorts them: by code point, which is the same order)
-    return [...this.enter(name).data.keys()].sort((a, b) => {
+    // (byte order of the UTF-8 text, as the game sorts them: by code point, which is the same order; never the flags')
+    return [...this.enter(name).data.keys()].filter((k) => k !== FLAGS_KEY).sort((a, b) => {
       const x = [...a], y = [...b];
       for (let i = 0; i < Math.min(x.length, y.length); i++)
         if (x[i] !== y[i])
@@ -179,6 +227,57 @@ export class FakeStorage {
       throw new ApiError("ArgumentError", `storage.${name}.setDataVersion: the version is from 0 to ${DATA_VERSION_MAX}`);
     s.dataVersion = version;
     s.modVersion = this.modVersion;
+  }
+
+  // ---- storage.save.flags: the declared flags (readSaveFlags) in the save scope's entry FLAGS_KEY ----
+
+  /** The declared flags this store checks names against (lib/fake-game.js gives them from mod.json) */
+  declareFlags(flags) {
+    this.flagDecl = flags;
+  }
+
+  flag(name) {
+    const f = this.flagDecl?.get(name);
+    if (!f)
+      throw new ApiError("UnknownNameError", `storage.save.flags: no flag named ${JSON.stringify(name)} in mod.json's `
+        + '"saveFlags"', { list: "saveFlags", value: name });
+    return f;
+  }
+
+  flagGet(name) {
+    const s = this.enter("save");
+    const f = this.flag(name);
+    const all = s.data.has(FLAGS_KEY) ? JSON.parse(s.data.get(FLAGS_KEY)) : {};
+    return Number.isInteger(all[name]) && all[name] >= f.min && all[name] <= f.max ? all[name] : f.def;
+  }
+
+  flagSet(name, value) {
+    const s = this.enter("save");
+    const f = this.flag(name);
+    if (!Number.isInteger(value) || value < f.min || value > f.max)
+      throw new ApiError("ArgumentError", `storage.save.flags.set(): "${name}" is a ${f.kind}, from ${f.min} to ${f.max}; `
+        + `${value} is refused and nothing was changed`);
+    const all = s.data.has(FLAGS_KEY) ? JSON.parse(s.data.get(FLAGS_KEY)) : {};
+    all[name] = value;
+    const sorted = Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]]));
+    const text = JSON.stringify(sorted);
+    const old = s.data.get(FLAGS_KEY);
+    const after = s.used() - (old === undefined ? 0 : utf8Bytes(old)) + utf8Bytes(text);
+    if (after > STORAGE_LIMITS.save && after > s.used())
+      throw new ApiError("QuotaError", `storage.save: ${after} bytes would pass its quota of ${STORAGE_LIMITS.save} `
+        + "(spec 12.6); nothing was changed", { scope: "save" });
+    s.data.set(FLAGS_KEY, text);
+    s.modVersion = this.modVersion;
+  }
+
+  flagNames() {
+    return [...(this.flagDecl?.keys() ?? [])];
+  }
+
+  /** The flags as stored (a test's look): the playthrough's, or a slot's committed ones; {} when none was set */
+  readFlags(slot) {
+    const s = slot === undefined ? this.work : this.slots.get(slot);
+    return s?.data.has(FLAGS_KEY) ? JSON.parse(s.data.get(FLAGS_KEY)) : {};
   }
 
   // ---- the game's moments (lib/fake-game.js's test helpers) ----
@@ -227,7 +326,7 @@ export class FakeStorage {
     const s = name === "save" ? (slot === undefined ? this.work : this.slots.get(slot)) : this[name];
     if (!s)
       return null;
-    return Object.fromEntries([...s.data].map(([k, v]) => [k, JSON.parse(v)]));
+    return Object.fromEntries([...s.data].filter(([k]) => k !== FLAGS_KEY).map(([k, v]) => [k, JSON.parse(v)]));
   }
 
   /** Puts data in a scope as if a run of the mod had left it (for a migration's test): a slot's for save. */

@@ -2466,6 +2466,203 @@
      "content.add"
     ]
    }
+  },
+  {
+   "name": "save flags: a switch and counters",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "metSaria",
+      "kind": "switch",
+      "default": 1
+     },
+     {
+      "id": "kills",
+      "kind": "counter",
+      "max": 999
+     },
+     {
+      "id": "lives.left",
+      "kind": "counter",
+      "min": -5,
+      "max": 9,
+      "default": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: a kind that is neither",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "bool"
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: a switch with a max",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "switch",
+      "max": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: a default outside the range",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "counter",
+      "min": 1,
+      "max": 9,
+      "default": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: an id twice",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "switch"
+     },
+     {
+      "id": "x",
+      "kind": "counter"
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: an id with a space",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "a b",
+      "kind": "switch"
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: without the storage permission",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "state.read"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "switch"
+     }
+    ]
+   }
+  },
+  {
+   "name": "save flags: a max past 32 bits",
+   "valid": false,
+   "field": "saveFlags",
+   "manifest": {
+    "id": "mooki/flags",
+    "name": "Flags",
+    "version": "1.0.0",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "storage"
+    ],
+    "saveFlags": [
+     {
+      "id": "x",
+      "kind": "counter",
+      "max": 4294967296
+     }
+    ]
+   }
   }
  ]
 }

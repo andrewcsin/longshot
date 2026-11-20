@@ -509,6 +509,8 @@ export declare class FakeGame {
   deleteSlot(slot: number): this;
   /** The stored data as plain values; for "save" with a slot, that slot's committed data (null when none). */
   storedData(scope: StorageScope, slot?: number): { [key: string]: Value } | null;
+  /** The save flags (storage.save.flags) as stored: the playthrough's, or a slot's committed ones; {} when none was set. */
+  storedFlags(slot?: number): { [id: string]: number };
   seedStorage(scope: StorageScope, data: { [key: string]: Value },
     options?: { dataVersion?: number; modVersion?: string; slot?: number }): this;
   storageSnapshot(): StorageSnapshot;

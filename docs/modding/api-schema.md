@@ -149,7 +149,9 @@ The API is reached only by import: there is no global. A namespace lives in a mo
 `game.flags` are `"longshot/game"`). Each module that is not reserved holds exactly one namespace at its top, and that
 namespace's object is the module's **default export**; its members, and its nested namespaces (`flags`), are its
 **named exports**. So `import game from "longshot/game"; game.flags.get(...)` and `import { flags } from
-"longshot/game"` reach the same function. The module `"longshot"` also exports the error classes.
+"longshot/game"` reach the same function. The module `"longshot"` also exports the error classes. A namespace nested
+twice (`storage.save.flags`) is a member of its parent's object, not an export of its own: in the types, a member of
+the parent's type (`save.flags.get(...)`), and it holds functions only.
 
 A module's exports are **fixed for an API version**: the bindings make every member on every game build, and one whose
 feature the build lacks throws `NotAvailableError` when called. An import therefore never fails because of the game

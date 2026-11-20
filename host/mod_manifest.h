@@ -101,6 +101,17 @@ char *mod_setting_default_json(const ModSetting *s);
    and the settings store write. For text and keybind names the JSON escapes are made here */
 char *mod_setting_json_of(const ModSetting *s, const struct ModJson *v);
 
+/* ---- declared save flags (spec 9.6: a mod's own flags, kept with the save slot in its storage.save data; docs/modding/
+   storage.md#save-flags; the launcher keeps the same rules: tests/mod_vectors/manifest.json) ---- */
+enum { MOD_SAVE_FLAGS_MAX = 256, MOD_SAVE_FLAG_ID = 64 };
+enum ModSaveFlagKind { MOD_FLAG_SWITCH, MOD_FLAG_COUNTER };
+typedef struct {
+    char *id;                     /* 1 to 64 of letters, digits, . _ - */
+    int kind;                     /* ModSaveFlagKind */
+    int64_t def, min, max;        /* a switch: 0 to 1; a counter: within -2147483648 to 2147483647 (0 to 2147483647 when
+                                     not given), the default within them (0 when it is in them, else the nearer end) */
+} ModSaveFlag;
+
 typedef struct {
     char *id, *name, *license, *runtime, *entry, *default_language;
     char *content;                /* the content module (spec 6.2: host/modapi/content.c), a path inside the mod; NULL none */
@@ -124,6 +135,8 @@ typedef struct {
     int multiplayer, saves;       /* ModMultiplayer, ModSaves */
     ModSetting *settings;         /* declared settings (section 11.5), in mod.json's order */
     int nsettings;
+    ModSaveFlag *save_flags;      /* declared save flags ("saveFlags", spec 9.6), in mod.json's order */
+    int nsave_flags;
     int nsites;                   /* (their contents are checked by the hook reader: section 8.3) */
 } ModManifest;
 

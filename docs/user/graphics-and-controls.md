@@ -62,6 +62,10 @@ Output resolution starts at the game's own 2560x1440, or at your screen's size w
 Each row of the menu, in the menu's order, with its choices and its default. Labels on a setting say when it applies:
 after a restart, only on some GPUs or builds, only while HDR is on, or set for you by a quality preset.
 
+On screens wider than 16:9, the area title card's frame follows **HUD layout** and its reach: the screen's sides,
+the middle 12:5 at 32:9, and the middle 16:9 at 48:9. Its ornaments keep their size; only the joining lines grow.
+Middle 16:9, 16:9 screens and narrower screens keep the original frame.
+
 | Tab | Option | Choices | Default |
 |---|---|---|---|
 | Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |

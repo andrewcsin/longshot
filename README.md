@@ -75,9 +75,6 @@ The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.de
   which keeps the game and itself up to date (stable and nightly channels).
 - **Modern graphics:** Vulkan, any resolution, ultrawide and 4:3 with the HUD kept in place, frame rates above 60, and
   upscaling and frame generation with NVIDIA DLSS, AMD FSR 3.1 and FSR 4, and Intel XeSS.
-  On screens wider than 16:9, the area title card's frame follows the HUD layout and its reach: the screen's sides,
-  the middle 12:5 at 32:9, and the middle 16:9 at 48:9. Its ornaments keep their size; only the joining lines grow.
-  Middle 16:9, 16:9 screens and narrower screens keep the original frame.
 - **Controllers, keyboard and mouse:** any controller SDL supports, rumble and DualSense haptics, motion, a mouse
   camera, and figure tags read from files or a Switch 2 Pro Controller.
 - **Mods:** file mods, ExeFS patches and cheats, ordered and switched on a Mods tab in the in-game menu.

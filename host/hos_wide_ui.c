@@ -577,10 +577,13 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 
    The planner publishes the choice once per present. Preparation snapshots it,
    allocates independent constants, and records the original and three descriptors.
-   Drawing consumes that preparation, never the setting. A live option change can
+   Drawing uses that preparation, never the setting. A live option change can
    therefore leave the already prepared frame at its earlier choice, but cannot
    change half a pane. Descriptors are restored before returning to the game.
-   HOS_WIDE_UI_LOG also traces these pairs; ordinary play does not log each pane. */
+   A picture may reuse its preparation. The constants remain valid until the same
+   arena resets; the reset hook retires its records before memory can be recycled.
+   HOS_WIDE_UI_LOG traces these pairs at trace level and prints event totals after
+   a card. Ordinary play reports each unexpected event only once per pane kind. */
 typedef struct {
     float width, centre, source0, source1, effect0, effect1;
 } TitleStrip;
@@ -635,6 +638,10 @@ static void title_strip_params(unsigned char out[0x640], const unsigned char in[
             }
     }
 }
+/* Low bit: widening is planned. The other bits count live strip records.
+   A narrow/Middle preparation and an idle draw each need one atomic read. */
+static unsigned title_work;
+static void title_diagnostics(uint32_t epoch);
 static uint64_t title_plan;
 static uint64_t title_plan_read(void) {
     return __atomic_load_n(&title_plan, __ATOMIC_ACQUIRE);
@@ -647,13 +654,18 @@ static void title_plan_tick(float extension) {
     uint32_t bits;
     memcpy(&bits, &extension, sizeof bits);
     __atomic_store_n(&title_plan, ((uint64_t)++epoch << 32) | bits, __ATOMIC_RELEASE);
+    if (extension > 0)
+        __atomic_fetch_or(&title_work, 1u, __ATOMIC_RELEASE);
+    else
+        __atomic_fetch_and(&title_work, ~1u, __ATOMIC_RELEASE);
+    title_diagnostics(epoch);
 }
 typedef struct {
-    uint64_t pane, picture, layout, material, sequence;
+    uint64_t pane, picture, layout, material, sequence, allocator;
     uint32_t epoch;
     unsigned char original[24], strips[3][24];
     float extension;
-    int valid, used, count;
+    int valid, used, count, kind;
 } TitlePrepared;
 static TitlePrepared title_saved[128];
 static unsigned char title_lock;
@@ -727,21 +739,71 @@ static int title_kind(Ctx *c, uint64_t pane, uint64_t *layout) {
         hos_log("wide UI: title unknown frame pane name; game's drawing retained");
     return -1;
 }
-static int title_slot(uint64_t pane, uint64_t picture) {
+enum { TITLE_GUARD, TITLE_UNUSED, TITLE_NO_SLOT, TITLE_FALLBACK, TITLE_EVENTS };
+static uint64_t title_events[TITLE_EVENTS][8], title_prepares[8], title_draws[8], title_reuses[8], title_retired[8];
+static uint32_t title_seen;
+static void title_note(int event, int kind) {
+    static const char *names[] = {"guard failed", "unused preparation", "no state slot", "draw fallback"};
+    uint64_t n = __atomic_add_fetch(&title_events[event][kind], 1, __ATOMIC_RELAXED);
+    if (n == 1)
+        hos_log("wide UI: title %s kind %d (count %llu; first occurrence)", names[event], kind, (unsigned long long)n);
+}
+static void title_diagnostics(uint32_t epoch) {
+    static uint32_t reported;
+    if (log_each <= 0)
+        return;
+    uint32_t seen = __atomic_load_n(&title_seen, __ATOMIC_RELAXED);
+    if (!seen || seen == reported || (uint32_t)(epoch - seen) <= 2)
+        return;
+    reported = seen;
+    for (int k = 0; k < 8; k++)
+        hos_log("wide UI: title totals kind %d: %llu prepares, %llu draws, %llu reuses, %llu guard, %llu unused, "
+                "%llu no slot, %llu fallback, %llu retired", k,
+                (unsigned long long)__atomic_load_n(&title_prepares[k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_draws[k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_reuses[k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_events[TITLE_GUARD][k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_events[TITLE_UNUSED][k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_events[TITLE_NO_SLOT][k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_events[TITLE_FALLBACK][k], __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&title_retired[k], __ATOMIC_RELAXED));
+}
+/* Under title_lock. A record remains reusable until its constants' arena resets,
+   or its picture is prepared again. The descriptor alone has no generation tag. */
+static void title_forget(int slot) {
+    TitlePrepared *p = &title_saved[slot];
+    if (p->valid) {
+        __atomic_fetch_sub(&title_work, 2u, __ATOMIC_RELEASE);
+        if (!p->used)
+            title_note(TITLE_UNUSED, p->kind);
+    }
+    memset(p, 0, sizeof *p);
+}
+void hos_wide_title_reset(uint64_t allocator) {
+    if (!(__atomic_load_n(&title_work, __ATOMIC_ACQUIRE) >> 1))
+        return;
+    title_enter();
     for (int i = 0; i < 128; i++)
-        if (title_saved[i].pane == pane && title_saved[i].picture == picture)
+        if (title_saved[i].valid && title_saved[i].allocator == allocator) {
+            __atomic_add_fetch(&title_retired[title_saved[i].kind], 1, __ATOMIC_RELAXED);
+            title_forget(i);
+        }
+    title_leave();
+}
+static int title_slot(uint64_t picture) {
+    for (int i = 0; i < 128; i++)
+        if (title_saved[i].picture == picture)
             return i;
     for (int i = 0; i < 128; i++)
-        if (!title_saved[i].pane)
-            return i;
-    for (int i = 0; i < 128; i++)
-        if (title_saved[i].used)
+        if (!title_saved[i].valid)
             return i;
     return -1;
 }
 void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t params, uint64_t alloc, uint64_t align,
                             uint64_t out, void (*allocate)(Ctx *)) {
     allocate(c);
+    if (!__atomic_load_n(&title_work, __ATOMIC_ACQUIRE))
+        return;
     uint64_t layout = 0;
     int kind = title_kind(c, pane, &layout);
     if (kind < 0)
@@ -755,8 +817,9 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
     state.picture = picture;
     state.layout = layout;
     state.material = recomp_load64(c, picture + 0x30);
+    state.allocator = alloc;
+    state.kind = kind;
     state.epoch = (uint32_t)(choice >> 32);
-    state.valid = 1;
     title_read(c, out, state.original, 24);
     unsigned char original[0x640], changed[0x640];
     title_read(c, params, original, sizeof original);
@@ -766,7 +829,7 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
     if (ext > 0 && alpha > 0) {
         if ((flags & 7) != 3 || fabsf(title_float(original + 0xb0) - 1920) > .01f ||
             fabsf(title_float(original + 0xb4) - 1080) > .01f) {
-            hos_log("wide UI: title guard failed kind %d; game's drawing retained", kind);
+            title_note(TITLE_GUARD, kind);
         } else {
             TitleStrip strips[3];
             if (title_strips(ext, (kind / 2) & 1, strips)) {
@@ -785,68 +848,90 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
                 title_write(c, params, original, sizeof original);
                 title_write(c, out, state.original, 24);
                 *c = saved;
+                state.valid = 1;
                 state.count = 3;
                 state.extension = ext;
             }
         }
     }
+    if (alpha > 0)
+        __atomic_store_n(&title_seen, state.epoch, __ATOMIC_RELAXED);
     title_enter();
-    int slot = title_slot(pane, picture);
-    uint64_t unused = 0;
+    int slot = title_slot(picture);
     if (slot >= 0) {
-        if (title_saved[slot].valid && !title_saved[slot].used && title_saved[slot].count)
-            unused = title_saved[slot].sequence;
-        state.sequence = ++title_sequence;
-        title_saved[slot] = state;
+        title_forget(slot);
+        if (state.valid) {
+            state.sequence = ++title_sequence;
+            title_saved[slot] = state;
+            __atomic_fetch_add(&title_work, 2u, __ATOMIC_RELEASE);
+        }
     }
     title_leave();
-    if (unused)
-        hos_log("wide UI: title unused preparation seq %llu", (unsigned long long)unused);
     if (slot < 0) {
-        hos_log("wide UI: title no state slot; game's drawing retained");
+        title_note(TITLE_NO_SLOT, kind);
         return;
     }
+    if (!state.valid)
+        return;
+    __atomic_add_fetch(&title_prepares[kind], 1, __ATOMIC_RELAXED);
     if (log_each > 0)
-        hos_log("wide UI: title prepare kind %d pane %llx seq %llu epoch %u strips %d E %.3f alpha %.6f", kind,
-                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, state.count, state.extension,
-                alpha);
+        hos_log_at(HOS_LOG_TRACE, "wide UI: title prepare kind %d pane %llx seq %llu epoch %u strips %d E %.3f alpha %.6f", kind,
+                   (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, state.count, state.extension, alpha);
 }
 int hos_wide_title_draw(Ctx *c, void (*draw)(Ctx *)) {
-    uint64_t picture = c->x[0], pane = recomp_load64(c, c->x[1] + 8), layout = 0;
-    int kind = title_kind(c, pane, &layout);
-    if (kind < 0)
+    if (!(__atomic_load_n(&title_work, __ATOMIC_ACQUIRE) >> 1))
         return 0;
+    uint64_t picture = c->x[0];
     TitlePrepared state = {0};
+    int slot = -1;
     title_enter();
-    int slot = title_slot(pane, picture);
-    if (slot >= 0) {
-        state = title_saved[slot];
-        title_saved[slot].used = 1;
-    }
+    for (int i = 0; i < 128; i++)
+        if (title_saved[i].valid && title_saved[i].picture == picture) {
+            slot = i;
+            state = title_saved[i];
+            break;
+        }
     title_leave();
+    if (slot < 0)
+        return 0; /* Other pictures need no guest loads or name walks. */
+    uint64_t pane = recomp_load64(c, c->x[1] + 8), layout = 0;
+    int kind = title_kind(c, pane, &layout);
     unsigned char original[24];
     title_read(c, picture + 0x48, original, 24);
-    uint32_t now = title_plan_epoch(); /* frame age only; no option or extension is read here */
-    if (!state.valid || state.used || state.layout != layout || state.material != recomp_load64(c, picture + 0x30) ||
-        memcmp(original, state.original, 24) || (uint32_t)(now - state.epoch) > 1) {
-        hos_log("wide UI: title draw fallback kind %d pane %llx seq %llu prepared %u now %u valid %d used %d", kind,
-                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, now, state.valid,
-                state.used);
+    if (kind != state.kind || pane != state.pane || state.layout != layout ||
+        state.material != recomp_load64(c, picture + 0x30) || memcmp(original, state.original, 24)) {
+        title_enter();
+        if (title_saved[slot].sequence == state.sequence)
+            title_forget(slot);
+        title_leave();
+        title_note(TITLE_FALLBACK, state.kind);
         return 0;
     }
-    if (state.count) {
-        Ctx saved = *c;
-        for (int i = 0; i < 3; i++) {
-            title_write(c, picture + 0x48, state.strips[i], 24);
-            *c = saved;
-            draw(c);
-        }
-        title_write(c, picture + 0x48, original, 24);
-    } else
+    /* Preparation and draw use the game's arena ownership, not host present age.
+       The arena-reset hook invalidates every dependent record before it can recycle. */
+    title_enter();
+    if (!title_saved[slot].valid || title_saved[slot].sequence != state.sequence) {
+        title_leave();
+        title_note(TITLE_FALLBACK, state.kind);
+        return 0;
+    }
+    title_saved[slot].used = 1;
+    title_leave();
+    uint32_t now = title_plan_epoch();
+    __atomic_store_n(&title_seen, now, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&title_draws[kind], 1, __ATOMIC_RELAXED);
+    if (state.used)
+        __atomic_add_fetch(&title_reuses[kind], 1, __ATOMIC_RELAXED);
+    Ctx saved = *c;
+    for (int i = 0; i < 3; i++) {
+        title_write(c, picture + 0x48, state.strips[i], 24);
+        *c = saved;
         draw(c);
+    }
+    title_write(c, picture + 0x48, original, 24);
     if (log_each > 0)
-        hos_log("wide UI: title draw kind %d pane %llx seq %llu epoch %u now %u strips %d descriptor restored", kind,
-                (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, now, state.count);
+        hos_log_at(HOS_LOG_TRACE, "wide UI: title draw kind %d pane %llx seq %llu epoch %u now %u strips %d descriptor restored", kind,
+                   (unsigned long long)pane, (unsigned long long)state.sequence, state.epoch, now, state.count);
     return 1;
 }
 

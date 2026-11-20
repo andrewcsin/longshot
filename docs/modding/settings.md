@@ -86,6 +86,9 @@ settings.set("badge", false);    // the mod changes one; null puts back its defa
   frame after they make them, the mod's own the same frame when it set them before then. `by` says who: `player`
   (the Mods tab, or the launcher), `mod` (`set`, or a SettingsPage's `useSetting`), `save` (a setting of scope `save`
   took a loaded save's value, or the game went back to the title screen).
+  `get` gives the new value at once, so that frame's `update` has already read it when `changed` fires: what `update`
+  works out from a setting is best kept with the value it was worked out for (rupee-alarm keeps the amount it told the
+  player about), not reset from `changed`, or `update` acts on the new value twice.
 
 Settings need no permission: they are the mod's own. In a UI, `useSetting(id)` of `longshot/ui` is the same `get`, `set`
 and `changed` as a hook ([Mods' UI](ui.md#hooks)).

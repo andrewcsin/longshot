@@ -7,7 +7,7 @@
   "runtime": "js",
   "entry": "main.js",
   "game": { "builds": ["*"] },
-  "permissions": ["state.read", "ui.hud", "ui.window"],
+  "permissions": ["state.read", "ui.hud", "ui.window", "ui.settings"],
   "settings": [
     { "id": "case", "type": "text", "label": "Case", "default": "idle" },
     { "id": "loud", "type": "toggle", "label": "Loud", "default": false }

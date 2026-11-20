@@ -611,6 +611,16 @@ typedef struct MkwVkRenderer {
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
+
+/* (longshot) mkwvk_texture_decode, looked up by name as mkwvk_close_asked is (gpu/vk/texture_decode.cpp): level 0 of a texture
+   of the game's BNTX files, as stored there, made RGBA8 on the CPU for an upscale recipe's job (host/texture_packs.c;
+   docs/modding/textures.md#upscale-recipes). format: the BRTI's (nn::gfx's, channels << 8 | type); width x height pixels;
+   the Switch 2's block-linear layout with 2^block_height_log2 GOBs a block; size bytes at data. rgba: width * height * 4
+   bytes, the values as stored (no colour space conversion: an sRGB texture's bytes), one channel as grey with alpha 255,
+   two as red and green. 1 done, 0 a format it does not take (float, signed, 16-bit), -1 data shorter than the level or a
+   size past 16384. Any thread; no Vulkan and no mkwvk_init needed */
+typedef int (*mkwvk_texture_decode_fn)(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
+                                       const void *data, uint64_t size, uint8_t *rgba);
 #ifdef MKWVK_BUILDING
 #ifdef _WIN32
 __declspec(dllexport) const MkwVkRenderer *mkwvk_init(const MkwVkHost *host);

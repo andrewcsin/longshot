@@ -563,6 +563,9 @@ static const MkwVkHost vk_host = {
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
+/* (longshot) its mkwvk_texture_decode (rx_texture_decoder), set once the module is loaded: before its start, which can take
+   minutes (the shaders prepared) */
+static void *texture_decoder;
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
@@ -648,6 +651,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         return NULL;
     }
     vk_module = m;
+    (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
     mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
     if (!init) {
         hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
@@ -715,6 +719,14 @@ void rx_close_asked(void) {
     if (!vk_module) return;
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();
+}
+/* (longshot) the back end's CPU texture decoder (gpu/vk/texture_decode.cpp mkwvk_texture_decode, looked up by name as
+   mkwvk_close_asked is), for an upscale recipe's job (host/texture_packs.c), any thread: NULL with *later 1 while rx_start has
+   not loaded the back end yet, NULL with *later 0 when it did not load or has no such export */
+mkwvk_texture_decode_fn rx_texture_decoder(int *later) {
+    void *const d = InterlockedCompareExchangePointer((PVOID *)&texture_decoder, NULL, NULL);
+    *later = !d && !InterlockedOr(&started, 0);
+    return (mkwvk_texture_decode_fn)d;
 }
 void rx_resize(int width, int height) { vk ? vk->resize(width, height) : wgr_resize(width, height); }
 const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }

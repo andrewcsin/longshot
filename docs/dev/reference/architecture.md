@@ -621,6 +621,20 @@ renderer asks `gfx_recipe` (MkwVkHost version 36).
    the player's index, and, once the runner's `done.json` says that job, walks the job's `textures/` as the mod's pack before
    the mod's own `textures/` (authored images win). What the runner makes is made from the game: it stays in `modcache/`.
    The game fetches nothing for a recipe and starts no runner.
+5. **The runner reads the game's own pictures, which the game writes off its start.** For a job not done, the start only
+   collects the textures (`upscale_collect`: plain 2D, made at most 8192 a side, 2^28 input pixels a job); a thread of their
+   own (`upscale_main`, below normal priority) reads level 0 of each from the file the game is served for it
+   (`hos_romfs_resolve`: a mod's file in the game's place is what is upscaled), has the renderer decode it on that thread, and
+   writes `in/<file>/<name>.png` (RGBA, miniz's `tdefl`), then `job.json` last, each texture with its `"in"`. The decoder is
+   `gpu/vk/texture_decode.cpp`'s `mkwvk_texture_decode`, an export looked up by name as `mkwvk_close_asked` is
+   (`rx_texture_decoder`, as soon as `rx_start` loaded the module, before its start): suyu's unswizzle (the Switch 2's GOB)
+   and CPU ASTC decoder, the renderer's own, and bcdec (`third_party/bcdec`) for BC1 to BC5 and BC7; plain R8, R8G8, RGBA8
+   and BGRA8. Values as stored (no sRGB conversion), one channel as grey, two as red and green. A format it does not take
+   (float, signed, 16-bit) is left out of the job, which the runner takes whole only when every texture has its picture.
+   `in/sources.txt` holds each picture's served file (path, size, time): a later start makes only what changed, and none
+   without a recipe whose job is not done (gate 5). With no decoder (the renderer did not load) no job is written.
+   `tests/test_texture_decode.py` (the decoder, on block-linear textures made in the test), `tests/test_texture_packs_host.py`
+   (the job).
 
 ## The world layer
 

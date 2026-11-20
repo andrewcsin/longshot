@@ -65,12 +65,12 @@ ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_con
 # mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker classes; the boss heart
 # containers' ids, read from the map files for the Discord status)
 MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
-MINIZ_HOST = ("mod_archive.c", "png_decode.c")   # (the host files that use it: a mod's package or plain .zip, read and unpacked;
-# a texture pack's PNG images, inflated: host/png_decode.c)
-# (miniz's zip reader and inflate only: no writing, no deflate, no zlib API, no stdio, no file times. =: miniz.h defines
-# MINIZ_NO_ARCHIVE_WRITING_APIS itself under MINIZ_NO_DEFLATE_APIS, empty, and an empty one here is the same definition)
-MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
-               "-DMINIZ_NO_TIME"]
+MINIZ_HOST = ("mod_archive.c", "png_decode.c", "texture_packs.c")   # (the host files that use it: a mod's package or plain .zip,
+# read and unpacked; a texture pack's PNG images, inflated: host/png_decode.c; an upscale recipe's input pictures, written as
+# PNG with tdefl: host/texture_packs.c)
+# (miniz's zip reader, inflate and deflate (tdefl, for those pictures): no archive writing, no zlib API, no stdio, no file
+# times. =: an empty definition, as miniz.h makes it itself when deflate is left out)
+MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME"]
 # (stb_vorbis 1.25, third_party/stb_vorbis: the Ogg Vorbis decoder of the mods' own sounds, longshot/audio. host/modapi/audio_mix.c
 # includes it for its declarations (STB_VORBIS_HEADER_ONLY, with these flags), and it is compiled once as a part of its own.
 # Always compiled, as QuickJS-ng is: with no script mod playing a sound, nothing of it runs)
@@ -2039,7 +2039,8 @@ def main():
         jobs += zstd_jobs(cc, target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
-    # miniz's zip reader and inflate (third_party/miniz, plain C): host/mod_archive.c reads a mod's package or plain .zip
+    # miniz's zip reader, inflate and deflate (third_party/miniz, plain C): host/mod_archive.c reads a mod's package or plain
+    # .zip; host/texture_packs.c writes an upscale recipe's input pictures as PNG
     if host_srcs:
         jobs.append((cc, os.path.join(MINIZ, "miniz.c"), os.path.join(obj_dir, "miniz_miniz.o"),
                      target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + MINIZ_FLAGS,
@@ -2136,6 +2137,8 @@ def main():
                        os.path.join(GPU, "third_party", "suyu", "video_core", "textures"))
         vdeps = tree_headers(*vdeps_roots)
         output_device_deps = open(os.path.join(HOST, "audio_output_devices.h"), "rb").read()
+        # (bcdec, the BC block decoder of gpu/vk/texture_decode.cpp, outside vdeps_roots: its bytes are that file's dependency)
+        bcdec_deps = open(os.path.join(kit.ROOT, "third_party", "bcdec", "bcdec.h"), "rb").read()
         # (longshot) Dear ImGui (third_party/imgui) draws the overlays over the window's image (gpu/vk/vk_imgui.cpp; vk_menu.cpp
         # draws with it). Its objects see only its own headers; its headers are a dependency of the two files that include them
         imgui = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "imgui"))
@@ -2188,7 +2191,8 @@ def main():
                        else b"") +
                       (ngx_deps if os.path.basename(src) == "vk_dlss.cpp" else b"") +
                       (xess_deps if os.path.basename(src) == "vk_xess.cpp" else b"") +
-                      (imgui_deps if os.path.basename(src) in imgui_users else b""))
+                      (imgui_deps if os.path.basename(src) in imgui_users else b"") +
+                      (bcdec_deps if os.path.basename(src) == "texture_decode.cpp" else b""))
             if not lib:   # (the back end's own files: the headers their depfile names, renderer_deps; DEPFILE_JOBS re-keys them)
                 DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)
             vk_jobs.append((cxx, src, obj,

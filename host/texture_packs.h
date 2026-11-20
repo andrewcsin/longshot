@@ -20,6 +20,10 @@ struct MkwVkTextureReplacement;
    textures/ folder is a pack; with none of them this reads nothing (not even the index) and replaces nothing */
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n);
 
+/* The upscale thread (an upscale recipe's job: the game's own pictures of its textures, then its job.json, off the game's
+   start): 1 once it ended or when none was started, 0 after ms (for tests/test_texture_packs_host.py; the game does not wait) */
+int hos_texture_packs_upscale_wait(unsigned ms);
+
 /* MkwVkHost's (version 36): replacement i (0 past the end), its image decoded (any thread), and the pixels given back */
 int hos_texture_replacement(int i, struct MkwVkTextureReplacement *out);
 void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);

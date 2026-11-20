@@ -1,5 +1,5 @@
-"""The AppImage carries the licences of the third-party parts compiled into longshot_vk.so: Dear ImGui (MIT), zstd (BSD), the
-Libertinus fonts (OFL) and, in a build with AMD FSR 4, AMD's FSR API headers (MIT), each with its PROVENANCE.md. Runs the real copy block of scripts/linux/appimage.sh into a temporary
+"""The AppImage carries the licences of the third-party parts compiled into longshot_vk.so: Dear ImGui (MIT), zstd (BSD), bcdec
+(MIT or the Unlicense), the Libertinus fonts (OFL) and, in a build with AMD FSR 4, AMD's FSR API headers (MIT), each with its PROVENANCE.md. Runs the real copy block of scripts/linux/appimage.sh into a temporary
 folder; nothing is built.
 
     python -I -B tests/test_appimage_licenses.py
@@ -17,6 +17,8 @@ WANT = {
     "licenses/imgui/PROVENANCE.md": "third_party/imgui/PROVENANCE.md",
     "licenses/zstd/LICENSE": "third_party/zstd/LICENSE",
     "licenses/zstd/PROVENANCE.md": "third_party/zstd/PROVENANCE.md",
+    "licenses/bcdec/LICENSE": "third_party/bcdec/LICENSE",
+    "licenses/bcdec/PROVENANCE.md": "third_party/bcdec/PROVENANCE.md",
     "licenses/libertinus/OFL.txt": "third_party/fonts/libertinus/OFL.txt",
     "licenses/libertinus/PROVENANCE.md": "third_party/fonts/PROVENANCE.md",
     "licenses/fidelityfx/LICENSE.md": "third_party/fidelityfx/LICENSE.md",

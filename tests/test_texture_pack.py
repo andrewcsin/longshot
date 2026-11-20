@@ -32,6 +32,7 @@ HOST_HASHES = r"""
 #include <stdlib.h>
 #include <stdint.h>
 #include "texture_packs.h"
+#include "../gpu/vk/vk_api.h"
 void hos_log(const char *f, ...) { (void)f; }
 void hos_log_at(int l, const char *f, ...) { (void)l, (void)f; }
 uint8_t *hos_zs_read(const char *p, size_t *n, size_t l) { (void)p, (void)n, (void)l; return NULL; }
@@ -41,6 +42,7 @@ int modrt_content_root(const char *i, const char *p, char *o, size_t c) { (void)
 struct ModRtUpscale;   /* (host/modapi/recipes.c's upscale recipes: none here) */
 int modrt_upscale_recipe(const char *i, struct ModRtUpscale *o) { (void)i, (void)o; return 0; }
 int modrt_upscale_match(const struct ModRtUpscale *u, const char *f, const char *n) { (void)u, (void)f, (void)n; return 0; }
+mkwvk_texture_decode_fn rx_texture_decoder(int *later) { *later = 0; return NULL; }   /* (rx_backend.c's: no recipe here) */
 const char *hos_romfs_dir;
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
@@ -300,7 +302,7 @@ def main():
                         str(tmp / "host.c"), str(ROOT / "host" / "texture_packs.c"), str(ROOT / "host" / "png_decode.c"),
                         str(ROOT / "host" / "ktx2_decode.c"),
                         str(ROOT / "host" / "posix" / "win32_posix.c"), str(ROOT / "third_party" / "miniz" / "miniz.c"),
-                        "-I", str(ROOT / "third_party" / "miniz"), "-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS",
+                        "-I", str(ROOT / "third_party" / "miniz"), "-DMINIZ_NO_ARCHIVE_WRITING_APIS=",
                         "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-o", str(host), "-lpthread", "-ldl"], check=True)
         rng = random.Random(5)
         sizes = [0, 1, 31, 32, 33, 63, 64, 65, 100, 4096, 177152, (64 << 20) + 33]

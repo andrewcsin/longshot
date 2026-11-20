@@ -986,7 +986,9 @@
       "StaleHandleError"
      ],
      "interface": null,
-     "handle": "Action"
+     "handle": "Action",
+     "method": null,
+     "dispose": false
     },
     {
      "name": "release",
@@ -1008,7 +1010,9 @@
       "ContextError"
      ],
      "interface": null,
-     "handle": "Action"
+     "handle": "Action",
+     "method": null,
+     "dispose": false
     }
    ],
    "events": [
@@ -1056,7 +1060,9 @@
       "ContextError"
      ],
      "interface": null,
-     "handle": "PointerCapture"
+     "handle": "PointerCapture",
+     "method": null,
+     "dispose": false
     }
    ],
    "events": [
@@ -1110,7 +1116,9 @@
       "StaleHandleError"
      ],
      "interface": null,
-     "handle": "CameraOverride"
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
     },
     {
      "name": "setTarget",
@@ -1146,7 +1154,9 @@
       "StaleHandleError"
      ],
      "interface": null,
-     "handle": "CameraOverride"
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
     },
     {
      "name": "setFov",
@@ -1185,7 +1195,9 @@
       "StaleHandleError"
      ],
      "interface": null,
-     "handle": "CameraOverride"
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
     },
     {
      "name": "release",
@@ -1207,7 +1219,9 @@
       "ContextError"
      ],
      "interface": null,
-     "handle": "CameraOverride"
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
     }
    ],
    "events": [],
@@ -1238,7 +1252,9 @@
       "ContextError"
      ],
      "interface": null,
-     "handle": "GamePause"
+     "handle": "GamePause",
+     "method": null,
+     "dispose": false
     }
    ],
    "events": [],
@@ -2298,7 +2314,9 @@
       "ContextError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -2345,7 +2363,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "info",
@@ -2380,7 +2400,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "warn",
@@ -2415,7 +2437,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "error",
@@ -2450,7 +2474,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -2489,7 +2515,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "after",
@@ -2541,7 +2569,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "pause",
@@ -2568,7 +2598,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -2644,7 +2676,9 @@
       "UnknownNameError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "has",
@@ -2681,7 +2715,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -2733,7 +2769,9 @@
       "WriteRefusedError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -2775,7 +2813,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -2814,7 +2854,9 @@
       "WriteRefusedError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -2875,7 +2917,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "has",
@@ -2913,7 +2957,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -2960,7 +3006,9 @@
       "QuotaError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "remove",
@@ -2996,7 +3044,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "keys",
@@ -3026,7 +3076,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "usedBytes",
@@ -3053,7 +3105,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "dataVersion",
@@ -3080,7 +3134,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "setDataVersion",
@@ -3116,7 +3172,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -3166,7 +3224,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "has",
@@ -3204,7 +3264,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -3251,7 +3313,9 @@
       "QuotaError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "remove",
@@ -3287,7 +3351,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "keys",
@@ -3317,7 +3383,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "usedBytes",
@@ -3344,7 +3412,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "dataVersion",
@@ -3371,7 +3441,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "setDataVersion",
@@ -3407,7 +3479,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -3457,7 +3531,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "has",
@@ -3495,7 +3571,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -3542,7 +3620,9 @@
       "QuotaError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "remove",
@@ -3578,7 +3658,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "keys",
@@ -3608,7 +3690,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "usedBytes",
@@ -3635,7 +3719,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "dataVersion",
@@ -3662,7 +3748,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "setDataVersion",
@@ -3698,7 +3786,9 @@
       "NewerDataError"
      ],
      "interface": "Store",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "slot",
@@ -3727,7 +3817,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -3805,7 +3897,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "pending",
@@ -3831,7 +3925,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "held",
@@ -3875,7 +3971,9 @@
       "UnknownNameError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -3950,7 +4048,9 @@
       "UnknownNameError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "set",
@@ -4000,7 +4100,9 @@
       "QuotaError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4060,7 +4162,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "request",
@@ -4097,7 +4201,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4168,7 +4274,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "enabled",
@@ -4193,7 +4301,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4268,7 +4378,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "every",
@@ -4319,7 +4431,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4385,7 +4499,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "press",
@@ -4433,7 +4549,9 @@
       "LimitError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "rumble",
@@ -4469,7 +4587,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4508,7 +4628,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [
@@ -4562,7 +4684,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4604,7 +4728,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "override",
@@ -4644,7 +4770,9 @@
       "ClaimError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4694,7 +4822,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": "Rule",
+     "dispose": true
     }
    ],
    "filters": [],
@@ -4746,7 +4876,9 @@
       "LimitError"
      ],
      "interface": "DamageRules",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4798,7 +4930,9 @@
       "LimitError"
      ],
      "interface": "DamageRules",
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -4852,7 +4986,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": null,
+     "dispose": false
     },
     {
      "name": "info",
@@ -4894,7 +5030,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
     },
     {
      "name": "alive",
@@ -4932,7 +5070,9 @@
       "NotAvailableError"
      ],
      "interface": null,
-     "handle": null
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
     }
    ],
    "filters": [],

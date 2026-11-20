@@ -97,7 +97,10 @@ export class FakeInput {
   }
 
   _action(setting, options) {
-    const row = this._game._settingRows.get(setting);
+    // (the declared setting, read as the game reads it: lib/settings.js; its manifest row for the action's chord, "pad")
+    const decl = this._game._settingDecl.get(setting);
+    const row = decl ? { ...(this._game.manifest.settings ?? []).find((x) => x && x.id === setting), type: decl.type }
+      : null;
     if (!row)
       throw new ApiError("UnknownNameError", `${what("action()")}: no setting "${setting}" in mod.json's "settings"`,
         { list: "settings", value: setting });
@@ -105,6 +108,9 @@ export class FakeInput {
       throw new ApiError("ArgumentError", `${what("action()")}: the setting "${setting}" is not a keybind (its "type" is `
         + "not \"keybind\")");
     const chord = [];
+    const value = this._game._settingValue(decl);   // ({ key, pad }: the player's, the mod's own, else the default)
+    if (value.pad)   // (a button the player chose for it: the action's chord)
+      row.pad = value.pad;
     if (typeof row.pad === "string" && row.pad) {
       // (PadButton's names in any case: "L+R" is "l+r", as the host reads them)
       const parts = row.pad.split("+").map((p) => BUTTONS.find((b) => b.toLowerCase() === p.toLowerCase()) ?? null);
@@ -120,7 +126,7 @@ export class FakeInput {
     if ([...this._actions.values()].filter((a) => a.live).length >= 16)
       throw new ApiError("LimitError", `${what("action()")}: a mod may have 16 actions at once`);
     const id = this._nextId++;
-    const key = typeof this._game._settings.get(setting) === "string" ? this._game._settings.get(setting) : "";
+    const key = typeof value.key === "string" ? value.key : "";
     this._actions.set(id, { setting, key, chord, consume, held: false, byPad: false, live: true });
     return id;
   }

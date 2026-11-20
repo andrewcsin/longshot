@@ -122,6 +122,22 @@ void modrt_settings_attach(const char *id, const ModManifest *man) {
 
 /* ---- the API (main thread, at the acquire phase) ---- */
 
+int modrt_setting_keybind(const char *mod, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap) {
+    if (key_cap) key[0] = 0;
+    if (pad_cap) pad[0] = 0;
+    const ModSetting *s = mod && setting ? find(modrt_manifest(mod), setting, strlen(setting), NULL) : NULL;
+    if (!s) return 0;
+    if (s->type != MOD_SETTING_KEYBIND) return -1;
+    char *json = value_of(mod, s, NULL), why[160];
+    ModJson *v = json ? mod_json_parse(json, strlen(json), why, sizeof why) : NULL;
+    const ModJson *k = v ? mod_json_get(v, "key") : NULL, *p = v ? mod_json_get(v, "pad") : NULL;
+    if (k && k->type == MOD_JSON_STRING) snprintf(key, key_cap, "%s", k->str);
+    if (p && p->type == MOD_JSON_STRING) snprintf(pad, pad_cap, "%s", p->str);
+    mod_json_free(v);
+    free(json);
+    return 1;
+}
+
 lsapi_status lsapi_impl_settings_get(lsapi_ctx *ctx, lsapi_str id, lsapi_json *out) {
     static char *held;   /* (valid until the next call: the adapter copies it into the script's at once) */
     *out = (lsapi_json){"null", 4};

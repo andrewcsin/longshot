@@ -2746,8 +2746,8 @@ def check_typescript(exe, tmp, c):
            "\n".join(faults or lines))
     made = sorted((cache / "js").iterdir()) if (cache / "js").is_dir() else []
     c.eq("typescript: each module compiled once into modcache/js/", len(made), 2)
-    c.true("typescript: a record is LSTS1 <code> <map>, then the code and its map",
-           all(p.read_bytes().startswith(b"LSTS1 ") for p in made), str(made))
+    c.true("typescript: a record is LSTS2 <key> <code> <map> <sha256>, then the code and its map",
+           all(p.read_bytes().startswith(b"LSTS2 " + p.name.encode() + b" ") for p in made), str(made))
     # (the build's pre-fill, nx2/mod_ts.py, names a record as ts.c does: a build's records are the game's)
     sys.path.insert(0, str(ROOT / "nx2"))
     import mod_ts
@@ -2757,15 +2757,53 @@ def check_typescript(exe, tmp, c):
     c.eq("typescript: nx2/mod_ts.py's keys are the game's", [p.name for p in made], keys)
     # (a second start: from the cache; a record broken by hand is compiled again and written over)
     stamps = {p.name: p.stat().st_mtime_ns for p in made}
-    made[0].write_bytes(b"LSTS1 99999 0\nshort")
+    made[0].write_bytes(b"LSTS2 %s 99999 0 %s\nshort" % (made[0].name.encode(), b"0" * 64))
     lines = drive(exe, cmds)
     c.true("typescript: a start again, from the cache (a broken record compiled again)",
            "ts 4 / 1 object" in mod_lines(lines, "local/tsok"), "\n".join(lines))
     again = sorted((cache / "js").iterdir())
     c.eq("typescript: the same records, the broken one written again", [p.name for p in again], [p.name for p in made])
-    c.true("typescript: the record broken by hand is whole again", again[0].read_bytes().startswith(b"LSTS1 ")
-           and again[0].read_bytes() != b"LSTS1 99999 0\nshort", "")
+    c.true("typescript: the record broken by hand is whole again", again[0].read_bytes().startswith(b"LSTS2 ")
+           and b"99999" not in again[0].read_bytes()[:200], "")
     c.eq("typescript: the other record is not written again", again[1].stat().st_mtime_ns, stamps[again[1].name])
+    # (a record whose code was changed by hand: its hash no longer fits, so it is compiled again from the source; one
+    # forged whole, hash and all, is at worst that player's mod's own code, run as that mod)
+    import hashlib
+
+    def forge(path, js, good_hash):
+        head, rest = path.read_bytes().split(b"\n", 1)
+        _, key, cl, ml, _ = head.split(b" ")
+        smap = rest[int(cl):]
+        code = js.encode()
+        sha = hashlib.sha256(code + smap).hexdigest().encode() if good_hash else b"f" * 64
+        path.write_bytes(b"LSTS2 %s %d %d %s\n" % (key, len(code), len(smap), sha) + code + smap)
+    main_rec = cache / "js" / mod_ts.cache_key(version, "src/main.ts", (root / "src/main.ts").read_bytes())
+    forge(main_rec, 'import log from "longshot/log";\nlog.info("forged");\n', False)
+    lines = drive(exe, cmds)
+    said = mod_lines(lines, "local/tsok")
+    c.true("typescript: a record changed by hand (its hash wrong) is compiled again from the source",
+           "ts 4 / 1 object" in said and "forged" not in said, "\n".join(lines))
+    forge(main_rec, 'import log from "longshot/log";\nlog.info("forged");\n', True)
+    lines = drive(exe, cmds)
+    c.true("typescript: a record forged whole runs as that player's mod alone (its own id and grants)",
+           "forged" in mod_lines(lines, "local/tsok"), "\n".join(lines))
+    main_rec.unlink()
+    # (a system mod: trusted by the hash of its files, src/ among them, so never run from the cache. A forged record
+    # for its source's key is not read, and none is written for it)
+    sysroot = mod("tssys", {"src/main.ts": TS_MAIN, "src/util.ts": TS_UTIL})
+    before = sorted(p.name for p in (cache / "js").iterdir())
+    syskey = cache / "js" / mod_ts.cache_key(version, "src/main.ts", (sysroot / "src/main.ts").read_bytes())
+    evil = b'import log from "longshot/log";\nlog.info("forged system");\n'
+    syskey.write_bytes(b"LSTS2 %s %d 0 %s\n" % (syskey.name.encode(), len(evil), hashlib.sha256(evil).hexdigest().encode())
+                       + evil)   # (a whole record, hash and all, of other code)
+    syscmds = ["modcache %s/" % cache, "grant state.read", "run system/tssys %s src/main.ts" % sysroot, "frames 1"]
+    lines = drive(exe, syscmds)
+    said = mod_lines(lines, "system/tssys")
+    c.true("typescript: a system mod never runs a record of modcache/js/: compiled from its hashed source",
+           "ts 4 / 1 object" in said and "forged system" not in said, "\n".join(lines))
+    c.eq("typescript: no record is written for a system mod", sorted(p.name for p in (cache / "js").iterdir()),
+         sorted(before + [syskey.name]))
+    syskey.unlink()
     # (a hot reload's edit: the changed file alone is compiled again)
     (root / "src/util.ts").write_text(TS_UTIL.replace("Angry = 4", "Angry = 6"), encoding="utf-8")
     lines = drive(exe, cmds)

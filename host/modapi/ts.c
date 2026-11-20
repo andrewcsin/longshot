@@ -8,8 +8,14 @@
    Cached in the game folder's modcache/js/<key>, the key the SHA-256 of the compiler's version line (lsts_version: oxc's
    release and the options), the module's path in the mod's folder (the map names it) and its source: a start whose
    modules did not change compiles nothing, and a changed file (a hot reload) is compiled again, alone. A record is
-   "LSTS1 <code bytes> <map bytes>\n", the code and the map; one that does not read as one is compiled again and
-   written over. A player's build fills the cache for the mods installed then (nx2/mod_ts.py), with the same library and
+   "LSTS2 <key> <code bytes> <map bytes> <sha256 of the code and the map>\n", the code and the map; one that does not
+   read as one, names another key or whose bytes are not that hash is compiled again and written over.
+
+   A system mod's modules never come from the cache (trusted): the game trusts a system mod by the hash of its shipped
+   files, src/ among them (system.c), so what it runs is compiled from those files at each start (milliseconds); a
+   record in modcache/js/, which anything that writes the game folder can change, never runs with its trust. A player's
+   mod's record, at worst changed by hand into other code that passes the checks, runs as that mod: with what the
+   player granted it, as an edit to its source would. A player's build fills the cache for the mods installed then (nx2/mod_ts.py), with the same library and
    key. Written beside itself and moved in place, so two threads (the main thread and a worker) never see half a record.
    Nothing here runs for a mod without TypeScript (gate 5).
 
@@ -41,7 +47,7 @@
 #include <unistd.h>
 #endif
 
-#define TS_RECORD "LSTS1 "
+#define TS_RECORD "LSTS2 "
 
 /* The runtime helpers a compiled module may import (host/ts/src/lib.rs HELPERS; third_party/oxc-runtime): what oxc lowers
    ES2023's successors with, `using` above all. Embedded, so no file of the game folder is read for them */
@@ -129,17 +135,31 @@ static FILE *open_file(const char *path, const char *mode) {
 }
 
 /* the record at path read back: 1 with the code and the map (malloc'd, NUL after each) when it is one */
-static int cache_read(const char *path, char **code, size_t *code_len, char **map, size_t *map_len) {
+/* the sha256 of the code and its map, one after the other */
+static void body_hash(const char *code, size_t cl, const char *map, size_t ml, char hex[65]) {
+    char *both = (char *)malloc(cl + ml + 1);
+    if (!both) {
+        hex[0] = 0;
+        return;
+    }
+    memcpy(both, code, cl), memcpy(both + cl, map, ml);
+    mod_sha256(both, cl + ml, hex);
+    free(both);
+}
+
+static int cache_read(const char *path, const char *key, char **code, size_t *code_len, char **map, size_t *map_len) {
     FILE *f = open_file(path, "rb");
     if (!f) return 0;
-    char head[64];
+    char head[200], k[65], sum[65], have[65];
     size_t cl = 0, ml = 0;
-    int ok = fgets(head, sizeof head, f) && !strncmp(head, TS_RECORD, 6) && sscanf(head + 6, "%zu %zu", &cl, &ml) == 2 &&
-             cl <= TS_CACHE_MAX && ml <= TS_CACHE_MAX;
+    int ok = fgets(head, sizeof head, f) && !strncmp(head, TS_RECORD, 6) &&
+             sscanf(head + 6, "%64s %zu %zu %64s", k, &cl, &ml, sum) == 4 && !strcmp(k, key) && cl <= TS_CACHE_MAX &&
+             ml <= TS_CACHE_MAX;
     char *c = ok ? (char *)malloc(cl + 1) : NULL, *mp = ok ? (char *)malloc(ml + 1) : NULL;
     ok = ok && c && mp && fread(c, 1, cl, f) == cl && fread(mp, 1, ml, f) == ml && fgetc(f) == EOF;
     fclose(f);
-    if (!ok) {
+    if (ok) body_hash(c, cl, mp, ml, have);
+    if (!ok || strcmp(have, sum)) {
         free(c), free(mp);
         return 0;
     }
@@ -149,7 +169,11 @@ static int cache_read(const char *path, char **code, size_t *code_len, char **ma
 }
 
 /* the record written beside itself (<path>.<process>-<n>.new) and moved over path: a reader sees the old one or this one */
-static void cache_write(const char *dir, const char *path, const char *code, size_t cl, const char *map, size_t ml) {
+static void cache_write(const char *dir, const char *path, const char *key, const char *code, size_t cl, const char *map,
+                        size_t ml) {
+    char sum[65];
+    body_hash(code, cl, map, ml, sum);
+    if (!sum[0]) return;
 #ifdef _WIN32
     wchar_t *wd = wide(dir);
     if (wd) CreateDirectoryW(wd, NULL);
@@ -166,7 +190,7 @@ static void cache_write(const char *dir, const char *path, const char *code, siz
         return;
     FILE *f = open_file(tmp, "wb");
     if (!f) return;
-    int ok = fprintf(f, TS_RECORD "%zu %zu\n", cl, ml) > 0 && fwrite(code, 1, cl, f) == cl && fwrite(map, 1, ml, f) == ml;
+    int ok = fprintf(f, TS_RECORD "%s %zu %zu %s\n", key, cl, ml, sum) > 0 && fwrite(code, 1, cl, f) == cl && fwrite(map, 1, ml, f) == ml;
     ok = !fclose(f) && ok;
 #ifdef _WIN32
     wchar_t *wt = wide(tmp), *wp = wide(path);
@@ -181,12 +205,12 @@ static void cache_write(const char *dir, const char *path, const char *code, siz
 
 #endif
 
-char *modrt_ts_compile(const char *rel, const char *src, size_t len, size_t *code_len, char **map, size_t *map_len,
-                       int64_t *compile_ns, char *why, size_t why_cap) {
+char *modrt_ts_compile(const char *rel, const char *src, size_t len, int trusted, size_t *code_len, char **map,
+                       size_t *map_len, int64_t *compile_ns, char *why, size_t why_cap) {
     *map = NULL, *map_len = 0, *code_len = 0;
     if (compile_ns) *compile_ns = 0;
 #ifndef LONGSHOT_TS
-    (void)src, (void)len;
+    (void)src, (void)len, (void)trusted;
     say(why, why_cap, "%s: this game was built without its TypeScript compiler (host/ts: python -I scripts/longshot_ts.py "
         "build, then build the game again), so a mod's .ts files cannot run in it", rel);
     return NULL;
@@ -195,10 +219,10 @@ char *modrt_ts_compile(const char *rel, const char *src, size_t len, size_t *cod
     const int tsx = rl > 4 && !strcmp(rel + rl - 4, ".tsx");
     char hex[65], dir[1024], path[1100];
     key_of(lsts_version(), rel, tsx, src, len, hex);
-    const int cached = hex[0] && modcache_path("js", dir, sizeof dir, 1) &&
+    const int cached = !trusted && hex[0] && modcache_path("js", dir, sizeof dir, 1) &&
                        (size_t)snprintf(path, sizeof path, "%s/%s", dir, hex) < sizeof path;
     char *code = NULL;
-    if (cached && cache_read(path, &code, code_len, map, map_len)) return code;
+    if (cached && cache_read(path, hex, &code, code_len, map, map_len)) return code;
     const int64_t t0 = modrt_cpu_ns();
     char *out = NULL, *m = NULL, *err = NULL;
     size_t ol = 0, ml = 0;
@@ -221,7 +245,7 @@ char *modrt_ts_compile(const char *rel, const char *src, size_t len, size_t *cod
     memcpy(code, out, ol), code[ol] = 0;
     memcpy(mine, m ? m : "", ml), mine[ml] = 0;
     lsts_free(out), lsts_free(m);
-    if (cached) cache_write(dir, path, code, ol, mine, ml);
+    if (cached) cache_write(dir, path, hex, code, ol, mine, ml);
     *code_len = ol, *map = mine, *map_len = ml;
     return code;
 #endif

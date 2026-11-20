@@ -1052,6 +1052,10 @@ T payload(const uint8_t* a, uint32_t bytes) {
 int64_t st_barriers, st_ub_updates, st_ub_overlays, st_submits;
 std::map<int32_t, int64_t> st_barrier_flags;   // (the game's nvnCommandBufferBarrier bits: how many of each combination, the frame log)
 std::mutex st_barrier_flags_mu;
+// (#1514: dispatches recorded while render enable was off. The replay once left them out: render enable gates 3D work only (draws and
+// clears), a dispatch runs whatever it says, as on the console. Counted where the dispatch is recorded and logged with the frame
+// statistics: how big the old rule's effect was)
+std::atomic<int64_t> st_dispatch_render_off{0};
 // ---- events in replay order: the values the stream's signals and the CPU's set, for the GPU's waits on them. The
 // game's three queues order their work with events (a command buffer waits for another queue's to reach a stage);
 // replayed on one queue in the order they were submitted, a waiter submitted before its signaller ran first ----
@@ -1991,14 +1995,19 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             s.samples_passed += 16;
             break;
         }
+        // (render enable and dispatches: #1514's study says render enable is 3D-class state, draws and clears obey it and a dispatch
+        // recorded while it is off still runs on the console; compute has enables of its own, which the port has no handler for, and what
+        // the game does with them is not known. No run has reached a dispatch with render enable off: the counter below reads 0 so far)
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
+            if (!s.render_enabled) st_dispatch_render_off.fetch_add(1, std::memory_order_relaxed);   // (it runs: render enable gates draws and clears only)
+            dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr);
+            if (!s.render_enabled) st_dispatch_render_off.fetch_add(1, std::memory_order_relaxed);
+            dispatch(cmd, s, 1, 1, 1, d.addr);
             break;
         }
         default: break;
@@ -4527,6 +4536,13 @@ void log_frame_stats() {
              (up - l_up) / 120.0, (upb - l_upb) / 120.0 / 1048576.0, (st_ub_updates - l_ubu) / 120.0,
              (st_ub_overlays - l_ubo) / 120.0, (st_wait_ns - l_wait) / 120.0 / 1e6, (long long)pl, pms,
              (long long)tr, (long long)fl, texture_count(), (unsigned long long)(texture_bytes() >> 20));
+        {   // (#1514: dispatches that the replay once left out because render enable was off, in the last 120 frames and in all)
+            static int64_t l_roff;
+            const int64_t roff = st_dispatch_render_off.load(std::memory_order_relaxed);
+            logf("vk: render enable off: %lld dispatches in the last 120 frames were recorded (the replay once left them out), %lld "
+                 "in all", (long long)(roff - l_roff), (long long)roff);
+            l_roff = roff;
+        }
         {
             const auto waits = gpu_wait_stats::counters.take();
             const double scale = 1.0 / (120.0 * 1e6);

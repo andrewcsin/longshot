@@ -1668,10 +1668,30 @@ export class FakeGame {
       frame: this.frame };
   }
 
-  _actorInfos(filter) {
-    return this._actorList.filter((a) => (filter.type === undefined || a.type === filter.type)
-      && (filter.key === undefined || `${a.id}.${a.generation}` === filter.key))
-      .map((a) => this._actorSnapshot(a));
+  // list(filter): host/modapi/actors.c's query, its checks and its order (the same messages)
+  _actorInfos(q) {
+    const what = "longshot/actors list()";
+    const near = q.near;
+    if (near !== undefined) {
+      const p = near.position;
+      if (p === undefined || p.x === undefined || p.y === undefined || p.z === undefined || near.within === undefined)
+        throw new ApiError("ArgumentError", `${what}: near is { position: { x, y, z }, within }, every field given`);
+      if (!(near.within >= 0 && near.within <= 100000))
+        throw new ApiError("ArgumentError", `${what}: near.within is 0 to 100,000 metres, not ${near.within}`);
+    }
+    if (q.nearest === true && near === undefined)
+      throw new ApiError("ArgumentError", `${what}: nearest needs near: the point to be nearest to`);
+    if (q.limit !== undefined && (q.limit < 1 || q.limit > 1024))
+      throw new ApiError("ArgumentError", `${what}: limit is 1 to 1024, not ${q.limit}`);
+    const d2 = (a) => (a.position.x - near.position.x) ** 2 + (a.position.y - near.position.y) ** 2
+      + (a.position.z - near.position.z) ** 2;
+    let found = this._actorList.map((a) => this._actorSnapshot(a)).filter((a) => (q.type === undefined || a.type === q.type)
+      && (q.typePrefix === undefined || a.type.startsWith(q.typePrefix))
+      && (q.key === undefined || a.key === q.key)
+      && (near === undefined || (a.position !== null && d2(a) <= near.within * near.within)));
+    if (q.nearest === true)
+      found = found.map((a, i) => ({ a, i, d: d2(a) })).sort((x, y) => x.d - y.d || x.i - y.i).map((x) => x.a);
+    return found.slice(0, q.limit ?? 1024);
   }
 
   _actorInfo(handle) {

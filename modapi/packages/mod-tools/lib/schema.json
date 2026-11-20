@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "a9c78dc5ae3aeb6696305350bf2006922bdcdf1da2f206ee95ab635eb2f5dc3a",
+ "schemaSha256": "49f9628935a28b9813d540fc0343c306067f51c53e6c7008aa81d84722a2a629",
  "version": "0.1",
  "modules": [
   {
@@ -1790,6 +1790,103 @@
      "name": "key",
      "type": {
       "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorPoint",
+   "options": true,
+   "fields": [
+    {
+     "name": "x",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "z",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorNear",
+   "options": true,
+   "fields": [
+    {
+     "name": "position",
+     "type": {
+      "kind": "record",
+      "name": "ActorPoint"
+     },
+     "feature": null
+    },
+    {
+     "name": "within",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorQuery",
+   "options": true,
+   "fields": [
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "typePrefix",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "near",
+     "type": {
+      "kind": "record",
+      "name": "ActorNear"
+     },
+     "feature": null
+    },
+    {
+     "name": "nearest",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "limit",
+     "type": {
+      "kind": "int"
      },
      "feature": null
     }
@@ -4959,11 +5056,11 @@
        "name": "filter",
        "type": {
         "kind": "record",
-        "name": "ActorFilter"
+        "name": "ActorQuery"
        },
        "variadic": false,
        "structured": false,
-       "record": "ActorFilter",
+       "record": "ActorQuery",
        "optional": true
       }
      ],

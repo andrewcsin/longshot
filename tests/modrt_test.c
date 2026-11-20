@@ -14,7 +14,8 @@
      frames <n>                   n game frames: the acquire phase's callbacks in their order (or, after `run`, the events)
      state <mode> [map age time]  game.state (map "-" for none)
      player <present> <life> <maxLife> <rupees> <x> <y> <z>   (present 0: player.state() is null)
-     flag <name> <value> [kind]   game.flags (names "sleep:<ms>" sleep in native code, for the budgets); kind: the
+     flag <name> <value> [kind]   game.flags (names "sleep:<ms>" wait in native code, on the wall clock but not the CPU,
+                                  and "spin:<ms>" spin there, on the CPU: for the budgets); kind: the
                                   game's container, bool, int (the default), enum, uint, float or text
      takes <0|1>                  whether the game takes the writes writes.c lets through (default 1)
      trace                        the writes kept (host/modapi/writes.c), newest first: "trace <mod> <call> <flag>
@@ -37,8 +38,14 @@
    Rules and actors (host/modapi/rules.c and actors.c, over this file's scripted game in place of host/game/rules.c and
    actors.c, whose own checks are tests/test_game_rules.py and test_game_actors.py):
 
-     actor <address> <type> <life|-> <max|->   the scripted game has this actor (added, or its values changed); the next
-                                  frame's poll sees it
+     actor <address> <type> <life|-> <max|-> [x y z]   the scripted game has this actor (added, or its values
+                                  changed; at (1.5, 2, -3) unless given); the next frame's poll sees it
+     actors <n> <address>         n actors from address on (+0x100 each), on a grid 4 m apart (25 a row, from (0, 0, 0)):
+                                  every fifth an Enemy_Octorok or an Enemy_Keese, the rest Npc_Mido and Obj_Pot; life 8 8
+     cost                         each running mod's last frame: "cost <id> <cpu ns> <average ns> <API ns> <calls>
+                                  <GC runs>" (ModRtCost), then "costname <id> <name> <ns> <calls>" for each API call by name
+     uicost                       each running mod's UI since it was made: "uicost <id> <commits> <ops> <bytes>
+                                  <stringify ns> <parse ns> <apply ns>", then "uisnap <builds> <ns> <nodes>" (modui_cost)
      actorgone <address>          it has it no more
      nolife                       this build has no life component (actors.died absent)
      rules                        the table the game was last given: "rules <n>", then "rule <side> <scale|-> <add|->
@@ -166,7 +173,14 @@ lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
     return LSAPI_OK;
 }
 lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *out) {
-    if (name.len > 6 && !memcmp(name.ptr, "sleep:", 6)) {   /* (time in native code, where the interrupt is not asked) */
+    if (name.len > 5 && !memcmp(name.ptr, "spin:", 5)) {   /* (CPU time in native code, where the interrupt is not asked) */
+        const long ms = atol(name.ptr + 5);
+        const int64_t until = modrt_cpu_ns() + (int64_t)ms * 1000000;
+        while (modrt_cpu_ns() < until) {}
+        *out = ms;
+        return LSAPI_OK;
+    }
+    if (name.len > 6 && !memcmp(name.ptr, "sleep:", 6)) {   /* (a wait in native code: the wall clock's, not the CPU's) */
         const long ms = atol(name.ptr + 6);
         struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
         nanosleep(&ts, NULL);
@@ -317,12 +331,12 @@ uint32_t game_flag_hash(const char *name, size_t n) { return modrt_game_flag_has
 
 /* (actors: host/game/actors.c's place. The scripted actors, and the list the last poll made of them, with the same
    rules: a new address is spawned, a missing one removed, a life gone to 0 died; handles are slot and generation) */
-static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max; } scripted[64];
+static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max; float pos[3]; } scripted[GAME_ACTORS_MAX];
 static int nscripted, actors_on;
-static GameActor alist[64];
+static GameActor alist[GAME_ACTORS_MAX];
 static int nalist;
 static uint32_t agen[GAME_ACTORS_MAX];
-static int adead[64];
+static int adead[GAME_ACTORS_MAX];
 unsigned game_actors_features(void) { return GAME_ACTORS_LIST | (life_component ? GAME_ACTORS_LIFE : 0); }
 void game_actors_watch(int on) {
     actors_on = on;
@@ -333,7 +347,7 @@ int game_actors_watching(void) { return actors_on; }
 static void scripted_into(GameActor *a, int k) {
     snprintf(a->type, sizeof a->type, "%s", scripted[k].type);
     a->have = GAME_ACTOR_POS;
-    a->pos[0] = 1.5f, a->pos[1] = 2.0f, a->pos[2] = -3.0f;
+    for (int i = 0; i < 3; i++) a->pos[i] = scripted[k].pos[i];
     if (scripted[k].life >= 0 && life_component) a->have |= GAME_ACTOR_HAS_LIFE, a->life = scripted[k].life;
     if (scripted[k].max >= 0 && life_component) a->have |= GAME_ACTOR_HAS_MAX_LIFE, a->max_life = scripted[k].max;
 }
@@ -351,19 +365,19 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         nalist--;
         if (sink->removed) sink->removed(user, &gone_one);
     }
+    static char taken[GAME_ACTORS_MAX + 2];   /* (the slots the list's actors have: a new one takes the lowest free) */
+    memset(taken, 0, sizeof taken);
+    for (int j = 0; j < nalist; j++)
+        if (alist[j].id <= GAME_ACTORS_MAX) taken[alist[j].id] = 1;
+    uint32_t slot = 1;
     for (int k = 0; k < nscripted; k++) {   /* (the spawned) */
         int i = 0;
         while (i < nalist && alist[i].address != scripted[k].address) i++;
-        if (i < nalist || nalist == 64) continue;
+        if (i < nalist || nalist == GAME_ACTORS_MAX) continue;
         GameActor *a = &alist[nalist];
         memset(a, 0, sizeof *a);
-        /* (a slot no actor in the list has: the lowest) */
-        uint32_t slot = 1;
-        for (int again = 1; again;) {
-            again = 0;
-            for (int j = 0; j < nalist; j++)
-                if (alist[j].id == slot) slot++, again = 1;
-        }
+        while (slot <= GAME_ACTORS_MAX && taken[slot]) slot++;
+        taken[slot] = 1;
         a->id = slot, a->generation = ++agen[slot - 1], a->address = scripted[k].address, a->first_frame = frame;
         scripted_into(a, k);
         adead[nalist] = (a->have & GAME_ACTOR_HAS_LIFE) && a->life == 0;
@@ -696,17 +710,54 @@ int main(void) {
                 modrt_destroy(m);
             }
             modrt_nrunning = 0;
-        } else if (!strcmp(c, "actor") && argc == 5) {
+        } else if (!strcmp(c, "actor") && (argc == 5 || argc == 8)) {
             const uint64_t address = strtoull(argv[1], NULL, 0);
             int k = 0;
             while (k < nscripted && scripted[k].address != address) k++;
-            if (k == nscripted && nscripted < 64) nscripted++;
+            if (k == nscripted && nscripted < GAME_ACTORS_MAX) {
+                nscripted++;
+                scripted[k].pos[0] = 1.5f, scripted[k].pos[1] = 2.0f, scripted[k].pos[2] = -3.0f;
+            }
             if (k < nscripted) {
                 scripted[k].address = address;
                 snprintf(scripted[k].type, sizeof scripted[k].type, "%s", argv[2]);
                 scripted[k].life = strcmp(argv[3], "-") ? atoi(argv[3]) : -1;
                 scripted[k].max = strcmp(argv[4], "-") ? atoi(argv[4]) : -1;
+                if (argc == 8)
+                    for (int i = 0; i < 3; i++) scripted[k].pos[i] = (float)atof(argv[5 + i]);
             }
+        } else if (!strcmp(c, "actors") && argc == 3) {
+            const int n = atoi(argv[1]);
+            const uint64_t base = strtoull(argv[2], NULL, 0);
+            static const char *const types[] = {"Enemy_Octorok", "Npc_Mido", "Obj_Pot", "Npc_Mido", "Obj_Pot",
+                                                "Enemy_Keese", "Obj_Pot", "Npc_Mido", "Obj_Pot", "Npc_Mido"};
+            for (int i = 0; i < n && nscripted < GAME_ACTORS_MAX; i++, nscripted++) {
+                scripted[nscripted].address = base + 0x100u * (uint64_t)i;
+                snprintf(scripted[nscripted].type, sizeof scripted[nscripted].type, "%s", types[i % 10]);
+                scripted[nscripted].life = 8, scripted[nscripted].max = 8;
+                scripted[nscripted].pos[0] = 4.0f * (float)(i % 25), scripted[nscripted].pos[1] = 0;
+                scripted[nscripted].pos[2] = 4.0f * (float)(i / 25);
+            }
+        } else if (!strcmp(c, "cost")) {
+            for (int i = 0; i < modrt_nrunning; i++) {
+                const ModRt *m = modrt_running[i];
+                printf("cost %s %lld %lld %lld %d %d\n", m->id, (long long)m->last_frame_ns, (long long)m->stats.frame_avg_ns,
+                       (long long)m->cost.host_ns, m->cost.host_calls, m->cost.gcs);
+                for (int k = 0; k < m->cost.nnames; k++)
+                    printf("costname %s %s %lld %d\n", m->id, m->cost.names[k].name, (long long)m->cost.names[k].ns,
+                           m->cost.names[k].calls);
+            }
+        } else if (!strcmp(c, "uicost")) {
+            for (int i = 0; i < modrt_nrunning; i++) {
+                ModUiCost uc;
+                if (!modui_cost(modrt_running[i], &uc)) continue;
+                printf("uicost %s %lld %lld %lld %lld %lld %lld\n", modrt_running[i]->id, (long long)uc.commits,
+                       (long long)uc.ops, (long long)uc.bytes, (long long)uc.stringify_ns, (long long)uc.parse_ns,
+                       (long long)uc.apply_ns);
+            }
+            ModUiCost all;
+            modui_cost(NULL, &all);
+            printf("uisnap %lld %lld %lld\n", (long long)all.snapshots, (long long)all.snapshot_ns, (long long)all.snapshot_nodes);
         } else if (!strcmp(c, "actorgone") && argc == 2) {
             const uint64_t address = strtoull(argv[1], NULL, 0);
             for (int k = 0; k < nscripted; k++)

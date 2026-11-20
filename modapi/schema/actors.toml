@@ -14,9 +14,11 @@ name = "list"
 since = "0.1"
 permission = "actors.read"
 contexts = ["mod"]
-doc = """The live actors now, in the order they appeared: each a frozen snapshot of this frame. The list is made once a \
-frame, so calling it twice in a frame gives the same values."""
-params = [{ name = "filter", type = "ActorFilter", optional = true, doc = "Which actors; left out, all of them." }]
+doc = """The live actors now, in the order they appeared (or nearest first): each a frozen snapshot of this frame. The \
+list is made once a frame, so calling it twice in a frame gives the same values; called again with the same `filter` \
+in the same frame, it is the same frozen array. Filter here rather than in the script: `{ typePrefix: "Enemy_", near: \
+{ position, within: 25 }, nearest: true, limit: 32 }` makes 32 objects, not one for every actor in the map."""
+params = [{ name = "filter", type = "ActorQuery", optional = true, doc = "Which actors, and how many; left out, all of them." }]
 returns = { type = "list<ActorInfo>", doc = "The actors that match, at most 1,024." }
 
 [[function]]

@@ -525,9 +525,9 @@ static void run_call(Queued *q) {
     callee->caller = q->caller;
     callee->fault_to = caller;   /* (a fault of the call, out of time or memory, is the caller's: modrt_fault) */
     JSValue result = JS_UNDEFINED, thrown = JS_UNDEFINED;
-    const int64_t t0 = hos_now_ns();
+    const int64_t t0 = modrt_cpu_ns();   /* (CPU time, as the budgets count it) */
     const int ok = modrt_call_ex(callee, fn, JS_UNDEFINED, (int)n, argv, where, MODTG_EXPORT_NS, &result, &thrown);
-    const int64_t took = hos_now_ns() - t0;
+    const int64_t took = modrt_cpu_ns() - t0;
     callee->caller = saved;
     callee->fault_to = NULL;
     /* (the caller's budget pays for it: spec 9.8) */
@@ -660,9 +660,9 @@ static void deliver_emit(const Emit *e) {
         if (m->stopped || !listens(m, e->name)) continue;
         if (e->raw && modtogether_has_net(m)) continue;   /* (spec 12.5: not delivered) */
         JS_UpdateStackTop(m->rt);
-        const int64_t t0 = hos_now_ns();
+        const int64_t t0 = modrt_cpu_ns();
         JSValue args[3] = {JS_NewString(m->cx, e->name), modrt_json_parse(m, e->json, e->len), JS_NewString(m->cx, e->from)};
-        if (from) from->frame_ns += hos_now_ns() - t0;   /* (copying it to each listener is the emitter's cost) */
+        if (from) from->frame_ns += modrt_cpu_ns() - t0;   /* (copying it to each listener is the emitter's cost) */
         if (JS_IsException(args[1])) {
             JS_FreeValue(m->cx, JS_GetException(m->cx));
             JS_FreeValue(m->cx, args[0]);

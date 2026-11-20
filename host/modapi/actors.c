@@ -13,6 +13,7 @@
 #include "modrt_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "game/actors.h"
@@ -42,25 +43,193 @@ static void snapshot(const GameActor *a, lsapi_actor_info *out, char *key) {
     out->frame = modrt_frame_no;
 }
 
-static int str_is(const char *s, lsapi_str want) { return strlen(s) == want.len && !memcmp(s, want.ptr, want.len); }
+/* ---- list(): the frame's snapshots, made once, and each query's answer, kept for the frame ----
 
-/* a filter's fields, as an event's filter takes them: each given must equal the actor's */
-static int type_is(const GameActor *a, const lsapi_actor_filter *filter) {
-    char key[KEY_CAP];
-    return (!filter->has_type || str_is(a->type, filter->type)) &&
-           (!filter->has_key || (key_of(a, key), str_is(key, filter->key)));
+   The snapshots of every actor are made at the first list() of a frame (or after a poll: modrt_actors_frame), into one
+   array every mod's call reads. A query (lsapi_actor_query) is answered in C over it, before any script object is made:
+   its type, prefix and key compared, its distance to `near` measured, the nearest sorted first and the rest cut at
+   `limit`. The answer is kept for the frame by its query, so another call (of this mod or another) with the same fields
+   is a lookup; its number (ctx->result_key) lets the adapter keep the frozen array it made of it for the frame, in each
+   mod's runtime (bindings.c api_call_core): the same array again, nothing made. Runtimes do not share objects, so each
+   mod makes its own array once a frame. */
+#define QUERIES 16          /* answers kept a frame; the oldest is made again when more are asked */
+#define QUERY_TEXT 128      /* a query's strings, together; a longer one is answered, never kept */
+
+static lsapi_actor_info all[GAME_ACTORS_MAX];
+static char all_keys[GAME_ACTORS_MAX][KEY_CAP];
+static size_t nall;
+static int64_t all_frame = -1;
+static uint64_t all_poll, polls;   /* (the poll the snapshots are of; polls made) */
+static uint64_t answers;           /* numbers given to answers (the adapter's key): never 0, never the same twice */
+
+typedef struct {
+    lsapi_actor_query q;    /* its strings point into text */
+    char text[QUERY_TEXT];
+    uint64_t number;        /* 0: empty */
+    lsapi_actor_info *items;
+    size_t n, cap;
+} Answer;
+static Answer kept[QUERIES];
+static int next_kept;
+
+static void snapshots(void) {
+    if (all_frame == modrt_frame_no && all_poll == polls) return;
+    all_frame = modrt_frame_no, all_poll = polls;
+    nall = 0;
+    for (int i = 0; i < game_actors_count() && nall < GAME_ACTORS_MAX; i++) {
+        const GameActor *a = game_actors_at(i);
+        if (a) snapshot(a, &all[nall], all_keys[nall]), nall++;
+    }
+    for (int k = 0; k < QUERIES; k++) kept[k].number = 0;   /* (answers of the last frame: made again) */
 }
 
-lsapi_status lsapi_impl_actors_list(lsapi_ctx *ctx, const lsapi_actor_filter *filter, lsapi_actor_info_list *out) {
-    (void)ctx;
-    static lsapi_actor_info items[GAME_ACTORS_MAX];
-    static char keys[GAME_ACTORS_MAX][KEY_CAP];
-    size_t n = 0;
-    for (int i = 0; i < game_actors_count() && n < GAME_ACTORS_MAX; i++) {
-        const GameActor *a = game_actors_at(i);
-        if (a && type_is(a, filter)) snapshot(a, &items[n], keys[n]), n++;
+static int same_str(int has_a, lsapi_str a, int has_b, lsapi_str b) {
+    return has_a == has_b && (!has_a || (a.len == b.len && (!a.len || !memcmp(a.ptr, b.ptr, a.len))));
+}
+static int same_query(const lsapi_actor_query *a, const lsapi_actor_query *b) {
+    if (!same_str(a->has_type, a->type, b->has_type, b->type) ||
+        !same_str(a->has_type_prefix, a->type_prefix, b->has_type_prefix, b->type_prefix) ||
+        !same_str(a->has_key, a->key, b->has_key, b->key) || a->has_near_ != b->has_near_ ||
+        (a->has_nearest && a->nearest) != (b->has_nearest && b->nearest) || a->has_limit != b->has_limit ||
+        (a->has_limit && a->limit != b->limit))
+        return 0;
+    if (!a->has_near_) return 1;
+    const lsapi_actor_near *x = &a->near_, *y = &b->near_;
+    return x->position.x == y->position.x && x->position.y == y->position.y && x->position.z == y->position.z &&
+           x->within == y->within;
+}
+
+static double dist2(const lsapi_actor_info *a, const lsapi_actor_point *p) {
+    const double dx = a->position.x - p->x, dy = a->position.y - p->y, dz = a->position.z - p->z;
+    return dx * dx + dy * dy + dz * dz;
+}
+static int matches(const lsapi_actor_info *a, const lsapi_actor_query *q) {
+    if (q->has_type && !(a->type.len == q->type.len && !memcmp(a->type.ptr, q->type.ptr, q->type.len))) return 0;
+    if (q->has_type_prefix &&
+        !(a->type.len >= q->type_prefix.len && !memcmp(a->type.ptr, q->type_prefix.ptr, q->type_prefix.len)))
+        return 0;
+    if (q->has_key && !(a->key.len == q->key.len && !memcmp(a->key.ptr, q->key.ptr, q->key.len))) return 0;
+    if (q->has_near_) {
+        if (!a->has_position) return 0;
+        if (dist2(a, &q->near_.position) > q->near_.within * q->near_.within) return 0;
     }
-    out->ptr = items, out->len = n;
+    return 1;
+}
+
+/* (nearest first: a heap's sift over (distance, index) pairs, the list's order where two are as near) */
+typedef struct { double d; size_t i; } Near;
+static int nearer(const Near *a, const Near *b) { return a->d < b->d || (a->d == b->d && a->i < b->i); }
+static void sift(Near *h, size_t n, size_t at) {   /* (a max-heap by nearer: the farthest kept on top) */
+    for (;;) {
+        size_t big = at, l = 2 * at + 1, r = l + 1;
+        if (l < n && nearer(&h[big], &h[l])) big = l;
+        if (r < n && nearer(&h[big], &h[r])) big = r;
+        if (big == at) return;
+        const Near t = h[at];
+        h[at] = h[big], h[big] = t, at = big;
+    }
+}
+
+static lsapi_status checked(lsapi_ctx *ctx, const lsapi_actor_query *q) {
+    if (q->has_near_) {
+        const lsapi_actor_near *n = &q->near_;
+        if (!n->has_position || !n->position.has_x || !n->position.has_y || !n->position.has_z || !n->has_within) {
+            modrt_message(ctx, "near is { position: { x, y, z }, within }, every field given");
+            return LSAPI_E_ARGUMENT;
+        }
+        if (!(n->within >= 0 && n->within <= 100000)) {
+            modrt_message(ctx, "near.within is 0 to 100,000 metres, not %g", n->within);
+            return LSAPI_E_ARGUMENT;
+        }
+    }
+    if (q->has_nearest && q->nearest && !q->has_near_) {
+        modrt_message(ctx, "nearest needs near: the point to be nearest to");
+        return LSAPI_E_ARGUMENT;
+    }
+    if (q->has_limit && (q->limit < 1 || q->limit > GAME_ACTORS_MAX)) {
+        modrt_message(ctx, "limit is 1 to %d, not %lld", GAME_ACTORS_MAX, (long long)q->limit);
+        return LSAPI_E_ARGUMENT;
+    }
+    return LSAPI_OK;
+}
+
+/* the answer to q made into a (its items grown as needed): 0 when out of memory */
+static int answer(Answer *a, const lsapi_actor_query *q) {
+    const size_t limit = q->has_limit ? (size_t)q->limit : GAME_ACTORS_MAX;
+    const int nearest = q->has_nearest && q->nearest;
+    if (a->cap < (nall ? nall : 1)) {
+        lsapi_actor_info *grown = (lsapi_actor_info *)realloc(a->items, sizeof *grown * (nall ? nall : 1));
+        if (!grown) return 0;
+        a->items = grown, a->cap = nall ? nall : 1;
+    }
+    a->n = 0;
+    if (!nearest) {
+        for (size_t i = 0; i < nall && a->n < limit; i++)
+            if (matches(&all[i], q)) a->items[a->n++] = all[i];
+        return 1;
+    }
+    /* the `limit` nearest: a heap of them, the farthest on top, then sorted */
+    static Near heap[GAME_ACTORS_MAX];
+    size_t n = 0;
+    for (size_t i = 0; i < nall; i++) {
+        if (!matches(&all[i], q)) continue;
+        const Near e = {dist2(&all[i], &q->near_.position), i};
+        if (n < limit) {   /* (up from the end to its place) */
+            size_t at = n++;
+            heap[at] = e;
+            while (at && nearer(&heap[(at - 1) / 2], &heap[at])) {
+                const Near t = heap[at];
+                heap[at] = heap[(at - 1) / 2], heap[(at - 1) / 2] = t, at = (at - 1) / 2;
+            }
+        } else if (nearer(&e, &heap[0])) {
+            heap[0] = e;
+            sift(heap, n, 0);
+        }
+    }
+    for (size_t end = n; end > 1; end--) {   /* (heapsort: the farthest moved to the end each step) */
+        const Near t = heap[0];
+        heap[0] = heap[end - 1], heap[end - 1] = t;
+        sift(heap, end - 1, 0);
+    }
+    for (size_t k = 0; k < n; k++) a->items[a->n++] = all[heap[k].i];
+    return 1;
+}
+
+/* q's strings copied into a's text, q kept: 0 when they do not fit (the answer is then not kept) */
+static int keep_query(Answer *a, const lsapi_actor_query *q) {
+    size_t used = 0;
+    a->q = *q;
+    lsapi_str *strs[3] = {&a->q.type, &a->q.type_prefix, &a->q.key};
+    const int has[3] = {q->has_type, q->has_type_prefix, q->has_key};
+    for (int k = 0; k < 3; k++) {
+        if (!has[k]) continue;
+        if (strs[k]->len > sizeof a->text - used) return 0;
+        if (strs[k]->len) memcpy(a->text + used, strs[k]->ptr, strs[k]->len);
+        strs[k]->ptr = a->text + used;
+        used += strs[k]->len;
+    }
+    return 1;
+}
+
+lsapi_status lsapi_impl_actors_list(lsapi_ctx *ctx, const lsapi_actor_query *q, lsapi_actor_info_list *out) {
+    const lsapi_status st = checked(ctx, q);
+    if (st != LSAPI_OK) return st;
+    snapshots();
+    for (int k = 0; k < QUERIES; k++)
+        if (kept[k].number && same_query(&kept[k].q, q)) {
+            out->ptr = kept[k].items, out->len = kept[k].n;
+            ctx->result_key = kept[k].number;
+            return LSAPI_OK;
+        }
+    Answer *a = &kept[next_kept];
+    next_kept = (next_kept + 1) % QUERIES;
+    a->number = 0;
+    if (!answer(a, q)) {
+        modrt_message(ctx, "out of memory");
+        return LSAPI_E_HOST;
+    }
+    out->ptr = a->items, out->len = a->n;
+    if (keep_query(a, q)) a->number = ++answers, ctx->result_key = a->number;
     return LSAPI_OK;
 }
 
@@ -125,4 +294,5 @@ void modrt_actors_frame(void) {
     /* (the poll reports removed first, then spawned, then died: the events' own order, actors.toml) */
     static const GameActorsSink sink = {on_spawned, on_removed, on_died};
     game_actors_poll(&sink, NULL, modrt_frame_no);
+    polls++;   /* (list()'s snapshots are of this poll's list from now: snapshots) */
 }

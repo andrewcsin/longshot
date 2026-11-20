@@ -70,6 +70,15 @@ static void facts_of(const char *path, HosCrashLog *f) {
     }
     free(text);
 }
+/* (text with other than ASCII comes as hex: Windows hands a narrow argv over in the ANSI code page) */
+static void unhex(const char *hex, char *out, size_t size) {
+    size_t i = 0;
+    for (; hex[2 * i] && hex[2 * i + 1] && i + 1 < size; i++) {
+        const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
+        out[i] = (char)strtol(pair, NULL, 16);
+    }
+    out[i] = 0;
+}
 int main(int argc, char **argv) {
     const char *cmd = argv[1];
     if (!strcmp(cmd, "args")) {
@@ -98,11 +107,8 @@ int main(int argc, char **argv) {
                              "https://example.invalid/issues/new/choose");
         printf("%s\n", out);
     } else if (!strcmp(cmd, "quote")) {
-        char out[512], arg[512] = {0};   /* (the argument comes as hex: Windows hands a narrow argv over in the ANSI code page) */
-        for (size_t i = 0; argv[3][2 * i] && argv[3][2 * i + 1] && i + 1 < sizeof arg; i++) {
-            const char pair[3] = {argv[3][2 * i], argv[3][2 * i + 1], 0};
-            arg[i] = (char)strtol(pair, NULL, 16);
-        }
+        char out[512], arg[512];
+        unhex(argv[3], arg, sizeof arg);
         const size_t n = hos_crash_quote_arg(out, (size_t)atoi(argv[2]), arg);
         printf("%s\n", n ? out : "<none>");
     } else if (!strcmp(cmd, "log")) {
@@ -194,17 +200,19 @@ int main(int argc, char **argv) {
         char out[600];
         const int k = hos_crash_report_line(out, sizeof out, argv[2]);
         printf("%d|%s\n", k, k ? out : "");
-    } else if (!strcmp(cmd, "clean")) {   /* text limit home user windows [device] */
+    } else if (!strcmp(cmd, "clean")) {   /* hex(text) limit home user windows [device] */
         char buf[4096];
         const char *dev[1] = {argc > 7 ? argv[7] : ""};
-        snprintf(buf, sizeof buf, "%s", argv[2]);
+        unhex(argv[2], buf, sizeof buf);
         hos_crash_clean(buf, sizeof buf, (size_t)atoi(argv[3]), argv[4], argv[5], atoi(argv[6]), dev, argc > 7);
         printf("%s\n", buf);
-    } else if (!strcmp(cmd, "cleancap")) {   /* text cap device: in a buffer of exactly cap bytes, with a guard after them */
+    } else if (!strcmp(cmd, "cleancap")) {   /* hex(text) cap device: in a buffer of exactly cap bytes, with a guard after them */
         const size_t cap = (size_t)atoi(argv[3]);
         unsigned char *buf = (unsigned char *)malloc(cap + 64);
+        char text[4096];
+        unhex(argv[2], text, sizeof text);
         memset(buf, 0x5a, cap + 64);
-        snprintf((char *)buf, cap, "%s", argv[2]);
+        snprintf((char *)buf, cap, "%s", text);
         const char *dev[1] = {argv[4]};
         hos_crash_clean((char *)buf, cap, 300, "/h", "u", 0, dev, 1);
         int kept = 1;
@@ -517,6 +525,11 @@ def source_checks():
     return form
 
 
+def hexed(text):
+    """Text for the fixture's quote, clean and cleancap, as hex: Windows hands a program's narrow argv over in the ANSI code page."""
+    return text.encode("utf-8").hex()
+
+
 def run(exe, *args):
     r = subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert r.returncode == 0, (args, r.returncode, r.stderr)
@@ -580,9 +593,9 @@ def logic_checks(exe, menu, tmp, form):
     print("PASS: the clipboard tools in turn; the box after Report never says copied when nothing took it")
     # Windows' quoting, read back by CommandLineToArgvW's rules
     for arg in ("C:\\Games\\Longshot", "C:\\Games\\Long shot\\", 'a"b', "x\\\\", "x\\\"y", "", "ゲーム Zélda 🎮", "--crash-watch"):
-        quoted = run(exe, "quote", 500, arg.encode("utf-8").hex())[:-1]   # (as hex: a narrow argv on Windows is ANSI)
+        quoted = run(exe, "quote", 500, hexed(arg))[:-1]
         assert argv_of("prog " + quoted)[1:] == [arg], (arg, quoted)
-    assert run(exe, "quote", 4, b"long".hex()).strip() == "<none>", "a quoted argument that does not fit is refused, not cut"
+    assert run(exe, "quote", 4, hexed("long")).strip() == "<none>", "a quoted argument that does not fit is refused, not cut"
     print("PASS: a quoted argument comes back whole through CommandLineToArgvW's rules")
     # record names and times
     assert run(exe, "recname", "crash-20261114T101112Z.txt").split() == ["1", "20261114T101112Z"]
@@ -630,18 +643,18 @@ def logic_checks(exe, menu, tmp, form):
                        ("CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33", "1|CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33"),
                        ("[x] CRASH:   x0 0000000000000001", "0|"), ("[x] CRASH: [x19+0x10] 00 11 22", "0|"), ("[x] vk: frame", "0|")):
         assert run(exe, "crashline", line).rstrip("\n") == want, (line, run(exe, "crashline", line))
-    cleaned = run(exe, "clean", "  audio: output on Jane's AirPods (3 devices) /home/alice/x Alice's PC C:\\Users\\Bob\\y "
-                  "Z:\\home\\bob\\z deck My Mic\x01 ", 300, "/home/alice", "alice", 0, "My Mic").rstrip("\n")
+    cleaned = run(exe, "clean", hexed("  audio: output on Jane's AirPods (3 devices) /home/alice/x Alice's PC C:\\Users\\Bob\\y "
+                                     "Z:\\home\\bob\\z deck My Mic\x01 "), 300, "/home/alice", "alice", 0, "My Mic").rstrip("\n")
     assert cleaned == "audio: output on <device> (3 devices) ~/x <user>'s PC %USERPROFILE%\\y ~\\z deck <device>", cleaned
-    assert run(exe, "clean", "é" * 10, 4, "/h", "u", 0).rstrip("\n") == "éééé", "a character is never cut in two"
+    assert run(exe, "clean", hexed("é" * 10), 4, "/h", "u", 0).rstrip("\n") == "éééé", "a character is never cut in two"
     # (a device name inside <device> itself is found once, never again in what it became; a name that grows the text
     # past its buffer cuts the end off, never a character in two, and writes nothing past it)
     for dev in ("dev", "vice", "device"):
-        assert run(exe, "clean", f"a {dev} b {dev}", 300, "/h", "u", 0, dev).rstrip("\n") == "a <device> b <device>", dev
-        assert run(exe, "cleancap", f"{dev} {dev}", 4096, dev).rstrip("\n") == "ok|<device> <device>", dev
-    assert run(exe, "cleancap", " ".join(["dev"] * 8), 32, "dev").rstrip("\n") == "ok|<device> <device> <device>"
-    assert run(exe, "cleancap", "dev éééé", 15, "dev").rstrip("\n") == "ok|<device> éé"
-    assert run(exe, "cleancap", "audio in: Mi open (48000 Hz", 20, "zzz").rstrip("\n") == "ok|audio in: <device>"
+        assert run(exe, "clean", hexed(f"a {dev} b {dev}"), 300, "/h", "u", 0, dev).rstrip("\n") == "a <device> b <device>", dev
+        assert run(exe, "cleancap", hexed(f"{dev} {dev}"), 4096, dev).rstrip("\n") == "ok|<device> <device>", dev
+    assert run(exe, "cleancap", hexed(" ".join(["dev"] * 8)), 32, "dev").rstrip("\n") == "ok|<device> <device> <device>"
+    assert run(exe, "cleancap", hexed("dev éééé"), 15, "dev").rstrip("\n") == "ok|<device> éé"
+    assert run(exe, "cleancap", hexed("audio in: Mi open (48000 Hz"), 20, "zzz").rstrip("\n") == "ok|audio in: <device>"
     assert run(exe, "json", 'a"b\\c\nd\x02').rstrip("\n") == '"a\\"b\\\\c\\nd\\u0002"'
     issue = "https://g.example/o/r/issues/81"
     sent, again, link, text = run(exe, "answer", 201, '{"comment": "%s#issuecomment-5", "new": true}' % issue, issue).rstrip("\n").split("|", 3)

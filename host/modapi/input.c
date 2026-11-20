@@ -377,6 +377,12 @@ static void pad_of_draft(const lsapi_pad_state *d, ModRtPad *out) {
     out->stick[2] = (float)d->right.x, out->stick[3] = (float)d->right.y;
 }
 
+/* (dev mode) Shift+F8 is the dev overlay's, which reloads every folder mod (gpu/vk/vk_menu.cpp dev_overlay_tick): an action
+   on F8 is not held while Shift is, so the built-in mod inspector (or any mod) on F8 takes plain F8 only */
+static int dev_shift_f8(const char *key) {
+    return !strcmp(key, "F8") && modrt_dev_mode() && modrt_game_key_down("Shift") > 0;
+}
+
 void modrt_input_frame(void) {
     modrt_input_settle();
     modrt_hud_frame();   /* (camera.c: the game's HUD kept hidden while a mod hides it) */
@@ -388,7 +394,7 @@ void modrt_input_frame(void) {
     for (int i = 0; i < ACTIONS; i++) {
         Action *a = &actions[i];
         if (!a->m || a->m->stopped) continue;
-        const int by_key = a->key[0] && modrt_game_key_down(a->key) > 0;
+        const int by_key = a->key[0] && modrt_game_key_down(a->key) > 0 && !dev_shift_f8(a->key);
         a->by_pad = a->chord && (p.buttons & a->chord) == a->chord;
         const int held = by_key || a->by_pad;
         if (held == a->held) continue;

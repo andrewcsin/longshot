@@ -358,8 +358,10 @@ void modrt_dev_frame(void) {
 /* ---- the dev overlay (the menu's thread: what the loader published at the last frame's end) ---- */
 
 /* (longshot) the built-in mod inspector (modapi/system/mod-inspector) runs, its window on F8: it shows what the overlay
-   shows and more, so the overlay gives the key up (with its "open" keybind elsewhere the overlay keeps F8). Looked at on the
-   main thread, twice a second in dev mode (the keybind's value is the settings' and its manifest's), read by the menu's */
+   shows and more, so the overlay gives plain F8 up (with its "open" keybind elsewhere the overlay keeps F8). Shift+F8 stays
+   the overlay's, reloading every folder mod (an action on F8 is not held while Shift is: input.c). Looked at on the main
+   thread, twice a second in dev mode (the keybind's value is the settings' and its manifest's), read by the menu's: modrt_dev
+   with k -1 */
 static int inspector_f8;   /* (__atomic) */
 static void inspector_look(void) {
     static int countdown;
@@ -373,7 +375,8 @@ static void inspector_look(void) {
 }
 
 int modrt_dev(int k, MkwVkModDev *out) {
-    if (!modrt_dev_mode() || __atomic_load_n(&inspector_f8, __ATOMIC_RELAXED)) return -1;
+    if (!modrt_dev_mode()) return -1;
+    if (k < 0) return __atomic_load_n(&inspector_f8, __ATOMIC_RELAXED) ? 1 : 0;   /* (plain F8 is the inspector's) */
     static char id[136], err[200];
     ModRtStats st;
     int folder = 0;

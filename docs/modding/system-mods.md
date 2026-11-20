@@ -115,7 +115,8 @@ are copied as they are written, at most 100 a second per mod.
 ## The mod inspector
 
 `system/mod-inspector` is on whenever the player has a mod. Its key opens its window: **F8** until the player binds
-another in its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives F8 up).
+another in its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives plain F8 up
+and keeps Shift+F8, its reload of every folder mod).
 The window lists every mod:
 
 - its state: running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded;

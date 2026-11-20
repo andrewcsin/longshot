@@ -3015,13 +3015,17 @@ void dev_overlay_tick() {
         dev_overlay = false;
         return;
     }
+    // (plain F8 is the built-in mod inspector's window while it runs on F8, mod_dev(-1): the overlay stays hidden then, and
+    // Shift+F8 still reloads every folder mod, which an action on F8 does not take: host/modapi/input.c dev_shift_f8)
+    const bool inspector = host->mod_dev(-1, nullptr) == 1;
+    if (inspector) dev_overlay = false;
     if (!host->take_key_press(VK_F8)) return;
     if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {   // (every folder mod dev mode watches: running, failed or stopped)
         if (host->mod_reload) host->mod_reload(-1);
-        dev_overlay = true;
+        dev_overlay = !inspector;
         return;
     }
-    dev_overlay = !dev_overlay.load();
+    if (!inspector) dev_overlay = !dev_overlay.load();
 }
 void draw_dev_overlay(ui::Ctx& c) {
     if (!dev_shown() || !host || !host->mod_dev) return;

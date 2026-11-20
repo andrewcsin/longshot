@@ -181,7 +181,8 @@ int modrt_restart(const char *id);
    its permissions first, as the tab does), 0 when it cannot be (no such mod, a required system mod off). The main thread */
 void modrt_control_hook(int (*set)(const char *id, int on));
 
-/* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c) */
+/* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c). k -1: 1
+   while the built-in mod inspector runs on F8 (the overlay gives plain F8 up, keeps Shift+F8), 0 not; out unused */
 int modrt_dev(int k, MkwVkModDev *out);
 /* A reload of running mod k asked for (the overlay's key): done at the next frame */
 void modrt_reload(int k);

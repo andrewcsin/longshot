@@ -16,7 +16,9 @@ game folder, kept running between the steps (commands on its stdin), checks:
   back, a rebuild runs again;
 - readers on four threads opening the changed paths through a hundred rebuilds each always get a file that is there and
   reads as one of the patch's two versions, and no table is freed while one of them can hold it (built with
-  AddressSanitizer where the compiler has it: a table freed early is a use after free).
+  AddressSanitizer where the compiler has it: a table freed early is a use after free);
+- the texture packs' upscale thread (host/texture_packs.c) starts after romfs_counted and resolves through
+  hos_romfs_resolve alone (its source).
 
 Linux and Windows (host/mods.c over Windows' own file calls there; the readers are threads of the C runtime's).
 
@@ -398,6 +400,20 @@ def hot_checks(built, tmp):
           "only once let go (at most %s kept at once)" % (f[6], time.time() - t0, f[-3]))
 
 
+def reader_checks():
+    """the readers outside nn_fs.c count themselves the same way: the texture packs' upscale thread starts after
+    romfs_counted (a thread started before it would leave a count it never entered) and reaches the layers only through
+    hos_romfs_resolve, never a hold of its own"""
+    mods = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
+    init = mods[mods.index("void hos_mods_init(const char *image_path) {"):]
+    counted, packs = init.find("romfs_counted();"), init.find("hos_texture_packs_start(")
+    check(0 <= counted < packs, "hos_mods_init: romfs_counted must come before hos_texture_packs_start (its upscale thread)")
+    packs_c = (ROOT / "host" / "texture_packs.c").read_text(encoding="utf-8")
+    check("hos_romfs_resolve(" in packs_c and "romfs_hold" not in packs_c and "romfs_build_" not in packs_c,
+          "host/texture_packs.c reaches the layers only through hos_romfs_resolve")
+    print("ok: the upscale thread starts after romfs_counted and resolves through hos_romfs_resolve alone")
+
+
 def asan_flags(cc, tmp):
     """AddressSanitizer's flags when cc builds and runs with them, else none"""
     probe = tmp / "probe.c"
@@ -418,6 +434,7 @@ def main():
     if sys.platform == "darwin":
         print("SKIP: host/mods.c's file calls are Windows' or host/posix's (Linux)")
         return
+    reader_checks()
     with tempfile.TemporaryDirectory(prefix="mods-hot-") as tmp:
         tmp = Path(tmp)
         (tmp / "fixture").mkdir()

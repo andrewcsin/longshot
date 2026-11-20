@@ -155,7 +155,8 @@ from a mod.
   the start (`hot_fits`: `size_entry`, fit_sizes's per-file step, into a copy of that table; the game reads the table
   once, so it is not served again). One that needs more keeps the live entry (`romfs_build_keep`); then the table is
   published (`romfs_build_publish`). Readers never lock: in dev mode (`romfs_counted`, before the first open) each
-  `hos_romfs_resolve`, `hos_romfs_file` and `hos_romfs_dir_extras` counts itself in and out of the live table, and a
+  `hos_romfs_resolve`, `hos_romfs_file` and `hos_romfs_dir_extras` counts itself in and out of the live table (the
+  texture packs' upscale thread too, one `hos_romfs_resolve` a file, started after `romfs_counted`), and a
   replaced table is freed once that count is seen at 0 (`romfs_reclaim`), the argument of the hook tables'
   `hos_table_publish` ([hooks](hooks.md)). An archive several mods have that is made again goes to
   `modcache/archives/<path hash>-<key>-<name>` (`merge_one` under `hot_rebuild`), never over the start's file the game

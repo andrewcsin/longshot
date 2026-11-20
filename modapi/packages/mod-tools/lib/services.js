@@ -10,6 +10,7 @@
 // An event's payload is built only when something listens; undefined means it did not happen in this frame.
 
 import { valueProblem } from "./settings.js";
+import { memoryRead, memoryWrite, romfsRead, romfsSize } from "./fake-unsafe.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -239,6 +240,16 @@ export const services = {
   "rules.rewards.add": (game, rule) => game._rewardAdd(rule),
 
   // actors (host/modapi/actors.c over the actors a test placed: game.setActor)
+  // the unsafe tier (lib/fake-unsafe.js, as host/modapi/memory.c and hooks.c)
+  "memory.read": (game, address, length) => memoryRead(game, address, length),
+  "memory.write": (game, address, data) => memoryWrite(game, address, data),
+  "memory.regions": (game) => game.memory._regions(),
+  "romfs.read": (game, file, options = {}) => romfsRead(game, file, options),
+  "romfs.size": (game, file) => romfsSize(game, file),
+  "hooks.listen": (game, site, cb) => game.sites._listen(site, cb),
+  "hooks.sites": (game) => game.sites._list(),
+  "hooks.setValue": (game, site, value) => game.sites._setValue(site, value),
+
   "actors.list": (game, filter = {}) => game._actorInfos(filter),
   "actors.info": (game, actor) => game._actorInfo(actor),
   "actors.alive": (game, actor) => game._actorInfo(actor) !== null,

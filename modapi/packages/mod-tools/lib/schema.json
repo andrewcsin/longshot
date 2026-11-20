@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "b5e5164cef68c33ad286d770d5035488bd7b969e6ceabe2eb63402d1bafa8b32",
+ "schemaSha256": "686ecbf59afc6bffdd761495c430fceccdfd68261ba5cfeff8b124887301cac2",
  "version": "0.1",
  "modules": [
   {
@@ -137,6 +137,27 @@
    "source": null
   },
   {
+   "name": "longshot/memory",
+   "namespace": "memory",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/romfs",
+   "namespace": "romfs",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/hooks",
+   "namespace": "hooks",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
    "name": "longshot/mods",
    "namespace": null,
    "reserved": false,
@@ -235,6 +256,14 @@
    "base": false,
    "fields": [
     "url",
+    "reason"
+   ]
+  },
+  {
+   "name": "MemoryError",
+   "base": false,
+   "fields": [
+    "address",
     "reason"
    ]
   },
@@ -428,6 +457,38 @@
    "since": "0.1",
    "host": null,
    "system": true
+  },
+  {
+   "name": "romfs.read",
+   "risk": "high",
+   "told": "Can read the game's own files on this PC (never with the network)",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
+   "name": "memory.read",
+   "risk": "unsafe",
+   "told": "Can read all of the running game's memory. Full access to the running game: only for mods you trust",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
+   "name": "memory.write",
+   "risk": "unsafe",
+   "told": "Can change the running game's memory directly. Full access to the running game: only for mods you trust",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
+   "name": "hooks.unsafe",
+   "risk": "unsafe",
+   "told": "Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust",
+   "since": "0.1",
+   "host": null,
+   "system": false
   }
  ],
  "features": [
@@ -576,6 +637,22 @@
    "kind": "function"
   },
   {
+   "name": "hooks",
+   "kind": "namespace"
+  },
+  {
+   "name": "hooks.listen",
+   "kind": "function"
+  },
+  {
+   "name": "hooks.setValue",
+   "kind": "function"
+  },
+  {
+   "name": "hooks.sites",
+   "kind": "function"
+  },
+  {
    "name": "input",
    "kind": "namespace"
   },
@@ -664,6 +741,22 @@
    "kind": "function"
   },
   {
+   "name": "memory",
+   "kind": "namespace"
+  },
+  {
+   "name": "memory.read",
+   "kind": "function"
+  },
+  {
+   "name": "memory.regions",
+   "kind": "function"
+  },
+  {
+   "name": "memory.write",
+   "kind": "function"
+  },
+  {
    "name": "mods",
    "kind": "module"
   },
@@ -730,6 +823,18 @@
   {
    "name": "player.state.velocity",
    "kind": "field"
+  },
+  {
+   "name": "romfs",
+   "kind": "namespace"
+  },
+  {
+   "name": "romfs.read",
+   "kind": "function"
+  },
+  {
+   "name": "romfs.size",
+   "kind": "function"
   },
   {
    "name": "rules",
@@ -1072,6 +1177,31 @@
     "running",
     "stopped",
     "unsupported"
+   ]
+  },
+  {
+   "name": "MemoryKind",
+   "values": [
+    "code",
+    "readOnly",
+    "data",
+    "heap",
+    "region"
+   ]
+  },
+  {
+   "name": "SiteThread",
+   "values": [
+    "serial",
+    "worker"
+   ]
+  },
+  {
+   "name": "SiteShape",
+   "values": [
+    "event",
+    "filter",
+    "data"
    ]
   }
  ],
@@ -3030,6 +3160,104 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "MemoryRegion",
+   "options": false,
+   "fields": [
+    {
+     "name": "start",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "size",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "kind",
+     "type": {
+      "kind": "enum",
+      "name": "MemoryKind"
+     },
+     "feature": null
+    },
+    {
+     "name": "writable",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RomfsRead",
+   "options": true,
+   "fields": [
+    {
+     "name": "offset",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "length",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "SiteInfo",
+   "options": false,
+   "fields": [
+    {
+     "name": "name",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "thread",
+     "type": {
+      "kind": "enum",
+      "name": "SiteThread"
+     },
+     "feature": null
+    },
+    {
+     "name": "shape",
+     "type": {
+      "kind": "enum",
+      "name": "SiteShape"
+     },
+     "feature": null
+    },
+    {
+     "name": "built",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "why",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -6348,6 +6576,407 @@
       "PermissionError",
       "NotAvailableError",
       "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "memory",
+   "module": "longshot/memory",
+   "parent": null,
+   "member": "memory",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "read",
+     "path": "memory.read",
+     "permission": "memory.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "memory.read",
+     "params": [
+      {
+       "name": "address",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "length",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bytes"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "MemoryError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "write",
+     "path": "memory.write",
+     "permission": "memory.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "memory.write",
+     "params": [
+      {
+       "name": "address",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "data",
+       "type": {
+        "kind": "bytes"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "MemoryError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "regions",
+     "path": "memory.regions",
+     "permission": "memory.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "memory.regions",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "record",
+       "name": "MemoryRegion"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "romfs",
+   "module": "longshot/romfs",
+   "parent": null,
+   "member": "romfs",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "read",
+     "path": "romfs.read",
+     "permission": "romfs.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "romfs.read",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RomfsRead"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RomfsRead",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "bytes"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "romfs",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "size",
+     "path": "romfs.size",
+     "permission": "romfs.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "romfs.size",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "hooks",
+   "module": "longshot/hooks",
+   "parent": null,
+   "member": "hooks",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "listen",
+     "path": "hooks.listen",
+     "permission": "hooks.unsafe",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "hooks.listen",
+     "params": [
+      {
+       "name": "site",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "fn",
+       "type": {
+        "kind": "callback"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "subscription"
+     },
+     "async": false,
+     "callback": 1,
+     "subscribes": true,
+     "cache": null,
+     "unknownName": {
+      "list": "sites",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "sites",
+     "path": "hooks.sites",
+     "permission": "hooks.unsafe",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "hooks.sites",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "record",
+       "name": "SiteInfo"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setValue",
+     "path": "hooks.setValue",
+     "permission": "hooks.unsafe",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "hooks.setValue",
+     "params": [
+      {
+       "name": "site",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "sites",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
      ],
      "interface": null,
      "handle": null,

@@ -58,6 +58,7 @@ def build(cc, out):
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/gfx.c", "host/modapi/recipes.c",
             "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c", "host/modapi/system.c",
+            "host/modapi/memory.c", "host/modapi/hooks.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "host/png_decode.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
@@ -405,10 +406,11 @@ log.info(u.length, { toJSON() { u.buffer.transfer(); return "gone"; } }, u.lengt
 # ---- the value model, both ways; the modules, the errors, the records ----
 
 VALUES = r"""
-const show = (v) => { const r = __roundtrip(v); return r.kind + "=" + (r.value instanceof Uint8Array ? "u8[" + [...r.value] + "]" : typeof r.value === "string" ? JSON.stringify(r.value) : String(r.value)); };
+const show = (v) => { const r = __roundtrip(v); return r.kind + "=" + (r.value instanceof ArrayBuffer ? "ab[" + [...new Uint8Array(r.value)] + "]" + (Object.isFrozen(r.value) ? "f" : "") : typeof r.value === "string" ? JSON.stringify(r.value) : String(r.value)); };
 const out = [
   show("text"), show(42), show(1.5), show(-0), show(2 ** 53), show(true), show(null), show(undefined), show({ a: 1 }),
   show([1, "b"]), show(function named() {}), show(10n), show(new Uint8Array([1, 2, 3])), show(new RangeError("r")),
+  show(new Uint8Array([4, 5]).buffer),
 ];
 const u = new Uint8Array([9]);
 out.push("copy:" + (__roundtrip(u).value !== u));
@@ -451,7 +453,7 @@ def check_values(exe, tmp, c):
     first = got[0] if got else ""
     for part in ('string="text"', "int=42", "number=1.5", "number=0", "number=9007199254740992", "bool=true", "null=null",
                  'text="undefined"', 'text="{\\"a\\":1}"', 'text="[1,\\"b\\"]"', 'text="[function named]"', 'text="10"',
-                 "bytes=u8[1,2,3]", 'text="RangeError: r', "copy:true", "handle:handle:7:3"):
+                 "bytes=ab[1,2,3]f", 'text="RangeError: r', "bytes=ab[4,5]f", "copy:true", "handle:handle:7:3"):
         c.true("values: %s" % part, part in first, first)
     c.eq("values: log's parts, as the fake game shows them", got[1:2], [
         'parts 0.1 1e+21 1.5e-7 0 NaN -Infinity 123456789012 true null undefined {"a":[1]} [2] {"0":1} Symbol(s) 5 [handle]'])
@@ -518,7 +520,7 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
              "true true true true after,flags,frame,pause,state,update ArgumentError,ClaimError,ContextError,HostError,"
-             "LimitError,LongshotError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
+             "LimitError,LongshotError,MemoryError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
              "StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
@@ -587,9 +589,10 @@ def check_loader(exe, tmp, c):
     c.true("permissions: nothing runs until the grant", "phases 2" in lines and not mod_lines(lines, "a/pkg"),
            "\n".join(lines))
     # a permission this API has not got
-    # (net:<origin> is one now, longshot/net's: romfs.read is not, until the file layer's runtime reads arrive)
-    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["romfs.read"]})
-    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"romfs.read\"]",
+    # (net:<origin> and romfs.read are ones now, longshot/net's and longshot/romfs's: gfx.shader is not, until M10's
+    #  shaders arrive)
+    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["gfx.shader"]})
+    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"gfx.shader\"]",
                         "resolve %s" % cache])
     c.true("permissions: one this Longshot lacks keeps it off", any("does not have" in l for l in lines), "\n".join(lines))
     # a folder wins over a package of the same id
@@ -2066,6 +2069,159 @@ def check_system(exe, tmp, c):
            "sysscan 0" in drive(exe, ["systrust insp %s 1" % sha, "sysscan %s/ 0" % game]), "")
 
 
+# ---- the unsafe tier: longshot/memory, longshot/romfs, longshot/hooks (host/modapi/memory.c, hooks.c) ----
+
+MEMORY = r"""
+import memory from "longshot/memory";
+import { MemoryError, LimitError, ArgumentError } from "longshot";
+import { update } from "longshot/game";
+import log from "longshot/log";
+const t = (name, f) => { try { log.info(name + " = " + f()); } catch (e) {
+  log.info(name + " ! " + e.name + (e instanceof MemoryError ? " " + e.reason + " " + e.address : "")); } };
+const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+t("read", () => hex(memory.read(0x84000000, 4)));
+t("frozen", () => { const b = memory.read(0x84000000, 4); return Object.isFrozen(b) + " " + (b instanceof ArrayBuffer); });
+t("copy", () => { const b = memory.read(0x84000000, 4); new Uint8Array(b)[0] = 9; return hex(memory.read(0x84000000, 1)); });
+t("across", () => memory.read(0x840000fe, 4));
+t("unmapped", () => memory.read(0x90000000, 1));
+t("system", () => memory.read(0x01000000, 1));
+t("code read", () => hex(memory.read(0x80000000, 2)));
+t("long", () => memory.read(0x84000000, 65537));
+t("negative", () => memory.read(-1, 1));
+t("code write", () => memory.write(0x80000000, new Uint8Array([1])));
+t("ro write", () => memory.write(0x82000000, new Uint8Array([1])));
+t("regions", () => memory.regions().map((r) => r.kind + ":" + r.start.toString(16) + ":" + r.writable).join(","));
+t("write", () => memory.write(0x84000000, new Uint8Array([0xaa, 0xbb])) ?? "queued");
+t("write buffer", () => memory.write(0x84000002, new Uint8Array([0xcc]).buffer) ?? "queued");
+t("before", () => hex(memory.read(0x84000000, 4)));
+t("not bytes", () => memory.write(0x84000000, [1, 2]));
+let n = 0;
+update.on(() => {
+  if (n++ === 1) { t("after", () => hex(memory.read(0x84000000, 4)));
+    let k = 0; try { for (; k < 70; k++) memory.write(0x84000010, new Uint8Array([k])); } catch (e) { log.info("limit " + k + " " + e.name); } }
+});
+"""
+
+ROMFS = r"""
+import romfs from "longshot/romfs";
+import log from "longshot/log";
+const t = (name, f) => { try { log.info(name + " = " + f()); } catch (e) { log.info(name + " ! " + e.name); } };
+const text = (b) => String.fromCharCode(...new Uint8Array(b));
+t("whole", () => text(romfs.read("UI/a.txt")));
+t("part", () => text(romfs.read("UI/a.txt", { offset: 2, length: 3 })));
+t("past", () => romfs.read("UI/a.txt", { offset: 99 }).byteLength);
+t("size", () => romfs.size("UI/a.txt"));
+t("none", () => romfs.size("UI/b.txt"));
+t("missing", () => romfs.read("UI/b.txt"));
+t("dotdot", () => romfs.read("../secret"));
+t("abs", () => romfs.read("/etc/passwd"));
+t("big", () => romfs.read("UI/a.txt", { length: 4194305 }));
+"""
+
+HOOKS = r"""
+import hooks from "longshot/hooks";
+import log from "longshot/log";
+const t = (name, f) => { try { log.info(name + " = " + f()); } catch (e) { log.info(name + " ! " + e.name); } };
+t("sites", () => hooks.sites().map((s) => s.name + ":" + s.thread + ":" + s.shape + ":" + s.built).join(","));
+hooks.listen("step", (a) => { log.info("step " + a.anim + " " + typeof a.count + " " + a.count + " " + Object.isFrozen(a)); });
+hooks.listen("gate", (d) => { log.info("gate " + d.n + " " + Object.isSealed(d)); d.n = d.n + 1; d.speed = d.speed * 2; return true; });
+t("twice", () => hooks.listen("step", () => {}));
+t("unknown", () => hooks.listen("nope", () => {}));
+t("rule listen", () => hooks.listen("scale", () => {}));
+t("value", () => hooks.setValue("scale", 0.5) ?? "set");
+t("value event", () => hooks.setValue("step", 1));
+"""
+
+SITES_LIST = ("# mod_sites.txt 1: test\n"
+              "local/hooks\tfnv1a64:0000000000000001\tstep\t3\tworker\tevent\tentry\t0\t-\tx0:ptr:anim,x1:u64:count\t\n"
+              "local/hooks\tfnv1a64:0000000000000001\tgate\t4\tserial\tfilter\tentry\t1\t-\tw2:u32:n,s0:f32:speed\t\n"
+              "local/hooks\tfnv1a64:0000000000000001\tscale\t5\tworker\tdata\tafter\t0\tscale_f32\ts1:f32:out\t\n"
+              "local/other\tfnv1a64:0000000000000002\twhere\t-\tserial\tevent\tentry\t0\t-\t-\twhere: not found in this "
+              "game's code\n"
+              "local/left\tfnv1a64:0000000000000003\t*\t-\t-\t-\t-\t-\t-\t-\tnot accepted yet: the Mods tab asks first\n"
+              "local/bad\tfnv1a64:0000000000000004\tx\t3\tworker\tfilter\tentry\t0\t-\t-\t\n")
+
+
+def check_unsafe(exe, tmp, c):
+    parts = ["part 0x80000000 0x1000 code", "part 0x82000000 0x1000 readOnly", "part 0x84000000 0x100 data",
+             "part 0x01000000 0x100 system", "poke 0x84000000 01020304", "poke 0x80000000 fd7b"]
+    lines = run_direct(exe, tmp, "mem", MEMORY, before=parts, grant=("state.read", "memory.read", "memory.write"), imports=False,
+                       after=["frames 2", "peek 0x84000000 4", "peek 0x84000010 1", "stopall"])
+    got = mod_lines(lines, "local/mem")
+    c.eq("memory: reads, refusals and writes", got[:17], [
+        "read = 01020304", "frozen = true true", "copy = 01", "across ! MemoryError unmapped 0x840000fe",
+        "unmapped ! MemoryError unmapped 0x90000000", "system ! MemoryError system 0x1000000", "code read = fd7b",
+        "long ! ArgumentError", "negative ! ArgumentError", "code write ! MemoryError code 0x80000000",
+        "ro write ! MemoryError readOnly 0x82000000",
+        "regions = code:80000000:false,readOnly:82000000:false,data:84000000:true",
+        "write = queued", "write buffer = queued", "before = 01020304", "not bytes ! ArgumentError",
+        "after = aabbcc04"])
+    c.true("memory: 64 writes a frame, then LimitError", "limit 64 LimitError" in got, "\n".join(got))
+    c.true("memory: the frame's writes made after update", "peek aabbcc04" in lines, "\n".join(lines))
+    c.true("memory: the last of a frame's writes to one byte wins", "peek 3f" in lines, "\n".join(lines))
+    c.true("memory: the first write logged at info", any("changed the game's memory: 2 bytes at 0x84000000" in l
+                                                         for l in lines if l.startswith("LOG 2 ")), "\n".join(lines))
+    c.true("memory: nothing left on the heap", "freed local/mem 0" in lines, "\n".join(lines))
+    lines = run_direct(exe, tmp, "nomem", 'import memory from "longshot/memory";\ntry { memory.read(0x84000000, 1); } '
+                       'catch (e) { log.info(e.name); }\n', before=parts)
+    c.eq("memory: without memory.read, PermissionError", mod_lines(lines, "local/nomem"), ["PermissionError"])
+
+    rom = tmp / "romfs"
+    (rom / "UI").mkdir(parents=True)
+    (rom / "UI" / "a.txt").write_bytes(b"abcdefg")
+    (tmp / "secret").write_bytes(b"no")
+    lines = run_direct(exe, tmp, "rom", ROMFS, before=["romfs %s" % rom], grant=("state.read", "romfs.read"), imports=False)
+    c.eq("romfs: whole, parts, size, refusals", mod_lines(lines, "local/rom"), [
+        "whole = abcdefg", "part = cde", "past = 0", "size = 7", "none = null", "missing ! UnknownNameError",
+        "dotdot ! ArgumentError", "abs ! ArgumentError", "big ! LimitError"])
+
+    site_list = tmp / "mod_sites.txt"
+    site_list.write_text(SITES_LIST, encoding="utf-8", newline="\n")
+    lines = run_direct(exe, tmp, "hooks", HOOKS, before=["sites %s" % site_list], grant=("state.read", "hooks.unsafe"), imports=False,
+                       after=["slot 3", "slot 4", "slot 5",
+                              "visit 3 worker 0x85000000 18446744073709551615",
+                              "visit 4 serial 7 0x3f800000", "visit 4 worker 1 0x3f800000", "frames 1",
+                              "built local/hooks fnv1a64:0000000000000001", "built local/hooks fnv1a64:00000000000000ff",
+                              "built local/other fnv1a64:0000000000000002", "built local/left fnv1a64:0000000000000003",
+                              "built local/none fnv1a64:0000000000000009", "stopall", "slot 3", "slot 5"])
+    c.true("hooks: the list read, the line breaking the worker rule left out", "sites 5" in lines, "\n".join(lines))
+    c.eq("hooks: sites, listen, refusals, a data rule's value", mod_lines(lines, "local/hooks")[:6], [
+        "sites = step:worker:event:true,gate:serial:filter:true,scale:worker:data:true", "twice ! ArgumentError",
+        "unknown ! UnknownNameError", "rule listen ! ArgumentError", "value = set", "value event ! ArgumentError"])
+    c.true("hooks: a listened site's slot on, a data rule's value set",
+           lines.count("slot 1 0") == 2 and "slot 0 1056964608" in lines, "\n".join(lines))
+    c.true("hooks: a worker visit answers 0 and writes nothing", "visit 0 0 2231369728 18446744073709551615" in lines,
+           "\n".join(lines))
+    c.true("hooks: a serial filter runs at once, its draft written back, its answer the site's",
+           "visit 1 1 8 1073741824" in lines and "gate 7 true" in mod_lines(lines, "local/hooks"), "\n".join(lines))
+    c.true("hooks: a serial site reached off the main thread is recorded, not run there", "visit 0 0 1 1065353216" in lines,
+           "\n".join(lines))
+    c.true("hooks: the worker visit told at the next frame, frozen, 64-bit as BigInt",
+           "step 2231369728 bigint 18446744073709551615 true" in mod_lines(lines, "local/hooks"), "\n".join(lines))
+    c.true("hooks: built, waits, not available, left out",
+           "built 1" in lines and any(l.startswith("built 0 waits for a build: the game is not built with its new") for l in lines)
+           and "built 0 not available for your game version: where: not found in this game's code" in lines
+           and any(l.startswith("built 0 waits for a build: the last build left its sites out") for l in lines)
+           and any(l.startswith("built 0 waits for a build: the game is not built with its sites") for l in lines),
+           "\n".join(lines))
+    c.true("hooks: the mod's stop turns its slots off and its values to 0", lines[-2:] == ["slot 0 0", "slot 0 0"],
+           "\n".join(lines))
+
+    # a mod host/mods.c holds back (its sites not what the game was built with), before the loader lists it: not loaded,
+    # the tab says why, and it is Unsafe by its permission
+    mods, cache = tmp / "mods", tmp / "cache"
+    write_mod(mods / "local" / "held", 'log.info("ran");\n', {"id": "local/held", "permissions": ["hooks.unsafe"]})
+    lines = drive(exe, ["found %s local/held 0" % (mods / "local" / "held"),
+                        "hold local/held waits for a build: the game is not built with its sites yet",
+                        'listed local/held 1 - ["hooks.unsafe"]', "resolve %s" % cache, "start", "frames 1",
+                        "loads local/held", "tab local/held"])
+    c.true("hooks: a held mod does not load", "loads 0" in lines and not mod_lines(lines, "local/held"), "\n".join(lines))
+    tab = next((l for l in lines if l.startswith("tab ")), "")
+    c.true("hooks: the tab says Unsafe, and why it is held",
+           tab.startswith("tab Unsafe: full access to the running game, only for mods you trust. ") and
+           tab.endswith("Not loaded: waits for a build: the game is not built with its sites yet."), tab)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -2080,7 +2236,7 @@ def main():
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
                       check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
-                      check_switches, check_system):
+                      check_switches, check_system, check_unsafe):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

@@ -316,6 +316,41 @@ export interface FakeCamera {
     readonly overridden: boolean };
 }
 
+/** The game's memory (longshot/memory: the unsafe tier, lib/fake-unsafe.js): parts a test maps, shared by the game's mods. */
+export interface FakeMemory {
+  /** A part of the memory: zeroed (a size) or holding the bytes; kind "data" when left out ("system" is Longshot's own). */
+  map(address: number, sizeOrBytes: number | ArrayLike<number>,
+    options?: { kind?: "code" | "readOnly" | "data" | "heap" | "region" | "system" }): FakeMemory;
+  /** The part at address goes (the game unmapped it): a write queued into it is dropped. */
+  unmap(address: number): FakeMemory;
+  /** Bytes the game writes, and what is there now (after the frame's writes). */
+  poke(address: number, bytes: ArrayLike<number>): FakeMemory;
+  peek(address: number, length: number): Uint8Array;
+  /** Every write a mod made: after update, in the order of the calls. */
+  readonly writes: ReadonlyArray<{ readonly frame: number; readonly mod: string; readonly address: number;
+    readonly length: number }>;
+}
+
+/** The game's files as it is served them (longshot/romfs). */
+export interface FakeRomfs {
+  add(path: string, data: string | ArrayLike<number>): FakeRomfs;
+  remove(path: string): FakeRomfs;
+}
+
+/** The mod's own sites (longshot/hooks): its sites.toml, each site built unless notBuilt() says. */
+export interface FakeSites {
+  /** The build did not take it (not found in this build): every site of the mod is then left out, as in the game. */
+  notBuilt(name: string, why?: string): FakeSites;
+  /** The game reaches the site: a serial site's listener runs now (a filter's changed arguments and its answer come back);
+   *  a worker site's is told at the next frame. `off` when nothing listens. */
+  reach(name: string, args?: { [arg: string]: number | bigint | boolean }): {
+    answer: boolean; args: { [arg: string]: number | bigint | boolean } | null; off?: true };
+  /** What hooks.setValue set for a data rule site (0: off). */
+  value(name: string): number;
+  /** Worker visits past the 256 a frame told: dropped. */
+  readonly dropped: number;
+}
+
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
 export interface StorageSnapshot {
   readonly global: object;
@@ -344,6 +379,10 @@ export declare class FakeGame {
   /** The controller and the camera. */
   readonly input: FakeInput;
   readonly camera: FakeCamera;
+  /** The unsafe tier: the game's memory and files, and the mod's own sites (lib/fake-unsafe.js). */
+  readonly memory: FakeMemory;
+  readonly romfs: FakeRomfs;
+  readonly sites: FakeSites;
   /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
   readonly claims: { readonly [claim: string]: string };
   /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */

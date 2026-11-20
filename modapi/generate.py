@@ -84,6 +84,8 @@ SUBSCRIPTION = "subscription"
 ASYNC_RESULTS = {"bool", "int", "number", "string", "enum", "value"}
 # What a list result may hold, with its C list type (lsapi_<x>_list) and the scratch field it lands in
 LIST_ITEMS = {"bool": "bool", "int": "int", "number": "number", "string": "str"}
+# The most bytes a bytes argument or result holds (LSAPI_BYTES_MAX): a 4 MiB part of a RomFS file is the largest result
+BYTES_MAX = 4 << 20
 RISKS = ["low", "medium", "high", "unsafe"]
 # The errors the bindings raise themselves (the base and these must exist)
 NEEDED_ERRORS = {"stale": "StaleHandleError", "claim": "ClaimError", "argument": "ArgumentError",
@@ -508,8 +510,10 @@ def load():
                 fail(pw, "declared twice")
             pseen.add(p["name"])
             t = parse_type(pw, p["type"], records, enums, units)
-            if t["kind"] in ("list", "bytes", SUBSCRIPTION) or (t["kind"] == "optional"):
+            if t["kind"] in ("list", SUBSCRIPTION) or (t["kind"] == "optional"):
                 fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
+            if t["kind"] == "bytes" and (p.get("variadic") or p.get("optional")):
+                fail(pw, "a bytes parameter is neither variadic nor optional")
             if "ts" in p and t["kind"] != CALLBACK:
                 fail(pw, "ts (a callback's TypeScript type) is for a callback parameter")
             if t["kind"] == CALLBACK and (p.get("variadic") or p.get("optional")):
@@ -558,11 +562,13 @@ def load():
             if rt["kind"] == SUBSCRIPTION and (len(callbacks) != 1 or is_async):
                 fail(where, "a function that returns a subscription takes one callback (the subscription ends it), "
                      "and is not async")
+            if rt["kind"] == "bytes" and (is_async or f.get("cache")):
+                fail(where, "a bytes result is a fresh copy at each call: neither async nor cached")
             if is_async and base_type(rt)["kind"] not in ASYNC_RESULTS:
                 fail(where, "an async function's Promise settles with one of %s" % ", ".join(sorted(ASYNC_RESULTS)))
             listed = rt["kind"] == "list" and (rt["of"]["kind"] in LIST_ITEMS or (
                 rt["of"]["kind"] == "record" and not records[rt["of"]["name"]].get("options")))
-            if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and not listed):
+            if rt["kind"] == "feature" or (rt["kind"] == "list" and not listed):
                 fail(where, "%s returns are not supported by the bindings yet (a list result holds %s, or records)"
                      % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
             if rt["kind"] == "value" and s["value"] is None:
@@ -1660,7 +1666,7 @@ def emit_header(s):
     w("/* Room for any function's (or constant's) result; the adapter keeps one per call, and a record result points\n"
       "   into it. */\n")
     w("typedef union lsapi_scratch {\n    bool b;\n    int64_t i;\n    double n;\n    lsapi_str s;  /* a string, or a JSON value's text */\n"
-      "    lsapi_handle h;\n")
+      "    lsapi_handle h;\n    lsapi_bytes bytes;  /* a bytes result: the service's own storage, valid until its next call */\n")
     for item in ("bool", "int", "number", "str"):
         w("    lsapi_%s_list %s_list;\n" % (item, item))
     for name in sorted(listed_records):
@@ -2028,6 +2034,11 @@ def emit_header(s):
     w("static inline bool lsapi_arg_string(const lsapi_value *v, lsapi_str *out)\n{\n"
       "    if (v->kind != LSAPI_V_STRING || (v->as.s.len && !v->as.s.ptr) || !lsapi_utf8_ok(v->as.s))\n"
       "        return false;\n    *out = v->as.s;\n    return true;\n}\n\n")
+    w("/* Bytes (a Uint8Array or an ArrayBuffer, copied by the adapter), at most LSAPI_BYTES_MAX of them. */\n")
+    w("#define LSAPI_BYTES_MAX ((size_t)%d)\n" % BYTES_MAX)
+    w("static inline bool lsapi_arg_bytes(const lsapi_value *v, lsapi_bytes *out)\n{\n"
+      "    if (v->kind != LSAPI_V_BYTES || (v->as.bytes.len && !v->as.bytes.ptr) || v->as.bytes.len > LSAPI_BYTES_MAX)\n"
+      "        return false;\n    *out = v->as.bytes;\n    return true;\n}\n\n")
     w("/* A handle of one type (a handle of another type, or a forged one, is refused). */\n")
     w("static inline bool lsapi_arg_handle(const lsapi_value *v, uint32_t type, lsapi_handle *out)\n{\n"
       "    if (v->kind != LSAPI_V_HANDLE || v->as.handle.type != type || !v->as.handle.id)\n        return false;\n"
@@ -2101,6 +2112,8 @@ def emit_header(s):
             return "lsapi_valid_%s(&%s)" % (c_ident(t["name"]), ref)
         if k == "value":
             return "lsapi_json_ok(%s)" % ref
+        if k == "bytes":
+            return "(%s.ptr || !%s.len) && %s.len <= LSAPI_BYTES_MAX" % (ref, ref, ref)
         if k == "handle":
             return "%s.id != 0" % ref
         if k == "list":
@@ -2224,6 +2237,8 @@ def emit_header(s):
                     "        res->value.as.record.data = &%s;" % (c_ident(t["name"]), var))
         if k == "value":
             return "res->value.kind = LSAPI_V_JSON;\n        res->value.as.s = %s;" % var
+        if k == "bytes":
+            return "res->value.kind = LSAPI_V_BYTES;\n        res->value.as.bytes = %s;" % var
         if k == "handle":
             return "res->value.kind = LSAPI_V_HANDLE;\n        res->value.as.handle = %s;" % var
         if k == "list":
@@ -2238,7 +2253,8 @@ def emit_header(s):
 
     def scratch_field(t):
         t = base_type(t)
-        return {"bool": "b", "int": "i", "number": "n", "string": "s", "value": "s", "handle": "h"}.get(t["kind"]) \
+        return {"bool": "b", "int": "i", "number": "n", "string": "s", "value": "s", "handle": "h",
+                "bytes": "bytes"}.get(t["kind"]) \
             or ("%s_list" % list_item_c(t["of"]) if t["kind"] == "list" else None) or c_ident(t["name"])
 
     for n, f in pairs:
@@ -2471,7 +2487,7 @@ def ts_type(t, feature=None):
         inner = ts_type(t["of"])
         inner = "readonly (%s)[]" % inner if " " in inner else "readonly %s[]" % inner
     else:
-        inner = {"bool": "boolean", "int": "number", "number": "number", "string": "string", "bytes": "Uint8Array",
+        inner = {"bool": "boolean", "int": "number", "number": "number", "string": "string", "bytes": "ArrayBuffer",
                  "value": "Value", "feature": "Feature", CALLBACK: "() => void",
                  SUBSCRIPTION: "Subscription"}.get(k) or t["name"]
     return 'Opt<"%s", %s>' % (feature, inner) if feature else inner
@@ -2538,7 +2554,8 @@ def emit_dts(s):
         params = ", ".join(("...%s: %s[]" % (p["name"], "unknown" if p["type"]["kind"] == "value"
                                                else ts_type(p["type"]))) if p["variadic"]
                            else "%s%s: %s" % (p["name"], "?" if p["optional"] else "",
-                                              p["ts"] if p["ts"] else ts_type(p["type"]))
+                                              p["ts"] if p["ts"] else "Uint8Array | ArrayBuffer"
+                                              if p["type"]["kind"] == "bytes" else ts_type(p["type"]))
                            for p in f["params"])
         ret = ts_type(f["returns"]["type"]) if f["returns"] else "void"
         if f["async"]:

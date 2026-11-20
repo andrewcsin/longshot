@@ -598,6 +598,8 @@ void modrt_destroy(ModRt *m) {
         modrt_claims_gone(m);
         modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
         modrt_actor_writes_mod_gone(m);   /* (its writes to actors not handed over yet: actors.c) */
+        modrt_memory_gone(m);      /* (its memory writes not made yet: memory.c) */
+        modrt_hooks_gone(m);       /* (its sites' listeners and values: hooks.c) */
     }
     modtogether_gone(m);   /* (its listens, entries, calls, workers and sockets: they hold the context's values) */
     if (m->cx) {

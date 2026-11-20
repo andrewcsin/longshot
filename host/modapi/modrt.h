@@ -57,9 +57,22 @@ int modrt_broken(const char *id);
    none) */
 void modrt_listed(const char *id, int enabled, const char *version_json, const char *granted_json);
 
+/* (longshot, the unsafe tier) A mod the resolver is not to load this start, whatever its switch: on, its code is not what the
+   game was built with (its sites.toml: "waits for a build"), or the build could not place it ("not available for your game
+   version"). why is what the Mods tab and the log say. Before modrt_resolve */
+void modrt_hold(const char *id, const char *why);
+
 /* Decides what loads and what starts (steps 1 to 3 above) and logs each mod's outcome. cache_dir: the game's modcache folder
    (UTF-8), made only when a package is unpacked */
 void modrt_resolve(const char *cache_dir);
+
+/* (longshot, the unsafe tier: host/modapi/hooks.c) The game folder's mod_sites.txt (path, UTF-8), read once: the mods' own
+   sites the game was built with (nx2/mod_sites.py). How many lines were kept; 0 with no file. host/mods.c calls it only when
+   a manifest mod has a sites.toml */
+int modrt_sites_read(const char *path);
+/* Whether the game was built with every site of the mod's sites.toml as it is now (hash: host/mods.c's code hash of it):
+   1; 0 with why ("waits for a build: ...", "not available for your game version: ...") */
+int modrt_sites_built(const char *id, const char *hash, char *why, size_t cap);
 
 /* 1 when the resolver loads this mod (with a script or without one: its files are served as an emulator mod's are) */
 int modrt_loads(const char *id);

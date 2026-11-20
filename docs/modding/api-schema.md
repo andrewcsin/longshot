@@ -61,6 +61,8 @@ host/modapi/claims.c                     claims at run time (spec 9.8): camera, 
 host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
+host/modapi/memory.c, hooks.c           the unsafe tier: longshot/memory and longshot/romfs, longshot/hooks over the mods' own
+                                         site slots (host/game/modsites.c; docs/modding/unsafe.md)
 host/modapi/together.c, together.h,     longshot/mods (exports, events, registries), claims, longshot/worker and longshot/net's
   claims.c, worker.c, net.c, together_js.h  game side (mods-together.md, workers.md, net.md; together_js.h generated)
 host/broker_net.c, broker_net.h,         the network engine longshot/net uses, and its messages (docs/dev/reference/broker-net.md)
@@ -329,7 +331,7 @@ value model's (the spec's 7.1):
 | `int` | a whole number within ±2^53 (every language holds it exactly) | `int64_t` | `number` |
 | `number` | a finite double: NaN and the infinities are refused, `-0` may read back as `0` | `double` | `number` |
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
-| `bytes` | a byte buffer (no user yet) | `lsapi_bytes` | `Uint8Array` |
+| `bytes` | a byte buffer, at most 4 MiB (`LSAPI_BYTES_MAX`): a parameter takes a `Uint8Array` or an `ArrayBuffer`, copied by the adapter; a result is a fresh frozen `ArrayBuffer` (`longshot/memory`, `longshot/romfs`), the service's own storage valid until its next call. Neither variadic, optional, async nor cached | `lsapi_bytes` | `Uint8Array \| ArrayBuffer` in, `ArrayBuffer` out |
 | `value` | as log's variadic parts: anything, shown as text. Anywhere else, a structured value: JSON's data within `api.toml`'s `[value]` limits (depth, bytes), crossing as checked JSON text (`LSAPI_V_JSON`) | `lsapi_value` (parts); `lsapi_json` | `unknown` (parts); `Value` |
 | `feature` | a feature's name (has()'s parameter): any text at run time, `LSAPI_FEATURE_NONE` for a name this version does not have (has() says false); the types name the closed list | `lsapi_feature` | `Feature` |
 | a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
@@ -514,8 +516,8 @@ A filter is a feature (`input.pad.intercept`), as a function is.
 - Every item has `since`, and every `since` is 0.x and not newer than the API's version.
 - Unknown keys are errors, so a typo does not silently drop a field.
 - A permission must be used by something; it arrives with its first user. So must a unit.
-- Parameters are scalars, enums, structured `value`s, records or a trailing variadic `value`; lists, bytes and
-  optionals as parameters, and `bytes` or a list of anything but `bool`, `int`, `number` and `string` as a result, are
+- Parameters are scalars, enums, structured `value`s, `bytes`, records or a trailing variadic `value`; lists and
+  optionals as parameters, and a list of anything but `bool`, `int`, `number`, `string` and records as a result, are
   refused until the bindings grow them (the first user extends `generate.py`'s argument helpers).
 - A record parameter is an options record with fields (`options = true`: every field may be left out, none is null),
   whose fields are scalars, enums or units (`player.set`'s `PlayerChanges`), or a plain record of scalars whose every
@@ -592,14 +594,15 @@ list.
 `on_update` (110):
 
 4. `game.update` (2), `items.checked` and `items.granted` (3, 4), the actors' poll and `actors.removed`, `spawned`,
-   `died` (5 to 7).
+   `died` (5 to 7), then what the mods' worker sites recorded since the last frame, to their listeners (`modrt_hooks_frame`,
+   [unsafe.md](unsafe.md)).
 5. `settings.changed` (8) and `permissions.changed` (9), for each mod on its own.
 6. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (10 to 12), then the
    pad's filters, and what the game reads until the next frame (`modrt_input_frame`).
 7. Mods together (`modtogether_frame`): calls between mods and their answers, mods' events, registries, the network and
    workers.
-8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`) and the data rules'
-   table for the game (`modrt_rules_frame`).
+8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`), the memory writes
+   (`modrt_memory_apply`) and the data rules' table for the game (`modrt_rules_frame`).
 9. `dev.reloading` (13) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (14) and the Mods tab's switches
    (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)), the
    frame's end and the Mods tab's numbers, the reap of the mods that stopped, input settled again without them
@@ -690,7 +693,7 @@ return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer and models later |
-| 8, 9.2 | `hooks`, `memory` | `hooks.unsafe`, `memory.*` | M11 | Generated from the site table, not written by hand (the spec's 7.1) |
+| 8.3, 12.4 | `memory`, `romfs`, `hooks` | `memory.read`, `memory.write`, `romfs.read`, `hooks.unsafe` | M11 | **In** ([unsafe.md](unsafe.md)): `bytes` results and parameters; `hooks.listen` by the site's name in the mod's own `sites.toml` (not a namespace a site: a mod's sites are its own, and are known at the build, not to the schema) |
 
 Each later phase (for example one after the job threads join, if plan S1's trace finds it) is a new `[[phase]]` in
 `api.toml`; events name their phase, so nothing else changes.

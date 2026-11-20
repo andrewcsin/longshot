@@ -16,7 +16,7 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
-              "world", "gfx", "lifecycle"]
+              "world", "gfx", "memory", "romfs", "hooks", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -115,6 +115,22 @@ doc = "The game's world (spec 9): a ray against its own collision. No game build
 name = "longshot/gfx"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the \
 upscaler (docs/modding/gfx.md)."""
+
+[[module]]
+name = "longshot/memory"
+doc = """The unsafe tier (spec 8.3, 12.4): the running game's memory by address. Reads are copies; writes are queued \
+and made at the frame's serial point, never into the game's code. Full access to the running game: only for mods \
+players trust (docs/modding/unsafe.md)."""
+
+[[module]]
+name = "longshot/romfs"
+doc = """The game's own files (its RomFS) as the game is served them, the mods' layers included (spec 6.1, 12.5): read \
+by path, with a size cap. Raw game data: a mod holding it cannot hold the network."""
+
+[[module]]
+name = "longshot/hooks"
+doc = """The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by \
+Rebuild for mods, heard here. Only for mods players trust (docs/modding/unsafe.md)."""
 
 [[module]]
 name = "longshot/mods"
@@ -236,6 +252,16 @@ network without `net.lan`, a redirect to an origin not granted, a failed handsha
 fields = [
   { name = "url", type = "string", doc = "The URL it was for." },
   { name = "reason", type = "string", doc = "`refused`, `address`, `redirect`, `failed`, `timeout`, `limit`, `not-text` or `unavailable`." },
+]
+
+[[error]]
+name = "MemoryError"
+doc = """Guest memory refused a read or a write (`longshot/memory`): the range is not memory the game was given, is \
+Longshot's own, is the game's code (compiled ahead of time: never written) or is read-only. The message names the \
+range."""
+fields = [
+  { name = "address", type = "string", doc = "The first address of the range refused, in hex (`0x84c9e890`)." },
+  { name = "reason", type = "string", doc = "`unmapped`, `system` (Longshot's own objects), `code` or `readOnly`." },
 ]
 
 [[error]]
@@ -433,3 +459,30 @@ risk = "high"
 told = "Can restart your other mods and switch them on and off"
 since = "0.1"
 system = true
+
+# ---- the unsafe tier (spec 8.3, 12.4, 12.5; docs/modding/unsafe.md) ----
+# Raw game data (romfs.read, memory.read) is never held with net: or session (host/mod_manifest.c refuses the manifest).
+
+[[permission]]
+name = "romfs.read"
+risk = "high"
+told = "Can read the game's own files on this PC (never with the network)"
+since = "0.1"
+
+[[permission]]
+name = "memory.read"
+risk = "unsafe"
+told = "Can read all of the running game's memory. Full access to the running game: only for mods you trust"
+since = "0.1"
+
+[[permission]]
+name = "memory.write"
+risk = "unsafe"
+told = "Can change the running game's memory directly. Full access to the running game: only for mods you trust"
+since = "0.1"
+
+[[permission]]
+name = "hooks.unsafe"
+risk = "unsafe"
+told = "Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust"
+since = "0.1"

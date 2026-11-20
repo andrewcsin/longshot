@@ -32,6 +32,7 @@ import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
+import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
 
@@ -50,7 +51,7 @@ const TOGETHER_RUNTIME = path.join(HERE, "together-runtime.js");
 const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
 const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
-  "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced"];
+  "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs"];
 
 const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
   ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
@@ -292,6 +293,11 @@ export class FakeGame {
     this.camera = new FakeCamera(this);
     /** The mod's screen effects (lib/fake-gfx.js): what the renderer would draw, and report() to play the renderer. */
     this.gfx = new FakeGfx(this);
+    /** The unsafe tier (lib/fake-unsafe.js): the game's memory and files (the world's), the mod's own sites. */
+    this.memory = new FakeMemory();
+    this.romfs = new FakeRomfs();
+    this._memoryQueue = [];
+    this.sites = new FakeSites(this);
 
     /** Game frames so far. */
     this.frame = 0;
@@ -1119,7 +1125,14 @@ export class FakeGame {
       // events: host/modapi/loader.c's order)
       let timers = false;
       let polled = false;
+      let sites = false;
       for (const e of order) {
+        if (!sites && polled && !e.path.startsWith("actors.")) {   // (the worker sites' visits: after the actors' events)
+          sites = true;
+          for (const m of mods)
+            if (!m.stopped)
+              m.sites._frame();
+        }
         if (!timers && e.order >= 2) {
           timers = true;
           for (const m of mods)
@@ -1139,6 +1152,8 @@ export class FakeGame {
           m._fireTimers();
         if (!polled)
           m._actorsPoll();
+        if (!sites && !m.stopped)
+          m.sites._frame();
         m._settingChanges.clear();   // (no listener this frame: the changes are not kept for a later one, as in the game)
         m._permChanges = [];
         // (the actions', the pointer's events and the pad's filters: after the settings' and permissions' events,
@@ -1161,6 +1176,8 @@ export class FakeGame {
         m._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       for (const m of mods)
         m._applyActorWrites();   // (then the writes to actors: made at each actor's next update, seen the next frame)
+      for (const m of mods)
+        applyMemory(m);     // (the memory writes after the flags', host/modapi/memory.c)
       for (const m of mods) {
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
         m._publishRewards();
@@ -1230,6 +1247,8 @@ export class FakeGame {
     this.input._gone();
     this.camera._gone();
     this.gfx._gone();
+    this.sites._gone();
+    this._memoryQueue = [];
     for (const [claim, holder] of Object.entries(this.claims))
       if (holder === this.manifest.id)
         delete this.claims[claim];
@@ -1498,6 +1517,30 @@ export class FakeGame {
       this._fault(where, fault);
   }
 
+  // A listener of one of the mod's sites called now (lib/fake-unsafe.js): {faults, args, answer, gone}; its faults counted
+  _realmSite(payload) {
+    let r;
+    try {
+      r = JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}]("callback:site", ${JSON.stringify(JSON.stringify(payload))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+    } catch (err) {
+      r = { faults: [{ name: "Timeout", message: `${payload.where} ran over ${RUN_LIMIT_MS} ms (${err.message})`, stack: "" }] };
+    }
+    for (const fault of r.faults ?? [])
+      this._fault(payload.where, fault);
+    return r;
+  }
+
+  // Whether a callback of the mod's is still kept (no off() yet)
+  _callbackLive(id) {
+    if (!this._context || this.stopped)
+      return false;
+    return JSON.parse(new vm.Script(
+      `globalThis[${JSON.stringify(this._dispatchName)}]("callback:live", ${JSON.stringify(JSON.stringify({ id }))})`,
+    ).runInContext(this._context, { timeout: RUN_LIMIT_MS })).live === true;
+  }
+
   // A call into this mod's exports served (lib/together.js): null, or what happened when it ran over its time, which
   // the host charges to the caller (its fault there, not this mod's)
   _realmServe(payload) {
@@ -1758,6 +1801,9 @@ export class FakeGame {
       services[fnPath](this, ...args, promise);
       return id;
     }
+    // (a bytes argument crosses as { $bytes: [...] }: lib/prelude.js; the fake gets a Uint8Array)
+    args = args.map((a, i) => f.params[i] && f.params[i].type.kind === "bytes" && a && Array.isArray(a.$bytes)
+      ? Uint8Array.from(a.$bytes) : a);
     let value = services[fnPath](this, ...args);
     if (!f.returns || f.subscribes)
       return undefined;
@@ -1765,6 +1811,8 @@ export class FakeGame {
     const err = checkValue(schema, f.returns, value, `${memberName(fnPath, "()")}'s result`);
     if (err)
       throw new Error(`fake game: ${err}`);
+    if (f.returns.kind === "bytes")   // (a fresh copy, which the prelude makes a frozen ArrayBuffer of the mod's)
+      return { $bytes: Array.from(value) };
     return value;
   }
 

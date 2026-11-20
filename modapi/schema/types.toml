@@ -979,3 +979,70 @@ point, after `update`) until it is removed or the mod stops. A mod has at most 6
 params = [{ name = "rule", type = "DamageRule", doc = "The rule: what it does to a hit, and which hits." }]
 returns = { type = "Rule", doc = "The rule, to remove later (`remove()`, or `using`)." }
 throws = ["LimitError"]
+
+# ---- the unsafe tier: longshot/memory, longshot/romfs, longshot/hooks (docs/modding/unsafe.md) ----
+
+[[enum]]
+name = "MemoryKind"
+since = "0.1"
+doc = "What a range of the game's memory is, as `memory.regions()` lists it."
+values = [
+  { name = "code", doc = "A module's code: compiled ahead of time, so reading it gives the instructions the game shipped and writing it is refused." },
+  { name = "readOnly", doc = "A module's read-only data (its constants): read, never written." },
+  { name = "data", doc = "A module's data and zeroed data: its globals." },
+  { name = "heap", doc = "The game's heap, as far as it has grown." },
+  { name = "region", doc = "An address region the game mapped (its resources, its stacks, its own memory pools)." },
+]
+
+[[record]]
+name = "MemoryRegion"
+since = "0.1"
+doc = "One range of the game's memory a mod may read: a snapshot of the map when it was asked."
+fields = [
+  { name = "start", type = "int", doc = "Its first address." },
+  { name = "size", type = "int", doc = "Its length in bytes." },
+  { name = "kind", type = "MemoryKind", doc = "What it is." },
+  { name = "writable", type = "bool", doc = "Whether `memory.write` may write into it (not code, not read-only data)." },
+]
+
+[[record]]
+name = "RomfsRead"
+since = "0.1"
+options = true
+doc = "Which part of a file `romfs.read` reads."
+fields = [
+  { name = "offset", type = "int", doc = "Where to start, in bytes from the file's start (0 when left out)." },
+  { name = "length", type = "int", doc = "How many bytes at most (to the file's end when left out; at most 4 MiB either way)." },
+]
+
+[[enum]]
+name = "SiteThread"
+since = "0.1"
+doc = "Where a mod's site is reached, as its `sites.toml` says."
+values = [
+  { name = "serial", doc = "The game's main thread: the listener is called there and then, inside the game's code." },
+  { name = "worker", doc = "Any of the game's threads: what the site saw is recorded and the listener is called at the next frame's serial point." },
+]
+
+[[enum]]
+name = "SiteShape"
+since = "0.1"
+doc = "What a mod's site may do (spec 8.2)."
+values = [
+  { name = "event", doc = "Tells the listener the site was reached, with its arguments; changes nothing." },
+  { name = "filter", doc = "A serial site only: the listener may change the arguments and answer (take the branch, return early)." },
+  { name = "data", doc = "An inline data rule: no listener; the game applies the value `hooks.setValue` sets, in C, on any thread." },
+]
+
+[[record]]
+name = "SiteInfo"
+since = "0.1"
+doc = "One of the mod's own sites, as the game was built with it."
+fields = [
+  { name = "name", type = "string", doc = "Its name in the mod's `sites.toml`." },
+  { name = "thread", type = "SiteThread", doc = "Where it is reached." },
+  { name = "shape", type = "SiteShape", doc = "What it may do." },
+  { name = "built", type = "bool", doc = "Whether this game was built with it (false: the build found it in none or several places, or has not run since)." },
+  { name = "why", type = "string", doc = "When not built, why, in the build's words; empty when built." },
+]
+

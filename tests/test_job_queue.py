@@ -16,6 +16,11 @@ environment a job gets.
   $XDG_RUNTIME_DIR/longshot-queue as <pid>.json under .lock (Windows: %LOCALAPPDATA%\\Longshot\\queue\\tickets, which
   `dev.py migrate` leaves in place); the history in the development folder's queue/, job_queue.json read from its old
   place, ~/.config/longshot, until it is moved.
+- The order `move` sets: placed jobs go first, in that order, before any priority, and a timed run's group follows it; a
+  move writes the queue as it stands (a job queued later goes behind), refuses a running job or a doubled name, and
+  --clear gives the order back. On real jobs, on any OS: a job moved first starts first.
+- `status --json` and `history --json`: the schema, the slots, each setting with where it comes from; a waiting job reads
+  job_queue.json again, so a slot opened there starts it.
 - Two exclusive jobs run one after the other, two shared ones together (a real queue in a temporary folder).
 - Windows: a cancelled job's command and its children end, so do those of a runner killed outright (the job object), and a
   command that ends by itself leaves what it started running.
@@ -260,6 +265,192 @@ class Memory(unittest.TestCase):
                         p.kill()
                         p.wait()
                 log.close()
+
+
+class Order(unittest.TestCase):
+    """The order `dev.py queue move` sets (<queue>/.order): placed jobs go first, in that order, before any priority; a timed
+    run's group follows it; a pid used again by another job is not the placed one"""
+
+    def test_placed_job_goes_first(self):
+        ts = [T(1, "a", "gpu", t=0), T(2, "b", "gpu", t=1)]
+        self.assertIn("queued ahead", q.blocker(ts[1], ts, 10, SLOTS))
+        self.assertIsNone(q.blocker(ts[0], ts, 10, SLOTS))
+        order = [q.order_key(ts[1]), q.order_key(ts[0])]
+        self.assertIsNone(q.blocker(ts[1], ts, 10, SLOTS, order=order))
+        self.assertIn("queued ahead", q.blocker(ts[0], ts, 10, SLOTS, order=order))
+
+    def test_before_any_priority(self):
+        high, placed = T(1, "h", "build", t=5, prio="high"), T(2, "p", "build", t=9, prio="low")
+        order = [q.order_key(placed)]
+        self.assertLess(q.rank(placed, 10, order), q.rank(high, 10, order))
+        self.assertLess(q.rank(high, 10), q.rank(placed, 10))   # (no order: priority as before)
+
+    def test_another_job_with_the_pid(self):
+        t = T(2, "b", "gpu", t=1, start=500)
+        self.assertIsNone(q.placed(t, ["2:499"]))   # (the placed job ended; a new one got its pid)
+        self.assertEqual(q.placed(t, ["1:3", "2:500"]), 1)
+
+    def test_timed_runs_of_a_group_follow_it(self):
+        ts = [T(1, "fps-a", "timing", t=0), T(2, "fps-b", "timing", t=1)]
+        self.assertIn("one timed run per group", q.blocker(ts[1], ts, 10, SLOTS))
+        order = [q.order_key(ts[1])]
+        self.assertIsNone(q.blocker(ts[1], ts, 10, SLOTS, order=order))
+        self.assertIn("fps-b first", q.blocker(ts[0], ts, 10, SLOTS, order=order))
+
+
+class Move(unittest.TestCase):
+    """`dev.py queue move` over a queue folder of its own: the whole queue as it stands becomes the order, with the job
+    where it was asked; a job queued later goes behind; a running job, an unknown or a doubled name are refused; --clear
+    gives the order back. status's snapshot says each job's place, why it waits and whether it was placed"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.s = dict(q.DEFAULTS, LONGSHOT_QUEUE_DIR=self.d, LONGSHOT_QUEUE_STATE=self.d, LONGSHOT_QUEUE_MIN_FREE_GB="0")
+        for p in (mock.patch.object(q, "alive", return_value=True), mock.patch.object(q, "game_procs", return_value=[]),
+                  mock.patch.object(q, "heavy_procs", return_value=[]), mock.patch.object(q, "say")):
+            p.start()
+            self.addCleanup(p.stop)
+        for t in (T(10, "r", "gpu", "active", t=0), T(11, "a", "gpu", t=1), T(12, "b", "gpu", t=2), T(13, "c", "gpu", t=3)):
+            q.write_ticket(self.d, dict(t, start=7))
+
+    def names(self):
+        return [t["name"] for t in q.snapshot(self.s)["waiting"]]
+
+    def test_move(self):
+        self.assertEqual(self.names(), ["a", "b", "c"])
+        q.move(self.s, "c", first=True)
+        self.assertEqual(self.names(), ["c", "a", "b"])
+        self.assertEqual(q.read_order(self.d), ["13:7", "11:7", "12:7"])
+        with mock.patch.object(q, "alive", return_value=False):   # (every version reads *.json there as tickets)
+            q.read_tickets(self.d)
+        self.assertEqual(q.read_order(self.d), ["13:7", "11:7", "12:7"])
+        q.write_ticket(self.d, dict(T(13, "c", "gpu", t=3), start=7))   # (the tickets read as dead came back)
+        for t in (T(10, "r", "gpu", "active", t=0), T(11, "a", "gpu", t=1), T(12, "b", "gpu", t=2)):
+            q.write_ticket(self.d, dict(t, start=7))
+        q.move(self.s, "12", to=1)   # (by its id)
+        self.assertEqual(self.names(), ["b", "c", "a"])
+        q.move(self.s, "b", after="a")
+        self.assertEqual(self.names(), ["c", "a", "b"])
+        q.move(self.s, "b", before="c")
+        self.assertEqual(self.names(), ["b", "c", "a"])
+        q.move(self.s, "b", last=True)
+        self.assertEqual(self.names(), ["c", "a", "b"])
+        q.write_ticket(self.d, dict(T(14, "d", "gpu", t=0, prio="high"), start=7))   # (queued after the move: behind it)
+        self.assertEqual(self.names(), ["c", "a", "b", "d"])
+        snap = q.snapshot(self.s)
+        self.assertEqual([(t["place"], t["placed"]) for t in snap["waiting"]], [(1, True), (2, True), (3, True), (4, False)])
+        self.assertIn("the GPU: r (gpu)", snap["waiting"][0]["why"])
+        q.move(self.s, clear=True)
+        self.assertEqual(q.read_order(self.d), [])
+        self.assertEqual(self.names(), ["d", "a", "b", "c"])
+
+    def test_refused(self):
+        for what in ("r", "nobody"):
+            with self.assertRaises(SystemExit) as e:
+                q.move(self.s, what, first=True)
+            self.assertIn("runs already" if what == "r" else "no waiting job", str(e.exception))
+        q.write_ticket(self.d, dict(T(15, "a", "gpu", t=4), start=7))
+        with self.assertRaises(SystemExit) as e:
+            q.move(self.s, "a", first=True)
+        self.assertIn("give its id", str(e.exception))
+        self.assertEqual(q.read_order(self.d), [])
+
+
+def queue_env(d, **more):
+    """A queue of its own in d, its own development folder (so its own job_queue.json), and no queue setting from here"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_QUEUE_", "LONGSHOT_JOB"))}
+    env.update(LONGSHOT_QUEUE_DIR=os.path.join(d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(d, "s"),
+               LONGSHOT_DEV_HOME=os.path.join(d, "home"), LONGSHOT_QUEUE_SCOPE="0", LONGSHOT_QUEUE_MIN_FREE_GB="0",
+               LONGSHOT_QUEUE_MAX_PRESSURE="100", LONGSHOT_QUEUE_MAX_SWAP_GB="100000", **more)
+    return env
+
+
+def write_settings(env, values):
+    os.makedirs(os.path.join(env["LONGSHOT_DEV_HOME"], "config"), exist_ok=True)
+    with open(os.path.join(env["LONGSHOT_DEV_HOME"], "config", "job_queue.json"), "w") as f:
+        json.dump(values, f)
+
+
+class StatusJson(unittest.TestCase):
+    """`dev.py queue status --json` and `history --json`, as a tool reads them: the schema, the slots, and each setting
+    with where it comes from (the environment over job_queue.json over the default)"""
+
+    def test_fields(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = queue_env(d, LONGSHOT_QUEUE_GPU_SHARED="5")
+            write_settings(env, {"LONGSHOT_QUEUE_LIGHT_SLOTS": 7, "LONGSHOT_QUEUE_GPU_SHARED": 2})
+            out = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "queue", "status", "--json"], env=env,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            st = json.loads(out.stdout)
+            self.assertEqual(st["schema"], 1)
+            self.assertEqual((st["running"], st["waiting"], st["order"]), ([], [], []))
+            self.assertEqual(st["slots"], {"build": 2, "light": 7, "shared": 5})
+            self.assertEqual(st["settings"]["LONGSHOT_QUEUE_GPU_SHARED"], {"value": "5", "from": "environment"})
+            self.assertEqual(st["settings"]["LONGSHOT_QUEUE_LIGHT_SLOTS"], {"value": "7", "from": "file"})
+            self.assertEqual(st["settings"]["LONGSHOT_QUEUE_BUILD_SLOTS"], {"value": "2", "from": "default"})
+            self.assertEqual(os.path.normcase(st["settings_file"]),
+                             os.path.normcase(os.path.join(env["LONGSHOT_DEV_HOME"], "config", "job_queue.json")))
+            for k in ("games", "memory", "disk_free_gb", "cpus", "measuring", "builds_outside", "queue", "state"):
+                self.assertIn(k, st)
+            out = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "queue", "history", "--json"], env=env,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual((out.returncode, json.loads(out.stdout)["jobs"]), (0, []), out.stderr)
+
+
+class RealOrder(unittest.TestCase):
+    """Real jobs on a queue of their own, on any OS: a job moved first starts first, and a waiting job reads
+    job_queue.json again, so a slot opened there starts it without a restart"""
+
+    def wait_for(self, qdir, test, what, secs=30):
+        end = time.time() + secs
+        while time.time() < end:
+            ts = q.read_tickets(qdir, clean=False)
+            if test(ts):
+                return ts
+            time.sleep(0.1)
+        self.fail("never: %s (%s)" % (what, [(t["name"], t["state"]) for t in q.read_tickets(qdir, clean=False)]))
+
+    def job(self, env, name, mode, *code):
+        p = subprocess.Popen([sys.executable, "-I", "-B", SCRIPT, "queue", "run", name, "--mode", mode, "--",
+                              sys.executable, "-c"] + list(code), env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        return p
+
+    def test_moved_job_starts_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            env, gate, log = queue_env(d), os.path.join(d, "gate"), os.path.join(d, "log")
+            open(gate, "w").close()
+            qdir = env["LONGSHOT_QUEUE_DIR"]
+            hold = self.job(env, "hold", "gpu", "import os, sys, time\nwhile os.path.exists(sys.argv[1]): time.sleep(0.1)", gate)
+            self.wait_for(qdir, lambda ts: any(t["name"] == "hold" and t["state"] == "active" for t in ts), "hold runs")
+            write = "import sys; open(sys.argv[1], 'a').write(sys.argv[2] + '\\n')"
+            a = self.job(env, "a", "gpu", write, log, "a")
+            self.wait_for(qdir, lambda ts: any(t["name"] == "a" for t in ts), "a waits")
+            b = self.job(env, "b", "gpu", write, log, "b")
+            self.wait_for(qdir, lambda ts: any(t["name"] == "b" for t in ts), "b waits")
+            out = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "queue", "move", "b", "--first"], env=env,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("b is 1 of 2 waiting", out.stderr)
+            os.remove(gate)
+            self.assertEqual((hold.wait(60), b.wait(60), a.wait(60)), (0, 0, 0))
+            with open(log) as f:
+                self.assertEqual(f.read().split(), ["b", "a"])
+
+    def test_waiting_job_reads_the_settings_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = queue_env(d)
+            write_settings(env, {"LONGSHOT_QUEUE_LIGHT_SLOTS": 0})   # (not build's: a PC with room opens BUILD_SLOTS_MAX)
+            qdir = env["LONGSHOT_QUEUE_DIR"]
+            p = self.job(env, "late", "light", "pass")
+            self.wait_for(qdir, lambda ts: any(t["name"] == "late" for t in ts), "late waits")
+            time.sleep(1)
+            self.assertIsNone(p.poll())   # (no light slot)
+            write_settings(env, {"LONGSHOT_QUEUE_LIGHT_SLOTS": 1})
+            self.assertEqual(p.wait(q.RELOAD + 20), 0)
 
 
 @unittest.skipIf(os.name == "nt", "the shell commands below")

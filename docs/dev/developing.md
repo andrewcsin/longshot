@@ -118,7 +118,14 @@ python -I scripts/dev.py queue run fps --mode timing --desc "RX_VK_ASYNC=0, Hyru
 python -I scripts/dev.py queue status           # who plays, what runs, what waits and why
 python -I scripts/dev.py queue history          # the last jobs, and how busy the PC was while a timed one measured
 python -I scripts/dev.py queue cancel <name>
+python -I scripts/dev.py queue move <name> --first   # or --last, --to N, --before/--after <job>; move --clear undoes it
 ```
+
+`move` puts a waiting job where you want it: the jobs you place go first, in that order, before any priority, and a job
+queued after a move goes behind them until `move --clear` gives the order back to the queue. A job never jumps a rule
+by it (a timed run still goes alone). `status --json` and `history --json` print the same as one JSON object for tools,
+with each setting and where it comes from. A waiting job reads `job_queue.json` again every few seconds, so a slot
+changed there reaches the jobs already waiting.
 
 `--desc` says in a few words what a game run tests: it shows under the version in the menu (F1) and on the start-up
 screen, so a screenshot or a stream says which change it is (default: the job's name).
@@ -502,7 +509,7 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 |---|---|
 | `scripts/dev.py base`, `pack`, `rt`, `bases`, `game`, `vk`, `env` | Shared bases, packs, runtimes and builds through the queue; `env` prints a player's build environment |
 | `scripts/dev.py ab` | A switch or this checkout's change against main in the game, written up ([measure a change](#measure-a-change)) |
-| `scripts/dev.py queue` | The PC's job queue: `run`, `status`, `history`, `cancel` |
+| `scripts/dev.py queue` | The PC's job queue: `run`, `status`, `history`, `cancel`, `move` |
 | `scripts/dev.py packs` | A base folder of your own: `base`, `pack`, `rt`, `warm` |
 | `scripts/dev.py paths`, `migrate` | The development folder and its parts; the once-per-PC move into it ([where dev data lives](reference/build.md#where-dev-data-lives)) |
 | `tests/run_all.py` (`mise run test`) | Every game-free check; `tests/srccut.py` cuts source for a check |

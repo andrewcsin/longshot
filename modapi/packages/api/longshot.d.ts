@@ -5656,6 +5656,8 @@ declare module "longshot/mods" {
     readonly lastFault: string;
     /** Where the time of its last fault for time went (the API's calls, the collector, its own JavaScript); "" none. */
     readonly lastBreakdown: string;
+    /** Where the time of its last frame over `budget.frameWarnMs` went, warned or faulted, as numbers; null before one. */
+    readonly lastSlow: SlowFrame | null;
     readonly heapBytes: number;
     readonly heapLimit: number;
     /** The garbage collector's time in the last frame, and its runs since it started. */
@@ -5670,6 +5672,30 @@ declare module "longshot/mods" {
     /** Its native code's time (a native source mod whose library started), else null. Native code is never stopped for its
      * time: this is what it took. */
     readonly native: NativeTime | null;
+  }
+
+  /** One slow frame of a mod's script (over the warning): its time, and where it went. The counters the budget keeps
+   * anyway (the API's calls by name, the collector, the rest its own JavaScript), kept at that frame's end. */
+  export interface SlowFrame {
+    /** The game frame it was (a snapshot's `frame`). */
+    readonly frame: number;
+    /** It was a fault for time (a callback past its budget, or the frame past `budget.frameFaultMs`), else only warned. */
+    readonly faulted: boolean;
+    /** Its script's CPU time, and the time on the wall clock its callbacks took. */
+    readonly cpuMs: number;
+    readonly wallMs: number;
+    /** The API's calls together (wall clock), and how many. */
+    readonly apiMs: number;
+    readonly apiCalls: number;
+    /** The costliest of the API's calls by name, the most first (8 at most): its time and how many there were. */
+    readonly calls: readonly { readonly name: string; readonly ms: number; readonly count: number }[];
+    /** The collector's time in it, and its runs. */
+    readonly gcMs: number;
+    readonly gcRuns: number;
+    /** The rest: its own JavaScript (the wall clock less the API's calls and the collector). */
+    readonly ownMs: number;
+    /** Major page faults while its callbacks ran (swapping), null where they are not counted. */
+    readonly pageFaults: number | null;
   }
 
   /** A native mod's time: its frame, update and exported-function callbacks on the game's main thread (CPU time, as the
@@ -6121,7 +6147,19 @@ declare module "longshot/ui" {
   }
   /** Free drawing (spec 11.2): onDraw(d) is called when the Canvas renders (its props changed, or what holds it rendered
    *  it again), and what it draws is sent when it changed. Give it a width and a height (or grow). */
-  export function Canvas(props: LayoutProps & { onDraw?: (d: Draw) => void }): UiNode;
+  /** The pointer over a Canvas: in its own virtual px from its top-left. "move" at most 30 a second, "down" and "up" of the
+   *  left button, "leave" as it goes off the canvas (or its window loses the input). */
+  export interface PointerEvent {
+    readonly x: number;
+    readonly y: number;
+    readonly kind: "move" | "down" | "up" | "leave";
+  }
+  export function Canvas(props: LayoutProps & {
+    onDraw?: (d: Draw) => void;
+    /** The mouse over it, while its window has the input (never on the HUD or a World root, which take no input): to show
+     *  the value under the pointer, or pick a point. A controller has no pointer: give it a Slider or a List as well. */
+    onPointer?: (e: PointerEvent) => void;
+  }): UiNode;
 
   // ---- elements: input (controlled: the value shown is the mod's, onChange says what the player wants) ----
 
@@ -6214,6 +6252,18 @@ declare module "longshot/ui" {
     width?: number;
     height?: number;
     justify?: Justify;
+    /** Its frame's top-left, virtual px (0 to 8192): kept on the screen by the game. Left out, the game places it (a
+     *  cascade from the middle). A window the player dragged stays where it was dropped until x or y changes. */
+    x?: number;
+    y?: number;
+    /** The player may resize it by its bottom-right corner; its width and height are then the player's until the mod's
+     *  change. */
+    resizable?: boolean;
+    /** The player dropped it there (its title bar dragged): its frame's top-left, kept on the screen. Keep it (storage) and
+     *  give it back as x and y to open it there again. */
+    onMove?: (at: { x: number; y: number }) => void;
+    /** The player resized it (resizable): its width and its body's height (the height prop's). */
+    onResize?: (size: Size) => void;
     /** The player closed it: a notice, after the fact (it is hidden already and a mod cannot keep it open; the handle's
      *  isOpen is false and its open() shows it again). */
     onClose?: () => void;

@@ -59,11 +59,16 @@ The renderer posts events as the player acts; the host hands each mod its own at
 | `focus`, `blur` | inputs with `onFocus` / `onBlur` | null |
 | `close` | a window closed by the player (its close box, Esc, the controller's back): a notice, after the fact | null |
 | `layout` | any node with `onLayout`: its laid-out size, when it changes | `{width, height}` (virtual px) |
+| `move` | a Window with `onMove`, dropped where the player dragged it by its title bar (once, as the drag ends) | `{x, y}`: its frame's top-left as drawn, kept on the screen (virtual px) |
+| `resize` | a `resizable` Window with `onResize`, resized by the player by its corner (once, as the drag ends) | `{width, height}`: its width and its body's height (the `height` prop's) |
+| `pointer` | a Canvas with `onPointer`, while the pointer is over it and its window has the input: `"move"` (at most 30 a second, and only a frame's last reaches the mod), `"down"` and `"up"` of the left button (each after the move it was at), `"leave"` as it goes off it, the window loses the input or the menu opens | `{x, y, kind}`: in the canvas's own virtual px |
 
 A node gets an event only when it asked for it (its `on*` prop). The renderer never changes a value itself (the value
 shown is the mod's until it sends another): a Toggle pressed is a `change` with the new value, which the reconciler gives
 to the component, which sets the prop. A text field's text while it is typed into is the one exception: it is shown at
-once and sent as `change` events; Esc puts it back as it was (with a last `change`). A window the player closes is hidden
+once and sent as `change` events; Esc puts it back as it was (with a last `change`). So is a window's place or size while
+the player drags or resizes it: the renderer keeps where it was dropped, and its size, until the mod gives other `x`, `y`,
+`width` or `height` props (it hears `move` and `resize` to keep them). A window the player closes is hidden
 by the renderer at once (before any round trip), and the host marks its mount closed when the event reaches it (not in
 the snapshot, and no event of its nodes after the `close`, in the order they came; a second `close` is dropped), whatever
 the mod does with `close`: a mod cannot keep a window open, and mounting it again opens it again. The reconciler marks its
@@ -152,7 +157,7 @@ along its parent's axis) and `onLayout`.
 | `Badge` | `color`, `padding`, `outline` | its label | a pill, its text small |
 | `Progress` | `value`, `max` (default 1), `color` | none | a track and its fill |
 | `ButtonPrompt` | `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`), `key` | none | the player's own controller's glyph, or a key cap |
-| `Canvas` | (its size); its list by the `draw` op | none | its draw list, cut to its box ([Canvas](#canvas)) |
+| `Canvas` | (its size), `onPointer`; its list by the `draw` op | none | its draw list, cut to its box ([Canvas](#canvas)) |
 | `Button` | `padding`, `disabled`, `help`, `focusKey`, `autoFocus`, `onPress`, `onFocus`, `onBlur` | its label | the menu's button, gold when focused |
 | `Toggle` | `label`, `value` (bool), `disabled`, `help`, `focusKey`, `autoFocus`, `onChange`, `onFocus`, `onBlur` | none | the menu's row: name cell, Off / On halves |
 | `Choice` | `label`, `options` (at most 64 texts of 128 bytes), `value` (index), and the input props | none | the menu's row with arrows |
@@ -161,7 +166,7 @@ along its parent's axis) and `onLayout`.
 | `Keybind` | `label`, `value` (a key's name), and the input props | none | a key cap; "Press a key" while it waits |
 | `List` | `selected` (index), `gap`, `padding`, `align`, `onPress`, `onChange`, the input props | its items | a column that scrolls, each item focusable |
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
-| `Window` | `id`, `title`, `width`, `height`, `gap`, `padding`, `align`, `justify`, `onClose` | any | (mounted as a window) |
+| `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
 | `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
@@ -333,8 +338,8 @@ composed tree is held to 64.
 At the end of each acquire phase (`host/modapi/loader.c` on_update, after the reap), when anything changed, the host
 builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tree, the slots filled, the mods in load
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
-copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 2 since the images and
-draw lists). It is published with an atomic exchange; the renderer takes it with
+copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place
+and resizing, `MkwVkUiSurface.placed`, `x`, `y` and `resizable`, appended; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
 `MkwVkHost.ui_snapshot` (version 36) once a present and reads it until its next call; the older one goes back on a
 lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.

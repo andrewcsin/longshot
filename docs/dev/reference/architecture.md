@@ -468,9 +468,11 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
 4. **The renderer never changes a mod's value.** A press, a step of a Choice or a Slider, a Toggle flipped is an event
    (`MkwVkHost.ui_post`) for the mod's next frame; the value shown is the mod's until it sends another. A text field's
-   text while it is typed into is the one exception (shown at once, sent as change events), and a window the player
-   closes is hidden by the renderer at once and by the host when its event arrives, whatever the mod does (its `close`
-   is a notice).
+   text while it is typed into is one exception (shown at once, sent as change events), a window's place and size while
+   the player drags or resizes it another (the renderer's until the mod gives other props; `move` and `resize` tell the
+   mod when the drag ends), and a window the player closes is hidden by the renderer at once and by the host when its
+   event arrives, whatever the mod does (its `close` is a notice). A Canvas hears the pointer only in the window with the
+   input, its moves capped at 30 a second (`kPointerEvery`) and coalesced by the host to one a frame.
 5. **The World roots' depth test never waits, and costs nothing without a World root.** The thread that presents publishes
    the World roots it draws (`modui_tick`, `world_depth_publish`). At the frame's gameplay upscale, where the scene's
    depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the dispatch; `vk_temporal.cpp`

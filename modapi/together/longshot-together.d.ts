@@ -94,6 +94,8 @@ declare module "longshot/mods" {
     readonly lastFault: string;
     /** Where the time of its last fault for time went (the API's calls, the collector, its own JavaScript); "" none. */
     readonly lastBreakdown: string;
+    /** Where the time of its last frame over `budget.frameWarnMs` went, warned or faulted, as numbers; null before one. */
+    readonly lastSlow: SlowFrame | null;
     readonly heapBytes: number;
     readonly heapLimit: number;
     /** The garbage collector's time in the last frame, and its runs since it started. */
@@ -108,6 +110,30 @@ declare module "longshot/mods" {
     /** Its native code's time (a native source mod whose library started), else null. Native code is never stopped for its
      * time: this is what it took. */
     readonly native: NativeTime | null;
+  }
+
+  /** One slow frame of a mod's script (over the warning): its time, and where it went. The counters the budget keeps
+   * anyway (the API's calls by name, the collector, the rest its own JavaScript), kept at that frame's end. */
+  export interface SlowFrame {
+    /** The game frame it was (a snapshot's `frame`). */
+    readonly frame: number;
+    /** It was a fault for time (a callback past its budget, or the frame past `budget.frameFaultMs`), else only warned. */
+    readonly faulted: boolean;
+    /** Its script's CPU time, and the time on the wall clock its callbacks took. */
+    readonly cpuMs: number;
+    readonly wallMs: number;
+    /** The API's calls together (wall clock), and how many. */
+    readonly apiMs: number;
+    readonly apiCalls: number;
+    /** The costliest of the API's calls by name, the most first (8 at most): its time and how many there were. */
+    readonly calls: readonly { readonly name: string; readonly ms: number; readonly count: number }[];
+    /** The collector's time in it, and its runs. */
+    readonly gcMs: number;
+    readonly gcRuns: number;
+    /** The rest: its own JavaScript (the wall clock less the API's calls and the collector). */
+    readonly ownMs: number;
+    /** Major page faults while its callbacks ran (swapping), null where they are not counted. */
+    readonly pageFaults: number | null;
   }
 
   /** A native mod's time: its frame, update and exported-function callbacks on the game's main thread (CPU time, as the

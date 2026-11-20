@@ -157,6 +157,17 @@ const flowOk = (from, to) => !(hasRaw(from) && hasNet(to));
 
 // (a system mod of Longshot's, as fake-game.js tells by its folder; a stand-in never is one)
 const isSystem = (m) => !m.isStandIn && m.system === true;
+/** inspect()'s lastSlow from what a test set (game.modStats(id, { lastSlow })): host/modapi/inspect.c put_slow's fields, the
+ *  calls the costliest 8 by ms, the API's time their sum unless given, its own JavaScript the rest of the wall clock */
+function slowFrame(s, frame) {
+  const calls = (s.calls ?? []).map((c) => ({ name: String(c.name), ms: c.ms ?? 0, count: c.count ?? 1 }))
+    .sort((a, b) => b.ms - a.ms).slice(0, 8);
+  const cpuMs = s.cpuMs ?? 0, wallMs = s.wallMs ?? cpuMs, gcMs = s.gcMs ?? 0;
+  const apiMs = s.apiMs ?? calls.reduce((t, c) => t + c.ms, 0);
+  return { frame: s.frame ?? frame, faulted: s.faulted ?? false, cpuMs, wallMs, apiMs,
+    apiCalls: s.apiCalls ?? calls.reduce((t, c) => t + c.count, 0), calls, gcMs, gcRuns: s.gcRuns ?? 0,
+    ownMs: s.ownMs ?? Math.max(0, wallMs - apiMs - gcMs), pageFaults: s.pageFaults === undefined ? 0 : s.pageFaults };
+}
 const callError = (mod, reason, message) => ({ name: "ModCallError", message, fields: { mod, reason } });
 const netError = (url, reason, message) => ({ name: "NetError", message, fields: { url, reason } });
 const bytesOfText = (s) => Buffer.byteLength(s, "utf8");
@@ -656,7 +667,8 @@ export class Together {
         frameMs, averageMs: avg, maxMs: on ? st.maxMs ?? frameMs : 0, budgetUsed: frameMs / 8,
         history: on ? [...(st.history ?? [])] : [], faults: st.faults ?? faultList.length, warnings: st.warnings ?? 0,
         lastFault: st.lastFault ?? (last ? `${last.where}: ${last.name}: ${last.message}` : ""),
-        lastBreakdown: st.lastBreakdown ?? "", heapBytes: on ? st.heapBytes ?? 0 : 0, heapLimit: on ? 64 << 20 : 0,
+        lastBreakdown: st.lastBreakdown ?? "", lastSlow: st.lastSlow ? slowFrame(st.lastSlow, this.primary.frame) : null,
+        heapBytes: on ? st.heapBytes ?? 0 : 0, heapLimit: on ? 64 << 20 : 0,
         gcMs: on ? st.gcMs ?? 0 : 0, gcRuns: st.gcRuns ?? 0, subscriptions: on ? st.subscriptions ?? 0 : 0,
         ui: { nodes: 0, ops: 0, ...(st.ui ?? {}) }, claims: [...(st.claims ?? [])],
         native: st.native ? { frameMs: 0, averageMs: 0, maxMs: 0, sitesMs: 0, siteCalls: 0, totalMs: 0, on: true, ...st.native }

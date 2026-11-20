@@ -4,7 +4,8 @@
 
      inspect()            (mods.inspect) every mod the loader has a row of, in the rows' order (the system mods first): its
                           state, its script's time (the last frame, its average over a second, the most, the budget used, the
-                          last MODRT_HISTORY frames), faults and warnings with the last fault and where its time went, its
+                          last MODRT_HISTORY frames), faults and warnings with the last fault and where its time went (and
+                          lastSlow: its last frame over the warning as numbers, runtime.c modrt_slow_keep), its
                           heap and the collector, its subscriptions, its UI's nodes and ops, the claims it holds, and
                           its native code's time when it is a native mod (native.c: its main-thread callbacks' CPU time
                           in the last frame, over a second and the most, its site callbacks' time and count). One
@@ -153,6 +154,35 @@ static const char *level_name(int level) {
     }
 }
 
+/* ,"lastSlow": where the time of the mod's last frame over the warning went, from the counters the budget keeps
+   (runtime.c modrt_slow_keep), or null before one */
+static void put_slow(Buf *b, const ModRtSlow *s) {
+    if (!s || !s->frame) {
+        put(b, ",\"lastSlow\":null");
+        return;
+    }
+    put(b, ",\"lastSlow\":{\"frame\":%lld,\"faulted\":%s,\"cpuMs\":", (long long)s->frame, s->faulted ? "true" : "false");
+    put_ms(b, s->cpu_ns);
+    put(b, ",\"wallMs\":");
+    put_ms(b, s->wall_ns);
+    put(b, ",\"apiMs\":");
+    put_ms(b, s->host_ns);
+    put(b, ",\"apiCalls\":%d,\"calls\":[", s->host_calls);
+    for (int i = 0; i < s->ncalls; i++) {
+        put(b, "%s{\"name\":", i ? "," : "");
+        put_str(b, s->calls[i].name);
+        put(b, ",\"ms\":");
+        put_ms(b, s->calls[i].ns);
+        put(b, ",\"count\":%d}", s->calls[i].calls);
+    }
+    put(b, "],\"gcMs\":");
+    put_ms(b, s->gc_ns);
+    put(b, ",\"gcRuns\":%d,\"ownMs\":", s->gcs);
+    put_ms(b, s->own_ns);
+    if (s->major_faults < 0) put(b, ",\"pageFaults\":null}");
+    else put(b, ",\"pageFaults\":%lld}", (long long)s->major_faults);
+}
+
 /* The snapshot's text: every row, its runtime's counters as the last frame's end left them */
 static int snapshot(Buf *b) {
     int64_t total = 0, average = 0, native_total = 0;
@@ -205,6 +235,7 @@ static int snapshot(Buf *b) {
         put_str(b, r.last_fault);
         put(b, ",\"lastBreakdown\":");
         put_str(b, r.last_cost);
+        put_slow(b, r.slow);
         ModUiCost uc;
         const int ops = m && modui_cost(m, &uc) ? (int)uc.ops : 0;
         put(b, ",\"heapBytes\":%zu,\"heapLimit\":%zu,\"gcMs\":", m ? __atomic_load_n(&m->heap.used, __ATOMIC_RELAXED) : (size_t)0,

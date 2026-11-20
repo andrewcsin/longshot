@@ -163,6 +163,18 @@ void modrt_cost_host(ModRt *m, const char *name, int64_t ns);
 /* "6.1 ms of CPU, 14.8 ms wall: the API 9.8 ms (actors.list 9.8 ms in 1 call), GC 0.0 ms, its own JS ~5.0 ms; 3 major
    page faults" for the cost now less before (before NULL: from zero), into out */
 void modrt_cost_say(const ModRtCost *now, const ModRtCost *before, char *out, size_t cap);
+/* A slow frame's cost as numbers, for inspect()'s lastSlow (docs/modding/system-mods.md): the frame's ModRtCost when its
+   script ran past the warning (2 ms), kept by modrt_frame_end (a struct copy, on a slow frame only) */
+#define MODRT_SLOW_CALLS 8    /* the API's calls by name it keeps, the costliest first */
+typedef struct {
+    int64_t frame;            /* the game frame (modrt_frame_no) it was; 0: none yet */
+    int faulted;              /* that frame was a fault for time (a callback's, or the frame's 8 ms), else only warned */
+    int64_t cpu_ns, wall_ns, host_ns, gc_ns, own_ns;
+    int64_t major_faults;     /* -1: not counted here */
+    int gcs, host_calls, ncalls;
+    struct { const char *name; int64_t ns; int calls; } calls[MODRT_SLOW_CALLS];
+} ModRtSlow;
+void modrt_slow_keep(ModRtSlow *out, const ModRtCost *cost, int64_t frame, int faulted);
 
 /* What the Mods tab and the dev overlay show of a running mod, published at each frame's end (modrt_frame_end) for the
    menu's thread (host/modapi/loader.c reads it under its lock) */
@@ -276,6 +288,7 @@ struct ModRt {
     int warnings_total, gcs_total;
     int64_t gc_last_ns;
     char last_cost[400];
+    ModRtSlow slow;         /* its last frame over the warning, as numbers (modrt_slow_keep) */
     int64_t inspect_frame;  /* the frame its inspect() snapshot was made in, and the snapshot (frozen), JS_UNDEFINED none */
     JSValue inspect_value;
 };
@@ -541,6 +554,7 @@ typedef struct {
     ModRt *rt;              /* its runtime while it runs, else NULL */
     int faults;             /* its faults since it last started, or before it stopped (kept by the row) */
     const char *last_fault, *last_cost;
+    const ModRtSlow *slow;  /* its last frame over the warning (frame 0: none), its runtime's or kept by the row */
 } ModRtInspectRow;
 /* Row k (the rows' order: the system mods first, then mods.json's): 1, 0 past the end */
 int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version_cap, char *note, size_t note_cap);

@@ -350,6 +350,80 @@ static int images_and_canvases(void) {
     return 0;
 }
 
+/* (6) a window's place and resizing, and the move, resize and pointer events */
+static int windows_and_pointers(void) {
+    ModRt *w = mod("w");
+    ModRt *run[1] = {w};
+    ModRt **was = modrt_running;
+    const int nwas = modrt_nrunning;
+    modrt_running = run, modrt_nrunning = 1;
+    CHECK(commit(w, "[[\"create\",1,\"Window\",{\"id\":\"insp\",\"x\":300,\"y\":40,\"resizable\":true,\"onMove\":true,"
+                    "\"onResize\":true,\"width\":900,\"height\":600}],[\"create\",2,\"Canvas\",{\"width\":400,\"height\":200,"
+                    "\"onPointer\":true}],[\"insert\",1,2,0],[\"mount\",1,\"window\",{\"id\":\"insp\"}],"
+                    "[\"create\",3,\"Window\",{\"id\":\"plain\"}],[\"mount\",3,\"window\",{\"id\":\"plain\"}]]"));
+    const MkwVkUiSnapshot *s = frame();
+    CHECK(s && s->version == 6 && surfaces(s, MKWVK_UI_SURFACE_WINDOW) == 2);
+    const MkwVkUiSurface *a = NULL, *b = NULL;
+    for (uint32_t i = 0; i < s->nsurfaces; i++)
+        if (s->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW) {
+            if (!strcmp(s->surfaces[i].key, "insp")) a = &s->surfaces[i];
+            else b = &s->surfaces[i];
+        }
+    CHECK(a && b && a->placed == (MKWVK_UI_PLACED_X | MKWVK_UI_PLACED_Y) && a->x == 300 && a->y == 40 && a->resizable);
+    CHECK(!b->placed && !b->resizable && b->x == 0 && b->y == 0);   /* (the renderer's cascade place) */
+    const MkwVkUiNode *root = &s->nodes[a->root], *cv = by_id(s, "w", 2);
+    CHECK((root->events & MKWVK_UI_WANT_MOVE) && (root->events & MKWVK_UI_WANT_RESIZE) && (cv->events & MKWVK_UI_WANT_POINTER));
+    CHECK(commit(w, "[[\"set\",1,{\"x\":null}]]"));   /* (one taken off: the other kept) */
+    s = frame();
+    for (uint32_t i = 0; i < s->nsurfaces; i++)
+        if (s->surfaces[i].key && !strcmp(s->surfaces[i].key, "insp")) CHECK(s->surfaces[i].placed == MKWVK_UI_PLACED_Y);
+    CHECK(refused(w, "[[\"set\",1,{\"x\":-5}]]"));
+    CHECK(refused(w, "[[\"set\",1,{\"x\":9000}]]"));
+    CHECK(refused(w, "[[\"set\",1,{\"resizable\":1}]]"));
+    CHECK(refused(w, "[[\"create\",9,\"Hud\",{\"x\":1}]]"));
+    CHECK(refused(w, "[[\"create\",9,\"Text\",{\"onPointer\":true}]]"));
+    CHECK(refused(w, "[[\"create\",9,\"Canvas\",{\"onMove\":true}]]"));
+
+    /* the events: a move as { x, y }, a resize as a size, a pointer as { x, y, kind }; only the last move of a frame per
+       Canvas, a down or up between keeping the move before it; a pointer of no kind of the four, or a pointer value on
+       another event, dropped */
+    ngot = 0, sink_calls = 0;
+    modrt_ui_set_event_sink(w, sink, NULL);
+    const uint32_t sw = serial_of(s, "w");
+    MkwVkUiEvent e;
+    memset(&e, 0, sizeof e);
+    e.mod = sw, e.node = 1, e.kind = MKWVK_UI_EVENT_MOVE, e.value_kind = MKWVK_UI_VALUE_POINT, e.a = 320, e.b = 60;
+    modui_host_post(&e);
+    e.kind = MKWVK_UI_EVENT_RESIZE, e.value_kind = MKWVK_UI_VALUE_SIZE, e.a = 1000, e.b = 700;
+    modui_host_post(&e);
+    const struct { const char *kind; double x; } ptrs[] = {{"move", 1}, {"move", 2}, {"down", 2}, {"move", 3}, {"move", 4},
+                                                           {"up", 4}, {"wave", 5}, {"leave", 6}};
+    for (size_t i = 0; i < sizeof ptrs / sizeof *ptrs; i++) {
+        e.node = 2, e.kind = MKWVK_UI_EVENT_POINTER, e.value_kind = MKWVK_UI_VALUE_POINTER, e.a = ptrs[i].x, e.b = 7;
+        e.text = ptrs[i].kind, e.text_len = (uint32_t)strlen(ptrs[i].kind);
+        modui_host_post(&e);
+    }
+    e.kind = MKWVK_UI_EVENT_PRESS;   /* (a pointer value on a press: not a pointer event, dropped) */
+    modui_host_post(&e);
+    e.text = NULL, e.text_len = 0;
+    modui_frame_begin();
+    CHECK(sink_calls == 1 && ngot == 7);
+    CHECK(got[0].kind == MKWVK_UI_EVENT_MOVE && got[0].value_kind == MKWVK_UI_VALUE_POINT && got[0].a == 320 && got[0].b == 60 &&
+          !strcmp(modui_event_name(got[0].kind), "move"));
+    CHECK(got[1].kind == MKWVK_UI_EVENT_RESIZE && got[1].a == 1000 && got[1].b == 700 && !strcmp(modui_event_name(got[1].kind), "resize"));
+    const char *want[] = {"move", "down", "move", "up", "leave"};
+    const double at[] = {2, 2, 4, 4, 6};
+    for (int i = 0; i < 5; i++)
+        CHECK(got[2 + i].kind == MKWVK_UI_EVENT_POINTER && got[2 + i].value_kind == MKWVK_UI_VALUE_POINTER &&
+              !strcmp(got_text[2 + i], want[i]) && got[2 + i].a == at[i] && got[2 + i].b == 7);
+    CHECK(!strcmp(modui_event_name(MKWVK_UI_EVENT_POINTER), "pointer"));
+    modui_mod_gone(w);
+    modrt_nrunning = 0;
+    frame();
+    modrt_running = was, modrt_nrunning = nwas;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) pngs = argv[1];
     /* ---- gate 5: nothing before the first commit ---- */
@@ -884,8 +958,9 @@ int main(int argc, char **argv) {
     }
 
     if (images_and_canvases()) return 1;
+    if (windows_and_pointers()) return 1;
 
     printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, World roots, events, the "
-           "snapshot's handoff, images, icons and canvases\n", faults);
+           "snapshot's handoff, images, icons and canvases, windows' places and pointers\n", faults);
     return 0;
 }

@@ -2192,16 +2192,17 @@ frame.on(() => {
     same: s === inspect(), ids: s.mods.map((m) => m.id + ":" + m.state + ":" + m.system), frame: s.frame,
     hist: p.history.length, heap: p.heapBytes > 0 && p.heapLimit === 64 * 1024 * 1024, subs: p.subscriptions,
     budget: s.budget.frameFaultMs, running: s.running, numbers: typeof p.frameMs === "number" && typeof p.averageMs === "number",
-    ui: p.ui.nodes, claims: p.claims.length }));
+    ui: p.ui.nodes, claims: p.claims.length, slow: p.lastSlow, none: s.mods[0].lastSlow }));
   log.info("logs " + JSON.stringify(logs("local/p").map((l) => l.level + ":" + l.text)));
   log.info("set " + setEnabled("local/p", false) + " restart " + restart("local/p"));
   try { logs("nobody/here"); } catch (e) { log.info("unknown " + e.name); }
 });
 """
-PLAYER_MAIN = r"""import { frame } from "longshot/game";
+PLAYER_MAIN = r"""import game, { frame } from "longshot/game";
 import log from "longshot/log";
 log.info("hello from p");
-frame.on(() => {});
+let k = 0;
+frame.on(() => { if (++k === 2) game.flags.get("spin:3"); });   // (one frame over the 2 ms warning: its lastSlow)
 """
 ASKS_MAIN = r"""import { inspect } from "longshot/mods";
 import log from "longshot/log";
@@ -2225,10 +2226,11 @@ def check_system(exe, tmp, c):
     insp = write_mod(game / "system_mods" / "insp", INSPECTOR_MAIN, {
         "id": "system/insp", "name": "Insp", "permissions": ["mods.inspect", "mods.control"],
         "system": {"enabled": "with-mods"}}, imports=False)
-    p = write_mod(tmp / "mods" / "local" / "p", PLAYER_MAIN, {"id": "local/p", "name": "P", "permissions": []}, imports=False)
+    p = write_mod(tmp / "mods" / "local" / "p", PLAYER_MAIN, {"id": "local/p", "name": "P", "permissions": ["state.read"]},
+                  imports=False)
     sha = tree_hash(insp)
     boot = ["systrust insp %s 1" % sha, "sysscan %s/ 1" % game, "found %s local/p 0" % p, "listed system/insp 1 - -",
-            'listed local/p 1 - []', "resolve %s" % cache, "start", "frames 7", "issystem system/insp", "issystem local/p"]
+            'listed local/p 1 - ["state.read"]', "resolve %s" % cache, "start", "frames 7", "issystem system/insp", "issystem local/p"]
     lines = drive(exe, boot + ["perm system/insp 0", "page system/insp"])
     all_ = "\n".join(lines)
     c.true("system: a trusted system mod is told to mods.c, on by its manifest", "sysadd system/insp 1 0" in lines, all_)
@@ -2244,6 +2246,14 @@ def check_system(exe, tmp, c):
     c.true("inspect(): from the C counters: frames in the ring, the heap, the subscriptions, the budget",
            got.get("hist", 0) >= 2 and got.get("heap") is True and got.get("subs", 0) >= 1 and got.get("budget") == 8 and
            got.get("running") == 2 and got.get("numbers") is True and got.get("ui") == 0, snap[0] if snap else all_)
+    slow = got.get("slow") or {}
+    calls = slow.get("calls") or [{}]
+    c.true("inspect(): lastSlow, the last frame over the warning as numbers: its CPU, the API's calls by name, the rest",
+           slow.get("cpuMs", 0) >= 2.5 and slow.get("wallMs", 0) >= slow.get("cpuMs", 0) * 0.9 and slow.get("faulted") is False
+           and calls[0].get("name") == "game.flags.get" and calls[0].get("count") == 1 and calls[0].get("ms", 0) >= 2.5
+           and slow.get("apiCalls", 0) >= 1 and "gcMs" in slow and "gcRuns" in slow and slow.get("ownMs", -1) >= 0
+           and ("pageFaults" in slow) and slow.get("frame", 0) > 0 and got.get("none", 0) is None,
+           snap[0] if snap else all_)
     logs = [l for l in mod_lines(lines, "system/insp") if l.startswith("logs ")]
     c.true("logs(): the mod's own lines", bool(logs) and "info:hello from p" in logs[0], all_)
     c.true("setEnabled(): through mods.c's switch (mods.json), restart() only for a stopped mod",

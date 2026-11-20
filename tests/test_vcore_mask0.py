@@ -8,7 +8,12 @@ are stubs, and the SRW locks are real. The checks are:
   multi-bit one, and a same-core mask change updates it without moving the thread;
 - a free and reallocation on another thread cannot land between the slot check and the
   store: the store holds the slot lock, so the free waits for it;
-- a raw nonzero mask with no bit inside the virtual cores stays pinned.
+- a raw nonzero mask with no bit inside the virtual cores stays pinned;
+- a take through hos_vcore_back takes the core vc_free_for would (a mask-0 thread's cached core while it is free) and
+  writes the cell, with HOS_VCORE_FAST off and on; with it on, a mask change that lands between the take's choice and
+  its take, and so sees no core held, is not lost: the take asks itself to move, and the next checkpoint moves it.
+
+The checks run with HOS_VCORE_FAST off (unset) and on (=1).
 
 python -I -B tests/test_vcore_mask0.py [--cxx clang++]
 """
@@ -22,6 +27,8 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+# (env_on, the switches' rule, before the code cut out of the source: gpu/vk/compat/longshot_env.h)
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 
 def block(source, marker):
@@ -112,8 +119,14 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return 
 @STRUCT@
 static HosThread *cur;
 @CORE@
+static void (*wrapper_hook)(void);   /* (once, at the next look at the wrapper: another thread's turn) */
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     (void)t;
+    if (wrapper_hook) {
+        void (*h)(void) = wrapper_hook;
+        wrapper_hook = 0;
+        h();
+    }
     if (!wrapper_valid) return 0;
     *out = (uint32_t)wrapper_mask;
     return 1;
@@ -228,6 +241,43 @@ int main(void) {
     vc_take(&t, 0);
     check(t.tls_slots[0] == 1, "the pinned thread's cell is its core + 1");
 
+    /* a take through hos_vcore_back: the core vc_free_for would choose (a mask-0 thread's cached one while it is free),
+       and the cell written; HOS_VCORE_FAST off and on */
+    const int fast = env_on("HOS_VCORE_FAST");
+    thread(&t, "take0", 16, 0), thread(&other, "holder", 16, 2);
+    wrapper_valid = 1, wrapper_mask = 0, alias_now = 0, core_tls_slot = 0;
+    t.tls_slots[0] = 2;   /* the guest cached core 1 */
+    vc_nq = 0;
+    memset(vc_owner, 0, sizeof vc_owner);
+    cur = &t;
+    hos_vcore_back();
+    check(t.vc_held == 2 && vc_owner[1] == &t && t.tls_slots[0] == 2, "a mask-0 thread takes the core it cached while it is free");
+    check(hos_vcore_away() == 1 && !vc_owner[1], "and gives it up for a block");
+    vc_owner[1] = &other;
+    hos_vcore_back();
+    check(t.vc_held == 1 && vc_owner[0] == &t && t.tls_slots[0] == 1,
+          "its cached core held by another thread: a free one, and the cell follows the core it holds");
+    hos_vcore_away();
+    vc_owner[1] = NULL;
+
+    /* HOS_VCORE_FAST: a mask change that lands after the take chose its core, and before it took it, sees no core held
+       (vc_note_mask_change asks nobody to move); the take reads the mask again after it and asks itself */
+    if (fast) {
+        static HosThread *M;
+        thread(&t, "remask", 16, 0);
+        t.tls_slots[0] = 1;   /* the guest cached core 0 */
+        M = &t;
+        wrapper_hook = [] { M->core_mask = 2; vc_note_mask_change(M); };   /* (in vc_pref_core: the choice) */
+        cur = &t;
+        hos_vcore_back();
+        check(!wrapper_hook && t.vc_held == 1 && t.vc_kick == 2 && t.ctx.poll == 1,
+              "a mask change between a take's choice and its take is not lost: the take asks itself to move");
+        hos_vcore_checkpoint();
+        check(t.vc_held == 2 && vc_owner[1] == &t && !vc_owner[0] && t.tls_slots[0] == 2,
+              "and its next checkpoint moves it to the core the new mask allows");
+        hos_vcore_away();
+    }
+
     if (!bad) puts("ok");
     return bad;
 }
@@ -253,12 +303,15 @@ def main():
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         flags = ["-pthread"] if os.name != "nt" else []
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, str(folder / "fixture.cpp"), "-o", str(exe)],
-                       check=True, timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("the virtual-core mask/TLS checks failed")
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, *flags, str(folder / "fixture.cpp"),
+                        "-o", str(exe)], check=True, timeout=120)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
+        for config in ({}, {"HOS_VCORE_FAST": "1"}):
+            mode = ", ".join(name + "=" + value for name, value in config.items()) or "the defaults"
+            result = subprocess.run([str(exe)], env=dict(env, **config), capture_output=True, text=True, timeout=30)
+            print(mode + ":", result.stdout, end="")
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit("the virtual-core mask/TLS checks failed with " + mode)
 
 
 if __name__ == "__main__":

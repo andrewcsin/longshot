@@ -46,8 +46,9 @@ struct HosThread {
     HANDLE wake;
     /* virtual cores (HOS_VCORES): the core held + 1 (0: none), the last one, a better waiter's request, queued, and
        whether it has run without one since an escape (vc_acquire; until its next block, hos_vcore_away, or the next
-       hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release) */
-    int vc_held, vc_last, vc_queued, vc_escaped, vc_starved;
+       hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release); vc_takes:
+       its takes without vc_lock not yet in the 5 s line's count (HOS_VCORE_FAST, vc_take_fast) */
+    int vc_held, vc_last, vc_queued, vc_escaped, vc_starved, vc_takes;
     volatile int vc_kick;
     int64_t vc_since;
     /* (longshot) a long wait's cause (HOS_VCORE_LOG_MS, vc_long_wait): when it took the core it holds and when a waiter asked
@@ -115,6 +116,7 @@ static void pin_by_core(HosThread *t) {
     (void)t;
 #endif
 }
+static void vc_exited(void);
 #if !defined(__EMSCRIPTEN__)
 static void vc_note_mask_change(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
@@ -124,7 +126,7 @@ void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {
     const uint64_t old_mask = t->core_mask;
     /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
        trampoline caches the entry core for it) */
-    t->core_mask = mask;
+    __atomic_store_n(&t->core_mask, mask, __ATOMIC_RELAXED);   /* (HOS_VCORE_FAST: a take without vc_lock reads it) */
     pin_by_core(t);
 #if !defined(__EMSCRIPTEN__)
     if (vc_mask_changed(old_mask, mask)) vc_note_mask_change(t);
@@ -1379,6 +1381,7 @@ HLE(_ZN2nn2os13DestroyThreadEPNS0_10ThreadTypeE) {
     HOS_TRACE_CALL("DestroyThread");
     HosThread *t = thread_arg(c, ARG(0));
     hos_thread_join(t);
+    vc_exited();   /* (nobody under vc_lock still reads the thread's record as a core's last holder: before it is freed) */
     hos_thread_destroy(t);
 }
 
@@ -1548,8 +1551,8 @@ static volatile LONG slot_used[HOS_TLS_SLOTS];
 static volatile int core_tls_slot = -1;
 /* vc_sync_tls writes the slot on the scheduler's thread; allocation and freeing run on the game's. A free clears the
    slot before it is published as reusable, and a write keeps the validated slot it checked, so neither a freed slot
-   nor a negative index is written. vc_lock is the outer lock (vc_sync_tls runs under it); nothing takes this one
-   while holding another. */
+   nor a negative index is written. vc_lock is the outer lock (vc_sync_tls runs under it, or alone in a take without it:
+   HOS_VCORE_FAST); nothing takes this one while holding another. */
 static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) {
     if (core_tls_slot < 0) return 1;
@@ -1827,6 +1830,42 @@ int hos_vcores_on(void) {
     }
     return on;
 }
+/* (longshot) HOS_VCORE_FAST=1 (an experiment, off: not measured yet). Off, every take and every release of a core is
+   under vc_lock, as below. On, neither takes the lock while no thread is queued for a core (vc_take_fast, vc_release).
+   What it is for: Kokiri Forest on 8 processors had 37,000 takes and 3,900 waits for a core a second, hos_cv_sleep
+   owning 6.8 % of a core, vc_acquire 1.5 % and vc_yield 0.8 % (profile figures, not a result of this switch). What holds
+   without the lock: vc_nq and the owner slots are read and written in one order all threads agree on (sequentially
+   consistent), and four rules do the rest.
+   - One holder a core: a slot goes from free to a thread only by a compare-and-swap (vc_take_if_free, vc_take_fast),
+     and back to free only by the thread in it (vc_release, vc_yield, vc_take_fast's way back).
+   - No waiter is left asleep beside a free core it may use: a waiter counts itself in vc_nq and then looks at the cores
+     again (vc_settle); a release frees the slot and then reads vc_nq. Whichever of the two comes second sees the other:
+     the release sees the waiter and takes vc_lock to give the core on, or the waiter sees the free core.
+   - The best waiter first: whoever finds a free core under the lock gives it to the best waiter allowed on it, itself
+     among them, never just to itself (vc_settle, vc_grant). A thread that takes a core without the lock reads vc_nq
+     before (threads queued: it goes the locked way) and again after: a waiter that came in between, to which a release
+     under the lock would have given the core, gets it from that thread (vc_take_fast).
+   - The core the mask allows (#327's rules): a take without the lock chooses as vc_free_for does (a mask-0 thread's
+     preferred core first) and writes the guest's TLS core cell after it (vc_sync_tls). A mask change stores the mask and
+     then, under vc_lock, reads whether the thread holds a core (vc_note_mask_change); the take stores vc_held and then
+     reads the mask again, a fence between in each. Whichever comes second sees the other: the change asks the holder to
+     move, or the take asks itself to (its kick, seen at its next checkpoint: vc_yield moves it).
+   A kick is still set under the lock, on a holder read there. The holder may give its core up at that moment: the kick
+   then stands on a thread that no longer holds that core, and costs one look at the queue at that thread's next
+   checkpoint (vc_yield). None is lost: a thread clears its kick before it takes a core without the lock, not after. A
+   thread's record is read under the lock as a core's holder, and a release no longer waits for the lock: vc_exited keeps
+   the record from being freed meanwhile. */
+static int vc_fast(void) {
+    static int on = -1;
+    if (on < 0) {
+        const int v = env_on("HOS_VCORE_FAST");
+        if (v) hos_log("vcores: takes and releases without vc_lock while nobody waits (HOS_VCORE_FAST)");
+        on = v;
+    }
+    return on;
+}
+/* the holder of core c, NULL when it is free (HOS_VCORE_FAST takes and frees the slots without vc_lock) */
+static HosThread *vc_holder(int c) { return __atomic_load_n(&vc_owner[c], __ATOMIC_SEQ_CST); }
 static int vc_cores(void) { return hos_cores() > 8 ? 8 : hos_cores(); }
 /* (a raw mask change outside the virtual cores is not a remask: 0x40 -> 0x80 on a 6-core host; the
    thread stays pinned as before) */
@@ -1865,37 +1904,42 @@ static int vc_better(HosThread *a, HosThread *b) {
     if (!a->vc_starved && a->priority != b->priority) return a->priority < b->priority;
     return a->vc_since < b->vc_since;
 }
-/* a free core t may run on (its last one, its ideal one, then the lowest), or -1; holding vc_lock */
+/* a free core t may run on (its last one, its ideal one, then the lowest), or -1; holding vc_lock, or t's own take
+   without it (HOS_VCORE_FAST: vc_take_fast, which then tries to take that core) */
 static int vc_free_for(HosThread *t) {
     const unsigned m = vc_allowed(t);
     if (t->core_mask == 0) {
         const int pref = vc_pref_core(t);
-        if (pref >= 0 && !vc_owner[pref]) return pref;
+        if (pref >= 0 && !vc_holder(pref)) return pref;
         for (int c = 0; c < vc_cores(); c++)
-            if (!vc_owner[c]) return c;
+            if (!vc_holder(c)) return c;
         return -1;
     }
-    if (t->vc_last > 0 && (m >> (t->vc_last - 1) & 1) && !vc_owner[t->vc_last - 1]) return t->vc_last - 1;
+    if (t->vc_last > 0 && (m >> (t->vc_last - 1) & 1) && !vc_holder(t->vc_last - 1)) return t->vc_last - 1;
     const int ideal = hos_thread_core(t);
-    if ((m >> ideal & 1) && !vc_owner[ideal]) return ideal;
+    if ((m >> ideal & 1) && !vc_holder(ideal)) return ideal;
     for (int c = 0; c < vc_cores(); c++)
-        if ((m >> c & 1) && !vc_owner[c]) return c;
+        if ((m >> c & 1) && !vc_holder(c)) return c;
     return -1;
 }
 /* the guest's TLS core cell follows the core the thread actually holds; a multi-bit mask has none */
 /* The cell is 8-byte aligned. At a take the target is blocked; a same-core mask change writes it from the
    SetThreadCoreMask thread while the target may read or write it: one checkpoint of disagreement is accepted,
-   and the next take rewrites it. */
-static void vc_sync_tls(HosThread *t, int c) {
+   and the next take rewrites it. held_only: written only while t still holds c (vc_note_mask_change, which read that it
+   did under vc_lock: with HOS_VCORE_FAST, t may have let c go and taken another core without the lock since; that take
+   stores vc_held before it writes the cell, and a release clears vc_held before it frees the slot) */
+static void vc_sync_tls_as(HosThread *t, int c, int held_only) {
     const uint32_t mask = vc_mask(t);
     uint32_t wm = 0;
     if (!hos_thread_wrapper_mask(t, &wm)) return;
     AcquireSRWLockExclusive(&tls_slot_lock);
     const int slot = core_tls_slot;   /* (validated, then held: a free clears it under this lock) */
-    if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now())
+    if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now() &&
+        (!held_only || __atomic_load_n(&t->vc_held, __ATOMIC_SEQ_CST) == c + 1))
         t->tls_slots[slot] = mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0;
     ReleaseSRWLockExclusive(&tls_slot_lock);
 }
+static void vc_sync_tls(HosThread *t, int c) { vc_sync_tls_as(t, c, 0); }
 
 /* The holder sees a request at its next checkpoint: its running context's poll (a fiber's while it runs one). */
 static void vc_wake_holder(HosThread *t) {
@@ -1907,9 +1951,13 @@ static void vc_wake_holder(HosThread *t) {
 static void vc_note_mask_change(HosThread *t) {
     if (!hos_vcores_on() || !t) return;
     AcquireSRWLockExclusive(&vc_lock);
+    /* (HOS_VCORE_FAST: the mask was stored before, vc_held is read after; vc_take_fast stores vc_held and then reads the
+       mask, a fence between in each: one of the two sees the other's store) */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     const uint32_t mask = vc_mask(t);
-    if (t->vc_held) {
-        const int c = t->vc_held - 1;
+    const int held = __atomic_load_n(&t->vc_held, __ATOMIC_SEQ_CST);
+    if (held) {
+        const int c = held - 1;
         int move;
         if (t->core_mask == 0) move = (c != vc_pref_core(t));
         else if (mask == 0) move = 0;   /* (nonzero but past the vcores: pinned as before) */
@@ -1919,39 +1967,54 @@ static void vc_note_mask_change(HosThread *t) {
             t->vc_kick_at = hos_now_ns();
             vc_wake_holder(t);
         } else {
-            vc_sync_tls(t, c);
+            vc_sync_tls_as(t, c, 1);
         }
     }
     ReleaseSRWLockExclusive(&vc_lock);
 }
+/* holding vc_lock; the slot is free, or the caller took it already (vc_take_if_free) */
 static void vc_take(HosThread *t, int c) {
-    vc_owner[c] = t;
-    t->vc_held = c + 1;
+    __atomic_store_n(&vc_owner[c], t, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_SEQ_CST);
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     t->vc_starved = 0;
     t->vc_held_at = hos_now_ns(), t->vc_kick_at = 0;
     vc_sync_tls(t, c);
 }
+/* t takes core c if it is still free: 1, or 0 when it is not; holding vc_lock. Without HOS_VCORE_FAST every taker holds
+   the lock and has just seen the core free, and this cannot fail; with it, a thread without the lock may have taken the
+   core since it was seen free (a compare-and-swap) */
+static int vc_take_if_free(HosThread *t, int c) {
+    HosThread *none = NULL;
+    if (vc_fast() && !__atomic_compare_exchange_n(&vc_owner[c], &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0;
+    vc_take(t, c);
+    return 1;
+}
 static void vc_dequeue(HosThread *t) {
     for (int i = 0; i < vc_nq; i++)
         if (vc_queue[i] == t) {
             const int last = vc_nq - 1;
             vc_queue[i] = vc_queue[last];
-            __atomic_store_n(&vc_nq, last, __ATOMIC_RELEASE);
+            __atomic_store_n(&vc_nq, last, __ATOMIC_SEQ_CST);
             break;
         }
     t->vc_queued = 0;
 }
 /* (HOS_CHAIN: a thread's wait for a core, and the grant that ends it; bit 63: never a guest address) */
 static uint64_t vc_chain_key(HosThread *t) { return 1ULL << 63 | (uint64_t)(uintptr_t)t; }
-/* core c is free: to the best waiter allowed on it; holding vc_lock */
-static void vc_grant(int c, HosThread *by) {
+/* core c is free: to the best waiter allowed on it; holding vc_lock. self: the caller, when it is queued itself (it needs
+   no wake-up: vc_settle). by: the thread that let the core go, for the long-wait line's cause (vc_long_wait; NULL: none).
+   With HOS_VCORE_FAST the take can fail: a thread without the lock took the core first. The waiter then stays queued, and
+   that thread, which reads vc_nq after its take, gives the core back to it (vc_take_fast) */
+static void vc_grant(int c, HosThread *self, HosThread *by) {
     HosThread *best = NULL;
     for (int i = 0; i < vc_nq; i++)
         if ((vc_allowed(vc_queue[i]) >> c & 1) && (!best || vc_better(vc_queue[i], best))) best = vc_queue[i];
     if (!best) return;
-    vc_st.boosts += best->vc_starved;
+    const int starved = best->vc_starved;   /* (vc_take clears it) */
+    if (!vc_take_if_free(best, c)) return;
+    vc_st.boosts += starved;
     vc_dequeue(best);
     if (by) {   /* (the long-wait line's cause: vc_long_wait) */
         const int64_t now = hos_now_ns();
@@ -1960,13 +2023,14 @@ static void vc_grant(int c, HosThread *by) {
         best->vc_by_held = by->vc_held_at ? now - by->vc_held_at : -1;
         best->vc_by_asked = by->vc_kick_at ? now - by->vc_kick_at : -1;
     }
-    vc_take(best, c);
+    if (best == self) return;
     HOS_CHAIN(HOS_CHAIN_SIGNAL, vc_chain_key(best));
     WakeConditionVariable(&best->vc_cv);
 }
 static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
+    /* (takes: those without the lock are added 64 at a time, vc_take_fast; one added at this moment may be lost) */
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
             "%lld starved grants, %lld escapes in %.0f s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
@@ -2011,7 +2075,7 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     int len = 0;
     for (int k = 0; k < vc_cores() && len < (int)sizeof who - 90; k++)
         if (m >> k & 1) {
-            HosThread *h = vc_owner[k];
+            HosThread *h = vc_holder(k);
             len += h && h != t ? snprintf(who + len, sizeof who - len, " core %d: %.40s (%d), %.1f ms%s;", k, h->name, h->priority,
                                           h->vc_held_at ? (now - h->vc_held_at) / 1e6 : 0.0, h->vc_kick ? ", asked" : "")
                  : snprintf(who + len, sizeof who - len, " core %d: %s;", k, h ? "it" : "-");
@@ -2023,6 +2087,71 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
+/* (HOS_VCORE_FAST) t waits for a core, holding vc_lock: each free core t may use goes to the best waiter allowed on it,
+   t or another, as a release under the lock gives it (a release without the lock frees the slot first and gives the core
+   on after: a free core with waiters is seen here). queued: t is in the queue (0: the queue was full, and t takes what
+   is free as before). A take that fails leaves the core held, so each round ends with one core less to look at; the
+   bound is for cores freed again meanwhile, whose releases give them on themselves */
+static void vc_settle(HosThread *t, int queued) {
+    int c;
+    for (int n = 0; n < 64 && !t->vc_held && (c = vc_free_for(t)) >= 0; n++) {
+        if (queued) vc_grant(c, t, NULL);
+        else if (vc_take_if_free(t, c)) vc_dequeue(t);
+    }
+}
+/* (HOS_VCORE_FAST) t, the calling thread, takes a free core without vc_lock while nobody is queued: 1 when it holds one.
+   The core is vc_free_for's (a mask-0 thread's preferred core first: #327); a compare-and-swap that loses to another
+   thread's take looks again, a few times, then t goes the locked way.
+   - The kick is cleared before the take: one set after it, by a waiter that saw t in the slot, stays.
+   - vc_nq is read again after the take. A waiter that queued between the two reads may be one a release under the lock
+     would have given this core (it queued while the core was held; the holder freed the slot, t took it, and the
+     holder's grant found it taken). Under the lock, t gives the core to the best waiter allowed on it and goes the
+     locked way itself, as a thread that came after that waiter. A waiter that queued after the take, and is given the
+     core all the same, is no worse off than by a yield of t's: t has run no guest code on the core.
+   - The mask is read again after vc_held is stored (vc_note_mask_change, its other half): changed since t chose, t asks
+     itself to move at its next checkpoint, as the change would have asked it.
+   - The guest's TLS core cell is written after the take (vc_sync_tls), before t runs guest code. */
+static int vc_take_fast(HosThread *t) {
+    if (__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) return 0;
+    if (t->vc_kick) __atomic_store_n(&t->vc_kick, 0, __ATOMIC_SEQ_CST);
+    const uint64_t mask = __atomic_load_n(&t->core_mask, __ATOMIC_RELAXED);
+    int c = -1;
+    for (int n = 0; n < 8 && c < 0; n++) {
+        const int k = vc_free_for(t);
+        HosThread *none = NULL;
+        if (k < 0) return 0;
+        if (__atomic_compare_exchange_n(&vc_owner[k], &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) c = k;
+    }
+    if (c < 0) return 0;
+    __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_SEQ_CST);
+    t->vc_last = c + 1;
+    t->vc_starved = 0;
+    t->vc_held_at = hos_now_ns(), t->vc_kick_at = 0;   /* (vc_long_wait: how long a holder has held its core) */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* (vc_held stored, then vc_nq and the mask read) */
+    if (__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) {
+        AcquireSRWLockExclusive(&vc_lock);
+        int wanted = 0;
+        for (int i = 0; i < vc_nq && !wanted; i++) wanted = vc_allowed(vc_queue[i]) >> c & 1;
+        if (wanted) {
+            __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+            vc_grant(c, NULL, NULL);
+        }
+        ReleaseSRWLockExclusive(&vc_lock);
+        if (wanted) return 0;
+    }
+    if (vc_mask_changed(mask, __atomic_load_n(&t->core_mask, __ATOMIC_RELAXED))) {
+        __atomic_store_n(&t->vc_kick, 2, __ATOMIC_SEQ_CST);
+        vc_wake_holder(t);
+    }
+    vc_sync_tls(t, c);
+    /* (the "vcores:" line's count, 64 takes at a time: not a write to a line all threads share at every take) */
+    if (++t->vc_takes >= 64) {
+        __atomic_fetch_add(&vc_st.takes, (int64_t)t->vc_takes, __ATOMIC_RELAXED);
+        t->vc_takes = 0;
+    }
+    return 1;
+}
 static void vc_acquire(HosThread *t) {
     static int64_t esc_better = -1, esc_eq, slice, starve;
     if (esc_better < 0) {
@@ -2031,46 +2160,60 @@ static void vc_acquire(HosThread *t) {
         slice = vc_env_ns("HOS_VCORE_SLICE_US", 2000);
         starve = vc_env_ns("HOS_VCORE_STARVE_US", 1000000);
     }
+    const int fast = vc_fast();
+    if (fast && vc_take_fast(t)) return;
     AcquireSRWLockExclusive(&vc_lock);
-    vc_st.takes++;
-    int c = vc_free_for(t);
+    __atomic_fetch_add(&vc_st.takes, (int64_t)1, __ATOMIC_RELAXED);
+    int c = fast ? -1 : vc_free_for(t);   /* (HOS_VCORE_FAST: queued first, then vc_settle: the best waiter's) */
     if (c >= 0) {
         vc_take(t, c);
         ReleaseSRWLockExclusive(&vc_lock);
         return;
     }
     const int64_t t0 = hos_now_ns();
-#ifdef TRACY_ENABLE
-    HT_WAIT(tz, "vcore wait");   /* (a guest thread ready to run, waiting for one of the game's cores) */
-#endif
-    HOS_CHAIN(HOS_CHAIN_WAIT, vc_chain_key(t));
     t->vc_since = t0;
     t->vc_by[0] = 0;
     int how = 1;   /* (vc_long_wait: 0 a grant, 1 found free, 2 an escape) */
     t->vc_queued = 1;
-    if (vc_nq < 1024) {
+    const int queued = vc_nq < 1024;
+    if (queued) {
         vc_queue[vc_nq] = t;
-        __atomic_store_n(&vc_nq, vc_nq + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&vc_nq, vc_nq + 1, __ATOMIC_SEQ_CST);   /* (before the cores are looked at again: vc_settle) */
     }
+    if (fast) {
+        vc_settle(t, queued);
+        if (t->vc_held) {   /* (a core at once: not a wait) */
+            ReleaseSRWLockExclusive(&vc_lock);
+            return;
+        }
+    }
+#ifdef TRACY_ENABLE
+    HT_WAIT(tz, "vcore wait");   /* (a guest thread ready to run, waiting for one of the game's cores) */
+#endif
+    HOS_CHAIN(HOS_CHAIN_WAIT, vc_chain_key(t));
     vc_st.waits++;
     for (;;) {
         /* the worst holder worse than t on a core t may use gives it up at its next checkpoint; after
            HOS_VCORE_SLICE_US (2000) of waiting, a holder as good as t does too (a time slice: Horizon would leave
            it running, but its threads never run two at once on one core, which the game's per-core data needs); once
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
-           request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
+           request at its next nn::os call or SVC, or at a loop header (the interrupt polls). The holders are read once each:
+           with HOS_VCORE_FAST a slot can change under the lock, and a thread read here cannot be freed before the lock is
+           let go (vc_exited) */
         const unsigned m = vc_allowed(t);
         HosThread *worst = NULL;
         for (int k = 0; k < vc_cores(); k++) {
-            HosThread *h = vc_owner[k];
+            HosThread *h = vc_holder(k);
             if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
         }
         if (!worst && hos_now_ns() - t0 > slice)
-            for (int k = 0; k < vc_cores() && !worst; k++)
-                if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
+            for (int k = 0; k < vc_cores() && !worst; k++) {
+                HosThread *h = vc_holder(k);
+                if ((m >> k & 1) && h && h->priority == t->priority) worst = h;
+            }
         if (!worst && t->vc_starved)
             for (int k = 0; k < vc_cores(); k++) {
-                HosThread *h = vc_owner[k];
+                HosThread *h = vc_holder(k);
                 if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
             }
         if (worst) {
@@ -2086,7 +2229,10 @@ static void vc_acquire(HosThread *t) {
             how = 0;
             break;
         }
-        if ((c = vc_free_for(t)) >= 0) {
+        if (fast) {
+            vc_settle(t, queued);
+            if (t->vc_held) break;
+        } else if ((c = vc_free_for(t)) >= 0) {
             vc_dequeue(t);
             vc_take(t, c);
             break;
@@ -2105,10 +2251,11 @@ static void vc_acquire(HosThread *t) {
                 char who[256] = "";
                 int len = 0;
                 for (int k = 0; k < vc_cores() && len < 200; k++)
-                    if (m >> k & 1)
-                        len += snprintf(who + len, sizeof who - len, " core %d: %s (%d)%s;", k,
-                                        vc_owner[k] ? vc_owner[k]->name : "-", vc_owner[k] ? vc_owner[k]->priority : 0,
-                                        vc_owner[k] && vc_owner[k]->vc_kick ? " asked" : "");
+                    if (m >> k & 1) {
+                        HosThread *h = vc_holder(k);
+                        len += snprintf(who + len, sizeof who - len, " core %d: %s (%d)%s;", k, h ? h->name : "-",
+                                        h ? h->priority : 0, h && h->vc_kick ? " asked" : "");
+                    }
                 hos_log("vcores: %s (priority %d) ran without a core after %.1f ms:%s", t->name, t->priority, waited / 1e6, who);
             }
             break;
@@ -2128,15 +2275,31 @@ static void vc_acquire(HosThread *t) {
     vc_stats_locked(hos_now_ns());
     ReleaseSRWLockExclusive(&vc_lock);
 }
+/* t gives its core up, to the best waiter allowed on it; holding vc_lock */
 static void vc_release_locked(HosThread *t) {
     const int c = t->vc_held - 1;
-    vc_owner[c] = NULL;
-    t->vc_held = 0;
+    __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
-    vc_grant(c, t);
+    __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+    vc_grant(c, NULL, t);
 }
 static void vc_release(HosThread *t) {
     if (!t->vc_held) return;
+    if (vc_fast()) {
+        /* (HOS_VCORE_FAST) the slot freed, then vc_nq read: nobody queued, nobody to give the core to, and a thread that
+           queues from here on sees the slot free (vc_settle). Somebody queued: under the lock, to the best waiter allowed
+           on it, unless the core is taken again already (by a waiter's vc_settle, or by a thread without the lock, which
+           then gives it on itself: vc_take_fast). vc_held is cleared before the slot (vc_sync_tls_as) */
+        const int c = t->vc_held - 1;
+        __atomic_store_n(&t->vc_held, 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) return;
+        AcquireSRWLockExclusive(&vc_lock);
+        if (!vc_holder(c)) vc_grant(c, NULL, t);
+        ReleaseSRWLockExclusive(&vc_lock);
+        return;
+    }
     AcquireSRWLockExclusive(&vc_lock);
     vc_release_locked(t);
     ReleaseSRWLockExclusive(&vc_lock);
@@ -2199,6 +2362,16 @@ void hos_vcore_back(void) {
     if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
     if (!t->vc_held) vc_acquire(t);
 }
+/* (HOS_VCORE_FAST) A release no longer waits for vc_lock, so a thread can give its last core up, end and be destroyed
+   while another thread, under the lock, still reads its record as that core's holder (the kick's scan, the escape's and
+   the long wait's logs in vc_acquire). DestroyThread takes the lock once, after the thread has ended and before its
+   record is freed: a holder read under the lock was read before its release, so in a lock section that began before this
+   one, and that section is over when this one begins */
+static void vc_exited(void) {
+    if (!hos_vcores_on() || !vc_fast()) return;
+    AcquireSRWLockExclusive(&vc_lock);
+    ReleaseSRWLockExclusive(&vc_lock);
+}
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
    mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
    read or write the thread's guest context (Ctx) or run guest code: what it would see there may be older than the loop. A
@@ -2235,6 +2408,7 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
+static void vc_exited(void) {}
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {

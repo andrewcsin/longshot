@@ -13,6 +13,11 @@ it goes before every other waiter at the next release of its core and asks the h
 holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_STARVE_US=0 (the old rule) escapes after
 2 s in both cases. Before the starved time nothing changes: the better waiter still gets the core first.
 
+All of it runs with HOS_VCORE_FAST off (unset) and on (=1). Then: a take and a release with nobody queued take no
+vc_lock when on and one each when off; a release, a better thread's kick and a yield hand a core to the right waiter
+either way (the other thread's turn comes while the waiter sleeps: a hook in the sleep); vc_lock is never taken twice,
+a wait for a core sleeps with it held, and a core's slot names a thread that holds that core.
+
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
 import argparse
@@ -55,32 +60,57 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
 #define HOS_TLS_SLOTS 64
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
+static int bad;
+static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
+static void *vc_lock_at;   /* (vc_lock, set in main: the lock the checks are about) */
+static int vc_locked;
 static int64_t now_ns = 1000000000;
 static int64_t hos_now_ns(void) { return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-static int escapes_logged, hos_fps_timing;
+static int escapes_logged;
 static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
 static int sleeps;
-static void (*on_sleep)(void);   /* (what the other threads do during one look: only the test sets it) */
-/* (no other thread runs here, except what on_sleep does: a wait for a core lets the clock go on, 1 ms a look, as the real one
+/* (on_sleep: what the other threads do during each look of a wait for a core: only the test sets it. sleep_hook: another
+   thread's turn, once, while a thread sleeps waiting for a core) */
+static void (*on_sleep)(void), (*sleep_hook)(void);
+/* (no other thread runs here but in the hooks: a wait for a core lets the clock go on, 1 ms a look, as the real one
    times out) */
 static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
-    (void)cv, (void)lk, (void)f;
+    (void)cv, (void)f;
     now_ns += (int64_t)(ms ? ms : 1) * 1000000;
     sleeps++;
-    if (on_sleep) on_sleep();
+    if (lk == vc_lock_at) {
+        check(vc_locked, "a wait for a core sleeps with vc_lock held (the sleep lets it go)");
+        vc_locked = 0;   /* (the other threads' turns, the lock let go as the sleep does) */
+        if (sleep_hook) {
+            void (*h)(void) = sleep_hook;
+            sleep_hook = 0;
+            h();
+        }
+        if (on_sleep) on_sleep();
+        vc_locked = 1;
+    }
     return 1;
 }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
-static unsigned locks;
-static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; ++locks; }
-static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }
+static unsigned locks;   /* (vc_lock's takes) */
+static void AcquireSRWLockExclusive(PSRWLOCK l) {
+    if (l != vc_lock_at) return;
+    check(!vc_locked, "vc_lock is not taken twice");
+    vc_locked = 1;
+    ++locks;
+}
+static void ReleaseSRWLockExclusive(PSRWLOCK l) {
+    if (l != vc_lock_at) return;
+    check(vc_locked, "vc_lock is let go by a thread that holds it");
+    vc_locked = 0;
+}
 @STRUCT@
 static HosThread *cur;
 @CORE@
@@ -89,8 +119,20 @@ static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) { return 1; }
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) { (void)t; (void)out; return 0; }
 @VCORES@
-static int bad;
-static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
+static HosThread *hook_thread;   /* (the thread whose turn a hook is) */
+static void gives_up(void) {
+    HosThread *me = cur;
+    cur = hook_thread;
+    if (hook_thread->vc_held) hos_vcore_away();
+    cur = me;
+}
+static void owners_ok(const char *where) {
+    for (int c = 0; c < 2; c++)
+        if (vc_holder(c) && vc_holder(c)->vc_held != c + 1) {
+            printf("FAIL: after %s, core %d's slot names a thread that does not hold it\n", where, c);
+            bad = 1;
+        }
+}
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
     memset(t, 0, sizeof *t);
     snprintf(t->name, sizeof t->name, "%s", name);
@@ -168,6 +210,8 @@ static void starvation(int off) {
     on_sleep = NULL;
 }
 int main(int argc, char **argv) {
+    (void)argv;
+    vc_lock_at = &vc_lock;
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
         if (!bad) puts("ok");
@@ -237,6 +281,83 @@ int main(int argc, char **argv) {
     thread(&u, "never-held", 16, 3);   /* a thread that holds no core and never escaped: nothing to take after a block */
     cur = &u;
     check(hos_vcore_away() == 0, "a thread that never escaped and holds no core takes none after a block");
+    owners_ok("the escapes");
+
+    /* ---- HOS_VCORE_FAST, as this run's environment has it */
+    const int fast = env_on("HOS_VCORE_FAST");
+    check(vc_fast() == fast, "HOS_VCORE_FAST is read as the environment has it");
+    static HosThread *H, *T, *U;   /* (the hooks' threads: a lambda that is a plain function captures nothing) */
+
+    /* nobody queued: a take and a release */
+    thread(&h0, "holder0", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    check(vc_nq == 0, "nobody is queued after the escapes");
+    cur = &h0;
+    unsigned l0 = locks;
+    hos_vcore_back();
+    check(h0.vc_held == 1 && vc_holder(0) == &h0, "a thread takes its free core");
+    check(hos_vcore_away() == 1 && !h0.vc_held && !vc_holder(0), "and gives it up for a block");
+    check(locks - l0 == (fast ? 0u : 2u), "HOS_VCORE_FAST: a take and a release with nobody queued take no vc_lock (off: one each)");
+    hos_vcore_back();
+    h0.vc_kick = 1;
+    hos_vcore_checkpoint();
+    check(!h0.vc_kick && h0.vc_held == 1, "a kick with nobody queued is cleared at the checkpoint, and the core kept");
+    check(hos_vcore_away() == 1, "a holder gives its core up");
+    h0.vc_kick = 2;   /* (a kick set on a thread that has just let its core go: cleared at its next take) */
+    hos_vcore_back();
+    check(h0.vc_held == 1 && !h0.vc_kick, "a stale kick is cleared at the next take");
+
+    /* a waiter and a release: the core goes to the waiter, asleep by then */
+    thread(&t, "waiter", 16, 1);
+    hook_thread = &h0, sleep_hook = gives_up;
+    int s0 = sleeps, e0 = escapes_logged;
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && vc_holder(0) == &t && !h0.vc_held, "a holder's release gives its core to the thread waiting for it");
+    check(sleeps == s0 + 1 && escapes_logged == e0 && vc_nq == 0, "at the waiter's first sleep: no escape, nobody left queued");
+    owners_ok("a release to a waiter");
+
+    /* two waiters for one core: the better one asks the worse holder at once and is given the core first */
+    thread(&h0, "holder0", 16, 1), thread(&t, "waiter", 16, 1), thread(&u, "better", 10, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    cur = &h0; hos_vcore_back();
+    H = &h0, T = &t, U = &u;
+    sleep_hook = [] {       /* (while the waiter sleeps: the better thread comes, and waits too) */
+        sleep_hook = [] {   /* (while that one sleeps: the holder blocks) */
+            check(H->vc_kick == 1 && H->ctx.poll == 1, "a better waiter asks the worse holder for the core at once");
+            cur = H; hos_vcore_away();
+        };
+        cur = U; hos_vcore_back();
+        check(U->vc_held == 1 && !T->vc_held && vc_holder(0) == U, "a freed core goes to the better of two waiters");
+        cur = U; hos_vcore_away();   /* (the better one blocks in its turn) */
+        cur = T;
+    };
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && vc_holder(0) == &t && !u.vc_held && vc_nq == 0, "and then to the other one");
+    owners_ok("two waiters");
+
+    /* a yield with a waiter as good: the core goes to it, and the thread that yielded takes the other core it may use */
+    thread(&h0, "holder0", 16, 3), thread(&t, "waiter", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    cur = &h0; hos_vcore_back();
+    check(h0.vc_held == 1, "the thread that will yield is on core 0");
+    static unsigned yield_locks;
+    H = &h0;
+    sleep_hook = [] {
+        HosThread *me = cur;
+        cur = H;
+        const unsigned l = locks;
+        hos_vcore_yield();
+        yield_locks = locks - l;
+        cur = me;
+    };
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && vc_holder(0) == &t, "a yield gives the core to a waiter as good");
+    check(h0.vc_held == 2 && vc_holder(1) == &h0 && vc_nq == 0, "and the thread that yielded goes on on its other core");
+    check(yield_locks == 1u + (fast ? 0u : 1u),
+          "a yield hands its core on in one vc_lock section; HOS_VCORE_FAST off: one more for the take");
+    owners_ok("a yield to a waiter");
+    cur = &h0; hos_vcore_away();
+    cur = &t; hos_vcore_away();
     starvation(0);
     if (!bad) puts("ok");
     return bad;
@@ -264,15 +385,20 @@ def main():
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
-                             env={**os.environ, "HOS_VCORE_STARVE_US": "0"})
-        print(old.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("a starved thread escapes, or an escaped thread does not take a core again (issues 262, 1929)")
-        if old.returncode or "ok" not in old.stdout:
-            raise SystemExit("with HOS_VCORE_STARVE_US=0 the fixture no longer shows the old escape (issue 262)")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
+        for config in ({}, {"HOS_VCORE_FAST": "1"}):   # (the switch off, its default, and on)
+            mode = ", ".join(name + "=" + value for name, value in config.items()) or "the defaults"
+            result = subprocess.run([str(exe)], env=dict(env, **config), capture_output=True, text=True, timeout=30)
+            print(mode + ":", result.stdout, end="")
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit("FAIL with %s: a starved thread escapes, an escaped thread does not take a core again (issues "
+                                 "262, 1929), or a core is not taken, released or handed on as HOS_VCORE_FAST has it" % mode)
+            old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
+                                 env=dict(env, HOS_VCORE_STARVE_US="0", **config))
+            print(mode + ", HOS_VCORE_STARVE_US=0:", old.stdout, end="")
+            if old.returncode or "ok" not in old.stdout:
+                raise SystemExit("FAIL with %s: with HOS_VCORE_STARVE_US=0 the fixture no longer shows the old escape (issue 262)"
+                                 % mode)
 
 
 if __name__ == "__main__":

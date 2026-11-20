@@ -25,7 +25,7 @@ Longshot's checks.
   (step 2):
 
   ```sh
-  mise use node@24
+  mise use node@26
   ```
 
   That writes a `mise.toml` beside `mod.json` pinning the mod's Node, and mise puts that Node on the PATH whenever you
@@ -60,7 +60,7 @@ my-mods/
   Longshot/                 the checkout
   first-mod/
     mod.json                the manifest (step 3)
-    mise.toml               the mod's Node (mise use node@24)
+    mise.toml               the mod's Node (mise use node@26)
     package.json
     tsconfig.json
     src/
@@ -122,7 +122,7 @@ and TSX for the HUD of step 7. `tsc` only checks the types (`noEmit`); `longshot
 Then, in `first-mod/`:
 
 ```sh
-mise use node@24     # once: the mod's mise.toml (or skip it, with a Node 22 or later of your own)
+mise use node@26     # once: the mod's mise.toml (or skip it, with a Node 22 or later of your own)
 npm install
 ```
 

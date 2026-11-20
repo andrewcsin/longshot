@@ -45,7 +45,7 @@ first, so a test runs what the game would. (A mod can also be [plain JavaScript]
 all.)
 
 The tools run on Node 22 or later. [mise](https://mise.jdx.dev) is the easy way to have it: install mise, then in the
-mod's folder `mise use node@24` (an LTS line), which writes a `mise.toml` mise reads whenever you are there. Any Node 22
+mod's folder `mise use node@26` (the current LTS line), which writes a `mise.toml` mise reads whenever you are there. Any Node 22
 or later on the PATH works too. TypeScript does not come through mise but through npm, pinned in each mod's
 `package.json`: a mod's `dist/` is what its exact TypeScript version builds.
 
@@ -54,7 +54,7 @@ or later on the PATH works too. TypeScript does not come through mise but throug
 ```
 heart-log/
   mod.json            the manifest; its "entry" is the built file, dist/main.js
-  mise.toml           the Node the tools run on (mise use node@24; optional)
+  mise.toml           the Node the tools run on (mise use node@26; optional)
   package.json        typescript (7.0.2), @longshot/api and @longshot/mod-tools as devDependencies
   tsconfig.json       the settings below
   src/

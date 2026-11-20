@@ -522,7 +522,8 @@ def main():
                                       [("churn", "sets"), ("fiber", "sets")])
         for mode, value in runs:
             env = dict(os.environ)
-            for name in ("HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS", "HOS_SYNC_TABLE_LOCK"):
+            for name in ("HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS", "HOS_SYNC_TABLE_LOCK",
+                         "HOS_MUTEX_GUEST_ID"):
                 env.pop(name, None)   # (each read by the cut code: a developer's own value would change what runs)
             if value == "off":   # (no cache: HOS_NO_OBJ_CACHE=1, the table's unlocked path)
                 env["HOS_NO_OBJ_CACHE"] = "1"

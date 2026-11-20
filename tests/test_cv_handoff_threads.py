@@ -259,6 +259,10 @@ static Obj *obj_nockpt(uint64_t key, int kind) {   /* (the lookup) */
 }
 static int obj_cache_due;
 static void obj_cache_flush(void) {}
+/* (HOS_MUTEX_GUEST_ID at its default, 2: obj_at takes obj_by_word, here the fixture's lookup; the guest word is
+   test_obj_guest_id.py's) */
+static int mutex_guest_id(void) { return 2; }
+static Obj *obj_by_word(uint64_t key, int kind, int mode) { (void)mode; return obj_nockpt(key, kind); }
 @OBJ@
 static void spin_until_free(Obj *o) { (void)o; }
 @TOMB@
@@ -1115,8 +1119,10 @@ def main():
                "UnlockMutex letting go as hos_self(), not the context's thread, passes", "ctx")
         broken("kick-of-self", "@HOS_H@", "(const char *)c->thread", "(const char *)((void)c, hos_self())", "ckpts() == calls",
                "hos_vcore_checkpoint_at testing hos_self()'s kick, not the context's thread's, passes", "ctx")
-        broken("kick-after-lookup", "@OBJ@", "    hos_vcore_checkpoint_at(c);\n    Obj *o = obj_nockpt(key, kind);\n",
-               "    Obj *o = obj_nockpt(key, kind);\n    hos_vcore_checkpoint_at(c);\n", "ckpt_seq < lookup_seq",
+        look_at = ("    const int g = mutex_guest_id();\n"
+                   "    Obj *o = g ? obj_by_word(key, kind, g) : obj_nockpt(key, kind);\n")
+        broken("kick-after-lookup", "@OBJ@", "    hos_vcore_checkpoint_at(c);\n" + look_at,
+               look_at + "    hos_vcore_checkpoint_at(c);\n", "ckpt_seq < lookup_seq",
                "obj_at looking the object up before its checkpoint passes", "ctx")
 
 

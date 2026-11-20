@@ -8,6 +8,7 @@ anew, textures destroyed and submissions pass: the views, the stubs called and t
 python -I -B tests/test_flat_map.py --cxx clang++
 """
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -20,8 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
 STUBS = r'''
+#include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -58,6 +62,9 @@ uint64_t texture_destroy_generation() { return destroy_gen; }
 uint32_t texture_epoch() { return epoch; }
 bool env_on(const char*) { return false; }
 void logf(const char*, ...) {}
+bool env_value_off(const char* e) { return e && (!*e || !std::strcmp(e, "0") || !std::strcmp(e, "off")); }
+bool env_on_or(const char* n, int d) { const char* e = std::getenv(n); return e ? !env_value_off(e) : d != 0; }
+#define TLS_OBJECT(name, ...) inline __VA_ARGS__& name() { static __VA_ARGS__ v; return v; }
 bool texture_touch_quick(Texture* t, bool sampling) {
     note("touch_quick", (uint64_t)t->id, sampling);
     return (t->id + epoch) % 3 != 0;
@@ -241,7 +248,9 @@ def harness():
     tls = re.search(r"TLS_OBJECT\(handle_hits, (.+)\)\s*$", hits, re.M)
     if not tls:
         raise SystemExit("handle_hits is no longer a TLS_OBJECT: update this check")
-    hits = hits[:tls.start()] + "inline %s& handle_hits() { static %s m; return m; }\n" % (tls.group(1), tls.group(1))
+    # (and what follows it, the flat table of RX_VK_TEX_HIT_FLAT: compiled too, the run below takes the map's branch, =0)
+    hits = hits[:tls.start()] + "inline %s& handle_hits() { static %s m; return m; }\n" % (tls.group(1), tls.group(1)) + \
+        hits[tls.end():]
     view_of = cut(draw, "VkImageView texture_view_of(", "/// A uniform buffer's descriptor range")
     for name, text in (("vk_draw.cpp", draw), ("vk_shader.cpp", shader)):
         if '#include "flat_map.h"' not in text:
@@ -274,7 +283,10 @@ def main():
                                 "-I", str(VK), str(src), "-o", str(exe)], text=True, capture_output=True)
         if build.returncode:
             raise SystemExit(build.stderr[-4000:])
-        run = subprocess.run([str(exe)], text=True, capture_output=True, timeout=120)
+        # (RX_VK_TEX_HIT_FLAT=0: texture_view_of's map branch, the one the two maps are compared through; the flat table
+        # is tests/test_tex_hit_flat.py's)
+        run = subprocess.run([str(exe)], text=True, capture_output=True, timeout=120,
+                             env=dict(os.environ, RX_VK_TEX_HIT_FLAT="0"))
         if run.returncode or run.stdout.strip() != "same":
             raise SystemExit(run.stderr or run.stdout or f"exit {run.returncode}")
     print("PASS: FlatMap answers as std::unordered_map did, and texture_view_of does the same over either")

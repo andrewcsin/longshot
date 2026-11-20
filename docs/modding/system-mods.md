@@ -121,23 +121,31 @@ are copied as they are written, at most 100 a second per mod.
 
 `system/mod-inspector` is on whenever the player has a mod. Its key opens its window: **F8** until the player binds
 another in its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives plain F8 up
-and keeps Shift+F8, its reload of every folder mod).
-The window lists every mod:
+and keeps Shift+F8, its reload of every folder mod). The window opens without the focus, so the game keeps its input
+and F8 closes it again; a click on it gives it the keyboard and the controller (the arrows or the D-pad move between
+its controls, Enter or A presses, Esc or B closes it). Its header says the mods' time this frame and over a second, and
+has **Pause**, which holds the numbers still to read a spike, and **Size** (Compact, Normal, Large). It has four tabs:
 
-- its state: running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded;
-- its script's time this frame, a bar of the budget it used, its faults;
-- for the selected mod: a graph of its last frames (red past the 2 ms warning), this frame, over a second and the most,
-  heap and collector, subscriptions, UI nodes and ops, the claims it holds (`camera`, `input.pad`), its faults and
-  warnings with the last fault and where its time went;
-- its last log lines;
-- **Restart** for a mod stopped by its faults, **Turn off** or **Turn on**, and **Reload** in dev mode.
+| Tab | Shows |
+|---|---|
+| **Overview** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first); again turns the order round; again is the load order. Choosing a row opens its Mod tab |
+| **Mod** | one mod (its picker moves to another): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its numbers (this frame, over a second, the most, the budget used, heap, collector, subscriptions, UI nodes and ops, faults, frames over the warning, claims, its switch); its native code's time (a native mod); its last fault, and where the time of its last fault for time went as bars (the costliest API call by name, the API's other calls, the collector, its own JavaScript; CPU, wall clock and major page faults); its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
+| **Log** | every mod's last lines together by frame (the newest 200; each mod keeps its last 50), with **Mod** and **Show** filters |
+| **Frame** | every mod's last 120 frames stacked, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; **Frames ago** marks a frame, and each mod's time in it is listed |
+
+The window remembers its tab, size, sort, the mod shown and the filters, in its own `storage.global` (the key `view`).
+The window's place is the game's (windows open in a cascade from the middle): a mod cannot move it.
 
 Its setting **Corner line** shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
-With the window closed it costs next to nothing: it is unmounted, and only its key's action runs. While it is open it
-reads `inspect()` four times a second. The corner line reads it twice a second. Its source is
-[`modapi/system/mod-inspector/main.js`](../../modapi/system/mod-inspector/main.js), plain JavaScript, and its tests
-are in `test/`, against the fake game.
+**What it costs.** With the window closed it costs next to nothing: it is unmounted, nothing of it is fetched or sent,
+and only its key's action runs. While it is open it reads `inspect()` four times a second (the corner line twice a
+second), and `logs()` only for the tab that shows them; only the tab shown has its content. The graphs are draw lists
+made from the snapshot's history at each read, a command a frame and a mod at most (some 130 for the Mod tab's, under
+860 for the Frame tab's seven series), sent only when they changed. Sizes are virtual px of the 1920x1080 screen, scaled
+to the picture, so the window takes the same share of a 4K screen and reads the same. Its source is
+[`modapi/system/mod-inspector/main.js`](../../modapi/system/mod-inspector/main.js), plain JavaScript, and its tests are
+in `test/`, against the fake game.
 
 ## Making a system mod
 
@@ -145,7 +153,8 @@ are in `test/`, against the fake game.
    and `test/`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`, `package-lock.json`,
    `tsconfig.json` and names starting with `.`. A TypeScript one ships its built files.
 2. Test it with `longshot-mod test` in its folder. The fake game trusts a mod as a system mod by its folder
-   (`modapi/system/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`).
+   (`modapi/system/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
+   and a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`).
    It records what `mods.control` asked (`game.controls`) without switching anything.
    `tests/test_modapi_schema.py` runs every system mod's tests with the examples'.
 3. Run `python -I modapi/generate.py`. Every change to a system mod's files changes its hash in

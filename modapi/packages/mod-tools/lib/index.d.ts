@@ -667,6 +667,8 @@ export declare class FakeGame {
     frameMs?: number; averageMs?: number; maxMs?: number; history?: number[]; warnings?: number; faults?: number;
     heapBytes?: number; gcMs?: number; gcRuns?: number; subscriptions?: number; ui?: { nodes?: number; ops?: number };
     claims?: string[]; lastFault?: string; lastBreakdown?: string;
+    /** A stand-in's (fakeMod's) log, what logs(id) gives: a mod the test runs has its own */
+    logs?: { frame: number; level: "error" | "warn" | "info" | "debug"; text: string }[];
     /** A native mod's time (inspect()'s `native`; unset: null, no native code) */
     native?: { frameMs?: number; averageMs?: number; maxMs?: number; sitesMs?: number; siteCalls?: number; totalMs?: number;
       on?: boolean };

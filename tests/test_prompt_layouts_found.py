@@ -1,9 +1,11 @@
 """Game-free: where the button prompts find the game's layouts (host/prompts.c find_layouts), for a change while it runs. The
 layouts are served before the textures, so the search can run while the game is still unpacking them: their header is there
-before the rest. A copy is taken once it is unpacked whole (the file's last bytes there): the one with the most runs served,
-at once, also when the game changed some of them since; one with the header alone is not, while tries remain (looked at
-again in 2 s), also with no run served at all (the Switch face, the default controls); once the tries are out, the closest
-copy with the header, with the runs still there. Before, the first copy with the header was taken and every run served
+before the rest. A copy is taken once it is unpacked whole (the file's last bytes there) at two looks in a row (the game
+makes its offsets pointers once it has unpacked them): the one with the most runs served, the runs as the second look finds
+them, also when the game changed some of them since; one with the header alone is not, while tries remain (looked at again
+in 2 s), also with no run served at all (the Switch face, the default controls), nor one whose last bytes tell nothing with
+no run served; once the tries are out, the copy with the header with the most runs served, with the runs still there. Once
+found it is not searched again (the runs served let go) when the game lets the layouts go. Before, the first copy with the header was taken and every run served
 dropped: a new face or new controls changed the Talk ring and the ocarina hint only at the next start.
 
 python -I -B tests/test_prompt_layouts_found.py [--cc gcc]
@@ -107,9 +109,16 @@ int main(void) {
     CHECK(lay.base == 0);
     copy(EARLY, 1, 3);
     tick();
+    CHECK(lay.base == 0);   /* (unpacked just now, maybe: at the next look) */
+    tick();
     CHECK(lay.base == EARLY);
     CHECK(lay.nranges == 3);
     CHECK(lay.lo == EARLY && lay.hi == EARLY + N);
+    /* found: the runs served let go, and not searched again when live_layouts lets the layouts go */
+    CHECK(lay_n == 0 && lay_start.runs == NULL && lay_start.n == 0);
+    lay.base = 0;
+    tick();
+    CHECK(lay.base == 0);
     printf("ok\n");
     return 0;
 }
@@ -122,6 +131,7 @@ int main(void) {
     serve(3);
     copy(EARLY, 0, 3);
     copy(LATE, 1, 3);
+    tick();
     tick();
     CHECK(lay.base == LATE);
     CHECK(lay.nranges == 3);
@@ -137,6 +147,7 @@ int main(void) {
     serve(3);
     copy(EARLY, 1, 3);
     window[EARLY + 300] = 0x11;
+    tick();
     tick();
     CHECK(lay.base == EARLY);
     CHECK(lay.nranges == 2);
@@ -155,6 +166,7 @@ int main(void) {
     tick();
     CHECK(lay.base == 0);
     copy(EARLY, 1, 0);
+    tick();
     tick();
     CHECK(lay.base == EARLY);
     CHECK(lay.nranges == 0);
@@ -175,6 +187,59 @@ int main(void) {
     CHECK(lay.base == EARLY);
     CHECK(lay.nranges == 0);
     CHECK(strstr(said, "3 of the layouts' 3 runs served are no longer as served") != NULL);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+MOVED = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 6: unpacked whole at a look, a run made a pointer by the game before the next: taken without that run */
+    serve(3);
+    copy(EARLY, 1, 3);
+    tick();
+    CHECK(lay.base == 0);
+    window[EARLY + 200] = 0x55;
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 2);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+NOTAIL = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    /* 7: no last bytes to go by (a run over them, or padding): with no run served, no copy is known whole, so the one with
+       the header is taken once the tries are out; with runs served, the copy with every one of them is */
+    serve(0);
+    lay_tail_n = 0;
+    copy(EARLY, 1, 0);
+    for (int i = 0; i < 29; i++) tick();
+    CHECK(lay.base == 0);
+    tick();
+    CHECK(lay.base == EARLY);
+    printf("ok\n");
+    return 0;
+}
+'''
+
+NOTAIL_RUNS = r'''
+int main(void) {
+    for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
+    serve(3);
+    lay_tail_n = 0;
+    copy(EARLY, 0, 3);
+    tick();
+    tick();
+    CHECK(lay.base == 0);
+    copy(EARLY, 1, 3);
+    tick();
+    tick();
+    CHECK(lay.base == EARLY);
+    CHECK(lay.nranges == 3);
     printf("ok\n");
     return 0;
 }
@@ -202,17 +267,19 @@ def main():
     check("unpacked(a, kept)" in parts["find"], "find_layouts does not ask whether a copy is unpacked")
     first = HARNESS % parts
     head = first[:first.index("int main(void) {")]
-    cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST))
+    cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST),
+             ("moved", head + MOVED), ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS))
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in cases:
-            c, exe = Path(tmp) / (name + ".c"), Path(tmp) / name
+            c, exe = Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".c"), Path(tmp) / name.replace(" ", "_").replace(",", "")
             c.write_text(text, encoding="utf-8")
             subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
                            check=True)
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             check(out.returncode == 0 and out.stdout.strip() == "ok", "%s: %s" % (name, (out.stderr or out.stdout).strip()))
-    print("ok: a copy still being unpacked is not taken (also with no run served), the whole one is, also in a later region "
-          "and with a run the game changed; once the tries are out, the copy with the header, the runs still there")
+    print("ok: a copy still being unpacked is not taken (also with no run served), the whole one is at the next look, also in "
+          "a later region and with a run the game changed, before or between the looks; with no last bytes to go by, by its "
+          "runs; once the tries are out, the copy with the header, the runs still there; found once, not searched again")
 
 
 if __name__ == "__main__":

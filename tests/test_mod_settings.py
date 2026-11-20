@@ -106,7 +106,7 @@ def source_checks():
           "host/modapi/input.c: in dev mode an action on F8 is held by Shift+F8, the dev overlay's")
     draw = srccut.block(menu, "void draw_menu(ui::Ctx& c) {", "gpu/vk/vk_menu.cpp")
     check("if (page == 6) draw_prompt(k);" in draw, "gpu/vk/vk_menu.cpp: the permission prompt is not drawn first")
-    record = srccut.block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {",
+    record = srccut.block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {",
                           "gpu/vk/vk_menu.cpp")
     in_order(record, ["modui_draw(c, open);", "draw_dev_overlay(c);", "if (open) draw_menu(c);"],
              "gpu/vk/vk_menu.cpp menu_record: the menu (and its prompt) is not drawn over the mods' UI")

@@ -3626,6 +3626,12 @@ struct HitTable {
     static size_t home(uint64_t key, size_t mask) {
         return (size_t)((key * 0x9E3779B97F4A7C15ull) >> 32) & mask;
     }
+    /// (a hint: the cache lines of the key's home place asked for now, before the lookups that read them; nothing changes)
+    void prefetch(uint64_t key) const {
+        if (slots.empty()) return;
+        const HitSlot* s = &slots[home(key, slots.size() - 1)];
+        __builtin_prefetch(s), __builtin_prefetch((const char*)s + sizeof *s - 1);
+    }
     void wipe() {
         std::fill(slots.begin(), slots.end(), HitSlot{});
         used = 0, wipes++;
@@ -4670,7 +4676,18 @@ void build_descriptors(const NvnState& s, const Program& p) {
             // are read once
             static thread_local std::vector<uint32_t> table;
             const bool is_table = d.handle_program != ~0U && d.count > 1;
-            if (is_table) table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data());
+            if (is_table) {
+                table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data());
+                // (each element's place in the resolved handles' table asked for at once, as texture_view_of keys it below: the
+                // misses of the lookups that follow overlap instead of coming one after another, a lookup each)
+                static const bool flat = tex_hit_flat();
+                if (flat) {
+                    const HitTable& hits = flat_hits();
+                    for (uint32_t k = 0; k < d.count; k++)
+                        hits.prefetch((uint64_t)(table[k] & 0xFFFFF) | (uint64_t)vt << 20 | (uint64_t)ViewUse::Sample << 28 |
+                                      (uint64_t)VK_FORMAT_UNDEFINED << 32);
+                }
+            }
             uint32_t prev_handle = 0;
             VkImageView prev_view = VK_NULL_HANDLE;
             Texture* prev_tex = nullptr;

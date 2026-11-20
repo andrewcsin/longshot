@@ -69,7 +69,7 @@ def build(cc, out):
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
-            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/spawn.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
+            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/spawn.c", "host/modapi/attach.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
@@ -1752,6 +1752,179 @@ def check_spawn(exe, tmp, c):
                        grant=("state.read", "actors.read", "actors.write"), before=["state play test-field child 12"])
     c.eq("spawn: spawn and remove need actors.spawn (actors.write is not it)", mod_lines(lines, "local/spawnp"),
          ["PermissionError", "PermissionError"])
+
+
+ATTACH = r"""
+import { attach, detach, attached, list } from "longshot/actors";
+let n = 0;
+const one = (t) => list({ type: t })[0];
+game.update.on(() => {
+  if (!one("Player"))
+    return;   // (the list is made at the first poll, after the first update)
+  n++;
+  if (n === 1) {
+    const oct = one("Enemy_Octorok"), link = one("Player"), pot = one("Obj_Pot"), held = list({ type: "Obj_Pot" })[1];
+    const bad = [];
+    for (const f of [() => attach(oct.actor, link.actor, {}), () => attach(oct.actor, link.actor, { bone: "" }),
+                     () => attach(oct.actor, link.actor, { bone: "Head Bone" }),
+                     () => attach(oct.actor, link.actor, { bone: "x".repeat(64) }),
+                     () => attach(oct.actor, link.actor, { bone: "Head", offset: { x: 1, y: 2 } }),
+                     () => attach(oct.actor, link.actor, { bone: "Head", offset: { x: 1e4, y: 0, z: 0 } }),
+                     () => attach(oct.actor, link.actor, { bone: "Head", rotation: { yaw: NaN } }),
+                     () => attach(oct.actor, link.actor, { bone: "Head", mode: "multiBone" }),
+                     () => attach(oct.actor, oct.actor, { bone: "Head" }),
+                     () => attach(link.actor, oct.actor, { bone: "Head" })])
+      try { f(); bad.push("took"); } catch (e) { bad.push(e.name); }
+    log.info("bad " + bad.join(","));
+    log.info("a " + attach(pot.actor, link.actor, { bone: "Weapon_R", offset: { x: 0, y: 0.1, z: 0 }, rotation: { yaw: 90 },
+      mode: "trans" }) + " " + attached(pot.actor) + " held " + attach(held.actor, link.actor, { bone: "Weapon_R" }) + " "
+      + attached(held.actor) + " method " + oct.actor.attach(link.actor, { bone: "Head" }));
+  }
+  if (n === 3) {
+    const pot = one("Obj_Pot");
+    log.info("c " + attached(pot.actor) + " " + detach(pot.actor) + " " + detach(pot.actor) + " " + attached(pot.actor));
+  }
+});
+"""
+
+ATTACH_LIMITS = r"""
+import { attach, list } from "longshot/actors";
+game.update.on(() => {
+  const link = list({ type: "Player" })[0];
+  if (!link || globalThis.done)
+    return;
+  globalThis.done = 1;
+  const r = [];
+  for (const a of list({ typePrefix: "Npc_" }).concat(list({ typePrefix: "Obj_" })).slice(0, 17))
+    try { r.push(String(attach(a.actor, link.actor, { bone: "Head" }))); } catch (e) { r.push(e.name); }
+  log.info("limits " + r.join(","));
+});
+"""
+
+ANSWER = r"""
+import { answer, list } from "longshot/actors";
+const bad = [];
+for (const f of [() => answer("isDead", {}, () => true), () => answer("isAlive", { type: "Enemy_Keese" }, () => true),
+                 () => answer("isDead", { type: "x".repeat(70) }, () => true), () => answer("isDead", { type: "Enemy_Keese" })])
+  try { f(); bad.push("took"); } catch (e) { bad.push(e.name); }
+log.info("bad " + bad.join(","));
+let calls = 0;
+const sub = answer("isDead", { type: "Enemy_Keese" }, (a) => { calls++; return a.life < 5 ? true : null; });
+answer("isThrown", { typePrefix: "Obj_" }, (a) => false);
+answer("isDead", { typePrefix: "Enemy_" }, () => false);   // (after the Keese's: its answer for them is not asked)
+let n = 0;
+game.update.on(() => {
+  if (++n === 3) { sub.off(); log.info("calls " + calls); }
+  if (n === 5) {
+    const r = [];
+    for (let i = 0; i < 7; i++) try { answer("isPutAway", { type: "Obj_Pot" }, () => null); r.push("ok"); } catch (e) { r.push(e.name); }
+    log.info("more " + r.join(","));
+  }
+});
+"""
+
+
+def check_attach(exe, tmp, c):
+    """actors.attach, detach and attached (host/modapi/attach.c over the scripted attacher in host/game/attach.c's place):
+    the checks at the call, the slot asked for with the bone, type and offset, the child held by the game refused, a
+    detach once, the limits, everything undone when an actor goes or dies or the mod stops, NotAvailableError in a co-op
+    room, PermissionError without actors.write"""
+    grant = ("state.read", "actors.read", "actors.write")
+    scene = ["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Player 12 12",
+             "actor 0x300 Obj_Pot - -", "actor 0x400 Obj_Pot - -", "attachbusy 0x400"]
+    lines = run_direct(exe, tmp, "attach", ATTACH, grant=grant, before=scene,
+                       after=["frames 2", "attachmade 1", "frames 3"])
+    said = mod_lines(lines, "local/attach")
+    c.eq("attach: each bad argument refused with ArgumentError (Link never the child), nothing asked", said[:1],
+         ["bad " + ",".join(["ArgumentError"] * 10)])
+    c.eq("attach: taken for the pot (attached at once); the one the game holds is not; the handle's method",
+         said[1:2], ["a true true held false false method true"])
+    c.eq("attach: asked of the game with its bone, type (trans 3, rotTrans 0), offset and turn (yaw 90: forward +x)",
+         [l for l in lines if l.startswith("attachbind ")],
+         ["attachbind 1 @300 @200 Weapon_R 3 0,0.1,0 1.00,0.00", "attachbind 2 @100 @200 Head 0 0,0,0 0.00,1.00"])
+    c.eq("attach: detach once, then not this mod's; attached false after", said[2:3], ["c true true false false"])
+    c.eq("attach: the detached slot undone, then released",
+         [l for l in lines if l.startswith(("attachunbind", "attachrelease"))], ["attachunbind 1", "attachrelease 1"])
+
+    # an actor gone: nothing to undo (forgotten); a parent gone or a child dead: undone; the mod stops: undone
+    gone = ('import { attach, list } from "longshot/actors";\n'
+            'game.update.on(() => { if (list({ type: "Obj_Pot" }).length === 2 && !globalThis.done) { globalThis.done = 1;\n'
+            '  const [a, b] = list({ type: "Obj_Pot" }), oct = list({ type: "Enemy_Octorok" })[0], k = list({ type: "Enemy_Keese" })[0];\n'
+            '  log.info([attach(a.actor, oct.actor, { bone: "B" }), attach(b.actor, k.actor, { bone: "B" }),\n'
+            '            attach(k.actor, oct.actor, { bone: "B" })].join(",")); } });\n')
+    lines = run_direct(exe, tmp / "gone", "attachg", gone, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x300 Obj_Pot - -",
+                               "actor 0x400 Obj_Pot - -", "actor 0x500 Enemy_Keese 4 4"],
+                       after=["frames 2", "attachmade 1", "attachmade 2", "attachmade 3",
+                              "actor 0x500 Enemy_Keese 0 4", "frames 1", "actorgone 0x300", "frames 2"])
+    c.eq("attach: three taken", mod_lines(lines, "local/attachg"), ["true,true,true"])
+    c.eq("attach: the Keese dead: its own attachment and the pot's on it undone; the pot gone: forgotten, not cleared",
+         [l for l in lines if l.startswith(("attachunbind", "attachforget"))],
+         ["attachunbind 2", "attachunbind 3", "attachforget 1"])
+    stop = ('import { attach, list } from "longshot/actors";\n'
+            'game.update.on(() => { const [a] = list({ type: "Obj_Pot" }), oct = list({ type: "Enemy_Octorok" })[0];\n'
+            '  if (a && !globalThis.done) globalThis.done = 1, log.info(String(attach(a.actor, oct.actor, { bone: "B" }))); });\n')
+    lines = run_direct(exe, tmp / "stop", "attachs", stop, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x300 Obj_Pot - -"],
+                       after=["frames 2", "attachmade 1", "frames 1", "stopall", "frames 2"])
+    c.eq("attach: a stopped mod's attachments undone, then released",
+         [l for l in lines if l.startswith(("attachunbind", "attachrelease"))], ["attachunbind 1", "attachrelease 1"])
+
+    # limits: 16 a mod (LimitError past them)
+    lines = run_direct(exe, tmp / "limits", "attachl", ATTACH_LIMITS, grant=grant,
+                       before=["state play test-field child 12", "actor 0x200 Player 12 12", "actors 24 0x1000"],
+                       after=["frames 2"])
+    c.eq("attach: at most 16 attached at once (LimitError past it)", mod_lines(lines, "local/attachl"),
+         ["limits " + ",".join(["true"] * 16 + ["LimitError"])])
+
+    # outside play: false; in a co-op room: NotAvailableError naming actors.attach; no actors.write: PermissionError
+    room = ('import { attach, list } from "longshot/actors";\n'
+            'const one = (tag) => { const [p] = list({ type: "Obj_Pot" }), [o] = list({ type: "Enemy_Octorok" });\n'
+            '  try { log.info(tag + " " + attach(p.actor, o.actor, { bone: "B" })); } catch (e) { log.info(tag + " " + e.name + " "\n'
+            '  + e.feature); } };\n'
+            'let n = 0; game.update.on(() => { if (list({ type: "Obj_Pot" }).length) one("t" + ++n); });\n')
+    lines = run_direct(exe, tmp / "room", "attachr", room, grant=grant,
+                       before=["state title - child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x300 Obj_Pot - -"],
+                       after=["frames 2", "cooproom 1", "state play test-field child 12", "frames 1", "cooproom 0"])
+    c.eq("attach: false outside play; NotAvailableError in a co-op room", mod_lines(lines, "local/attachr"),
+         ["t1 false", "t2 NotAvailableError actors.attach"])
+    lines = run_direct(exe, tmp / "noperm", "attachp", 'import { attach, detach, answer } from "longshot/actors";\n'
+                       'for (const f of [() => attach(null, null, { bone: "B" }), () => detach(null), '
+                       '() => answer("isDead", { type: "Enemy_Keese" }, () => true)])'
+                       ' { try { f(); log.info("took"); } catch (e) { log.info(e.name); } }\n',
+                       grant=("state.read", "actors.read", "actors.spawn"), before=["state play test-field child 12"])
+    c.eq("attach: attach, detach and answer need actors.write", mod_lines(lines, "local/attachp"),
+         ["PermissionError"] * 3)
+
+
+def check_answer(exe, tmp, c):
+    """actors.answer (host/modapi/attach.c over the scripted query tables in host/game/queries.c's place): the checks at
+    the call, the hook asked only about the actors its filter names, its true or false into the query's table (null: the
+    game's own), the first mod's answer standing, the table taken back when the hook is off, the limit of 8; a hook that
+    throws or answers something else gives no answer and is a fault"""
+    grant = ("state.read", "actors.read", "actors.write")
+    scene = ["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x500 Enemy_Keese 2 8",
+             "actor 0x600 Enemy_Keese 6 8", "actor 0x300 Obj_Pot - -"]
+    lines = run_direct(exe, tmp, "answer", ANSWER, grant=grant, before=scene, after=["frames 6"])
+    said = mod_lines(lines, "local/answer")
+    c.eq("answer: an empty filter, a query not offered, a type too long and no function refused with ArgumentError",
+         said[:1], ["bad " + ",".join(["ArgumentError"] * 4)])
+    tables = [l for l in lines if l.startswith("answers ")]
+    c.eq("answer: the weak Keese answered dead, the other Keese and the Octorok not dead (the first hook's null left the "
+         "second's false); the pot not thrown; the Keese's hook off after 3 frames", tables,
+         ["answers 0 3 2.1=1 1.1=0 3.1=0", "answers 1 1 4.1=0", "answers 2 0", "answers 0 3 1.1=0 2.1=0 3.1=0"])
+    c.eq("answer: the hook called once a frame for each Keese, never for the others", said[1:2], ["calls 4"])
+    c.eq("answer: at most 8 hooks a mod (2 live: 6 more, then LimitError)", said[2:3],
+         ["more ok,ok,ok,ok,ok,ok,LimitError"])
+    bad = ('import { answer } from "longshot/actors";\n'
+           'answer("isDead", { type: "Enemy_Keese" }, () => { throw new Error("boom"); });\n'
+           'answer("isThrown", { type: "Obj_Pot" }, () => 3);\n'
+           'answer("isPutAway", { type: "Obj_Pot" }, () => { for (;;) {} });\n')
+    lines = run_direct(exe, tmp / "bad", "answerb", bad, grant=grant, before=scene, after=["frames 1", "faults"])
+    c.eq("answer: a hook that throws, answers 3 or runs over its 1 ms gives no answer", [l for l in lines
+         if l.startswith("answers ") and not l.endswith(" 0")], [])
+    c.true("answer: each is the mod's fault, named", sum("longshot/actors answer() hook" in l for l in lines) >= 3,
+           "\n".join(lines))
 
 
 ACTOR_MORE = r"""
@@ -3489,7 +3662,7 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
-                      check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn,
+                      check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,

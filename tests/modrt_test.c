@@ -66,6 +66,9 @@
      spawnmade <slot> <address>   the spawner's slot made and taken: the actor at that address (an `actor` line lists it)
      spawnend <slot> <why>        the slot ended (GameSpawnWhy's number)
      spawnfull                    the spawner has no slot free from now on
+     attachmade <slot>            the attacher's slot made (host/game/attach.c's place: its asks printed, "attachbind ...")
+     attachend <slot> <why>       the slot ended (GameAttachWhy's number)
+     attachbusy <address>         the game holds that actor bound: not free to attach
      cooproom <0|1>               this game is in a co-op room (modrt_coop_room), or not
      rules                        the table the game was last given: "rules <n>", then "rule <side> <scale|-> <add|->
                                   <min|-> <max|-> <target hash|-> <source|-> <damage min|-> <damage max|->" each
@@ -742,6 +745,83 @@ void game_spawn_play(int on) {
 }
 int modrt_coop_room(void) { return coop_room; }
 
+/* (attaching: host/game/attach.c's place. Each slot the runtime asks for is printed, "attachbind <slot> <child@>
+   <parent@> <bone> <type> <offset x,y,z> <forward x,z>", and so are its undoings ("attachunbind <slot>", "attachforget
+   <slot>") and releases ("attachrelease <slot>"); the script says what the game made of each: "attachmade <slot>",
+   "attachend <slot> <why>" (GameAttachWhy's number). "attachbusy <address>" makes that actor bound by the game (not free).
+   An unbind of a slot asked or made ends it DETACHED at the next frame, as the child's update would) */
+#include "game/attach.h"
+static struct { int state, unbind; GameAttachWhy why; } aslots[GAME_ATTACH_SLOTS + 1];
+static uint64_t attach_busy_at[16];
+static int nattach_busy, attach_used;
+unsigned game_attach_features(void) { return GAME_ATTACH_ON; }
+int game_attach_free(uint64_t child) {
+    for (int i = 0; i < nattach_busy; i++)
+        if (attach_busy_at[i] == child) return 0;
+    return 1;
+}
+int game_attach_parent_ok(uint64_t parent) { return parent != 0; }
+int game_attach_bind(const GameAttachAsk *a) {
+    for (int i = 1; i <= GAME_ATTACH_SLOTS; i++)
+        if (!aslots[i].state) {
+            aslots[i].state = GAME_ATTACH_ASKED, aslots[i].unbind = 0, aslots[i].why = GAME_ATTACH_WHY_NONE;
+            attach_used++;
+            printf("attachbind %d @%llx @%llx %s %u %g,%g,%g %.2f,%.2f\n", i, (unsigned long long)a->child,
+                   (unsigned long long)a->parent, a->bone, a->type, a->offset[3], a->offset[7], a->offset[11],
+                   fabs(a->offset[2]) < 1e-4 ? 0.0 : a->offset[2], fabs(a->offset[10]) < 1e-4 ? 0.0 : a->offset[10]);
+            return i;
+        }
+    return 0;
+}
+void game_attach_unbind(int slot) {
+    if (slot < 1 || slot > GAME_ATTACH_SLOTS || aslots[slot].unbind) return;
+    printf("attachunbind %d\n", slot);
+    aslots[slot].unbind = 1;
+}
+void game_attach_forget(int slot) {
+    if (slot < 1 || slot > GAME_ATTACH_SLOTS || aslots[slot].state == GAME_ATTACH_ENDED) return;
+    printf("attachforget %d\n", slot);
+    aslots[slot].state = GAME_ATTACH_ENDED, aslots[slot].why = GAME_ATTACH_WHY_GONE;
+}
+GameAttachState game_attach_poll(int slot, GameAttachWhy *why) {
+    if (slot < 1 || slot > GAME_ATTACH_SLOTS) return GAME_ATTACH_NONE;
+    if (why) *why = aslots[slot].why;
+    return (GameAttachState)aslots[slot].state;
+}
+void game_attach_release(int slot) {
+    if (slot < 1 || slot > GAME_ATTACH_SLOTS || aslots[slot].state != GAME_ATTACH_ENDED) return;
+    printf("attachrelease %d\n", slot);
+    aslots[slot].state = GAME_ATTACH_NONE;
+    attach_used--;
+}
+void game_attach_frame(void) {
+    for (int i = 1; i <= GAME_ATTACH_SLOTS; i++)
+        if (aslots[i].unbind && (aslots[i].state == GAME_ATTACH_ASKED || aslots[i].state == GAME_ATTACH_MADE)) {
+            aslots[i].why = aslots[i].state == GAME_ATTACH_ASKED ? GAME_ATTACH_WHY_CANCELLED : GAME_ATTACH_WHY_DETACHED;
+            aslots[i].state = GAME_ATTACH_ENDED;
+        }
+}
+int game_attach_busy(void) { return attach_used; }
+
+/* (answers: host/game/queries.c's place. The table each query is given is printed when it changes: "answers <query>
+   <n> <id.gen=0|1>..." (the actors by their handle in the scripted list)) */
+#include "game/queries.h"
+static char answers_last[GAME_QUERY_COUNT][512];
+unsigned game_queries_features(void) { return (1u << GAME_QUERY_COUNT) - 1; }
+int game_queries_set(int query, const GameQueryAnswer *a, int n) {
+    char line[512];
+    int at = snprintf(line, sizeof line, "answers %d %d", query, n);
+    for (int i = 0; i < n && at < (int)sizeof line - 32; i++) {
+        uint32_t id = 0, gen = 0;
+        for (int k = 0; k < nalist; k++)
+            if (alist[k].address == a[i].actor) id = alist[k].id, gen = alist[k].generation;
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u.%u=%u", id, gen, a[i].value);
+    }
+    if (strcmp(line, answers_last[query])) printf("%s\n", line);
+    snprintf(answers_last[query], sizeof answers_last[query], "%s", line);
+    return n;
+}
+
 /* (rewards: host/game/rewards.c's place. The table handed over is printed: "rewards <n>", then "reward <id> <item>") */
 int game_rewards_set(const GameReward *r, int n) {
     printf("rewards %d\n", n);
@@ -917,6 +997,7 @@ static void step(void) {
     modui_update_end();
     modrt_writes_apply();
     modrt_actor_writes_flush();
+    modrt_attach_frame();
     modrt_memory_apply();
     modrt_audio_frame();
     modrt_rules_frame();
@@ -1567,6 +1648,14 @@ int main(void) {
         } else if (!strcmp(c, "spawnend") && argc == 3) {
             const int k = atoi(argv[1]);
             if (k >= 1 && k <= GAME_SPAWN_SLOTS) sslots[k].state = GAME_SPAWN_ENDED, sslots[k].why = (GameSpawnWhy)atoi(argv[2]);
+        } else if (!strcmp(c, "attachmade") && argc == 2) {
+            const int k = atoi(argv[1]);
+            if (k >= 1 && k <= GAME_ATTACH_SLOTS) aslots[k].state = GAME_ATTACH_MADE;
+        } else if (!strcmp(c, "attachend") && argc == 3) {
+            const int k = atoi(argv[1]);
+            if (k >= 1 && k <= GAME_ATTACH_SLOTS) aslots[k].state = GAME_ATTACH_ENDED, aslots[k].why = (GameAttachWhy)atoi(argv[2]);
+        } else if (!strcmp(c, "attachbusy") && argc == 2) {
+            if (nattach_busy < 16) attach_busy_at[nattach_busy++] = strtoull(argv[1], NULL, 0);
         } else if (!strcmp(c, "spawnfull")) {
             spawn_full = 1;
         } else if (!strcmp(c, "cooproom") && argc == 2) {

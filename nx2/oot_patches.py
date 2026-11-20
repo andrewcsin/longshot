@@ -834,8 +834,10 @@ SOLVER_NATIVE = {
 # offline on main's text of the functions, the hook line cost up to 14 % of the function with the switch off, and
 # nothing with it)
 SOLVER_NATIVE_DECLS = {
-    "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *A64_NOESC c, A64Fn lifted);\n",
-    "803be11c": "extern volatile int hos_solver_live;\nextern int hos_solver_803be11c(Ctx *A64_NOESC c, A64Fn lifted);\n",
+    "80171a90": "extern volatile int hos_solver_live;\nextern int hos_solver_80171a90(Ctx *A64_NOESC c, A64Fn lifted);\n"
+                "void f_80171a90(Ctx *__restrict A64_NOESC c);\n",
+    "803be11c": "extern volatile int hos_solver_live;\nextern int hos_solver_803be11c(Ctx *A64_NOESC c, A64Fn lifted);\n"
+                "void f_803be11c(Ctx *__restrict A64_NOESC c);\n",
 }
 SOLVER_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 

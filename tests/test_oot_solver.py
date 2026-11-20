@@ -142,7 +142,7 @@ def check_patches():
     body = function_text(walk, "81a012e0")
     for label, call in WALK_UNWIRED["81a012e0"][1]:
         assert body.count(label + ":;\n" + call + oot_patches.SOLVER_NATIVE_TAG) == 1, label
-    assert "hos_solver" not in walk[walk.index("void f_81a016c0("):walk.index("void f_80171a90(")], \
+    assert "hos_solver" not in walk[walk.index("void f_81a016c0(Ctx *__restrict A64_NOESC c) {"):walk.index("void f_80171a90(Ctx *__restrict A64_NOESC c) {")], \
         "another function's label of the same name was hooked"
     assert WALK_UNWIRED_DECLS["81a012e0"] in walk
     assert oot_patches.patch_solver_native(walk, WALK_UNWIRED, WALK_UNWIRED_DECLS)[0] == walk, "a second run changed the text"

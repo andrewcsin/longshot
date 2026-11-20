@@ -103,7 +103,7 @@ int modrt_content_resolve(const char *caller, const char *ref, size_t len, char 
     return 0;
 }
 static lsapi_str S(const char *s) { return (lsapi_str){s, strlen(s)}; }
-static lsapi_ctx ctx_a = {&mod_a, LSAPI_CONTEXT_MOD};
+static lsapi_ctx ctx_a = {.mod = &mod_a, .where = LSAPI_CONTEXT_MOD};
 /* grant(item, { count, key }): count -1 and key NULL are left out of the options record; key "" is given empty */
 static lsapi_grant_state grant_with(const char *item, int64_t count, const char *key, lsapi_status want) {
     lsapi_grant_state st = LSAPI_GRANT_STATE_COUNT;

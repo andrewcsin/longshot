@@ -18,13 +18,18 @@ running:
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
   a link out of the roots and the rate limit; crash_send's file checks and its curl to the stamp's address only; own_scope
   for the game, a child of it, and not its parent or pid 1; a net channel for the game's channel only, one at a time,
-  served by mods' network engine on a thread of the broker's (its HELLO answered), and another once it closed;
+  served by mods' network engine on a thread of the broker's (its HELLO answered), and another once it closed; a
+  performance summary's curl to the stamp's perf_reports= address only, a plain file under 1 MiB, one at a time; a file
+  saved in the player's Downloads folder (user-dirs.dirs' or ~/Downloads) under a name of Longshot's only, never over a
+  link, the folder opened after, one every 2 s; the names and the user-dirs.dirs reading themselves;
+- MkwVkHost's version 41: the broker's three functions last, in the struct and in host/rx_backend.c's table;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
 """
 import argparse
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -45,6 +50,7 @@ DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -57,6 +63,8 @@ int open_thing(const uint8_t *what, size_t n);
 int crash_send(int c, int fd);
 int own_scope(int pid);
 int net_channel(int c);
+int perf_send(int c, int fd);
+int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
 void hos_broker_test_setup(int game, const char *game_dir);
 void hos_broker_test_open_again(void);
 void hos_broker_test_game_channel(int c);
@@ -423,6 +431,70 @@ static void broker_c(const char *game_dir) {
     }
     CHECK("broker a net channel again once the last closed", again >= 0);
     if (again >= 0) close(again);
+    /* performance summaries */
+    snprintf(path, sizeof path, "%s/perf_pending/1.json", game_dir);
+    FILE *pf = fopen(path, "w");
+    fputs("{\"s\":1}", pf);
+    fclose(pf);
+    int sum = open(path, O_RDONLY);
+    runs = 0;
+    CHECK("broker a summary goes", perf_send(-1, sum) == -1 && runs == 1);
+    CHECK("broker its curl to the stamp's perf address", strstr(last_run, "--proto =https") && strstr(last_run, "--disable") &&
+                                                         strlen(last_run) > 28 && !strcmp(last_run + strlen(last_run) - 28, "https://api.example.org/perf"));
+    CHECK("broker one summary at a time", perf_send(-1, sum) == BROKER_E_BUSY);
+    close(sum);
+    /* a file saved in Downloads */
+    char where_dir[4096];
+    int where = -1;
+    const char zipdata[] = "PK\3\4 a zip";
+    const int mf = memfd_create("t", 0);
+    write(mf, zipdata, sizeof zipdata);
+    uint8_t req[80];
+    const char *good = "longshot-pipelines-2026-11-20.zip";
+    req[0] = 1;
+    memcpy(req + 1, good, strlen(good));
+    runs = 0;
+    CHECK("broker a download saved", save_download(req, 1 + strlen(good), mf, where_dir, sizeof where_dir, &where) == BROKER_OK &&
+                                     where == 0 && strstr(where_dir, "/home/Downloads") && runs == 1 && strstr(last_run, "xdg-open "));
+    snprintf(path, sizeof path, "%s/%s", where_dir, good);
+    struct stat zs;
+    CHECK("broker the download's bytes", stat(path, &zs) == 0 && zs.st_size == (off_t)sizeof zipdata);
+    CHECK("broker one download every 2 s", save_download(req, 1 + strlen(good), mf, where_dir, sizeof where_dir, &where) == BROKER_E_BUSY);
+    hos_broker_test_open_again();
+    snprintf(path, sizeof path, "%s/%s.new", where_dir, good);
+    symlink("/etc/passwd-not-here", path);   /* (a link where the part file goes: removed, not followed) */
+    req[0] = 0;
+    runs = 0;
+    CHECK("broker a download over a link's place, the folder not opened", save_download(req, 1 + strlen(good), mf, where_dir,
+                                                                          sizeof where_dir, &where) == BROKER_OK && runs == 0);
+    hos_broker_test_open_again();
+    const char *bad_names[] = {"pipelines.zip", "longshot-../x.zip", "longshot-a/b.zip", "longshot-x.exe", "longshot-a b.zip",
+                               "longshot-.zip.desktop", NULL};
+    int refused = 1;
+    for (int i = 0; bad_names[i]; i++) {
+        memcpy(req + 1, bad_names[i], strlen(bad_names[i]));
+        refused &= save_download(req, 1 + strlen(bad_names[i]), mf, where_dir, sizeof where_dir, &where) == BROKER_E_POLICY;
+    }
+    CHECK("broker only Longshot's names", refused);
+    memcpy(req + 1, good, strlen(good));
+    CHECK("broker a download of no file", save_download(req, 1 + strlen(good), -1, where_dir, sizeof where_dir, &where) == BROKER_E_POLICY);
+    close(mf);
+}
+
+static void downloads_text(void) {
+    char out[512];
+    CHECK("xdg the Downloads line", broker_xdg_download_dir("# x\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n", "/home/p", out, sizeof out) &&
+                                    !strcmp(out, "/home/p/Téléchargements"));
+    CHECK("xdg an absolute folder", broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl/\"", "/home/p", out, sizeof out) && !strcmp(out, "/data/dl"));
+    CHECK("xdg the home itself is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", "/home/p", out, sizeof out));
+    CHECK("xdg a relative folder is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"dl\"", "/home/p", out, sizeof out));
+    CHECK("xdg a .. is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/../x\"", "/home/p", out, sizeof out));
+    CHECK("xdg no line", !broker_xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"\n", "/home/p", out, sizeof out));
+    CHECK("names", broker_download_name_ok("longshot-pipelines-2026-11-20.zip", 33) && !broker_download_name_ok("longshot-a.zi", 13) &&
+                   !broker_download_name_ok("longshot-a.zip\0x", 16));
+    CHECK("perf allowed", broker_perf_allowed(1, 10, 1, 0, 0) == BROKER_OK && broker_perf_allowed(1, (1 << 20) + 1, 1, 0, 0) == BROKER_E_POLICY &&
+                          broker_perf_allowed(1, 10, 0, 0, 0) == BROKER_E_NONE && broker_perf_allowed(1, 10, 1, 0, 64) == BROKER_E_BUSY &&
+                          broker_perf_allowed(0, 10, 1, 0, 0) == BROKER_E_POLICY);
 }
 
 int main(int argc, char **argv) {
@@ -433,6 +505,7 @@ int main(int argc, char **argv) {
     policy();
     tree();
     curl_status();
+    downloads_text();
     if (argc > 1) broker_c(argv[1]);
     return failed;
 }
@@ -454,13 +527,30 @@ def main():
         game = tmp / "game"
         (game / "logs").mkdir(parents=True)
         (game / "bug-reports").mkdir()
+        (game / "perf_pending").mkdir()
+        (tmp / "home/Downloads").mkdir(parents=True)
         (game / "image.bin").write_bytes(b"x")
         (game / "logs" / "x.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
         os.symlink(game / "image.bin", game / "logs" / "out.txt")
         (game / "longshot_version.txt").write_text(
-            "version=test\ncrash_reports=https://api.example.org/crash1\ncrash_issue=https://git.example.org/O/R/issues/7?labels=crash\n",
+            "version=test\ncrash_reports=https://api.example.org/crash1\ncrash_issue=https://git.example.org/O/R/issues/7?labels=crash\n"
+            "perf_reports=https://api.example.org/perf\n",
             encoding="utf-8")
-        out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+        env["HOME"] = str(tmp / "home")
+        out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
+    # (version 41: the broker's three functions last in MkwVkHost and in host/rx_backend.c's vk_host, which fills it by position)
+    api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 41 or re.findall(r"\(\*(\w+)\)", host)[-4:] != [
+            "texture_replacement_free", "broker_perf_send", "broker_save_download", "broker_open"]:
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 41's, after version 40's")
+    backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
+    table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
+    table = table[:table.index("};")]
+    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    if names[-4:] != ["hos_texture_replacement_free", "hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"]:
+        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three (%r)" % names[-5:])
     lines = out.stdout.splitlines()
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:

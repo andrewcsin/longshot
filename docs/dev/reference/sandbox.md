@@ -125,12 +125,19 @@ already and is not confined a second time.
 
 Co-op does not exist yet; its sockets will live here too. The updater is the launcher's, which is not confined.
 
-**Not yet through the broker:**
+- **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
+  file to the broker (`MkwVkHost.broker_perf_send`), which posts it with the system's curl to the stamp's `perf_reports=`
+  address, as the renderer does unconfined: https only, no redirect, a plain file of at most 1 MiB, one at a time, 64 a
+  run. The answer's status decides what the renderer keeps, as before.
+- **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the broker
+  (`MkwVkHost.broker_save_download`), as a memory file beside the request. The broker saves it in the Downloads folder
+  your desktop names (`user-dirs.dirs`, else `~/Downloads`, else your home folder), under a name of Longshot's only
+  (`longshot-<letters, digits, -, _ and .>.zip`), never over a link (it writes `<name>.new` fresh and renames it), at
+  most 64 MiB, one every 2 s and 16 a run, then opens that folder. The renderer then asks it to open the "Submit your
+  pipelines" issue (`broker_open`, one of Longshot's pages); the report is copied to the clipboard by the game itself,
+  through the window's own server.
 
-- the performance summaries (`gpu/vk/perf_report.cpp` sends them with curl): a confined run keeps them in `perf_pending/`,
-  and the next unconfined run sends them;
-- the Insert menu's *Save my pipeline list* writes to `~/Downloads` and opens the folder and the issue with `xdg-open`
-  itself: under the sandbox the file is not written and what opens is confined.
+Without a broker (an unconfined run, Windows) the renderer does both itself, as before.
 
 ## The session bus
 

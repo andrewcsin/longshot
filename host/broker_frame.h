@@ -39,7 +39,10 @@ enum {
                                   host/broker_net.c's broker_net_serve on a thread of the broker's (host/broker_net_frame.h) */
     BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
                                   (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
-    BROKER_TYPE_LAST = 8,
+    BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file) -> i32 HTTP status; to the stamp's perf_reports= */
+    BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd) -> u8 where (0 Downloads, 1 the home folder), u8 0,
+                                  the folder it was saved in: copied there, the folder opened when show */
+    BROKER_TYPE_LAST = 10,
 };
 enum {
     BROKER_OK = 0,
@@ -247,6 +250,62 @@ static inline int broker_report_allowed(int regular, long long size, int address
     if (!address) return BROKER_E_NONE;
     if (busy || sends >= BROKER_SENDS_MAX) return BROKER_E_BUSY;
     return BROKER_OK;
+}
+
+/* A performance summary the broker would send: as a crash report, but at most BROKER_PERF_MAX and BROKER_PERF_SENDS_MAX a run
+   (gpu/vk/perf_report.cpp keeps 48 waiting at most) */
+#define BROKER_PERF_MAX (1u << 20)
+#define BROKER_PERF_SENDS_MAX 64
+static inline int broker_perf_allowed(int regular, long long size, int address, int busy, int sends) {
+    if (!regular || size <= 0 || (unsigned long long)size > BROKER_PERF_MAX) return BROKER_E_POLICY;
+    if (!address) return BROKER_E_NONE;
+    if (busy || sends >= BROKER_PERF_SENDS_MAX) return BROKER_E_BUSY;
+    return BROKER_OK;
+}
+
+/* ---- a file saved in the player's Downloads folder ---- */
+#define BROKER_DOWNLOAD_MAX (64u << 20)
+#define BROKER_DOWNLOAD_NAME_MAX 64u
+#define BROKER_DOWNLOADS_MAX 16
+/* A name the broker saves under: "longshot-" then letters, digits, '-', '_' and '.', ending ".zip", no "..", at most
+   BROKER_DOWNLOAD_NAME_MAX (the Insert menu's longshot-pipelines-<date>.zip) */
+static inline int broker_download_name_ok(const char *name, size_t n) {
+    if (n < 13 || n > BROKER_DOWNLOAD_NAME_MAX || strlen(name) != n || strncmp(name, "longshot-", 9) || strcmp(name + n - 4, ".zip") ||
+        strstr(name, ".."))
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0;
+    }
+    return 1;
+}
+/* user-dirs.dirs' XDG_DOWNLOAD_DIR (text, the file's contents) with $HOME as home, as gpu/vk/pipeline_share.h reads it: 1
+   with the folder in out; 0 when it has none, it is not whole, has a "..", or is the home folder itself */
+static inline int broker_xdg_download_dir(const char *text, const char *home, char *out, size_t cap) {
+    for (const char *line = text; line && *line;) {
+        const char *end = strchr(line, '\n');
+        const size_t n = end ? (size_t)(end - line) : strlen(line);
+        size_t k = 0;
+        while (k < n && (line[k] == ' ' || line[k] == '\t')) k++;
+        if (n - k >= 16 && !strncmp(line + k, "XDG_DOWNLOAD_DIR", 16)) {
+            const char *q0 = (const char *)memchr(line, '"', n), *q1 = NULL;
+            for (const char *p = line + n; p > line; p--)
+                if (p[-1] == '"') { q1 = p - 1; break; }
+            if (!q0 || !q1 || q1 <= q0) return 0;
+            const char *v = q0 + 1;
+            const size_t vn = (size_t)(q1 - v);
+            const int w = vn >= 5 && !strncmp(v, "$HOME", 5) ? snprintf(out, cap, "%s%.*s", home, (int)(vn - 5), v + 5)
+                                                             : snprintf(out, cap, "%.*s", (int)vn, v);
+            if (w < 0 || (size_t)w >= cap) return 0;
+            size_t len = (size_t)w, hl = strlen(home);
+            while (len > 1 && out[len - 1] == '/') out[--len] = 0;
+            while (hl > 1 && home[hl - 1] == '/') hl--;
+            if (!len || out[0] != '/' || (len == hl && !strncmp(out, home, hl)) || strstr(out, "/..")) return 0;
+            return 1;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return 0;
 }
 
 #ifdef __linux__

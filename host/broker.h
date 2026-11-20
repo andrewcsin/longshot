@@ -41,3 +41,11 @@ int hos_broker_net_channel(void);
 /* (host/sandbox_linux.c, before the sandbox) the broker's filtered session bus (host/broker_dbus.c): 1 with its socket's path
    in out, 0 none (no session bus, or it failed), -1 no broker */
 int hos_broker_dbus_proxy(char *out, size_t cap);
+/* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file posted by the broker, on a channel of its own so
+   the game's is not held while it waits: the HTTP status, 0 no answer (or refused), -1 no broker (the renderer posts it
+   itself) */
+int hos_broker_perf_send(const char *path);
+/* (the renderer, MkwVkHost.broker_save_download) size bytes at data saved by the broker as name (a name of Longshot's:
+   longshot-<...>.zip) in the player's Downloads folder, the folder opened when show: 1 saved (dir: the folder, *where 0
+   Downloads, 1 the home folder), 0 refused or failed, -1 no broker */
+int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);

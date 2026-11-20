@@ -98,19 +98,22 @@ def source_checks():
            "mod_prompt_answer", "mod_dev", "mod_reload"]
     # (then version 40's, the texture packs': tests/test_texture_pack.py checks them)
     v40 = ["texture_replacement", "texture_replacement_image", "texture_replacement_free"]
-    # (then version 41's, script mods switched while the game runs: tests/test_mods_menu.py checks them)
+    # (then version 41's, script mods switched while the game runs: tests/test_mods_menu.py checks them; the later
+    #  functions of version 41 come after them)
     v41 = ["mod_live", "mod_dependents", "mod_restart"]
     check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 41 and
-          re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:] == v39 + v40 + v41,
+          re.findall(r"\(\*(\w+)\)", host[host.index("(*ui_post)"):])[1:1 + len(v39 + v40 + v41)] == v39 + v40 + v41,
           "gpu/vk/vk_api.h: MkwVkHost does not have version 39's functions after ui_post, in their order, then 40's and 41's")
     backend = read("host/rx_backend.c")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    # (version 40's three, then version 41's three, last)
-    check(names[-17:-15] == ["modui_host_snapshot", "modui_host_post"] and
-          names[-15:-6] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
-                            "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev", "modrt_reload"] and
-          names[-3:] == ["hos_mod_live", "hos_mod_dependents", "hos_mod_restart"],
+    # (version 40's three, then version 41's three; the later functions come after them)
+    at = names.index("modui_host_snapshot") if "modui_host_snapshot" in names else 0
+    check(names[at:at + 2] == ["modui_host_snapshot", "modui_host_post"] and
+          names[at + 2:at + 11] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
+                                    "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev",
+                                    "modrt_reload"] and
+          names[at + 14:at + 17] == ["hos_mod_live", "hos_mod_dependents", "hos_mod_restart"],
           "host/rx_backend.c: vk_host does not have modui_host_snapshot and modui_host_post, then version 39's, before "
           "version 40's three and 41's three (%r)" % names[-18:])
 

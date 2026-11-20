@@ -6,6 +6,7 @@
    carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit. */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
@@ -433,6 +434,16 @@ typedef struct MkwVkHost {
        in mod_gfx.h's mkwvk_target_scales (MKWVK_TARGET_SUN_SHADOW: 0 the game's 1600, 1 2200, 2 3072), or -1 when no mod's
        recipe sizes it; *mod (when not NULL) the mod's id. Fixed from the mods' start on; any thread */
     int (*gfx_recipe)(int target, const char **mod);
+    /* (version 41, longshot) what the renderer asks the network broker for when one serves the game (a run the sandbox confines:
+       host/broker.c; docs/dev/reference/sandbox.md#the-broker), each -1 when none does (the renderer then does it itself, as
+       before). broker_perf_send: a performance summary's file (path) posted to longshot_version.txt's perf_reports= address:
+       the HTTP status, 0 no answer. broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the
+       player's Downloads folder, else the home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap
+       bytes), 0 refused or failed. broker_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not.
+       Any thread but a frame's: each waits for the broker's answer (a summary's send up to 15 s) */
+    int (*broker_perf_send)(const char *path);
+    int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+    int (*broker_open)(const char *what);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

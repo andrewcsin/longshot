@@ -82,7 +82,7 @@ static void say(const char *what, const GameActor *a) {
 static void on_spawned(void *u, const GameActor *a) { (void)u, say("spawned", a); }
 static void on_removed(void *u, const GameActor *a) { (void)u, say("removed", a); }
 static void on_died(void *u, const GameActor *a) { (void)u, say("died", a); }
-static const GameActorsSink sink = {on_spawned, on_removed, on_died};
+static const GameActorsSink sink = {on_spawned, on_removed, on_died, NULL, NULL, NULL};
 static int64_t frame;
 static void poll(void) {
     said[0] = 0;
@@ -96,7 +96,7 @@ static const GameActor *of(int i) {
 
 int main(void) {
     /* (no character controller's method in this made-up build: no position writes) */
-    CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE));
+    CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE | GAME_ACTORS_WRITE_SHOWN));
     /* off: nothing set, nothing read */
     poll();
     CHECK(!update_fn && !said[0] && game_actors_count() == 0);

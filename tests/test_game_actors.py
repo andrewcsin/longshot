@@ -19,7 +19,13 @@ a character controller whose class has the game's method), nothing published wit
 the actor's own update and once (a life held to the maximum then; a position through the controller's method, its
 point below the caller's stack), merged per actor (the later value wins), a stale handle left out, a write not taken
 kept for GAME_ACTOR_WRITE_FRAMES frames and dropped, a site holding an older table unable to take a write handed on or
-dropped, and another actor in the memory or a controller gone before the update leaving it unwritten.
+dropped, and another actor in the memory or a controller gone before the update leaving it unwritten; rotation,
+velocity and shown made through the controller's methods, a physics object's position, rotation and velocity through its
+rigid body's setters (its transform whole, with its frame's rotation or position), shown as the game's action sets it.
+
+tests/game_actor_fields_test.c checks the other fields (rotation and its angles both ways, scale, velocity, ground,
+shown, the liftable's state) and the poll's lifted, thrown and dropped, a pooled bomb (hidden, then not updated), and
+torn or half-built actors: pointers of 0xffffffffffffffff and names that are not names, read and written safely.
 
     python -I tests/test_game_actors.py [--cc gcc]
 """
@@ -120,6 +126,13 @@ def main():
                        check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "game_actors_test: %s%s" % (r.stdout, r.stderr))
+        exe = tmp / ("game_actor_fields_test.exe" if os.name == "nt" else "game_actor_fields_test")
+        subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
+                        str(ROOT / "tests" / "game_actor_fields_test.c")] +
+                       [str(tmp / "game" / n) for n in ("actors.c", "flags.c", "rules.c")] + ["-o", str(exe), "-lm"],
+                       check=True)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        check(r.returncode == 0, "game_actor_fields_test: %s%s" % (r.stdout, r.stderr))
         (tmp / "hooks_lines.h").write_text("static void hook_write(Ctx *c) {\n%s\n}\n" % write_line, encoding="utf-8")
         exe = tmp / ("game_actor_writes_test.exe" if os.name == "nt" else "game_actor_writes_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
@@ -128,7 +141,7 @@ def main():
                        check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "game_actor_writes_test: %s%s" % (r.stdout, r.stderr))
-    print("PASS: the actor service's site, list, handles and events, and the writes to actors")
+    print("PASS: the actor service's site, list, handles and events, its other fields and torn actors, and the writes to actors")
 
 
 if __name__ == "__main__":

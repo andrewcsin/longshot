@@ -15,9 +15,13 @@
      - the type is the name of the actor's resource (its life component's: "Player", "Enemy_Octorok"), its position the
        three floats at +0x31c (metres; Link's, read the same way by host/game/player.c), its life and maximum its life
        component's (the event query QueryActorLife reads them there). Actors without a life component have no life.
+     - its rotation (a 3x3 by rows), scale, velocity (its main rigid body's), ground (its character controller's), shown
+       (its model's) and its liftable component's state, each where the game's own queries read it (GAME_ACTOR_*_AT
+       below); the liftable's changes are the poll's lifted, thrown and dropped. docs/dev/reference/actors.md#the-actors-other-fields.
 
-   Reads are bounded (game_peek) and checked (a name a word, a position finite and within 1e6 m), as a deleted actor's
-   memory may be read: never a crash, at worst a value one frame late. Nothing runs with nothing watching: the site is
+   Reads are bounded (game_peek) and checked (a name a word, a position finite and within 1e6 m, a rotation a rotation,
+   every pointer followed game_actor_ptr_ok's), as a deleted or half-built actor's memory may be read: never a crash, at
+   worst a value one frame late. Nothing runs with nothing watching: the site is
    off and nothing is read until game_actors_watch(1) (parity gate 5). tests/test_game_actors.py checks the record and
    the poll over made-up guest memory (tests/game_actors_test.c). */
 #ifndef LONGSHOT_GAME_ACTORS_H
@@ -29,6 +33,27 @@
 #define GAME_ACTOR_COMPONENTS_AT 0x270    /* its components; the life component at +0x2b8 of them */
 #define GAME_ACTOR_LIFE_COMPONENT_AT 0x2b8
 #define GAME_ACTOR_POS_AT 0x31c           /* three floats, metres */
+/* (the rest of the actor's transform and its components, as the game's own event queries read them: build e0f3ccfa,
+   docs/dev/reference/actors.md#the-actors-other-fields) */
+#define GAME_ACTOR_ROT_AT 0x328           /* its rotation, nine floats, a 3x3 matrix by rows: its local axes are the columns,
+                                             forward (+z) the third (QueryActorGetForwardDir reads +0x330, +0x33c, +0x348) */
+#define GAME_ACTOR_SCALE_AT 0x34c         /* three floats (ExecuteActorChangeScale's) */
+#define GAME_ACTOR_PHYSICS_AT 0x50        /* of the components: the physics; its +0x20, and that one's +0x190 the main rigid
+                                             body (QueryPhysicsGetActorVelocity, OneShotPhysicsRigidBodySetVelocityMps) */
+#define GAME_PHYSICS_BODIES_AT 0x20
+#define GAME_BODIES_MAIN_AT 0x190
+#define GAME_BODY_LINEAR_VELOCITY_AT 0xe0 /* three floats, metres a second (its angular velocity follows, at +0xec) */
+#define GAME_CCT_STATE_AT 0x48            /* the controller's state record: its +0x58 an index (below 3) into the pointers at
+                                             +0x40, whose record's u32 at +0x10 is 0 on the ground (QueryPhysicsCctIsOnGround) */
+#define GAME_ACTOR_MODEL_AT 0x260         /* of the components: the model controller; byte +0xe5 shown (OneShotSetModelVisible) */
+#define GAME_MODEL_SHOWN_AT 0xe5
+#define GAME_MODEL_DIRTY_AT 0x120         /* (its u32 of changes: 0x800 the shown byte's, as the action sets it) */
+#define GAME_MODEL_DIRTY_SHOWN 0x800u
+#define GAME_ACTOR_LIFTABLE_AT 0x2c0      /* of the components: what Link can lift (pots, rocks, bombs) */
+#define GAME_LIFTABLE_ACTIVE_AT 0x28      /* byte, bit 0: the state below is valid (the queries read 10 when not) */
+#define GAME_LIFTABLE_STATE_AT 0x2c       /* u32: GAME_LIFT_* (the queries: 2, 3, 4 and 8 bound to the lifter, 6 thrown, 7
+                                             fallen, 8 and 9 put away) */
+#define GAME_LIFTABLE_THROWN_AT 0x17c     /* three floats: the velocity it was last thrown with (QueryLiftableGetLastCalcedThrownVelocity) */
 
 #define GAME_ACTORS_MAX 1024              /* actors the list holds at once; more are counted and said once */
 #define GAME_ACTORS_GONE_FRAMES 3         /* frames that saw actors without this one before it is removed */
@@ -42,7 +67,25 @@ enum {
 unsigned game_actors_features(void);
 
 /* What a field of GameActor holds (its `have` bits) */
-enum { GAME_ACTOR_POS = 1u << 0, GAME_ACTOR_HAS_LIFE = 1u << 1, GAME_ACTOR_HAS_MAX_LIFE = 1u << 2 };
+enum {
+    GAME_ACTOR_POS = 1u << 0, GAME_ACTOR_HAS_LIFE = 1u << 1, GAME_ACTOR_HAS_MAX_LIFE = 1u << 2,
+    GAME_ACTOR_ROT = 1u << 3,        /* rot: a rotation (each column of unit length, at right angles, within 1e-2) */
+    GAME_ACTOR_SCALE = 1u << 4,
+    GAME_ACTOR_VEL = 1u << 5,        /* its main rigid body's linear velocity */
+    GAME_ACTOR_GROUND = 1u << 6,     /* on_ground: its character controller's */
+    GAME_ACTOR_SHOWN = 1u << 7,      /* shown: its model controller's */
+    GAME_ACTOR_LIFT = 1u << 8,       /* lift: it has a liftable component */
+};
+
+/* What a liftable actor is doing (GameActor.lift): its component's state as the game keeps it (the names: the game's
+   queries for 1, 2-4 and 8 bound, 6, 7, 8 and 9; the person you work for's notes for the rest). Anything else, or the
+   component not active, is FREE */
+enum {
+    GAME_LIFT_FREE = 0, GAME_LIFT_SETUP = 1, GAME_LIFT_LIFTING = 2, GAME_LIFT_CARRIED = 3, GAME_LIFT_PUTTING_DOWN = 4,
+    GAME_LIFT_PUT_DOWN = 5, GAME_LIFT_THROWN = 6, GAME_LIFT_FELL = 7, GAME_LIFT_PUTTING_AWAY = 8, GAME_LIFT_PUT_AWAY = 9,
+};
+/* bound to its lifter: lifting, carried, putting down or away (QueryLiftableIsBindState's 0x11c) */
+#define GAME_LIFT_BOUND(s) ((s) == 2 || (s) == 3 || (s) == 4 || (s) == 8)
 
 typedef struct {
     uint32_t id, generation;     /* the handle: the slot (from 1) and its use; never the actor's address */
@@ -51,15 +94,27 @@ typedef struct {
     unsigned have;               /* GAME_ACTOR_* */
     float pos[3];
     int32_t life, max_life;      /* quarter hearts */
+    float rot[9];                /* by rows (GAME_ACTOR_ROT_AT) */
+    float scale[3];
+    float vel[3];                /* metres a second */
+    float thrown[3];             /* (GAME_ACTOR_LIFT, lift THROWN) the velocity it was thrown with; all 0 when not read */
+    int on_ground, shown, lift;  /* (lift: GAME_LIFT_*) */
+    int lift_from;               /* (the poll's: lift at the poll before, for the sink's lifted, thrown and dropped) */
     int64_t first_frame;         /* the poll it was first seen at */
 } GameActor;
 
-/* What a poll reports, once its list is whole: the removed first, then the spawned, then those that died (any may be
-   NULL). A listener may read the list (game_actors_at, game_actors_find): it is this poll's */
+/* What a poll reports, once its list is whole: the removed first, then the spawned, then those that died, then the
+   liftables' changes (lifted, thrown, dropped; any may be NULL). A listener may read the list (game_actors_at,
+   game_actors_find): it is this poll's. A liftable's change is its component's state since the last poll: lifted when
+   it is bound to its lifter and was not, thrown when it is thrown and was not, dropped when it was bound and is
+   neither bound nor thrown now (fell: 1 when the game dropped it, state 7; 0 when it was put down or away) */
 typedef struct {
     void (*spawned)(void *user, const GameActor *a);
     void (*removed)(void *user, const GameActor *a);
     void (*died)(void *user, const GameActor *a);
+    void (*lifted)(void *user, const GameActor *a);
+    void (*thrown)(void *user, const GameActor *a);
+    void (*dropped)(void *user, const GameActor *a, int fell);
 } GameActorsSink;
 
 /* Turns the site and the poll on or off. Off: the list is emptied (no events), and the next on starts from nothing, so
@@ -102,30 +157,62 @@ int game_actors_site_update(Ctx *c);
    dropped. Each is taken at most once, by one thread: a ticket per entry, compare-and-swapped. */
 #define GAME_CCT_CHANGE_POSITION 0x806d2530ULL   /* the character controller's method at vtable +0xe8 (build e0f3ccfa) */
 #define GAME_CCT_CHANGE_POSITION_SLOT 0xe8
+#define GAME_CCT_CHANGE_ROTATION 0x806d8910ULL   /* its rotation's (vtable +0x110, a 3x3 by rows): OneShotCctChangeRotation's */
+#define GAME_CCT_CHANGE_ROTATION_SLOT 0x110
+#define GAME_CCT_SET_VELOCITY 0x80559cd0ULL      /* its velocity's (vtable +0x78, metres a second): ExecutePhysicsCctSetLinearVelocityMps's */
+#define GAME_CCT_SET_VELOCITY_SLOT 0x78
+#define GAME_BODY_SET_VELOCITY 0x8014dbe0ULL     /* a rigid body's linear velocity (body, vector, 0): OneShotPhysicsRigidBodySetVelocityMps's */
+#define GAME_BODY_SET_TRANSFORM 0x806d21c0ULL    /* a rigid body's transform (body, 3x4 by rows): OneShotPhysicsRigidBodyChangePositionAndRotation's */
 #define GAME_ACTOR_WRITES_MAX 256          /* writes pending at once, every mod's together */
 #define GAME_ACTOR_WRITE_FRAMES 3          /* frames a write waits for its actor's update before it is dropped */
 
 enum {
     GAME_ACTORS_WRITE_LIFE = 1u << 2,   /* (game_actors_features) life writes: the life component and the site */
-    GAME_ACTORS_WRITE_POS = 1u << 3,    /* position writes: the character controller's method is in this build */
+    GAME_ACTORS_WRITE_POS = 1u << 3,    /* position writes: the character controller's method is in this build (and, for an
+                                           actor without one, the rigid body's transform setter) */
+    GAME_ACTORS_WRITE_ROT = 1u << 4,    /* rotation writes: the controller's rotation method */
+    GAME_ACTORS_WRITE_VEL = 1u << 5,    /* velocity writes: the controller's or the rigid body's method */
+    GAME_ACTORS_WRITE_SHOWN = 1u << 6,  /* shown writes: the model controller's byte, as OneShotSetModelVisible sets it */
 };
-enum { GAME_ACTOR_WRITE_LIFE = 1u << 0, GAME_ACTOR_WRITE_POS = 1u << 1 };   /* GameActorWrite.what */
+enum {   /* GameActorWrite.what */
+    GAME_ACTOR_WRITE_LIFE = 1u << 0, GAME_ACTOR_WRITE_POS = 1u << 1, GAME_ACTOR_WRITE_ROT = 1u << 2,
+    GAME_ACTOR_WRITE_VEL = 1u << 3, GAME_ACTOR_WRITE_SHOWN = 1u << 4,
+};
+#define GAME_ACTOR_WRITE_ALL 0x1fu
 
 typedef struct {
     uint32_t id, generation;   /* the actor, by its handle in the list */
     unsigned what;             /* GAME_ACTOR_WRITE_* */
     int32_t life;              /* quarter hearts, 1 to its maximum */
     float pos[3];              /* metres, finite */
+    float rot[9];              /* a rotation, by rows */
+    float vel[3];              /* metres a second, finite */
+    int shown;                 /* 0 or 1 */
 } GameActorWrite;
 
 /* The character controller of an actor whose class moves it with the game's method (GAME_CCT_CHANGE_POSITION at its
    vtable's slot), or 0. Bounded reads: any thread */
 uint64_t game_actor_controller(uint64_t actor);
+/* Its main rigid body (GAME_BODIES_MAIN_AT), or 0. Bounded reads: any thread */
+uint64_t game_actor_body(uint64_t actor);
+/* Its model controller (GAME_ACTOR_MODEL_AT), or 0 */
+uint64_t game_actor_model(uint64_t actor);
+/* A guest pointer read from the game's memory that host code may follow: inside the guest window, above its first
+   megabyte (game_peek's floor) and 8-aligned. A half-built or torn actor's pointers are anything (0xffffffffffffffff
+   among them): every pointer the service follows is checked with this first, so no offset added to it can wrap */
+int game_actor_ptr_ok(uint64_t p);
+/* A rotation by yaw, pitch and roll (degrees) as the game's 3x3 (by rows): yaw about +y from +z toward +x, pitch up
+   from level, roll about the forward axis; and back (0 when m is not a rotation). The convention:
+   docs/modding/actors.md#rotation */
+void game_rotation_from_angles(double yaw, double pitch, double roll, float m[9]);
+int game_rotation_to_angles(const float m[9], double *yaw, double *pitch, double *roll);
 
 /* Whether the listed actor can take that write now (main thread): it is in the list and a GameActor; for life it has a
    life component with a life above 0 and a maximum (a defeated actor is the game's), and it is not Link (his life is
    player.set's, the game's own flag); for
-   position a character controller (game_actor_controller). 1 or 0 */
+   position and rotation a character controller (game_actor_controller), or a main rigid body and a rotation and position
+   read this poll (the body's transform is set whole); for velocity a controller or a main rigid body;
+   for shown a model controller. 1 or 0 */
 int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what);
 
 /* The frame's writes (main thread, the acquire phase, after the mods' update): each resolved to its actor now (one no

@@ -26,7 +26,11 @@ The code: `host/game/rules.c` and `host/game/actors.c` (the game's side), `host/
 | A creation serial, to tell a new actor at an old one's address? | **Not found** in GameActor's creator (`f_80ad3230`); the service uses the actor's components and life component, its type and its life instead (below) | — |
 | Spawning? | The game's general create (`f_80392a70`, what `ExecuteGenericRequestCreateActor` calls) and the actor holders' were read ([below](#spawning)): the create is asynchronous, its request and the actor link it turns into are the caller's to keep and release across frames, and the holders create only what the owning actor declared. **Not built**: no safe way for host code was shown | Medium-high for what the functions do (read from the code); not run |
 | A safe point to write an actor's life or position? | **Yes: the actor's own update.** The entry of GameActor's per-frame method (`f_82c3d740`, where `actors.update` records) runs on the thread about to update that actor, before the frame's hits; an inline rule there makes the writes the main thread queued ([below](#writes-to-actors)) | High that the place is the actor's own thread; medium for a life written there holding (read from the code, not run) |
-| Moving an actor? | Through its **character controller's** own method (vtable `+0xe8`, `f_806d2530`): what `OneShotPhysicsCctChangePosition` calls, and the Debug tab's flight (tested in the game, for Link). An actor without one (a rigid body: `OneShotPhysicsRigidBodyChangePositionAndRotation`'s path, which needs its whole transform) is not moved | High for Link (the flight); medium for the other actors with a controller |
+| Moving an actor? | Through its **character controller's** own method (vtable `+0xe8`, `f_806d2530`): what `OneShotPhysicsCctChangePosition` calls, and the Debug tab's flight (tested in the game, for Link). An actor without one but with a main rigid body (a bomb, a pot): the body's transform setter `f_806d21c0` (`OneShotPhysicsRigidBodyChangePositionAndRotation`'s), given the whole 3x4 with the rotation the actor has | High for Link (the flight); medium for the other actors with a controller; medium for rigid bodies (the notes below saw it on screen on their build) |
+| Its rotation, scale, velocity, ground, visibility? | Rotation: a 3x3 by rows at `+0x328`; scale `+0x34c`; velocity the main rigid body's `+0xe0`; ground and visibility from the controller and the model controller ([below](#the-actors-other-fields)) | Per field, below |
+| Turning it, its velocity, hiding it? | The controller's rotation method (`+0x110`, `f_806d8910`, `OneShotCctChangeRotation`'s) and velocity method (`+0x78`, `f_80559cd0`, `ExecutePhysicsCctSetLinearVelocityMps`'s); for a rigid body its transform and velocity setters (`f_806d21c0`, `f_8014dbe0`); the model controller's shown byte as `OneShotSetModelVisible` sets it | Medium (read from the code; not run) |
+| Lifting, carrying, throwing? | The **liftable** component (`components[+0x2c0]`): an active bit at `+0x28`, its state at `+0x2c`, the game's queries name the states; the thrown velocity at `+0x17c`. Read at the poll; its changes are the events | Medium-high ([below](#lifting-and-throwing)) |
+| A bomb lit, its fuse? | **Not found** as a field: the bomb's own behaviour keeps it ([below](#bombs)) | — |
 
 ## How it was found
 
@@ -151,6 +155,93 @@ it:
   its ticket, so a site loading the table late cannot take it after. With nothing pending, nothing is published and the
   site is one relaxed load.
 
+### The actors' other fields
+
+Found as the rest: each from the game's own event queries and actions (their `Execute` read with capstone, the classes
+named by their name methods), on build e0f3ccfa. The person you work for shared **notes from a working implementation**
+(on game build 1.1.1: "the notes" below); where they name a field or a function, it was checked against this build's
+code before use, and the table says so. Every offset here is in `host/game/actors.h`.
+
+| Field | Where | Evidence | Sure |
+|---|---|---|---|
+| rotation | a 3x3 by rows at `+0x328` (just after the position), its columns the local axes in world space, forward (+z) the third | `QueryActorGetRotationFromActorLink` (`f_829caf30`) copies the nine floats `+0x328`..`+0x348` into its `Mat33f`; `QueryActorGetForwardDir` (`f_829c5ec0`) and `QueryMathGetActorForwardVec` read `+0x330`, `+0x33c`, `+0x348` as the forward vector, (0, 0, 1) without an actor. The notes: the same offset (+808), yaw `atan2(+816, +840)` (ours: `atan2(m[2], m[8])`) | High for the field; a run confirms the angles' signs on screen |
+| scale | three floats at `+0x34c` | `ExecuteActorChangeScale` (`f_82641fb0`) compares and stores them, then tells each component (vtable `+0x70`, with the old and new scale) | High; read only (the write is that per-component loop) |
+| velocity | the main rigid body (`components[+0x50] -> +0x20 -> +0x190`), linear at `+0xe0`, angular at `+0xec` | `QueryPhysicsGetActorVelocity` (`f_808543d0`) copies `+0xe0` to its `LinearVelocity` and `+0xec` to its `AngularVelocity` (its parameter names, set up by `f_805bc0e0`); `OneShotPhysicsRigidBodySetVelocityMps` (`f_80993f30`) sets the same body with `f_8014dbe0` (which reads `+0xe0` back under the body's lock at `+0x38`). The character controller's own body (`controller+0x20`) has its velocity at `+0xe0` too (its vtable `+0x120`, `f_838b3f40`, what `QueryPhysicsCctGetLinearVelocity` calls): read when there is no main body. The notes: the same chain (+80, +32, +400) and offsets (+224, +236) | High for the field; medium for metres a second (the setters are named `...Mps`); read without the body's lock (a torn read is caught by the finite check, not told apart) |
+| onGround | the controller's state record `[controller+0x48]`: its `+0x58` an index, below 3 into the pointers at `+0x40` (else the first), whose record's u32 `+0x10` is 0 on the ground | `QueryPhysicsCctIsOnGround` (`f_82acba20`) reads exactly that chain and answers `== 0` | Medium (the query's meaning; not run) |
+| visible | the model controller `components[+0x260]`, its byte `+0xe5` | `OneShotSetModelVisible` (`f_82959ea0`) stores its `Bool` there and ORs `0x800` into the u32 at `+0x120` when it changes. (`OneShotGameModelControllerSetVisible`, `f_828fdea0`, keeps another flag, bit 2 of `+0xe4`, for other reasons a model is hidden: not read.) The notes: the same offsets (+608, +229, +288) | Medium: `visible` is that flag, not whether the model is drawn |
+| lift | below | | |
+
+Writes, each the game's own setter, called on the actor's thread from the site `actors.write` with `game_call` and its
+arguments below the caller's stack (as `setPosition` already did):
+
+| Write | Through | Evidence |
+|---|---|---|
+| rotation (character) | the controller's vtable `+0x110`, `f_806d8910(controller, Mat33f*)`: builds the 3x4 with the body's own translation and sets it (vtable `+0x250`, mode 2) | `OneShotCctChangeRotation` (`f_828dda70`): the controller chain, then `+0x110` with its `Mat33F` parameter |
+| velocity (character) | the controller's vtable `+0x78`, `f_80559cd0(controller, Vec3f*)`: direction (`+0x50`) and speed (`+0x70`) | `ExecutePhysicsCctSetLinearVelocityMps`'s update (`f_827abe90`): `+0x78` with its `LinearVelocity`. An `Execute` (every frame): a character's own behaviour sets its velocity again |
+| position, rotation (rigid body) | `f_806d21c0(body, Mat34f*)`, the body's transform, by rows; the actor's own rotation or position of that frame completes it | `OneShotPhysicsRigidBodyChangePositionAndRotation` (`f_82926910`): zero velocities, then `f_806d21c0` with its `Mat34F`. The notes: the same function, "confirmed on screen" on their build; it takes the body's lock |
+| velocity (rigid body) | `f_8014dbe0(body, Vec3f*, 0)` | `OneShotPhysicsRigidBodySetVelocityMps` (`f_80993f30`): `f_8014dbe0(body, LinearVelocity, 0)`, then `f_8014b790` for the angular. The notes: the same, confirmed on screen (bombs released with a velocity fly) |
+| visible | the model controller's byte `+0xe5` and the `0x800` bit of its `+0x120` (an atomic OR), as the action | `OneShotSetModelVisible` (above) |
+
+A character that has a controller is never written through its rigid body (the controller drives it); a controller of
+another class (its vtable slot not the game's method) is not written at all. The notes apply their writes at the exit of
+the actor's movement update (`f_82c415e0`, "the one point nothing rewrites afterwards"); ours stay at the entry of its
+per-frame method (`f_82c3d740`, the existing site): the controller's methods are requests applied at its next step, and
+the body's setters take its lock. Whether a rotation written there sticks is for a run (the notes found raw writes of
+the 3x3 do not always: the game recomputes some actors' rotation each frame; ours go through the setters).
+
+**Not written: scale** (the game's change is a loop telling every component, not one setter), **position or
+rotation as raw floats** (`+0x31c`, `+0x328` are a per-frame copy the game refreshes from the body or controller, as the
+notes found).
+
+**Not found yet**: a behaviour state or AI node name common to actors (they run AINB trees; the notes read state from
+components instead, as here), an actor's target, its alertness. Not shipped.
+
+### Lifting and throwing
+
+The liftable component, `components[+0x2c0]` (the getter `f_8058c7d0`), has an active bit (byte `+0x28`, bit 0) and its
+state (u32 `+0x2c`). The game's queries read it so: `QueryLiftableIsBindState` (`f_82a6a600`) is "active and state in
+{2, 3, 4, 8}" (the mask `0x11c`; 10 when not active), `QueryLiftableIsThrownState` (`f_82a6b220`) state 6,
+`QueryLiftableIsFall` (`f_82a6a770`) and `QueryLiftableGetLastFallReason` state 7 (the reason at `+0x188`),
+`QueryLiftableIsPutState` (`f_82a6aeb0`) 8 or 9, `QueryLiftableStateIsSetup` 1; `QueryLiftableGetLastCalcedThrownVelocity`
+(`f_82a69bf0`) copies the three floats at `+0x17c`; `QueryLiftableGetLifterLink` resolves an actor link at `+0xc0`. The
+notes name every state, confirmed on screen on their build: 0 free, 2 lifting, 3 carried, 4 putting down, 5 put down,
+6 thrown, 7 went off in hand, 8 putting away, 9 put away; the query functions they name are at the same addresses here
+(`f_82a6a600`, `f_82a6b220`, `f_82a6aeb0`). `LiftState` uses those names, `fell` for 7 (the game's own name is "Fall").
+The lifter (Link's side) is `components[+0x2c8]`, state at `+0x2b0` (0 nothing, 1 set up, 2 only lifting:
+`QueryLifterIsState...`): not read.
+
+The events are polled: at the acquire phase the list's poll reads each listed actor's state (the same bounded reads as
+its life) and compares it with the poll before (`note_lift` in `host/game/actors.c`): lifted when it becomes bound,
+thrown when it becomes 6, dropped when it leaves the bound states for anything but 6 (`fell` when 7). Not a site: the
+state is written in many places of the liftable's own code, and the state field is what the game's queries read, so the
+poll sees what the game's behaviour sees, a frame at a time (a state held less than a frame is missed). It costs nothing
+with no mod holding `actors.read` (the poll is off) and adds no site.
+
+**Who lifted**: the link at `+0xc0` needs the game's link resolution (`f_80399ca0`, which takes a reference): not
+called from the main thread, so not offered.
+
+### Bombs
+
+Whether a bomb is lit and its fuse's time left were not found as fields. The bomb's explosion is the **chemical**
+component's (`components[+0x198]`, `QueryChecmicalGetState`, `f_808f7df0`: its `IsBurning`, `IsBurnt`, `IsExplode` come
+from a per-body function, `f_808f80f0`, with virtual calls: not a field to read), and the fuse lives in the bomb's
+behaviour tree (its parameters `ExplodeTime`, `IgnitionFrame` are resource data). The notes light a fuse by answering
+`QueryShootableGetState` (`f_82b03400` on their build) with 2 for a few ticks, so that the bomb's own tree lights it;
+that replaces a query's answer on a worker thread, which the [worker-outcome rule](hooks.md#who-may-change-the-outcome)
+allows only as an engine feature or an inline rule, and the query's site was not set up here. So bombs are **read
+only** for now, through the liftable (`thrown`, `fell`) and the list (`Weapon_Bomb` actors appear and go); `bomb.light()`
+and a fuse read are left for a spike on that query.
+
+### Torn and half-built actors
+
+The notes' only crash was a scan meeting an actor mid-construction or teardown, with garbage names and component
+pointers of `0xffffffffffffffff`. The service follows no pointer it has not checked with `game_actor_ptr_ok` (inside the
+guest window, above its first megabyte, 8-aligned: the pointer alone is compared, never a pointer plus a size, so no
+field offset can wrap past the end), and every read is `game_peek` (bounded the same way). An earlier write path checked
+only that the life parameter's pointer was not 0 before writing at it plus 8: a torn `0xffff...` pointer would have
+written near guest address 0; it is checked now. Names stay a word of letters, digits and `_`, or unread.
+`tests/game_actor_fields_test.c` lists such actors and queues a write to one.
+
 ## The sites
 
 | Site | Function, form | What is done there |
@@ -257,3 +348,23 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
    life minus the hit. `setPosition` on Link (`actors.list({ type: "Player" })`) moves him as the Debug tab's Mark and
    Return do; on an Octorok, whether it has a character controller (`true` or `false`), and if moved, that it stays.
    That a write to an actor frozen out of range is dropped after three frames (the log says so, once).
+7. **Rotation**: the spin-lift example in Kokiri Forest's Octorok pond (or any Octorok): `info().rotation.yaw` of an
+   Octorok facing +z reads 0, facing +x 90 (compare with Link's `player.state().facing` when he faces the same way), and
+   the Octoroks within 12 m turn to face Link and stay so for at least a moment (their behaviour may turn them back:
+   say whether it does). `setRotation` on Link (`list({ type: "Player" })`) turns him. On a pot: `setRotation` with
+   `roll: 90` tips it over (its rigid body's transform).
+8. **Scale**: a list in a room with a big and a small enemy of one kind, or Link (1, 1, 1): plausible values.
+9. **Velocity and speed**: a thrown pot's or bomb's `velocity` while it flies (several m/s, downward `y` growing), 0 at
+   rest; an Octorok walking: its `speed` (from its controller's body, or its main body) against how fast it moves on
+   screen. spin-lift's throw flies higher than without the mod. `setVelocity({ x: 0, y: 8, z: 0 })` on a bomb on the
+   ground hops it; on an Octorok: whether it moves at all (a character's velocity is set again by its behaviour).
+10. **onGround**: Link (`list({ type: "Player" })`) `true` standing, `false` mid-jump and while falling.
+11. **visible**: `setVisible(false)` on an Octorok hides it (and it still attacks); `true` shows it again; a bomb put
+    back in the bag reads `visible` false while it stays listed.
+12. **Lifting**: spin-lift's log while Link picks up a pot (`lifted`), throws it (`thrown`, with a velocity), lifts a
+    second one and puts it down (`dropped`, `put`), and holds a bomb until it goes off (`dropped`, `fell`, or the bomb
+    removed: say which); `lift` reads each state in between (carried while held).
+13. **Bombs in the bag**: a bomb pulled, put away, pulled again: the events the list gives (the same key, or removed and
+    spawned with a new key).
+14. **Parity (gate 5)**: as 5; the new fields add bounded reads to the poll only while a mod holds `actors.read`, and no
+    site.

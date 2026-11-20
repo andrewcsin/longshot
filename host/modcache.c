@@ -328,7 +328,7 @@ void modcache_trim(uint64_t cap) {
         total += size;
         if (len > 4 && !strcmp(nm + len - 4, ".txt")) {   /* (a record: goes with its file; alone, now) */
             char file[MAX_PATH * 2];
-            snprintf(file, sizeof file, "%.*s", (int)(len - 4), path);
+            snprintf(file, sizeof file, "%.*s", (int)(strlen(path) - 4), path);   /* (the path less its ".txt") */
             if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) remove(path), total -= size;
             continue;
         }

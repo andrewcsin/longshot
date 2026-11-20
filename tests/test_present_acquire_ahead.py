@@ -273,6 +273,7 @@ void presenter_run() {   // (the presenter thread's turn: the present handed ove
     struct Off { ~Off() { presenter_lk = nullptr; } } off;
 @@LOOP_TAIL@@
 }
+void present_order_release() {}   // (RX_VK_PRESENT_UNLOCKED: the replay's order lock let go at the copy; none held here)
 bool present_out(uint32_t index, std::unique_lock<QueueLock>& qk, OutputTrialSource trial, bool preview_path) {   // (present_out's hand-over, present_image's present)
     (void)preview_path;
     if (!qk.owns_lock()) problem("the present made without the queue's lock");

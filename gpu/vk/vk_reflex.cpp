@@ -354,6 +354,9 @@ void reflex_sleep() {
         s.signalSemaphore = r.wake, s.value = ++r.wake_value;
         value = s.value;
         if (r.sleep(dev.device, r.swapchain, &s) != VK_SUCCESS) return;
+        // (longshot, RX_VK_PRESENT_UNLOCKED: the other threads' submits during the sleep are the next frame's, whose start markers
+        // come after the wake: until then they go untagged, as they did while the present held the replay's order through the sleep)
+        r.frame_marked = false;
     }
     VkSemaphoreWaitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     w.semaphoreCount = 1, w.pSemaphores = &r.wake, w.pValues = &value;

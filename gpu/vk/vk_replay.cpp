@@ -2805,13 +2805,52 @@ struct ReplayPin {
                      (unsigned long long)m, (unsigned long)GetLastError());
         }
     }
-    ~ReplayPin() {
-        if (!counted || --replay_pin_depth) return;
+    /// (before its scope's end: present_order_release)
+    void end() {
+        if (!counted) return;
+        counted = false;
+        if (--replay_pin_depth) return;
         if (replay_pin_prev) SetThreadAffinityMask(GetCurrentThread(), replay_pin_prev), replay_pin_prev = 0;
     }
+    ~ReplayPin() { end(); }
     ReplayPin(const ReplayPin&) = delete;
     ReplayPin& operator=(const ReplayPin&) = delete;
 };
+// ---- (longshot, RX_VK_PRESENT_UNLOCKED) the present's end outside the replay's order lock ----
+// present() on the submitting thread (the render thread off) held sync_order_mu, and the replay's core (ReplayPin), until it
+// returned: over the present's hand-over to the presenter thread (present_out: which waits for the frame before's present to
+// be made, one out at most) and over the frame's wait after it (NVIDIA Reflex's sleep, AMD Anti-Lag's input wait: do_present's
+// ReflexSleep). Meanwhile no other thread could submit (submit_q), take a queue's fence or wait for one (fence_q, wait), or
+// let stopped work go on (sync_settle): the game's main thread, at the start of its next frame.
+// What the lock protects is the order of the replay: the stopped queues and the burst (qruns, burst_*, drained before a
+// present), the fence values handed out (q_values, q_last, value_queue), and that one thread at a time replays, so that
+// nothing reaches the Vulkan queue between a frame's work, the present's recording (do_present, under replay_mu) and the copy
+// of the presented picture into the window's image (present_image's vkQueueSubmit2). Once that copy is submitted all of it
+// is fixed: the copy is on the queue behind the frame's work and ahead of anything a later replay submits, so a later
+// replay cannot draw into the picture before it is copied, and the picture's image and view are no longer read by this
+// thread (a texture that goes meanwhile is destroyed only once the GPU is past a later submission, as after any present).
+// What follows needs none of it: the present waits for the copy's own fence and semaphore and is ordered by present_image_mu,
+// the queues' locks and the presenter's own hand-over, which stay as before. So the lock and the pin are let go right after
+// the copy's submit. A present that ends before that (no window, a swapchain made again first, a frame handed to frame
+// generation, a deferred copy) keeps both until it returns. What it saves is not measured yet.
+// RX_VK_PRESENT_UNLOCKED=0: both held until present() returns, as before ----
+bool present_unlocked_on() {
+    static const bool v = [] {
+        const bool on = env_on_or("RX_VK_PRESENT_UNLOCKED", 1);
+        logf("vk: the present made with the replay's order lock let go, once the frame's copy is on the queue: %s "
+             "(RX_VK_PRESENT_UNLOCKED=0: held until the present returns)", on ? "on" : "off");
+        return on;
+    }();
+    return v;
+}
+thread_local std::unique_lock<std::mutex>* present_order = nullptr;   // (present(): its hold of sync_order_mu; null: none to let go)
+thread_local ReplayPin* present_pin = nullptr;
+void present_order_release() {
+    if (!present_order) return;
+    if (present_pin) present_pin->end();   // (first: the next thread to replay takes the core)
+    present_order->unlock();
+    present_order = nullptr, present_pin = nullptr;
+}
 
 /// A submission's command buffers from command buffer cb (op p; null: its start) on, into recordings of its own,
 /// submitted: true when it finished; false when it stopped at a wait not met (may_stop), its place kept in qruns.
@@ -6611,6 +6650,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     }
     // (acquire ahead: the presenter thread asks for the next present's image right after it makes this one, a game frame's)
     present_acquire_ahead = src && acquire_ahead_wanted();
+    present_order_release();   // (longshot, RX_VK_PRESENT_UNLOCKED: the copy is on the queue; the present needs no order lock)
     present_copy_done = f.done;
     present_out(index, qk, trial, preview_path);
     present_copy_done = VK_NULL_HANDLE;
@@ -7874,8 +7914,14 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     programs_presented();   // (the programs' life: whether the game is in a load)
     FpsRender fr;
     if (!async_on()) {
-        std::lock_guard order(sync_order_mu);
+        std::unique_lock order(sync_order_mu);
         ReplayPin pin;   // (the frame's last replays and the present on the replay's core)
+        // (longshot, RX_VK_PRESENT_UNLOCKED) present_image lets both go once the frame's copy is on the queue
+        // (present_order_release); what is still held then ends with this scope, as before
+        struct LetGo {
+            ~LetGo() { present_order = nullptr, present_pin = nullptr; }
+        } let_go;
+        if (present_unlocked_on()) present_order = &order, present_pin = &pin;
         if (sync_waits_on()) {
             drain(0);   // (the frame's work whole before it is shown)
             update_blocked();

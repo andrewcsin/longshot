@@ -24,9 +24,10 @@ directly.
 A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_, RX_ or A64_ variable (make_game.py's
 lift key hashes those: a variable naming the job would give every build its own translation); TMPDIR moved off a RAM file
 system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
-OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. Every job also waits for memory
+OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. A job also waits for memory
 (LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB; on Windows the memory available alone: Windows has no PSI, and its
-page file is no measure of swap in use), and a timed run for builds outside the queue.
+page file is no measure of swap in use) while another job of the queue runs: a job alone starts and says so, since only
+programs outside the queue could free memory for it. A timed run waits for builds outside the queue.
 
 Settings (DEFAULTS): environment variables, or the same names in job_queue.json in the development folder's config/
 (`dev.py paths`); the environment wins.
@@ -307,6 +308,15 @@ def memory_short(s):
     if swap > number(s, "LONGSHOT_QUEUE_MAX_SWAP_GB"):
         return "memory: %.1f GB of swap in use (waits under %.0f)" % (swap, number(s, "LONGSHOT_QUEUE_MAX_SWAP_GB"))
     return None
+
+
+def memory_wait(s, ts, me):
+    """Why the ticket `me` should wait for memory, or None. Only while another job of the queue runs: then the queue
+    causes the pressure, and a job ending frees memory. A job alone starts however little is free (waiting would only
+    wait for programs outside the queue, maybe for ever)"""
+    if not any(t["state"] == "active" and t["pid"] != me["pid"] for t in ts):
+        return None
+    return memory_short(s)
 
 
 def memory_roomy(s):
@@ -624,7 +634,11 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
                         if strays:
                             why = "waits for a build outside the queue (pid %d: %s)" % (strays[0], " ".join(procs.argv_of(strays[0])[:3]))
                     if why is None:
-                        why = memory_short(s)
+                        why = memory_wait(s, ts, me)
+                        short = None if why else memory_short(s)
+                        if short:
+                            say("%s starts though %s: no other job of the queue runs, so it would wait for programs "
+                                "outside it" % (name, short.replace(" (waits for", " (the floor is").replace("memory: ", "")))
                     if why is None:
                         me.update(state="active", since=time.time(), waited=time.time() - me["t"])
                         write_ticket(qdir, me)
@@ -728,7 +742,7 @@ def status(s):
     rows = []
     for t in waiting:
         why = "you are playing (keeps its place)" if not t.get("ready", True) else blocker(t, ts, now, slots, quiet)
-        rows.append(dict(t, why=why or "starting (or waiting for memory)"))
+        rows.append(dict(t, why=why or memory_wait(s, ts, t) or "starting"))
     heavy = heavy_procs(s, [p for t in running if t.get("child") for p in procs.tree(t["child"])])
     yours = [g for g in games if g["job"] == ""]
     print("playing: %s" % (", ".join("%s (pid %d)" % (g["name"], g["pid"]) for g in yours) if yours else "nobody"))

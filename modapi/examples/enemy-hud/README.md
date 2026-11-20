@@ -10,6 +10,8 @@ What it shows:
 - a filtered event: `spawned.on(fn, { type: "Enemy_BigOcto" })` hears that type only;
 - an actor's `key`, the same in each of its snapshots and events, as a list's key.
 
+Its permissions: `actors.read` for the actors, and `state.read` for `useGame`, which hears the game's `update`.
+
 Labels over each enemy in the world come with the world layer (the spec's 10.2); this is the HUD's version.
 
 Its tests ([test/hud.test.js](test/hud.test.js)) place actors with the fake game's `setActor`, hit them with `damage`

@@ -258,6 +258,27 @@ int main() {
         s = screen_for(1600, 1200, false);
         CHECK(near(s.scale, 1600.0f / 1920) && near(s.v.w, 1920) && near(s.v.h, 1440));
     }
+    {   /* World roots: the picture as the present fits it (bars beside a 16:9 picture in a wider window, above and below
+           in a taller one, none when the shapes agree); a root centred above its point, a World's children centred */
+        Rect p = picture_rect(2560, 1080, 16.0f / 9.0f);
+        CHECK(near(p.w, 1920) && near(p.x, 320) && near(p.y, 0) && near(p.h, 1080));
+        p = picture_rect(1920, 1200, 0);   /* (0: the game's 16:9) */
+        CHECK(near(p.w, 1920) && near(p.h, 1080) && near(p.y, 60));
+        p = picture_rect(2560, 1080, 2560.0f / 1080);
+        CHECK(near(p.x, 0) && near(p.w, 2560));
+        const Screen s = screen_for(2560, 1080, true);   /* (the HUD in the middle 16:9: a World root still on the picture) */
+        const Rect r = world_place(s, picture_rect(2560, 1080, 2560.0f / 1080), 0.0f, 0.5f, 100, 40);
+        CHECK(near(r.x, -320 - 50) && near(r.y, 540 - 40) && near(r.w, 100) && near(r.h, 40));
+        Tree t;
+        const int w = t.add(MKWVK_UI_WORLD, -1);
+        const int a = t.text("abcd", w), b = t.text("ab", w);
+        Layout l(t.snap(), tm, Inputs{});
+        float ww = 0, wh = 0;
+        l.measure(w, -1, -1, &ww, &wh);
+        CHECK(near(ww, 40) && wh > 0);
+        l.place(w, Rect{0, 0, ww, wh}, all);
+        CHECK(near(l.out[(size_t)a].box.x, 0) && near(l.out[(size_t)b].box.x, 10));   /* (centred, not stretched) */
+    }
     {   /* navigation: down, right, none up; from the far corner left and up */
         const std::vector<Rect> r{{0, 0, 10, 10}, {20, 0, 10, 10}, {0, 20, 10, 10}, {20, 20, 10, 10}};
         CHECK(nav(r, 0, 1) == 2 && nav(r, 0, 3) == 1 && nav(r, 0, 0) == -1 && nav(r, 0, 2) == -1);

@@ -88,6 +88,10 @@ int main(int argc, char **argv) {
         CHECK(KEY(S) == 'G' && PAD(S) == HOS_PAD_LPADDLE1 && KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
         sprint_layout(0);
         CHECK(KEY(S) == 'G' && PAD(S) == HOS_PAD_LPADDLE1 && KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
+    } else if (!strcmp(which, "own-defaults")) {
+        sprint_layout(1);
+        sprint_layout(0);
+        CHECK(KEY(S) == VK_SHIFT && PAD(S) == HOS_PAD_LSTICK);
     } else {
         CHECK(!"no such case");
     }
@@ -109,6 +113,7 @@ extern "C" void sprint_layout(int on) { apply_sprint_layout(on != 0); }
 """
 
 CASES = {
+    "own-defaults": "key_sprint=16,0\npad_sprint=7\n",
     "new": None,
     "ls-two": "pad_ls=7,17\n",
     "rebound": "key_b=66,0\nkey_x=16,0\npad_ls=8\npad_rs=7\n",
@@ -136,7 +141,7 @@ class SprintTests(unittest.TestCase):
         control = (ROOT / "host" / "control.c").read_text(encoding="utf-8")
         self.assertIn('{"SPRINT", 48, 0, 0}', control, "the control bridge has no SPRINT")
         self.assertIn("enum { B_SPRINT = 48 };", hid, "the bridge's SPRINT bit is not nn_hid.c's")
-        self.assertIn("& ~hud_pad_mask();", test_bound_keys.block(hid, "static int pad_sprint_down("),
+        self.assertIn("& ~(pad_after_menu | hud_pad_mask());", test_bound_keys.block(hid, "static int pad_sprint_down("),
                       "Sprint's gamepad input fires with the HUD shortcut's, which owns its inputs")
         took = npad.index("if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;")
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), took)

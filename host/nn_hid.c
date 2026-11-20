@@ -905,7 +905,7 @@ enum { SPRINT_KEY = 1, SPRINT_PAD = 2 };
 static int pad_sprint_down(void) {
     int down = 0;
     AcquireSRWLockShared(&pad_bind_lock);
-    const uint64_t raw = (uint64_t)(uint32_t)pad_raw_now & ~hud_pad_mask();
+    const uint64_t raw = (uint64_t)(uint32_t)pad_raw_now & ~(pad_after_menu | hud_pad_mask());
     for (int k = 0; k < 2; k++) {
         const int p = pad_bind[HOS_KEY_SPRINT][k];
         down |= p >= 0 && p < HOS_PAD_N && (raw >> p & 1);

@@ -23,7 +23,8 @@ struct NoteRef {
     uint32_t vattr[16]{};
     uint8_t color_types[8]{};
 };
-/// Every note's reference, read by position (26 KB a note: none is read whole)
+/// Every note's reference, read by position (26 KB a note: none is read whole). A walk of the whole file each call: the start's
+/// own uses go through start_note_refs (vk_draw.cpp), which walks once a start
 std::vector<NoteRef> pipe_notes_refs();
 std::vector<uint64_t> program_cache_compute_keys();   // (vk_progcache.cpp: the kept compute programs, for the first start's warm)
 size_t program_cache_fallback_steps();   // (vk_progcache.cpp: the load at create's steps, for the first start's bar)

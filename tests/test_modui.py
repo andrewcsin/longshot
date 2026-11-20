@@ -217,7 +217,8 @@ def source_checks():
     images_c = read("host/modapi/ui_images.c")
     check(images_c.index("int modui_images_frame(void) {") < images_c.index("if (!live) return 0;", images_c.index("int modui_images_frame(void) {")),
           "host/modapi/ui_images.c: modui_images_frame does work with no image (gate 5)")
-    check(re.search(r"if \(modui_images_frame\(\)\) dirty = 1;.*\n\s*if \(!dirty\) return;", end),
+    # (the World roots' move decided between them: world_resolve, a snapshot when either changed)
+    check(re.search(r"if \(modui_images_frame\(\)\) dirty = 1;.*?\n\s*if \(!dirty(?: && !moved)?\) return;", end, re.S),
           "host/modapi/ui.c: modui_frame_end does not take the decoded images before it decides on a snapshot")
 
     build = read("nx2/build.py")

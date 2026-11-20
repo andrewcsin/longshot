@@ -57,6 +57,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `RX_HOT_OPT=<level>` | The hot pieces' level (`O2`; `O1` for a fast build) |
 | `LONGSHOT_CHUNK_OPT=all` or `<file>` | Lifted chunks at `-O2` (`LONGSHOT_CHUNK_LEVEL`, `LONGSHOT_CHUNK_PART_MB`) |
 | `LONGSHOT_SPLIT_GIANTS=<KB>` | Piece size for giant functions (8; `0` off) |
+| `LONGSHOT_SPLIT_DIRECT=0` | The pieces of a `LONGSHOT_SPLIT_GIANTS` function go through its dispatch loop only, as before this switch: each goto into another piece returns to the loop, which calls the piece that owns the label. On by default, the pieces jump to each other themselves (`musttail`, with clang's `preserve_none` calling convention, the function's guest registers and flags as arguments in registers), and come back to the loop only for a guest return or tail call; a compiler without those attributes builds the loop either way. A function with guest locals (`nx2/guest_locals.py`) is split in both modes: its locals cross a cut as the pieces' arguments, or through a struct of the loop's in this mode. Compile-time; the objects of each mode are kept apart (the flag names it) |
 | `LONGSHOT_LIGHT_PASSES=0` | Compile small chunks with every module pass (light passes need LLVM 22+) |
 | `RX_MARCH=<level>` | CPU level |
 | `RX_VK_ONLY=1` | The renderer alone |
@@ -67,6 +68,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `LONGSHOT_TRACY=1` | A Tracy build ([profiling](profiling.md#tracy)) |
 | `LONGSHOT_NGX_SDK=<dir>`, `LONGSHOT_FSR=1` | Build with NVIDIA DLSS, AMD FSR 4 ([setup](../setup.md#upscaler-sdks-optional)) |
 | `A64_FASTFP`, `A64_LOCAL_REGS`, `A64_LOCAL_FLAGS`, `A64_LOCAL_FUNCS` | Lift-time switches (`nx2/fastfp.py`, `nx2/guest_locals.py`); they change the lift key |
+| `A64_FASTFP_STORES=0`, `A64_FASTFP_VMOVES=0` | Fast float regions (`nx2/fastfp.py`) stop at a guest store, or at a vector move or shuffle (`nx2/fastvec.py`'s `a64_vld16`, `a64_vdup`, `A64_EXT16`, `A64_EXT8`, `a64_tbl1`), as before. Both on by default: a region may hold stores but no load after one, and its fast copy keeps their addresses and values and stores them, in order, once its MXCSR check passed (its exact copy is unchanged). Lift-time switches: they change the lift key |
 | `A64_VECFP=0` or a list of `elem`, `vec`, `minmax`, `fcvt` | The SSE fast paths for the float forms the translator otherwise does lane by lane (`nx2/vecfp.py`); each keeps a result only where it is provably Arm's, else the instruction's own C runs. All on by default; `0` lifts exactly as without them. A lift-time switch: it changes the lift key |
 
 ## The compiler memory gate

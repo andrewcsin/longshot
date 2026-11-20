@@ -141,7 +141,23 @@ from a mod.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding
   the mods does not check for links: a mod folder, or a folder above it, that is a link is followed.
 - **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
-- **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start.
+- **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start, but for the switch
+  of a live script mod (below).
+- **Script mods switched while the game runs** (MkwVkHost version 41; spec 7.6). A manifest mod is **live** when it is a
+  script mod and nothing else: `"runtime": "js"` and an entry, no `romfs` or `patches` folder (`modrt_files`, from
+  `resolve_manifests`), no `gfx.textures` permission, and no mod that is not live needs it (a required dependency,
+  through others too: `decide_live`, once at `modrt_resolve`). Its switch on the tab takes effect at once:
+  `hos_mod_edit` keeps it in `mods.json` as for every mod, then `modrt_switch` tells the loader, which applies it at the
+  next acquire phase (`switch_frame`, in `on_update` after `modrt_dev_frame`): the resolver runs again over the mods as
+  they run (every row that is not live as the start made it), a running mod that is off now, or needs one that is, gets
+  `lifecycle.stopping` (order 14; dependents first, the reverse of the load order) and is stopped and reaped that
+  frame as a fault stop reaps one; a mod turned on that the resolver loads beside every running mod is prepared as at
+  the start (grants, the prompt, the unpack) and starts at the next frame, and one it does not load stays on in
+  `mods.json`, says why, and starts once that changes. A waiting mod turned off has its prompts withdrawn
+  (`modrt_perms_withdraw`). `state_key` leaves a live mod's switch out, so the restart line and question never name it
+  (`menu_restart.h` `Mod::live`). The tab asks before it turns off a mod running mods need (`mod_dependents`), offers
+  Restart now under the mods while a switch that is not live waits for a restart, and Start again for a mod stopped by
+  its faults (`mod_restart`, `modrt_restart`). The author's side: [lifecycle](../../modding/lifecycle.md).
 
 The mods' files are layers of the RomFS (`host/romfs_layers.c`, the Modding API spec's file layers): the game's own
 RomFS is layer 0 and is never indexed, each enabled mod is a layer above it in the list's order, and the last layer's

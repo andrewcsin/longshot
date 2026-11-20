@@ -672,6 +672,20 @@ void modrt_perms_fire(void) {
     }
 }
 
+void modrt_perms_withdraw(const char *id) {
+    take();
+    for (int i = 0; i < nprompts;) {
+        const Prompt *p = &prompts[i];
+        if (!p->answered && p->kind != MKWVK_PROMPT_REQUEST && !strcmp(p->id, id)) {
+            memmove(&prompts[i], &prompts[i + 1], sizeof *prompts * (size_t)(nprompts - i - 1));
+            nprompts--;
+        } else {
+            i++;
+        }
+    }
+    give();
+}
+
 void modrt_perms_gone(const ModRt *m) {
     take();
     for (int i = 0; i < nprompts;) {

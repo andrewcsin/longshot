@@ -1054,12 +1054,14 @@ static int write_state(void) {
     return 0;
 }
 
-/* the order and the switches as one number: what the menu compares with the start's */
+/* the order and the switches as one number: what the menu compares with the start's. (longshot) A script mod whose switch
+   takes effect at once (modrt_live) is not counted by its switch: a restart has nothing of it to apply */
 static uint64_t state_key(void) {
     uint64_t h = MODS_KEY_NONE;
     for (int i = 0; i < nmods; i++) {
         for (const char *p = mods[i].name; *p; p++) h = (h ^ (uint8_t)*p) * 0x100000001b3ull;
-        h = (h ^ (uint64_t)(mods[i].enabled ? 0x101 : 0x100)) * 0x100000001b3ull;
+        const int live = mods[i].id && modrt_live(mods[i].id);
+        h = (h ^ (uint64_t)(live ? 0x102 : mods[i].enabled ? 0x101 : 0x100)) * 0x100000001b3ull;
     }
     return h;
 }
@@ -2048,6 +2050,9 @@ static void resolve_manifests(void) {
             break;   /* (an id twice: its first entry counts) */
         }
         modrt_listed(mods[i].id, mods[i].enabled, version, granted);
+        char patches[MAX_PATH];   /* (files the start serves: its switch waits for the next start, as an emulator mod's) */
+        snprintf(patches, sizeof patches, "%s\\patches", mods[i].path);
+        if (!mods[i].package && (mods[i].romfs || dir_exists(patches))) modrt_files(mods[i].id);
         any = 1;
     }
     if (any) modrt_resolve(cache_dir);
@@ -2293,20 +2298,25 @@ static void grants_save(const char *id, const char *json) {
     write_state();
 }
 
-/* (longshot) the yes to a mod's ENABLE prompt: it is turned on, as the switch asked */
+/* (longshot) the yes to a mod's ENABLE prompt: it is turned on, as the switch asked (at once for a script mod whose switch
+   takes effect at once: modrt_live) */
 static void grants_enable(const char *id) {
     for (int i = 0; i < nmods; i++)
         if (mods[i].id && !strcmp(mods[i].id, id) && !mods[i].enabled) {
             mods[i].enabled = 1;
-            hos_log("mods: %s switched on, its permissions granted (at the next start)", mods[i].name);
+            const int live = modrt_live(id);
+            hos_log("mods: %s switched on, its permissions granted (%s)", mods[i].name, live ? "at once" : "at the next start");
             write_state();
+            if (live) modrt_switch(id, 1);
         }
 }
 
 /* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning and on; kept in
    mods.json at once, applied at the next start. A mod that asks (its code not accepted) is not turned on by 1: only by 4,
    which keeps its code's hash in its entry ("accepted"). (longshot) A script mod turned on that lacks a grant waits for the
-   player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks */
+   player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks. A script mod
+   whose switch takes effect at once (modrt_live: nothing of it is made at the start) is started or stopped at the next
+   frame too (modrt_switch) */
 void hos_mod_edit(int i, int op) {
     if (i < 0 || i >= nmods) return;
     if (op == 1 && mods[i].asks) {
@@ -2325,7 +2335,11 @@ void hos_mod_edit(int i, int op) {
     } else if (op == 0 || op == 1) {
         if (mods[i].enabled == op) return;
         mods[i].enabled = op;
-        hos_log("mods: %s switched %s (at the next start)", mods[i].name, op ? "on" : "off");
+        const int live = mods[i].id && modrt_live(mods[i].id);
+        hos_log("mods: %s switched %s (%s)", mods[i].name, op ? "on" : "off", live ? "at once" : "at the next start");
+        write_state();
+        if (live) modrt_switch(mods[i].id, op);
+        return;
     } else {
         const int j = op == 2 ? i - 1 : i + 1;
         if (j < 0 || j >= nmods) return;
@@ -2404,6 +2418,20 @@ int hos_mod_permission(int i, int k, MkwVkModPermission *out) {
 void hos_mod_permission_set(int i, int k, int on) {
     if (i >= 0 && i < nmods && mods[i].id) modrt_permission_set(mods[i].id, k, on);
 }
+
+/* (longshot, version 41) how mod i's switch applies: 1 at once (a script mod with nothing a start makes: modrt_live), 0 at
+   the next start (files, texture packs, code; the Mods tab says so) */
+int hos_mod_live(int i) { return i >= 0 && i < nmods && mods[i].id && modrt_live(mods[i].id); }
+/* the running mods that turning mod i off stops too (they need it): how many, their names in *names (", " between; valid
+   until the next call). The Mods tab's confirmation line */
+int hos_mod_dependents(int i, const char **names) {
+    static char text[512];
+    text[0] = 0;
+    *names = text;
+    return i >= 0 && i < nmods && mods[i].id ? modrt_dependents(mods[i].id, text, sizeof text) : 0;
+}
+/* a script mod stopped by its faults, or whose entry failed, started again (its page's Start again): 1 when asked */
+int hos_mod_restart(int i) { return i >= 0 && i < nmods && mods[i].id && modrt_restart(mods[i].id); }
 
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */
 uint64_t hos_mods_changed(void) {

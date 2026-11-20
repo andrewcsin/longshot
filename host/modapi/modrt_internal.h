@@ -464,6 +464,9 @@ uint32_t modrt_perms_granted(const char *id);
 int modrt_perms_origin(const char *id, const char *perm);
 /* The loader's: a mod that is on waits for these permissions (its start, or an update that asks for more): the prompt asks */
 void modrt_prompt_start(const char *id, uint32_t missing, int update);
+/* The loader's: a mod that waited for its grants is off now (the Mods tab's switch): the prompts that ask for its start
+   (START, UPDATE, ENABLE) that wait for an answer are withdrawn */
+void modrt_perms_withdraw(const char *id);
 /* (loader.c) the player granted a waiting mod these: it starts at the next frame when it waits for nothing more */
 void modrt_rows_granted(const char *id, uint32_t bits);
 /* (loader.c) whether the mod's script runs now: any thread */

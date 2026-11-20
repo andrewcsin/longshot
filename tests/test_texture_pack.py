@@ -254,19 +254,22 @@ def check_source():
     if frame.index("pack_on()") > frame.index("pack_images.trim"):
         raise SystemExit("pack_frame must do nothing with no pack")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    # (version 40: the three functions last in MkwVkHost, after version 39's mod_reload, and last in host/rx_backend.c's
-    #  vk_host, which fills it by position)
+    # (version 40: the three functions right after version 39's mod_reload in MkwVkHost, and in host/rx_backend.c's
+    #  vk_host, which fills it by position; a later version's come after them)
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 40 or fns[-4:] != [
+    at = fns.index("mod_reload") if "mod_reload" in fns else -1
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 40 or at < 0 or fns[at:at + 4] != [
             "mod_reload", "texture_replacement", "texture_replacement_image", "texture_replacement_free"]:
         raise SystemExit("vk_api.h: MkwVkHost's texture_replacement functions are not version 40's, after version 39's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-4:] != ["modrt_reload", "hos_texture_replacement", "hos_texture_replacement_image",
-                      "hos_texture_replacement_free"]:
-        raise SystemExit("host/rx_backend.c: vk_host does not end with version 39's, then the texture packs' (%r)" % names[-5:])
+    at = names.index("modrt_reload") if "modrt_reload" in names else -1
+    if at < 0 or names[at:at + 4] != ["modrt_reload", "hos_texture_replacement", "hos_texture_replacement_image",
+                                      "hos_texture_replacement_free"] or len(names) - at != len(fns) - fns.index("mod_reload"):
+        raise SystemExit("host/rx_backend.c: vk_host does not have version 39's, then the texture packs', in MkwVkHost's "
+                         "order (%r)" % names[at:at + 5])
 
 
 def main():

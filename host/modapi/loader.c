@@ -261,6 +261,14 @@ typedef struct {
     int load_order;         /* its place in the resolver's load order (dependencies first): mods start in it */
     ModRt *rt;
     ModRtStats stats;       /* its runtime's numbers at the last frame's end, for the menu's thread (stats_lock) */
+    /* (longshot) the Mods tab's switch while the game runs (Modding API spec 7.6; "Switched while the game runs" below) */
+    int live;               /* its switch takes effect at once: a script mod with nothing a start makes (decide_live) */
+    int files;              /* host/mods.c serves files of it that the start indexes (modrt_files): never live */
+    int start_enabled;      /* its switch at the start (mods.json's): what a row that is not live runs as until a restart */
+    int switch_on;          /* the Mods tab's switch now (the menu's thread writes it, the main thread reads it: __atomic) */
+    int restart_asked;      /* its page's Start again (the menu's thread: __atomic), done at the next switch frame */
+    int turning_off;        /* (main thread) stopped by a switch: its row is off, or not loaded, once it is reaped */
+    char off_why[320];      /* (turning_off, still switched on) why it does not load now: its row's state once reaped */
 } Row;
 
 static Found *found;
@@ -270,6 +278,8 @@ static int nrows;
 static char cache_root[1024];
 static int npending, phase_frame, phase_update;
 static int want_start;      /* a row became ROW_PENDING since start_pending last found none (main thread) */
+static int switch_dirty;    /* a switch or a Start again asked since the last switch frame (__atomic: the menu's thread) */
+static char phases_lock;    /* the phases hooked once, from the main thread at the start or the menu's thread later */
 static char stats_lock;     /* the rows' stats, written at the frame's end and read by the menu's thread */
 
 static char *dupstr(const char *s) {
@@ -400,6 +410,7 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     }
     r->listed = 1;
     r->enabled = enabled;
+    r->start_enabled = enabled, r->switch_on = enabled;
     /* (listed again: its grants are mods.json's now, not added to the last) */
     r->granted = 0;
     r->had_granted = granted_json != NULL;
@@ -606,20 +617,19 @@ static int prepare(Row *r) {
     return 1;
 }
 
-void modrt_resolve(const char *cache_dir) {
-    if (!nfound) return;
-    snprintf(cache_root, sizeof cache_root, "%s", cache_dir ? cache_dir : "");
-    /* every manifest there, once: a folder wins over packages of its id (spec 5.5), and of two of one id and version the
-       first found */
+/* The resolver over this list (ModListEntry: mods.json's order, the rows on), with every manifest found (a folder wins over
+   packages of its id, spec 5.5; of two of one id and version the first found), this Longshot, its API, the game's build and
+   the features this game has: 1, or 0 when out of memory. say: the left-out copies logged (once, at the start) */
+static int resolve_with(const ModListEntry *list, int nlist, ModResolveResult *out, int say) {
+    memset(out, 0, sizeof *out);
+    if (!nlist) return 1;
     const ModManifest **installed = (const ModManifest **)calloc((size_t)nfound + 1, sizeof *installed);
-    ModListEntry *list = (ModListEntry *)calloc((size_t)nrows + 1, sizeof *list);
     const char **features = (const char **)calloc(LSAPI_FEATURE_COUNT, sizeof *features);
-    if (!installed || !list || !features) {
-        free(installed), free(list), free(features);
-        hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: no manifest mod loads");
-        return;
+    if (!installed || !features) {
+        free(installed), free(features);
+        return 0;
     }
-    int ninstalled = 0, nlist = 0, nfeatures = 0;
+    int ninstalled = 0, nfeatures = 0;
     for (int i = 0; i < nfound; i++) {
         const Found *f = &found[i];
         if (!f->ok) continue;
@@ -632,10 +642,43 @@ void modrt_resolve(const char *cache_dir) {
             shadowed = (f->package && !g->package) || (!f->package && !g->package && j < i) ||
                        (f->package && g->package && j < i && !mod_version_cmp(f->man.version, g->man.version));
         }
-        if (shadowed) hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
-                                 f->package ? "a folder of the same id wins over a package" : "found twice; the first counts");
-        else installed[ninstalled++] = &f->man;
+        if (shadowed && say) hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
+                                        f->package ? "a folder of the same id wins over a package" : "found twice; the first counts");
+        if (!shadowed) installed[ninstalled++] = &f->man;
     }
+    for (int f = 1; f < LSAPI_FEATURE_COUNT; f++)
+        if (lsapi_host_feature((lsapi_feature)f)) features[nfeatures++] = lsapi_feature_names[f];
+    char build[80];
+    size_t bn = 0;
+    for (const char *p = hos_main_build_id; *p && bn < sizeof build - 1; p++) build[bn++] = (char)tolower((unsigned char)*p);
+    build[bn] = 0;
+    ModResolveInput in;
+    memset(&in, 0, sizeof in);
+    in.installed = installed, in.ninstalled = ninstalled;
+    in.list = list, in.nlist = nlist;
+    if (!modrt_release(&in.longshot.major, &in.longshot.minor, &in.longshot.patch) && say)
+        hos_log_at(MODRT_LOG_INFO, "mods: this Longshot's release (%s) is not a version: a mod that names a longshot version "
+                   "it needs does not load", hos_version());
+    in.api_major = LSAPI_VERSION_MAJOR, in.api_minor = LSAPI_VERSION_MINOR;
+    in.game_build = bn ? build : NULL;
+    in.features = features, in.nfeatures = nfeatures;
+    const int ok = mod_resolve(&in, out);
+    if (!ok) memset(out, 0, sizeof *out);
+    free(installed), free(features);
+    return ok;
+}
+
+static void decide_live(void);
+
+void modrt_resolve(const char *cache_dir) {
+    if (!nfound) return;
+    snprintf(cache_root, sizeof cache_root, "%s", cache_dir ? cache_dir : "");
+    ModListEntry *list = (ModListEntry *)calloc((size_t)nrows + 1, sizeof *list);
+    if (!list) {
+        hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: no manifest mod loads");
+        return;
+    }
+    int nlist = 0;
     for (int i = 0; i < nrows; i++) {
         Row *r = &rows[i];
         const Found *any = NULL;
@@ -651,25 +694,8 @@ void modrt_resolve(const char *cache_dir) {
         }
         list[nlist++] = (ModListEntry){r->id, 1, r->version};
     }
-    for (int f = 1; f < LSAPI_FEATURE_COUNT; f++)
-        if (lsapi_host_feature((lsapi_feature)f)) features[nfeatures++] = lsapi_feature_names[f];
-    char build[80];
-    size_t bn = 0;
-    for (const char *p = hos_main_build_id; *p && bn < sizeof build - 1; p++) build[bn++] = (char)tolower((unsigned char)*p);
-    build[bn] = 0;
-    ModResolveInput in;
-    memset(&in, 0, sizeof in);
-    in.installed = installed, in.ninstalled = ninstalled;
-    in.list = list, in.nlist = nlist;
-    if (!modrt_release(&in.longshot.major, &in.longshot.minor, &in.longshot.patch))
-        hos_log_at(MODRT_LOG_INFO, "mods: this Longshot's release (%s) is not a version: a mod that names a longshot version "
-                   "it needs does not load", hos_version());
-    in.api_major = LSAPI_VERSION_MAJOR, in.api_minor = LSAPI_VERSION_MINOR;
-    in.game_build = bn ? build : NULL;
-    in.features = features, in.nfeatures = nfeatures;
     ModResolveResult out;
-    memset(&out, 0, sizeof out);
-    if (nlist && !mod_resolve(&in, &out)) {
+    if (!resolve_with(list, nlist, &out, 1)) {
         hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: no manifest mod loads");
         nlist = 0;
     }
@@ -698,7 +724,8 @@ void modrt_resolve(const char *cache_dir) {
         prepare(r);
     }
     mod_resolve_free(&out);
-    free(installed), free(list), free(features);
+    free(list);
+    decide_live();
 }
 
 int modrt_broken(const char *id) {
@@ -828,6 +855,15 @@ static void on_gone(const ModRt *m) {
             while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
             memset(&rows[i].stats, 0, sizeof rows[i].stats);
             __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
+            if (rows[i].turning_off) {   /* (switched off in the Mods tab, or a mod it needs was: off, not "stopped") */
+                rows[i].turning_off = 0;
+                modrt_dev_watch(rows[i].id, NULL, NULL);
+                /* (on again since, before the reap: off for this frame, and the next switch frame starts it) */
+                if (__atomic_load_n(&rows[i].switch_on, __ATOMIC_ACQUIRE) && rows[i].off_why[0])
+                    set_state(&rows[i], ROW_NOT_LOADED, "%s", rows[i].off_why);
+                else set_state(&rows[i], ROW_OFF, NULL);
+                continue;
+            }
             if (m->reloading) {   /* (dev mode: started again at the next frame, its entry module afresh: host/modapi/dev.c) */
                 set_state(&rows[i], ROW_PENDING, NULL);
                 want_start = 1;
@@ -878,10 +914,13 @@ static void on_frame(void *user, uint64_t frame) {
     modrt_timers_frame(frame_payload.dt);   /* (time.after, time.every, game.after: after frame, before update) */
 }
 
+static void switch_frame(void);
+
 static void on_update(void *user, uint64_t frame) {
     (void)user;
     if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
     if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
+        switch_frame();   /* (the Mods tab's switches: a mod turned on starts at the next frame; one load when none) */
         modui_frame_end();
         modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
@@ -905,6 +944,8 @@ static void on_update(void *user, uint64_t frame) {
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
     modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
+    switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod
+                               turned on starts at the next frame) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);
@@ -912,19 +953,354 @@ static void on_update(void *user, uint64_t frame) {
     modui_frame_end();   /* (after the reap: a stopped mod's UI is gone from the snapshot the frame it stops) */
 }
 
+/* The runtime's two steps of the acquire phase, added once: at the start when a mod starts or waits, or later when the
+   player turns one on in the Mods tab (the menu's thread). 1 when they are there */
+static int hook_phases(void) {
+    while (__atomic_test_and_set(&phases_lock, __ATOMIC_ACQUIRE)) {}
+    if (!phase_frame) {
+        /* (orders 100 and 110: the script runtime's, after the engine's own 0 to 99; host/game/phases.h) */
+        phase_frame = game_phase_add(GAME_PHASE_ACQUIRE, 100, on_frame, NULL);
+        phase_update = phase_frame ? game_phase_add(GAME_PHASE_ACQUIRE, 110, on_update, NULL) : 0;
+        if (phase_frame && !phase_update) game_phase_remove(phase_frame), phase_frame = 0;
+    }
+    const int ok = phase_frame != 0;
+    __atomic_clear(&phases_lock, __ATOMIC_RELEASE);
+    return ok;
+}
+
 void modrt_start(void) {
     int waits = 0;   /* (a mod that waits for the player's grant may start once the prompt is answered) */
     for (int i = 0; i < nrows; i++) waits |= __atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE) == ROW_WAITS;
     if ((!npending && !waits) || phase_frame) return;
-    /* (orders 100 and 110: the script runtime's, after the engine's own 0 to 99; host/game/phases.h) */
-    phase_frame = game_phase_add(GAME_PHASE_ACQUIRE, 100, on_frame, NULL);
-    phase_update = phase_frame ? game_phase_add(GAME_PHASE_ACQUIRE, 110, on_update, NULL) : 0;
-    if (phase_frame && phase_update) return;
-    if (phase_frame) game_phase_remove(phase_frame);
-    phase_frame = 0;
+    if (hook_phases()) return;
     for (int i = 0; i < nrows; i++)
         if (rows[i].state == ROW_PENDING) set_state(&rows[i], ROW_FAILED, "the frame's phase table is full");
     hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase's table is full: no script mod starts");
+}
+
+/* ---- (longshot) switched while the game runs: the Mods tab's switch of a script mod (Modding API spec 7.6) ----
+
+   A row is live when its switch takes effect at once: a mod with a script ("runtime": "js" and an entry) and nothing a
+   start makes, so nothing of it outlives its runtime. Not live: a mod whose files host/mods.c serves (a romfs or patches
+   folder: the file layers and the size table are made at the start; modrt_files), a texture pack (gfx.textures: the
+   renderer's replacements are chosen at the start), one without a script, and a mod that one of those needs (a required
+   dependency, through others too): it keeps running as the start made it, so the mod that needs it is never half there.
+   Those switch at the next start, as every emulator mod and code mod does (the Mods tab says so).
+
+   The menu's thread writes a live row's switch (modrt_switch) and a Start again (modrt_restart); the main thread applies
+   them at the acquire phase after the frame's events (switch_frame, from on_update): the resolver runs again over the
+   mods as they run now (every row that is not live as the start made it), and
+     - a running mod that is off now, or needs one that is (its dependents, through others too), gets lifecycle.stopping
+       (order 14; the mods that need others first, the reverse of the load order), is stopped as a fault stops one
+       (everything it made ends at the reap, just after) and its row is off: "turned off" in the log;
+     - a mod turned on that the resolver loads beside every mod that runs now starts at the next frame, by the same steps
+       as at the start (its grants: the prompt asks for what it lacks; its package unpacked; one entry module a frame in
+       load order); one it does not load (a mod it needs is off, a claim or an incompatibility with one that runs) stays
+       on in mods.json and its row says why, and it starts by itself once that changes (its dependency turned on);
+     - a mod stopped by its faults, or whose entry failed, starts again when its page asks (Start again). */
+
+void modrt_files(const char *id) {
+    Row *r = row_of(id);
+    if (r) r->files = 1;
+}
+
+static int lists_permission(const ModManifest *m, const char *name) {
+    for (int i = 0; i < m->npermissions; i++)
+        if (!strcmp(m->permissions[i], name)) return 1;
+    return 0;
+}
+
+static int needs(const ModDep *d) {
+    return (d->kind == MOD_DEP_REQUIRED || d->kind == MOD_DEP_UNORDERED) && strcmp(d->id, "longshot");
+}
+
+/* (at the end of modrt_resolve) which rows are live: once, from the manifests (each row's version as the start chose it,
+   or the first found) */
+static void decide_live(void) {
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        const ModManifest *m = modrt_manifest(r->id);
+        r->live = m && m->runtime && !strcmp(m->runtime, "js") && m->entry && *m->entry && !r->files &&
+                  !lists_permission(m, "gfx.textures") && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != ROW_BROKEN;
+    }
+    for (int changed = 1; changed;) {   /* (a mod that is not live keeps what it needs as the start made it) */
+        changed = 0;
+        for (int i = 0; i < nrows; i++) {
+            const ModManifest *m = rows[i].live ? NULL : modrt_manifest(rows[i].id);
+            for (int d = 0; m && d < m->ndeps; d++) {
+                Row *dep = needs(&m->deps[d]) ? row_of(m->deps[d].id) : NULL;
+                if (dep && dep->live) dep->live = 0, changed = 1;
+            }
+        }
+    }
+}
+
+int modrt_live(const char *id) {
+    const Row *r = id ? row_of(id) : NULL;
+    return r && r->live;
+}
+
+/* (main thread) a row the resolver chose at the start or since, that is not off: what runs, waits or stopped */
+static int row_active(const Row *r) {
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    return r->chosen && s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED;
+}
+
+static int order_has(const ModResolveResult *o, const char *id) {
+    for (int k = 0; k < o->norder; k++)
+        if (!strcmp(o->order[k]->id, id)) return 1;
+    return 0;
+}
+
+static const ModOff *off_of(const ModResolveResult *o, const char *id) {
+    for (int k = 0; k < o->noff; k++)
+        if (!strcmp(o->off[k].id, id)) return &o->off[k];
+    return NULL;
+}
+
+/* The resolver over the rows marked in on (mods.json's order) */
+static int resolve_rows(const int *on, ModResolveResult *out) {
+    ModListEntry *list = (ModListEntry *)calloc((size_t)nrows + 1, sizeof *list);
+    if (!list) return 0;
+    int n = 0;
+    for (int i = 0; i < nrows; i++)
+        if (on[i]) list[n++] = (ModListEntry){rows[i].id, 1, rows[i].version};
+    const int ok = resolve_with(list, n, out, 0);
+    free(list);
+    return ok;
+}
+
+/* Why a row turned on does not load beside the mods that run: the resolver's reason for it, or the mod that runs which it
+   would put out (its claim, its incompatibility) */
+static void not_loaded_why(Row *r, const ModResolveResult *o, const int *was, char *why, size_t cap) {
+    const ModOff *off = off_of(o, r->id);
+    if (off) {
+        snprintf(why, cap, "%s (%s%s%s)", off_text(off->reason), mod_off_code(off->reason), off->other ? ": " : "",
+                 off->other ? off->other : "");
+        r->reason = off->reason;
+        return;
+    }
+    for (int i = 0; i < nrows; i++) {
+        const ModOff *lost = was[i] ? off_of(o, rows[i].id) : NULL;
+        if (!lost) continue;
+        snprintf(why, cap, "it cannot load beside %s, which runs (%s)", rows[i].id, mod_off_code(lost->reason));
+        r->reason = lost->reason;
+        return;
+    }
+    snprintf(why, cap, "the resolver does not load it now");
+}
+
+/* A running row stopped by the switches: lifecycle.stopping, then stopped (reaped at this frame's end). by: the mod the
+   player turned off (its own id, or a dependency's) */
+static void stop_running(Row *r, const char *by) {
+    ModRt *m = r->rt;
+    const int own = !strcmp(by, r->id);
+    if (!m->stopped) {
+        const lsapi_stopping e = {own ? LSAPI_STOP_REASON_DISABLED : LSAPI_STOP_REASON_DEPENDENCY, {by, strlen(by)}};
+        lsapi_fire_lifecycle_stopping(&m->api, &e);   /* (its last callback; a fault in it stops it the same way) */
+    }
+    modrt_writes_drop(m->id);   /* (what that listener asked to write goes with it, as at a reload) */
+    r->turning_off = 1;
+    if (m->stopped) return;
+    if (own) snprintf(m->stop_why, sizeof m->stop_why, "turned off in the Mods tab");
+    else snprintf(m->stop_why, sizeof m->stop_why, "turned off: %.200s, which it needs, was turned off", by);
+    __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
+    hos_log_at(MODRT_LOG_INFO, "script runtime: %s %s", m->id, m->stop_why);
+}
+
+/* A row that is not running taken off by the switches: its prompt withdrawn, its start not made */
+static void stop_idle(Row *r, int on, const char *why) {
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (s == ROW_PENDING && npending > 0) npending--;
+    if (s == ROW_WAITS) modrt_perms_withdraw(r->id);
+    if (on) set_state(r, ROW_NOT_LOADED, "%s", why);
+    else set_state(r, ROW_OFF, NULL);
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: %s", r->id, on ? "not loaded now" : "turned off in the Mods tab");
+}
+
+static void apply_switches(void) {
+    int *keep = (int *)calloc((size_t)nrows + 1, sizeof *keep), *was = (int *)calloc((size_t)nrows + 1, sizeof *was);
+    Row **stops = (Row **)calloc((size_t)nrows + 1, sizeof *stops);
+    char (*by)[136] = (char (*)[136])calloc((size_t)nrows + 1, sizeof *by);
+    if (!keep || !was || !stops || !by) {
+        free(keep), free(was), free(stops), free(by);
+        hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: the Mods tab's switches wait for the next start");
+        return;
+    }
+    /* 1. what stays: every row that is not live as the start made it, the live ones that are on and loaded */
+    for (int i = 0; i < nrows; i++) {
+        const Row *r = &rows[i];
+        if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_BROKEN) continue;
+        keep[i] = r->live ? __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) && row_active(r) : r->start_enabled;
+    }
+    ModResolveResult out;
+    if (!resolve_rows(keep, &out)) goto oom;
+    int nstops = 0;
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        if (!r->live || !row_active(r) || r->turning_off) continue;
+        const int on = __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE);
+        if (on && order_has(&out, r->id)) continue;
+        /* (off, or on and a mod it needs is off now: the one the player turned off is named) */
+        const ModOff *off = on ? off_of(&out, r->id) : NULL;
+        snprintf(by[nstops], sizeof by[nstops], "%s", !on ? r->id : off && off->other ? off->other : "?");
+        const Row *d = off && off->other ? row_of(off->other) : NULL;
+        for (int hops = 0; d && d->live && __atomic_load_n(&d->switch_on, __ATOMIC_ACQUIRE) && hops < nrows; hops++) {
+            /* (a dependency that is itself on but out for its own dependency: the root of the chain is named) */
+            const ModOff *up = off_of(&out, d->id);
+            if (!up || !up->other) break;
+            snprintf(by[nstops], sizeof by[nstops], "%s", up->other);
+            d = row_of(up->other);
+        }
+        if (on) {
+            char why[320];
+            not_loaded_why(r, &out, keep, why, sizeof why);
+            snprintf(r->off_why, sizeof r->off_why, "%s", why);
+        } else {
+            r->off_why[0] = 0;
+        }
+        keep[i] = 0;
+        stops[nstops++] = r;
+    }
+    for (int i = 0; i < nrows; i++) was[i] = keep[i] && order_has(&out, rows[i].id);
+    mod_resolve_free(&out);
+    /* (the mods that need others first: the reverse of the load order, as the player's confirmation named them) */
+    for (int a = 0; a < nstops; a++)
+        for (int b = a + 1; b < nstops; b++)
+            if (stops[b]->load_order > stops[a]->load_order) {
+                Row *t = stops[a];
+                char tb[136];
+                stops[a] = stops[b], stops[b] = t;
+                memcpy(tb, by[a], sizeof tb), memcpy(by[a], by[b], sizeof tb), memcpy(by[b], tb, sizeof tb);
+            }
+    for (int k = 0; k < nstops; k++) {
+        Row *r = stops[k];
+        const int on = __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE);
+        if (r->rt) stop_running(r, by[k]);
+        else stop_idle(r, on, r->off_why);
+    }
+    /* 2. what starts: each live row turned on that is not loaded, when the resolver loads it beside every mod that stays
+       (again until none is added: a mod and the one it needs, turned on in either order) */
+    char (*why)[320] = (char (*)[320])calloc((size_t)nrows + 1, sizeof *why);
+    if (!why) goto oom;
+    for (int added = 1; added;) {
+        added = 0;
+        for (int i = 0; i < nrows; i++) {
+            Row *r = &rows[i];
+            if (!r->live || keep[i] || r->turning_off || !__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) || row_active(r))
+                continue;
+            keep[i] = 1;
+            if (!resolve_rows(keep, &out)) {
+                free(why);
+                goto oom;
+            }
+            int fits = order_has(&out, r->id);
+            for (int j = 0; j < nrows && fits; j++) fits = !was[j] || order_has(&out, rows[j].id);
+            if (!fits) {
+                not_loaded_why(r, &out, was, why[i], sizeof why[i]);
+                keep[i] = 0;
+                mod_resolve_free(&out);
+                continue;
+            }
+            for (int k = 0; k < out.norder; k++) {   /* (its version as the resolver chose it; the load order of every row) */
+                Row *o = row_of(out.order[k]->id);
+                if (!o) continue;
+                o->load_order = k;
+                if (o == r && !r->chosen)
+                    for (int f = 0; f < nfound; f++)
+                        if (&found[f].man == out.order[k]) __atomic_store_n(&r->chosen, &found[f], __ATOMIC_RELEASE);
+            }
+            mod_resolve_free(&out);
+            was[i] = 1, added = 1;
+            why[i][0] = 0;
+            if (r->chosen) {
+                hos_log_at(MODRT_LOG_INFO, "mods: %s: turned on in the Mods tab", r->id);
+                prepare(r);   /* (ROW_PENDING: it starts at the next frame; or it waits for the prompt's answer) */
+            }
+        }
+    }
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        if (!r->live || r->turning_off || row_active(r)) continue;
+        const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+        if (!__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) {
+            if (s != ROW_OFF) set_state(r, ROW_OFF, NULL);
+        } else if (why[i][0] && (s != ROW_NOT_LOADED || strcmp(r->why, why[i]))) {
+            set_state(r, ROW_NOT_LOADED, "%s", why[i]);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: turned on, not loaded: %s", r->id, why[i]);
+        }
+    }
+    free(why);
+    free(keep), free(was), free(stops), free(by);
+    return;
+oom:
+    free(keep), free(was), free(stops), free(by);
+    hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: the Mods tab's switches wait for the next start");
+}
+
+/* (main thread, from on_update) what the menu's thread asked since the last frame */
+static void switch_frame(void) {
+    if (!__atomic_load_n(&switch_dirty, __ATOMIC_RELAXED) || !__atomic_exchange_n(&switch_dirty, 0, __ATOMIC_ACQ_REL)) return;
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        if (!__atomic_exchange_n(&r->restart_asked, 0, __ATOMIC_ACQ_REL)) continue;
+        if (r->live && !__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) continue;   /* (turned off since: it stays off) */
+        if (modrt_rows_restart(r->id))
+            hos_log_at(MODRT_LOG_INFO, "script runtime: %s: starting again (its page in the Mods tab)", r->id);
+    }
+    apply_switches();
+}
+
+void modrt_switch(const char *id, int on) {
+    Row *r = id ? row_of(id) : NULL;
+    if (!r || !r->live) return;
+    __atomic_store_n(&r->switch_on, on != 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);
+    if (on && !hook_phases())
+        hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase's table is full: %s starts at the next start", id);
+}
+
+int modrt_restart(const char *id) {
+    Row *r = id ? row_of(id) : NULL;
+    if (!r || !r->chosen) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (s != ROW_FAILED && s != ROW_STOPPED) return 0;
+    __atomic_store_n(&r->restart_asked, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);
+    return hook_phases();
+}
+
+int modrt_dependents(const char *id, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    const Row *self = id ? row_of(id) : NULL;
+    if (!self || !self->live || !nrows) return 0;
+    char *mark = (char *)calloc((size_t)nrows, 1);
+    if (!mark) return 0;
+    mark[self - rows] = 1;
+    for (int changed = 1; changed;) {   /* (the running mods that need it, through others too) */
+        changed = 0;
+        for (int i = 0; i < nrows; i++) {
+            const Found *f = __atomic_load_n(&rows[i].chosen, __ATOMIC_ACQUIRE);
+            const int s = __atomic_load_n(&rows[i].state, __ATOMIC_ACQUIRE);
+            if (mark[i] || !f || !rows[i].live || (s != ROW_RUNNING && s != ROW_PENDING && s != ROW_WAITS)) continue;
+            for (int d = 0; d < f->man.ndeps && !mark[i]; d++) {
+                const Row *dep = needs(&f->man.deps[d]) ? row_of(f->man.deps[d].id) : NULL;
+                if (dep && mark[dep - rows]) mark[i] = 1, changed = 1;
+            }
+        }
+    }
+    int n = 0;
+    size_t k = 0;
+    for (int i = 0; i < nrows; i++) {
+        if (!mark[i] || &rows[i] == self) continue;
+        const ModManifest *m = modrt_manifest(rows[i].id);
+        const char *name = m && m->name ? m->name : rows[i].id;
+        if (cap && k < cap) k += (size_t)snprintf(out + k, cap - k, "%s%s", n ? ", " : "", name);
+        if (k >= cap && cap) k = cap - 1;
+        n++;
+    }
+    free(mark);
+    return n;
 }
 
 /* ---- what the run time asks of the manifests: claims and keybind settings ---- */
@@ -1011,6 +1387,9 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     case ROW_WAITS: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_CANNOT: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_PENDING: ADD(note, note_cap, "Starts at the first frame."); break;
+    case ROW_OFF:   /* (a live mod turned on: the next frame takes it) */
+        if (r && r->live && __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) ADD(note, note_cap, "Starts at the next frame.");
+        break;
     case ROW_RUNNING: {
         char claims[400];
         modrt_claims_note(r->id, claims, sizeof claims);   /* (what it holds of camera and input.pad: claims.c) */
@@ -1079,8 +1458,24 @@ int modrt_page(const char *id, MkwVkModPage *out) {
     snprintf(version, sizeof version, "%u.%u.%u", m->version.major, m->version.minor, m->version.patch);
     modrt_tab(id, detail, sizeof detail, note, sizeof note);
     out->id = m->id, out->name = m->name ? m->name : m->id, out->version = version, out->author = m->author ? m->author : "";
-    out->state = note[0] ? note : r && r->enabled ? "On: applies at the next start." : "Off.";
-    out->running = r && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_RUNNING;
+    const int s = r ? __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) : ROW_OFF;
+    const int on = r && (r->live ? __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) : r->enabled);
+    out->state = note[0] ? note : on ? (r->live ? "Starts at the next frame." : "On: applies at the next start.") : "Off.";
+    out->running = s == ROW_RUNNING;
+    out->live = r && r->live;
+    out->can_restart = r && r->chosen && (s == ROW_STOPPED || s == ROW_FAILED);
+    switch (s) {
+    case ROW_PENDING: out->status = MKWVK_MOD_STATUS_STARTING; break;
+    case ROW_RUNNING: out->status = MKWVK_MOD_STATUS_RUNNING; break;
+    case ROW_WAITS: out->status = MKWVK_MOD_STATUS_WAITING; break;
+    case ROW_STOPPED: out->status = MKWVK_MOD_STATUS_STOPPED; break;
+    case ROW_FAILED: out->status = MKWVK_MOD_STATUS_FAILED; break;
+    case ROW_NOT_LOADED:
+    case ROW_BROKEN: out->status = MKWVK_MOD_STATUS_NOT_LOADED; break;
+    case ROW_CANNOT: out->status = MKWVK_MOD_STATUS_CANNOT; break;
+    case ROW_CONTENT: out->status = MKWVK_MOD_STATUS_FILES; break;
+    default: out->status = on && r->live ? MKWVK_MOD_STATUS_STARTING : MKWVK_MOD_STATUS_OFF; break;
+    }
     out->settings = m->nsettings;
     out->permissions = m->npermissions + m->noptional_permissions;
     if (r && out->running) {

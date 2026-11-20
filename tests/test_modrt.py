@@ -70,7 +70,7 @@ def build(cc, out):
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c",
-            "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
+            "host/mod_content.c", "host/mod_content_pack.c", "host/mod_ainb.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
@@ -1404,6 +1404,113 @@ def check_actor_hits(exe, tmp, c):
     c.true("actors.damaged: no listener, the notes never watched", "damage watch 1" not in lines, "\n".join(lines))
 
 
+
+BEHAVIOUR = r"""
+import { component, attach, stats, stateFor } from "longshot/behaviour";
+const say = (s) => log.info(s);
+say("before " + stats().listening + " " + stats().types);
+const C = component("test.Flee", {
+  rate: 10,
+  state: () => ({ updates: 0, hits: 0 }),
+  onSpawn(a, s) { say("spawn " + a.type + " " + (a.life ?? "-")); },
+  onUpdate(a, s, dt) { s.updates++; if (dt <= 0 || dt > 0.2) say("bad dt " + dt); },
+  onDamaged(a, s, hit) { s.hits++; say("damaged " + a.type + " " + hit.amount + " " + hit.life); },
+  onDied(a, s) { say("died " + a.type + " after " + s.hits + " hits"); },
+  onRemoved(a, s) { say("removed " + a.type + " " + s.updates); },
+});
+for (const bad of [["x", {}], ["test.Flee", {}], ["test.Two", { rate: 0 }], ["test.Three", { onSpawn: 1 }], ["test.Four", { other() {} }]])
+  try { component(...bad); say("took " + bad[0]); } catch (e) { say("refused " + e.name); }
+try { attach("a b", C); } catch (e) { say("attach " + e.name); }
+say("defined " + stats().listening);
+const h = attach("Enemy_Octorok", C);
+say("attached " + stats().types + " " + stats().listening);
+let n = 0;
+game.update.on(() => {
+  n++;
+  if (n === 50) {
+    say("at40 " + JSON.stringify({ ...stats(), updates: stats().updates > 0 }));
+    h.off();
+    say("off " + stats().types + " " + stats().actors + " " + stats().states + " " + stats().listening);
+  }
+});
+"""
+
+BEHAVIOUR_CAP = r"""
+import { component, attach, stats } from "longshot/behaviour";
+const per = [];
+let frameCalls = 0;
+for (const name of ["cap.A", "cap.B", "cap.C"])
+  attach("Obj_Pot", component(name, { rate: "frame", onUpdate() { frameCalls++; } })), attach("Npc_Mido", name);
+let n = 0;
+game.update.on(() => {
+  per.push(frameCalls);
+  frameCalls = 0;
+  if (++n === 4) log.info("cap " + JSON.stringify({ actors: stats().actors, dropped: stats().dropped > 0, max: Math.max(...per.slice(1)) }));
+});
+"""
+
+BEHAVIOUR_SPIN = r"""
+import { component, attach } from "longshot/behaviour";
+attach("Enemy_Octorok", component("spin.Loop", { rate: "frame", onUpdate() { for (;;) {} } }));
+"""
+
+
+def check_behaviour(exe, tmp, c):
+    """longshot/behaviour (modapi/behaviour/runtime.js, in the mod's own runtime): a scripted component's dispatch from the
+    actors' events and the frame's snapshot: spawn, onUpdate at its rate, damage, death, the state dropped at removal and
+    at off(); nothing subscribed before something is attached (gate 5); the caps (actors with state, onUpdate calls a
+    frame); and a component's time counted in the mod's own budget"""
+    grant = ("state.read", "actors.read", "actors.write")
+    lines = run_direct(exe, tmp, "behaviour", BEHAVIOUR, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido - -"],
+                       after=["frames 3", "hit 0x100 8 6 2 player", "frames 2", "actor 0x300 Enemy_Octorok 4 4", "frames 2",
+                              "hit 0x100 6 0 6 other", "actor 0x100 Enemy_Octorok 0 8", "frames 2", "frames 30", "actorgone 0x300",
+                              "frames 6", "frames 10"])
+    said = mod_lines(lines, "local/behaviour")
+    c.eq("behaviour: nothing listened to before a component is attached", [l for l in said if l.startswith(("before", "defined"))],
+         ["before false 0", "defined false"])
+    c.eq("behaviour: component() and attach() refuse what is not one",
+         [l for l in said if l.startswith(("refused", "took", "attach "))],
+         ["refused ArgumentError"] * 5 + ["attach ArgumentError"])
+    c.eq("behaviour: attached: the type's actors there now spawned, the update listened to", [l for l in said if l.startswith("attached")],
+         ["attached 1 true"])
+    c.eq("behaviour: onSpawn for the Octoroks only (the one there, the one that came), with their snapshot",
+         [l for l in said if l.startswith("spawn")], ["spawn Enemy_Octorok 8", "spawn Enemy_Octorok 4"])
+    c.eq("behaviour: onDamaged with the hit, onDied with the state it kept (in a frame, died before damaged: the events' order)",
+         [l for l in said if l.startswith(("damaged", "died"))],
+         ["damaged Enemy_Octorok 2 6", "died Enemy_Octorok after 1 hits", "damaged Enemy_Octorok 6 0"])
+    removed = [l for l in said if l.startswith("removed")]
+    c.true("behaviour: onRemoved once, its state there; onUpdate at 10 a second (some 5 calls in the half second it lived), "
+           "dt its wait", len(removed) == 1 and removed[0].startswith("removed Enemy_Octorok ") and
+           3 <= int(removed[0].split()[-1]) <= 7 and not any(l.startswith("bad dt") for l in said), "\n".join(said))
+    at40 = [l for l in said if l.startswith("at40 ")]
+    c.true("behaviour: the removed actor's state dropped (one actor left with state)", at40 and
+           json.loads(at40[0][5:])["actors"] == 1 and json.loads(at40[0][5:])["updates"], "\n".join(said))
+    c.eq("behaviour: off(): its states dropped and nothing listened to any more", [l for l in said if l.startswith("off ")],
+         ["off 0 0 0 false"])
+    c.true("behaviour: the damage watch on while a component is attached (its onDamaged's subscription)",
+           "damage watch 1" in lines, "\n".join(lines))
+    # gate 5: imported and a component defined, nothing attached: no watch at all
+    lines = run_direct(exe, tmp, "behaviour0", 'import { component, stats } from "longshot/behaviour";\n'
+                       'component("idle.One", { onUpdate() {}, onDamaged() {} });\n'
+                       'game.update.on(() => log.info("idle " + JSON.stringify(stats())));\n', grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8"], after=["frames 2"])
+    idle = [l for l in mod_lines(lines, "local/behaviour0") if l.startswith("idle ")]
+    c.true("behaviour: a component attached to nothing costs nothing (no subscription: no update listener, no damage watch)",
+           idle and json.loads(idle[-1][5:])["listening"] is False and json.loads(idle[-1][5:])["types"] == 0 and
+           "damage watch 1" not in lines, "\n".join(lines))
+    # the caps: 256 actors with state (the others counted), 512 onUpdate calls a frame
+    lines = run_direct(exe, tmp, "behaviourcap", BEHAVIOUR_CAP, grant=grant,
+                       before=["state play test-field child 12", "actors 400 0x10000"], after=["frames 5"])
+    cap = [l for l in mod_lines(lines, "local/behaviourcap") if l.startswith("cap ")]
+    c.true("behaviour: at most 256 actors with state, the others dropped and counted; at most 512 onUpdate calls a frame",
+           cap and json.loads(cap[0][4:]) == {"actors": 256, "dropped": True, "max": 512}, "\n".join(lines[-30:]))
+    # a component's time is the mod's: an endless onUpdate faults, three times, and the mod stops
+    lines = run_direct(exe, tmp, "behaviourspin", BEHAVIOUR_SPIN, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8"], after=["frames 4", "faults"])
+    c.true("behaviour: an endless onUpdate is the mod's fault, in its budget (the mod stops after three)",
+           any(l.startswith("gone local/behaviourspin: stopped after 3 faults") for l in lines), "\n".join(lines[-20:]))
+
 ACTOR_LIFE = r"""
 import { actorLife } from "longshot/rules";
 const out = [];
@@ -2696,7 +2803,7 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
-                      check_actor_life, check_actor_more,
+                      check_actor_life, check_actor_more, check_behaviour,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps):

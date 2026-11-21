@@ -7,7 +7,8 @@
    compared and mismatches in check mode).
 
    Returning 0 runs the game's own routine. The host answers only when every one of these holds:
-   - this CPU has FMA, AVX, AVX2, OSXSAVE, and XCR0's XMM and YMM bits (the maths objects are x86-64-v3);
+   - this CPU has every x86-64-v3 feature (AVX, AVX2, FMA, BMI1/2, LZCNT, MOVBE, F16C and v2's) and XCR0's XMM
+     and YMM bits (the maths objects are x86-64-v3);
    - FPCR is 0, or only FZ (bit 24);
    - FPSR has IXC (0x10) set: the lift's own fast-path condition (RECOMP_FPX_OPEN);
    - no input is a NaN, and the host result is not a NaN;
@@ -121,7 +122,7 @@ typedef struct {
     int64_t calls, answered, answered_ixc, compared, mismatches, flag_differs, declined[LD_N];
 } LibmCount;
 static LibmCount libm_count[LM_N];
-#define LIBM_ADD(p) do { if (__builtin_expect(libm_log_on, 0)) __atomic_fetch_add((p), 1, __ATOMIC_RELAXED); } while (0)
+#define LIBM_ADD(p) do { if (__builtin_expect(__atomic_load_n(&libm_log_on, __ATOMIC_RELAXED), 0)) __atomic_fetch_add((p), 1, __ATOMIC_RELAXED); } while (0)
 
 LIBM_BASE static void libm_report(int force) {
     static int64_t last;
@@ -142,7 +143,7 @@ LIBM_BASE static void libm_report(int force) {
             const int64_t d = __atomic_load_n(&k->declined[w], __ATOMIC_RELAXED);
             n += snprintf(line + n, sizeof line - n, " %s %lld", libm_why[w], (long long)d);
         }
-        if (n < (int)sizeof line && libm_mode_now == LIBM_CHECK)
+        if (n < (int)sizeof line && __atomic_load_n(&libm_mode_now, __ATOMIC_RELAXED) == LIBM_CHECK)
             snprintf(line + n, sizeof line - n, "; compared %lld mismatches %lld fpsr-differs %lld",
                      (long long)__atomic_load_n(&k->compared, __ATOMIC_RELAXED),
                      (long long)__atomic_load_n(&k->mismatches, __ATOMIC_RELAXED),
@@ -178,10 +179,20 @@ LIBM_BASE static int libm_cpu(void) {
     if (ok >= 0) return ok;
     unsigned a, b, c, d;
     int pass = 0;
-    /* CPUID.1:ECX â€” FMA bit 12, OSXSAVE bit 27, AVX bit 28. CPUID.7:EBX â€” AVX2 bit 5. */
-    if (__get_cpuid(1, &a, &b, &c, &d) &&
-        (c & ((1u << 12) | (1u << 27) | (1u << 28))) == ((1u << 12) | (1u << 27) | (1u << 28)) &&
-        __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 5))) {
+    /* Every feature -march=x86-64-v3 lets the compiler use in those objects, not only AVX2 and FMA: a VM can show
+       those and hide BMI2, MOVBE or F16C, and a v3 object would then fault (the game itself is built for v2 there,
+       nx2/host_cpu.py). CPUID.1:ECX SSSE3 bit 9, FMA 12, CX16 13, SSE4.1 19, SSE4.2 20, MOVBE 22, POPCNT 23,
+       OSXSAVE 27, AVX 28, F16C 29; CPUID.7:EBX BMI1 bit 3, AVX2 5, BMI2 8; CPUID.80000001h:ECX LAHF/SAHF bit 0,
+       LZCNT 5. */
+    const unsigned need1 = (1u << 9) | (1u << 12) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) |
+                           (1u << 27) | (1u << 28) | (1u << 29);
+    const unsigned need7 = (1u << 3) | (1u << 5) | (1u << 8);
+    const unsigned needx = (1u << 0) | (1u << 5);
+    unsigned c1 = 0, b7 = 0, cx = 0;
+    if (__get_cpuid(1, &a, &b, &c, &d)) c1 = c;
+    if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) b7 = b;
+    if (__get_cpuid(0x80000001u, &a, &b, &c, &d)) cx = c;
+    if ((c1 & need1) == need1 && (b7 & need7) == need7 && (cx & needx) == needx) {
         unsigned lo, hi;
         __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
         /* XCR0 bit 1 is XMM, bit 2 is YMM. Both have to be enabled or an AVX instruction faults. */
@@ -267,7 +278,7 @@ LIBM_BASE static void libm_put_f64(Ctx *c, uint64_t y) {
 
 /* The call is counted, and the counters are logged at most every 10 s (looked at every 1024 calls a thread). */
 LIBM_BASE static void libm_enter(int id) {
-    if (__builtin_expect(libm_log_on, 0)) {
+    if (__builtin_expect(__atomic_load_n(&libm_log_on, __ATOMIC_RELAXED), 0)) {
         __atomic_fetch_add(&libm_count[id].calls, 1, __ATOMIC_RELAXED);
         if (!(++libm_tick & 1023u)) libm_report(0);
     }
@@ -277,7 +288,7 @@ LIBM_BASE static int libm_no(int id, int why) {
     return 0;
 }
 LIBM_BASE static void libm_yes(int id, int gate) {
-    if (__builtin_expect(libm_log_on, 0)) {
+    if (__builtin_expect(__atomic_load_n(&libm_log_on, __ATOMIC_RELAXED), 0)) {
         __atomic_fetch_add(&libm_count[id].answered, 1, __ATOMIC_RELAXED);
         if (gate == 1) __atomic_fetch_add(&libm_count[id].answered_ixc, 1, __ATOMIC_RELAXED);
     }
@@ -299,16 +310,15 @@ LIBM_BASE static int libm_open(const Ctx *c, int id, int *m) {
 
 LIBM_BASE static void libm_diff(int id, const char *name, uint64_t native, uint64_t lifted) {
     LIBM_ADD(&libm_count[id].mismatches);
-    if (libm_said_diff & (1u << id)) return;
-    libm_said_diff |= 1u << id;
+    /* (an atomic OR: two threads' first mismatches, of one function or two, each claim their bit once) */
+    if (__atomic_fetch_or(&libm_said_diff, 1u << id, __ATOMIC_RELAXED) & (1u << id)) return;
     hos_log("oot: libm: %s result differs: native %#" PRIx64 " lifted %#" PRIx64 " (the lifted result is kept)",
             name, native, lifted);
 }
 LIBM_BASE static void libm_flag(int id, const char *name, Ctx *c, uint64_t fpsr, uint8_t n, uint8_t z, uint8_t cv, uint8_t vv) {
     if (c->fpsr == fpsr && c->n == n && c->z == z && c->c == cv && c->v == vv) return;
     LIBM_ADD(&libm_count[id].flag_differs);
-    if (libm_said_flag & (1u << id)) return;
-    libm_said_flag |= 1u << id;
+    if (__atomic_fetch_or(&libm_said_flag, 1u << id, __ATOMIC_RELAXED) & (1u << id)) return;
     hos_log("oot: libm: %s FPSR or NZCV differ and the result matched: FPSR %#" PRIx64 " then %#" PRIx64
             " NZCV %u%u%u%u then %u%u%u%u",
             name, fpsr, c->fpsr, n, z, cv, vv, c->n, c->z, c->c, c->v);

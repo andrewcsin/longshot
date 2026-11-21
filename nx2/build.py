@@ -2250,7 +2250,7 @@ def main():
         shown = shown.replace("-O1", "-" + chunk_level())
     print("%d files, %d jobs, %s" % (len(jobs), a.jobs, shown), flush=True)
     t0, failed = time.time(), []
-    vk_job_objects = {j[2] for j in vk_jobs}
+    vk_job_objects = set(vk_objs)   # (the renderer's link inputs: its jobs and the kernels plan_modules joined to them)
     compile_seconds = {"host and game": 0.0, "renderer": 0.0}
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         # (as each ends, not in order: the builder app shows progress from these lines, and the biggest file comes first)

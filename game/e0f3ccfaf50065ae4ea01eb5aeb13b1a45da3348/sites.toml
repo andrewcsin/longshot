@@ -1653,6 +1653,26 @@ rule = "reward_rules_drop"
 value = "rewards.drop"
 args = ["x22:ptr:drop", "x23:ptr:info"]
 
+# The mods' gifts (host/game/rewards.c hos_rewards_gift; docs/dev/reference/items.md, "What an event gives"). f_828d4a70 is
+# the event action OneShotAddOrRemovePouchContent's execute: every give of an event flow (an NPC's gift, a minigame's prize,
+# a business scrub's sale, a song through GetPouchContentByActorName, a shop's purchase from NpcCommon's event tree) ends
+# in it. Its four paths join here with the item's name copied into a buffer of its own frame ([x29-0x98] the text, its
+# capacity at [x29-0x90], 0x80), before the name is turned into its category and before the add: the inline rule writes
+# the reward's name there, so the category follows. x19 is the action's node (its owner actor at [[[x19+8]+8]+0x1f0]).
+[[site]]
+name = "rewards.gift"
+doc = "An event action is about to give an item by name (x29 its frame, the name's buffer at [x29-0x98]; x19 the node): the mods' gifts apply"
+function = "f_828d4a70"
+at = "before"
+offset = 0x254
+signature_offset = 0x254
+signature = "f9400be8 b9801be9 8b090108 381ff11f f9400be8 39400108 34000008/ff00001f f85683a8 b89703a9"
+shape = "data"
+thread = "worker"
+rule = "reward_rules_gift"
+value = "rewards.gift"
+args = ["x29:ptr:frame", "x19:ptr:node"]
+
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
 # (host/oot_ocb_hold.h has why; host/oot_ocb_hold.c the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's
 # update: at +0x548 the unit it chose is in w21 (bit 31: none) and the manager in x19; from there it asks for that unit and

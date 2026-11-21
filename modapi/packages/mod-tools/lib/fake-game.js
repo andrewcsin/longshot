@@ -900,6 +900,27 @@ export class FakeGame {
    * @param {string} location
    * @param {string} item  the placement's own drop
    */
+  /**
+   * What an event's give of `item` gives now, in `map` from the giver whose placement id is `giver` (both optional),
+   * by the gifts of the last frame's table (rules.rewards' where.gives): the best match, as host/game/rewards.c's (a
+   * giver over a map over neither, the later among equals), else `item`.
+   */
+  giftFor(item, { map = null, giver = null } = {}) {
+    let best = null, rank = -1;
+    for (const m of this._t.mods) {
+      if (!(m instanceof FakeGame) || m.stopped)
+        continue;
+      for (const g of m._giftsTable ?? []) {
+        if (g.gives !== item || (g.giver && g.giver !== String(giver ?? "").toLowerCase()) || (g.map && g.map !== map))
+          continue;
+        const r = (g.giver ? 2 : 0) + (g.map ? 1 : 0);
+        if (r >= rank)
+          best = g, rank = r;
+      }
+    }
+    return best ? best.item : item;
+  }
+
   dropFor(location, item) {
     const id = String(location).split("/").pop().toLowerCase();
     if (!/^[0-9a-f]{16}$/.test(id))
@@ -2540,7 +2561,10 @@ export class FakeGame {
     if (!this._rewardsDirty)
       return;
     this._rewardsDirty = false;
-    this._rewardsTable = new Map(this.stopped ? [] : this._rewards.map((r) => [r.place, r.item]));
+    this._rewardsTable = new Map(this.stopped ? [] : this._rewards.filter((r) => typeof r.place === "string")
+      .map((r) => [r.place, r.item]));
+    this._giftsTable = this.stopped ? [] : this._rewards.filter((r) => typeof r.place !== "string")
+      .map((r) => ({ ...r.place, item: r.item }));
   }
 
   _skipAdd(rule) {

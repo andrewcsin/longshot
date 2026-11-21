@@ -115,8 +115,23 @@ rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item
 | Who | one mod at a time: the first reward takes the claim `items.rewards` (another mod's call is refused with ClaimError naming the holder), the last one removed gives it back, and the claim goes with the mod. A manifest that lists `items.rewards` in its `claims` is kept from loading beside another that does |
 | Limits | `state.write`; at most 4,096 rewards a mod; a later reward for the same place wins; a place the save does not keep by id (a drop nothing remembers) is never matched |
 
+**What an event gives** (an NPC's gift, a minigame's prize, a song taught, a shop's or a business scrub's sale) is a
+reward too, by the item the game would give instead of a place:
+
+```ts
+rewards.add({ where: { gives: "Item_Melody_SariaSong", map: "LostWoods" }, give: { item: "Item_Hookshot" } });
+rewards.add({ where: { gives: "Item_Bottle_Empty", giver: "00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+```
+
+It applies where the event's action gives the item, each time it does: the new item reaches the pouch (its category
+follows), while the event's text and the item it shows stay the game's. `map` narrows it to one map, `giver` to one
+giver's placement id (an NPC whose own tree gives, as a shopkeeper; an event flow's gifts are given by the game's system
+actor and match no giver). A giver's reward wins over a map's, a map's over one for any map. Shops' prices and cows'
+milk (poured into a bottle, not given) are not covered.
+
 Each `add` returns a `Rule`, removed as the damage rules are. In the fake game, `game.dropFor(location, item)` is what
-a placement whose own drop is `item` gives now (the rewards of the last frame's table), and `game.rewards` that table.
+a placement whose own drop is `item` gives now (the rewards of the last frame's table), `game.giftFor(item, { map,
+giver })` what an event's give of `item` gives, and `game.rewards` the drops' table.
 The [chest-swap](../../modapi/examples/chest-swap) example gives two chests other items. Where the game sets up a drop, and
 how sure each part is: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-placement-gives).
 
@@ -147,5 +162,5 @@ and `game.skips` lists them. Where the sites are and what a run has to confirm:
 - **`where.source`**, the attacker's type ("damage from Octoroks"): the game keeps who hit behind a link the host does
   not resolve yet. It will be a field of `where` when it is.
 - An actor's health beyond its maximum at set-up (`actorLife`'s `where` by more than the type: a map, a placement).
-- **A reward's count**, and rewards for what the game does not keep as a placement's drop (a song, an NPC's gift).
+- **A reward's count**, a shop's price, a cow's milk.
 - Rules for other things than damage come as their places are found, each as a value the game applies.

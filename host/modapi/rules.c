@@ -255,6 +255,8 @@ typedef struct {
     ModRt *mod;   /* NULL: free */
     uint64_t order;
     GameReward reward;
+    int gift;     /* an event's give (g), not a placement's drop (reward) */
+    GameGift g;
 } RewardSlot;
 
 static RewardSlot rewards[REWARDS_MAX];
@@ -293,13 +295,45 @@ static int mod_rewards(const ModRt *m) {
     return n;
 }
 
+static int name_ok(lsapi_str s, size_t cap) {   /* (a map's name: letters, digits and _) */
+    if (!s.len || s.len >= cap) return 0;
+    for (size_t i = 0; i < s.len; i++) {
+        const char c = s.ptr[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return 0;
+    }
+    return 1;
+}
+
 lsapi_status lsapi_impl_rules_rewards_add(lsapi_ctx *ctx, const lsapi_reward_rule *r, lsapi_handle *out) {
-    if (!r->has_where || !r->where.has_location || !r->has_give || !r->give.has_item) {
-        modrt_message(ctx, "a reward is { where: { location }, give: { item } }, both given");
+    const int gift = r->has_where && r->where.has_gives;
+    if (!r->has_where || (!r->where.has_location && !gift) || (r->where.has_location && gift) || !r->has_give ||
+        !r->give.has_item || (!gift && (r->where.has_map || r->where.has_giver))) {
+        modrt_message(ctx, "a reward is { where: { location } or { gives, map?, giver? }, give: { item } }");
         return LSAPI_E_ARGUMENT;
     }
-    const uint64_t id = location_id(r->where.location);
-    if (!id) {
+    GameGift g;
+    memset(&g, 0, sizeof g);
+    if (gift) {
+        const lsapi_str gv = r->where.gives;
+        if (!gv.len || gv.len >= GAME_REWARD_ITEM || !game_item_name_ok(gv.ptr, gv.len)) {
+            modrt_message(ctx, "a reward's where.gives is an item by its actor's name (as Item_Melody_SariaSong)");
+            return LSAPI_E_ARGUMENT;
+        }
+        memcpy(g.gives, gv.ptr, gv.len);
+        if (r->where.has_map) {
+            if (!name_ok(r->where.map, GAME_GIFT_MAP)) {
+                modrt_message(ctx, "a reward's where.map is a map's name (as state().map gives it)");
+                return LSAPI_E_ARGUMENT;
+            }
+            memcpy(g.map, r->where.map.ptr, r->where.map.len);
+        }
+        if (r->where.has_giver && !(g.giver = location_id(r->where.giver))) {
+            modrt_message(ctx, "a reward's where.giver is a placement's id (16 hex digits, not all 0)");
+            return LSAPI_E_ARGUMENT;
+        }
+    }
+    const uint64_t id = gift ? 0 : location_id(r->where.location);
+    if (!gift && !id) {
         modrt_message(ctx, "a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, "
                       "not all 0), or its id alone");
         return LSAPI_E_ARGUMENT;
@@ -334,6 +368,7 @@ lsapi_status lsapi_impl_rules_rewards_add(lsapi_ctx *ctx, const lsapi_reward_rul
     s->mod = ctx->mod, s->order = ++added;
     s->reward.id = id;
     memcpy(s->reward.item, item.ptr, item.len);
+    if (gift) s->gift = 1, s->g = g, memcpy(s->g.item, item.ptr, item.len);
     if (!++reward_uses[slot]) reward_uses[slot] = 1;
     rewards_dirty = 1;
     out->id = REWARD_HANDLES + (uint32_t)slot + 1;
@@ -384,8 +419,17 @@ static void rewards_frame(void) {
         rewards_dirty = 0;
         return;
     }
-    for (int i = 0; i < n; i++) table[i] = rewards[order[i]].reward;
-    if (game_rewards_set(table, n)) rewards_dirty = 0, rewards_published = n > 0;
+    static GameGift gifts[REWARDS_MAX];
+    int nd = 0, ng = 0;
+    for (int i = 0; i < n; i++) {
+        if (rewards[order[i]].gift) gifts[ng++] = rewards[order[i]].g;
+        else table[nd++] = rewards[order[i]].reward;
+    }
+    /* (the gifts' table only once a gift was ever added: a mod of drops alone publishes none, gate 5) */
+    static int gifts_published;
+    const int gifts_ok = !ng && !gifts_published ? 1 : game_gifts_set(gifts, ng);
+    if (gifts_ok) gifts_published = ng > 0;
+    if (game_rewards_set(table, nd) && gifts_ok) rewards_dirty = 0, rewards_published = n > 0;
 }
 
 /* ---- skipped events (rules.skips) ---- */

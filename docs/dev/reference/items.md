@@ -136,6 +136,28 @@ count), set as the placement's actor is created; a chest already there keeps its
 A placement the save does not keep by id (bit 3 clear) cannot be named, and is never matched. Whether `+0x3d8` is set
 by the time the drop is read (the actor being created) is the first thing a run checks (below).
 
+### What an event gives: OneShotAddOrRemovePouchContent's buffer
+
+The gives that are not a placement's drop come from event flows, and they end in the event action
+OneShotAddOrRemovePouchContent (`f_828d4a70`): an NPC's gift and a minigame's prize (the flow command
+`EventTriggerAddOrRemovePouchContent` of `PouchSystemActor`'s event tree), a song (the `Dm_MelodyGet_*` flows call the
+shared flow `GetPouchContent.GetPouchContentByActorName` with `Item_Melody_*`), a business scrub's sale (its event AI
+writes its placement's `ScrubBusiness_ShopItemActorName<n>` into a GameData string, which its flow gives), a shop's
+purchase (`NpcCommon`'s event tree: QueryGetBundleActorName, then the action, so the owner is the shopkeeper). The
+action copies the item's name into a 0x80-byte buffer of its own frame before it turns the name into a category and
+before the add; its four paths join at +0x254 with the text pointer at `[x29-0x98]` and the capacity at `[x29-0x90]`.
+The inline site `rewards.gift` (template `reward_rules_gift`) writes a gift's item there when its name, map (the
+flags' current map) and giver (the action's owner `[[[x19+8]+8]+0x1f0]`, its placement id as a drop's actor's) match,
+and only into that buffer, within its capacity. Not covered: the get window's text and the shown model (other nodes:
+`EventTriggerSetForGetWindow`, `EventCreateShowItem`), a shop's price (paid from a GameData Int whose writer was not
+found), cows' milk (`OneShotPushToEmptyBottle` `f_829364c0`, a bottle's contents, not the pouch), Gold Skulltula
+tokens (a drop table's, `Drop__DropTable`), freestanding items (they give themselves through `f_80c8f620`: change the
+placed actor with `content.change` instead).
+
+What a run must confirm: the site is reached with the name in the buffer for an NPC's gift, a shop's buy (log the
+owner), a scrub's sale and a song; a rewritten name reaches the pouch with its category; a song given so sets its
+`IsGet` flag; which threads reach it.
+
 ### Dungeon items: the DungeonInfo flags
 
 The game keeps a dungeon's map, compass, boss key and small keys in GameData's Struct `DungeonInfo.<dungeon>`, whose

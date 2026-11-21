@@ -445,8 +445,23 @@ export function checkReward(what, rule) {
   const bad = (message) => {
     throw new ApiError("ArgumentError", `${what}: ${message}`);
   };
-  if (rule.where?.location === undefined || rule.give?.item === undefined)
-    bad("a reward is { where: { location }, give: { item } }, both given");
+  const w = rule.where ?? {};
+  const gift = w.gives !== undefined;
+  if (rule.where === undefined || (w.location === undefined) === !gift || rule.give?.item === undefined
+      || (!gift && (w.map !== undefined || w.giver !== undefined)))
+    bad("a reward is { where: { location } or { gives, map?, giver? }, give: { item } }");
+  if (!ITEM_NAME.test(rule.give.item))
+    bad("a reward's give.item is an item by its actor's name (as Item_Bomb), up to 63 bytes");
+  if (gift) {   // (an event's give: host/game/rewards.c hos_rewards_gift)
+    if (!ITEM_NAME.test(w.gives))
+      bad("a reward's where.gives is an item by its actor's name (as Item_Melody_SariaSong)");
+    if (w.map !== undefined && !/^[A-Za-z0-9_]{1,63}$/.test(w.map))
+      bad("a reward's where.map is a map's name (as state().map gives it)");
+    const g = w.giver === undefined ? null : /^(?:[A-Za-z0-9_]*\/)?([0-9A-Fa-f]{16})$/.exec(w.giver);
+    if (w.giver !== undefined && (!g || /^0+$/.test(g[1])))
+      bad("a reward's where.giver is a placement's id (16 hex digits, not all 0)");
+    return { gives: w.gives, map: w.map ?? null, giver: g ? g[1].toLowerCase() : null };
+  }
   const m = /^(?:([A-Za-z0-9_]*)\/)?([0-9A-Fa-f]{16})$/.exec(rule.where.location);
   if (!m || /^0+$/.test(m[2]))
     bad("a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, not all 0), or "

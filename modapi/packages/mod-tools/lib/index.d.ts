@@ -683,6 +683,8 @@ export declare class FakeGame {
   setDestinations(list: readonly { child?: string | null; adult?: string | null }[]): this;
   /** What world.travel and player.setAge did, in order: Link's age and the map he is in after. */
   readonly travels: readonly { readonly age: string; readonly map: string | null }[];
+  /** What an event's give of item gives now (rules.rewards' where.gives), in a map and from a giver. */
+  giftFor(item: string, where?: { map?: string | null; giver?: string | null }): string;
   /** The events skipped now (rules.skips: the names the game was last given), sorted. */
   readonly skips: readonly string[];
   /** A sequence asks for a one-shot event: "skipped" when a skip names it, else "played". */

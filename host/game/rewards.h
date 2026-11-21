@@ -39,6 +39,33 @@ typedef struct {
     char item[GAME_REWARD_ITEM];  /* the item it gives, by its actor's name ("Item_Bomb") */
 } GameReward;
 
+/* What an event gives (rules.rewards' gifts, the inline site rewards.gift in OneShotAddOrRemovePouchContent f_828d4a70):
+   the item an event action is about to give, by its name, in a map (or any), from a giver's placement (or any), becomes
+   another. The action's frame keeps the name in a buffer of its own (the text at [x29 - 0x98], its capacity at
+   [x29 - 0x90]); its owner actor is [[[node + 8] + 8] + 0x1f0] (an NPC's own tree, as a shopkeeper's; a flow's gives
+   are PouchSystemActor's, which no placement names: those are matched by the item and the map) */
+typedef struct GuestContext Ctx;
+#define GAME_GIFT_NAME_AT 0x98          /* (below x29: the name's text pointer, then its capacity at 0x90) */
+#define GAME_GIFT_CAP_AT 0x90
+#define GAME_GIFT_OWNER_AT 0x1f0        /* (the owner actor, behind the node's +8 and its +8) */
+#define GAME_GIFT_MAP 64
+#define GAME_GIFTS_MAX 1024
+
+typedef struct {
+    uint64_t giver;                    /* the giver's placement id, 0 any */
+    char map[GAME_GIFT_MAP];           /* the map (state().map's name), "" any */
+    char gives[GAME_REWARD_ITEM];      /* the item the game would give */
+    char item[GAME_REWARD_ITEM];       /* what it gives instead */
+} GameGift;
+
+/* The gifts from now on (n 0: none). A gift with a giver wins over one with a map only, which wins over one with
+   neither; among equals the later. Any thread. 1 when published */
+int game_gifts_set(const GameGift *gifts, int n);
+/* Gives changed since the start (the tests', and the log's) */
+unsigned game_gifts_given(void);
+/* (the site's inline C, nx2/hooks.py reward_rules_gift) frame: the action's x29; node: its x19 */
+void hos_rewards_gift(Ctx *c, const void *table, uint64_t frame, uint64_t node);
+
 /* What this build provides: 1 when the drop reader the sites are after is in it */
 unsigned game_rewards_features(void);
 

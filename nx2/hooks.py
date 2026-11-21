@@ -213,6 +213,9 @@ RULES = {
     "reward_rules_drop": ("table", {"drop": "x", "info": "x"},
                           TABLE_CALL % {"fn": "hos_rewards_drop", "params": "uint64_t, uint64_t",
                                         "call": "c->x[%(drop)s], c->x[%(info)s]"}),
+    "reward_rules_gift": ("table", {"frame": "x", "node": "x"},
+                          TABLE_CALL % {"fn": "hos_rewards_gift", "params": "uint64_t, uint64_t",
+                                        "call": "c->x[%(frame)s], c->x[%(node)s]"}),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 # (the forms that change the game's outcome: where it goes (branch, allow, jump; with can_return, an entry too) or what an

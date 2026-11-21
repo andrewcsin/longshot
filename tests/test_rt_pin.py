@@ -30,8 +30,9 @@ the counter's Breakdown off, and on no other thread.
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
 no 30 s cap; no reset after a quiet minute; a window over 250 ms judged; unset made 1; the placement pinning outside the
 process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
-time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); parked processors not taken out; the
-waits not taken out; a failed affinity call ignored; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
+time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
+processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
+failed affinity call ignored; rt_home_off widening to the mask refused before; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
 FpsRtWait not summing; FpsRtWait not timed with the Breakdown off.
 
 python -I -B tests/test_rt_pin.py [--cxx clang++]
@@ -106,7 +107,7 @@ struct GROUP_AFFINITY {
 
 namespace fx {
 int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, wait_sum_calls, cpuset_calls;
-uint64_t aff_mask, g_proc, g_fastest, parked;
+uint64_t aff_mask, g_proc, g_fastest, parked, aff_allow = ~0ull;
 long ideal = -1;
 bool aff_ok = true, idle_ok = true;
 // (the fake clock, the thread's CPU time, its waits, each logical processor's idle time: ns)
@@ -115,7 +116,7 @@ std::string log;
 int failures;
 void reset() {
     aff_calls = ideal_calls = proc_calls = fastest_calls = cycle_calls = idle_calls = wait_sum_calls = cpuset_calls = 0;
-    aff_mask = 0, ideal = -1, log.clear(), aff_ok = true, idle_ok = true;
+    aff_mask = 0, ideal = -1, log.clear(), aff_ok = true, idle_ok = true, aff_allow = ~0ull;
 }
 }   // namespace fx
 
@@ -124,7 +125,12 @@ void reset() {
 
 static HANDLE GetCurrentThread() { return (HANDLE)1; }
 static HANDLE GetCurrentProcess() { return (HANDLE)2; }
-static DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR m) { fx::aff_calls++, fx::aff_mask = m; return fx::aff_ok ? 1 : 0; }
+static DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR m) {   // (refused: aff_ok off, or a processor outside aff_allow)
+    fx::aff_calls++;
+    if (!fx::aff_ok || (m & ~fx::aff_allow)) return 0;
+    fx::aff_mask = m;
+    return 1;
+}
 static DWORD SetThreadIdealProcessor(HANDLE, DWORD i) { fx::ideal_calls++, fx::ideal = (long)i; return 0; }
 static BOOL GetProcessAffinityMask(HANDLE, DWORD_PTR* p, DWORD_PTR* s) { fx::proc_calls++, *p = *s = fx::g_proc; return 1; }
 static BOOL GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* g) { g->Mask = (uintptr_t)fx::aff_mask, g->Group = 0; return 1; }
@@ -380,6 +386,10 @@ static void placement() {
                 if (!e) CHECK(fx::log == base_log(m, was.mask, false), "%s, unset, refused: the base's line exactly, got:\n%s", c.name,
                               fx::log.c_str());
                 CHECK(!mkwvk::rt_home_on && fx::ideal_calls == 0, "%s, %s, refused: no guard, no ideal processor", c.name, en);
+#ifdef RT_FIXTURE_WIN32
+                if (e) CHECK(fx::log.find("placement was refused") != std::string::npos && fx::log.find("is kept to") == std::string::npos,
+                             "%s, RX_VK_RT_HOME=%s, refused: said, no placement claimed:\n%s", c.name, en, fx::log.c_str());
+#endif
             }
     }
     // (a hybrid CPU whose reserved core is an efficiency core, as the host may pick under a launcher's mask: 1 and strict
@@ -465,8 +475,14 @@ static void guard_wired() {
     frames_for(0.1);
     frame(30, 5, 0, 30, 0);       // (25 ms waiting for the recorder, which ran on processor 14)
     frames_for(0.1);
+    frame(40, 5, 25, 35, 25);     // (25 ms in its own wait with both processors taken, 10 blocked with one: not held)
+    frames_for(0.1);
+    fx::parked = 0x4000;
+    frame(45, 8, 2, 10, 35);      // (14 parked when read, but it ran others 10 ms in the window: not parked for it)
+    fx::parked = 0;
+    frames_for(0.1);
     CHECK(fx::aff_calls == 0, "%d affinity calls over 30 s of normal frames, a load's block, a gap, a wait, a busy core, the "
-          "recorder's wait", fx::aff_calls);
+          "recorder's wait, a taken core in its wait, a processor parked late", fx::aff_calls);
     CHECK(fx::cpuset_calls >= 2, "the parked processors read when it lost the time");
     frame(45, 8, 2, 45, 35);      // (held 35 ms: both its core's processors taken by others)
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "held 35 ms: one call, to the wide mask (%d calls)", fx::aff_calls);
@@ -478,6 +494,7 @@ static void guard_wired() {
     frames_for(20);
     CHECK(fx::aff_calls == 2, "home: no call");
     fx::parked = 0x4000;
+    for (int i = 0; i < 4; i++) frame(11.5, 9.0, 2.2, 0, 1.5);   // (14 parked: idle through the window)
     frame(45, 8, 2, 0, 35);       // (held 35 ms on processor 15, 14 parked)
     fx::parked = 0;
     CHECK(fx::aff_calls == 3 && fx::log.find("free to move to 0xffff for 4 s") != std::string::npos, "the 2nd hold, 14 parked: 4 s");
@@ -509,10 +526,20 @@ static void guard_wired() {
     frames_for(1);
     fx::reset(), fx::aff_ok = false;
     frame(45, 8, 2, 45, 35);
-    CHECK(!mkwvk::rt_home_on && fx::log.find("failed") != std::string::npos, "a refused affinity call: the guard gives up, said");
+    CHECK(!mkwvk::rt_home_on && fx::log.find("failed") != std::string::npos && fx::log.find("could not be let free") != std::string::npos,
+          "a refused affinity call: the guard gives up, said:\n%s", fx::log.c_str());
     fx::reset();
     for (int i = 0; i < 10; i++) frame(45, 8, 2, 45, 35);
     CHECK(fx::idle_calls == 0, "after it gave up: nothing read");
+    // (the process's affinity narrowed to 0xfffe: the widening refused, then free to move within what is left)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset(), fx::aff_allow = 0xfffe, fx::g_proc = 0xfffe;
+    frame(45, 8, 2, 45, 35);
+    CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xfffe && fx::log.find("free to move to 0xfffe") != std::string::npos,
+          "the process's affinity narrowed: free to move within it (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
+    fx::g_proc = 0xffff;
     std::printf("guard wired: ok\n");
 }
 #endif
@@ -538,8 +565,11 @@ ANCHOR_UNSET = "if (!v) return Mode::Free;"
 ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
 ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
 ANCHOR_ACT = "if (act != rt_pin::Guard::Act::None) {"
-ANCHOR_OTHERS = "const int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc);"
+ANCHOR_OTHERS = "(int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - (w - h.w0);"
 ANCHOR_SUM = " - (double)(__builtin_popcountll(use) - 1) * dt"
+ANCHOR_OTHERS_WAIT = " * h.ns_per_tsc) - (w - h.w0);"
+ANCHOR_IDLE_PARKED = "parked &= ~(1ull << i);   // (1 ms short: not idle)"
+ANCHOR_OFF_TO = "const uint64_t to = rt_home.wide & (uint64_t)proc ? rt_home.wide & (uint64_t)proc : (uint64_t)proc;"
 ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
 ANCHOR_LOST = "lost = gone - cpu - (w - h.w0);"
 ANCHOR_FAILED = "return rt_home_off(why);"
@@ -717,7 +747,10 @@ def main():
             ("the placement pinning outside the process's affinity", (ANCHOR_INSIDE, ""), None, None),
             ("an efficiency core kept", (ANCHOR_FASTEST, ""), None, None),
             ("rt_home_frame setting the affinity at every present", None, (ANCHOR_ACT, "{"), None),
-            ("others from the time alone (no idle counts)", None, (ANCHOR_OTHERS, "const int64_t others = gone;"), None),
+            ("others from the time alone (no idle counts)", None, (ANCHOR_OTHERS, "gone;"), None),
+            ("fact 2 not taking its waits out", None, (ANCHOR_OTHERS_WAIT, " * h.ns_per_tsc);"), None),
+            ("a processor parked when read taken as parked the whole window", None, (ANCHOR_IDLE_PARKED, ";"), None),
+            ("rt_home_off widening to the mask refused before", None, (ANCHOR_OFF_TO, "const uint64_t to = rt_home.wide;"), None),
             ("fact 2 as the processors' sum (the recorder's case)", None, (ANCHOR_SUM, ""), None),
             ("parked processors not taken out", None, (ANCHOR_PARKED, ""), None),
             ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),

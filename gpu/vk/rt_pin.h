@@ -14,10 +14,11 @@
 // kWindowNs at most) that both have to hold:
 //   1. the render thread lost time: the time gone by less its own CPU time (QueryThreadCycleTime) and its own waits
 //      (FpsRtWait) is at least RX_VK_RT_HOME_MS (4), and
-//   2. every logical processor of its core it could have run on was taken by other threads, together, for at least as
-//      long as RX_VK_RT_HOME_MS: a lower bound from the processors' busy times (the time gone by less their idle time,
-//      QueryIdleProcessorCycleTimeEx) less the render thread's own CPU time: busy - cpu - (n - 1) x gone over the core's
-//      n processors that are not parked (GetSystemCpuSetInformation, read only when fact 1 holds).
+//   2. every logical processor of its core it could have run on was taken by other threads, together and outside its own
+//      waits, for at least RX_VK_RT_HOME_MS: a lower bound from the processors' busy times (the time gone by less their
+//      idle time, QueryIdleProcessorCycleTimeEx): busy - cpu - (n - 1) x gone - waits over the core's n processors that
+//      are not parked (GetSystemCpuSetInformation, read only when fact 1 holds; parked counts only for a processor idle
+//      the whole window). Fact 2 then implies fact 1 in exact counts: fact 1 is what keeps the parked read rare.
 // Held off, the thread is ready and every processor of its core runs something else. Blocked in the driver, on a lock or
 // on the recorder thread, at least one of them is idle or runs what it waits for on one processor, and fact 2 is false
 // (11-20: at boot and at each load submit jobs blocked 10-360 ms with no other program about, and a guard of fact 1 alone
@@ -118,6 +119,7 @@ constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fast
 /// rt_home_frame) calls tick at every present while wide, and sample at a present at least kSampleNs after the last sample
 /// while home, with what the clocks said since then: gone, the time gone by; lost, gone less the thread's CPU time and its
 /// own waits; others, the least time every processor of its core it could run on was taken by other threads together
+/// outside its waits
 struct Guard {
     static constexpr int64_t kMs = 1'000'000;
     static constexpr int64_t kSampleNs = 20 * kMs;       // (between samples at least: the idle counts cost ~15 us a read)

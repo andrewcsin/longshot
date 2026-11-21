@@ -7628,6 +7628,10 @@ void rt_place(uint64_t m) {
     }
 #ifdef _WIN32
     if (!v) return;   // (unset: as before, nothing more said)
+    if (!set) {   // (the base's line said where it runs: nothing kept, no guard)
+        logf("vk: RX_VK_RT_HOME=%s: the placement was refused (above): as unset", v);
+        return;
+    }
     const int held = rt_pin::held_ms(getenv("RX_VK_RT_HOME_MS"), &ms_known);
     if (!known || !ms_known)
         logf("vk: RX_VK_RT_HOME=%s%s, RX_VK_RT_HOME_MS=%s%s", v, known ? "" : " (not understood: 0)",
@@ -7670,21 +7674,34 @@ void rt_place(uint64_t m) {
 /// (longshot, RX_VK_RT_HOME=1) The guard gives up: the render thread free to move for the rest of the run, as unset
 void rt_home_off(const char* why) {
     rt_home_on = false;
-    if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)rt_home.wide)) rt_home.failed++;
-    logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
-         (unsigned long long)rt_home.wide);
+    DWORD_PTR proc = 0, sys = 0;   // (the wide mask within the process's affinity now, which a launcher may have narrowed)
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) proc = 0;
+    const uint64_t to = rt_home.wide & (uint64_t)proc ? rt_home.wide & (uint64_t)proc : (uint64_t)proc;
+    if (to && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to))
+        logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
+             (unsigned long long)to);
+    else
+        logf("vk: RX_VK_RT_HOME: %s: the render thread could not be let free to move (%#llx, error %lu): it stays where it is, "
+             "unguarded, for the rest of the run", why, (unsigned long long)to, (unsigned long)GetLastError());
 }
 /// (longshot, RX_VK_RT_HOME=1) The processors of mask in group that Windows has parked (GetSystemCpuSetInformation, Windows 10
-/// and later; none where it cannot be read). Only the render thread calls it (its buffer is the function's own)
+/// and later; none where it cannot be read). Only the render thread calls it (its buffer is the function's own, grown once
+/// to what Windows asks for: 32 bytes a processor)
 uint64_t rt_home_parked(unsigned short group, uint64_t mask) {
     using Get = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
     static const Get get = (Get)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetSystemCpuSetInformation");
-    alignas(8) static unsigned char buf[32768];   // (32 bytes a processor)
+    static std::vector<uint64_t> buf(4096);   // (32 KB; uint64_t: the records' alignment)
     ULONG len = 0;
-    if (!get || !get((PSYSTEM_CPU_SET_INFORMATION)buf, (ULONG)sizeof buf, &len, nullptr, 0)) return 0;
+    if (!get) return 0;
+    if (!get((PSYSTEM_CPU_SET_INFORMATION)buf.data(), (ULONG)(buf.size() * 8), &len, nullptr, 0)) {
+        if (len <= buf.size() * 8 || len > (64u << 20)) return 0;
+        buf.resize((len + 7) / 8 + 512);   // (and some room for more processors brought online)
+        if (!get((PSYSTEM_CPU_SET_INFORMATION)buf.data(), (ULONG)(buf.size() * 8), &len, nullptr, 0)) return 0;
+    }
+    const unsigned char* bytes = (const unsigned char*)buf.data();
     uint64_t parked = 0;
     for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len;) {
-        const auto* e = (const SYSTEM_CPU_SET_INFORMATION*)(buf + at);
+        const auto* e = (const SYSTEM_CPU_SET_INFORMATION*)(bytes + at);
         if (!e->Size) break;
         if (e->Type == CpuSetInformation && e->CpuSet.Group == group && e->CpuSet.LogicalProcessorIndex < 64 && e->CpuSet.Parked)
             parked |= 1ull << e->CpuSet.LogicalProcessorIndex;
@@ -7723,11 +7740,16 @@ void rt_home_frame() {
             if (back) return rt_home_off("a count went backwards");
             const double dt = (double)(tsc - h.tsc0), dc = (double)(c - h.c0);
             const int64_t gone = (int64_t)(dt * h.ns_per_tsc), cpu = (int64_t)(dc * h.ns_per_tsc), lost = gone - cpu - (w - h.w0);
-            // (fact 2: the least time every processor of the core it could run on was taken by others together, busy - cpu -
-            // (n - 1) x gone over the n not parked; the parked ones are read only when fact 1 holds)
+            // (fact 2: the least time every processor of the core it could run on was taken by others together outside its
+            // own waits, busy - cpu - (n - 1) x gone - waits, over the n not parked: a processor counts as parked when it is
+            // parked now and was idle the whole window, read only when fact 1 holds)
             uint64_t use = h.home;
             if (lost >= g.held_ns) {
-                const uint64_t parked = rt_home_parked(h.group, h.home);
+                uint64_t parked = rt_home_parked(h.group, h.home);
+                for (uint64_t m = parked; m; m &= m - 1) {
+                    const int i = __builtin_ctzll(m);
+                    if ((double)(idle[i] - h.idle0[i]) < dt - 1e6 / h.ns_per_tsc) parked &= ~(1ull << i);   // (1 ms short: not idle)
+                }
                 if (parked != h.home) use &= ~parked;
             }
             double busy = 0;
@@ -7735,7 +7757,8 @@ void rt_home_frame() {
                 const int i = __builtin_ctzll(m);
                 busy += dt - (double)(idle[i] - h.idle0[i]);
             }
-            const int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc);
+            const int64_t others =
+                (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - (w - h.w0);
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);

@@ -2568,8 +2568,8 @@ void draw_controls(ui::Ctx& c) {
                              "default."
                        : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT
                            ? "Enable Sprint in the Controls tab to sprint without rolling. With Toggle off, hold the assigned input "
-                             "while moving. With Toggle on, press it to start or stop. Enabling Sprint moves the default L3 binding "
-                             "to Sprint if Sprint has no gamepad input."
+                             "while moving. With Toggle on, press it to start or stop. Enabling Sprint moves L3 to Sprint if Sprint "
+                             "has no gamepad input and L3 is still the primary Switch left-stick-press binding."
                        : sel_i < kControls && controls[sel_i].button < HOS_SW_N && controls[sel_i].button != HOS_SW_PLUS &&
                          controls[sel_i].button != HOS_SW_MINUS && ccol == kCtlToggle
                            ? "Hold-to-toggle: press once to hold this Switch button, again to release it. Either gamepad input or a "

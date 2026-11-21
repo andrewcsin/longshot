@@ -2992,7 +2992,7 @@ void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
             const bool taken = (vk == VK_UP && press[1]) || (vk == VK_DOWN && press[2]) || (vk == VK_LEFT && press[3]) ||
                                (vk == VK_RIGHT && press[4]) || (vk == VK_RETURN && press[7]) || (vk == VK_DELETE && press[8]) ||
                                (vk == VK_BACK && press[9]) || (vk == 'Q' && press[10]) || (vk == 'E' && press[11]) ||
-                               (vk == VK_TAB && press[12]);
+                               (vk == VK_TAB && press[12]) || (vk == 'R' && press[18]);
             if (!name || !(taken || host->take_key_press(vk))) continue;
             host->mod_setting_set(l.index, l.sub, keybind_json(name, st.pad).c_str());
             mods_listening = false;
@@ -3001,7 +3001,7 @@ void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
         return;
     }
     if (!st.editable) return;
-    if (press[8]) {   // (Delete: its default)
+    if (press[8] || press[18]) {   // (Delete or R: its default)
         host->mod_setting_set(l.index, l.sub, "null"), used = true;
         return;
     }
@@ -3092,8 +3092,8 @@ void mod_page_help(const ModLine& l, std::string& title, std::string& help, std:
     if (!st.editable) hint += " Load a save of the game to change it.";
     else if (mods_listening && mods_listen_mod == l.index && mods_listen_k == l.sub) hint = "Press a key for it (Esc: no change).";
     else if (mods_page_note && mods_note_mod == l.index && mods_note_k == l.sub) hint = mods_page_note;
-    else if (st.type == MKWVK_SETTING_KEYBIND) hint += " Enter: a new key; Backspace: none; Delete: its default.";
-    else hint += st.is_default ? "" : " Delete: its default.";
+    else if (st.type == MKWVK_SETTING_KEYBIND) hint += " Enter: a new key; Backspace: none; R or Delete: its default.";
+    else hint += st.is_default ? "" : " R or Delete: its default.";
 }
 
 /// Its own settings page (the mod's mounted SettingsPage), in the rows' place: the Up and Down keys and the controller move its
@@ -5990,12 +5990,13 @@ void menu_tick() {
             menu_refresh = true;
         }
     }
-    enum { K_N = 18 };
+    enum { K_N = 19 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
-                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10};   // (the long lists: a page, the ends)
+                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10,   // (the long lists: a page, the ends)
+                                  'R'};   // (a mod's setting: its default, as Delete; mods_page_tick)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);

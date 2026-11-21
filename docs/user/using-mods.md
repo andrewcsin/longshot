@@ -126,8 +126,9 @@ Its name, then these rows, in this order:
    again within 5 seconds. A script mod switches at once; the others wait for a restart or a build
    ([Turning mods on and off](#turning-mods-on-and-off)).
 2. **Permissions**: "N of M granted". Enter opens its page (below).
-3. **Settings**: the mod's own options, drawn as the menu's own rows, then **Its own settings page** (Open) for a mod
-   that has one. A mod that plays sounds also has a **Sound volume** row.
+3. **Settings**: the mod's own options, drawn as the menu's own rows. **R** (or Delete) puts the selected one back to
+   its default; while you type in a text setting, or a keybind waits for its key, R is typed or bound as usual. Then
+   **Its own settings page** (Open) for a mod that has one. A mod that plays sounds also has a **Sound volume** row.
 4. **Cheats**, for a mod that was on when the game started and has cheats: each switched at once.
 5. **About**: **Version** (and its author), **State**, **Has** (what the mod holds) and **Notes**. The help box shows
    each in full.

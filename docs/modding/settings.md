@@ -148,8 +148,9 @@ The Mods tab is the list of mods; the player opens your mod's page from its line
 first, then **Permissions**, which opens a page of their own, then its settings under "Settings", one row each, drawn as
 the menu's own: a toggle's two halves, a choice's arrows,
 a slider, a number changed a step with Left and Right (Enter types one), a text field, a color typed as `#rrggbb`, a
-keybind that waits for a key after Enter (Backspace: none; Esc: no change). Delete puts back a setting's default, and a
-row changed from its default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
+keybind that waits for a key after Enter (Backspace: none; Esc: no change). R or Delete puts back a setting's default
+(while a text field is being typed in, or a keybind waits for its key, R types or binds R), and a row changed from its
+default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
 has one more row after its own, the game's: **Sound volume** (0 to 100%), how loud its sounds are
 ([Audio](audio.md#options)); the mod does not declare it and cannot read it. Then its own settings page, when it
 mounts one, its cheats, and "About": its version and author, its state, its files and notes. Its help box shows who made

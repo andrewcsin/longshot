@@ -4,7 +4,7 @@ FPX1 (a64_suyu.h's comment, third_party/a64-kit/lift/suyu/arm64_to_c.h) keeps a 
 large, or a sum, or a product of a zero; a64_lift.py's wrappers add rescues when the flags an op could raise are already
 set (a64_fpx_sticky32, a64_fpx_fz_add32). Everything else runs the exact body (recomp_fpe_*), multi-word integer code of
 ~180 ns a call (a few ns for a NaN). In a Market profile the bodies took 1.9 % of game code and the lane route of the
-vector ops that end in them another 2.3 %; the cases measured there are the first and the third below:
+vector ops that end in them another 1.3 %; the cases measured there are the first and the third below:
 
   N  a NaN operand (FADD, FSUB, FMUL, FNMUL, FMADD family, FMLA lanes; S and D). Arm's result is a function of the
      operand bits alone (FPProcessNaNs, DN = 0 under the gate): the first signalling NaN in operand order, quieted, else

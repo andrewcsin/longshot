@@ -68,7 +68,7 @@ class MenuI18nTests(unittest.TestCase):
                 "the ocarina waits for one; away from it they do their other jobs."
             ),
             "automatic button prompts": (
-                "Those of the first controller, from its name (SDL's). With none, the keyboard's (the Switch's with XInput "
+                "Those of the first controller, from its type and name (SDL's). With none, the keyboard's (the Switch's with XInput "
                 "alone)."
             ),
         }
@@ -189,6 +189,27 @@ class MenuI18nTests(unittest.TestCase):
             self.assertIn('code == "%s"' % code, cpp)
             self.assertIn(" settings (many)", dict(self.tables[table]), table)
             self.assertIn(" settings", dict(self.tables[table]), table)
+
+    def test_colour_vision_modes_translated(self):
+        texts = ("Accessibility", "Colour vision correction", "Protan (red-green)",
+                 "Deutan (red-green)", "Tritan (blue-yellow)",
+                 "Recolours the picture for red-green or blue-yellow colour vision deficiency. Changes apply immediately.")
+        self.assertTrue(set(texts) <= self.menu)
+        for table, pairs in self.tables.items():
+            translated = dict(pairs)
+            with self.subTest(table=table):
+                self.assertTrue(set(texts) <= translated.keys())
+
+    def test_sprint_help(self):
+        for prefix in ("Enable Sprint in the Controls tab", "Toggle for Sprint: On,", "With Sprint On, by default",
+                       "L3 is assigned to Sprint.", "Left stick press", "Right stick press"):
+            texts = [text for text in self.menu if text.startswith(prefix)]
+            self.assertEqual(len(texts), 1)
+            for table, pairs in self.tables.items():
+                with self.subTest(table=table, text=texts[0]):
+                    translated = dict(pairs)
+                    self.assertIn(texts[0], translated)
+                    self.assertNotEqual(translated[texts[0]], texts[0])
 
     def test_conversions_and_spaces(self):
         for table, pairs in self.tables.items():

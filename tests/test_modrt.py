@@ -76,6 +76,8 @@ def build(cc, out):
             "host/modapi/sourcemap.c", "host/modapi/testing.c", "host/modapi/watch.c", "host/mod_watch.c",
             "host/mod_content.c", "host/mod_content_pack.c", "host/mod_ainb.c", "host/mod_ainb_model.c", "host/mod_ainb_add.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
+            # (content.c's skins, models and animations: docs/modding/assets.md)
+            "host/mod_assets.c", "host/bfres_edit.c", "host/bntx_write.c", "third_party/bc7enc/bc7enc.c",
             "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-DMODRT_SYSTEM_TEST",

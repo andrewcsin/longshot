@@ -114,6 +114,8 @@ change is its parameters, its table rows and its model:
 - **`rows`**: changes of its rows in `ActorInfo` and `GameActorInfo` (and `PouchActorInfo`, for an item): paths in the
   row and their values. Its rows are copies of the copied actor's, set where the row has the path, added where not.
 - **`model`**: a model of yours (below), in place of the copied one.
+- **`skin`**: images of yours in place of textures of the copied model, and **`animations`**: animation files of yours in
+  its AnimationResources ([Assets](assets.md)).
 
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
 or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
@@ -217,11 +219,11 @@ A model is **your own** `.bfres.zs` file, served as `Model/<its name>.<its name>
 no game texture's, and your model's materials must name them so. Only your own files ship: never a file of the game, or
 one made from it.
 
-**No tool makes these files yet.** The game's models are BFRES version 10.4, and its textures are BNTX files laid out
-for the Switch 2, whose texture tiling differs from the Switch's. The community's model and texture tools are made for
-the Switch's games: none is known to write these versions, and a Switch texture would come out scrambled here. Longshot
-makes no models either. Until a tool can, `content.model` is only for files you can write yourself, and no mod's model
-has been run in the game yet.
+Its textures may also be **PNG images**, made BNTX files on the player's PC, and the model is checked before an actor
+uses it (its version, its name, its textures, the bones its actor's components name): [Assets](assets.md#models). No
+community tool is known to write this game's models (BFRES 10.4) yet: until one can, `content.model` is for files you can
+make yourself, and no mod's model has been run in the game yet. For a new look on a copied actor, a [skin](assets.md#skins)
+needs no model file at all.
 
 ## Placements
 

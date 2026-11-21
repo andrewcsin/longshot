@@ -164,6 +164,13 @@ needs the mod's `tsc` for that (without one it says so and writes only `longshot
 `types` again when an export changes (`check` says when the committed one is out of date): `pack` puts it in the
 package, `publish` names it in the release record, and the portal publishes it with the release.
 
+## anim and skeleton
+
+`longshot-mod anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop]` writes a glTF's named animations as an animation
+file the game reads (the curves only: it ships with the mod), and `longshot-mod skeleton --game DIR --model
+<ModelProjectName>.<FmdbName>` writes a model of your own game's skeleton as a glTF to animate against (never shipped).
+`check` reads the mod's PNGs and glTF files as the game takes them. [Assets](assets.md#animations) has the workflow.
+
 ## publish
 
 ```sh

@@ -47,6 +47,8 @@ How to do one thing, each starting with an example:
 - [Writes](writes.md): changing the game's flags and Link's values, and what a write means for a save.
 - [The game's moments](game-events.md): maps loading, saves, flags changing, the pause.
 - [Content](content.md): adding items, actors (and their components), models, placements, texts and flags.
+- [Assets](assets.md): skins (PNG images on a copied actor's model), models of your own and animations (glTF, through
+  `longshot-mod anim`).
 - [Audio](audio.md): the mod's own sounds, played as they are or placed in the world.
 - [World drawing](world.md): lines, boxes, rings and billboards inside the 3D scene.
 - [Screen effects](gfx.md): a GLSL shader over the picture.

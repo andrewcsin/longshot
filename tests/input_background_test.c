@@ -28,6 +28,7 @@ enum { GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000,
        VK_MENU = 0x12, VK_CAPITAL = 0x14, VK_RETURN = 0x0d, VK_LEFT = 0x25, VK_UP, VK_RIGHT, VK_DOWN,
        VK_LBUTTON = 1, VK_RBUTTON = 2, VK_MBUTTON = 4, VK_XBUTTON1 = 5, VK_XBUTTON2 = 6 };
 static int front, menu_background, menu_open, bridge_active, bootstrap_polls, pad_merges, key_queries, mouse_queries, focus_queries, commands;
+static int focus_gain_after_query;
 static uint64_t bridge_buttons;
 static int bridge_up;
 typedef int64_t LONG64;
@@ -52,7 +53,7 @@ static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_
 static LONG hud_bind_generation;
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_snapshot_active;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
 static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
 static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : key_bind[i][k]; }
 static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
@@ -101,7 +102,11 @@ void hos_log(const char *format, ...) {
         CHECK(!strcmp(last_log, "hid: input frame clock origin=1000 native presents; rate=60"));
     }
 }
-HWND GetForegroundWindow(void) { focus_queries++; return (HWND)(uintptr_t)(front ? 1 : 2); }
+HWND GetForegroundWindow(void) {
+    const HWND result = (HWND)(uintptr_t)(front ? 1 : 2);
+    if (++focus_queries == focus_gain_after_query) front = 1;
+    return result;
+}
 DWORD GetWindowThreadProcessId(HWND window, DWORD *pid) { *pid = window == (HWND)(uintptr_t)1 ? 10 : 20; return 1; }
 DWORD GetCurrentProcessId(void) { return 10; }
 LONG_PTR GetWindowLongPtrA(HWND window, int index) { (void)window; (void)index; return 0; }
@@ -224,15 +229,34 @@ static void sprint_toggle_case(void) {
     menu_open = 0; packet(0, 0, 32767, 0);
     held_keys['G'] = 0; packet(0, 0, 32767, 0);
     held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    front = 0; packet(0, 0, 0, 0);
-    front = 1; packet(0, 0, 32767, 0);
+    front = 0; focus_gain_after_query = focus_queries + 1; packet(0, 0, 0, 0);
+    CHECK(front); packet(0, 0, 32767, 0); /* focus returned after the background sample, while G was held */
     held_keys['G'] = 0; packet(0, 0, 32767, 0);
     held_keys['G'] = 1; packet(a, 0, 32767, 0);
     held_keys['G'] = 0; packet(a, 0, 32767, 0);
-    bridge_active = 1; bridge_buttons = 0; packet(0, 0, 0, 0);
+    bridge_active = 1; bridge_up = 1; bridge_buttons = a; packet(0, 0, 32767, 0);
+    uint64_t previous = G64(72);
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
+    bridge_buttons = 0; now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0); /* exclusion kept the physical latch */
+    held_keys['G'] = 1; packet(0, 0, 32767, 0);
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    physical_buttons = a; packet(0, 0, 32767, 0); /* handoff pending */
+    physical_buttons = 0;
+    bridge_active = 1; bridge_buttons = 0; packet(0, 0, 32767, 0);
+    now_ns += 60000000; packet(0, 0, 32767, 0);
     bridge_up = 1;
     bridge_buttons = 1ULL << B_SPRINT; packet(a, 0, 32767, 0);
     bridge_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_active = 0; held_keys['G'] = 1; packet(0, 0, 32767, 0); /* turn the latch off */
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    bridge_active = 1; front = 0; packet(0, 0, 32767, 0);
+    front = 1; bridge_active = 0; packet(0, 0, 32767, 0); /* real focus loss resets it */
 }
 
 /* The game's menus' mouse clicks (host/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short

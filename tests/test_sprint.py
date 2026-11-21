@@ -22,8 +22,6 @@ python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
 import os
 import re
-import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,53 +30,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from compiler_command import compiler_command, windows_arguments  # noqa: E402
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
 
 
-def windows_arguments(line):
-    """Split compiler arguments using Windows backslash and double-quote rules."""
-    out, cur, quoted, have, i = [], [], False, False, 0
-    while i < len(line):
-        if line[i] == "\\":
-            start = i
-            while i < len(line) and line[i] == "\\":
-                i += 1
-            n = i - start
-            if i < len(line) and line[i] == '"':
-                cur.append("\\" * (n // 2))
-                if n % 2:
-                    cur.append('"')
-                    i += 1
-            else:
-                cur.append("\\" * n)
-            have = True
-        elif line[i] == '"':
-            if quoted and i + 1 < len(line) and line[i + 1] == '"':
-                cur.append('"')
-                i += 2
-            else:
-                quoted, i = not quoted, i + 1
-            have = True
-        elif line[i] in " \t" and not quoted:
-            if have:
-                out.append("".join(cur))
-            cur, have, i = [], False, i + 1
-        else:
-            cur.append(line[i])
-            have, i = True, i + 1
-    if have:
-        out.append("".join(cur))
-    return out
-
-
-def compiler_command(variable, *fallbacks):
-    """Accept a bare executable path or a compiler command with flags."""
-    configured = os.environ.get(variable)
-    if configured:
-        if os.path.isfile(configured) or shutil.which(configured):
-            return [configured]
-        return windows_arguments(configured) if sys.platform == "win32" else shlex.split(configured)
-    return [next((path for name in fallbacks if (path := shutil.which(name))), None)]
 
 
 MAIN = r"""
@@ -263,7 +218,7 @@ class SprintTests(unittest.TestCase):
         self.assertLess(read.index("ReleaseSRWLockShared(&input_bind_lock);"), read.index("hos_oot_autoload_input();"))
         self.assertLess(read.index("input_pads[i][k] = pad_bind[i][k]"), read.index("ReleaseSRWLockShared(&input_bind_lock);"))
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
-        self.assertIn("const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset,",
+        self.assertIn("const int physical_sprint = sprint_enabled ? sprint_now : 0;",
                       npad, "Sprint runs without the Controls tab's Sprint row on")
         self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
                       "npad_states does not give Sprint the buttons as the game will get them")
@@ -493,7 +448,7 @@ class SprintToggleTests(unittest.TestCase):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         npad = test_bound_keys.block(hid, "static void npad_states(")
         self.assertIn("const int sprint_toggle = sprint_enabled && sprint_toggle_frame;", npad)
-        self.assertIn("sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset,", npad,
+        self.assertIn("sprint_toggle_step(physical_sprint, sprint_toggle, sprint_reset, suppressed)", npad,
                       "npad_states does not give Sprint's held through its Toggle")
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
         self.assertIn("|| button == HOS_KEY_SPRINT;", test_bound_keys.block(menu, "bool has_toggle(int button) {"),

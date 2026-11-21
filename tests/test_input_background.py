@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from menu_model_fixture import menu_text  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
-from test_sprint import compiler_command  # noqa: E402
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -53,7 +53,7 @@ def main():
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
 
     read = block(hid, "static void read_input(")
-    behind = read[read.index("if (!game_in_front()"):]   # (with or without PR 545's scripted-background test)
+    behind = read[read.index("if (!input_in_front)"):]
     behind = behind[:behind.index("goto done;") + len("goto done;")]
     if "pads_in_background(" not in behind or "pads_read(" not in behind:
         raise SystemExit("behind another window the pads are never read")
@@ -144,7 +144,7 @@ static void player_used(void) { player_stamps++; }
         (folder / "input_actual.inc").write_text(actual, encoding="utf-8")
         exe = folder / "fixture.exe"
         # Production's button table deliberately leaves its unused axis fields zero-initialized.
-        cc = [a.cc] if a.cc else compiler_command("CC", "gcc", "clang")
+        cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
         if not cc or not cc[0]:
             raise SystemExit("missing C compiler (set CC or install gcc or clang)")
         run(cc + ["-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",

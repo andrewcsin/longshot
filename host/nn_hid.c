@@ -558,7 +558,7 @@ void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_layout_update;
-static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
 /* Sprint and its bindings are read together under input_bind_lock. */
@@ -1032,7 +1032,8 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
     const int own_down = own && !own_was;
     own_was = own;
     if (paused) {
-        running = pending = 0, gap_until = owed_until = 0;
+        if (paused != 2) running = 0;   /* (exclusive handoff keeps the last emitted A for a new tap) */
+        pending = 0, gap_until = owed_until = 0;
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }
@@ -1236,6 +1237,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     memset(stick, 0, 4 * sizeof *stick);
     sprint_now = 0;
     sprint_excluded = 0;
+    input_in_front = 0;
     scripted_input(buttons, taps, stick);
     binds_load();
     AcquireSRWLockShared(&input_bind_lock);
@@ -1282,7 +1284,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             hos_log("hid: HOS_INPUT_SCRIPT_BACKGROUND is no longer needed: scripted and control-bridge presses count with "
                     "the game's window behind another one, and the player's keyboard and mouse stay out");
     }
-    if (!game_in_front()) {   /* (the pads alone, when the player asked for them behind other windows) */
+    input_in_front = game_in_front();
+    if (!input_in_front) {   /* (the pads alone, when the player asked for them behind other windows) */
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
@@ -1450,7 +1453,7 @@ static void npad_states(Ctx *c) {
         const int menu_open = rx_option(1, 0);
         const uint64_t enabled = (uint32_t)rx_option(HOS_OPT_HOLD_TOGGLE, 0) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
-        const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !game_in_front() &&
+        const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)));
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
@@ -1479,12 +1482,24 @@ static void npad_states(Ctx *c) {
         /* Sprint's Toggle (the Controls page): a press starts it and the next ends it, ended as the buttons' toggles are
            (opening Insert, Plus or Minus, the focus lost) */
         const int sprint_toggle = sprint_enabled && sprint_toggle_frame;
-        const int sprint_reset = InterlockedExchange(&sprint_reset_pending, 0) || reset || pause != 0 ||
-                                 (sprint_toggle && !game_in_front());
-        const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset,
-                                                   menu_open || hos_oc_wait == 1 || sprint_excluded ||
-                                                   (sprint_toggle && !game_in_front())) |
-                                (sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0);
+        const int sprint_front = sprint_toggle && sprint_excluded ? game_in_front() : input_in_front;
+        const int sprint_reset = (sprint_toggle && InterlockedExchange(&sprint_reset_pending, 0)) || reset || pause != 0 ||
+                                 (sprint_toggle && !sprint_front);
+        static int was_sprint_toggle;
+        const int physical_sprint = sprint_enabled ? sprint_now : 0;
+        const int suppressed = menu_open || hos_oc_wait == 1 || sprint_excluded || (sprint_toggle && !sprint_front);
+        int sprint_held = physical_sprint;
+        if (sprint_toggle || was_sprint_toggle)
+            sprint_held = sprint_toggle_step(physical_sprint, sprint_toggle, sprint_reset, suppressed);
+        else if (suppressed) sprint_held = 0;
+        was_sprint_toggle = sprint_toggle;
+        sprint_held |= sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0;
+        static int was_excluded;
+        if (sprint_excluded && !was_excluded) {
+            uint64_t none = 0;
+            sprint_step(&none, 0, 0, 2, hos_now_ns());
+        }
+        was_excluded = sprint_excluded;
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
         sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);

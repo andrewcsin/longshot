@@ -7,7 +7,8 @@ refusal (unknown element or prop, a prop of another element, a bad value, CSS, W
 cycle, a leaf parent, a Tab outside Tabs, each cap: text, props, depth, nodes, ops, windows, HUD roots, the settings page)
 a fault that changes nothing, ops applied before it in the batch included; set merging and null; slots filled by other mods
 in load order; the HUD's regions; events to the owning mod's sink, a closed window hidden at once; a gone mod's roots out
-of other mods' slots.
+of other mods' slots; a debug page (ui.settings's, one a mod) listed closed with no tree, opened and closed by the
+player's events, drawn open as a fullscreen window with the focus.
 
 Then the images, icons and canvases, with host/modapi/ui_images.c, host/png_decode.c and the decoding thread (host/posix's
 windows.h on Linux), on PNGs made here: an Image's file decoded once for every node naming it, loading then ready; the caps
@@ -185,6 +186,22 @@ def source_checks():
     replay = read("gpu/vk/vk_replay.cpp")
     check("id == 1 ? menu_is_open() || modui_captures_input() :" in replay,
           "gpu/vk/vk_replay.cpp: option 1 does not hold the game's input back while a mod window has the focus")
+    # a debug page (snapshot version 10): drawn as a window while open, opened by OPEN on its node, its close (from the Mods
+    # tab) giving the menu back; the fake game's element list the host's
+    check("s.kind == MKWVK_UI_SURFACE_WINDOW || (s.kind == MKWVK_UI_SURFACE_DEBUG && s.root >= 0)" in block(
+          modui, "bool is_window(const MkwVkUiSurface& s) {") and "if (!is_window(s)) continue;" in block(modui, "void adopt() {")
+          and "is_window(snap->surfaces[i]) && window_key(snap->surfaces[i]) == wk" in modui,
+          "gpu/vk/vk_modui.cpp: an open debug page is not drawn, focused and closed as a window")
+    opener = block(modui, "bool modui_open_debug(const char* mod_id, bool from_menu) {")
+    check("MKWVK_UI_EVENT_OPEN" in opener and "s->node" in opener and "debug_back = from_menu" in opener,
+          "gpu/vk/vk_modui.cpp: modui_open_debug does not post OPEN on the page's node, or forgets where it came from")
+    closer = block(modui, "void close_window(const std::string& wk) {")
+    check("if (wk == debug_back)" in closer and "menu_mods_debug_closed(" in closer,
+          "gpu/vk/vk_modui.cpp: a debug page opened from the Mods tab does not give the menu back on its close")
+    fake_types = re.search(r"const TYPES = \[(.*?)\];", read("modapi/packages/mod-tools/lib/fake-ui.js"), re.S).group(1)
+    host_types = re.search(r"type_names\[MKWVK_UI_TYPE_COUNT\] = \{(.*?)\};", read("host/modapi/ui.c"), re.S).group(1)
+    check(re.findall(r'"(\w+)"', fake_types) == re.findall(r'"(\w+)"', host_types)[0:] and '"DebugPage"' in fake_types,
+          "modapi/packages/mod-tools/lib/fake-ui.js: TYPES is not host/modapi/ui.c's type_names (DebugPage)")
     # the images, icons and canvases: the fake game keeps the host's names and caps; the renderer gives back what it made
     snap_h = read("gpu/vk/modui_snapshot.h")
     icons_c = re.findall(r'"([a-z-]+)"', re.search(r"#define MKWVK_UI_ICON_NAMES(.*?)\n\s*enum", snap_h, re.S).group(1))

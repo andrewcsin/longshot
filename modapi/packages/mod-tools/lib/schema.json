@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e18dbe67c06b3688b213373c1f6dbd7e1efc664ddefa85ba517bb1950f8b60c5",
+ "schemaSha256": "ddea445cd41a85994bd61588b08f69ff5d192bdf4325a2c633804966ab39641b",
  "version": "0.1",
  "modules": [
   {
@@ -487,7 +487,7 @@
    "risk": "low",
    "told": "Can show its own page in the Mods tab",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)",
+   "host": "longshot/ui's mount() of a SettingsPage or a DebugPage (host/modapi/ui.c)",
    "system": false
   },
   {

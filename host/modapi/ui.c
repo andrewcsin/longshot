@@ -30,10 +30,10 @@ static const char *const type_names[MKWVK_UI_TYPE_COUNT] = {
     "", "Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab", "Section",
     "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas",
     "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List",
-    "Hud", "Window", "SettingsPage", "World"};
+    "Hud", "Window", "SettingsPage", "World", "DebugPage"};
 
 #define E(t) (1u << MKWVK_UI_##t)
-#define E_SURFACES (E(HUD) | E(WINDOW) | E(SETTINGS_PAGE) | E(WORLD))
+#define E_SURFACES (E(HUD) | E(WINDOW) | E(SETTINGS_PAGE) | E(WORLD) | E(DEBUG_PAGE))
 #define E_CONTAINERS (E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(TABS) | E(TAB) | E(LIST))
 #define E_INPUTS (E(BUTTON) | E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST))
 #define E_ELEMENTS ((((1u << MKWVK_UI_TYPE_COUNT) - 1) & ~1u) & ~E_SURFACES)
@@ -52,7 +52,7 @@ enum {
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
     P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
-    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER, P_TEXT_ALIGN,
+    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER, P_TEXT_ALIGN, P_ON_OPEN,
     P_COUNT
 };
 
@@ -95,7 +95,7 @@ static const Prop props_table[P_COUNT] = {
     [P_WEIGHT] = {"weight", K_ENUM, -1, 0, 0, weight_names, E(TEXT)},
     [P_OUTLINE] = {"outline", K_BOOL, -1, 0, 0, NULL,
                    E(TEXT) | E(BADGE) | E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(HUD) | E(WORLD)},
-    [P_TITLE] = {"title", K_STR, S_TITLE, 0, 256, NULL, E(SECTION) | E(TAB) | E(WINDOW)},
+    [P_TITLE] = {"title", K_STR, S_TITLE, 0, 256, NULL, E(SECTION) | E(TAB) | E(WINDOW) | E(DEBUG_PAGE)},
     [P_LABEL] = {"label", K_STR, S_LABEL, 0, 256, NULL, E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND)},
     [P_HELP] = {"help", K_STR, S_HELP, 0, 1024, NULL, E_INPUTS},
     [P_PLACEHOLDER] = {"placeholder", K_STR, S_PLACEHOLDER, 0, 256, NULL, E(TEXT_INPUT)},
@@ -134,7 +134,7 @@ static const Prop props_table[P_COUNT] = {
     [P_ON_SUBMIT] = {"onSubmit", K_EVENT, -1, MKWVK_UI_WANT_SUBMIT, 0, NULL, E(TEXT_INPUT)},
     [P_ON_FOCUS] = {"onFocus", K_EVENT, -1, MKWVK_UI_WANT_FOCUS, 0, NULL, E_INPUTS},
     [P_ON_BLUR] = {"onBlur", K_EVENT, -1, MKWVK_UI_WANT_BLUR, 0, NULL, E_INPUTS},
-    [P_ON_CLOSE] = {"onClose", K_EVENT, -1, MKWVK_UI_WANT_CLOSE, 0, NULL, E(WINDOW)},
+    [P_ON_CLOSE] = {"onClose", K_EVENT, -1, MKWVK_UI_WANT_CLOSE, 0, NULL, E(WINDOW) | E(DEBUG_PAGE)},
     [P_ON_LAYOUT] = {"onLayout", K_EVENT, -1, MKWVK_UI_WANT_LAYOUT, 0, NULL, E_ELEMENTS | E_SURFACES},
     /* (a window's place, its frame's top-left in the virtual space, and whether the player may resize it: the renderer
        keeps it on the screen; onMove and onResize tell the mod where the player dragged it, and to what size) */
@@ -148,6 +148,8 @@ static const Prop props_table[P_COUNT] = {
     [P_ON_POINTER] = {"onPointer", K_EVENT, -1, MKWVK_UI_WANT_POINTER, 0, NULL, E(CANVAS)},
     /* (a Text's lines across its box: a number in a column ends at its right edge) */
     [P_TEXT_ALIGN] = {"textAlign", K_ENUM, -1, 0, 0, anchor_names, E(TEXT)},
+    /* (a debug page opened by the player: the Mods tab's Debug line, or its key; onClose, closed) */
+    [P_ON_OPEN] = {"onOpen", K_EVENT, -1, MKWVK_UI_WANT_OPEN, 0, NULL, E(DEBUG_PAGE)},
 };
 _Static_assert(P_COUNT <= 64, "UiProps.has holds a bit a prop");
 
@@ -206,8 +208,9 @@ typedef struct UiNode {
 } UiNode;
 
 enum { SURF_HUD = MKWVK_UI_SURFACE_HUD, SURF_WINDOW = MKWVK_UI_SURFACE_WINDOW, SURF_SETTINGS = MKWVK_UI_SURFACE_SETTINGS,
-       SURF_WORLD = MKWVK_UI_SURFACE_WORLD, SURF_SLOT = 8 };
-#define MOUNTS (MODUI_WINDOWS + MODUI_HUD_ROOTS + 1 + MODUI_SLOT_FILLS + MODUI_WORLD_ROOTS)
+       SURF_WORLD = MKWVK_UI_SURFACE_WORLD, SURF_DEBUG = MKWVK_UI_SURFACE_DEBUG, SURF_SLOT = 8 };
+#define MOUNTS (MODUI_WINDOWS + MODUI_HUD_ROOTS + 1 + 1 + MODUI_SLOT_FILLS + MODUI_WORLD_ROOTS)   /* (1 + 1: the settings
+                                                                                                 page, the debug page) */
 #define WORLD_DISTANCE 30.0f      /* a World root's maxDistance when it gives none, metres */
 
 typedef struct UiMount {
@@ -1034,7 +1037,8 @@ static int op_text(Batch *b, const ModJson *const *a, int n) {
 /* Whether a child of type c may go into a parent of type p (1), or why not */
 static const char *fits(int p, int c) {
     if (!(E_PARENTS & (1u << p))) return "takes no children";
-    if (E_SURFACES & (1u << c)) return "cannot hold a surface (Hud, Window, SettingsPage and World are mounted, not inserted)";
+    if (E_SURFACES & (1u << c))
+        return "cannot hold a surface (Hud, Window, SettingsPage, DebugPage and World are mounted, not inserted)";
     if (p == MKWVK_UI_TABS && c != MKWVK_UI_TAB) return "holds only Tab";
     if (c == MKWVK_UI_TAB && p != MKWVK_UI_TABS) return "cannot hold a Tab (a Tab goes in Tabs)";
     return NULL;
@@ -1169,31 +1173,35 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
     const int32_t i = node_arg(b, a[1], "its id");
     if (i < 0) return 0;
     UiNode *nd = &u->nodes[i];
-    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "the surface is \"hud\", \"window\", \"settings\", \"world\" or \"slot\"");
+    if (a[2]->type != MOD_JSON_STRING)
+        return refuse(b, "the surface is \"hud\", \"window\", \"settings\", \"debug\", \"world\" or \"slot\"");
     const char *sname = a[2]->str;
     const int surface = !strcmp(sname, "hud") ? SURF_HUD : !strcmp(sname, "window") ? SURF_WINDOW
-                      : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "world") ? SURF_WORLD
-                      : !strcmp(sname, "slot") ? SURF_SLOT : 0;
+                      : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "debug") ? SURF_DEBUG
+                      : !strcmp(sname, "world") ? SURF_WORLD : !strcmp(sname, "slot") ? SURF_SLOT : 0;
     if (!surface)
-        return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\", \"world\" or \"slot\"", sname);
+        return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\", \"debug\", \"world\" or \"slot\"",
+                      sname);
     /* each surface's permission (spec 11.6; api.toml's ui.*): longshot/ui's mount() throws PermissionError first, so a batch
        refused here is a reconciler that did not ask (a fault). A slot is drawn inside another mod's surface: any of the three */
     const uint32_t g = u->m ? u->m->granted : 0;
     const uint32_t ui_any = 1u << LSAPI_PERM_UI_HUD | 1u << LSAPI_PERM_UI_WINDOW | 1u << LSAPI_PERM_UI_SETTINGS;
     /* (World is drawn with the HUD, over the game's picture, display only: ui.hud's, not the spec's gfx.world, which is the
-       world layer's depth-tested drawing; docs/modding/ui.md "World") */
+       world layer's depth-tested drawing; docs/modding/ui.md "World". A debug page is a page of the mod's that the player
+       opens, from its page in the Mods tab or by its key, as the settings page is: ui.settings's) */
     const int need = surface == SURF_HUD || surface == SURF_WORLD ? LSAPI_PERM_UI_HUD : surface == SURF_WINDOW ? LSAPI_PERM_UI_WINDOW
-                   : surface == SURF_SETTINGS ? LSAPI_PERM_UI_SETTINGS : -1;
+                   : surface == SURF_SETTINGS || surface == SURF_DEBUG ? LSAPI_PERM_UI_SETTINGS : -1;
     if (need >= 0 ? !(g >> need & 1u) : !(g & ui_any))
         return refuse(b, "mounting on \"%s\" needs the permission %s (mod.json's \"permissions\", granted by the player)", sname,
                       surface == SURF_HUD || surface == SURF_WORLD ? "ui.hud" : surface == SURF_WINDOW ? "ui.window"
-                      : surface == SURF_SETTINGS ? "ui.settings" : "ui.hud, ui.window or ui.settings");
+                      : surface == SURF_SETTINGS || surface == SURF_DEBUG ? "ui.settings" : "ui.hud, ui.window or ui.settings");
     const ModJson *opts = n == 4 ? a[3] : NULL;
     if (opts && opts->type != MOD_JSON_OBJECT && opts->type != MOD_JSON_NULL) return refuse(b, "opts are an object");
     if (nd->parent >= 0) return refuse(b, "node %u is in a tree: a root is mounted, not a child", nd->id);
     /* the root's element: the surface's own, or any element but a surface (a slot's: never a surface) */
     const int own = surface == SURF_HUD ? MKWVK_UI_HUD : surface == SURF_WINDOW ? MKWVK_UI_WINDOW
-                  : surface == SURF_SETTINGS ? MKWVK_UI_SETTINGS_PAGE : surface == SURF_WORLD ? MKWVK_UI_WORLD : 0;
+                  : surface == SURF_SETTINGS ? MKWVK_UI_SETTINGS_PAGE : surface == SURF_WORLD ? MKWVK_UI_WORLD
+                  : surface == SURF_DEBUG ? MKWVK_UI_DEBUG_PAGE : 0;
     if ((E_SURFACES & (1u << nd->type)) && nd->type != own)
         return refuse(b, "a %s cannot be mounted on \"%s\"", type_names[nd->type], sname);
     /* the opts */
@@ -1264,6 +1272,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
         windows += mt->surface == SURF_WINDOW, huds += mt->surface == SURF_HUD, fills += mt->surface == SURF_SLOT;
         worlds += mt->surface == SURF_WORLD;
         if (surface == SURF_SETTINGS && mt->surface == SURF_SETTINGS) return refuse(b, "the mod's settings page is mounted already");
+        if (surface == SURF_DEBUG && mt->surface == SURF_DEBUG) return refuse(b, "the mod's debug page is mounted already");
         if (surface == SURF_WINDOW && mt->surface == SURF_WINDOW && mt->key && !strcmp(mt->key, strs[0]))
             return refuse(b, "the mod has a window \"%s\" already", strs[0]);
     }
@@ -1282,6 +1291,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
         return refuse(b, "out of memory");
     mt->order = ++mount_order;
     mt->opened = ++open_serial;
+    if (surface == SURF_DEBUG) mt->closed = 1;   /* (a debug page starts closed: the player opens it, MKWVK_UI_EVENT_OPEN) */
     nd->mount = k;
     dirty = 1;
     return 1;
@@ -1740,7 +1750,7 @@ void modui_mod_gone(ModRt *m) {
 
 const char *modui_event_name(int kind) {
     static const char *const names[MKWVK_UI_EVENT_COUNT] = {"", "press", "change", "submit", "focus", "blur", "close", "layout",
-                                                            "occluded", "move", "resize", "pointer"};
+                                                            "occluded", "move", "resize", "pointer", "open"};
     return kind > 0 && kind < MKWVK_UI_EVENT_COUNT ? names[kind] : "";
 }
 
@@ -1818,7 +1828,17 @@ void modui_frame_begin(void) {
             taken[i].e.kind = 0;   /* (never the mod's) */
             continue;
         }
-        if (!mt || mt->surface != SURF_WINDOW) continue;
+        if (mt && mt->surface == SURF_DEBUG && taken[i].e.kind == MKWVK_UI_EVENT_OPEN) {
+            /* (the player opened the debug page: open from the next snapshot, drawn fullscreen with the focus; one notice) */
+            if (!mt->closed) taken[i].e.kind = 0;
+            else mt->closed = 0, mt->opened = ++open_serial, dirty = 1;
+            continue;
+        }
+        if (taken[i].e.kind == MKWVK_UI_EVENT_OPEN) {   /* (on anything but a debug page: not an event) */
+            taken[i].e.kind = 0;
+            continue;
+        }
+        if (!mt || (mt->surface != SURF_WINDOW && mt->surface != SURF_DEBUG)) continue;
         if (taken[i].e.kind == MKWVK_UI_EVENT_CLOSE) {
             if (mt->closed) taken[i].e.kind = 0;   /* (closed already: one notice) */
             mt->closed = 1, dirty = 1;
@@ -2043,7 +2063,7 @@ static int mount_permitted(const ModUi *u, const UiMount *mt) {
     const uint32_t g = u->m ? u->m->granted : 0;
     if (mt->surface == SURF_HUD || mt->surface == SURF_WORLD) return g >> LSAPI_PERM_UI_HUD & 1u;
     if (mt->surface == SURF_WINDOW) return g >> LSAPI_PERM_UI_WINDOW & 1u;
-    if (mt->surface == SURF_SETTINGS) return g >> LSAPI_PERM_UI_SETTINGS & 1u;
+    if (mt->surface == SURF_SETTINGS || mt->surface == SURF_DEBUG) return g >> LSAPI_PERM_UI_SETTINGS & 1u;
     return (g >> LSAPI_PERM_UI_HUD | g >> LSAPI_PERM_UI_WINDOW | g >> LSAPI_PERM_UI_SETTINGS) & 1u;
 }
 
@@ -2062,12 +2082,16 @@ static void surfaces_of(Build *bd, int kind) {
             }
             if (!mt) break;
             after = mt->order;
-            if (mt->closed || !mount_permitted(u, mt)) continue;
+            if ((mt->closed && kind != SURF_DEBUG) || !mount_permitted(u, mt)) continue;
             if (kind == SURF_HUD && game_hud_hidden && !mt->shown_alone) continue;   /* (hideWithGame: with the game's) */
-            mt->emitting = 1;
-            const int root = emit(bd, u, mt->node, -1, 1);
-            mt->emitting = 0;
-            if (root < 0) continue;
+            /* (a closed debug page: listed, for the Mods tab's Debug line and its key, with nothing of its tree) */
+            int root = -1;
+            if (!mt->closed) {
+                mt->emitting = 1;
+                root = emit(bd, u, mt->node, -1, 1);
+                mt->emitting = 0;
+                if (root < 0) continue;
+            }
             bd->surfaces = (MkwVkUiSurface *)grow(bd->surfaces, &bd->capsurfaces, bd->nsurfaces + 1, sizeof *bd->surfaces,
                                                    &bd->failed);
             if (bd->failed) return;
@@ -2079,6 +2103,7 @@ static void surfaces_of(Build *bd, int kind) {
             s.root = root;
             s.focus = mt->focus;
             s.opened = mt->opened;
+            s.node = u->nodes[mt->node].id;
             if (kind == SURF_HUD) {
                 s.region = mt->has_region ? mt->region : hud_el && (p->has >> P_REGION & 1) ? p->region : MKWVK_UI_REGION_TOP_LEFT;
                 s.anchor = mt->has_anchor ? mt->anchor : hud_el && (p->has >> P_ANCHOR & 1) ? p->anchor : MKWVK_UI_ALIGN_DEFAULT;
@@ -2107,6 +2132,13 @@ static void surfaces_of(Build *bd, int kind) {
                 s.fullscreen = (uint8_t)(win_el && p->fullscreen);
                 /* (a fullscreen window's width and height props unused: the renderer lays it out at the screen's) */
                 if (s.fullscreen) bd->nodes[root].flags &= ~(uint32_t)(MKWVK_UI_FLAG_HAS_WIDTH | MKWVK_UI_FLAG_HAS_HEIGHT);
+            }
+            if (kind == SURF_DEBUG) {   /* (open: a fullscreen window with the focus, its title the DebugPage's) */
+                const char *title = p && p->s[S_TITLE] ? p->s[S_TITLE] : "";
+                s.title = pool(bd, title, strlen(title));
+                s.key = pool(bd, MKWVK_UI_DEBUG_KEY, strlen(MKWVK_UI_DEBUG_KEY));
+                s.fullscreen = 1, s.focus = 1;
+                if (root >= 0) bd->nodes[root].flags &= ~(uint32_t)(MKWVK_UI_FLAG_HAS_WIDTH | MKWVK_UI_FLAG_HAS_HEIGHT);
             }
             bd->surfaces[bd->nsurfaces++] = s;
         }
@@ -2321,6 +2353,7 @@ void modui_frame_end(void) {
     if (!bd.failed) surfaces_of(&bd, SURF_HUD);
     if (!bd.failed) surfaces_of(&bd, SURF_WINDOW);
     if (!bd.failed) surfaces_of(&bd, SURF_SETTINGS);
+    if (!bd.failed) surfaces_of(&bd, SURF_DEBUG);
     SnapBlock *blk = bd.failed ? NULL : finish(&bd);
     free(bd.nodes), free(bd.surfaces), free(bd.mods), free(bd.strs), free(bd.ptrs), free(bd.images), free(bd.draws);
     if (!blk) {
@@ -2564,6 +2597,8 @@ void modui_update_end(void) {}
 int modui_window_open(ModRt *m) {
     const ModUi *u = m ? m->ui : NULL;
     for (int i = 0; u && i < MOUNTS; i++)
-        if (u->mounts[i].node >= 0 && u->mounts[i].surface == SURF_WINDOW && !u->mounts[i].closed) return 1;
+        if (u->mounts[i].node >= 0 && (u->mounts[i].surface == SURF_WINDOW || u->mounts[i].surface == SURF_DEBUG) &&
+            !u->mounts[i].closed)
+            return 1;
     return 0;
 }

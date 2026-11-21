@@ -79,6 +79,13 @@ int node_of(uint64_t key) {
     return it == by_key.end() ? -1 : it->second;
 }
 std::string window_key(const MkwVkUiSurface& s) { return std::to_string(snap->mods[s.mod].serial) + "/" + (s.key ? s.key : ""); }
+/// A surface drawn as a window: a window, or an open debug page (snapshot version 10: fullscreen, with the focus, its key
+/// MKWVK_UI_DEBUG_KEY); a closed debug page (root -1) is only listed
+bool is_window(const MkwVkUiSurface& s) {
+    return s.kind == MKWVK_UI_SURFACE_WINDOW || (s.kind == MKWVK_UI_SURFACE_DEBUG && s.root >= 0);
+}
+std::string debug_back;   // (the debug page opened from the Mods tab, its window key: its close opens the menu on its page)
+std::string debug_mods;   // (the mods with a debug page, their ids one a line: modui_debug_mods)
 
 // ---- the renderer's own state, by node key (it outlives a snapshot) ----
 
@@ -289,7 +296,7 @@ void adopt() {
     std::vector<std::string> present;
     for (uint32_t i = 0; i < snap->nsurfaces; i++) {
         const MkwVkUiSurface& s = snap->surfaces[i];
-        if (s.kind != MKWVK_UI_SURFACE_WINDOW) continue;
+        if (!is_window(s)) continue;
         const std::string wk = window_key(s);
         present.push_back(wk);
         auto it = window_opened.find(wk);
@@ -327,11 +334,15 @@ void adopt() {
     for (auto it = layout_sent.begin(); it != layout_sent.end();) it = by_key.count(it->first) ? std::next(it) : layout_sent.erase(it);
     // the focused control gone: found again by its focusKey at the next drawing, else the first one
     if (focus_node && node_of(focus_node) < 0) focus_node = 0;
+    debug_mods.clear();
+    for (uint32_t i = 0; i < snap->nsurfaces; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_DEBUG && snap->mods[snap->surfaces[i].mod].id)
+            debug_mods += std::string(snap->mods[snap->surfaces[i].mod].id) + "\n";
 }
 
 const MkwVkUiSurface* window_surface(const std::string& wk) {
     for (uint32_t i = 0; snap && i < snap->nsurfaces; i++)
-        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && window_key(snap->surfaces[i]) == wk) return &snap->surfaces[i];
+        if (is_window(snap->surfaces[i]) && window_key(snap->surfaces[i]) == wk) return &snap->surfaces[i];
     return nullptr;
 }
 
@@ -1199,6 +1210,10 @@ void close_window(const std::string& wk) {
     if (wk == focus_win) focus_window("");
     post((uint64_t)snap->mods[s->mod].serial << 32 | snap->nodes[s->root].id, MKWVK_UI_EVENT_CLOSE);
     closing.insert(wk);
+    if (wk == debug_back) {   // (a debug page opened from the Mods tab: back to its page there, vk_menu.cpp)
+        debug_back.clear();
+        menu_mods_debug_closed(snap->mods[s->mod].id);
+    }
 }
 
 /// The windows' places told to the window's thread when they changed (MKWVK_UI_RECT_MSG): where a click while no menu has
@@ -1231,7 +1246,7 @@ bool modui_shown() {
     for (uint32_t i = 0; i < snap->nsurfaces; i++)
         if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_HUD ||
             (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WORLD && snap->surfaces[i].visible) ||
-            (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && !closing.count(window_key(snap->surfaces[i]))))
+            (is_window(snap->surfaces[i]) && !closing.count(window_key(snap->surfaces[i]))))
             return true;
     return false;
 }
@@ -1284,6 +1299,7 @@ void modui_tick() {
             by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
             image_at.clear(), textures_keep(nullptr);
             window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear(), win_place.clear();
+            debug_back.clear(), debug_mods.clear();
             drag = Drag{}, canvases.clear(), hover_canvas = 0, hover_pending = false;
             focus_win.clear(), focus_node = 0, focus_item = -1, focus_fkey.clear();
         }
@@ -1898,6 +1914,32 @@ bool modui_has_settings(const char* mod_id) {
             !strcmp(snap->mods[snap->surfaces[i].mod].id, mod_id))
             return true;
     return false;
+}
+
+/// (10) The mod's debug page: its surface in the snapshot, open or not; nullptr none
+static const MkwVkUiSurface* debug_surface(const char* mod_id) {
+    for (uint32_t i = 0; snap && mod_id && i < snap->nsurfaces; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_DEBUG && snap->mods[snap->surfaces[i].mod].id &&
+            !strcmp(snap->mods[snap->surfaces[i].mod].id, mod_id))
+            return &snap->surfaces[i];
+    return nullptr;
+}
+bool modui_has_debug(const char* mod_id) { return debug_surface(mod_id) != nullptr; }
+const std::string& modui_debug_mods() { return debug_mods; }
+bool modui_debug_open(const char* mod_id) {
+    const MkwVkUiSurface* s = debug_surface(mod_id);
+    return s && s->root >= 0 && !closing.count(window_key(*s));
+}
+bool modui_open_debug(const char* mod_id, bool from_menu) {
+    const MkwVkUiSurface* s = debug_surface(mod_id);
+    if (!s || s->root >= 0) return false;   // (none, or open already)
+    post((uint64_t)snap->mods[s->mod].serial << 32 | s->node, MKWVK_UI_EVENT_OPEN);
+    debug_back = from_menu ? std::to_string(snap->mods[s->mod].serial) + "/" MKWVK_UI_DEBUG_KEY : std::string();
+    return true;
+}
+void modui_close_debug(const char* mod_id) {
+    const MkwVkUiSurface* s = debug_surface(mod_id);
+    if (s && s->root >= 0) close_window(window_key(*s));
 }
 
 const char* modui_key_name(int vk) { return key_name(vk); }

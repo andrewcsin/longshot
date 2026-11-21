@@ -3,7 +3,10 @@
 // the game would refuse is refused here too, whole, as a fault. And the player's side: a test presses buttons, changes
 // values and closes windows, and the events reach the mod at its next frame, as the renderer's do. A window has the focus
 // (the game's input: gpu/vk/vk_modui.cpp) only when its mod mounted it with focus: true or the test clicks it, as the player;
-// a click outside every window gives the input back to the game.
+// a click outside every window gives the input back to the game. A debug page (DebugPage, surface "debug") starts closed
+// and is opened by the player alone: from the Mods tab's Debug line (openDebugPage("mods"); its close comes back to the
+// mod's page there) or by its key (setDebugKey, then game.input.holdKey, or openDebugPage("key"); its close is back to the
+// game), as gpu/vk/vk_menu.cpp and vk_modui.cpp do.
 //
 // Nothing here comes from the game.
 
@@ -13,10 +16,10 @@ import path from "node:path";
 const TYPES = ["Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab", "Section",
   "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas",
   "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List",
-  "Hud", "Window", "SettingsPage", "World"];
+  "Hud", "Window", "SettingsPage", "World", "DebugPage"];
 
 const set = (...names) => new Set(names);
-const SURFACES = set("Hud", "Window", "SettingsPage", "World");
+const SURFACES = set("Hud", "Window", "SettingsPage", "World", "DebugPage");
 const CONTAINERS = set("Row", "Column", "Stack", "Grid", "Scroll", "Section", "Tabs", "Tab", "List");
 const INPUTS = set("Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List");
 const ELEMENTS = new Set(TYPES.filter((t) => !SURFACES.has(t)));
@@ -71,7 +74,7 @@ const P = {
   size: ["size", 0, 4096, set("Text", "Icon", "Spacer")],
   weight: ["enum", 0, WEIGHT, set("Text")],
   outline: ["bool", 0, 0, set("Text", "Badge", "Row", "Column", "Stack", "Grid", "Scroll", "Section", "Hud", "World")],
-  title: ["str", 0, 256, set("Section", "Tab", "Window")],
+  title: ["str", 0, 256, set("Section", "Tab", "Window", "DebugPage")],
   label: ["str", 0, 256, set("Toggle", "Choice", "Slider", "TextInput", "Keybind")],
   help: ["str", 0, 1024, INPUTS],
   placeholder: ["str", 0, 256, set("TextInput")],
@@ -108,7 +111,8 @@ const P = {
   onSubmit: ["event", 0, 0, set("TextInput")],
   onFocus: ["event", 0, 0, INPUTS],
   onBlur: ["event", 0, 0, INPUTS],
-  onClose: ["event", 0, 0, set("Window")],
+  onClose: ["event", 0, 0, set("Window", "DebugPage")],
+  onOpen: ["event", 0, 0, set("DebugPage")],
   onLayout: ["event", 0, 0, union(ELEMENTS, SURFACES)],
   x: ["num", 0, 8192, set("Window")],
   y: ["num", 0, 8192, set("Window")],
@@ -326,7 +330,7 @@ function fits(p, c) {
   if (!PARENTS.has(p))
     return "takes no children";
   if (SURFACES.has(c))
-    return "cannot hold a surface (Hud, Window, SettingsPage and World are mounted, not inserted)";
+    return "cannot hold a surface (Hud, Window, SettingsPage, DebugPage and World are mounted, not inserted)";
   if (p === "Tabs" && c !== "Tab")
     return "holds only Tab";
   if (c === "Tab" && p !== "Tabs")
@@ -335,7 +339,7 @@ function fits(p, c) {
 }
 
 const HANDLER = { press: "onPress", change: "onChange", submit: "onSubmit", focus: "onFocus", blur: "onBlur",
-  close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer" };
+  close: "onClose", layout: "onLayout", move: "onMove", resize: "onResize", pointer: "onPointer", open: "onOpen" };
 const POINTER_KINDS = new Set(["move", "down", "up", "leave"]);
 
 /**
@@ -362,8 +366,15 @@ export class FakeUi {
     /** mounts: {node, surface, opts, order, closed} */
     this._mounts = [];
     this._order = 0;
-    /** the window with the focus: its root's node id (0 none) */
+    /** the window with the focus: its root's node id (0 none); an open debug page's too */
     this._focused = 0;
+    /** the debug page's key, the player's (the host's Open debug page row: none by default), and how it was opened last
+     *  ("mods": its Debug line, so that its close comes back to the mod's page; "key"; null while closed) */
+    this._debugKey = null;
+    this._debugFrom = null;
+    /** where the player is after the debug page closed: "mods" (the mod's page in the Mods tab, its Debug line selected)
+     *  or "game"; null before */
+    this.debugBackTo = null;
     /** batches applied and refused */
     this.commits = 0;
     this.refused = [];
@@ -564,15 +575,16 @@ export class FakeUi {
     return m ? m.opts.id : null;
   }
 
-  /** Whether one of the mod's windows has the focus: the game gets none of the player's input then (vk_replay.cpp
-   *  option 1), its keys reach no action */
+  /** Whether one of the mod's windows has the focus (or its debug page is open, which has it): the game gets none of the
+   *  player's input then (vk_replay.cpp option 1), its keys reach no action */
   hasFocusedWindow() {
-    return this.focused() !== null;
+    return this.focused() !== null || this._mounts.some((m) => m.surface === "debug" && !m.closed && this._focused === m.node);
   }
 
-  /** Whether one of the mod's windows is mounted and open (a pointer capture applies then: host/modapi/ui.c) */
+  /** Whether one of the mod's windows is mounted and open, or its debug page (a pointer capture applies then:
+   *  host/modapi/ui.c) */
   hasOpenWindow() {
-    return this._mounts.some((m) => m.surface === "window" && !m.closed);
+    return this._mounts.some((m) => (m.surface === "window" || m.surface === "debug") && !m.closed);
   }
 
   _mountOf(n) {
@@ -590,17 +602,17 @@ export class FakeUi {
     refuseIf(a.length !== 3 && a.length !== 4, `["mount", id, surface, opts]`);
     const n = this._node(a[1], "its id");
     const sname = a[2];
-    refuseIf(typeof sname !== "string", `the surface is "hud", "window", "settings", "world" or "slot"`);
-    refuseIf(!["hud", "window", "settings", "world", "slot"].includes(sname),
-      `"${sname.slice(0, 20)}" is no surface: "hud", "window", "settings", "world" or "slot"`);
+    refuseIf(typeof sname !== "string", `the surface is "hud", "window", "settings", "debug", "world" or "slot"`);
+    refuseIf(!["hud", "window", "settings", "debug", "world", "slot"].includes(sname),
+      `"${sname.slice(0, 20)}" is no surface: "hud", "window", "settings", "debug", "world" or "slot"`);
     const opts = a.length === 4 ? a[3] : null;
     refuseIf(opts !== null && (typeof opts !== "object" || Array.isArray(opts)), "opts are an object");
     refuseIf(n.parent, `node ${n.id} is in a tree: a root is mounted, not a child`);
-    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"], world: ["ui.hud"],
+    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"], debug: ["ui.settings"], world: ["ui.hud"],
       slot: ["ui.hud", "ui.window", "ui.settings"] }[sname];
     refuseIf(!need.some((p) => this._granted(p)), `mounting on "${sname}" needs the permission ${need.join(" or ")}`
       + " (mod.json's permissions)");
-    const own = { hud: "Hud", window: "Window", settings: "SettingsPage", world: "World", slot: null }[sname];
+    const own = { hud: "Hud", window: "Window", settings: "SettingsPage", debug: "DebugPage", world: "World", slot: null }[sname];
     refuseIf(SURFACES.has(n.type) && n.type !== own, `a ${n.type} cannot be mounted on "${sname}"`);
     const want = { node: n.id, surface: sname, opts: {}, focus: false, closed: false };
     for (const [k, v] of Object.entries(opts ?? {})) {
@@ -629,6 +641,7 @@ export class FakeUi {
     }
     const others = this._mounts.filter((m) => m.node !== n.id);
     refuseIf(sname === "settings" && others.some((m) => m.surface === "settings"), "the mod's settings page is mounted already");
+    refuseIf(sname === "debug" && others.some((m) => m.surface === "debug"), "the mod's debug page is mounted already");
     refuseIf(sname === "window" && others.some((m) => m.surface === "window" && m.opts.id === want.opts.id),
       `the mod has a window "${want.opts.id}" already`);
     refuseIf(sname === "window" && others.filter((m) => m.surface === "window").length >= CAPS.windows,
@@ -641,6 +654,7 @@ export class FakeUi {
       `a mod may have ${CAPS.worldRoots} World roots`);
     want.order = ++this._order;
     want.focus = sname === "window" && want.opts.focus === true;
+    want.closed = sname === "debug";   // (a debug page starts closed: the player opens it)
     this._mounts = [...others, want];
     if (want.focus)   // (it takes the focus as it opens: asked by its mod)
       this._focused = n.id;
@@ -911,6 +925,16 @@ export class FakeUi {
     return this.mounts().find((m) => m.surface === "settings")?.root ?? null;
   }
 
+  /** The debug page, mounted: {root, title, open, from ("mods", "key" or null while closed)}; null when it has none (and
+   *  the mod's page in the Mods tab shows no Debug line and no Open debug page key) */
+  debugPage() {
+    const m = this._mounts.find((x) => x.surface === "debug");
+    if (!m)
+      return null;
+    const n = this._nodes.get(m.node);
+    return { root: this.node(m.node), title: n.props.title ?? "", open: !m.closed, from: m.closed ? null : this._debugFrom };
+  }
+
   /** The roots the mod put in slots: {mod, name, root}. Its own slots are filled in the tree too (text(), find()) */
   fills() {
     return this.mounts().filter((m) => m.surface === "slot").map((m) => ({ mod: m.opts.mod, name: m.opts.name,
@@ -1102,8 +1126,9 @@ export class FakeUi {
     if (!size) {
       const n = typeof target === "object" && target !== null && !(target instanceof RegExp) && "id" in target
         && this._nodes.get(target.id)?.type === target.type ? this._raw(target) : this._raw(this.find(target));
-      if (n.type !== "Window" || !n.props.fullscreen)
-        throw new Error(`layout(): the ${n.type} (node ${n.id}) needs a size: only a fullscreen Window's is the screen's`);
+      if (n.type !== "DebugPage" && (n.type !== "Window" || !n.props.fullscreen))
+        throw new Error(`layout(): the ${n.type} (node ${n.id}) needs a size: only a fullscreen Window's (or a DebugPage's) `
+          + "is the screen's");
       size = { ...FULLSCREEN_BODY };
     }
     this._post(target, "layout", { width: size.width, height: size.height });
@@ -1179,6 +1204,62 @@ export class FakeUi {
     if (!m || m.closed)
       throw new Error(`no window "${windowId}" is open`);
     return m;
+  }
+
+  /** The player opens the debug page: from the Mods tab's Debug line ("mods", the default: the menu closes under it) or
+   *  by its key ("key": one must be set, setDebugKey). Fullscreen, with the input; the mod hears `open` next frame */
+  openDebugPage(from = "mods") {
+    if (from !== "mods" && from !== "key")
+      throw new Error(`openDebugPage(from): "mods" (its Debug line in the Mods tab) or "key", not ${JSON.stringify(from)}`);
+    const m = this._mounts.find((x) => x.surface === "debug");
+    if (!m)
+      throw new Error("the mod has no debug page mounted: its page in the Mods tab has no Debug line");
+    if (from === "key" && !this._debugKey)
+      throw new Error("no key opens the debug page: its Open debug page key is unset until the player sets one "
+        + "(game.ui.setDebugKey)");
+    if (!m.closed)
+      throw new Error("the debug page is open already");
+    m.closed = false;
+    this._debugFrom = from;
+    this._focused = m.node;
+    this._events.push([m.node, "open", null]);
+    return this;
+  }
+
+  /** The player closes the debug page (Esc, B, a right click, its close box; or its key again): the mod hears `close` next
+   *  frame. Opened from the Mods tab it comes back to the mod's page there, its Debug line selected; opened by its key,
+   *  to the game. Returns where: "mods" or "game" (debugBackTo) */
+  closeDebugPage() {
+    const m = this._mounts.find((x) => x.surface === "debug");
+    if (!m || m.closed)
+      throw new Error("the debug page is not open");
+    m.closed = true;
+    if (this._focused === m.node)
+      this._focused = 0;
+    this.debugBackTo = this._debugFrom === "mods" ? "mods" : "game";
+    this._debugFrom = null;
+    this._events.push([m.node, "close", null]);
+    return this.debugBackTo;
+  }
+
+  /** The player sets the debug page's key on the mod's page (the host's Open debug page row, kept with the mod's settings):
+   *  a key's name ("F9"), or null for none, the default */
+  setDebugKey(key) {
+    if (key !== null && (typeof key !== "string" || !key))
+      throw new Error("setDebugKey(key): a key's name, such as \"F9\", or null");
+    this._debugKey = key;
+    return this;
+  }
+
+  /** (FakeInput.holdKey) A key pressed in play: the debug page's key opens it, or closes it again */
+  _keyDown(name) {
+    const m = this._mounts.find((x) => x.surface === "debug");
+    if (!m || !this._debugKey || name !== this._debugKey)
+      return;
+    if (m.closed)
+      this.openDebugPage("key");
+    else
+      this.closeDebugPage();
   }
 
   /** The player clicks a window (its body or title bar): it has the focus, the game's input, from now on */

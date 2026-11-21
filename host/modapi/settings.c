@@ -16,7 +16,12 @@
    A mod whose manifest asks for `audio` (required or optional) has one row more on its page, after its own: the host's
    Sound volume (0 to 100%, in steps of 5), a slider no mod declares and no script reads, kept in its settings store as
    "$soundVolume" (a key no declared id can be: ids begin with a letter) and applied to its voices by host/modapi/audio.c
-   (modrt_sound_volume). */
+   (modrt_sound_volume).
+
+   A mod whose manifest asks for `ui.settings` has one more, the host's too, not counted in its rows: "Open debug page", a
+   keybind with no key and no button by default, kept as "$debugKey" (gpu/vk/modpage.h MKWVK_MOD_SETTING_DEBUG_KEY is its
+   k). The Mods tab shows it while the mod has a debug page mounted (longshot/ui's DebugPage), and the renderer opens the
+   page in play by its key (gpu/vk/vk_menu.cpp mods_debug_keys). No script reads it and no settings.changed tells of it. */
 #include "modrt_internal.h"
 #include "modrt.h"
 #include "storage.h"
@@ -130,17 +135,26 @@ static const ModSetting sound_volume = {
     .unit = "%", .def_num = 100,
 };
 
-/* Whether the mod's manifest asks for `audio` */
-static int asks_audio(const ModManifest *man) {
+/* ---- the host's Open debug page row (a mod that asks for `ui.settings`: its DebugPage's key) ---- */
+
+static const ModSetting debug_key = {
+    .id = "$debugKey", .label = "Open debug page",
+    .help = "A key that opens this mod's debug page over the game, and closes it again. None until you set one.",
+    .type = MOD_SETTING_KEYBIND, .scope = MOD_SCOPE_GLOBAL,
+};
+
+/* Whether the mod's manifest asks for perm (required or optional) */
+static int asks(const ModManifest *man, const char *perm) {
     for (int i = 0; man && i < man->npermissions; i++)
-        if (!strcmp(man->permissions[i], "audio")) return 1;
+        if (!strcmp(man->permissions[i], perm)) return 1;
     for (int i = 0; man && i < man->noptional_permissions; i++)
-        if (!strcmp(man->optional_permissions[i], "audio")) return 1;
+        if (!strcmp(man->optional_permissions[i], perm)) return 1;
     return 0;
 }
+static int asks_audio(const ModManifest *man) { return asks(man, "audio"); }
 
 void modrt_settings_attach(const char *id, const ModManifest *man) {
-    if (man && (man->nsettings || asks_audio(man)))
+    if (man && (man->nsettings || asks_audio(man) || asks(man, "ui.settings")))
         modstore_settings_attach(id, man->version.major, man->version.minor, man->version.patch);
 }
 
@@ -209,9 +223,10 @@ int modrt_setting_rows(const char *id) {
     return man ? man->nsettings + asks_audio(man) : 0;
 }
 
-/* Setting k of the page: a declared one, or past them the Sound volume row (NULL: none) */
+/* Setting k of the page: a declared one, or past them the Sound volume row, or the Open debug page row (NULL: none) */
 static const ModSetting *row_setting(const ModManifest *man, int k) {
     if (!man || k < 0) return NULL;
+    if (k == MKWVK_MOD_SETTING_DEBUG_KEY) return asks(man, "ui.settings") ? &debug_key : NULL;
     if (k < man->nsettings) return &man->settings[k];
     return k == man->nsettings && asks_audio(man) ? &sound_volume : NULL;
 }
@@ -384,6 +399,10 @@ int modrt_setting_set(const char *id, int k, const char *json) {
     if (r != 1) {
         hos_log_at(MODRT_LOG_WARN, "mods: %s: the setting %s was not changed: %s", id, s->id, why);
         return 0;
+    }
+    if (s == &debug_key) {   /* (the host's row: no settings.changed; the renderer reads it for the key, mods_debug_keys) */
+        if (was_new) hos_log_at(MODRT_LOG_INFO, "mods: %s: the player set its debug page's key to %s", id, json ? json : "none");
+        return 1;
     }
     if (s == &sound_volume) {   /* (the host's row: no settings.changed, the mod's voices follow it at once) */
         if (was_new) hos_log_at(MODRT_LOG_INFO, "mods: %s: the player set its Sound volume to %s", id, json ? json : "100");

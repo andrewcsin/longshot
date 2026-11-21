@@ -9,7 +9,9 @@
    fault and changes nothing, even after ops of the same batch were applied; set merges and null takes a prop off; slots
    filled by other mods in load order (and again in a new order), a duplicate slot name refused; HUD roots in load order with
    their region, anchor and margin; events delivered to the owning mod's sink in order, a window the player closed hidden at
-   once and opened again by a mount, events past the queue's size dropped; a mod gone takes its roots out of other mods'
+   once and opened again by a mount, events past the queue's size dropped; a debug page (ui.settings's, one a mod) listed
+   closed with no tree, opened and closed by the player's events (one notice each, nothing from it while closed), drawn
+   open as a fullscreen window with the focus; a mod gone takes its roots out of other mods'
    slots; a stopped mod's commit is refused without a fault.
 
    Then the images, icons and canvases (with host/modapi/ui_images.c and host/png_decode.c, its decoding thread real): an
@@ -993,10 +995,90 @@ int main(int argc, char **argv) {
         frame();
     }
 
+    /* ---- a debug page (snapshot version 10): ui.settings's, one a mod, mounted closed and listed with no tree; opened by
+       the player (OPEN on its node) it is a fullscreen window with the focus, titled by its DebugPage, the mod hears open;
+       closed (CLOSE) it is listed again with no tree, the mod hears close; one notice each, input dropped while closed ---- */
+    {
+        ModRt *d = mod("d");
+        ModRt *only[1] = {d};
+        modrt_running = only, modrt_nrunning = 1;
+        d->granted = 1u << LSAPI_PERM_UI_WINDOW;
+        CHECK(refused(d, "[[\"create\",1,\"DebugPage\",{}],[\"mount\",1,\"debug\"]]"));   /* (ui.settings's) */
+        d->granted = 1u << LSAPI_PERM_UI_SETTINGS;
+        CHECK(refused(d, "[[\"create\",1,\"Window\",{\"id\":\"w\"}],[\"mount\",1,\"debug\"]]"));   /* (a Window is no page) */
+        CHECK(refused(d, "[[\"create\",1,\"DebugPage\",{}],[\"mount\",1,\"debug\",{\"focus\":true}]]"));   /* (no opts) */
+        CHECK(refused(d, "[[\"create\",1,\"DebugPage\",{\"fullscreen\":true}]]"));   /* (a Window's prop) */
+        CHECK(refused(d, "[[\"create\",1,\"Column\",null],[\"create\",2,\"DebugPage\",null],[\"insert\",1,2,0]]"));
+        CHECK(commit(d, "[[\"create\",1,\"DebugPage\",{\"title\":\"Enemies\",\"onOpen\":true,\"onClose\":true,"
+                        "\"padding\":8}],[\"create\",2,\"Button\",{\"onPress\":true}],[\"insert\",1,2,0],"
+                        "[\"create\",3,\"Text\",null],[\"text\",3,\"rows\"],[\"insert\",1,3,0],[\"mount\",1,\"debug\"]]"));
+        CHECK(refused(d, "[[\"create\",4,\"DebugPage\",{}],[\"mount\",4,\"debug\"]]"));   /* (one a mod) */
+        CHECK(!modui_window_open(d));
+        const MkwVkUiSnapshot *s = frame();
+        CHECK(s && s->version == MKWVK_UI_SNAPSHOT_VERSION && surfaces(s, MKWVK_UI_SURFACE_DEBUG) == 1);
+        const MkwVkUiSurface *sf = &s->surfaces[s->nsurfaces - 1];
+        CHECK(sf->kind == MKWVK_UI_SURFACE_DEBUG && sf->root == -1 && sf->node == 1 && !by_id(s, "d", 2));   /* (closed) */
+        const uint32_t sd = serial_of(s, "d");
+        modrt_ui_set_event_sink(d, sink, NULL);
+        ngot = 0;
+        MkwVkUiEvent e;
+        memset(&e, 0, sizeof e);
+        e.mod = sd, e.node = 2, e.kind = MKWVK_UI_EVENT_PRESS;   /* (a press in it while closed: dropped) */
+        modui_host_post(&e);
+        e.node = 1, e.kind = MKWVK_UI_EVENT_CLOSE;   /* (closed already: no notice) */
+        modui_host_post(&e);
+        e.kind = MKWVK_UI_EVENT_OPEN;   /* (the player opens it: one notice) */
+        modui_host_post(&e);
+        modui_host_post(&e);
+        e.node = 2, e.kind = MKWVK_UI_EVENT_PRESS;   /* (after the open: kept) */
+        modui_host_post(&e);
+        modui_frame_begin();
+        CHECK(ngot == 2 && got[0].node == 1 && got[0].kind == MKWVK_UI_EVENT_OPEN && !strcmp(modui_event_name(got[0].kind), "open"));
+        CHECK(got[1].node == 2 && got[1].kind == MKWVK_UI_EVENT_PRESS && modui_window_open(d));
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_DEBUG) == 1);
+        sf = &s->surfaces[s->nsurfaces - 1];
+        CHECK(sf->kind == MKWVK_UI_SURFACE_DEBUG && sf->root >= 0 && s->nodes[sf->root].id == 1 && sf->node == 1);
+        CHECK(sf->fullscreen && sf->focus && !strcmp(sf->key, MKWVK_UI_DEBUG_KEY) && !strcmp(sf->title, "Enemies"));
+        CHECK(s->nodes[sf->root].type == MKWVK_UI_DEBUG_PAGE && (s->nodes[sf->root].events & MKWVK_UI_WANT_OPEN) &&
+              (s->nodes[sf->root].events & MKWVK_UI_WANT_CLOSE) && by_id(s, "d", 2) && !strcmp(by_id(s, "d", 3)->text, "rows"));
+        const uint64_t opened = sf->opened;
+        ngot = 0;
+        e.node = 1, e.kind = MKWVK_UI_EVENT_CLOSE;   /* (the player's Back: closed, one notice) */
+        modui_host_post(&e);
+        modui_host_post(&e);
+        e.node = 2, e.kind = MKWVK_UI_EVENT_PRESS;   /* (after the close: dropped) */
+        modui_host_post(&e);
+        modui_frame_begin();
+        CHECK(ngot == 1 && got[0].node == 1 && got[0].kind == MKWVK_UI_EVENT_CLOSE && !modui_window_open(d));
+        s = frame();
+        sf = &s->surfaces[s->nsurfaces - 1];
+        CHECK(sf->kind == MKWVK_UI_SURFACE_DEBUG && sf->root == -1 && !by_id(s, "d", 2));
+        e.node = 1, e.kind = MKWVK_UI_EVENT_OPEN;   /* (opened again: a new opening, for the renderer's focus) */
+        modui_host_post(&e);
+        modui_frame_begin();
+        s = frame();
+        sf = &s->surfaces[s->nsurfaces - 1];
+        CHECK(sf->root >= 0 && sf->opened != opened);
+        e.node = 2;   /* (an OPEN on anything but a debug page: no event) */
+        ngot = 0;
+        modui_host_post(&e);
+        modui_frame_begin();
+        CHECK(ngot == 0);
+        d->granted = 0;   /* (its permission taken back: not listed, so no Debug line) */
+        modui_permissions_changed();
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_DEBUG) == 0);
+        d->granted = 1u << LSAPI_PERM_UI_SETTINGS;
+        CHECK(commit(d, "[[\"reset\"]]"));
+        s = frame();
+        CHECK(s && surfaces(s, MKWVK_UI_SURFACE_DEBUG) == 0);
+    }
+
     if (images_and_canvases()) return 1;
     if (windows_and_pointers()) return 1;
 
     printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, World roots, events, the "
-           "snapshot's handoff, images, icons and canvases, windows' places and pointers\n", faults);
+           "snapshot's handoff, images, icons and canvases, windows' places and pointers, a debug page\n", faults);
     return 0;
 }

@@ -2583,6 +2583,24 @@ def check_perms(exe, tmp, c):
            {"setting n player", "setting name player"} <= set(mod_lines(lines, "local/asks")), "\n".join(lines))
     c.true("settings: a secret's value is never logged", not any("hunter2" in l for l in lines if l.startswith("LOG ")),
            "\n".join(lines))
+    # the host's Open debug page row (gpu/vk/modpage.h MKWVK_MOD_SETTING_DEBUG_KEY = 65536), for a mod that asks for
+    # ui.settings: a keybind, no key and no button by default, kept in its settings store, never one of its counted rows
+    # nor told to it (settings.changed); none for a mod that does not ask for ui.settings
+    lines = drive(exe, boot + ["setting local/asks 65536"])
+    c.true("settings: no debug page key for a mod without ui.settings",
+           not any(l.startswith("setting local/asks $debugKey") for l in lines), "\n".join(lines))
+    dbg = write_mod(tmp / "mods" / "local" / "dbg", RELOADS, {"id": "local/dbg", "permissions": ["ui.settings"]},
+                    imports=False)
+    dboot = ["user %s" % (tmp / "user"), "found %s local/dbg 0" % dbg, 'listed local/dbg 1 - ["ui.settings"]',
+             "resolve %s" % cache, "start"]
+    lines = drive(exe, dboot + ["setting local/dbg 65536", 'settingset local/dbg 65536 {"key":"F9","pad":null}',
+                                "frames 2", "setting local/dbg 65536", 'settingset local/dbg 65536 {"key":"Nope"}'])
+    c.true("settings: the debug page key: none by default", "setting local/dbg $debugKey 1 1 /" in lines, "\n".join(lines))
+    c.eq("settings: the debug page key: a key kept, a name that is no key refused",
+         [l for l in lines if l.startswith("settingset ")], ["settingset 1", "settingset 0"])
+    c.true("settings: the debug page key read back", "setting local/dbg $debugKey 1 0 F9/" in lines, "\n".join(lines))
+    c.true("settings: the debug page key is the player's: no settings.changed, said in the log",
+           any("local/dbg: the player set its debug page's key" in l for l in lines), "\n".join(lines))
     # a stored value that is not one of the setting's any more (a new version's range): read as its default
     write_mod(asks, ASKS, {**ASKS_MANIFEST, "settings": [ASKS_MANIFEST["settings"][0],
                                                          {"id": "n", "type": "slider", "label": "N", "min": 0, "max": 2}]},

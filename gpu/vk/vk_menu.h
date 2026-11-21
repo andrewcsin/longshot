@@ -190,6 +190,9 @@ uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
+/// (longshot) A mod's debug page opened from its page in the Mods tab was closed by the player (vk_modui.cpp close_window):
+/// the menu opens again on that page, its Debug line selected, from the next tick
+void menu_mods_debug_closed(const char* mod_id);
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

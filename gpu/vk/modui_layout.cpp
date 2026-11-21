@@ -65,7 +65,7 @@ void padding_of(const MkwVkUiNode& n, float out[4]) {
         return;
     }
     float y = 0, x = 0;
-    if (n.type == MKWVK_UI_WINDOW) y = x = kWindowPad;
+    if (n.type == MKWVK_UI_WINDOW || n.type == MKWVK_UI_DEBUG_PAGE) y = x = kWindowPad;   // (a debug page: a window's body)
     else if (n.type == MKWVK_UI_BUTTON) y = kButtonPadY, x = kButtonPadX;
     else if (n.type == MKWVK_UI_BADGE) y = kBadgePadY, x = kBadgePadX;
     out[0] = out[2] = y, out[1] = out[3] = x;

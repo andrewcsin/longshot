@@ -509,7 +509,7 @@ name = "ui.settings"
 risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
-host = "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+host = "longshot/ui's mount() of a SettingsPage or a DebugPage (host/modapi/ui.c)"
 
 [[permission]]
 name = "gfx.world"

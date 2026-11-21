@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 9   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 10  /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
@@ -25,7 +25,11 @@ extern "C" {
                                             events;
                                          7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres;
                                          8: MkwVkUiMod.name;
-                                         9: MkwVkUiNode.text_align. All of it new in the Modding API's pull request, as
+                                         9: MkwVkUiNode.text_align;
+                                         10: a mod's debug page (MKWVK_UI_DEBUG_PAGE, MKWVK_UI_SURFACE_DEBUG,
+                                            MkwVkUiSurface.node, MKWVK_UI_WANT_OPEN, MKWVK_UI_EVENT_OPEN): a surface the
+                                            player opens, from the Mods tab or by its key, listed while closed so that
+                                            the menu can offer it. All of it new in the Modding API's pull request, as
                                             MKWVK_API_VERSION 42 is: no released host has another) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
@@ -35,7 +39,7 @@ enum {
     MKWVK_UI_TABS, MKWVK_UI_TAB, MKWVK_UI_SECTION,
     MKWVK_UI_TEXT, MKWVK_UI_IMAGE, MKWVK_UI_ICON, MKWVK_UI_BADGE, MKWVK_UI_PROGRESS, MKWVK_UI_BUTTON_PROMPT, MKWVK_UI_CANVAS,
     MKWVK_UI_BUTTON, MKWVK_UI_TOGGLE, MKWVK_UI_CHOICE, MKWVK_UI_SLIDER, MKWVK_UI_TEXT_INPUT, MKWVK_UI_KEYBIND, MKWVK_UI_LIST,
-    MKWVK_UI_HUD, MKWVK_UI_WINDOW, MKWVK_UI_SETTINGS_PAGE, MKWVK_UI_WORLD,
+    MKWVK_UI_HUD, MKWVK_UI_WINDOW, MKWVK_UI_SETTINGS_PAGE, MKWVK_UI_WORLD, MKWVK_UI_DEBUG_PAGE,
     MKWVK_UI_TYPE_COUNT
 };
 
@@ -70,12 +74,19 @@ enum {
 enum { MKWVK_UI_REGION_TOP_LEFT, MKWVK_UI_REGION_TOP, MKWVK_UI_REGION_TOP_RIGHT, MKWVK_UI_REGION_LEFT, MKWVK_UI_REGION_CENTER,
        MKWVK_UI_REGION_RIGHT, MKWVK_UI_REGION_BOTTOM_LEFT, MKWVK_UI_REGION_BOTTOM, MKWVK_UI_REGION_BOTTOM_RIGHT,
        MKWVK_UI_REGION_COUNT };
-enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTINGS, MKWVK_UI_SURFACE_WORLD };
+/* (10) DEBUG: a mod's debug page, one a mod. Listed whether open or not (the Mods tab's Debug line and its key open it):
+   closed, its root is -1 (nothing of its tree is in the snapshot) and node names it for MKWVK_UI_EVENT_OPEN; open, it is
+   drawn as a fullscreen window with the focus (its root, title, key MKWVK_UI_DEBUG_KEY, fullscreen and focus set by the
+   host), and the player's close (Esc, B, a right click, its close box) posts MKWVK_UI_EVENT_CLOSE as a window's does */
+enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTINGS, MKWVK_UI_SURFACE_WORLD,
+       MKWVK_UI_SURFACE_DEBUG };
+#define MKWVK_UI_DEBUG_KEY "$debug"   /* (an open debug page's MkwVkUiSurface.key: no window id of a mod's can be it) */
 
 /* The events a node wants (its on* props): MkwVkUiNode.events */
 enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT = 4, MKWVK_UI_WANT_FOCUS = 8,
        MKWVK_UI_WANT_BLUR = 16, MKWVK_UI_WANT_CLOSE = 32, MKWVK_UI_WANT_LAYOUT = 64, MKWVK_UI_WANT_MOVE = 128,
-       MKWVK_UI_WANT_RESIZE = 256, MKWVK_UI_WANT_POINTER = 512 };
+       MKWVK_UI_WANT_RESIZE = 256, MKWVK_UI_WANT_POINTER = 512,
+       MKWVK_UI_WANT_OPEN = 1024 };
 /* MkwVkUiNode.flags */
 enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OUTLINE = 4, MKWVK_UI_FLAG_WRAP = 8,
        MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
@@ -195,6 +206,9 @@ typedef struct MkwVkUiSurface {
     /* (6) Window: its fullscreen prop: it fills the virtual space, its title bar at the top and its body under it; its
        place, size and resizable are not used, and the player can neither drag nor resize it */
     uint8_t fullscreen;
+    /* (10) its root's node id (MkwVkUiNode.id), for an event of the surface itself; a closed debug page's too, whose root
+       is -1: the renderer opens it by MKWVK_UI_EVENT_OPEN on this node */
+    uint32_t node;
 } MkwVkUiSurface;
 enum { MKWVK_UI_PLACED_X = 1, MKWVK_UI_PLACED_Y = 2 };
 enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE, MKWVK_UI_OCCLUDE_DEPTH };
@@ -214,7 +228,8 @@ typedef struct MkwVkUiSnapshot {
                                  because World points moved keeps the last one's, and its nodes are the same at the same
                                  indexes (what the renderer measured of them still holds) */
     const MkwVkUiNode *nodes;
-    const MkwVkUiSurface *surfaces;   /* World roots (load order), HUD roots (load order), then windows, then settings pages */
+    const MkwVkUiSurface *surfaces;   /* World roots (load order), HUD roots (load order), then windows, then settings pages,
+                                         then debug pages */
     const MkwVkUiMod *mods;           /* in load order */
     uint32_t nimages;
     const MkwVkUiImage *images;       /* the images its nodes and draw lists name, each once */
@@ -225,10 +240,12 @@ typedef struct MkwVkUiSnapshot {
    keeps the count for the "mods: world:" line and never reaches the mod. (6) MOVE: a window dropped where the player dragged
    it (its root's node; value point: a, b its frame's top-left, virtual px); RESIZE: resized by the player (value size: its
    width and its body's height); POINTER: the pointer over a Canvas (value pointer: a, b in the canvas's own virtual px, and
-   the text "move", "down", "up" or "leave"), only while its window has the input, its moves at most 30 a second */
+   the text "move", "down", "up" or "leave"), only while its window has the input, its moves at most 30 a second. (10) OPEN:
+   the player opened a debug page (the Mods tab's Debug line, or its key; its root's node, MkwVkUiSurface.node): the host
+   opens it and the mod hears it (onOpen); CLOSE on an open one, as on a window, closes it (onClose) */
 enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
        MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_MOVE, MKWVK_UI_EVENT_RESIZE,
-       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_COUNT };
+       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_OPEN, MKWVK_UI_EVENT_COUNT };
 enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE,
        MKWVK_UI_VALUE_POINT, MKWVK_UI_VALUE_POINTER };
 typedef struct MkwVkUiEvent {

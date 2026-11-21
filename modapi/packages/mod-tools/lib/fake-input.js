@@ -74,6 +74,8 @@ export class FakeInput {
 
   /** A key down (by the names a Keybind gives: "F6", "A", "Num1", "Space"): only the mod's actions see it. */
   holdKey(name) {
+    if (!this._keys.has(name))
+      this._game.ui?._keyDown?.(name);   // (a mod's debug page key: lib/fake-ui.js, as gpu/vk/vk_menu.cpp mods_debug_keys)
     this._keys.add(name);
     return this._game;
   }

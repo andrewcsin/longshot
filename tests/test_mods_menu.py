@@ -11,7 +11,8 @@ went. A master code or an unsupported cheat does not switch; an older host (vers
 36 host, On for a mod whose code waits for acceptance opens its warning instead of turning it on: Left or Esc closes it,
 Enter accepts (mod_edit op 4), and an accepted mod switches as any other; Off for a library that running mods need asks
 again first; Restart now under the list, Start again and Reload (dev mode) on the page; the list's words for a mod; the
-Built in group of system mods, whose page has no Move. And by text: the API's version and functions, the
+Built in group of system mods, whose page has no Move; a mod with a debug page: its Open debug page key among its settings
+and its Debug line last, which opens the page, and Back from the page to that line. And by text: the API's version and functions, the
 host's table, the tab strip's title, the restart question's slot for the mods, that its texts name the mods switched
 (by behaviour: tests/test_menu_restart.cpp), that a mod's change is told to the restart state, and that menu_tick gives the
 tab its Back and its clicks.
@@ -93,6 +94,12 @@ static int mod_dependents(int i, const char** names) {
 }
 static int mod_restart(int i) { (void)i; return ++mod_restarts; }
 static int mod_setting(int i, int k, MkwVkModSetting* out) {
+    if (k == MKWVK_MOD_SETTING_DEBUG_KEY && i >= 0 && i < nmods) {   /* (the host's Open debug page row: a keybind, none) */
+        *out = MkwVkModSetting{};
+        out->id = "$debugKey", out->label = "Open debug page", out->help = "", out->unit = "", out->text = "", out->key = "",
+        out->pad = "", out->type = MKWVK_SETTING_KEYBIND, out->editable = 1, out->is_default = 1;
+        return 1;
+    }
     if (i < 0 || i >= nmods || k < 0 || k > 1) return 0;
     *out = MkwVkModSetting{};
     out->id = k ? "big" : "show", out->label = k ? "Big" : "Show", out->help = "", out->unit = "", out->text = "",
@@ -117,6 +124,11 @@ void mods_restart_now() { restarts_now++; }
 int64_t mods_now_ns() { return 0; }
 /* (outside the cut: the page lines' keys and the own page's test, vk_menu.cpp's own after it) */
 bool mods_has_page(const char* id) { (void)id; return false; }
+/* (b's debug page: mounted while b_debug; its Debug line opens it, mods_open_debug, and the menu closes over it) */
+static bool b_debug;
+static int debug_opened = -1;
+bool mods_has_debug(const char* id) { return b_debug && id && !strcmp(id, "local/b"); }
+void mods_open_debug(int i) { debug_opened = i; }
 void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
     used = false;
     if (l.kind == 'v' && (press[3] || press[4])) page_keys++, host->mod_setting_set(l.index, l.sub, press[4] ? "true" : "false"), used = true;
@@ -293,6 +305,37 @@ int main() {
     CHECK(kinds_now() == "mmm");
     mods_go(MODS_PAGE, b);
     CHECK(kinds_now() == "tepgvvaiiM");
+    /* (a debug page mounted: the Open debug page key under its settings (the host's row), the Debug line last, at the
+       bottom of About; Enter or a click on it opens the page; Back from the page comes to the Debug line again) */
+    b_debug = true;
+    CHECK(kinds_now() == "tepgvvvaiiMD");
+    {
+        const std::vector<ModLine> lines = mod_lines();
+        CHECK(lines[6].kind == 'v' && lines[6].sub == MKWVK_MOD_SETTING_DEBUG_KEY && lines.back().kind == 'D' &&
+              lines.back().index == b);
+        CHECK(mods_click_press((int)lines.size() - 1, 0) == ENTER);
+    }
+    for (int i = 0; i < 12; i++) key(DOWN);
+    CHECK(selected().kind == 'D');   /* (the page's end) */
+    key(UP), key(UP), key(UP), key(UP);   /* (Move, what it has twice, over the About heading) */
+    CHECK(selected().kind == 'v' && selected().sub == MKWVK_MOD_SETTING_DEBUG_KEY);   /* (its key: the page's keys) */
+    const int keys_before = page_keys;
+    key(RIGHT);
+    CHECK(page_keys == keys_before + 1);
+    for (int i = 0; i < 12; i++) key(DOWN);
+    key(LEFT);
+    CHECK(debug_opened == -1);   /* (Left does nothing on it) */
+    key(ENTER);
+    CHECK(debug_opened == b);
+    debug_opened = -1;
+    mods_go(MODS_LIST, -1);   /* (the player went elsewhere in the tab, the menu closed over the page) */
+    mods_debug_back(b);
+    CHECK(mods_view == MODS_PAGE && mods_view_mod == b && selected().kind == 'D' && selected().index == b);
+    key(ESC);   /* (and Back from there is the page's own: to the list, on b's line) */
+    CHECK(mods_view == MODS_LIST && selected().kind == 'm' && selected().index == b);
+    b_debug = false;
+    mods_go(MODS_PAGE, b);
+    CHECK(kinds_now() == "tepgvvaiiM");   /* (no debug page: neither line) */
     h.version = 35;   /* (an older host: no page lines) */
     CHECK(kinds_now() == "teaiM");
     mods_go(MODS_LIST, -1);
@@ -328,7 +371,7 @@ int main() {
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: the list of mods alone, each opening its page (its switch, Permissions and their page, its "
-           "settings, cheats and what it has), Back to the line it came from, moving a mod on the list, a code mod's warning, a "
+           "settings, cheats and what it has, a debug page's key and Debug line), Back to the line it came from, moving a mod on the list, a code mod's warning, a "
            "library's dependents asked about, Restart now, Start again and Reload, the Built in group; hidden without mods or "
            "an older host\n");
     return 0;
@@ -425,6 +468,20 @@ def main():
          "mods_keep_start is called outside restart_init: from the draw path or the control bridge it races itself")
     need("mod_switched(n, e != 0)" in menu, "a mod switched otherwise than at the start is not marked on its line")
     tick = block(menu, "void menu_tick() {")
+    # (a mod's debug page: its Debug line closes the menu under the page; the page's close opens the menu again on the mod's
+    # page at the next tick, before the window's keys are read; its key read in play, with the dev overlay's)
+    need("modui_open_debug(pg.id, true)" in block(menu, "void mods_open_debug(int i) {") and
+         "open_now = false" in block(menu, "void mods_open_debug(int i) {"),
+         "the Debug line does not open the debug page from the Mods tab, or leaves the menu open over it")
+    need("mods_debug_back(i);" in block(menu, "void mods_debug_reopen() {") and
+         "cur_tab = TAB_MODS" in block(menu, "void mods_debug_reopen() {"),
+         "a debug page's close does not come back to its mod's page in the Mods tab")
+    need(0 <= tick.index("mods_debug_reopen();") < tick.index("modui_tick();"),
+         "menu_tick opens the menu again after the window's keys, so the press that closed a debug page is the menu's too")
+    need("if (mods_present()) mods_debug_keys();" in tick, "menu_tick does not read the debug pages' keys")
+    keys = block(menu, "void mods_debug_keys() {")
+    need("MKWVK_MOD_SETTING_DEBUG_KEY" in keys and "(was_open && !open)" in keys and "if (open || keys.empty()" in keys,
+         "mods_debug_keys reads the keys every frame, or while the menu is open")
     need("if (press[5] && cur_tab == TAB_MODS && mods_back()) press[5] = false, changed = true;" in tick and
          tick.index("cur_tab == TAB_MODS && mods_back()") < tick.index("else if (press[5]) open_now = false"),
          "menu_tick does not give the Mods tab's pages their Back (mods_back) before Esc closes the menu")

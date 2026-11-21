@@ -47,6 +47,12 @@ enum { MKWVK_SETTING_TOGGLE, MKWVK_SETTING_CHOICE, MKWVK_SETTING_SLIDER, MKWVK_S
        MKWVK_SETTING_KEYBIND, MKWVK_SETTING_COLOR };
 enum { MKWVK_SETTING_GLOBAL, MKWVK_SETTING_PROFILE, MKWVK_SETTING_SAVE };
 
+/* (snapshot version 10) mod_setting's and mod_setting_set's k for the host's row of a mod's debug page key, "Open debug
+   page": a keybind kept in the mod's settings store ("$debugKey", never a declared id), no key and no button by default,
+   for a mod whose manifest asks for ui.settings. Not counted in MkwVkModPage.settings: the menu shows it while the mod has
+   a debug page mounted (vk_modui.h modui_has_debug), and reads it for the key that opens the page in play */
+#define MKWVK_MOD_SETTING_DEBUG_KEY 0x10000
+
 /* One declared setting, as its row shows it, with its value now */
 typedef struct MkwVkModSetting {
     const char *id, *label;

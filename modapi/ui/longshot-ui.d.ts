@@ -350,6 +350,25 @@ declare module "longshot/ui" {
   export function Window(props: WindowProps): UiNode;
   /** The mod's page in the Mods tab (permission ui.settings). */
   export function SettingsPage(props: BoxProps & ChildrenProps & { justify?: Justify }): UiNode;
+  export interface DebugPageProps extends BoxProps, ChildrenProps {
+    /** In the title bar the game draws, beside the mod's name. */
+    title?: string;
+    justify?: Justify;
+    /** The player opened it: its Debug line on the mod's page in the Mods tab, or its key in play. Render what it shows
+     *  from here (a state set true), so that it costs nothing while it is closed. */
+    onOpen?: () => void;
+    /** The player closed it (Esc, B, a right click, its close box, its key again): a notice, after the fact. Stop what it
+     *  polls or subscribes to here. */
+    onClose?: () => void;
+    onLayout?: (size: Size) => void;
+  }
+  /**
+   * The mod's debug page (permission ui.settings): a page of its own over the whole screen, with the input, that the player
+   * opens from the Debug line at the bottom of the mod's page in the Mods tab (Back comes back there), or in play by its
+   * Open debug page key on that page (none until the player sets one; Back is back to the game). One a mod; it starts
+   * closed, and only the player opens and closes it: the handle's isOpen follows, and onOpen and onClose hear it.
+   */
+  export function DebugPage(props: DebugPageProps): UiNode;
   /** A point of the world: metres, the game's axes (y up). */
   export type WorldPoint = { x: number; y: number; z: number } | readonly [number, number, number];
   export interface WorldProps extends BoxProps, ChildrenProps {
@@ -407,8 +426,9 @@ declare module "longshot/ui" {
   export function Fragment(props: { children?: UiNode }): UiNode;
 
   export interface MountOptions {
-    /** The surface; by default the root's own (Hud, Window, SettingsPage, World). "slot" fills another mod's slot. */
-    surface?: "hud" | "window" | "settings" | "world" | "slot";
+    /** The surface; by default the root's own (Hud, Window, SettingsPage, DebugPage, World). "slot" fills another mod's
+     *  slot. */
+    surface?: "hud" | "window" | "settings" | "debug" | "world" | "slot";
     /** A slot's owner: its mod id. */
     mod?: string;
     /** A slot's name. */
@@ -431,6 +451,7 @@ declare module "longshot/ui" {
     open(): void;
     /** A window: hidden; its tree and state are kept. */
     close(): void;
+    /** A window: shown (not closed). A debug page: the player has it open. Anything else: true while mounted. */
     readonly isOpen: boolean;
     readonly isMounted: boolean;
     unmount(): void;
@@ -438,7 +459,7 @@ declare module "longshot/ui" {
   }
 
   /**
-   * Shows element on a surface: its root's (a Hud, a Window, a SettingsPage or a World), or another mod's slot. What it shows
+   * Shows element on a surface: its root's (a Hud, a Window, a SettingsPage, a DebugPage or a World), or another mod's slot. What it shows
    * is sent at the end of the frame's update; the game draws it from the next frame.
    */
   export function mount(element: UiElement, options?: MountOptions): Mounted;

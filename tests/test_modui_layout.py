@@ -10,7 +10,8 @@ the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to
 them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
 height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
 title bar or its body, none outside every window or in the gap between two, the frames scaled to pixels as drawn, and a
-fullscreen window's frame (the whole screen, an ultrawide's too, its title bar at the top, no grip).
+fullscreen window's frame (the whole screen, an ultrawide's too, its title bar at the top, no grip), and a debug page's
+root laid out in it as a window's body (its padding).
 And an Image's size: its picture's own, one side given and the other in proportion, no wider than its room, 64 while it
 loads; and every built-in icon (gpu/vk/modui_icons.cpp) drawn inside its 24 x 24 box, strokes included, with something
 to show.
@@ -408,6 +409,14 @@ int main() {
         CHECK(near(fs.body.h, 940) && near(fs.body.w, wide.w));   /* (the fake game's 1920 x 940: FULLSCREEN_BODY) */
         CHECK(fs.grip.w == 0 && window_at({fs}, fs.frame.w - 3, fs.frame.h - 3, &part) == 0 && part == kBody);
         CHECK(window_at({fs}, 5, 5, &part) == 0 && part == kTitle);
+        {   /* a debug page (snapshot version 10): drawn as a fullscreen window, its root padded as a window's body */
+            Tree t;
+            const int page = t.add(MKWVK_UI_DEBUG_PAGE, -1);
+            const int a = t.text("ab", page);
+            Layout l(t.snap(), tm, Inputs{});
+            l.place(page, fs.body, all);
+            CHECK(box(l.out[(size_t)a], fs.body.x + kWindowPad, fs.body.y + kWindowPad, fs.body.w - 2 * kWindowPad, 20));
+        }
         const WindowFrame big_menu = window_frame_full(v, 130);   /* (the largest menu size: a taller status bar) */
         CHECK(near(big_menu.body.h, 1080 - kTitleBar - 130) && near(big_menu.status.y + big_menu.status.h, 1080));
         CHECK(near(scaled(fs, 2, 0, 0).status.h, 2 * kStatusBar) && scaled(g, 1, 0, 0).status.h == 0);

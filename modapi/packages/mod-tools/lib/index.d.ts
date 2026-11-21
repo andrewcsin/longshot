@@ -180,7 +180,7 @@ export type UiQuery = string | RegExp | {
 };
 
 export interface UiMount {
-  readonly surface: "hud" | "window" | "settings" | "slot";
+  readonly surface: "hud" | "window" | "settings" | "debug" | "world" | "slot";
   readonly root: UiNode;
   /** A window's id. */
   readonly id: string | null;
@@ -212,6 +212,19 @@ export interface FakeUi {
   /** The windows shown (not closed by the player). */
   windows(): UiMount[];
   settingsPage(): UiNode | null;
+  /** The debug page, when the mod mounted one (a DebugPage): its root, title, whether it is open, and how the player
+   *  opened it ("mods": its Debug line in the Mods tab; "key": its key; null while closed). Null without one. */
+  debugPage(): { root: UiNode; title: string; open: boolean; from: "mods" | "key" | null } | null;
+  /** The player opens the debug page: from its Debug line in the Mods tab ("mods", the default) or by its key ("key", once
+   *  setDebugKey set one; game.input.holdKey of that key does too). Fullscreen with the input; onOpen hears it next frame. */
+  openDebugPage(from?: "mods" | "key"): this;
+  /** The player closes the debug page (Esc, B, a right click, or its key again): onClose hears it next frame. Returns
+   *  where the player is then: "mods" (opened from the Mods tab: the mod's page there, its Debug line selected) or "game". */
+  closeDebugPage(): "mods" | "game";
+  /** Where the last close of the debug page went ("mods" or "game"), null before. */
+  readonly debugBackTo: "mods" | "game" | null;
+  /** The player sets the debug page's key (its Open debug page row on the mod's page: none until set), or null for none. */
+  setDebugKey(key: string | null): this;
   /** Each World root as the game's host places it this frame, in mount order. */
   worlds(): UiWorld[];
   /** The roots the mod put in slots (its own slots are composed into the tree as well). */

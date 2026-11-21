@@ -5,6 +5,8 @@
 // section 14. With no mod UI none of this does anything: one call to the host a present, which returns NULL.
 #pragma once
 
+#include <string>
+
 namespace mkwvk {
 namespace ui {
 struct Ctx;
@@ -35,6 +37,20 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
 /// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput and
 /// a Keybind are typed and bound in windows, not here yet. 1 when a key was used
 bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok);
+/// (snapshot version 10) The mod (its manifest id) has a debug page mounted, open or not: its page in the Mods tab has the
+/// Debug line and the Open debug page key (gpu/vk/modpage.h MKWVK_MOD_SETTING_DEBUG_KEY)
+bool modui_has_debug(const char* mod_id);
+/// The mods with a debug page, their ids one a line, as the last snapshot taken lists them: the menu reads their keys again
+/// when it changes (vk_menu.cpp mods_debug_keys)
+const std::string& modui_debug_mods();
+/// Its debug page is open (drawn: fullscreen, with the focus)
+bool modui_debug_open(const char* mod_id);
+/// The player opens it (the Debug line, from_menu: its close then opens the menu on the mod's page again, vk_menu.h
+/// menu_mods_debug_closed; or its key): the host opens it, from a snapshot or two later, and the mod hears onOpen. False
+/// when it has none, or it is open
+bool modui_open_debug(const char* mod_id, bool from_menu);
+/// Its key again while it is open: closed as Esc closes it
+void modui_close_debug(const char* mod_id);
 /// A key's name as a Keybind and a declared keybind setting name it ("F6", "K", "Space"); nullptr for a key with none
 const char* modui_key_name(int vk);
 

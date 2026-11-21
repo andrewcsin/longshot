@@ -26,19 +26,20 @@
 #endif
 
 enum { K_MUTEX = 1, K_COND, K_EVENT, K_SEMA, K_QUEUE, K_RWLOCK, K_MULTIWAIT, K_HOLDER, K_TIMER };
+_Static_assert(K_TIMER < 16, "obj_ident keeps a kind in 4 bits (K_TIMER: the last kind)");
 
 typedef struct Obj {
     uint64_t key;
     int kind;
     uint32_t id;   /* (longshot) its number (obj_new_locked, obj_of_id), 0 for none: HOS_OBJ_CACHE=sets keeps numbers */
+    /* (longshot) the key and kind as one word (obj_ident), set with the kind (obj_kind_set) and read by obj_is in one load.
+       Kept like life */
+    uint64_t ident;
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
     /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
        in from an earlier one (a misuse) is told apart by it (cv_same_life) */
     unsigned life;
-    /* (longshot) the identity's sequence: odd while obj_lookup gives the object another identity, even otherwise; read
-       with the key and kind by obj_is. Kept like life */
-    unsigned seq;
     /* mutex / rwlock */
     HosThread *owner;
     int count, readers;
@@ -70,6 +71,17 @@ typedef struct Obj {
     int64_t sig_ns;      /* (HOS_WAKE_LAT: when it was last signaled / sent to) */
     struct Obj *spare;   /* (on the spare list: see spares) */
 } Obj;
+
+/* (longshot) An object's key and kind as one word, which obj_is reads with one load: the kind in the top 4 bits over a key
+   under 2^60 (a guest address: the Switch's are under 2^39); 0, which no lookup asks for, for kind 0 (a tombstone) or a
+   larger key (such an object is left to the table's lock: never a cache hit) */
+static inline uint64_t obj_ident(uint64_t key, int kind) { return kind && !(key >> 60) ? key | (uint64_t)kind << 60 : 0; }
+/* (table_lock held) o's kind, and with it its identity word: every write of a kind comes here, after the key (release:
+   the object as made is seen by a reader that sees the word) */
+static inline void obj_kind_set(Obj *o, int kind) {
+    __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
+    __atomic_store_n(&o->ident, obj_ident(o->key, kind), __ATOMIC_RELEASE);
+}
 
 static int wake_lat_on(void);   /* (HOS_WAKE_LAT, below) */
 
@@ -202,21 +214,16 @@ static void insert_locked(Obj *o) {
 }
 
 /* Whether o is key's object of that kind, read without table_lock (the caches, find_unlocked): its key and kind as one
-   identity, of one life. obj_lookup gives an object another identity (a spare given to another address, a tombstone
-   made again at its address) between two steps of its seq, to odd (then a release fence) and back to even (release);
-   the key and kind count only if seq was even and the same before and after them (a seqlock: the acquire fence keeps
-   the second read after them), so a kind read before a reassignment never pairs with a key read after it, whatever
-   happened between (tests/test_obj_cache_size.py, reuse: a reassignment after each of a lookup's loads). A new object
-   needs no step: no reader has it before it is published (its kind stored with release, then its slot). What it
-   returns was that address's object of that kind when it was read, and stays so until the guest drops it: an object
-   is never freed, and a dropped one is reused only after 30 s in the graves, not while a condition variable waiter or a
-   multi-wait holds it (bury_locked) */
+   identity, of one life, in one load of its identity word (obj_ident), so a kind of one identity never pairs with a key
+   of another, whatever happened between (tests/test_obj_cache_size.py, reuse: a reassignment after each of a lookup's
+   loads). An object is given another identity (a spare given to another address, a tombstone made again at its
+   address) only as a tombstone, whose word is 0 (obj_kind_set), and gets the new word last, with release; a new object
+   has 0 until then. What it returns was that address's object of that kind when it was read, and stays so until the
+   guest drops it: an object is never freed, and a dropped one is reused only after 30 s in the graves, not while a
+   condition variable waiter or a multi-wait holds it (bury_locked) */
 static inline int obj_is(Obj *o, uint64_t key, int kind) {
-    const unsigned seq = __atomic_load_n(&o->seq, __ATOMIC_ACQUIRE);
-    const int k = __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE);
-    const uint64_t a = __atomic_load_n(&o->key, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return !(seq & 1) && k == kind && a == key && __atomic_load_n(&o->seq, __ATOMIC_RELAXED) == seq;
+    const uint64_t w = obj_ident(key, kind);
+    return w && __atomic_load_n(&o->ident, __ATOMIC_ACQUIRE) == w;
 }
 
 static Obj *find_unlocked(uint64_t key, int kind) {
@@ -227,7 +234,7 @@ static Obj *find_unlocked(uint64_t key, int kind) {
         Obj *o = __atomic_load_n(&t->slot[i], __ATOMIC_ACQUIRE);
         if (!o) return NULL;
         /* (the key beside the slot first; a slot changing meanwhile gives a miss, and the locked lookup answers. Then the
-           object's kind before its key: see obj_is) */
+           object's identity: see obj_is) */
         if (__atomic_load_n(&keys[i], __ATOMIC_RELAXED) == key && obj_is(o, key, kind))
             return o;
     }
@@ -496,31 +503,25 @@ static Obj *obj_lookup(uint64_t key, int kind) {
     }
     AcquireSRWLockExclusive(&table_lock);
     o = find_locked(key);
-    if (o && o->kind != kind) { __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE); o = NULL; }   /* memory reused for another kind of object */
+    if (o && o->kind != kind) { obj_kind_set(o, 0); o = NULL; }   /* memory reused for another kind of object */
     if (!o && (o = find_dead_locked(key))) {
         /* the same address initialized again (an object on a stack, every frame): its own tombstone, as new (the
            lock and condition variable stay as they are: nothing holds them now) */
         free(o->q);
         free(o->links);
-        /* (another identity: seq odd until it is made, see obj_is; writers hold table_lock. Then the life: a condition
-           variable's waiter that comes in after the clear is of the new life, and counted in it; one that came in before
-           it is of the old one, its count cleared) */
-        __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELAXED);
-        __atomic_thread_fence(__ATOMIC_RELEASE);
+        /* (the life first: a condition variable's waiter that comes in after the clear is of the new life, and counted
+           in it; one that came in before it is of the old one, its count cleared. Writers hold table_lock. Its identity
+           word stays a tombstone's, 0, until its kind is set: see obj_is) */
         __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);
         memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
-        __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
-        __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELEASE);
+        obj_kind_set(o, kind);
     }
     if (!o) {
-        Obj *const spare = spares;
-        if ((o = spare)) {   /* (its old address's caches see the new identity: see spares, obj_is) */
+        if ((o = spares)) {   /* (a tombstone: its old address's caches see 0, then the new identity: see spares, obj_is) */
             spares = o->spare;
-            __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELAXED);   /* (as above: odd, then the fence) */
-            __atomic_thread_fence(__ATOMIC_RELEASE);
-            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);   /* (as above) */
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
-            __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
+            obj_kind_set(o, 0);
         } else {   /* (numbered for HOS_OBJ_CACHE=sets only; the mode is read before any lookup reaches here) */
             o = obj_cache_mode_read() == OBJ_CACHE_SETS ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
             if (!o) hos_fatal(NULL, "os: no memory for a sync object at %#llx", (unsigned long long)key);
@@ -528,8 +529,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
         InitializeSRWLock(&o->lk);
         InitializeConditionVariable(&o->cv);
         __atomic_store_n(&o->key, key, __ATOMIC_RELAXED);
-        __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
-        if (spare) __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELEASE);   /* (even again) */
+        obj_kind_set(o, kind);
         insert_locked(o);
     }
     ReleaseSRWLockExclusive(&table_lock);
@@ -539,7 +539,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
 static Obj *fresh(uint64_t key, int kind) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *o = find_locked(key);
-    if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);   /* re-initialized: forget the old one */
+    if (o) obj_kind_set(o, 0);   /* re-initialized: forget the old one */
     ReleaseSRWLockExclusive(&table_lock);
     return obj(key, kind);
 }
@@ -547,7 +547,7 @@ static Obj *fresh(uint64_t key, int kind) {
 static void drop(uint64_t key) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *o = find_locked(key);
-    if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);   /* tombstone (see bury_locked) */
+    if (o) obj_kind_set(o, 0);   /* tombstone (see bury_locked) */
     ReleaseSRWLockExclusive(&table_lock);
 }
 

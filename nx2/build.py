@@ -1202,12 +1202,29 @@ THIRD_PARTY_CPU = ["-march=x86-64-v3", "-ffp-contract=off"] if not os.environ.ge
 OPT = "O1"   # (the lifted code's level; code_hot.c's is RX_HOT_OPT)
 
 
+# (docs/dev/reference/loop-stores.md) RX_LOOP_SINK=1: the interrupt poll's call is told it returns (LLVM's willreturn; it
+# does, when the thread runs again, and C has no way to say so), so a polled loop with nothing else in it that might not
+# come back may keep its guest registers out of memory until it exits. The page marks stay release stores (the renderer's
+# collector takes them with an acquire exchange); the context is the thread's own (restrict, noescape), and a loop's
+# context stores may be sunk past them. The native lifted code only: the emulator-hosted DLL polls
+# through a64_poll(c) (A64_POLL_CTX), which this does not touch. Off by default: the flags main has. Compile only: not in
+# the lift key (make_game.py COMPILE_ONLY_ENV)
+def loop_sink_flags():
+    return ["-mllvm", "-force-attribute=a64_poll_cur:willreturn"] if kit.env_on("RX_LOOP_SINK") else []
+
+
 def flags(gen, rt64, opt, polls):
     return target() + CPU + [
         "-I" + rt64, "-I" + gen, "-I" + os.path.join(kit.KIT, "rt"), "-I" + NX2_RT, "-Wno-everything",
         "-fno-strict-aliasing", "-mcx16", "-" + opt, "-g0", "-mllvm", "-rotation-max-header-size=0",
         "-ffunction-sections", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"] + \
         (["-DA64_POLLING"] if polls else []) + WRITE_TRACK + MARK_BITMAP
+
+
+def native_flags(gen, rt64, dll, opt=OPT):
+    """The lifted chunks' and the shared A64 helpers' flags (before lifted_flags' light passes): the shim's poll takes the context (rtgen.py A64_POLL_CTX); the
+    native build's, a64_poll_cur, is willreturn with RX_LOOP_SINK=1 (loop_sink_flags)"""
+    return flags(gen, rt64, opt, True) + (["-DA64_POLL_CTX"] if dll else loop_sink_flags())
 
 
 # LONGSHOT_LIGHT_PASSES (on by default; 0 turns it off): ordinary lifted chunks compile at -O1 without its module passes (the
@@ -1743,7 +1760,9 @@ def main():
     # (the third-party objects' keys hold the compiler and the headers outside the tree as well: nx2/third_party_objects.py stamp)
     tp_stamp = third_party_objects.stamp(cc, toolchain.find("clang++"), target(), THIRD_PARTY_CPU, vulkan_headers())
     tp_deps = b"third-party " + tp_stamp.encode()
-    fl = flags(gen, rt64, OPT, True) + (["-DA64_POLL_CTX"] if a.dll else [])   # (the shim's poll takes the context: rtgen.py)
+    fl = native_flags(gen, rt64, a.dll)
+    if loop_sink_flags() and not a.dll:   # (the compiled mode in the build's log: which executable an A/B run took)
+        print("build: RX_LOOP_SINK=1: the interrupt poll's call is willreturn (docs/dev/reference/loop-stores.md)", flush=True)
     # (which Longshot this is, for the log's first line and the Insert menu: given to host/version.c and gpu/vk/vk_version.cpp
     # only, two one-line files, so a new version (every source change moves its fingerprint) compiles them and nothing else)
     stamp_def = version.define()
@@ -1754,8 +1773,7 @@ def main():
     shim_deps = deps + open(os.path.join(NX2_RT, "mkw_host.h"), "rb").read()
     eden_gen, eden_out = os.path.join(kit.WORK, "gen"), os.path.join(kit.WORK, "build")
     migrate_stamps(eden_gen, os.path.join(eden_out, "obj"),
-                   flags(eden_gen, os.path.join(eden_out, "rt64"), OPT, True) +
-                   (["-DA64_POLL_CTX"] if a.dll else []), deps)   # (as fl below: the flags its objects were built with)
+                   native_flags(eden_gen, os.path.join(eden_out, "rt64"), a.dll), deps)   # (as fl: its objects' flags)
     migrate_stamps(gen, obj_dir, fl, deps)
     chunks = sorted(f for f in os.listdir(gen) if f.startswith("code_") and f.endswith(".c"))
     if a.kept_lift and a.standalone and not chunks:   # (the lifted C of the last build, let go: KEPT_LIST)

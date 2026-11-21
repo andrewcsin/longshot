@@ -26,6 +26,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block
+
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +48,7 @@ FIXTURE = r"""
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #define VK_NULL_HANDLE nullptr
@@ -77,7 +81,7 @@ constexpr uint64_t kMB = 1ull << 20;
 // ---- the stubs' counts ----
 static std::mutex stub_mu;
 static std::multiset<const Obj*> destroyed;     // (every image, view, buffer and memory object destroyed: once each)
-static std::atomic<bool> vma_in_pass{false};    // (between vmaBeginDefragmentationPass's VK_INCOMPLETE and its end)
+static std::atomic<bool> vma_in_pass{false};    // (a pass is open or VMA changes the context's sort mode)
 static std::atomic<int> frees_running{0}, overlaps{0};
 static std::atomic<int64_t> image_bytes_held{0}, buffer_bytes_held{0};
 static std::atomic<int> free_us{0};
@@ -133,9 +137,10 @@ static void destroy_buffer(VkBuffer b, VmaAllocation a) {
 static void vkDestroyImageView(VkDevice, VkImageView v, const void*) { destroyed_one(v); }
 static void vkFreeMemory(VkDevice, VkDeviceMemory m, const void*) { destroyed_one(m); }
 
-static int passes_left = 0;
+static int passes_left = 0, slow_end_us = 0;
 static VmaDefragmentationMove the_move{};
 static VkResult vmaBeginDefragmentation(VmaAllocator, const VmaDefragmentationInfo*, VmaDefragmentationContext* c) {
+    if (frees_running.load()) overlaps++;
     *c = &the_ctx;
     return VK_SUCCESS;
 }
@@ -148,10 +153,18 @@ static VkResult vmaBeginDefragmentationPass(VmaAllocator, VmaDefragmentationCont
 }
 static VkResult vmaEndDefragmentationPass(VmaAllocator, VmaDefragmentationContext, VmaDefragmentationPassMoveInfo*) {
     if (frees_running.load()) overlaps++;
+    if (slow_end_us) spin_us(slow_end_us);
     vma_in_pass = false;
     return passes_left > 0 ? VK_INCOMPLETE : VK_SUCCESS;
 }
-static void vmaEndDefragmentation(VmaAllocator, VmaDefragmentationContext, VmaDefragmentationStats* s) { *s = {}; }
+static void vmaEndDefragmentation(VmaAllocator, VmaDefragmentationContext, VmaDefragmentationStats* s) {
+    vma_in_pass = true;
+    if (frees_running.load()) overlaps++;
+    if (slow_end_us) spin_us(5'000);
+    if (frees_running.load()) overlaps++;
+    vma_in_pass = false;
+    *s = {};
+}
 static VkResult vmaBindImageMemory(VmaAllocator, VmaAllocation, VkImage) { return VK_SUCCESS; }
 
 /* COMPACTION */
@@ -224,10 +237,15 @@ static void held(uint64_t* images, uint64_t* buffers) {
     reaper_bytes(i, b);
     *images = i[0] + i[1], *buffers = b[0] + b[1];
 }
+template<class Result>
+static bool pass_more(Result result) {
+    if constexpr (std::is_same_v<Result, bool>) return result;
+    else return result == Result::more;
+}
 static bool pass_open() {
     passes_left = 1;
     std::vector<ImageMove> moves;
-    return image_compact_begin(64 * kMB, 12) && image_compact_pass(moves, nullptr, nullptr);
+    return image_compact_begin(64 * kMB, 12) && pass_more(image_compact_pass(moves, nullptr, nullptr));
 }
 static void pass_end() { image_compact_pass_end(nullptr, nullptr); }
 
@@ -262,7 +280,7 @@ int main(int argc, char** argv) {
             passes_left = 3;
             std::vector<ImageMove> moves;
             if (image_compact_begin(64 * kMB, 12))
-                while (image_compact_pass(moves, nullptr, nullptr)) {
+                while (pass_more(image_compact_pass(moves, nullptr, nullptr))) {
                     passes++;
                     spin_us(200);
                     image_compact_pass_end(nullptr, nullptr);
@@ -318,6 +336,40 @@ int main(int argc, char** argv) {
         CHECK(drained() && all_once(m), "the images handed over in a pass did not go after it");
         CHECK(overlaps == 0, "a free overlapped the case's pass");
     }
+    {   // (no context opens while a reaper free is in flight)
+        Made m;
+        CHECK(plug(m), "the reaper did not take the case's image");
+        bool opened = false;
+        std::thread opener([&] { opened = image_compact_begin(64 * kMB, 12); });
+        bool waited = false;
+        for (int i = 0; i < 2000 && !waited; ++i) {
+            {
+                std::lock_guard lk(reap_mu);
+                waited = pass_waiting;
+            }
+            if (!waited) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        gate_closed = false;
+        opener.join();
+        CHECK(waited && opened, "a compaction context did not wait for an in-flight free");
+        CHECK(drained() && all_once(m), "the open-context case did not drain");
+        passes_left = 0;
+        std::vector<ImageMove> moves;
+        CHECK(!pass_more(image_compact_pass(moves, nullptr, nullptr)), "the empty context did not close");
+        CHECK(overlaps == 0, "a free overlapped VMA context open");
+    }
+    {   // (a queued image waits through context close after a slow pass)
+        Made m;
+        CHECK(pass_open(), "the slow end case's pass did not open");
+        hand_over(m);
+        passes_left = 1;
+        slow_end_us = 51'000;
+        const auto result = image_compact_pass_end(nullptr, nullptr);
+        slow_end_us = 0;
+        CHECK(!pass_more(result) && !image_compact_active(), "a slow end left the context open");
+        CHECK(drained() && all_once(m), "the slow end case did not drain");
+        CHECK(overlaps == 0, "a free overlapped a VMA pass or context");
+    }
     {   // (reap_now, dedicated images in VRAM: the reaper held in its first free; 6 queued; 3 MB asked back on this thread)
         Made m;
         CHECK(plug(m), "the reaper did not take the case's first image");
@@ -370,7 +422,10 @@ def main():
     p.add_argument("--vma", type=Path, default=ROOT / "gpu/vk/vk_vma.cpp")
     a = p.parse_args()
     source = a.vma.read_text(encoding="utf-8")
-    fixture = (FIXTURE.replace("/* COMPACTION */", cut(source, START_COMPACTION, END_COMPACTION))
+    header = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
+    result_type = block(header, "enum class ImageCompactResult", where="gpu/vk/vk_internal.h")
+    compaction = result_type + ";\n" + cut(source, START_COMPACTION, END_COMPACTION)
+    fixture = (FIXTURE.replace("/* COMPACTION */", compaction)
                .replace("/* REAPER */", cut(source, START_REAPER, END_REAPER)))
     with tempfile.TemporaryDirectory(prefix="longshot-image-reaper-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"

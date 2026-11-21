@@ -52,13 +52,13 @@ class ImageReaperTests(unittest.TestCase):
         order = [reaper.index(x) for x in ("reaping++;", "lk.unlock();", "reap(r);", "lk.lock();", "reaped_one(r, false);",
                                            "if (!--reaping) reap_done_cv.notify_all();")]
         self.assertEqual(order, sorted(order))
-        begin = block(self.vma, "bool image_compact_pass(")
+        begin = block(self.vma, "ImageCompactResult image_compact_pass(")
         self.assertLess(begin.index("std::unique_lock rk(reap_mu);"), begin.index("pass_waiting = true;"))
         # (a pass waiting holds the reaper off its next free: with a queue it would begin one before the pass woke, for good)
         self.assertLess(begin.index("pass_waiting = true;"), begin.index("reap_done_cv.wait(rk, [] { return !reaping; });"))
         self.assertLess(begin.index("reap_done_cv.wait(rk, [] { return !reaping; });"), begin.index("vmaBeginDefragmentationPass"))
         self.assertLess(begin.index("vmaBeginDefragmentationPass"), begin.index("compact_in_pass = true;"))
-        end = block(self.vma, "bool image_compact_pass_end(")
+        end = block(self.vma, "ImageCompactResult image_compact_pass_end(")
         locked = end[end.index("std::lock_guard rk(reap_mu);"):end.index("reap_cv.notify_one();")]
         self.assertIn("compact_in_pass = false;", locked)
         self.assertIn("vmaEndDefragmentationPass(vma, compact_ctx, &compact_pass)", locked)

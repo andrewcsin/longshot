@@ -73,8 +73,11 @@ def check_source():
     if not frame.index("const bool overwritten = shifted || drawn_over(tex);") < frame.index("vram_compact::hold_target(frame_no - last"):
         raise SystemExit("vk_texture.cpp: the hold's pass judges a texture before it knows whether it is a dead render target")
     need("vk_texture.cpp: compact_step()", block(tex, "void compact_step(uint64_t completed)"),
-         ["if (!compact_on()) return;", "vram_compact::run_from(min_free, compact.pressed)", "vram_compact::rest(compact.pressed)",
+         ["if (!compact_on()) return;", "vram_compact::run_from(min_free, compact.pressed)",
+          "std::chrono::steady_clock::now() < compact.stall_until",
           "t != present_source", "image_compact_ignore(i);", "destroy_gen++;"])
+    need("vk_texture.cpp: compact_finish()", block(tex, "void compact_finish("),
+         ["vram_compact::rest(compact.pressed)", "if (stalled) compact.stall_until = "])
     need("vk_vma.cpp: create_image()", block(vma, "bool create_image(const VkImageCreateInfo& ci"),
          ["textures && textures_pool() ? textures_pool()"])
     need("vk_vma.cpp: image_compact_begin()", block(vma, "bool image_compact_begin("), ["di.pool = texture_pool;"])

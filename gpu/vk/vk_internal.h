@@ -524,15 +524,14 @@ struct ImageMove {
 bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes = nullptr);
 bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass);
 bool image_compact_active();
-/// A pass begun: the moves VMA asks for. False: nothing left to move, the compaction is over (then *freed_bytes and
-/// *freed_blocks say what went back to the driver in all)
-bool image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks);
+enum class ImageCompactResult { more, finished, stalled };
+/// When more, a pass is open with the moves VMA asks for. Otherwise the sweep is over and the totals are written.
+ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks);
 /// The new image of move i bound at its new place; false: not bound (the caller destroys the image and ignores the move)
 bool image_compact_bind(size_t i, VkImage image);
 void image_compact_ignore(size_t i);
-/// The pass ended (its old images destroyed by the caller, nothing of the pool freed since it began). False: that was
-/// the last one; then *freed_bytes and *freed_blocks say what went back to the driver in all
-bool image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks);
+/// The pass ended after the caller destroyed the old images. Only more allows another pass this sweep.
+ImageCompactResult image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks);
 void destroy_image(VkImage image, VmaAllocation allocation);
 /// (longshot) An image nothing can use again destroyed on the reaper's thread (vk_vma.cpp), with its views, a buffer and memory
 /// objects that go with it: a vmaDestroyImage is a kernel call of a millisecond and more on NVIDIA's Windows driver. Never while

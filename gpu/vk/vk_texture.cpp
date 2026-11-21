@@ -5140,12 +5140,31 @@ struct Compact {
     std::vector<VkImage> old_images;       // (of the open pass: destroyed when the GPU is past them)
     std::vector<VkImageView> old_views;
     uint64_t next_check = 0;               // (the present from which another compaction may start)
+    std::chrono::steady_clock::time_point stall_until;   // pressure may advance next_check, but cannot shorten this cooldown
     uint64_t moved = 0, moved_bytes = 0, ignored = 0, passes = 0;   // (of the compaction under way)
     uint64_t runs = 0, all_moved = 0, all_freed = 0;
     // (the driver's count over 90% of what it allows, texture_frame's look every 10 presents: vram_compact.h)
     bool pressed = false;
 } compact;
 const Texture* present_source = nullptr;   // (what the present shows this frame: do_present holds its image and view)
+void compact_finish(ImageCompactResult result, uint64_t freed, uint32_t blocks) {
+    compact.all_moved += compact.moved, compact.all_freed += freed;
+    const bool stalled = result == ImageCompactResult::stalled;
+    logf("vk: VRAM compaction %llu %s: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; "
+         "%u blocks (%llu MB) given back to the driver, %llu MB in all so far", (unsigned long long)compact.runs,
+         stalled ? "stopped after a slow VMA pass" : "over", (unsigned long long)compact.moved,
+         (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
+         (unsigned long long)compact.ignored, blocks, (unsigned long long)(freed >> 20),
+         (unsigned long long)(compact.all_freed >> 20));
+    compact.next_check = frame_no + vram_compact::rest(compact.pressed);
+    if (stalled) compact.stall_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+}
+void compact_end_pass() {
+    uint64_t freed = 0;
+    uint32_t blocks = 0;
+    const auto result = image_compact_pass_end(&freed, &blocks);
+    if (result != ImageCompactResult::more) compact_finish(result, freed, blocks);
+}
 void compact_step(uint64_t completed) {
     if (!compact_on()) return;
     if (compact.in_pass) {
@@ -5154,21 +5173,18 @@ void compact_step(uint64_t completed) {
         for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
         compact.old_views.clear(), compact.old_images.clear();
         compact.in_pass = false;
-        uint64_t freed = 0;
-        uint32_t blocks = 0;
-        if (!image_compact_pass_end(&freed, &blocks)) {
-            compact.all_moved += compact.moved, compact.all_freed += freed;
-            logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
-                 "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
-                 (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
-                 (unsigned long long)compact.ignored, blocks, (unsigned long long)(freed >> 20),
-                 (unsigned long long)(compact.all_freed >> 20));
-            compact.next_check = frame_no + vram_compact::rest(compact.pressed);
-        }
+        compact_end_pass();
         return;   // (the images the GPU is done with are freed now, before the next pass opens)
     }
+    // (RX_VK_REAPER: the dead images handed to the reaper are freed before a pass opens, as they were here before: a pass VMA
+    // plans with them still in the blocks moves around them and empties fewer. A present or so later; never a wait here)
+    if (images_to_reap()) return;
     if (!image_compact_active()) {
         if (frame_no < compact.next_check) return;
+        if (compact.stall_until != std::chrono::steady_clock::time_point{}) {
+            if (std::chrono::steady_clock::now() < compact.stall_until) return;
+            compact.stall_until = {};
+        }
         compact.next_check = frame_no + 120;
         static const char* compact_env = getenv("RX_VK_COMPACT_MB");
         uint64_t min_free = 512ull << 20;
@@ -5189,20 +5205,12 @@ void compact_step(uint64_t completed) {
         logf("vk: VRAM compaction %llu begins: the textures' blocks hold %llu MB, %llu MB of it free space",
              (unsigned long long)compact.runs, (unsigned long long)(block_bytes >> 20), (unsigned long long)(free_bytes >> 20));
     }
-    // (RX_VK_REAPER: the dead images handed to the reaper are freed before a pass opens, as they were here before: a pass VMA
-    // plans with them still in the blocks moves around them and empties fewer. A present or so later; never a wait here)
-    if (images_to_reap()) return;
     static thread_local std::vector<ImageMove> moves;
     uint64_t freed_now = 0;
     uint32_t blocks_now = 0;
-    if (!image_compact_pass(moves, &freed_now, &blocks_now)) {   // (nothing left to move)
-        compact.all_moved += compact.moved, compact.all_freed += freed_now;
-        logf("vk: VRAM compaction %llu over: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks "
-             "(%llu MB) given back to the driver, %llu MB in all so far", (unsigned long long)compact.runs,
-             (unsigned long long)compact.moved, (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
-             (unsigned long long)compact.ignored, blocks_now, (unsigned long long)(freed_now >> 20),
-             (unsigned long long)(compact.all_freed >> 20));
-        compact.next_check = frame_no + vram_compact::rest(compact.pressed);
+    const auto result = image_compact_pass(moves, &freed_now, &blocks_now);
+    if (result != ImageCompactResult::more) {
+        compact_finish(result, freed_now, blocks_now);
         return;
     }
     std::unordered_map<VmaAllocation, Texture*> by_allocation;
@@ -5275,17 +5283,7 @@ void compact_step(uint64_t completed) {
     }
     compact.passes++;
     if (!cmd) {   // (nothing of this pass could be moved: ended at once)
-        uint64_t freed = 0;
-        uint32_t blocks = 0;
-        if (!image_compact_pass_end(&freed, &blocks)) {
-            compact.all_moved += compact.moved, compact.all_freed += freed;
-            logf("vk: VRAM compacted: %llu textures moved (%llu MB) in %llu passes, %llu left where they were; %u blocks (%llu MB) "
-                 "given back to the driver; %llu MB in all so far", (unsigned long long)compact.moved,
-                 (unsigned long long)(compact.moved_bytes >> 20), (unsigned long long)compact.passes,
-                 (unsigned long long)compact.ignored, blocks, (unsigned long long)(freed >> 20),
-                 (unsigned long long)(compact.all_freed >> 20));
-            compact.next_check = frame_no + vram_compact::rest(compact.pressed);
-        }
+        compact_end_pass();
         return;
     }
     full_barrier(cmd, "compaction: after the copies");

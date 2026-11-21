@@ -344,6 +344,32 @@ int main(void) {
     hos_wide_ui_tick();
     hos_gameplay_hud_screen(&c, draw_map);
     CHECK(near(map_group_x, -92.0f) && near(live_key_x, -52.0f));
+
+    /* Reuse the former full-map root's address before the next planner tick. */
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    const uint64_t reused_root = pane_at(STATUS, 11, "RootPane", 0, 0, 0);
+    const uint64_t reused_gauge = pane_at(STATUS, 24, "Pa_HeartGauge_00", 120, 120, 1);
+    CHECK(reused_root == maproot);
+    place(reused_root, 0, 0, 0);
+    CHECK(near(getf(reused_root + 0x28), 1.0f));
+    place(reused_gauge, reused_root, -1500.0f, 880.0f);
+    hos_wide_ui_tick();
+    place(reused_root, 0, 0, 0);
+    place(reused_gauge, reused_root, -1500.0f, 880.0f);
+    CHECK(near(px, -1308.0f));
+
+    maproot = pane_at(MAP, 11, "RootPane", 0, 0, 0);
+    hos_wide_ui_force = 0;
+    put32(MAP_SCREEN + 0x2350, 1);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force >= 3);
+    hos_wide_ui_force = 0;
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force == 0);
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force >= 3);
     at(0.0f);
 
     /* Health, items, action prompts, control guides, horse and dive gauges retain their updates. */

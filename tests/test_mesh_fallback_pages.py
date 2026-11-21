@@ -4,7 +4,9 @@ The fallback's task and mesh stages are held to 32 lanes; on an Iris Xe its colo
 and each global load's storage buffer search, inlined at every load, filled them with spill code (Hyrule Castle's 739acd67:
 12.3 ms a frame, 5.7 ms through the table). This checks the switch (Intel's Mesa driver, RX_VK_MESH_PAGES over it), the program
 cache's stamp, that only the fallback's task and mesh stages take the table, and that its lookup is the page table the renderer
-writes: the same two windows, the same page numbering, 0 where a page is not mapped.
+writes: the same two windows, the same page numbering, 0 where a page is not mapped. And RX_VK_GP_TABLE, which sends the vertex,
+fragment and compute stages' loads through the same table: its rule, its stamp bits and the stages it reaches
+(tests/global_load_16_ir.cpp emits and inspects its modules).
 """
 import argparse
 from pathlib import Path
@@ -146,6 +148,65 @@ def emission():
         raise SystemExit("the shader's page table windows are not the ones vk_memory.cpp writes")
 
 
+def table_loads(cxx):
+    """RX_VK_GP_TABLE (mma_layout.h graphics_table_loads): the vertex, fragment and compute stages' loads through the same table.
+    Its rule (table_loads_wanted, cut from vk_coopmat.cpp and run): on by default, 0, 1 or 2 over it, off where the table cannot
+    hold the pools; its value in the stamp's flags on bits of its own; and which stages take it"""
+    coopmat = (ROOT / "gpu/vk/vk_coopmat.cpp").read_text(encoding="utf-8")
+    fn = block(coopmat, "int table_loads_wanted(")
+    if "table_loads_wanted(e, dev.external_memory_host, dev.facts.buffer_device_address)" not in block(coopmat, "void coopmat_init("):
+        raise SystemExit("coopmat_init does not set graphics_table_loads from table_loads_wanted with the device's import and addresses")
+    cases = [  # RX_VK_GP_TABLE, host memory import, device addresses, wanted
+        (None, True, True, 1, "unset"), ("0", True, True, 0, "=0"), ("1", True, True, 1, "=1"), ("2", True, True, 2, "=2"),
+        ("3", True, True, 0, "=3"), ("off", True, True, 0, "=off"), (None, False, True, 0, "no host memory import"),
+        (None, True, False, 0, "no device addresses"), ("2", False, True, 0, "=2, no host memory import"),
+    ]
+    checks = "\n".join(
+        f'    if (table_loads_wanted({"nullptr" if e is None else chr(34) + e + chr(34)}, {str(h).lower()}, {str(d).lower()}) != {w}) '
+        f'{{ std::puts("FAIL: RX_VK_GP_TABLE {name}"); return 1; }}' for e, h, d, w, name in cases)
+    source = "#include <cstdio>\n#include <cstdlib>\n" + fn + "\nint main() {\n" + checks + "\n    return 0;\n}\n"
+    with tempfile.TemporaryDirectory(prefix="table-loads-") as folder:
+        folder = Path(folder)
+        (folder / "t.cpp").write_text(source, encoding="utf-8")
+        exe = folder / "t.exe"
+        subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", str(folder / "t.cpp"), "-o", str(exe)], check=True)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+        if run.returncode:
+            raise SystemExit(run.stdout.strip() or "the RX_VK_GP_TABLE rule check failed")
+    shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
+    body = block(shader, "uint64_t translator_stamp(")
+    flags = body[body.index("const uint32_t flags"):body.index("add(&flags")]
+    shift = re.search(r"\(uint32_t\)graphics_table_loads << (\d+)", flags)
+    if not shift:
+        raise SystemExit("translator_stamp does not take graphics_table_loads: a program cached in one form is used in another")
+    lo = int(shift.group(1))
+    others = [int(b) for b in re.findall(r"\? (\d+)u : 0u", flags)]
+    if any(b >> lo & 3 for b in others) or shifted_overlap(flags, lo):
+        raise SystemExit(f"graphics_table_loads' stamp bits {lo} and {lo + 1} are another switch's")
+    emit = (ROOT / "gpu/vk/eden/shader_recompiler/backend/spirv/spirv_emit_context.cpp").read_text(encoding="utf-8")
+    fn = block(emit, "void EmitContext::DefineGlobalMemoryFunctions(")
+    stages = re.search(r"const bool table_stage\{([^;]+)\};", fn)
+    if not stages:
+        raise SystemExit("DefineGlobalMemoryFunctions has no table_stage condition")
+    c = " ".join(stages.group(1).split())
+    for needed in ("graphics_stage", "stage == Stage::Compute", "mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh)"):
+        if needed not in c:
+            raise SystemExit(f"table_stage leaves out {needed}")
+    table = " ".join(re.search(r"const bool graphics_table\{([^;]+)\};", fn).group(1).split())
+    for needed in ("wants_guest_pages", "rescaling_push_constants.value != 0", "profile.supported_spirv >= 0x00010400"):
+        if needed not in table:
+            raise SystemExit(f"graphics_table does not need {needed}")
+    check = " ".join(re.search(r"const bool table_check\{([^;]+)\};", fn).group(1).split())
+    if "stage != Stage::Task" not in check or "stage != Stage::Mesh" not in check:
+        raise SystemExit("RX_VK_GP_TABLE=2 reaches the task and mesh stages, which have no miss buffer")
+    load = block(fn, "const auto define_load{")
+    if "if (fallback_pages || table_alone)" not in load:
+        raise SystemExit("define_load does not return the table's answer alone for RX_VK_GP_TABLE=1")
+    if load.index("const Id differs{") > load.index("OpSelectionMerge(end_label"):
+        raise SystemExit("the check's condition is made after its OpSelectionMerge (RADV crashed on such modules)")
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -153,7 +214,9 @@ def main():
     n = switch(args.cxx)
     stamp()
     emission()
-    print(f"PASS: mesh fallback page table switch ({n} cases), cache stamp, and the table's lookup as the renderer writes it")
+    t = table_loads(args.cxx)
+    print(f"PASS: mesh fallback page table switch ({n} cases), cache stamp, and the table's lookup as the renderer writes it; "
+          f"RX_VK_GP_TABLE's rule ({t} cases), stamp bits and stages")
 
 
 if __name__ == "__main__":

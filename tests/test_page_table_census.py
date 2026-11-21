@@ -10,6 +10,8 @@ buffer holds reads 0, and whether the game has such pools was never counted. Che
   (the two by their bytes outside), the ones inside are not; a table refreshed with the same pools names nothing again; past 30
   the pools are counted and not named; one that leaves and comes back counts again; the summary line gives what came, the most at
   once, what is outside now and where they lie; with none outside it says so, with the pools in the table;
+- page_table_maps, RX_VK_GP_TABLE's host check: a range has an entry on each page, the table's runs not written yet over the
+  entries (the latest decides), none outside the windows or past an entry's end;
 - memory_sync refreshes the census with the pool table it is about to take, and mkwvk_close_asked logs the summary.
 
 No Vulkan, GPU or game. python -I -B tests/test_page_table_census.py [--cxx clang++] [--source <tree>]
@@ -88,6 +90,24 @@ int main() {
     out(c.refresh(third));
     CHECK(c.came == 45 && c.outside.size() == 44 && c.most == 44 && c.pools == 46);
     std::printf("SUMMARY %s\n", c.summary("close").c_str());
+    {   // (RX_VK_GP_TABLE's host check: an entry for every page of a range, the runs not written yet over the entries)
+        std::vector<uint64_t> e(kPageTableEntries, 0);
+        const uint64_t a = 0x1000000000ull, b = 0x7f00000000ull;
+        for (uint64_t i = 0; i < 16; i++) e[i] = 0xabc000ull + (i << 12);   // (64 KB from the first window's start)
+        CHECK(page_table_maps(e.data(), nullptr, 0, a, 64 * KB));
+        CHECK(page_table_maps(e.data(), nullptr, 0, a + 4 * KB + 8, 16));
+        CHECK(!page_table_maps(e.data(), nullptr, 0, a + 60 * KB, 8 * KB));   // (its last page has none)
+        CHECK(!page_table_maps(e.data(), nullptr, 0, a + 64 * KB, 4));
+        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x2000000000ull, 4));   // (outside the windows)
+        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x10000000000ull, 4));   // (a virtual pool's, from 1 TB)
+        e[kPageWindows[1].first + 2] = 0xdef000ull;   // (the second window's third page)
+        CHECK(page_table_maps(e.data(), nullptr, 0, b + 8 * KB, 4 * KB));
+        CHECK(!page_table_maps(e.data(), nullptr, 0, b + 4 * KB, 8 * KB));
+        const PageTableRun add[] = {{16, 4, 0x123000ull}}, drop[] = {{16, 4, 0x123000ull}, {0, 1, 0}};
+        CHECK(page_table_maps(e.data(), add, 1, a + 64 * KB, 16 * KB));   // (pending, not written yet)
+        CHECK(!page_table_maps(e.data(), drop, 2, a, 4));   // (the latest run takes the page out)
+        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x11fffff000ull, 8 * KB));   // (across the first window's end)
+    }
     return 0;
 }
 """

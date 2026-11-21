@@ -659,15 +659,23 @@ def zstd_jobs(cc, flags, obj_dir, prefix, extra=b""):
 def asm_jobs(cc, folder, obj_dir, prefix):
     """The hand-written x86-64 kernels of folder (its *.S, written with gpu/asm/lsasm.h) as compile jobs, objects
     <prefix><name>.o. Preprocessed with the build's CPU flags, which pick each kernel's AVX2 or SSE2 body. gpu/asm's own
-    kernels are linked into each module that calls them, the game and the renderer alike"""
+    kernels are linked into each module that calls them, the game and the renderer alike. Each is compiled with -MD and
+    keyed as the host's and the back end's own files are (renderer_deps): by the headers its last compile read under its
+    folder and gpu/asm, their names and contents (a .inc too), or by every header of the two folders before it has a
+    depfile; rekey_depfiles stamps it by its new depfile's. (Their .h contents alone were the key: a header renamed with its
+    contents kept an object a clean compile no longer makes, and a .inc edit was not seen)"""
     if not os.path.isdir(folder):
         return []
-    common = os.path.join(GPU, "asm")
-    deps = b"".join(open(os.path.join(d, f), "rb").read() for d in sorted({common, folder}) for f in sorted(os.listdir(d))
-                    if f.endswith(".h"))
-    return [(cc, os.path.join(folder, f), os.path.join(obj_dir, prefix + f[:-2] + ".o"),
-             target() + CPU + ["-x", "assembler-with-cpp"], deps)
-            for f in sorted(os.listdir(folder)) if f.endswith(".S")]
+    roots = tuple(sorted({os.path.join(GPU, "asm"), folder}))
+    blob = tree_headers(*roots)
+    jobs = []
+    for f in sorted(os.listdir(folder)):
+        if f.endswith(".S"):
+            obj = os.path.join(obj_dir, prefix + f[:-2] + ".o")
+            DEPFILE_JOBS[obj] = (blob, roots, b"")
+            jobs.append((cc, os.path.join(folder, f), obj, target() + CPU + ["-MD", "-x", "assembler-with-cpp"],
+                         renderer_deps(blob, roots, obj)))
+    return jobs
 
 
 def cpm_dirs(work=None):
@@ -727,16 +735,24 @@ def vulkan_headers(work=None):
 
 
 def cache_put(obj, key):
-    """Hard-link a built object into the cache under its key (a copy across volumes)"""
+    """Hard-link a built object into the cache under its key (a copy across volumes, renamed into place whole). An entry
+    already there is another job's of the same key (a gpu/asm kernel is compiled for each module), and may be that job's
+    object itself: it is left as it is. (A copy over it, after os.link found it there, wrote into an object already
+    built and linked)"""
     os.makedirs(OBJ_CACHE, exist_ok=True)
     dst = os.path.join(OBJ_CACHE, key + ".o")
     if os.path.exists(dst):
         return
     try:
         os.link(obj, dst)
+    except FileExistsError:
+        return
     except OSError:
         import shutil
-        shutil.copyfile(obj, dst)
+        import threading
+        part = "%s.%d.%d" % (dst, os.getpid(), threading.get_ident())
+        shutil.copyfile(obj, part)
+        os.replace(part, dst)
 
 
 class MemoryStatus(ctypes.Structure):   # (Windows' MEMORYSTATUSEX, for GlobalMemoryStatusEx)
@@ -2052,11 +2068,12 @@ def main():
         xess_flags = [] if LINUX else ["-DLONGSHOT_XESS", "-I" + xess_headers]
         xess_deps = b"" if LINUX else tree_headers(os.path.join(xess_headers, "xess"))
         # (Eden's recompiler and sirit see only their own headers: a change to the back end's vk_*.h does not
-        # rebuild their ~500 files; the back end itself depends on everything, suyu's texture decoders included)
+        # rebuild their ~500 files; the back end itself depends on everything, suyu's texture decoders included, and
+        # gpu/asm, the declarations of the hand-written kernels both modules call: a changed signature compiles its callers)
         vk_lib_deps = tree_headers(os.path.join(vk, "eden"), os.path.join(vk, "sirit"), os.path.join(vk, "compat"),
                                    os.path.join(GPU, "compat"))
         vdeps_roots = (vk, os.path.join(GPU, "render"), os.path.join(GPU, "compat"),
-                       os.path.join(GPU, "third_party", "suyu", "video_core", "textures"))
+                       os.path.join(GPU, "third_party", "suyu", "video_core", "textures"), os.path.join(GPU, "asm"))
         vdeps = tree_headers(*vdeps_roots)
         output_device_deps = open(os.path.join(HOST, "audio_output_devices.h"), "rb").read()
         # (longshot) Dear ImGui (third_party/imgui) draws the overlays over the window's image (gpu/vk/vk_imgui.cpp; vk_menu.cpp

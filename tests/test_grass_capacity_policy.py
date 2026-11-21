@@ -1,0 +1,29 @@
+"""Build and run the game-free adaptive grass-capacity policy check.
+
+python -I -B tests/test_grass_capacity_policy.py [--cxx clang++]
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="clang++")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="grass-capacity-") as folder:
+        exe = Path(folder) / "grass_capacity_policy.exe"
+        subprocess.run([
+            args.cxx, "-std=c++20", "-I" + str(ROOT / "gpu" / "vk"),
+            str(ROOT / "tests" / "grass_capacity_policy.cpp"), "-o", str(exe),
+        ], check=True)
+        subprocess.run([str(exe)], check=True)
+
+
+if __name__ == "__main__":
+    main()

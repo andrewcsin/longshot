@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The grass capacity policy without Vulkan: demand grows only the saturated list, allocation failure leaves the
+// installed cap alone, and sustained lower demand may shrink it without ever going below the game's capacity.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+#include "grass_capacity.h"
+
+using mkwvk::grass_capacity::Policy;
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+
+int main() {
+    Policy blades{143360, 64, 1048576};
+    Policy pool{138240, 32, 786432};
+
+    CHECK(blades.capacity() == 143360 && blades.target() == 143360);
+    CHECK(pool.capacity() == 138240 && pool.target() == 138240);
+    CHECK(!blades.observe(90000, 1));
+    CHECK(!pool.observe(80000, 1));
+
+    // Only the saturated blade list asks to grow. Its target includes 25% headroom and is group-aligned.
+    CHECK(blades.observe(143360, 2));
+    CHECK(blades.target() == 179200);
+    CHECK(pool.target() == 138240);
+
+    // A failed allocation does not lie to the shader about the installed capacity; the next sample can retry.
+    blades.install_failed();
+    CHECK(blades.capacity() == 143360);
+    CHECK(blades.observe(143360, 3));
+    blades.installed();
+    CHECK(blades.capacity() == 179200);
+    CHECK(!blades.observe(150000, 4));
+
+    // A transient low sample does not shrink. Sustained quiet can, but never below the game's stock cap.
+    CHECK(!blades.observe(20000, 300));
+    CHECK(blades.observe(20000, 604));
+    CHECK(blades.target() == 143360);
+    blades.installed();
+    CHECK(blades.capacity() == 143360);
+
+    // A pathological counter is bounded by what the device/buffer representation permits.
+    CHECK(pool.observe(UINT32_MAX, 700));
+    CHECK(pool.target() == 786432);
+
+    std::puts("PASS: adaptive grass capacity policy");
+}

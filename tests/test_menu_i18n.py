@@ -201,7 +201,8 @@ class MenuI18nTests(unittest.TestCase):
                 self.assertTrue(set(texts) <= translated.keys())
 
     def test_sprint_help(self):
-        for prefix in ("By default, Link runs while you move", "Toggle for Sprint: On,", "With Sprint On, by default"):
+        for prefix in ("Enable Sprint in the Controls tab", "Toggle for Sprint: On,", "With Sprint On, by default",
+                       "L3 is assigned to Sprint.", "Left stick press", "Right stick press"):
             texts = [text for text in self.menu if text.startswith(prefix)]
             self.assertEqual(len(texts), 1)
             for table, pairs in self.tables.items():

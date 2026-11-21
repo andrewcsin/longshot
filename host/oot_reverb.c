@@ -196,6 +196,13 @@ static int why_of(int status) {
 }
 
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+/* the guest registers the routine leaves, from a copy into the running context: never the whole Ctx, whose poll
+   another thread may set meanwhile (hos_thread.c vc_wake_holder) */
+static void regs_to(Ctx *c, const Ctx *from) {
+    memcpy(c->x, from->x, sizeof c->x), memcpy(c->vreg, from->vreg, sizeof c->vreg);
+    c->n = from->n, c->z = from->z, c->c = from->c, c->v = from->v;
+    c->fpsr = from->fpsr;
+}
 
 int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     rv_start();
@@ -301,7 +308,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     if (rv_mode == RV_CHECK) {
         segs_copy(&pl, rv_save[1]);
         segs_restore(&pl, rv_save[0]);
-        *c = entry;
+        regs_to(c, &entry);
         rv_inside = 1;
         lifted(c);
         rv_inside = 0;
@@ -341,7 +348,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
         for (int i = 0; i < pl.n - 1; i++)
             if (on[pl.s[i].stage]) reverb_written(pl.s[i].p, pl.s[i].n);
     }
-    *c = got;
+    regs_to(c, &got);
     free(save);
     rv_count(WHY_TAKEN);
     return 1;

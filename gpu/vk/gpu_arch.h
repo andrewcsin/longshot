@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// (longshot) GPU architecture classification in one place (gpu_arch.h), with no Vulkan calls or environment reads.
+// device_policy.h classifies DeviceFacts once from vendor ID, PCI device ID, device name and (for RADV GCN) 16-bit
+// stage-input support so architecture-specific rules and driver workarounds share one table instead of scattered PCI ID
+// lists and string checks. Verified by tests/test_gpu_arch.py.
+#pragma once
+
+#include <cstdint>
+#include <cstring>
+
+namespace mkwvk {
+
+enum class GpuArch : uint8_t {
+    Unknown = 0,
+    // AMD
+    AmdGcn,      // GFX6-8 (GCN 1-4: HD 7000/8000, Rx 200/300, RX 400/500)
+    AmdVega,     // GFX9 (Vega, Radeon VII, Raven/Picasso/Renoir/Cezanne/Barcelo APUs)
+    AmdRdna1,    // GFX10.1 (Navi 10/12/14: RX 5000 series)
+    AmdRdna2,    // GFX10.3 (Navi 21-24: RX 6000 series, Van Gogh / Steam Deck, Rembrandt, Raphael/Granite Ridge)
+    AmdRdna3,    // GFX11 / GFX11.5 (Navi 31-33: RX 7000 series, Phoenix/Hawk/Strix/Krackan APUs)
+    AmdRdna4,    // GFX12 (Navi 44/48: RX 9060/9070, Radeon AI PRO R9700)
+    // Intel
+    IntelGen12,       // Xe-LP iGPUs (Tiger/Rocket/Alder/Raptor Lake)
+    IntelAlchemist,   // Arc A-series (DG2: 0x56xx)
+    IntelMeteorArrow, // Meteor Lake / Arrow Lake iGPUs (0x7Dxx)
+    IntelLunar,       // Lunar Lake iGPUs (Xe2: 0x64xx)
+    IntelBattlemage,  // Arc B-series discrete (Xe2: 0xE2xx)
+    IntelPanther,     // Panther Lake iGPUs (Xe3: 0xB0xx)
+    // NVIDIA
+    NvidiaPascal,     // GTX 10 series
+    NvidiaTuring,     // GTX 16 / RTX 20 series
+    NvidiaAmpere,     // RTX 30 series
+    NvidiaAda,        // RTX 40 series
+    NvidiaBlackwell,  // RTX 50 series
+};
+
+inline const char* gpu_arch_name(GpuArch a) {
+    switch (a) {
+    case GpuArch::AmdGcn: return "amd_gcn";
+    case GpuArch::AmdVega: return "amd_vega";
+    case GpuArch::AmdRdna1: return "amd_rdna1";
+    case GpuArch::AmdRdna2: return "amd_rdna2";
+    case GpuArch::AmdRdna3: return "amd_rdna3";
+    case GpuArch::AmdRdna4: return "amd_rdna4";
+    case GpuArch::IntelGen12: return "intel_gen12";
+    case GpuArch::IntelAlchemist: return "intel_alchemist";
+    case GpuArch::IntelMeteorArrow: return "intel_meteor_arrow";
+    case GpuArch::IntelLunar: return "intel_lunar";
+    case GpuArch::IntelBattlemage: return "intel_battlemage";
+    case GpuArch::IntelPanther: return "intel_panther";
+    case GpuArch::NvidiaPascal: return "nvidia_pascal";
+    case GpuArch::NvidiaTuring: return "nvidia_turing";
+    case GpuArch::NvidiaAmpere: return "nvidia_ampere";
+    case GpuArch::NvidiaAda: return "nvidia_ada";
+    case GpuArch::NvidiaBlackwell: return "nvidia_blackwell";
+    default: return "unknown";
+    }
+}
+
+// AMD RDNA 4 (GFX12): Navi 48 (0x7550 RX 9070 series, 0x7551 Radeon AI PRO R9700) and Navi 44 (0x7590 RX 9060 series),
+// with name matching as a fallback for future or uncatalogued GFX12 cards.
+inline bool is_rdna4(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+    if (vendor_id != 0x1002) return false;
+    if (device_id == 0x7550 || device_id == 0x7551 || device_id == 0x7590) return true;
+    return device_name && (std::strstr(device_name, "RX 9") || std::strstr(device_name, "GFX12"));
+}
+
+// AMD RDNA 3 (GFX11.0) and RDNA 3.5 (GFX11.5), excluding RDNA 4 / RDNA 2 / Vega.
+inline bool is_rdna3(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+    if (vendor_id != 0x1002) return false;
+    if (is_rdna4(vendor_id, device_id, device_name)) return false;
+    switch (device_id) {
+    case 0x7448: case 0x7449: case 0x744A: case 0x744B: case 0x744C: case 0x745E:
+    case 0x7460: case 0x7461: case 0x7470: case 0x747E:
+    case 0x7480: case 0x7481: case 0x7483: case 0x7487: case 0x7489: case 0x748B: case 0x7499: case 0x749F:
+    case 0x15BF: case 0x15C8: case 0x1900: case 0x1901:
+    case 0x150E: case 0x1586: case 0x1114: case 0x1902:
+        return true;
+    case 0x164E: case 0x13C0: case 0x1681: case 0x1506: case 0x1638: case 0x163F: case 0x15E7: case 0x1435:
+        return false;
+    default:
+        break;
+    }
+    return device_name && (std::strstr(device_name, "GFX11") || std::strstr(device_name, "RX 7") ||
+                           std::strstr(device_name, "PRO W7") || std::strstr(device_name, "Pro W7") ||
+                           std::strstr(device_name, "PRO V710") || std::strstr(device_name, "Pro V710") ||
+                           std::strstr(device_name, "740M") || std::strstr(device_name, "760M") ||
+                           std::strstr(device_name, "780M") || std::strstr(device_name, "820M") ||
+                           std::strstr(device_name, "840M") || std::strstr(device_name, "860M") ||
+                           std::strstr(device_name, "880M") || std::strstr(device_name, "890M") ||
+                           std::strstr(device_name, "8040S") || std::strstr(device_name, "8050S") ||
+                           std::strstr(device_name, "8060S") || std::strstr(device_name, "8065S"));
+}
+
+// AMD RDNA 2 (GFX10.3): Navi 21-24 discrete GPUs (RX 6000 / PRO W6000) and RDNA 2 APUs
+// (Van Gogh / Steam Deck, Rembrandt, Raphael, Granite Ridge, Mendocino).
+inline bool is_rdna2(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+    if (vendor_id != 0x1002) return false;
+    if (is_rdna4(vendor_id, device_id, device_name) || is_rdna3(vendor_id, device_id, device_name)) return false;
+    switch (device_id) {
+    // Navi 21: RX 6800 / 6800 XT / 6900 XT / 6950 XT, Pro W6800 / W6900X / V620
+    case 0x73A1: case 0x73A2: case 0x73A3: case 0x73A5: case 0x73AB: case 0x73AE: case 0x73AF: case 0x73BF:
+    // Navi 22: RX 6700 / 6700 XT / 6750 XT / 6750 GRE / 6700M / 6800M / 6850M XT
+    case 0x73DF:
+    // Navi 23: RX 6600 / 6600 XT / 6600 LE / 6650 XT / 6600M / 6600S / 6700S / 6800S, Pro W6600 / W6600M
+    case 0x73E0: case 0x73E1: case 0x73E3: case 0x73EF: case 0x73FF:
+    // Navi 24: RX 6300 / 6400 / 6500 XT, Pro W6300 / W6400 / W6500M
+    case 0x7421: case 0x7422: case 0x7423: case 0x7424: case 0x743F:
+    // RDNA 2 APUs: Van Gogh (Steam Deck), Rembrandt (660M/680M), Raphael, Granite Ridge, Mendocino, Sephiroth (Steam Deck OLED)
+    case 0x163F: case 0x1681: case 0x164E: case 0x13C0: case 0x1506: case 0x1435:
+        return true;
+    default:
+        break;
+    }
+    return device_name && (std::strstr(device_name, "GFX103") || std::strstr(device_name, "NAVI2") ||
+                           std::strstr(device_name, "RX 6") ||
+                           std::strstr(device_name, "PRO W6") || std::strstr(device_name, "Pro W6") ||
+                           std::strstr(device_name, "680M") || std::strstr(device_name, "660M") ||
+                           std::strstr(device_name, "610M"));
+}
+
+// AMD RDNA 1 (GFX10.1): Navi 10 / 12 / 14 (RX 5300 / 5500 / 5600 / 5700 series).
+inline bool is_rdna1(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+    if (vendor_id != 0x1002) return false;
+    if (is_rdna4(vendor_id, device_id, device_name) || is_rdna3(vendor_id, device_id, device_name) ||
+        is_rdna2(vendor_id, device_id, device_name))
+        return false;
+    switch (device_id) {
+    // Navi 10
+    case 0x7310: case 0x7312: case 0x7318: case 0x7319: case 0x731A: case 0x731B: case 0x731E: case 0x731F:
+    // Navi 12
+    case 0x7360: case 0x7362:
+    // Navi 14
+    case 0x7340: case 0x7341: case 0x7347: case 0x734F:
+        return true;
+    default:
+        break;
+    }
+    return device_name && (std::strstr(device_name, "GFX101") || std::strstr(device_name, "NAVI1") ||
+                           std::strstr(device_name, "RX 5300") || std::strstr(device_name, "RX 5500") ||
+                           std::strstr(device_name, "RX 5600") || std::strstr(device_name, "RX 5700") ||
+                           std::strstr(device_name, "W5500") || std::strstr(device_name, "W5700"));
+}
+
+inline GpuArch classify_gpu_arch(uint32_t vendor_id, uint32_t device_id, const char* device_name = "",
+                                 bool radv_gcn_hint = false) {
+    if (vendor_id == 0x1002) {
+        if (is_rdna4(vendor_id, device_id, device_name)) return GpuArch::AmdRdna4;
+        if (is_rdna3(vendor_id, device_id, device_name)) return GpuArch::AmdRdna3;
+        if (is_rdna2(vendor_id, device_id, device_name)) return GpuArch::AmdRdna2;
+        if (is_rdna1(vendor_id, device_id, device_name)) return GpuArch::AmdRdna1;
+        // Vega (GFX9): discrete Vega 10/20 and Raven/Picasso/Renoir/Cezanne/Barcelo APUs
+        if ((device_id >= 0x6860u && device_id <= 0x687Fu) || (device_id >= 0x66A0u && device_id <= 0x66AFu))
+            return GpuArch::AmdVega;
+        switch (device_id) {
+        case 0x15D8: case 0x15DD: case 0x1636: case 0x1638: case 0x164C: case 0x15E7:
+            return GpuArch::AmdVega;
+        case 0x67DF: case 0x67EF: case 0x67FF: case 0x699F: case 0x7300:
+            return GpuArch::AmdGcn;
+        default:
+            break;
+        }
+        if (device_name && (std::strstr(device_name, "Vega") || std::strstr(device_name, "VEGA") ||
+                            std::strstr(device_name, "GFX9")))
+            return GpuArch::AmdVega;
+        if (radv_gcn_hint) return GpuArch::AmdGcn;
+        return GpuArch::Unknown;
+    }
+    if (vendor_id == 0x8086) {
+        switch (device_id & 0xFF00u) {
+        case 0xE200u: return GpuArch::IntelBattlemage;
+        case 0xB000u: return GpuArch::IntelPanther;
+        case 0x6400u: return GpuArch::IntelLunar;
+        case 0x7D00u: return GpuArch::IntelMeteorArrow;
+        case 0x5600u: return GpuArch::IntelAlchemist;
+        case 0x9A00u: case 0x4600u: case 0xA700u: case 0x4C00u: return GpuArch::IntelGen12;
+        default: return GpuArch::Unknown;
+        }
+    }
+    if (vendor_id == 0x10DE) {
+        const uint32_t hi = device_id & 0xFF00u;
+        if ((hi >= 0x2B00u && hi <= 0x2D00u) || hi == 0x2F00u) return GpuArch::NvidiaBlackwell;
+        if (hi >= 0x2600u && hi <= 0x2800u) return GpuArch::NvidiaAda;
+        if (hi >= 0x2200u && hi <= 0x2500u) return GpuArch::NvidiaAmpere;
+        if (hi == 0x1E00u || hi == 0x1F00u || hi == 0x2100u) return GpuArch::NvidiaTuring;
+        if (hi >= 0x1B00u && hi <= 0x1D00u) return GpuArch::NvidiaPascal;
+        if (device_name) {
+            if (std::strstr(device_name, "RTX 50")) return GpuArch::NvidiaBlackwell;
+            if (std::strstr(device_name, "RTX 40")) return GpuArch::NvidiaAda;
+            if (std::strstr(device_name, "RTX 30")) return GpuArch::NvidiaAmpere;
+            if (std::strstr(device_name, "RTX 20") || std::strstr(device_name, "GTX 16")) return GpuArch::NvidiaTuring;
+            if (std::strstr(device_name, "GTX 10")) return GpuArch::NvidiaPascal;
+        }
+        return GpuArch::Unknown;
+    }
+    return GpuArch::Unknown;
+}
+
+}  // namespace mkwvk

@@ -19,12 +19,22 @@
        LSASM_ENDFUNC lsasm_example
 
    The rules a kernel keeps:
-   - a leaf: it calls nothing, so the stack needs no alignment and nothing above it needs to know its frame;
+   - a leaf: it calls nothing, so nothing above it needs to know its frame. Its body runs with rsp 16-byte aligned, as Win64
+    asks of a function with a frame: the macros count the pushes and, where their count leaves rsp at 8 modulo 16, take 8
+    bytes more below them (in the unwind data, and given back by the epilogue), so LSASM_ALLOC's scratch at [rsp] is
+    16-byte aligned in both conventions;
+   - the frame (the pushes, that padding, the xmm saves and the scratch) is one page at most, 4096 bytes: no store of it can
+    skip the guard page below a Windows stack, which a larger frame would have to probe page by page. A larger one stops
+    the assembly;
    - scratch, free in the body: rax, rcx, rdx, rsi, rdi, r8-r11, xmm0-xmm5 and every ymm's upper half; anything else is
     pushed (LSASM_PUSH) or saved (LSASM_SAVE_XMM) in the prologue; stack scratch is LSASM_ALLOC'd, after LSASM_SAVE_XMM so
     that it is at [rsp] in both conventions;
    - one epilogue (LSASM_RET) at the end: the DWARF CFI describes one exit. Early exits jump to it;
-   - the stack arguments 7 and up (System V's) are not supported: six arguments at most;
+   - six arguments at most, each an integer or a pointer: LSASM_ARGS maps Win64's integer argument registers onto System V's,
+    and a float or vector argument is in another register in each convention (Win64 numbers xmm0-xmm3 by the argument's
+    position, System V counts the float ones alone). The stack arguments 7 and up (System V's) are not supported. On Win64
+    the fifth and sixth are loaded whatever the caller passed: their slots are inside the caller's own frame (above its
+    32-byte home area, below or at its return address), so a shorter call's are read and not used;
    - AVX2/BMI2 only under #if defined(__AVX2__) / __BMI2__: the .S is preprocessed with the build's -march (x86-64-v3 or
      native on most PCs, x86-64-v2 or x86-64 on the CPUs without AVX2, nx2/build.py CPU), so each kernel has an SSE2 body too;
    - data (tables) in LSASM_RODATA, reached RIP-relative ([rip + table]): the Linux module is position-independent.
@@ -66,23 +76,25 @@
     .endef
 \name:
     .seh_proc \name
-    .set lsasm_xmm_saved, 0
-    .set lsasm_scratch, 0
-    .set lsasm_free, 0
-    .set lsasm_epilogue, 0
+    LSASM_FRAME_BEGIN
 .endm
 .macro LSASM_ENDFUNC name
     .seh_endproc
 .endm
-.macro LSASM_PUSH reg
+.macro LSASM_PUSH_ONE reg
     push \reg
     .seh_pushreg \reg
+.endm
+.macro LSASM_PAD   /* (LSASM_ALIGN's 8 bytes) */
+    sub rsp, 8
+    .seh_stackalloc 8
 .endm
 .macro LSASM_POP reg
     LSASM_EPILOGUE
     pop \reg
 .endm
 .macro LSASM_ALLOC n
+    LSASM_ALIGN 1
     sub rsp, (\n + 15) / 16 * 16   /* (16s: Windows' xmm save offsets above it must stay multiples of 16) */
     .seh_stackalloc (\n + 15) / 16 * 16
     .set lsasm_scratch, lsasm_scratch + (\n + 15) / 16 * 16
@@ -93,20 +105,20 @@
 /* (the epilogue's start, at its first pop or its ret: Windows' unwinder takes an epilogue only as one add or lea to rsp,
    pops and a ret. Anything between, as the vzeroupper before the ret was, or the xmm restores after a first add, makes it
    undo the whole prologue on a stack pointer the epilogue has already moved up: a walk of a thread stopped there, the
-   game's samplers' (host/mkw_glue.c unwind_step), went off the frame. So the vzeroupper comes first, and LSASM_FREE's
-   and LSASM_RESTORE_XMM's frees are one add here) */
+   game's samplers' (host/mkw_glue.c unwind_step), went off the frame. So the vzeroupper comes first, and LSASM_FREE's,
+   LSASM_RESTORE_XMM's and the padding's frees are one add here) */
 .macro LSASM_EPILOGUE
     .if lsasm_epilogue == 0
     LSASM_VZEROUPPER
-    .if lsasm_free
-    add rsp, lsasm_free
+    .if lsasm_free + lsasm_pad
+    add rsp, lsasm_free + lsasm_pad
     .endif
     .set lsasm_epilogue, 1
     .endif
 .endm
 /* (the xmm saves' unwind codes here, not where LSASM_SAVE_XMM stored them: Windows reads their offsets from rsp as the
    prologue leaves it, so they count the scratch LSASM_ALLOC took below them) */
-.macro LSASM_END_PROLOGUE
+.macro LSASM_UNWIND_END
     .if lsasm_xmm_saved
     .irp i, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
     .seh_savexmm xmm\i, lsasm_scratch + (\i - 6) * 16
@@ -126,38 +138,95 @@
     .type \name, @function
 \name:
     .cfi_startproc
+    LSASM_FRAME_BEGIN
 .endm
 .macro LSASM_ENDFUNC name
     .cfi_endproc
     .size \name, . - \name
 .endm
-.macro LSASM_PUSH reg
+.macro LSASM_PUSH_ONE reg
     push \reg
     .cfi_adjust_cfa_offset 8
     .cfi_rel_offset \reg, 0
 .endm
+.macro LSASM_PAD
+    sub rsp, 8
+    .cfi_adjust_cfa_offset 8
+.endm
 .macro LSASM_POP reg
+    LSASM_EPILOGUE
     pop \reg
     .cfi_adjust_cfa_offset -8
     .cfi_restore \reg
 .endm
 .macro LSASM_ALLOC n
+    LSASM_ALIGN 1
     sub rsp, (\n + 15) / 16 * 16
     .cfi_adjust_cfa_offset (\n + 15) / 16 * 16
+    .set lsasm_scratch, lsasm_scratch + (\n + 15) / 16 * 16
 .endm
 .macro LSASM_FREE n
     add rsp, (\n + 15) / 16 * 16
     .cfi_adjust_cfa_offset -((\n + 15) / 16 * 16)
 .endm
-.macro LSASM_END_PROLOGUE
+.macro LSASM_UNWIND_END
 .endm
-.macro LSASM_EPILOGUE   /* (the CFI describes every instruction: the vzeroupper stays before the ret) */
+/* (at the first pop or the ret: the padding given back. The CFI describes every instruction, so the vzeroupper may stay
+   anywhere before the ret) */
+.macro LSASM_EPILOGUE
+    .if lsasm_epilogue == 0
     LSASM_VZEROUPPER
+    .if lsasm_pad
+    add rsp, 8
+    .cfi_adjust_cfa_offset -8
+    .endif
+    .set lsasm_epilogue, 1
+    .endif
 .endm
 #define LSASM_RODATA .section .rodata, "a", @progbits
     .section .note.GNU-stack, "", @progbits
 
 #endif
+
+/* ---- the frame's count, both object formats: its padding and its bound ---- */
+
+.macro LSASM_FRAME_BEGIN
+    .set lsasm_pushes, 0
+    .set lsasm_aligned, 0
+    .set lsasm_pad, 0
+    .set lsasm_xmm_saved, 0
+    .set lsasm_scratch, 0
+    .set lsasm_free, 0
+    .set lsasm_epilogue, 0
+.endm
+.macro LSASM_PUSH reg
+    .if lsasm_aligned
+    .error "lsasm.h: LSASM_PUSH after LSASM_SAVE_XMM or LSASM_ALLOC: the pushes come first"
+    .endif
+    LSASM_PUSH_ONE \reg
+    .set lsasm_pushes, lsasm_pushes + 1
+.endm
+/* (rsp 16-byte aligned below the pushes, once, before the first xmm save or scratch, or at the prologue's end: at the
+   entry it is 8 modulo 16 (the return address), so an even count of pushes leaves it there and 8 bytes more are taken.
+   frame: whether there is a frame to align; a function that pushes nothing and takes nothing has none) */
+.macro LSASM_ALIGN frame
+    .if lsasm_aligned == 0
+    .set lsasm_aligned, 1
+    .if \frame
+    .if (lsasm_pushes & 1) == 0
+    .set lsasm_pad, 8
+    LSASM_PAD
+    .endif
+    .endif
+    .endif
+.endm
+.macro LSASM_END_PROLOGUE
+    LSASM_ALIGN lsasm_pushes
+    .if (lsasm_pushes * 8 + lsasm_pad + lsasm_xmm_saved * 160 + lsasm_scratch) > 4096
+    .error "lsasm.h: a kernel frame is 4096 bytes at most (its pushes, padding, xmm saves and LSASM_ALLOC): no stack probe"
+    .endif
+    LSASM_UNWIND_END
+.endm
 
 #ifdef LSASM_WIN64   /* ---- Win64: the System V registers made from it ---- */
 
@@ -171,8 +240,10 @@
     mov r8, [rsp + 56]   /* (the fifth and sixth: above the two pushes, the return address and the 32-byte home area) */
     mov r9, [rsp + 64]
 .endm
-/* xmm6-xmm15 in 160 bytes below the pushes (unaligned stores: the pushes before it leave rsp either way) */
+/* xmm6-xmm15 in 160 bytes below the pushes and their padding (movups: no fault, should a caller have left the stack
+   misaligned) */
 .macro LSASM_SAVE_XMM
+    LSASM_ALIGN 1
     sub rsp, 160
     .seh_stackalloc 160
     .irp i, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15

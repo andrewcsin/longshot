@@ -19,6 +19,31 @@ package's folder itself). Neither is ever taken from a `node_modules` in a folde
 and `dev` print which they took and where it is: `using oxc-transform 0.157.0 from @longshot/mod-tools' own dependency
 (...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
 
+## The game's own commands: `longshot mod`
+
+The game exe has a command line of its own for the work that needs the game: `longshot mod <command>`
+(`bin/longshot` in the game folder, `bin\longshot.exe` on Windows; `./longshot mod` in a Linux game folder too). It
+runs mod-tools' JavaScript inside the game, from the folder's `sdk/tools/`, so it needs no Node, Python or checkout:
+
+- `where [--json]`: the game folder, its version and mods API, the SDK (`sdk/`: these docs, the types, the examples),
+  `mods/`, the player's user folder, the Dev profile, the logs, the running game and the tools found.
+- `doctor`: the same as checks, each with what to do.
+- `new <name> [--owner NAME] [--title TEXT]`: a mod in `mods/<owner>/<name>/` (owner `local` unless given): `mod.json`,
+  `src/main.ts`, a test, `tsconfig.json` with the SDK's types copied into `.longshot/types/`, `.longshot-mod.json`
+  naming the game, `.gitignore`, a README, and `AGENTS.md` (with `CLAUDE.md`) for [a coding agent](agents.md).
+- `run [--no-seed] [--wait SECONDS]`: the game in its Dev profile: its own list and trust file (`dev/mods.json`,
+  `dev/mods-trust.json`), its own user folder (`dev/user/`, seeded once with a copy of the player's newest save and
+  settings), dev mode (`--mod-dev`), `HOS_SANDBOX=1`, the control bridge on a private socket, and the switches of the
+  launcher's start from the game folder's `launch.json`. It waits until the game answers.
+- `attach`, `status [--json]`: the game `run` started, its mods' state and faults, a question that waits for the player.
+- `reload [id]`, `log [id] [--follow] [--lines N]`, `stop`: a folder mod loaded again, its last lines and then the new
+  ones, the game closed. `id` defaults to the `mod.json` of the folder here.
+
+`longshot-mod` (the npm package) forwards these commands to the game the mod belongs to (`--game`, `LONGSHOT_GAME`, the
+mods folder the mod is in, `.longshot-mod.json`, the launcher's default build); without such a game, in a checkout, it
+runs them in Node. `longshot --version [--json]` and `longshot --help` answer too, before anything of the game starts.
+What `longshot mod` runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/modtool.md).
+
 ## What the tools run on your PC
 
 **`longshot-mod test`, `check` and `dev` run the mod's code on your PC, as `npm test` does.** `test` runs the mod and

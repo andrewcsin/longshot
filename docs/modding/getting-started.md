@@ -52,8 +52,11 @@ Longshot's checks.
 
 ## 2. Make the mod's folder
 
-There is no `longshot-mod new` command yet (nor `npm create longshot-mod`), so make the folder by hand, beside the
-checkout:
+With a game the launcher built, the game makes it: `longshot mod new first-mod` (the game folder's `bin/longshot`)
+writes `mods/local/first-mod/` in the game folder, with a manifest, a script, a test, a `tsconfig.json` that needs no
+npm and an `AGENTS.md` for [a coding agent](agents.md); `longshot mod run` then starts the game on it
+([the game's commands](tools.md#the-games-own-commands-longshot-mod)). This page makes the folder by hand, beside a
+checkout, to show each file:
 
 ```text
 my-mods/

@@ -130,6 +130,13 @@ a Longshot checkout it only tells the game which save you loaded (`HOS_MOD_TESTS
 it is the newest. Inside a Longshot checkout, the run goes through `dev.py game-tests` instead, which starts the game
 from a copy of the repository's save ([the repository suite](../dev/game-tests.md)).
 
+### What a test run grants
+
+A test run grants each mod it tests the permissions its manifest lists, with no prompt, but of the unsafe tier
+(`native`, `memory.read`, `memory.write`, `hooks.unsafe`) only those the player's trust file grants that mod: running
+someone else's tests never gives their mod your PC. The trust file is the one of the list the game was started with
+(`HOS_MODS_LIST`, else beside the settings); a test run reads it and never writes it.
+
 ## What a result says
 
 `results.json` holds every mod's tests: `{ "passed", "failed", "skipped", "exit", "mods": [{ "mod", "tests": [{ "file",

@@ -31,6 +31,9 @@ Most mods are script mods, often with some files of their own.
    library and a mod that calls it, a WebSocket client, a worker, a chest randomizer, a photo mode, a new enemy, a skin,
    and test mods that break every rule.
 
+With a coding agent: [making mods with a coding agent](agents.md). The game's own `longshot mod` commands find the
+game, make a mod in its `mods/` folder, start it in a Dev profile and reload the mod and read its log while it runs.
+
 ## Guides
 
 How to do one thing, each starting with an example:

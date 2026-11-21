@@ -27,6 +27,14 @@ the `busy` sent to a client over the limit).
 | `HOS_CONTROL_MEM` | Guest memory access: `ro` (aliases `r`, `read`) or `rw` (alias `readwrite`), any case. Unset or any other value: off |
 | `HOS_CONTROL_PEER_SID` | Windows only: one more user account allowed into the pipe. Environment only, never from `longshot_env.txt` |
 
+Every `HOS_CONTROL` switch is the real environment's only: `longshot_env.txt`, a file players pass around, sets none of
+them (`host/hos_main.c` `env_line_allowed` refuses any name that starts with `HOS_CONTROL`).
+
+Once it listens, the game writes `logs/control.json` in its folder, the discovery file a tool reads to find the running
+game, and takes it away as it quits: `{"protocol": 1, "pid", "socket", "version", "dev", "capabilities"}`. One left by a
+game that was killed names a pid that does not run. `longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands-longshot-mod))
+starts the game with the bridge on a private socket of its own.
+
 ```sh
 HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./longshot
 ```
@@ -165,6 +173,9 @@ listed.
 | `mem_read` | `addr`, `size`, `format` (`hex` or `base64`), `timeout` (10) | `format`, `addr`, `size`, `data` |
 | `mem_read_many` | `ranges` (list of `{addr, size}`), `format`, `timeout` (10) | `format`, `ranges` (each `addr`, `size`, `data`); a single range replies like `mem_read` |
 | `mem_write` | `addr`, `hex` or `base64`, `timeout` (10) | `wrote`, `addr` |
+| `mods` | none | `dev`, `mods`, `prompt` (the `mods` capability: [mods](#mods)) |
+| `mod_reload` | `mod` (its id) | `mod`, `queued` |
+| `mod_logs` | `mod`, `lines` (0: all it keeps) | `mod`, `lines` |
 
 `symbols` and any other `mem_*` name reply `unavailable`.
 
@@ -186,6 +197,9 @@ listed.
 | `stalled` | No frame for a second |
 | `map` | The last map known (`Sequence_CurrentBanc`), read every 250 ms in Link's update; kept through loads; `null` until Link is first seen |
 | `game` | The game's snapshot from Link's update (below), or `null` |
+| `pid` | The game's process |
+| `dev` | Dev mode: the game was started with `--mod-dev` (`longshot mod run`), or it is a test run |
+| `capabilities` | What this bridge has beyond protocol 1's commands: `"mods"` (the commands below) |
 | `recorder` | The [input recording](input.md#input-recordings) now: `mode` (`off`, `recording`, `playing`), `started`, `waiting` (a replay waiting for a load), `frame` and `end`, `link_apart` of `link_checked` updates, `syncs` and the `largest` correction in metres, `diverged`, `anchors` met of `anchors_wanted`, and `path` (with `off`, the last recording made) |
 
 `game_picture` records the last native game's present texture dimensions and its crop dimensions. With no crop, both
@@ -335,6 +349,37 @@ Slots come newest first; `newest` is what Continue loads. Times are Unix seconds
 `caption.sav` has the known layout; its thumbnail is the JPEG at that offset. Publication replaces files one at a
 time. The bridge waits for publication to finish and refuses the request while recovery is pending or the save is
 mounted in place. Other programs reading the save folder can observe intermediate states.
+
+### Mods
+
+The `mods` capability (`status`'s `capabilities` lists it), additive to protocol 1: the script mods of the running game,
+for `longshot mod status`, `reload` and `log`. The game's side is `host/modapi/control_mods.c`: the list is made on the
+game's main thread a few times a second, a reload is made at the next frame, and a mod's last lines are the ones the
+mod inspector keeps (50 a mod; a test run keeps them all).
+
+```
+> {"id":1,"cmd":"mods"}
+< {"id":1,"ok":true,"frame":900,"dev":true,"mods":[{"id":"local/my-mod","name":"My Mod","version":"0.1.0",
+   "state":"running","why":"","system":false,"canReload":true,"canRestart":false,"faults":0,"lastFault":""}],
+   "prompt":{"mod":"local/my-mod","kind":"start","answer":"the player's, in the game's menu"}}
+> {"id":2,"cmd":"mod_reload","mod":"local/my-mod"}
+< {"id":2,"ok":true,"frame":901,"mod":"local/my-mod","queued":true}
+> {"id":3,"cmd":"mod_logs","mod":"local/my-mod","lines":2}
+< {"id":3,"ok":true,"frame":902,"mod":"local/my-mod","lines":[{"frame":880,"level":"info","text":"hearts: 3 / 3"}, ...]}
+```
+
+`state` is the Mods tab's (`starting`, `running`, `waiting`, `stopped`, `failed`, `not-loaded`, `cannot`, `files`,
+`off`). `prompt` is the permission or code question that waits for the player, or `null`: its mod and its kind
+(`enable`, `start`, `update`, `request`), never a way to answer it. `mod_reload` is refused (`refused`, with the game's
+reason) for a mod the list does not name, a package or a system mod; `canReload` says which. `subscribe` with
+`events: ["mod_log"]` (and `mod` for one mod's) streams each mod's line as it is written:
+`{"event":"mod_log","sub":<id>,"frame":...,"mod":"local/my-mod","level":"warn","text":"..."}`, with `mod_log_dropped`
+when a client read too slowly.
+
+**Nothing the bridge does answers the game's questions.** The permission prompt and the code's acceptance are the
+player's, in the game's menu, by their own keys, mouse and controller: `press`, `stick` and `sequence` reach the game's
+controller read alone (`host/nn_hid.c` `read_input`), never the menu's input, and no command answers, grants or accepts
+(`tests/test_control_prompts.py` holds the sources to it).
 
 ### quit and relaunch
 

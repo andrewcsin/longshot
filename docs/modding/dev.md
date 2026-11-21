@@ -18,6 +18,14 @@ Nothing in it changes what a mod may do: its permissions, budgets and limits are
 watching off (for an A/B: everything then waits for the next start); `HOS_MODS_WATCH=poll` walks the folders every 2 s
 instead of asking the system.
 
+## Dev runs: `longshot mod run`
+
+`longshot mod run` ([the game's commands](tools.md#the-games-own-commands-longshot-mod)) starts the game in dev mode
+(`--mod-dev`), in a Dev profile of its own (`dev/` in the game folder: a mods list, a trust file and a user folder
+seeded with a copy of the player's newest save) and with the control bridge on, so `longshot mod reload`, `log` and
+`status` reach it. The player's own list and saves are left as they are. A mod made with `longshot mod new` is in the
+game's `mods/` already: nothing is copied, and the game reloads it when a file changes.
+
 ## What a reload does
 
 The game watches the `mods` folder with the system's change notices (inotify on Linux, ReadDirectoryChangesW on

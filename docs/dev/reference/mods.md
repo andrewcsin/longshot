@@ -260,6 +260,16 @@ for a later start that is not confined. So these live in a file the confined gam
   the unsafe tier) and by the build (`read_trust`), which takes a mod's code only as this file accepts it. A grant of the
   unsafe tier reaches the loader from here alone (`mods_trust_granted`); the others from `mods.json`.
 
+### The Dev profile and test runs
+
+`longshot mod run` starts the game with `HOS_MODS_LIST=<game>/dev/mods.json`, so its trust file is
+`<game>/dev/mods-trust.json`, and with `--user <game>/dev/user`: a list, a trust file and saves of the dev runs' own.
+The tools make the list (empty) and the user folder (a copy of the player's newest save); they never write the trust
+file: the player accepts and grants in the game, as always. A test run (`--mod-tests`) has a list of its own
+(`modcache/mod-tests/mods.json`) but reads the trust file of the list it was started with (`HOS_MOD_TESTS_PLAYER_LIST`,
+which `host/modapi/testing.c` sets from `HOS_MODS_LIST`; else beside the settings), never writing it: a tested mod is
+granted its manifest's permissions, but of the unsafe tier only what that file grants it.
+
 ## A game with no mods
 
 [Gate 5](parity-gates.md#gate-5-nothing-started) runs with `HOS_SYSTEM_MODS_OFF=*` and starts nothing of the mod

@@ -34,6 +34,8 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) { (void)ctl, (vo
 /* (HOS_NVN_COPY_LOCK_ONCE: control memory added before the recording, its old recordings let go in this section) */
 typedef struct { uint64_t rel_lo, rel_hi, rel_born; } cmd_rec;
 static int released;
+static uint64_t held_count(void) { if (!copy_lock) abort(); return 0; }   /* (the release's ticket: read under the lock) */
+static uint64_t rx_nvn_pushed(void) { if (!copy_lock) abort(); return 0; }
 static void free_dead_copies(void) { if (!copy_lock) abort(); }
 static void release_range(uint64_t lo, uint64_t hi, uint64_t born, uint64_t after) {
     (void)born, (void)after;
@@ -65,7 +67,6 @@ static void publish(uint8_t *copy, int wait) {
     const int marked = 0;
     cmd_rec rec = {wait ? 0x10000 : 0, wait ? 0x20000 : 0, 0}, *r = &rec;
     const int waiting = r->rel_hi > r->rel_lo;
-    const uint64_t after = 0;
     /* PUBLISH */
     if (r->rel_hi > r->rel_lo) abort();   /* (the release made, the range no longer waits) */
 }

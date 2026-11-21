@@ -1510,7 +1510,8 @@ static SRWLOCK copy_lock = SRWLOCK_INIT;
 static volatile LONG64 copy_bytes;
 #define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
 typedef struct { uint64_t magic, bytes, cls; } copy_prefix;   /* (cls: its pool class) */
-/* (the recordings made so far: changed with copy_lock held, read without it by nvnCommandBufferAddControlMemory) */
+/* (the recordings made so far: written with copy_lock held, by copy_track alone, read without it by
+   nvnCommandBufferAddControlMemory: a plain increment of the lock holder's own value, stored atomically) */
 static uint64_t rec_born;
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; } dead_copy;
@@ -1632,7 +1633,8 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
     }
     rec_ent *e = &l->e[l->n++];
     e->ctl = ctl, e->copy = copy, e->marked = marked;
-    e->born = __atomic_add_fetch(&rec_born, 1, __ATOMIC_RELAXED);
+    e->born = rec_born + 1;
+    __atomic_store_n(&rec_born, e->born, __ATOMIC_RELAXED);
     ncopies++;
 }
 /* (a bucket's walk lets its copies go newest first, as the head-inserted lists did, clears their entries' copy and
@@ -1740,8 +1742,9 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     logged++;
     return swept;
 }
-/* (longshot) HOS_NVN_COPY_LOCK_ONCE=0: AddControlMemory releases the recordings made in that control memory at the
-   call, as before; read once */
+/* (longshot) HOS_NVN_COPY_LOCK_ONCE=1 (any value but 0, off, false, no or empty): AddControlMemory's release of the
+   recordings made in that control memory is put off to the command buffer's next EndRecording; unset or off it is made
+   at the call, as before. Off by default until a run in the game measures it; read once */
 static int copy_lock_once(void) {
     /* (read once, at the first AddControlMemory. Threads recording at once can come first together: each reads the
        switch, and the first answer stored is the one every thread keeps; -1 until then) */
@@ -1749,7 +1752,7 @@ static int copy_lock_once(void) {
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (on < 0) {
         int unread = -1;
-        on = env_on_or("HOS_NVN_COPY_LOCK_ONCE", 1);
+        on = env_on_or("HOS_NVN_COPY_LOCK_ONCE", 0);
         if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
     }
     return on;
@@ -1857,9 +1860,10 @@ NV(nvnCommandBufferEndRecording) {
     /* (longshot, HOS_NVN_COPY_LOCK_ONCE) the control memory added before this recording lets its old recordings go in
        this section (nvnCommandBufferAddControlMemory), before the new one goes in */
     const int waiting = r->rel_hi > r->rel_lo;
-    const uint64_t after = waiting ? rx_nvn_pushed() + held_count() : 0;   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
     if (waiting) {
+        const uint64_t held_now = held_count();   /* (first, under the lock: see release_copies) */
+        const uint64_t after = rx_nvn_pushed() + held_now;
         free_dead_copies();
         release_range(r->rel_lo, r->rel_hi, r->rel_born, after);
         r->rel_lo = r->rel_hi = 0;

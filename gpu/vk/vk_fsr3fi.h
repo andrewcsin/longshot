@@ -13,7 +13,7 @@
 //
 // FSR 3.1's interpolation has no phase input of its own (ffx_frameinterpolation.h fixes t at 0.5): AMD's passes make the
 // midpoint and only the midpoint. The passes here are AMD's with t taken from the constant block instead
-// (scripts/fsr3_shaders.py FI_PATCHES), so a set has as many made frames as the multiplier asks, each at its own place
+// (scripts/shaders.py FI_PATCHES), so a set has as many made frames as the multiplier asks, each at its own place
 // between the two game frames (1/3 and 2/3 at 3x; at Auto, each display refresh's), and the same passes keep the HUD where
 // it is (the game draws it into the same picture and has no HUD-less colour). The optical flow and the dilated inputs are
 // once a game frame; the rest once a made frame.
@@ -48,6 +48,10 @@ struct Inputs {
     /// (vk_framegen.cpp hud_source): the interpolation keeps those pixels where they are. False: the alpha is 1, and the HUD
     /// is guessed as the pixels the same in both frames
     bool hud_mask = false;
+    /// (longshot) The frame as presented, the HUD on it, when color is the picture before the HUD (vk_framegen.cpp
+    /// hud_source): AMD's HUD-less mode. The interpolation moves only the scene, and the made frame takes this frame's
+    /// pixels where they differ from color (the SDK's inpainting pass). Null: color is the presented frame itself
+    VkImageView present = VK_NULL_HANDLE;
     float max_luminance = 1.0f; // Nits for PQ; ignored for the existing SDR path.
     uint32_t width = 0, height = 0;
 
@@ -97,5 +101,10 @@ struct Inputs {
 
 /// Forgets the sequence, so the next frame is made with the reset flag set: a cut, a load, a resize.
 void reset();
+
+/// (longshot) Frame generation off or not this one (vk_framegen.cpp framegen_idle): the images let go once the GPU is done with
+/// them, and those of earlier sizes too (free_dead ran only in generate). The next generate makes them again. Every present
+/// while it is idle: nothing to do once they are gone
+void release();
 
 } // namespace mkwvk::fsr3fi

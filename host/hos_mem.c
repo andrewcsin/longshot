@@ -10,6 +10,10 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifdef TRACY_ENABLE
+#define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
+#include "hos_tracy.h"
+#endif
 static SRWLOCK lock = SRWLOCK_INIT;
 #define LOCK() AcquireSRWLockExclusive(&lock)
 #define UNLOCK() ReleaseSRWLockExclusive(&lock)
@@ -24,8 +28,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 uint64_t hos_heap_size, hos_heap_used, hos_total_memory, hos_program_size;
 static uint64_t sys_next = HOS_SYSTEM_BASE;
 
-/* Address regions are handed out top-down from HOS_SPACE_END; the heap grows up from HOS_HEAP_BASE. */
-typedef struct { uint64_t addr, size; } Range;
+/* Address regions are handed out top-down from HOS_SPACE_END; the heap grows up from HOS_HEAP_BASE. A region being freed
+   stays listed, and so taken, until its pages are discarded (freeing: hos_region_free). */
+typedef struct { uint64_t addr, size; int freeing; } Range;
 static Range *regions;
 static int nregions, capregions;
 static uint64_t region_floor = ~0ULL;   /* the lowest region (none yet: the window's end) */
@@ -59,7 +64,9 @@ uint64_t hos_region_floor(void) { return region_floor; }
 
 /* (longshot, the control bridge: host/control.c) Whether [addr, addr + size) is wholly inside memory the runtime has
    mapped for the game: the image, the system region in use (our own objects), the heap, or an address region. A read or
-   write outside it is refused, never faulted. The classes it may fall in (0 none): */
+   write outside it is refused, never faulted. A region being freed (hos_region_free) counts as mapped until its pages are
+   handed back: a bridge read there meanwhile may return zeros, or old and new bytes mixed (harmless: the guest has freed
+   it). The classes it may fall in (0 none): */
 enum { HOS_MEM_IMAGE = 1, HOS_MEM_SYSTEM, HOS_MEM_HEAP, HOS_MEM_REGION };
 int hos_mem_region(uint64_t addr, uint64_t size) {
     uint64_t end;
@@ -129,6 +136,7 @@ uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
         memmove(&regions[at + 1], &regions[at], (nregions - at) * sizeof(Range));
         regions[at].addr = found;
         regions[at].size = size;
+        regions[at].freeing = 0;   /* (the slot still holds the entry moved up from it, which may be being freed) */
         nregions++;
         if (found < region_floor && found >= HOS_HEAP_BASE) region_floor = found;   /* (not the holes below) */
     }
@@ -151,6 +159,20 @@ static void discard_pages(uint64_t addr, uint64_t size) {
     static int keep = -1;
     if (keep < 0) keep = env_on("HOS_KEEP_FREED_PAGES");
     if (hi <= lo || keep) return;
+#if !defined(__EMSCRIPTEN__)
+    /* (pages the Vulkan back end imported stay where they are, zeroed, on every system. Linux: a hole punched under a
+       dma-buf import would leave the GPU on the old pages and the game on new ones. Windows: the same for a host-pointer
+       import, whose driver holds the physical pages: DiscardVirtualMemory or MEM_RESET lets the system take them from the
+       game's mapping and give it fresh ones at its next touch, and the GPU would go on reading and writing the old ones.
+       Before, Windows discarded them with no look at the imports. Zeroed and marked written (hos_guest_fill): the
+       renderer's mirror, captures and write-back shadow of these pages are the old bytes until it is told, and a later
+       write-back could put them back over the zeros. As FreeMemoryPages below) */
+    extern int rx_guest_imported(uint64_t lo, uint64_t hi);
+    if (rx_guest_imported(lo, hi)) {
+        hos_guest_fill(lo, 0, hi - lo);
+        return;
+    }
+#endif
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
     extern int hos_large_pages;   /* (hos_main.c: large pages cannot be discarded) */
     if (hos_large_pages) return;
@@ -165,11 +187,7 @@ static void discard_pages(uint64_t addr, uint64_t size) {
         VirtualAlloc(GP(lo), (SIZE_T)(hi - lo), MEM_RESET, PAGE_READWRITE);
 #elif !defined(__EMSCRIPTEN__)
     extern int hos_posix_guest_discard(void *p, size_t n);   /* (hos_main.c: MADV_REMOVE on the memfd window) */
-    extern int rx_guest_imported(uint64_t lo, uint64_t hi);
-    /* (pages a dma-buf import holds stay where they are, zeroed: a hole punched under one would leave the GPU on
-       the old pages and the game on new ones) */
-    if (rx_guest_imported(lo, hi)) memset(GP(lo), 0, (size_t)(hi - lo));
-    else hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
+    hos_posix_guest_discard(GP(lo), (size_t)(hi - lo));
 #endif
 }
 
@@ -183,21 +201,56 @@ int hos_regions(uint64_t (*out)[2], int cap) {
     return n;
 }
 
+/* nn::os::FreeAddressRegion's work. The discard hands the pages back to the system, milliseconds for a large region: the
+   thread gives its virtual core up for it, as for a file read, so the threads that share the core (on the console, often
+   of a higher priority than the game's resource memory thread that frees) are not held up for all of it. The region stays
+   listed until its pages are discarded, marked as being freed, so that no hos_region_alloc meanwhile is handed pages the
+   discard would wipe. A second free of the address meanwhile (the guest freeing it twice) finds it marked and does
+   nothing: were it to unlist the region, the address could be handed out again while the first discard still runs, and
+   the first free would then unlist the new region. The region leaves the list before the thread waits for its core
+   again. The renderer's question in discard_pages (rx_guest_imported) gives a core up and takes one back on its own;
+   here the thread holds none by then, so its hos_vcore_away answers 0 (this away has cleared any escape) and only the
+   hos_vcore_back below takes a core back: once for each region freed, as before this function gave its core up */
 void hos_region_free(uint64_t addr) {
-    uint64_t freed = 0, freed_size = 0;
+    uint64_t size = 0;
+    int found = 0;
     LOCK();
     for (int i = 0; i < nregions; i++) {
-        if (regions[i].addr == addr) {
+        if (regions[i].addr == addr && !regions[i].freeing) {
+            regions[i].freeing = 1;
             pages_mark_used_locked(regions[i].addr, regions[i].size);
-            freed = regions[i].addr;
-            freed_size = regions[i].size;
+            size = regions[i].size;
+            found = 1;
+            break;
+        }
+    }
+    UNLOCK();
+    if (!found) return;
+    const int away = hos_vcore_away();
+    discard_pages(addr, size);   /* (nothing for a region of no size) */
+    LOCK();
+    for (int i = 0; i < nregions; i++) {
+        if (regions[i].addr == addr && regions[i].freeing) {
             memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Range));
             nregions--;
             break;
         }
     }
     UNLOCK();
-    if (freed_size) discard_pages(freed, freed_size);
+    if (away) hos_vcore_back();
+}
+
+/* (hookshot) whether [addr, addr + n) is guest memory the game was given: the image, the heap so far, or one address region
+   (host/cheats.c checks its reads and writes with it) */
+int hos_mem_mapped(uint64_t addr, uint64_t n) {
+    if (addr + n < addr) return 0;
+    if (addr >= hos_image_base && addr + n <= hos_image_end) return 1;
+    if (addr >= HOS_HEAP_BASE && addr + n <= HOS_HEAP_BASE + hos_heap_size) return 1;
+    int ok = 0;
+    LOCK();
+    for (int i = 0; i < nregions && !ok; i++) ok = addr >= regions[i].addr && addr + n <= regions[i].addr + regions[i].size;
+    UNLOCK();
+    return ok;
 }
 
 /* ---- nn::os memory -------------------------------------------------------------------------------------- */
@@ -425,9 +478,11 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
     if (ARG(0) + ARG(1) > (1ULL << 32)) {   /* (mkw-recomp: the pair of AllocateMemoryPages' commit above) */
         const uint64_t lo = (ARG(0) + 0xFFF) & ~0xFFFULL, hi = (ARG(0) + ARG(1)) & ~0xFFFULL;
         /* (pages the Vulkan back end imported, as part of a pool's 16 MB chunk, stay committed and are zeroed: the GPU
-           still maps them, and decommitted pages under an import faulted the device. Read as zero, as freed pages) */
+           still maps them, and decommitted pages under an import faulted the device. Read as zero, as freed pages.
+           Zeroed and marked written (hos_guest_fill): the renderer's mirror, captures and write-back shadow of them
+           are the old bytes until it is told, and a later write-back could put those back over the zeros) */
         extern int rx_guest_imported(uint64_t lo, uint64_t hi);
-        if (hi > lo && rx_guest_imported(lo, hi)) memset(GP(lo), 0, (size_t)(hi - lo));
+        if (hi > lo && rx_guest_imported(lo, hi)) hos_guest_fill(lo, 0, hi - lo);
 #if defined(_WIN32)
         else if (hi > lo) VirtualFree(GP(lo), (SIZE_T)(hi - lo), MEM_DECOMMIT);
 #else

@@ -30,14 +30,15 @@ static void check(int got, int want, const char *what) {
     if (got != want) { printf("FAIL: %s: %d, wanted %d\n", what, got, want); fails++; }
 }
 int main(void) {
-    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 0, 0), 1, "nothing reserved, no event, elsewhere: dropped");
-    check(oot_teleport_dropped("Market_Adult", "HyruleField_Adult", "Market_Adult", 0, 0, 0), 0, "reserved: under way");
-    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 1, 0, 0), 0, "an event playing: under way");
-    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 1, 0), 0, "the map loading: under way");
-    check(oot_teleport_dropped("", "Market_Adult", "Market_Adult", 0, 0, 0), 0, "arrived");
-    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 0, 1), 0, "sent again already: not a third time");
-    check(oot_teleport_dropped("", "HyruleField_Adult", NULL, 0, 0, 0), 0, "nothing was sent");
-    check(oot_teleport_dropped("", "", "Market_Adult", 0, 0, 0), 1, "no map read: still not there");
+    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 0, 0, 0), 1, "nothing reserved, no event, elsewhere: dropped");
+    check(oot_teleport_dropped("Market_Adult", "HyruleField_Adult", "Market_Adult", 0, 0, 0, 0), 0, "reserved: under way");
+    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 1, 0, 0, 0), 0, "an event playing: under way");
+    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 1, 0, 0), 0, "the map loading: under way");
+    check(oot_teleport_dropped("", "Market_Adult", "Market_Adult", 0, 0, 0, 0), 0, "arrived");
+    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 0, 0, 1), 0, "sent again already: not a third time");
+    check(oot_teleport_dropped("", "HyruleField_Adult", NULL, 0, 0, 0, 0), 0, "nothing was sent");
+    check(oot_teleport_dropped("", "", "Market_Adult", 0, 0, 0, 0), 1, "no map read: still not there");
+    check(oot_teleport_dropped("", "HyruleField_Adult", "Market_Adult", 0, 0, 1, 0), 0, "the game took it (answered other than 0): only slow, not dropped");
     if (!fails) printf("OK: a dropped teleport is sent once more; one under way or arrived is left alone\n");
     return fails != 0;
 }

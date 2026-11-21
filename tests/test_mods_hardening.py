@@ -11,6 +11,9 @@ compiler links it (a use of freed memory then stops the run, where without it th
   mods/<owner>/<name>/, is the one that loads, whatever else claims the id (a folder directly in mods/, a package); with
   none there, copies in two places (two folders, or a folder and a package) load neither, and the row says why; versions
   of one mod as packages are still the resolver's to pick from (the newest);
+- an export's code that runs after its call has returned (a getter of its answer, the own then of the promise it
+  answers with, a getter of the error it threw) runs under a deadline: an endless one is interrupted, and the caller's
+  call rejects, where the game hung for good;
 
     python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
 """
@@ -162,7 +165,67 @@ def check_one_id_two_copies(exe, tmp, c):
     c.eq("one id: two versions as packages, the newest loads", got, ["package"])
 
 
-CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies)
+LOOPS_LIB = r"""
+export function getter() { return { get x() { for (;;) {} } }; }
+export function thrown() {
+  const e = new Error("no");
+  Object.defineProperty(e, "name", { get() { for (;;) {} } });
+  throw e;
+}
+export function then() {
+  const p = new Promise(() => {});
+  p.then = function () { for (;;) {} };
+  return p;
+}
+"""
+
+LOOPS_APP = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { getter, thrown, then } from "mod:local/loops";
+let once = false;
+update.on(async () => {
+  if (once) return;
+  once = true;
+  for (const [name, call] of [["getter", getter], ["thrown", thrown], ["then", then]]) {
+    call().then(() => log.info(name + " answered"), (e) => log.info(name + " " + e.name));
+  }
+  log.info("called");
+});
+"""
+
+
+def check_export_deadlines(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    cache.mkdir(parents=True)
+    lib = mods / "local" / "loops"
+    lib.mkdir(parents=True)
+    (lib / "mod.json").write_text('{"id": "local/loops", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", '
+                                  '"entry": "main.js", "permissions": [], "exports": ["getter", "thrown", "then"]}',
+                                  encoding="utf-8")
+    (lib / "main.js").write_text(LOOPS_LIB, encoding="utf-8")
+    app = mods / "local" / "app"
+    app.mkdir(parents=True)
+    (app / "mod.json").write_text('{"id": "local/app", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", '
+                                  '"entry": "main.js", "permissions": ["state.read"], "dependencies": ["local/loops >= 1.0.0"]}',
+                                  encoding="utf-8")
+    (app / "main.js").write_text(LOOPS_APP, encoding="utf-8")
+    cmds = ["found %s local/app 0" % app, "found %s local/loops 0" % lib, 'listed local/app 1 - ["state.read"]',
+            "listed local/loops 1 - -", "resolve %s" % cache, "start", "frames 8"]
+    try:
+        lines = drive(exe, cmds, timeout=60)
+    except subprocess.TimeoutExpired:
+        c.true("exports: the callee's code after its call has a deadline (the game hung)", False)
+        return
+    got = modrt.mod_lines(lines, "local/app")
+    text = "\n".join(lines)
+    c.true("exports: the caller went on", "called" in got, text)
+    c.true("exports: an endless getter of the answer is interrupted, the call rejects", "getter ModCallError" in got, text)
+    c.true("exports: an endless getter of the error thrown is interrupted, the call rejects",
+           any(l.startswith("thrown ") for l in got), text)
+
+
+CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies, check_export_deadlines)
 
 
 def main():

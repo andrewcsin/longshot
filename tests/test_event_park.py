@@ -35,6 +35,12 @@ cores are left out (hos_vcore_away counts the sleeps). Each part runs in a proce
   exits): it stays while the wait fails (its zero-time take of the alert fails too) and ends once the wait answers
   again. A wait that answers so from the start leaves the park off.
 - a failing alert (NtAlertThreadByThreadId answers an error and sends none): an untimed and a timed sleep end at the wake.
+- a wait that fails for good once the park is on (NtWaitForAlertByThreadId answers STATUS_NOT_IMPLEMENTED from then
+  on): a timed event wait its signal has woken with a real alert, and one whose wake holds that alert until its deadline
+  has passed, end and see the signal; the alert may stay pending for the thread only where hos_park_settle says one is
+  (the job barriers then sleep instead of their WaitOnAddress: tests/test_oot_barrier.py; asked with the real wait on the
+  thread). From then on the park's wakes send no alert: a blocked sleep ends at its wake without one, a timed sleep at
+  its deadline.
 - HOS_CV_PARK=1: no alert is left for a thread by a wake of one of its park sleeps (asked before and after every sleep:
   a wait for an alert that returns at once). Windows' WaitOnAddress returns at the first alert its thread gets, its
   wait block still on the address's list, and the next wake of that address reads the block where the thread's stack
@@ -128,9 +134,12 @@ static void park_pause(void) { InterlockedIncrement(&park_pauses); _mm_pause(); 
 @PARK@
 #undef GetProcAddress
 #undef _mm_pause
+/* (83cfbbd7's park has no hos_park_settle: every thread is taken to have no park alert pending, as it says) */
+static int hos_park_settle(void) { return 1; }
 /* (an alert still pending for this thread: a wake of one of its earlier park sleeps sent it after the sleep had gone on.
    Windows' next wait for an alert on the thread, a WaitOnAddress, takes it for its own. Asked with ntdll's own wait,
-   also where the fixture breaks the park's) */
+   also where the fixture breaks the park's; not on a thread hos_park_settle says still has one: its job barriers do not
+   wait then) */
 static ParkWaitFn real_wait;
 static volatile LONG alerts_left;
 static void alert_left(void) {
@@ -142,9 +151,9 @@ static volatile LONG first_spun = -1;   /* (the spun of the first sleep since it
 static int probed_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
     LONG none = -1;
     __atomic_compare_exchange_n(&first_spun, &none, spun, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    alert_left();
+    if (hos_park_settle()) alert_left();
     const int r = hos_park_sleep(cv, lk, ms, spun);
-    alert_left();
+    if (hos_park_settle()) alert_left();
     return r;
 }
 #define hos_park_sleep probed_park_sleep
@@ -675,6 +684,84 @@ static void test_fault_alert(void) {
     }
     printf("a failing alert: an untimed and a timed sleep ended at their wake\n");
 }
+/* a wait that fails for good once the park is on: a timed event wait its signal has woken (late: its wake holds the alert
+   until its deadline has passed) ends and sees the signal; its wake's alert stays pending for its thread only where
+   hos_park_settle says so. Then the park sends no more alerts: a blocked sleep ends at its wake without one, and a timed
+   one at its deadline */
+static Obj *lo;
+static volatile LONG lasting_out, lasting_got = -1, lasting_settled = -1, lasting_pending = -1;
+static DWORD WINAPI lasting_waiter(void *a) {
+    const int got = event_wait(lo, (int64_t)(intptr_t)a * 1000000, 0);
+    /* (the thread's next wait for an alert, its job barrier's WaitOnAddress, waits only when hos_park_settle says no
+       park alert is pending for it: one pending then, asked with ntdll's own wait, would be that wait's) */
+    const int settled = hos_park_settle();
+    LARGE_INTEGER now;
+    now.QuadPart = 0;
+    const int pending = real_wait((void *)&lasting_pending, &now) == 0x101 /* STATUS_ALERTED */;
+    __atomic_store_n(&lasting_got, got, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&lasting_settled, settled, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&lasting_pending, pending, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&lasting_out, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+static DWORD WINAPI lasting_signal(void *a) { (void)a; event_signal(lo); return 0; }
+static void test_lasting(int late) {
+    CHECK(parked() && real_wait);
+    park_wait = flaky_wait;
+    __atomic_store_n(&wait_broken, 1, __ATOMIC_SEQ_CST);   /* (for good: it does not answer again in this run) */
+    lo = fresh_obj();
+    lo->autoclear = 1;
+    HANDLE h[2];
+    h[0] = start(lasting_waiter, (void *)(intptr_t)(late ? 200 : 5000));
+    wait_blocked(&lo->cv, 1);
+    const LONG a0 = __atomic_load_n(&alerts, __ATOMIC_SEQ_CST);
+    if (late) {
+        gate_held = CreateEventA(NULL, FALSE, FALSE, NULL);
+        gate_go = CreateEventA(NULL, FALSE, FALSE, NULL);
+        CHECK(gate_held && gate_go);
+        __atomic_store_n(&gate_on, 1, __ATOMIC_SEQ_CST);
+    }
+    const int64_t t0 = hos_now_ns();
+    h[1] = start(lasting_signal, NULL);
+    if (late) {   /* (its wake has it off the list, the alert held, until its 200 ms deadline has passed) */
+        CHECK(WaitForSingleObject(gate_held, 5000) == WAIT_OBJECT_0);
+        Sleep(400);
+        SetEvent(gate_go);
+    }
+    wait_for(&lasting_out, 1, late ? "a timed wait woken past its deadline, its wait failing for good, ended"
+                                   : "a woken timed wait whose wait fails for good ended");
+    const int64_t took = hos_now_ns() - t0;
+    join(h, 2, 5000);
+    CHECK(__atomic_load_n(&alerts, __ATOMIC_SEQ_CST) == a0 + 1);   /* (its wake sent it ntdll's own alert) */
+    if (lasting_got != 1)
+        FAIL("a woken timed wait whose wait fails for good did not see its event's signal (it returned %ld)", (long)lasting_got);
+    if (lasting_settled && lasting_pending)
+        FAIL("a woken timed wait whose wait fails for good left its wake's alert pending for its thread while "
+             "hos_park_settle says none is: the thread's job barrier then waits (WaitOnAddress) and gets it");
+    /* (the park sends no more alerts: its sleeps still end at their wake, and at their deadline) */
+    norder = 0;
+    HANDLE s = start(fifo_sleeper, (void *)(intptr_t)1);
+    wait_blocked(&pcv, 1);
+    const LONG a1 = __atomic_load_n(&alerts, __ATOMIC_SEQ_CST);
+    hos_park_wake(&pcv, 0);
+    wait_for(&norder, 1, "a blocked sleep ends at its wake once the park's wait has failed for good");
+    join(&s, 1, 5000);
+    if (__atomic_load_n(&alerts, __ATOMIC_SEQ_CST) != a1)
+        FAIL("the park still sends alerts after a woken sleep could not take its own: each is left for its thread");
+    AcquireSRWLockExclusive(&plk);
+    const int64_t t1 = hos_now_ns();
+    SetLastError(0);
+    const int r = hos_park_sleep(&pcv, &plk, 30, 1);
+    const int64_t timed_out = hos_now_ns() - t1;
+    ReleaseSRWLockExclusive(&plk);
+    CHECK(!r && GetLastError() == ERROR_TIMEOUT);
+    CHECK(timed_out >= 29000000 && timed_out < 2000000000);
+    CHECK(pcv.Ptr == NULL);
+    printf("a wait failing for good: a %s timed wait ended %.0f ms after its signal and saw it; hos_park_settle says "
+           "%s, an alert %s pending; then a wake sent no alert and its sleep ended, a 30 ms sleep timed out\n",
+           late ? "woken past its deadline," : "woken", took / 1e6, lasting_settled ? "none is left" : "one is left",
+           lasting_pending ? "was" : "was not");
+}
 
 static const char *mode;
 static DWORD WINAPI run(void *a) {
@@ -703,6 +790,8 @@ static DWORD WINAPI run(void *a) {
     else if (!strcmp(mode, "own")) test_own();
     else if (!strcmp(mode, "fault_wait")) test_fault_wait();
     else if (!strcmp(mode, "fault_alert")) test_fault_alert();
+    else if (!strcmp(mode, "lasting")) test_lasting(0);
+    else if (!strcmp(mode, "lasting_late")) test_lasting(1);
     else FAIL("no mode %s", mode);
     if (alerts_left) FAIL("%ld alerts were left for a thread by a wake of an earlier park sleep", (long)alerts_left);
     return 0;
@@ -768,6 +857,9 @@ CASES = (("unset (Windows' condition variable)", {}, CV),
          ("own alert, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "own"}, PARK),
          ("failing wait, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "fault_wait"}, PARK),
          ("failing alert, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "fault_alert"}, PARK),
+         ("a wait failing for good, a woken timed wait, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "lasting"}, PARK),
+         ("a wait failing for good, a timed wait woken past its deadline, HOS_CV_PARK=1",
+          {"HOS_CV_PARK": "1", "T_MODE": "lasting_late"}, PARK),
          ("a wait that does not answer, HOS_CV_PARK=1", {"HOS_CV_PARK": "1", "T_MODE": "probe"}, CV))
 
 
@@ -830,7 +922,7 @@ def main():
           "a timed semaphore acquire and a timed queue peek end at their deadline or take what races them, either way; "
           "a first sleep after the caller's spin blocks without a pause; the spin budget is read once; the park is set "
           "up once by simultaneous first callers; a sleep ends only at its own wake's alert, and with a failing wait or "
-          "alert; the controls fail")
+          "alert, also one failing for good (its alert then left only where hos_park_settle says so); the controls fail")
 
 
 if __name__ == "__main__":

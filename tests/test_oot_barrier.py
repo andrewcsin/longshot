@@ -5,7 +5,9 @@ is a wait that ends when a polled mask word moves, and the thread that ORs into 
 The fixture is the real glue (oot_barrier.c, which includes the real header) over a stub hos.h with a 64 KB guest arena,
 real threads and the OS's own wait (WaitOnAddress on Windows, a futex elsewhere), run in two ways:
   - on (unset: the default; 1, yes): a word that moved since the pass looked, or masks already full, end the call at once with
-    the virtual core kept; a wait with no move lasts its timeout (the glue's 1 ms, the primitive's 50 ms) and gives the core
+    the virtual core kept; on a thread that still has a park wake's alert pending (HOS_CV_PARK=1: hos_park_settle says so)
+    the call answers 0 (the game's sleep) without a wait, which would take that alert for its own wake, and keeps the core;
+    a wait with no move lasts its timeout (the glue's 1 ms, the primitive's 50 ms) and gives the core
     up once and takes it back once; a waiter asleep in the OS's wait is woken by the wake after an OR (one word, and the
     second of two words), not by a wake for another job of its slot or by a wake with no move; a move and its wake put
     just before the arming, or just after the look and before the wait, end the wait at once (no lost wake-up); four
@@ -71,6 +73,7 @@ int hos_vcore_away(void);
 void hos_vcore_back(void);
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))
+int hos_park_settle(void);   /* (host/hos_thread.c: 0 while a park wake's alert is still pending for this thread) */
 static inline int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B) */
 #endif
 """
@@ -126,6 +129,8 @@ void hos_log(const char *fmt, ...) {
 }
 int hos_vcore_away(void) { __atomic_add_fetch(&aways, 1, __ATOMIC_SEQ_CST); return 1; }
 void hos_vcore_back(void) { __atomic_add_fetch(&backs, 1, __ATOMIC_SEQ_CST); }
+static volatile int park_owes;   /* (hos_park_settle's answer: 0 while set) */
+int hos_park_settle(void) { return !park_owes; }
 
 typedef struct Tramp { void (*fn)(void *); void *arg; } Tramp;
 #ifdef _WIN32
@@ -206,6 +211,19 @@ static void at_once(void) {
     *word(P1, OFF) = 0xf;
     CHECK(hos_oot_barrier_wait(P1, OFF, 0xf, OFF2, 0xf, 0xf) == 1);
     CHECK(aways == a0 && barrier_how[OOT_BARRIER_AT_ONCE] == n0 + 3);
+}
+
+/* a thread that still has a park wake's alert pending (HOS_CV_PARK=1, hos_park_settle says so): the game's sleep runs (0),
+   no core given up, no wait (WaitOnAddress would take the alert for its own wake) */
+static void owed(void) {
+    *word(P1, OFF) = 1;
+    const long a0 = aways;
+    const long long n = barrier_how[0] + barrier_how[1] + barrier_how[2];
+    park_owes = 1;
+    const int r = hos_oot_barrier_wait(P1, OFF, 1, OFF, 1, 0xf);
+    park_owes = 0;
+    CHECK(r == 0);
+    CHECK(aways == a0 && barrier_how[0] + barrier_how[1] + barrier_how[2] == n && barrier.waiters == 0);
 }
 
 /* no move: the glue's wait lasts its 1 ms and gives the core up once; the primitive's own timeout is kept */
@@ -363,6 +381,7 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(argv[1], "on"));
     CHECK(hos_oot_barrier_on() == 1);
     at_once();
+    owed();
     timeouts();
     wake_on_move(0);
     wake_on_move(1);

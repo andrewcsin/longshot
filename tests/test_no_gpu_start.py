@@ -11,11 +11,11 @@ window:
 - What the PC says of its graphics driver when no device is listed (gpu/vk/compat/longshot_no_gpu.h, on made-up /sys and
   /proc trees): an NVIDIA card with NVIDIA's driver not loaded on a real-time kernel, not loaded on another kernel, loaded
   with no Vulkan device, and anything else not known; the cards' PCI ids in the line.
-- The crash window (host/hos_crash_dialog.h) takes that line and names the cause: a standard kernel for the real-time one,
-  a restart or a new install of NVIDIA's driver for the others, "found no graphics card" when nothing more is known. A
+- The crash window (host/hos_crash_dialog.h) takes the line emitted by pick_device and suggests troubleshooting for the
+  observations, or "found no graphics card" when nothing more is known. A
   log without the line keeps the Vulkan 1.3 message.
 
-    python -I -B tests/test_no_gpu_start.py --cxx clang++
+    python -I -B tests/test_no_gpu_start.py --cc clang --cxx clang++
 """
 import argparse
 import os
@@ -28,7 +28,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 NO_GPU_H = ROOT / "gpu" / "vk" / "compat" / "longshot_no_gpu.h"
@@ -64,6 +64,8 @@ static void hos_pointer_size(Pointer *p, int *w, int *h) { (void)p; *w = 1280, *
 static int vk_window;
 static HANDLE renderer_up;
 static volatile int renderer;
+static int cancelled;
+static int rx_start_failure_claim(void) { return !cancelled; }
 static void *hwnd;
 __attribute__((unused)) static void *use[] = {(void *)hos_log_flush, (void *)ExitProcess, (void *)rx_resize, (void *)hos_pointer_size,
                                              &vk_window, &pointer};
@@ -76,6 +78,7 @@ int main(int argc, char **argv) {
     (void)argc;
     const int windows = !strcmp(argv[1], "windows");
     rx_ok = !strcmp(argv[2], "ok");
+    cancelled = !strcmp(argv[2], "cancelled");
     exit_code = -1;
     if (!setjmp(ended)) {
         if (windows) windows_start();
@@ -87,19 +90,39 @@ int main(int argc, char **argv) {
 }
 """
 
-# (what the PC says, then the crash window's verdict, cause and message on a log of the given lines)
-PROBE = r"""
+# (pick_device itself, with Vulkan and menu stand-ins; its log goes to the crash window)
+PICK = r"""
 #include "longshot_no_gpu.h"
-#include <stdio.h>
-int main(int argc, char **argv) {
-    (void)argc;
-    LongshotNoGpu g;
-    longshot_no_gpu_probe(argv[1], &g);
-    char line[512];
-    longshot_no_gpu_line(line, sizeof line, &g);
-    printf("%s|%s\n", longshot_no_gpu_key(g.cause), line);
-    return 0;
+#include <cstdint>
+#include <cstdlib>
+#include <cstdarg>
+#include <string>
+#include <vector>
+using VkPhysicalDevice = int;
+struct VkPhysicalDeviceProperties { char deviceName[256]; uint32_t apiVersion, driverVersion, vendorID, deviceID; int deviceType; };
+struct Device { int instance, physical, memory; VkPhysicalDeviceProperties props; } dev;
+struct Card { uint32_t vendor, device; };
+static std::vector<std::string> gpu_device_names;
+static std::vector<Card> gpu_device_cards;
+static struct { int gpu_device; } opts;
+namespace gpu_choice { static int menu_device(int, int) { return -1; } }
+#define VK_API_VERSION_MAJOR(v) ((v) >> 22)
+#define VK_API_VERSION_MINOR(v) (((v) >> 12) & 1023)
+#define VK_API_VERSION_1_3 ((1u << 22) | (3u << 12))
+#define VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU 2
+#define VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU 1
+static void menu_init() {}
+static void menu_set_gpu_count(int) {}
+static void vkEnumeratePhysicalDevices(int, uint32_t *n, VkPhysicalDevice *) { *n = 0; }
+static void vkGetPhysicalDeviceProperties(int, VkPhysicalDeviceProperties *) {}
+static void vkGetPhysicalDeviceMemoryProperties(int, int *) {}
+static void logf(const char *format, ...) {
+    va_list a; va_start(a, format); vprintf(format, a); va_end(a); putchar('\n');
 }
+static const char *fixture_root;
+#define longshot_no_gpu_probe(root, g) longshot_no_gpu_probe(fixture_root, g)
+#include "pick_device.inc"
+int main(int argc, char **argv) { (void)argc; fixture_root = argv[1]; return pick_device() ? 1 : 0; }
 """
 DIALOG = r"""
 #include "hos_crash_dialog.h"
@@ -148,12 +171,14 @@ PCS = {
     "not-rt": ({**RTX_5060, "sys/kernel/realtime": "0\n"}, "nvidia-unloaded"),
     "loaded": ({**RTX_5060, "sys/kernel/realtime": "1\n", "sys/module/nvidia/": ""}, "nvidia-vulkan"),
     "amd": ({**card("0000:03:00.0", "0x1002", "0x744c", "0x030000"), "sys/kernel/realtime": "1\n"}, "unknown"),
+    "hybrid": ({**RTX_5060, **card("0000:03:00.0", "0x1002", "0x744c", "0x030000"),
+                "sys/kernel/realtime": "1\n"}, "unknown"),
     "empty": ({}, "unknown"),
 }
 MESSAGES = {   # (what the window must say for each cause, and what it must not)
     "nvidia-rt": (("real-time", "standard kernel"), "Update your graphics driver"),
-    "nvidia-unloaded": (("NVIDIA's driver isn't loaded", "Restart your PC"), "real-time"),
-    "nvidia-vulkan": (("NVIDIA's driver is loaded", "Vulkan"), "real-time"),
+    "nvidia-unloaded": (("NVIDIA's kernel module isn't loaded", "Restart your PC"), "real-time"),
+    "nvidia-vulkan": (("NVIDIA's kernel module is loaded", "Vulkan"), "real-time"),
     "unknown": (("found no graphics card",), "real-time"),
 }
 
@@ -166,9 +191,9 @@ def run(exe, *args):
     return r.stdout
 
 
-def compile_c(cxx, source, exe, *includes):
+def compile_c(cc, source, exe, *includes):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    r = subprocess.run([cxx, "-x", "c", "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Werror",
+    r = subprocess.run([cc, "-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Werror",
                         *("-I" + str(i) for i in includes), str(source), "-o", str(exe)],
                        capture_output=True, text=True, timeout=120, creationflags=flags)
     if r.returncode:
@@ -197,34 +222,43 @@ def check_display(cxx, tmp):
         head = run(exe, system, "ok").splitlines()[0]
         if not head.startswith("exit=-1 ") or "signalled=1" not in head or "renderer=1" not in head:
             raise SystemExit("FAIL: %s: a renderer that started did not go on: %s" % (system, head))
+    head = run(exe, "linux", "cancelled").splitlines()[0]
+    if not head.startswith("exit=-1 flushed=0 clean=0 signalled=0 renderer=0 "):
+        raise SystemExit("FAIL: cancelled startup reported a failure: " + head)
     print("PASS: the renderer's failure ends the game at once, on Linux and Windows; a renderer that starts goes on")
     return lines
 
 
-def check_probe_and_window(cxx, tmp, display_lines):
+def check_probe_and_window(cc, cxx, tmp, display_lines):
     if not NO_GPU_H.is_file():
         raise SystemExit("FAIL: nothing asks the PC why Vulkan listed no GPU (%s missing): the window after a start where "
                          "NVIDIA's driver is not loaded (a real-time kernel) can only say to update the graphics driver"
                          % NO_GPU_H.relative_to(ROOT).as_posix())
     suffix = ".exe" if os.name == "nt" else ""
-    (tmp / "probe.c").write_text(PROBE, encoding="utf-8")
     (tmp / "dialog.c").write_text(DIALOG, encoding="utf-8")
     probe, dialog = tmp / ("probe" + suffix), tmp / ("dialog" + suffix)
-    compile_c(cxx, tmp / "probe.c", probe, NO_GPU_H.parent)
-    compile_c(cxx, tmp / "dialog.c", dialog, ROOT / "host")
+    main_src = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    (tmp / "pick_device.inc").write_text(block(main_src, "bool pick_device() {") + "\n", encoding="utf-8")
+    (tmp / "pick.cpp").write_text(PICK, encoding="utf-8")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    result = subprocess.run([cxx, "-std=c++17", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(NO_GPU_H.parent),
+                             str(tmp / "pick.cpp"), "-o", str(probe)], capture_output=True, text=True,
+                            timeout=120, creationflags=flags)
+    if result.returncode:
+        raise SystemExit("FAIL: pick_device does not compile:\n" + result.stdout + result.stderr)
+    compile_c(cc, tmp / "dialog.c", dialog, ROOT / "host")
     for name, (files, want) in PCS.items():
         root = tmp / ("pc-" + name)
         root.mkdir()
         write(root, files)
-        key, line = run(probe, root).strip().split("|", 1)
-        if key != want:
-            raise SystemExit("FAIL: %s: the cause is %s, not %s (%s)" % (name, key, want, line))
-        if not line.startswith("no Vulkan device (cause %s)" % want):
+        output = run(probe, root).splitlines()
+        line = next((s for s in output if s.startswith("vk: no Vulkan device (cause ")), "")
+        if not line.startswith("vk: no Vulkan device (cause %s)" % want):
             raise SystemExit("FAIL: %s: the line does not start with its cause: %r" % (name, line))
         cards = "1002:744c" if name == "amd" else "10de:2d05" if files else ""
         if cards not in line or "10de:22eb" in line or "8086:7ae0" in line:
             raise SystemExit("FAIL: %s: the graphics cards in the line are wrong: %r" % (name, line))
-        log = HEAD + ["[hos host] vk: " + line, "[hos host] vk: no Vulkan 1.3 GPU", "[hos host] vk: pick_device failed",
+        log = HEAD + ["[hos host] " + s for s in output] + ["[hos host] vk: pick_device failed",
                       "[hos host] rx: mkwvk_init returned NULL: nothing is drawn"] + display_lines[:1]
         out = run(dialog, *log)
         if not out.startswith("vulkan=1 failed=1 verdict=%d" % START_SHOWN):
@@ -246,15 +280,25 @@ def check_probe_and_window(cxx, tmp, display_lines):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default=os.environ.get("CXX", "clang++"))
+    parser.add_argument("--cc", default=os.environ.get("CC", "clang"))
+    parser.add_argument("--cxx", default=os.environ.get("CXX", ""))
     args = parser.parse_args()
-    cxx = shutil.which(args.cxx)
+    cxx = (shutil.which(args.cxx) if args.cxx else
+           next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None))
+    cc = shutil.which(args.cc)
+    if not cc:
+        raise SystemExit("C compiler not found: " + args.cc)
     if not cxx:
-        raise SystemExit("C compiler not found: " + args.cxx)
-    with tempfile.TemporaryDirectory(prefix="longshot-no-gpu-") as folder:
+        raise SystemExit("C++ compiler not found" + (": " + args.cxx if args.cxx else "; use --cxx to specify one"))
+    # The synthetic sysfs reader uses narrow paths on Windows. Public is normally ASCII and writable even when
+    # the user's temporary directory contains characters outside the active code page.
+    temp_root = os.environ.get("PUBLIC") if os.name == "nt" else None
+    if os.name == "nt" and (not temp_root or not temp_root.isascii()):
+        raise SystemExit("An ASCII-only PUBLIC directory is needed for the Windows probe fixture")
+    with tempfile.TemporaryDirectory(prefix="longshot-no-gpu-", dir=temp_root) as folder:
         tmp = Path(folder)
-        lines = check_display(cxx, tmp)
-        check_probe_and_window(cxx, tmp, lines)
+        lines = check_display(cc, tmp)
+        check_probe_and_window(cc, cxx, tmp, lines)
     return 0
 
 

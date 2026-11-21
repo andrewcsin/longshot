@@ -494,17 +494,19 @@ static inline const char *hos_crash_cause_text(int cause) {
         return "Vulkan didn't start on your graphics card. Update your graphics driver: Longshot needs a graphics card and "
                "driver with Vulkan 1.3.";
     case HOS_CAUSE_NO_GPU:
-        return "Vulkan found no graphics card: no graphics driver with Vulkan is installed or loaded. Install or update your "
-               "graphics driver and restart your PC: Longshot needs a graphics card and driver with Vulkan 1.3.";
+        return "Vulkan found no graphics card. Check that a Vulkan driver is installed and loaded, and that Vulkan loader "
+               "filters are not hiding your card. Install or update your graphics driver and restart your PC: Longshot needs "
+               "a graphics card and driver with Vulkan 1.3.";
     case HOS_CAUSE_NVIDIA_RT:
-        return "NVIDIA's driver isn't loaded: this Linux kernel is a real-time one (PREEMPT_RT), which NVIDIA's driver doesn't "
-               "run on. Start your PC with a standard kernel, then Longshot again.";
+        return "NVIDIA's kernel module isn't loaded and this is a real-time kernel (PREEMPT_RT). A driver compatibility or "
+               "loading issue is possible. Check your NVIDIA driver and kernel module logs, and try a supported driver or a "
+               "standard kernel. Also check that a Vulkan driver is installed and loaded.";
     case HOS_CAUSE_NVIDIA_UNLOADED:
-        return "NVIDIA's driver isn't loaded for your graphics card. Restart your PC (after a driver or kernel update it loads "
-               "only then), or install NVIDIA's driver again.";
+        return "NVIDIA's kernel module isn't loaded. This may be a driver loading issue. Restart your PC or reinstall the NVIDIA "
+               "driver, and check that a Vulkan driver is installed and loaded.";
     case HOS_CAUSE_NVIDIA_VULKAN:
-        return "NVIDIA's driver is loaded, but its Vulkan part found no graphics card. Restart your PC, or install NVIDIA's "
-               "driver again: its Vulkan files may be missing or from another version of the driver.";
+        return "NVIDIA's kernel module is loaded, but Vulkan found no graphics card. Check that a Vulkan driver is installed "
+               "and loaded. NVIDIA's Vulkan files may be missing or mismatched; try restarting or reinstalling its driver.";
     case HOS_CAUSE_WINDOW: return "Longshot couldn't open its window. Restart your PC, and update your graphics driver.";
     case HOS_CAUSE_MEMORY:
         return "Your PC ran out of memory. Close other programs and try again; Longshot needs 16 GB of RAM, and on Windows a "

@@ -15,7 +15,6 @@
 #include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -53,14 +52,15 @@ std::deque<RecordingRes> res;
 thread_local RecordingRes* cur=nullptr;
 const uint64_t kStream=1024;
 constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};
+std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0},pools_grown{0};
 struct BufferRef { VkBuffer buffer{}; uint64_t offset=0,size=0,address=0; };
 void draw_flush_recording(int slot);
 /* STREAM */
 VkCommandBuffer rec_cmd{};
 uint64_t rec_value=0,targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
-VkDescriptorPool make_pool() { return handle<VkDescriptorPool>(); }
+VkDescriptorPool make_pool(uint32_t = 0) { return handle<VkDescriptorPool>(); }   // (vk_draw.cpp's, its size by the shift: a handle here)
+void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording; no mesh draws here)
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}
 struct Pass {}; Pass& pass() { static Pass p;return p; }
@@ -74,15 +74,14 @@ std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::arr
 void make_dummies() {}
 /* FLUSH */
 /* BEGIN */
-struct Recording { int slot;VkCommandBuffer cmd,upload,init; VkFence fence;uint64_t value=1,batch=0,part=0;bool submitted=false; };
+struct Recording { int slot;VkCommandBuffer cmd,upload; VkFence fence;uint64_t value=1,batch=0,part=0;bool submitted=false; };
 struct Expected { BufferRef ref;std::vector<uint8_t> bytes; };
 std::map<VkCommandBuffer,std::vector<Expected>> expected;
-std::vector<int> submitted_slots;
-std::map<VkCommandBuffer,int> slots;
 bool texture_uploads_recorded() { return true; }
 void gprof_submitted(int,bool) {}
 void gpu_time_end(Recording&) {}
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
+VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer,const VkDependencyInfo*) {}   // (host_read_barrier's: no GPU here)
 VkSemaphore timeline{},rec_timeline{};
 uint64_t rec_seq=0;
 std::mutex rec_map_mu;
@@ -106,7 +105,6 @@ bool memory_sparse_wait(VkSemaphoreSubmitInfo*) { return false; }   // (vk_memor
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue,uint32_t count,const VkSubmitInfo2* submits,VkFence) {
     for(unsigned i=0;i<count;i++) for(unsigned j=0;j<submits[i].commandBufferInfoCount;j++) {
         auto cmd=submits[i].pCommandBufferInfos[j].commandBuffer;
-        if(slots.count(cmd))submitted_slots.push_back(slots.at(cmd));
         for(auto& e:expected[cmd]) {
             auto& a=buffers.at(e.ref.buffer);auto& seen=coherent?a.cpu:a.visible;
             require(e.ref.offset+e.bytes.size()<=seen.size(),"consumer bounds");
@@ -125,17 +123,7 @@ uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_O
 struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value; };
 void post_part_submit(const PartSubmit&) { require(false, "a part handed to a recorder thread"); }
 /* SUBMIT */
-struct Job { Recording* r;int inits=0;bool uploads=true; };
-void submit_segments(std::vector<Job>& jobs) {
-    bool init_lost=false;
-    for(auto& job:jobs) { Job* j=&job;
-        /* SEGMENT */
-    }
-}
-static Recording recording(int slot) {
-    Recording r{slot,handle<VkCommandBuffer>(),handle<VkCommandBuffer>(),handle<VkCommandBuffer>(),handle<VkFence>()};
-    slots[r.cmd]=slot; return r;
-}
+static Recording recording(int slot) { return Recording{slot,handle<VkCommandBuffer>(),handle<VkCommandBuffer>(),handle<VkFence>()}; }
 static void write(Recording& r,size_t bytes,unsigned seed) {
     std::vector<uint8_t> data(bytes);for(size_t i=0;i<bytes;i++)data[i]=uint8_t(i*37+seed*61);
     BufferRef ref=stream_copy(data.data(),data.size());require(ref.buffer!=VK_NULL_HANDLE && ref.size==bytes,"stream copy accepted");
@@ -161,13 +149,6 @@ int main(int argc,char**argv) {
     if(mode=="allocation-failure") {
         fail_buffer=true;std::vector<uint8_t> large(3000,9);auto missing=stream_copy(large.data(),large.size());fail_buffer=false;
         require(!missing.buffer && res[0].si==0,"failed growth must leave the current stream usable");
-    }
-    if(mode=="segments" || mode=="failed-segment") {
-        Recording b=recording(1),c=recording(2);
-        std::thread worker([&]{draw_begin_recording(1,b.cmd,1);write(b,997,4);write(b,3009,5);});worker.join();
-        draw_begin_recording(2,c.cmd,1);write(c,487,6);require(cur==&res[2],"main thread current slot differs from submitted worker slots");
-        std::vector<Job> jobs{{&a,1,true},{&b,mode=="failed-segment"?-1:0,true},{&c,0,false}};submit_segments(jobs);
-        require(submitted_slots==(mode=="failed-segment"?std::vector<int>{0}:std::vector<int>{0,1,2}),"segment failure/ordering contract");return 0;
     }
     batch=mode=="batch";submit_recording(a);
     if(batch) {require(queued==0,"batch retained before queue use");queue_flush_locked();}

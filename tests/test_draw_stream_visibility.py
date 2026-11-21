@@ -1,4 +1,4 @@
-"""Execute production stream allocation/reset and serial/segment submission against host caches."""
+"""Execute production stream allocation/reset and recording submission against host caches."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -27,17 +27,13 @@ def main():
     replay = (a.source / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     fixture = (ROOT / "tests/draw_stream_visibility_test.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("/* RES */", block(draw, "struct RecordingRes {") + ";")
-    actual = "\n".join(block(draw, marker) for marker in ["bool stream_insert(", "bool stream_next(", "bool stream_reserve(", "uint64_t stream_alloc("])
+    actual = "\n".join(block(draw, marker) for marker in ["uint32_t pool_shift_first()", "bool stream_insert(", "bool stream_next(", "bool stream_reserve(", "uint64_t stream_alloc("])
     actual += "\n" + block(draw, "BufferRef stream_copy(")
     fixture = fixture.replace("/* STREAM */", actual)
     flush = block(draw, "void draw_flush_recording(") if "void draw_flush_recording(" in draw else ""
     fixture = fixture.replace("/* FLUSH */", flush).replace("/* BEGIN */", block(draw, "void draw_begin_recording("))
-    fixture = fixture.replace("/* SUBMIT */", block(replay, "void submit_recording("))
-    start = replay.index("        if (j->inits < 0) init_lost = true;")
-    end = replay.index("        if (res == VK_ERROR_DEVICE_LOST) device_lost();", start)
-    end += len("        if (res == VK_ERROR_DEVICE_LOST) device_lost();")
-    fixture = fixture.replace("/* SEGMENT */", replay[start:end])
-    cases = ["single", "grow", "reuse", "empty", "batch", "segments", "failed-segment", "allocation-failure", "first-stream-failure"]
+    fixture = fixture.replace("/* SUBMIT */", block(replay, "void host_read_barrier(") + "\n" + block(replay, "void submit_recording("))
+    cases = ["single", "grow", "reuse", "empty", "batch", "allocation-failure", "first-stream-failure"]
     if a.case != "all":
         assert a.case in cases
         cases = [a.case]

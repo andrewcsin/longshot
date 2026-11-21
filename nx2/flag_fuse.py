@@ -216,21 +216,24 @@ def kind_of(m):
 
 def ff_regions_off(L, e, texts):
     """The fast float regions nx2/fastfp.py's emit_function makes in function e with this switch off: [[(pc, float ops)]],
-    each a straight run of instructions that join one (ff_joins, with the dead flags of the unfused text) holding at least
-    ff_min() float ops. (A run holding guest stores may be cut further by ff_split: counted whole here, so a fused site
-    is kept out of it when in doubt)"""
+    each a part of a straight run of instructions that join one (ff_joins, with the dead flags of the unfused text) as
+    the emitter cuts it (ff_split: a new part at a guest load after a store, when stores join) holding at least ff_min()
+    float ops"""
     import fastfp
     if not fastfp.fastfp_mode() or (fastfp.ff_only() is not None and L.fname(e) not in fastfp.ff_only()):
         return []
     body, labels = L.funcs[e]
     pcs = sorted(body)
+    L.cur = e   # (dead_flags reads it, for the branches back to this entry; the emitter sets it only once it runs)
     dead = {} if os.environ.get("A64_KEEP_FLAGS") else L.dead_flags(body, pcs, texts)
     stores = fastfp.ff_stores() and not fastfp.ff_patched(e, body, pcs)
     least, regions, run = fastfp.ff_min(), [], []
 
     def flush():
-        if sum(n for _, n in run) >= least:
-            regions.append(list(run))
+        for part in fastfp.ff_split(run) if stores else [run]:
+            ops = [(pc, fastfp.ff_convs(t)) for pc, t in part]
+            if sum(n for _, n in ops) >= least:
+                regions.append(ops)
         del run[:]
     for pc in pcs:
         k, w = body[pc]
@@ -239,8 +242,8 @@ def ff_regions_off(L, e, texts):
             t, f = texts[(w, pc) if a64_lift.pc_relative(w) else w]
             if not f & (fastfp.a64emit.UNHANDLED | fastfp.a64emit.TERMINATOR):
                 joins = fastfp.ff_joins(t, dead.get(pc, 0), stores)
-        if joins:
-            run.append((pc, fastfp.ff_convs(t)))
+        if joins:   # (the text the emitter puts in the run: its dead flag stores dropped)
+            run.append((pc, a64_lift.drop_flag_stores(t, dead[pc]) if pc in dead else t))
         else:
             flush()
     flush()
@@ -264,7 +267,8 @@ def costs_ff(regions, cut, least):
 
 def fuse(L, e, texts):
     """(the function's body and texts with its runs fused, the b.cond conditions in order, which close a run, the flag
-    reads fused, the runs left unfused for a fast float region)"""
+    reads fused), or None: nothing fused. The runs left unfused for a fast float region are counted in L.stats, fused or
+    not"""
     runs = plan(L, e, texts)
     if not runs:
         return None
@@ -280,11 +284,10 @@ def fuse(L, e, texts):
                 continue
             cut |= sites
             kept.append(run)
-        skipped, runs = len(runs) - len(kept), kept
+        L.stats["fused_runs_kept_for_fastfp"] += len(runs) - len(kept)
+        runs = kept
         if not runs:
             return None
-    else:
-        skipped = 0
     new_body, extra, conds, n, reads = dict(body), {}, [], 0, 0
     for run in runs:
         state = None   # (kind, ty, ccmp NZCV or None): what _ffa/_ffb (and _ffk) hold
@@ -332,7 +335,7 @@ def fuse(L, e, texts):
             key = w | n << 32
             new_body[pc] = (k, key)
             extra[key] = (text, fl)
-    return new_body, Texts(texts, extra), conds, reads, skipped
+    return new_body, Texts(texts, extra), conds, reads
 
 
 def finish(text, conds):
@@ -392,7 +395,7 @@ def install():
         fused = fuse(self, e, texts)
         if fused is None:
             return base_emit(self, e, texts)
-        new_body, new_texts, conds, reads, skipped = fused
+        new_body, new_texts, conds, reads = fused
         saved = self.funcs[e]
         self.funcs[e] = (new_body, saved[1])
         try:
@@ -400,7 +403,6 @@ def install():
         finally:
             self.funcs[e] = saved
         self.stats["fused_flag_reads"] += reads
-        self.stats["fused_runs_kept_for_fastfp"] += skipped
         if self.comments:   # (a fused site's body word is its text's key, word | n << 32: the comment shows the guest's word)
             for pc, (k, key) in new_body.items():
                 if key >> 32:

@@ -12,6 +12,9 @@ here). Each module's link list is then linked with a caller and run: each kernel
   kernels that include it compile;
 - an included file's edit compiles the kernels that read it, and its revert compiles nothing, linking the objects the cold
   build made, unchanged (the object cache's entry under the old key is still the old object);
+- a build stopped while the assembler writes an edited kernel's object (clang's writes in place: a stand-in writes its
+  first bytes and is killed, and the build goes no further), then the edit reverted: the next build links the cold build's
+  object from the cache, not what the stopped assembler left;
 - a developer pack (scripts/devtools/packs.py: route, link_inputs_changed, renderer_untouched, link_objects,
   module_changed, as cmd_pack runs them; no game, no make_game.py): a game kernel's change builds the game alone, a
   renderer kernel's the renderer alone, a shared kernel's both; each pack compiles the kernels that changed, its modules
@@ -115,11 +118,22 @@ def main_statements(*names):
 
 WRITE_LISTS = main_statements("rsp", "vrsp")
 
+# (an assembler that writes the first bytes of its object in place, then is killed: argv[1] the object, argv[2] the bytes)
+STAND_IN = ("import sys, time\n"
+            "f = open(sys.argv[1], 'wb')\nf.write(bytes.fromhex(sys.argv[2]))\nf.flush()\n"
+            "print('written', flush=True)\ntime.sleep(600)\n")
 
-def run_build(tree, work, game=True, renderer=True):
+
+class Stopped(Exception):
+    """The build stopped while the assembler wrote an object (its process tree terminated)"""
+
+
+def run_build(tree, work, game=True, renderer=True, stop=None):
     """One build of the kernels in work, as main() runs it (RX_GAME_ONLY: renderer False; RX_VK_ONLY: game False):
     {"planned": the objects plan_jobs found to compile, "compiled": those a compiler was started for, "failed": those that
-    failed alone too, "game"/"renderer": the link lists (names), "out": the build folder}"""
+    failed alone too, "game"/"renderer": the link lists (names), "out": the build folder}. stop: (an object, its first
+    bytes): its compile is a stand-in assembler that writes those bytes to it and is killed, and the build stops there
+    (Stopped), as one whose process tree was terminated"""
     out = Path(work) / "sa" / "build"
     obj_dir = out / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -127,7 +141,14 @@ def run_build(tree, work, game=True, renderer=True):
     real_popen = subprocess.Popen
 
     def popen(cmd, *args, **kwargs):   # (only watched: the compiler runs as it is asked)
-        started.append(os.path.basename(cmd[cmd.index("-o") + 1]))
+        obj = cmd[cmd.index("-o") + 1]
+        started.append(os.path.basename(obj))
+        if stop and os.path.basename(obj) == stop[0]:
+            with real_popen([sys.executable, "-I", "-c", STAND_IN, obj, stop[1].hex()], stdout=subprocess.PIPE,
+                            text=True) as p:
+                written = p.stdout.readline().strip()
+                p.kill()
+            raise Stopped("%s: %s" % (obj, written))
         return real_popen(cmd, *args, **kwargs)
 
     with mock.patch.object(build, "HOST", str(Path(tree) / "host")), mock.patch.object(build, "GPU", str(Path(tree) / "gpu")), \
@@ -285,6 +306,24 @@ class EndToEnd(unittest.TestCase):
                          "the objects the revert links from the cache are not the cold build's")
         self.assertEqual(self.module(b["out"], self.tree, "game"), COLD["game"])
         self.assertEqual(self.module(b["out"], self.tree, "renderer"), COLD["renderer"])
+
+    def test_a_stopped_replacement_and_its_revert(self):
+        """A build stopped while the assembler writes an edited kernel's object, then the edit reverted: the object it left
+        (its first bytes, at the object's own path) is not taken; the revert links the cold build's object from the cache"""
+        work = self.root / "work"
+        base = self.cold(work)
+        objects = {k: v for k, v in snapshot(base["out"] / "obj").items() if k.endswith(".o")}
+        part = objects["host_asm_game.o"][:64]
+        edit(self.tree / "host/asm/game.h", "22", "55")
+        with self.assertRaises(Stopped):
+            run_build(self.tree, work, stop=("host_asm_game.o", part))
+        self.assertEqual((base["out"] / "obj" / "host_asm_game.o").read_bytes(), part,
+                         "the stopped assembler did not leave its first bytes at the object")
+        edit(self.tree / "host/asm/game.h", "55", "22")
+        b = self.again(work, set())
+        self.assertEqual({k: v for k, v in snapshot(b["out"] / "obj").items() if k.endswith(".o")}, objects,
+                         "the revert linked what the stopped assembler left, not the cold build's object")
+        self.assertEqual(self.module(b["out"], self.tree, "game"), COLD["game"])
 
     def test_developer_packs(self):
         """Packs on one base, one after another as a developer makes them (cmd_pack's decisions, its work folders)"""

@@ -7773,14 +7773,18 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         }
         return do_submit(handles, n);
     }
-    std::lock_guard lk(submit_order_mu);
-    memory_capture_submit();   // (the pages as they are now, on the game's thread: vk_memory.cpp)
-    bh_note_waits(handles, n);
-    Job j{JOB_SUBMIT};
-    j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK: 0 unless it is set)
-    j.handles.assign(handles, handles + std::max(n, 0));
-    j.queue = queue;
-    enqueue(std::move(j));
+    CaptureLater later;   // (RX_VK_CAPTURE_UNLOCKED_MB: a large capture's copy, made below once the order lock is let go)
+    {
+        std::lock_guard lk(submit_order_mu);
+        memory_capture_submit(&later);   // (the pages as they are now, on the game's thread: vk_memory.cpp)
+        bh_note_waits(handles, n);
+        Job j{JOB_SUBMIT};
+        j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK: 0 unless it is set)
+        j.handles.assign(handles, handles + std::max(n, 0));
+        j.queue = queue;
+        enqueue(std::move(j));
+    }
+    later.finish();   // (on this thread, before it goes back to the game: the other submits and signals do not wait for it)
 }
 void submit(const uint64_t* handles, int n) {
     submit_q(handles, n, 0);
@@ -7911,15 +7915,19 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
     }
     Job j{JOB_EVENT_SIGNAL};
     j.ev_gpu = gpu, j.ev_value = value;
-    std::lock_guard lk(submit_order_mu);
-    if (bh_signal_meets(gpu, value)) {
-        memory_capture_submit();
-        j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK)
-        j.id = 1, j.queue = q_values.load();   // (its capture, and the newest value handed out: the take's)
-        bh_st.sig_caps++;
+    CaptureLater later;   // (RX_VK_CAPTURE_UNLOCKED_MB: as submit_q's)
+    {
+        std::lock_guard lk(submit_order_mu);
+        if (bh_signal_meets(gpu, value)) {
+            memory_capture_submit(&later);
+            j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK)
+            j.id = 1, j.queue = q_values.load();   // (its capture, and the newest value handed out: the take's)
+            bh_st.sig_caps++;
+        }
+        enqueue(std::move(j));
+        bh_signal_cv.notify_all();
     }
-    enqueue(std::move(j));
-    bh_signal_cv.notify_all();
+    later.finish();
 }
 void register_sampler_queued(int id, const nvn_samp_par* p) {
     if (!async_on()) return register_sampler(id, p);

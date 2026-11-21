@@ -139,9 +139,9 @@ def main():
     collect = block(source, "void memory_collect_written(")
     if "RangeWalk in_capture{capture_ranges_merged()}" not in collect or "upper_bound" in collect:
         raise SystemExit("memory_collect_written: the captured ranges are not walked with RangeWalk")
-    make = block(source, "std::unique_ptr<Capture> capture_make() {")
-    if "RangeWalk in_texr{texr}" not in make or "in_texr.in(" not in make or "upper_bound(texr" in make:
-        raise SystemExit("capture_make: the staging's texture ranges are not walked with RangeWalk")
+    copy = block(source, "void capture_copy(Capture& cap) {")   # (the staging is the copy's: capture_make takes the pages)
+    if "RangeWalk in_texr{texr}" not in copy or "in_texr.in(" not in copy or "upper_bound(texr" in copy:
+        raise SystemExit("capture_copy: the staging's texture ranges are not walked with RangeWalk")
     take = block(source, "bool take_capture(")
     if take.count("in_tex.in(") != 3 or "upper_bound" in take:
         raise SystemExit("take_capture: the texture shadow's three page tests are not RangeWalk's")

@@ -1155,6 +1155,11 @@ struct Capture {
     // (indices into pages, a part of late: the pages found late only at the take, capture_late_at_replay. Their copy keeps
     // the CPU's words as they were at the submit and takes the GPU's from the write-backs since: late_fix_build)
     std::vector<uint32_t> late_new;
+    // (longshot, RX_VK_CAPTURE_UNLOCKED_MB) queued with its copy not made yet: its thread makes it after the order lock
+    // (CaptureLater::finish) and the take waits for that (cap_mu, cap_copied)
+    bool pending = false;
+    uint64_t begun_at = 0;   // (captures_begun when it began: the captures other threads began while it was copied)
+    std::chrono::steady_clock::time_point t0, t_lock, t_scan;   // (capture_make's parts, for capture_copy's line)
 };
 // (the staging blocks, kept for the next capture: a fresh 20 MB block is ~5000 page faults on the game's thread)
 std::mutex stage_mu;   // (a leaf lock)
@@ -1193,6 +1198,7 @@ void stage_put(Capture& c) {   // (the block back to the kept ones, at most four
     c.stage.reset(), c.stage_bytes = 0;
 }
 std::mutex cap_mu;
+std::condition_variable cap_copied;   // (cap_mu: a pending capture's copy made, CaptureLater::finish)
 std::deque<std::unique_ptr<Capture>> captures;
 std::vector<std::unique_ptr<Capture>> spare;   // (taken ones, their buffers kept)
 // ---- the captures' pages, for the mirror syncs ----
@@ -2205,7 +2211,7 @@ void copy_split(CopyPart whole, int64_t n) {
     }
     copy_helpers.done.wait(lk, [&] { return left == 0; });
 }
-void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (one capture at a time: submit_order_mu)
+void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (a capture's; two at once with RX_VK_CAPTURE_UNLOCKED_MB, each waiting for its own parts: copy_split)
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     copy_split(w, n);
@@ -2219,9 +2225,43 @@ void copy_pairs(const CopyPair* pairs, int64_t n) {
 }
 
 std::unique_ptr<Capture> capture_make();
+void capture_copy(Capture& c);
 void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
-void memory_capture_submit() {
+// ---- (longshot) RX_VK_CAPTURE_UNLOCKED_MB: a large capture copied after the order lock ----
+// A submit's capture is made under its caller's order lock (submit_order_mu: the submits, the CPU's event signals and
+// the presents' wait for that signal), so that the captures are queued in the order of their jobs. The copy was made
+// under it too: 100-250 MB in the first frames after an area loads, 30-58 ms on the game's thread, with 20-32 ms more for
+// a new buffer. The game's other thread waited out the whole copy at its next submit or CPU event signal: the main
+// thread blocked in event_signal_queued while the presentation thread copied its capture, both game threads stalled
+// for one copy. Now a capture of RX_VK_CAPTURE_UNLOCKED_MB (16) or more has its pages taken and is queued under the lock as
+// before, and is copied once the caller has let the lock go (CaptureLater::finish), on the same thread, before it goes
+// back to the game. What stays as it was:
+//  - the order: the capture is queued, as pending, where it was, and its job with it, under the lock; the take of a
+//    pending capture waits for its copy (memory_take_capture). The replay never reads its pages before they are copied;
+//    nothing it reads comes from guest memory at the replay's time (rule 2, below).
+//  - which pages it holds: the pages written since the last capture, their marks taken under the lock (capture_make);
+//    a write after that is marked again and goes to the next capture, as a write during the copy always did.
+//  - the submitting thread: its copy is made before it returns to the game, so what it writes after its submit is not in
+//    it, as before.
+// What changes: the game's other threads may submit, signal and go on while it copies. A write they make then to a page
+// it has not copied yet is in its copy. The lock never kept the game's writes out of a copy (any thread not at a submit
+// or a signal wrote on); it kept out those of a thread that came to one, until the copy was done. Such a write is to data
+// a submission the GPU had not read yet, written without waiting for it: on the console that is a race with the GPU too.
+// The small captures of play (1-10 MB a submit) stay under the lock: only captures of a load's size change.
+uint64_t capture_unlocked_bytes() {
+    static const uint64_t v = [] {
+        const char* e = getenv("RX_VK_CAPTURE_UNLOCKED_MB");
+        const long long mb = e ? atoll(e) : 16;   // (=0, or off: every capture copied under the lock)
+        if (mb > 0)
+            logf("vk: captures of %lld MB or more copied after the submits' order lock (RX_VK_CAPTURE_UNLOCKED_MB=0: under it, as before)", mb);
+        else
+            logf("vk: every capture copied under the submits' order lock, as before (RX_VK_CAPTURE_UNLOCKED_MB=0)");
+        return mb > 0 ? (uint64_t)mb << 20 : 0;
+    }();
+    return v;
+}
+void memory_capture_submit(CaptureLater* later) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("memory_capture_submit");
 #endif
@@ -2229,8 +2269,62 @@ void memory_capture_submit() {
     // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
     if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
     if (!c) return;
-    std::lock_guard lk(cap_mu);
-    captures.push_back(std::move(c));
+    const uint64_t from = capture_unlocked_bytes();
+    const bool after = later && !later->c && from && (uint64_t)c->pages.size() * 4096 >= from;
+    if (!after) capture_copy(*c);   // (here, under the caller's lock, as before)
+    Capture* const queued = c.get();
+    {
+        std::lock_guard lk(cap_mu);
+        c->pending = after;
+        captures.push_back(std::move(c));
+    }
+    if (after) later->c = queued;   // (copied by later.finish(), after the lock)
+}
+namespace {
+std::atomic<int64_t> st_unl_take_waits{0}, st_unl_take_wait_ns{0};   // (memory_take_capture: takes that waited for a copy)
+}
+void CaptureLater::finish() {
+    if (!c) return;
+    Capture& k = *static_cast<Capture*>(c);
+    c = nullptr;
+#ifdef TRACY_ENABLE
+    HT_SCOPE("capture copied after the order lock");
+#endif
+    struct Copied {   // (at the end of the copy, however it ended: the take may have it from here, it is not touched again)
+        Capture& k;
+        ~Copied() {
+            {
+                std::lock_guard lk(cap_mu);
+                k.pending = false;
+            }
+            cap_copied.notify_all();
+        }
+    };
+    double ms = 0;
+    uint64_t mb = 0, others = 0;
+    {
+        const Copied copied{k};
+        const auto t0 = std::chrono::steady_clock::now();
+        capture_copy(k);
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        mb = (uint64_t)k.pages.size() >> 8;
+        others = captures_begun.load(std::memory_order_acquire) - k.begun_at;   // (begun after it, by now)
+    }
+    {   // (every 32: what they cost, and what went through meanwhile)
+        static std::mutex mu;
+        static int64_t n, other;
+        static uint64_t bytes_mb;
+        static double sum, longest;
+        std::lock_guard lk(mu);
+        n++, other += (int64_t)others, bytes_mb += mb, sum += ms, longest = std::max(longest, ms);
+        if (n % 32 == 0) {
+            const int64_t w = st_unl_take_waits.exchange(0);
+            logf("vk: captures copied after the order lock (32): %llu MB, %.1f ms each (the longest %.1f), %lld captures begun by "
+                 "other submits meanwhile; the replay waited for %lld of them (%.1f ms in all)", (unsigned long long)bytes_mb, sum / 32,
+                 longest, (long long)other, (long long)w, st_unl_take_wait_ns.exchange(0) / 1e6);
+            other = 0, bytes_mb = 0, sum = longest = 0;
+        }
+    }
 }
 namespace {
 /// (capture_make, the game's thread) The pages the CPU wrote in the captured ranges since they were last taken, their
@@ -2240,15 +2334,20 @@ int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, u
     std::lock_guard lk(collect_mu);
     return host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
 }
+// (capture_make's, a thread's own: the captured ranges' union and the texture storage's, as of its last capture. That
+// capture's copy, capture_copy, is made on the same thread before its next capture, and reads them)
+thread_local std::vector<std::pair<uint64_t, uint64_t>> cap_mirrored;
+thread_local std::vector<std::pair<uint64_t, uint64_t>> cap_texr;   // (tex_cap_ranges, sorted and merged: the staged pages)
 }
-/// (the pages the CPU wrote since the last capture, copied now: a submit's capture, or memory_capture_now's)
+/// (the pages the CPU wrote since the last capture, taken now: a submit's capture, or memory_capture_now's; capture_copy
+/// copies them, at once or after the submit's order lock: memory_capture_submit)
 uint64_t memory_captures_begun() { return captures_begun.load(std::memory_order_acquire); }
 std::unique_ptr<Capture> capture_make() {
 #ifdef TRACY_ENABLE
     HT_SCOPE("capture_make");
 #endif
     if (!capture_on()) return nullptr;
-    captures_begun.fetch_add(1, std::memory_order_release);   // (before the written pages are collected: memory_captures_begun)
+    const uint64_t begun = captures_begun.fetch_add(1, std::memory_order_release) + 1;   // (before the written pages are collected: memory_captures_begun)
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_ptr<Capture> c;
     {
@@ -2266,8 +2365,8 @@ std::unique_ptr<Capture> capture_make() {
     // collection, over every GPU range, is ~20 ms: 4 of them a frame on the game's thread made it crawl. The replay's
     // collection takes the rest, as before)
     // (the list the replay publishes when it makes mirrors: pools_mu here waited ~40 ms a submit for the replay)
-    static thread_local std::vector<std::pair<uint64_t, uint64_t>> mirrored;
-    static thread_local std::vector<std::pair<uint64_t, uint64_t>> texr;   // (tex_cap_ranges, sorted and merged: the staged pages)
+    std::vector<std::pair<uint64_t, uint64_t>>& mirrored = cap_mirrored;
+    std::vector<std::pair<uint64_t, uint64_t>>& texr = cap_texr;
     {   // (and the texture storage the replay uploads from: see "texture storage in the capture"; and the small pools)
         std::lock_guard lk(cap_ranges_mu);
         captures_made++;
@@ -2330,8 +2429,24 @@ std::unique_ptr<Capture> capture_make() {
         else if (v) vk_timeline_wait(v);
     }
     if (n > 0) shadow_written(pages, n);
+    if (n > 0) c->pages.assign(pages, pages + n);
+    if (pages) host->free_pages(pages);
+    c->begun_at = begun, c->t0 = t0, c->t_lock = t_lock, c->t_scan = t_scan;
+    return c;   // (its copy: capture_copy, by the caller)
+}
+/// (longshot) A capture's copy: its buffer, and the pages capture_make took copied into it from guest memory as they are
+/// now. On the thread that made the capture, before its next one (cap_texr, cap_mirrored are that thread's, as
+/// capture_make left them); a large submit's capture after the order lock (memory_capture_submit), any other at once
+void capture_copy(Capture& cap) {
+#ifdef TRACY_ENABLE
+    HT_SCOPE("capture_copy");
+#endif
+    Capture* const c = &cap;
+    const std::vector<std::pair<uint64_t, uint64_t>>& mirrored = cap_mirrored;
+    const std::vector<std::pair<uint64_t, uint64_t>>& texr = cap_texr;
+    const int64_t n = (int64_t)c->pages.size();
+    const uint32_t* const pages = c->pages.data();
     if (n > 0) {
-        c->pages.assign(pages, pages + n);
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
             cap_buf_get((uint64_t)n * 4096, c->buffer, c->alloc, c->map, c->bsize)) {
             static thread_local std::vector<uint8_t> ok;
@@ -2363,16 +2478,17 @@ std::unique_ptr<Capture> capture_make() {
             flush_mapped(c->alloc, c->nbytes);
         }
     }
-    if (pages) host->free_pages(pages);
     {   // (what it cost, every 600 submits)
+        static std::mutex mu;   // (two game threads' copies may run at once: RX_VK_CAPTURE_UNLOCKED_MB)
+        std::lock_guard lk(mu);
         static int64_t subs, written, copied;
         static double ms, ms_lock, ms_scan;
         static uint64_t span;
-        subs++, written += n > 0 ? n : 0, copied += (int64_t)c->copied.size();
+        subs++, written += n, copied += (int64_t)c->copied.size();
         const auto now = std::chrono::steady_clock::now();
-        ms += std::chrono::duration<double, std::milli>(now - t0).count();
-        ms_lock += std::chrono::duration<double, std::milli>(t_lock - t0).count();
-        ms_scan += std::chrono::duration<double, std::milli>(t_scan - t_lock).count();
+        ms += std::chrono::duration<double, std::milli>(now - c->t0).count();
+        ms_lock += std::chrono::duration<double, std::milli>(c->t_lock - c->t0).count();
+        ms_scan += std::chrono::duration<double, std::milli>(c->t_scan - c->t_lock).count();
         if (subs % 600 == 0) {
             span = 0;
             for (const auto& r : mirrored) span += r.second - r.first;
@@ -2382,7 +2498,6 @@ std::unique_ptr<Capture> capture_make() {
             ms = ms_lock = ms_scan = 0, written = copied = 0;
         }
     }
-    return c;
 }
 
 /// The ranges the captures take (the mirrored pools, the texture storage, the small pools): their union, sorted and
@@ -3657,10 +3772,18 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
     if (!capture_on()) return false;
     std::unique_ptr<Capture> c;
     {
-        std::lock_guard lk(cap_mu);
+        std::unique_lock lk(cap_mu);
         if (!captures.empty()) {
             c = std::move(captures.front());
             captures.pop_front();
+        }
+        // (RX_VK_CAPTURE_UNLOCKED_MB: its copy still being made by the thread that submitted it, after the order lock. That
+        // thread waits for nothing of the replay's while it copies, so this wait ends; the replay is usually frames behind)
+        if (c && c->pending) {
+            const auto w0 = std::chrono::steady_clock::now();
+            cap_copied.wait(lk, [&] { return !c->pending; });
+            st_unl_take_waits++;
+            st_unl_take_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
         }
     }
     if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete)
@@ -3676,6 +3799,7 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
 #endif
     if (completed > mem_completed) mem_completed = completed;
     std::unique_ptr<Capture> c = capture_make();
+    if (c) capture_copy(*c);
     if (c && mem_check_on()) {   // (RX_VK_MEM_CHECK: made and taken here, its own pair)
         c->check_seq = mem_checker().capture_made();
         mem_check_expected_seq = c->check_seq, mem_check_expected_known = true;

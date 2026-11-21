@@ -311,9 +311,22 @@ void memory_stats(int64_t* mirrors, uint64_t* mirror_mb, int64_t* sync_bytes, in
 // generation g is stale when a page of its storage carries a newer one. GPU writes into guest memory that textures
 // may be read from (storage buffers, buffer copies) are stamped the same way.
 void memory_collect_written();
+/// (longshot, RX_VK_CAPTURE_UNLOCKED_MB) A submit's capture whose pages were taken and which was queued under the caller's
+/// order lock, its copy not made yet: finish() makes it, on the same thread, once the caller has let the lock go, so the
+/// game's other threads' submits and CPU signals do not wait behind a large copy. The replay's take of it waits for that
+/// copy. finish() before the caller goes back to the game (the destructor makes sure of it); empty: nothing to do
+struct CaptureLater {
+    void* c = nullptr;   // (vk_memory.cpp's Capture, queued)
+    void finish();
+    CaptureLater() = default;
+    CaptureLater(const CaptureLater&) = delete;
+    CaptureLater& operator=(const CaptureLater&) = delete;
+    ~CaptureLater() { finish(); }
+};
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
-/// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
-void memory_capture_submit();
+/// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy. later:
+/// a large capture's copy may be left to it (null: made here, as before)
+void memory_capture_submit(CaptureLater* later = nullptr);
 /// The replay of the next submit: its capture (false: none, the pages are collected now as before)
 bool memory_take_capture(uint64_t value, uint64_t completed);
 int64_t memory_late_wait_ns();   // (longshot: RX_VK_FRAME_TRACE's late_wait_ms)

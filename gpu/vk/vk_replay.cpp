@@ -7570,7 +7570,8 @@ struct RtHome {
     double ns_per_tsc = 0;
     bool primed = false;   // (a sample taken: the next one has deltas)
     int64_t t0 = 0, w0 = 0;
-    uint64_t c0 = 0, tsc0 = 0, idle0 = 0;
+    uint64_t c0 = 0, tsc0 = 0;
+    uint64_t idle0[64] = {};   // (the core's processors' idle counts at the last sample, by processor number)
     uint64_t presents = 0, failed = 0, odd = 0;
     int64_t home_log = 0, wide_log = 0;
     uint64_t holds_log = 0;
@@ -7631,9 +7632,12 @@ void rt_place(uint64_t m) {
     if (!known || !ms_known)
         logf("vk: RX_VK_RT_HOME=%s%s, RX_VK_RT_HOME_MS=%s%s", v, known ? "" : " (not understood: 0)",
              getenv("RX_VK_RT_HOME_MS") ? getenv("RX_VK_RT_HOME_MS") : "unset", ms_known ? "" : " (not understood: 4)");
-    if (pl.refused)
+    if (pl.refused == rt_pin::kOutsideProcess)
         logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all inside the process's affinity %#llx: free to move, as unset",
              v, (unsigned long long)m, (unsigned long long)proc);
+    else if (pl.refused == rt_pin::kNotFastest)
+        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all of the fastest kind %#llx: free to move, as unset", v,
+             (unsigned long long)m, (unsigned long long)fastest);
     else if (no_clock)
         logf("vk: RX_VK_RT_HOME=%s: no clock for the guard on this CPU: free to move, as unset", v);
     else if (mode == rt_pin::Mode::Free)
@@ -7670,6 +7674,24 @@ void rt_home_off(const char* why) {
     logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
          (unsigned long long)rt_home.wide);
 }
+/// (longshot, RX_VK_RT_HOME=1) The processors of mask in group that Windows has parked (GetSystemCpuSetInformation, Windows 10
+/// and later; none where it cannot be read). Only the render thread calls it (its buffer is the function's own)
+uint64_t rt_home_parked(unsigned short group, uint64_t mask) {
+    using Get = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    static const Get get = (Get)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetSystemCpuSetInformation");
+    alignas(8) static unsigned char buf[32768];   // (32 bytes a processor)
+    ULONG len = 0;
+    if (!get || !get((PSYSTEM_CPU_SET_INFORMATION)buf, (ULONG)sizeof buf, &len, nullptr, 0)) return 0;
+    uint64_t parked = 0;
+    for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len;) {
+        const auto* e = (const SYSTEM_CPU_SET_INFORMATION*)(buf + at);
+        if (!e->Size) break;
+        if (e->Type == CpuSetInformation && e->CpuSet.Group == group && e->CpuSet.LogicalProcessorIndex < 64 && e->CpuSet.Parked)
+            parked |= 1ull << e->CpuSet.LogicalProcessorIndex;
+        at += e->Size;
+    }
+    return parked & mask;
+}
 /// (longshot, RX_VK_RT_HOME=1) At each present of the render thread (bh_shown): while wide, whether to go home; while home,
 /// about every kSampleNs, what the clocks say since the sample before, for rt_pin::Guard (rt_pin.h). An affinity call only
 /// when it widens or goes home; the log says the first 8 holds and, every 600 presents, the time home and wide
@@ -7692,37 +7714,55 @@ void rt_home_frame() {
         ULONG len = sizeof idle;
         const bool ok = QueryThreadCycleTime(GetCurrentThread(), &c) && QueryIdleProcessorCycleTimeEx(h.group, &len, idle) &&
                         len / sizeof(ULONG64) > (ULONG)(63 - __builtin_clzll(h.home));
-        const uint64_t tsc = __rdtsc();
+        const uint64_t tsc = __rdtsc();   // (right after the idle counts: the window's length is the TSC's, as theirs)
         if (!ok) return rt_home_off("the processors' idle counts could not be read");
-        uint64_t id = 0;
-        for (uint64_t m = h.home; m; m &= m - 1) id += idle[__builtin_ctzll(m)];
         const int64_t w = fps_rt_waited();
         if (h.primed) {
-            if (c < h.c0 || id < h.idle0 || tsc < h.tsc0) return rt_home_off("a count went backwards");
-            const int64_t gone = now - h.t0, cpu = (int64_t)((double)(c - h.c0) * h.ns_per_tsc), waited = w - h.w0;
-            const double busy = (double)__builtin_popcountll(h.home) * (double)(tsc - h.tsc0) - (double)(id - h.idle0);
-            const int64_t others = (int64_t)((busy - (double)(c - h.c0)) * h.ns_per_tsc);
+            bool back = c < h.c0 || tsc < h.tsc0;
+            for (uint64_t m = h.home; m; m &= m - 1) back |= idle[__builtin_ctzll(m)] < h.idle0[__builtin_ctzll(m)];
+            if (back) return rt_home_off("a count went backwards");
+            const double dt = (double)(tsc - h.tsc0), dc = (double)(c - h.c0);
+            const int64_t gone = (int64_t)(dt * h.ns_per_tsc), cpu = (int64_t)(dc * h.ns_per_tsc), lost = gone - cpu - (w - h.w0);
+            // (fact 2: the least time every processor of the core it could run on was taken by others together, busy - cpu -
+            // (n - 1) x gone over the n not parked; the parked ones are read only when fact 1 holds)
+            uint64_t use = h.home;
+            if (lost >= g.held_ns) {
+                const uint64_t parked = rt_home_parked(h.group, h.home);
+                if (parked != h.home) use &= ~parked;
+            }
+            double busy = 0;
+            for (uint64_t m = use; m; m &= m - 1) {
+                const int i = __builtin_ctzll(m);
+                busy += dt - (double)(idle[i] - h.idle0[i]);
+            }
+            const int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc);
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
-            act = g.sample(now, gone, gone - cpu - waited, others);
+            act = g.sample(now, gone, lost, others);
         } else
             g.account(now);
-        h.primed = true, h.t0 = now, h.c0 = c, h.w0 = w, h.tsc0 = tsc, h.idle0 = id;
+        h.primed = true, h.t0 = now, h.c0 = c, h.w0 = w, h.tsc0 = tsc;
+        for (uint64_t m = h.home; m; m &= m - 1) h.idle0[__builtin_ctzll(m)] = idle[__builtin_ctzll(m)];
     } else
         g.account(now);
     if (act != rt_pin::Guard::Act::None) {
         const uint64_t to = act == rt_pin::Guard::Act::Home ? h.home : h.wide;
-        if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to) && h.failed++ == 0)
-            logf("vk: RX_VK_RT_HOME: SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to, (unsigned long)GetLastError());
+        if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to)) {   // (the process's affinity narrowed since the start)
+            char why[96];
+            std::snprintf(why, sizeof why, "SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to,
+                          (unsigned long)GetLastError());
+            return rt_home_off(why);
+        }
         if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
-            logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits and "
-                 "other threads used its core %.1f ms: free to move to %#llx for %.0f s", (unsigned long long)g.holds,
-                 g.hold_span / 1e6, g.hold_lost / 1e6, g.hold_others / 1e6, (unsigned long long)h.wide, g.hold_stay / 1e9);
+            logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits, and "
+                 "every processor of its core was taken by others %.1f ms at least: free to move to %#llx for %.0f s",
+                 (unsigned long long)g.holds, g.hold_span / 1e6, g.hold_lost / 1e6, g.hold_others / 1e6, (unsigned long long)h.wide,
+                 g.hold_stay / 1e9);
     }
     if (++h.presents % 600 == 0) {
-        logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (others "
-             "on its core %.1f ms), %llu windows lost %d ms with its core not as busy (blocked, not held); in all home %.1f s, "
-             "wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9, (g.wide_ns - h.wide_log) / 1e9,
+        logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (its "
+             "core taken by others %.1f ms), %llu windows lost %d ms with a processor of its core not taken (blocked, not held); "
+             "in all home %.1f s, wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9, (g.wide_ns - h.wide_log) / 1e9,
              (unsigned long long)(g.holds - h.holds_log), g.top_lost / 1e6, g.top_others / 1e6, (unsigned long long)g.blocked,
              (int)(g.held_ns / 1000000), g.home_ns / 1e9, g.wide_ns / 1e9, (unsigned long long)g.holds);
         h.home_log = g.home_ns, h.wide_log = g.wide_ns, h.holds_log = g.holds;

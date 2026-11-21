@@ -14,11 +14,16 @@
 // kWindowNs at most) that both have to hold:
 //   1. the render thread lost time: the time gone by less its own CPU time (QueryThreadCycleTime) and its own waits
 //      (FpsRtWait) is at least RX_VK_RT_HOME_MS (4), and
-//   2. other threads used its core at least as long: the core's logical processors' busy time (the time gone by less their
-//      idle time, QueryIdleProcessorCycleTimeEx) less the render thread's own CPU time.
-// The thread blocked in the driver or on a lock leaves its core idle, and fact 2 is false (11-20: at boot and at each load
-// submit jobs blocked 10-360 ms with no other program about, and a guard of fact 1 alone stayed wide for the run). A thread
-// held off cannot present, so a hold falls inside one window; small blocks of each frame are not summed over many windows.
+//   2. every logical processor of its core it could have run on was taken by other threads, together, for at least as
+//      long as RX_VK_RT_HOME_MS: a lower bound from the processors' busy times (the time gone by less their idle time,
+//      QueryIdleProcessorCycleTimeEx) less the render thread's own CPU time: busy - cpu - (n - 1) x gone over the core's
+//      n processors that are not parked (GetSystemCpuSetInformation, read only when fact 1 holds).
+// Held off, the thread is ready and every processor of its core runs something else. Blocked in the driver, on a lock or
+// on the recorder thread, at least one of them is idle or runs what it waits for on one processor, and fact 2 is false
+// (11-20: at boot and at each load submit jobs blocked 10-360 ms with no other program about, and a guard of fact 1 alone
+// stayed wide for the run; the recorder thread may run on the core's second processor while the render thread waits for
+// it, so the processors' sum alone is not enough). A thread held off cannot present, so a hold falls inside one window;
+// small blocks of each frame are not summed over many windows.
 // A window longer than kWindowNs (no present for that long: a load) is not judged. A hold widens it for a stay (kStayNs,
 // 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the next stay, up to kStayMaxNs (30 s); a
 // minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's stalls is wide nearly always, a false
@@ -82,13 +87,15 @@ constexpr int held_ms(const char* v, bool* known = nullptr) {
 }
 
 /// What the thread is given: its affinity mask and its ideal processor (-1: none set); wide: the mask the guard widens to
-/// (the free placement's); refused: Home or Strict asked for but the reserved core is not all inside the process's
-/// affinity (a launcher's mask, #1776), so the placement is the free one
+/// (the free placement's); refused: Home or Strict asked for but the placement is the free one, because the reserved core
+/// is not all inside the process's affinity (kOutsideProcess: a launcher's mask, #1776) or not all of the fastest kind
+/// (kNotFastest: under such a mask the host may reserve an efficiency core, which is no core to keep the thread to alone)
+enum Refused { kKept = 0, kOutsideProcess = 1, kNotFastest = 2 };
 struct Placement {
     uint64_t mask;
     int ideal;
     uint64_t wide;
-    bool refused;
+    int refused;
 };
 
 /// reserved: the reserved core's logical processors (hos_reserved_cpus); fastest: those of the cores of the fastest kind
@@ -97,19 +104,20 @@ struct Placement {
 /// made it. Home and Strict: the core alone, the same ideal processor (so that widened the thread still prefers it). Not on
 /// Windows, or no reserved core: the reserved mask alone, no ideal processor, the guard off, as before
 constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fastest, uint64_t proc) {
-    if (!windows || !reserved) return {reserved, -1, reserved, false};
+    if (!windows || !reserved) return {reserved, -1, reserved, kKept};
     const uint64_t wide = reserved | (fastest & proc);
     const int last = 63 - __builtin_clzll(reserved);
     const int wide_ideal = wide != reserved ? last : -1;
-    if (m == Mode::Free) return {wide, wide_ideal, wide, false};
-    if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, true};
-    return {reserved, last, wide, false};
+    if (m == Mode::Free) return {wide, wide_ideal, wide, kKept};
+    if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};
+    if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};
+    return {reserved, last, wide, kKept};
 }
 
 /// The guard of Home, on the render thread alone (no lock). Times in ns on one clock. The caller (vk_replay.cpp
 /// rt_home_frame) calls tick at every present while wide, and sample at a present at least kSampleNs after the last sample
 /// while home, with what the clocks said since then: gone, the time gone by; lost, gone less the thread's CPU time and its
-/// own waits; others, the busy time of the core's logical processors less the thread's CPU time
+/// own waits; others, the least time every processor of its core it could run on was taken by other threads together
 struct Guard {
     static constexpr int64_t kMs = 1'000'000;
     static constexpr int64_t kSampleNs = 20 * kMs;       // (between samples at least: the idle counts cost ~15 us a read)
@@ -127,7 +135,7 @@ struct Guard {
     bool started = false;
     int64_t t_last = 0;
     // (what the log says)
-    uint64_t holds = 0, blocked = 0;   // (holds; windows that lost the time with the core not as busy by others: not holds)
+    uint64_t holds = 0, blocked = 0;   // (holds; windows that lost the time with a processor of its core not taken: not holds)
     int64_t home_ns = 0, wide_ns = 0;
     int64_t hold_span = 0, hold_lost = 0, hold_others = 0, hold_stay = 0;   // (the last hold's window and stay)
     int64_t top_lost = 0, top_others = 0;   // (the window that lost the most since clear_top)
@@ -154,7 +162,7 @@ struct Guard {
         if (gone > kWindowNs) return Act::None;   // (no present for longer: a load or a hitch, not judged)
         if (lost > top_lost) top_lost = lost, top_others = others;
         if (lost < held_ns) return Act::None;   // (fact 1: it did not lose the time)
-        if (others < lost) {   // (fact 2: its core was not as busy by others: it blocked, it was not held)
+        if (others < held_ns) {   // (fact 2: a processor of its core was free or ran what it waited for: it blocked)
             blocked++;
             return Act::None;
         }

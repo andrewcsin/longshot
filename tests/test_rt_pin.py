@@ -2,9 +2,10 @@
 
 Since #838 the render thread on Windows prefers the core the host keeps free of the game's threads (its ideal processor) and
 may run on every core of the fastest kind. RX_VK_RT_HOME=1 keeps it to that core with a guard: when, between two presents at
-least 20 ms apart, it lost RX_VK_RT_HOME_MS off the CPU outside its own waits AND other threads used its core's logical
-processors at least as long (their idle counts), it was held off, and it may move as before for 2 s, doubled for each hold
-within a minute at home, 30 s at most. Blocked in the driver or on a lock its core is idle: no hold. strict keeps it there
+least 20 ms apart, it lost RX_VK_RT_HOME_MS off the CPU outside its own waits AND every processor of its core it could run
+on (the ones not parked) was taken by other threads together for at least as long as that (a lower bound from their idle
+counts), it was held off, and it may move as before for 2 s, doubled for each hold within a minute at home, 30 s at most.
+Blocked in the driver, on a lock or on the recorder thread on its core's other processor: no hold. strict keeps it there
 with no guard. Unset or 0 must give exactly what the base gave, on every CPU, and elsewhere than on Windows nothing changes
 whatever the switch says.
 
@@ -12,20 +13,26 @@ The placement: the real rt_pin.h and the real rt_place cut from vk_replay.cpp, w
 built three ways (as on Windows, as on Windows on a CPU without the guard's clock, and as elsewhere), over made-up CPUs: one
 kind with SMT (8 cores, 16 logical processors), SMT off, a hybrid one (6 performance cores with SMT, 8 efficiency cores),
 6 and 4 cores, a single core; each with the process on every processor, kept off the first core, and kept off the reserved
-core (a launcher's affinity mask: #1776's case). Unset: the base's mask, ideal processor and log lines, exactly, also when
-Windows refuses the mask.
+core (a launcher's affinity mask: #1776's case), and a hybrid one whose reserved core is an efficiency core (1 and strict
+refuse it). Unset: the base's mask, ideal processor and log lines, exactly, also when Windows refuses the mask.
 
-The guard: rt_pin::Guard with a fake clock (lost 35 ms with the core busy by others 35 ms: a hold; lost 180 ms with the core
-idle, a load's blocking: none; lost 3 ms: none; the core busy while nothing was lost: none; a window over 250 ms: not judged;
+The guard: rt_pin::Guard with a fake clock (lost 35 ms with its core taken by others 35 ms: a hold; lost 180 ms with the core
+idle, a load's blocking: none; lost 25 ms with one processor taken (the recorder): none; lost 3 ms: none; the core taken
+while nothing was lost: none; a window over 250 ms: not judged;
 small losses in two windows are not summed; stays 2, 4, 8, 16, 30, 30 s for holds 20 s apart at home, back to 2 s after a
 minute at home), and through the real bh_shown, rt_home_frame and rt_place with a fake clock, cycle count, waits and the
-processors' idle counts: widening and going home are one affinity call each, never one a present; a count that cannot be
-read or goes backwards leaves the thread free to move, as unset.
+processors' idle counts and parked processors: widening and going home are one affinity call each, never one a present;
+the waiting for the recorder on the core's other processor is no hold, a hold with that processor parked is one; a count
+that cannot be read or goes backwards, or an affinity call that fails, leaves the thread free to move, as unset. And the
+real FpsRtWait, fps_rt_wait_sum and fps_rt_waited cut from vk_fps.cpp: the render thread's waits summed once asked, with
+the counter's Breakdown off, and on no other thread.
 
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
 no 30 s cap; no reset after a quiet minute; a window over 250 ms judged; unset made 1; the placement pinning outside the
-process's affinity; rt_home_frame setting the affinity at every present; others taken from the time alone (no idle counts);
-the waits not taken out; bh_shown no longer calling the guard.
+process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
+time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); parked processors not taken out; the
+waits not taken out; a failed affinity call ignored; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
+FpsRtWait not summing; FpsRtWait not timed with the Breakdown off.
 
 python -I -B tests/test_rt_pin.py [--cxx clang++]
 """
@@ -64,6 +71,33 @@ using WORD = unsigned short;
 using USHORT = unsigned short;
 using ULONG = unsigned long;
 using ULONG64 = unsigned long long;
+using PULONG = ULONG*;
+using BYTE = unsigned char;
+#define WINAPI
+enum CPU_SET_INFORMATION_TYPE { CpuSetInformation };
+struct SYSTEM_CPU_SET_INFORMATION {   // (Windows' layout, winnt.h)
+    DWORD Size;
+    CPU_SET_INFORMATION_TYPE Type;
+    union {
+        struct {
+            DWORD Id;
+            WORD Group;
+            BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass;
+            union {
+                BYTE AllFlags;
+                struct {
+                    BYTE Parked : 1, Allocated : 1, AllocatedToTargetProcess : 1, RealTime : 1, ReservedFlags : 4;
+                };
+            };
+            union {
+                DWORD Reserved;
+                BYTE SchedulingClass;
+            };
+            unsigned long long AllocationTag;
+        } CpuSet;
+    };
+};
+using PSYSTEM_CPU_SET_INFORMATION = SYSTEM_CPU_SET_INFORMATION*;
 struct GROUP_AFFINITY {
     uintptr_t Mask;
     WORD Group;
@@ -71,8 +105,8 @@ struct GROUP_AFFINITY {
 };
 
 namespace fx {
-int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, wait_sum_calls;
-uint64_t aff_mask, g_proc, g_fastest;
+int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, wait_sum_calls, cpuset_calls;
+uint64_t aff_mask, g_proc, g_fastest, parked;
 long ideal = -1;
 bool aff_ok = true, idle_ok = true;
 // (the fake clock, the thread's CPU time, its waits, each logical processor's idle time: ns)
@@ -80,7 +114,7 @@ int64_t now_ns = 7'000'000'000, cpu_ns = 0, waited_ns = 0, idle_ns[16];
 std::string log;
 int failures;
 void reset() {
-    aff_calls = ideal_calls = proc_calls = fastest_calls = cycle_calls = idle_calls = wait_sum_calls = 0;
+    aff_calls = ideal_calls = proc_calls = fastest_calls = cycle_calls = idle_calls = wait_sum_calls = cpuset_calls = 0;
     aff_mask = 0, ideal = -1, log.clear(), aff_ok = true, idle_ok = true;
 }
 }   // namespace fx
@@ -105,6 +139,21 @@ static BOOL QueryIdleProcessorCycleTimeEx(USHORT group, ULONG* len, ULONG64* out
     return 1;
 }
 static unsigned long long fx_rdtsc() { return (unsigned long long)fx::now_ns * 3; }
+// (the CPU sets: 16 logical processors in group 0, fx::parked's parked)
+static BOOL fake_cpusets(PSYSTEM_CPU_SET_INFORMATION out, ULONG len, PULONG ret, HANDLE, ULONG) {
+    fx::cpuset_calls++;
+    *ret = 16 * sizeof(SYSTEM_CPU_SET_INFORMATION);
+    if (len < *ret) return 0;
+    for (int i = 0; i < 16; i++) {
+        out[i] = SYSTEM_CPU_SET_INFORMATION{};
+        out[i].Size = sizeof(SYSTEM_CPU_SET_INFORMATION), out[i].Type = CpuSetInformation;
+        out[i].CpuSet.Id = 256 + i, out[i].CpuSet.Group = 0, out[i].CpuSet.LogicalProcessorIndex = (BYTE)i;
+        out[i].CpuSet.CoreIndex = (BYTE)(i & ~1), out[i].CpuSet.Parked = (fx::parked >> i) & 1;
+    }
+    return 1;
+}
+static void* GetModuleHandleA(const char*) { return (void*)3; }
+static void* GetProcAddress(void*, const char* n) { return strcmp(n, "GetSystemCpuSetInformation") ? nullptr : (void*)&fake_cpusets; }
 
 static void set_env(const char* k, const char* v) {
 #ifdef _WIN32
@@ -200,8 +249,10 @@ static void guard_rule() {
             t += (int64_t)(gone * ms);
             return g.sample(t, (int64_t)(gone * ms), (int64_t)(lost * ms), (int64_t)(others * ms));
         };
-        CHECK(S(23, 0.6, 3) == Act::None, "a normal window is not held");
-        CHECK(S(200, 180, 5) == Act::None && g.blocked == 1, "lost 180 ms with its core nearly idle (a load's blocking): no hold");
+        CHECK(S(23, 0.6, -20) == Act::None, "a normal window is not held");
+        CHECK(S(200, 180, -150) == Act::None && g.blocked == 1, "lost 180 ms with its core nearly idle (a load's blocking): no hold");
+        CHECK(S(30, 25, 0) == Act::None && g.blocked == 2,
+              "lost 25 ms while one processor of its core ran the recorder it waited for (the core not all taken): no hold");
         CHECK(S(23, 3, 20) == Act::None, "lost 3 ms: no hold");
         CHECK(S(23, 0, 40) == Act::None, "its core busy by others while it lost nothing: no hold");
         CHECK(S(400, 350, 400) == Act::None, "a window over 250 ms (no present: a load) is not judged");
@@ -229,7 +280,7 @@ static void guard_rule() {
         CHECK(S(40, 35, 35) == Act::Widen && g.hold_stay == 30 * s, "59 s at home: still 30 s");
         t = g.until;
         CHECK(g.tick(t) == Act::Home, "home");
-        for (int i = 0; i < 3000; i++) CHECK(S(23, 0.5, 3) == Act::None, "normal windows");
+        for (int i = 0; i < 3000; i++) CHECK(S(23, 0.5, -20) == Act::None, "normal windows");
         CHECK(S(40, 35, 35) == Act::Widen && g.hold_stay == 2 * s, "a minute at home with no hold: 2 s again (%lld s)",
               (long long)(g.hold_stay / s));
         CHECK(g.home_ns > 0 && g.wide_ns >= 2 * s + 4 * s + 8 * s + 16 * s + 30 * s + 30 * s + 30 * s, "the time home and wide");
@@ -238,6 +289,7 @@ static void guard_rule() {
         Guard g;
         g.held_ns = 10 * ms;   // (RX_VK_RT_HOME_MS=10)
         CHECK(g.sample(100 * s, 23 * ms, 9 * ms, 20 * ms) == Act::None, "9 ms lost with 10 ms: not held");
+        CHECK(g.sample(100 * s + 30 * ms, 23 * ms, 11 * ms, 9 * ms) == Act::None, "11 ms lost, the core taken 9 ms, with 10 ms: not held");
         CHECK(g.sample(101 * s, 23 * ms, 11 * ms, 20 * ms) == Act::Widen, "11 ms lost with 10 ms: held");
     }
     bool known = true;
@@ -291,7 +343,7 @@ static void placement() {
                 const bool home_ok = md != Mode::Free;
 #endif
                 const bool kept = windows && home_ok && inside;
-                const Placement want = kept ? Placement{m, 63 - __builtin_clzll(m), was.wide, false} : was;
+                const Placement want = kept ? Placement{m, 63 - __builtin_clzll(m), was.wide, kKept} : was;
                 const char* en = e ? e : "(unset)";
                 CHECK(fx::aff_calls == 1 && fx::aff_mask == want.mask, "%s, process %#llx, RX_VK_RT_HOME=%s: the mask %#llx, expected %#llx",
                       c.name, (unsigned long long)proc, en, (unsigned long long)fx::aff_mask, (unsigned long long)want.mask);
@@ -330,6 +382,29 @@ static void placement() {
                 CHECK(!mkwvk::rt_home_on && fx::ideal_calls == 0, "%s, %s, refused: no guard, no ideal processor", c.name, en);
             }
     }
+    // (a hybrid CPU whose reserved core is an efficiency core, as the host may pick under a launcher's mask: 1 and strict
+    // refuse it, unset is the base's)
+    for (const char* e : envs) {
+        const uint64_t m = 1ull << 19, fastest = 0xfff, proc = 0xfffff;
+        set_env("RX_VK_RT_HOME", e);
+        fx::g_proc = proc, fx::g_fastest = fastest;
+        fx::reset();
+        mkwvk::rt_home_on = false;
+        mkwvk::rt_place(m);
+#ifdef RT_FIXTURE_WIN32
+        const Placement was = base_place(m, true, fastest, proc);
+#else
+        const Placement was = base_place(m, false, fastest, proc);
+#endif
+        CHECK(fx::aff_mask == was.mask && !mkwvk::rt_home_on, "an efficiency core reserved, RX_VK_RT_HOME=%s: the mask %#llx, "
+              "expected %#llx", e ? e : "(unset)", (unsigned long long)fx::aff_mask, (unsigned long long)was.mask);
+        if (!e) CHECK(fx::log == base_log(m, was.mask), "an efficiency core reserved, unset: the base's lines exactly");
+#if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
+        if (mode(e) != Mode::Free)
+            CHECK(fx::log.find("not all of the fastest kind") != std::string::npos, "an efficiency core reserved: said");
+#endif
+        runs++;
+    }
     set_env("RX_VK_RT_HOME", nullptr);
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
     set_env("RX_VK_RT_HOME", "1");
@@ -344,19 +419,19 @@ static void placement() {
 
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
 // (time goes by gone_ms: the render thread on the CPU cpu_ms (on logical processor 15) and in its own waits wait_ms, other
-// threads on its core others_ms (on 14 first, then 15); then a present, through the real bh_shown)
-static void frame(double gone_ms, double cpu_ms, double wait_ms, double others_ms) {
-    const int64_t gone = (int64_t)(gone_ms * 1e6), cpu = (int64_t)(cpu_ms * 1e6), oth = (int64_t)(others_ms * 1e6);
-    const int64_t o14 = oth < gone ? oth : gone, o15 = oth - o14;
+// threads on its core's processors o14_ms and o15_ms; then a present, through the real bh_shown)
+static void frame(double gone_ms, double cpu_ms, double wait_ms, double o14_ms, double o15_ms) {
+    const int64_t gone = (int64_t)(gone_ms * 1e6), cpu = (int64_t)(cpu_ms * 1e6), o14 = (int64_t)(o14_ms * 1e6),
+                  o15 = (int64_t)(o15_ms * 1e6);
     fx::now_ns += gone, fx::cpu_ns += cpu, fx::waited_ns += (int64_t)(wait_ms * 1e6);
     for (int i = 0; i < 14; i++) fx::idle_ns[i] += gone / 2;
     fx::idle_ns[14] += gone - o14;
     fx::idle_ns[15] += gone - cpu - o15 > 0 ? gone - cpu - o15 : 0;
     mkwvk::bh_shown(std::chrono::steady_clock::now());
 }
-static void frames_for(double seconds) {   // (normal frames: 11.5 ms, 9 on the CPU, 2.2 in its waits, others 1.5 on its core)
+static void frames_for(double seconds) {   // (normal frames: 11.5 ms, 9 on the CPU, 2.2 in its waits, others 1.5 on 14)
     const int64_t until = fx::now_ns + (int64_t)(seconds * 1e9);
-    while (fx::now_ns < until) frame(11.5, 9.0, 2.2, 1.5);
+    while (fx::now_ns < until) frame(11.5, 9.0, 2.2, 1.5, 0);
 }
 static void arm() {
     set_env("RX_VK_RT_HOME", "1");
@@ -371,7 +446,7 @@ static void guard_wired() {
     // (the 8-core CPU with SMT, RX_VK_RT_HOME=1: through rt_place, bh_shown and rt_home_frame)
     arm();
     CHECK(mkwvk::rt_home_on && fx::aff_mask == 0xc000 && fx::ideal == 15, "kept home, ideal 15");
-    frame(45, 8, 2, 70);   // (held in the first second: the TSC's rate is not known yet, nothing judged)
+    frame(45, 8, 2, 45, 35);   // (held in the first second: the TSC's rate is not known yet, nothing judged)
     CHECK(fx::aff_calls == 1 && fx::idle_calls == 0, "nothing judged or read before the TSC's rate");
     frames_for(1.2);
     CHECK(mkwvk::rt_home.ns_per_tsc > 0.333 && mkwvk::rt_home.ns_per_tsc < 0.334, "the TSC's rate: %f", mkwvk::rt_home.ns_per_tsc);
@@ -379,16 +454,21 @@ static void guard_wired() {
     frames_for(30);
     const int reads = fx::idle_calls;
     CHECK(reads > 1000 && reads < 1400, "the idle counts read about every 20 ms, not every present: %d in 30 s", reads);
-    frame(200, 20, 0, 5);      // (a load's blocking: lost 180 ms, its core nearly idle)
+    CHECK(fx::cpuset_calls == 0, "the parked processors read only when it lost the time: %d reads", fx::cpuset_calls);
+    frame(200, 20, 0, 5, 0);      // (a load's blocking: lost 180 ms, its core nearly idle)
     frames_for(0.1);
-    frame(400, 50, 0, 400);    // (no present for 400 ms: not judged)
+    frame(400, 50, 0, 400, 350);  // (no present for 400 ms: not judged)
     frames_for(0.1);
-    frame(40, 8, 30, 40);      // (30 ms in its own wait, others on its core meanwhile)
+    frame(40, 8, 30, 40, 0);      // (30 ms in its own wait, others on its core meanwhile)
     frames_for(0.1);
-    frame(23, 18, 2, 23);      // (others on its core, nothing lost)
+    frame(23, 18, 2, 23, 5);      // (others on its core, nothing lost)
     frames_for(0.1);
-    CHECK(fx::aff_calls == 0, "%d affinity calls over 30 s of normal frames, a load's block, a gap, a wait, a busy core", fx::aff_calls);
-    frame(45, 8, 2, 70);       // (held 35 ms: both its core's processors busy with others)
+    frame(30, 5, 0, 30, 0);       // (25 ms waiting for the recorder, which ran on processor 14)
+    frames_for(0.1);
+    CHECK(fx::aff_calls == 0, "%d affinity calls over 30 s of normal frames, a load's block, a gap, a wait, a busy core, the "
+          "recorder's wait", fx::aff_calls);
+    CHECK(fx::cpuset_calls >= 2, "the parked processors read when it lost the time");
+    frame(45, 8, 2, 45, 35);      // (held 35 ms: both its core's processors taken by others)
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "held 35 ms: one call, to the wide mask (%d calls)", fx::aff_calls);
     CHECK(fx::log.find("held off its core (hold 1)") != std::string::npos, "the hold logged: %s", fx::log.c_str());
     frames_for(1.9);
@@ -397,8 +477,10 @@ static void guard_wired() {
     CHECK(fx::aff_calls == 2 && fx::aff_mask == 0xc000, "home after 2 s: one call");
     frames_for(20);
     CHECK(fx::aff_calls == 2, "home: no call");
-    frame(45, 8, 2, 40);       // (held 35 ms, one processor taken: a parked sibling)
-    CHECK(fx::aff_calls == 3 && fx::log.find("free to move to 0xffff for 4 s") != std::string::npos, "the 2nd hold: 4 s");
+    fx::parked = 0x4000;
+    frame(45, 8, 2, 0, 35);       // (held 35 ms on processor 15, 14 parked)
+    fx::parked = 0;
+    CHECK(fx::aff_calls == 3 && fx::log.find("free to move to 0xffff for 4 s") != std::string::npos, "the 2nd hold, 14 parked: 4 s");
     frames_for(3.9);
     CHECK(fx::aff_calls == 3, "wide for 4 s");
     frames_for(0.2);
@@ -412,7 +494,7 @@ static void guard_wired() {
     CHECK(!mkwvk::rt_home_on && fx::aff_calls == 1 && fx::aff_mask == 0xffff && fx::log.find("went backwards") != std::string::npos,
           "a count went backwards: free to move, as unset");
     fx::reset();
-    for (int i = 0; i < 10; i++) frame(45, 8, 2, 70);
+    for (int i = 0; i < 10; i++) frame(45, 8, 2, 45, 35);
     CHECK(fx::cycle_calls == 0 && fx::idle_calls == 0 && fx::aff_calls == 0, "off: nothing read, nothing set");
     // (idle counts that cannot be read)
     arm();
@@ -421,6 +503,16 @@ static void guard_wired() {
     frames_for(0.1);
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xffff && fx::log.find("could not be read") != std::string::npos,
           "the idle counts not read: free to move, as unset");
+    // (an affinity call refused, the process's affinity narrowed since the start: the guard gives up, said)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset(), fx::aff_ok = false;
+    frame(45, 8, 2, 45, 35);
+    CHECK(!mkwvk::rt_home_on && fx::log.find("failed") != std::string::npos, "a refused affinity call: the guard gives up, said");
+    fx::reset();
+    for (int i = 0; i < 10; i++) frame(45, 8, 2, 45, 35);
+    CHECK(fx::idle_calls == 0, "after it gave up: nothing read");
     std::printf("guard wired: ok\n");
 }
 #endif
@@ -437,18 +529,98 @@ int main() {
 }
 '''
 
-ANCHOR_FACT2 = "if (others < lost) {"
+ANCHOR_FACT2 = "if (others < held_ns) {"
 ANCHOR_HOME = "if (!wide || now - until < 0) return Act::None;"
 ANCHOR_STAY = "stay = stay * 2 < kStayMaxNs ? stay * 2 : kStayMaxNs;"
 ANCHOR_QUIET = "if (now - home_since >= kQuietNs) stay = kStayNs;"
 ANCHOR_GAP = "if (gone > kWindowNs) return Act::None;"
 ANCHOR_UNSET = "if (!v) return Mode::Free;"
-ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, true};"
+ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
+ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
 ANCHOR_ACT = "if (act != rt_pin::Guard::Act::None) {"
-ANCHOR_OTHERS = "const int64_t others = (int64_t)((busy - (double)(c - h.c0)) * h.ns_per_tsc);"
-ANCHOR_SAMPLE = "act = g.sample(now, gone, gone - cpu - waited, others);"
+ANCHOR_OTHERS = "const int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc);"
+ANCHOR_SUM = " - (double)(__builtin_popcountll(use) - 1) * dt"
+ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
+ANCHOR_LOST = "lost = gone - cpu - (w - h.w0);"
+ANCHOR_FAILED = "return rt_home_off(why);"
 ANCHOR_BH = "    rt_home_frame();\n}"
 BH_START = "void rt_home_frame();   // (longshot, RX_VK_RT_HOME=1's guard"
+
+
+WAIT_FIXTURE = r'''
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <thread>
+namespace mkwvk {
+namespace fps_stats {
+enum RenderPart { kRtWork, kRtGpu, kRtIdle, kRtParts };
+}
+namespace fs = fps_stats;
+static int64_t now_ns = 1000;
+static bool breakdown = false;
+static int64_t fps_clock() { return now_ns; }
+static bool fps_breakdown_on() { return breakdown; }
+@DECL@;
+std::atomic<int64_t> rt_wait[fs::kRtParts];
+std::atomic<bool> rt_running{false};
+@TLS@
+@FUNCS@
+}   // namespace mkwvk
+using namespace mkwvk;
+static int failures;
+#define CHECK(ok, what) do { if (!(ok)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, what); failures++; } } while (0)
+static void wait_ms(int kind, int ms) {
+    FpsRtWait w(kind);
+    now_ns += ms * 1000000ll;
+}
+int main() {
+    wait_ms(fs::kRtIdle, 5);
+    CHECK(fps_rt_waited() == 0, "before the render thread: nothing summed");
+    fps_render_thread();
+    wait_ms(fs::kRtIdle, 5);
+    CHECK(fps_rt_waited() == 0, "the render thread, the sum not asked for: nothing summed");
+    fps_rt_wait_sum();
+    wait_ms(fs::kRtIdle, 5);
+    CHECK(fps_rt_waited() == 5000000 && rt_wait[fs::kRtIdle].load() == 0, "asked, the Breakdown off: 5 ms summed, the lane untouched");
+    breakdown = true;
+    wait_ms(fs::kRtGpu, 3);
+    CHECK(fps_rt_waited() == 8000000 && rt_wait[fs::kRtGpu].load() == 3000000, "the Breakdown on: summed and the lane's too");
+    int64_t other = -1;
+    std::thread t([&] { fps_rt_wait_sum(); wait_ms(fs::kRtIdle, 7); other = fps_rt_waited(); });
+    t.join();
+    CHECK(other == 0 && fps_rt_waited() == 8000000, "another thread: nothing summed there, the render thread's sum unchanged");
+    if (failures) return 1;
+    std::printf("the render thread's waits summed: ok\n");
+    return 0;
+}
+'''
+WAIT_SUM = "void fps_rt_wait_sum() { rt_wait_sum = on_render_thread; }"
+WAIT_ADD = "if (rt_wait_sum) rt_waited += ns;"
+WAIT_T0 = "if (lane || rt_wait_sum) t0 = fps_clock();"
+
+
+def wait_parts():
+    """the real FpsRtWait declaration (vk_fps.h), the render thread's thread-locals and the functions (vk_fps.cpp)"""
+    fps = (ROOT / "gpu/vk/vk_fps.cpp").read_text(encoding="utf-8")
+    hdr = (ROOT / "gpu/vk/vk_fps.h").read_text(encoding="utf-8")
+    decl = block(hdr, "struct FpsRtWait {")
+    tls = between(fps, "thread_local bool on_render_thread = false;", "\nstd::mutex ring_mu;")
+    funcs = between(fps, "void fps_render_thread() {", "FpsFenceWait::FpsFenceWait(")
+    for anchor in (WAIT_SUM, WAIT_ADD, WAIT_T0):
+        need(funcs.count(anchor) == 1, "vk_fps.cpp: the anchor %r is not there once" % anchor)
+    return decl, tls, funcs
+
+
+def run_wait(cxx, folder, decl, tls, funcs):
+    folder.mkdir(parents=True, exist_ok=True)
+    src, exe = folder / "wait.cpp", folder / "wait.exe"
+    src.write_text(WAIT_FIXTURE.replace("@DECL@", decl).replace("@TLS@", tls).replace("@FUNCS@", funcs), encoding="utf-8")
+    built = subprocess.run([cxx, "-std=c++17", "-O1", str(src), "-o", str(exe)], capture_output=True, text=True, timeout=300)
+    if built.returncode:
+        raise SystemExit("FAIL: the wait fixture does not build:\n" + built.stdout + built.stderr)
+    ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    return ran.returncode == 0, ran.stdout + ran.stderr
 
 
 def need(cond, why):
@@ -501,7 +673,7 @@ def check_source():
     need(len(calls) == 1 and "rt_home_frame();" in bh, "rt_home_frame is called somewhere else than bh_shown")
     need(replay.count("bh_shown(") == 3 and main.count("bh_shown(") == 2,
          "bh_shown (which runs the guard) is called somewhere else than the render thread's two presents")
-    need(replay.count("rt_home_off(") == 3, "rt_home_off is called somewhere else than rt_home_frame")
+    need(replay.count("rt_home_off(") == 4, "rt_home_off is called somewhere else than rt_home_frame")
     cut = between(replay, "/// (longshot) RX_VK_RT_HOME=1's guard (rt_pin::Guard)", "void replay_thread_main() {")
     place = block(cut, "void rt_place(uint64_t m) {")
     need(place.count("SetThreadAffinityMask(GetCurrentThread()") == 1 and place.count("SetThreadIdealProcessor(") == 1,
@@ -543,11 +715,26 @@ def main():
             ("a window over 250 ms judged", (ANCHOR_GAP, ""), None, None),
             ("unset made 1", (ANCHOR_UNSET, "if (!v) return Mode::Home;"), None, None),
             ("the placement pinning outside the process's affinity", (ANCHOR_INSIDE, ""), None, None),
+            ("an efficiency core kept", (ANCHOR_FASTEST, ""), None, None),
             ("rt_home_frame setting the affinity at every present", None, (ANCHOR_ACT, "{"), None),
             ("others from the time alone (no idle counts)", None, (ANCHOR_OTHERS, "const int64_t others = gone;"), None),
-            ("the waits not taken out", None, (ANCHOR_SAMPLE, "act = g.sample(now, gone, gone - cpu, others);"), None),
+            ("fact 2 as the processors' sum (the recorder's case)", None, (ANCHOR_SUM, ""), None),
+            ("parked processors not taken out", None, (ANCHOR_PARKED, ""), None),
+            ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),
+            ("a failed affinity call ignored", None, (ANCHOR_FAILED, "(void)why;"), None),
             ("bh_shown no longer calling the guard", None, None, (ANCHOR_BH, "}")),
         ]
+        decl, tls, funcs = wait_parts()
+        ok, out = run_wait(args.cxx, tmp / "wait", decl, tls, funcs)
+        need(ok, "the wait fixture fails:\n" + out)
+        print(out.strip())
+        for n, (what, anchor, new) in enumerate([
+                ("fps_rt_wait_sum doing nothing", WAIT_SUM, "void fps_rt_wait_sum() {}"),
+                ("FpsRtWait not summing", WAIT_ADD, ""),
+                ("FpsRtWait not timed with the Breakdown off", WAIT_T0, "if (lane) t0 = fps_clock();")]):
+            ok, out = run_wait(args.cxx, tmp / ("wait_broken%d" % n), decl, tls, funcs.replace(anchor, new))
+            need(not ok, "the broken variant (%s) passes: the check would not see it" % what)
+            print("broken variant fails as it must: %s (%s)" % (what, out.strip().splitlines()[0] if out.strip() else "no output"))
         for n, (what, h_edit, c_edit, b_edit) in enumerate(broken):
             h = replaced(header, h_edit[0], h_edit[1], "rt_pin.h") if h_edit else header
             c = replaced(cut, c_edit[0], c_edit[1], "vk_replay.cpp") if c_edit else cut

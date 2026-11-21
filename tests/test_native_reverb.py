@@ -45,7 +45,7 @@ import oot_patches  # noqa: E402
 
 LIFTED = ('#include "a64.h"\n'
           "void f_8372a5a0(Ctx *__restrict A64_NOESC c) {\n"
-          "    c->x[8]=recomp_load8(c,c->x[0] + 672);\n"
+          "    c->x[9]=c->x[4] | 3;\n"
           "}\n"
           "void f_8372af30(Ctx *__restrict A64_NOESC c) {\n"
           "}\n")
@@ -688,7 +688,7 @@ def main():
     g = oot_patches.REVERB_GATE % (("8372a5a0",) * 3)
     assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_8372a5a0's first statement"
     assert out.count(oot_patches.REVERB_DECL % ("8372a5a0", "8372a5a0")) == 1
-    assert "static __attribute__((noinline)) void reverb_lifted_8372a5a0(Ctx *__restrict A64_NOESC c) {\n    c->x[8]=recomp_load8(c,c->x[0] + 672);\n}" in out
+    assert "static __attribute__((noinline)) void reverb_lifted_8372a5a0(Ctx *__restrict A64_NOESC c) {\n    c->x[9]=c->x[4] | 3;\n}" in out
     assert "    reverb_lifted_8372a5a0(c);\n" in out
     assert not oot_patches.touches(LIFTED.split('#include "a64.h"\n', 1)[1].split("void f_8372af30", 1)[0])
     assert int("8372a5a0", 16) not in oot_patches.mentioned_addresses()

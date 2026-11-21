@@ -56,12 +56,12 @@ import oot_patches  # noqa: E402
 
 LIFTED = ('#include "a64.h"\n'
           "void f_8012ba70(Ctx *__restrict A64_NOESC c) {\n"
-          "    c->x[11]=recomp_load64(c,c->x[1] + 8);\n"
+          "    c->x[9]=c->x[2] ^ 5;\n"
           "}\n"
           "void f_8012bbd0(Ctx *__restrict A64_NOESC c) {\n"
           "}\n"
           "void f_806fe5f0(Ctx *__restrict A64_NOESC c) {\n"
-          "    c->x[8]=recomp_load32(c,c->x[1] + 36);\n"
+          "    c->x[9]=c->x[3] + 7;\n"
           "}\n"
           "void f_806feb40(Ctx *__restrict A64_NOESC c) {\n"
           "}\n")

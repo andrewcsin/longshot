@@ -91,13 +91,36 @@ def generate(cxx, tmp, flags):
     build_emit.build = lambda force=False: dll
     import a64_rtgen
     import a64emit
-    import insn
-    insn.install()   # (as nx2/lift.py: insn's translate first, then cmpflags around it)
+    # The lift imports these for discovery, not for translating these words.
+    import importlib
+    import types
+    class Stub(types.ModuleType):
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return 0
+    for name in ("capstone", "lz4", "lz4.block", "numpy"):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            sys.modules[name] = Stub(name)
+    import lift  # noqa: F401  (installs the actual lift's translate wrappers)
     import cmpflags
-    cmpflags.install()
     if not cmpflags._base:
-        fail("cmpflags.install did not wrap translate (A64_SUB_V set in the environment?)")
+        fail("lift did not install cmpflags")
     try:
+        # A batch without the old expression must bypass the per-instruction rewrite.
+        words = [(0x1000, 0xEA020023)]   # ANDS x3, x1, x2
+        expected = cmpflags._base[0](words)
+        rewrite = cmpflags.rewrite
+        try:
+            def unexpected_rewrite(text):
+                fail("rewrite called for a batch without subtraction V")
+            cmpflags.rewrite = unexpected_rewrite
+            if a64emit.translate(words) != expected:
+                fail("batch without subtraction V changed")
+        finally:
+            cmpflags.rewrite = rewrite
         a64_rtgen.write(tmp)
         lifted = lifted_cases(a64emit, cmpflags)
     finally:
@@ -144,7 +167,7 @@ def main():
         generate(cxx, tmp, fs.target_flags(cxx, tmp))
         for opt in ("-O1", "-O2"):
             exe = os.path.join(tmp, "cmpflags_test%s.exe" % opt)
-            fs.build([cc] + fs.target_flags(cc, tmp) + ["-march=x86-64-v3", "-ffp-contract=off", "-fno-strict-aliasing", opt,
+            fs.build([cc] + fs.target_flags(cc, tmp) + ["-march=x86-64", "-ffp-contract=off", "-fno-strict-aliasing", opt,
                       "-D_CRT_SECURE_NO_WARNINGS", "-I" + os.path.join(fs.KIT, "rt"), "-I" + tmp,
                       os.path.join(ROOT, "tests", "cmpflags_test.c"), os.path.join(tmp, "a64_suyu.c"), "-o", exe],
                      "the driver at " + opt)

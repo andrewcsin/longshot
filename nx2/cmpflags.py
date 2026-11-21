@@ -68,6 +68,8 @@ def install():
 
     def translate(items, batch=65536):
         texts, flags = base_translate(items, batch)
+        if not any("_fa^_fb" in t for t in texts):
+            return texts, flags
         return [rewrite(t) for t in texts], flags
 
     a64emit.translate = translate

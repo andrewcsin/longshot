@@ -16,13 +16,15 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 6   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 7   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
                                          6: a window's place and resizing (MkwVkUiSurface.placed, x, y, resizable), a
                                             fullscreen one (MkwVkUiSurface.fullscreen), and the move, resize and pointer
-                                            events) */
+                                            events;
+                                         7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres. All of it new in the Modding
+                                            API's pull request, as MKWVK_API_VERSION 40 is: no released host has another) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -168,13 +170,19 @@ typedef struct MkwVkUiSurface {
     float fx, fy, depth, alpha;
     uint8_t visible;
     /* World: its occlude prop (MKWVK_UI_OCCLUDE_*): the renderer tests its point against the scene's depth (gpu/vk/
-       vk_world_depth.h) and hides it (HIDE, the default), dims it (FADE) or leaves it (NONE) where the scene is in front */
+       vk_world_depth.h) and hides it (HIDE, the default), dims it (FADE) or leaves it (NONE) where the scene is in front;
+       (7) DEPTH: it is drawn in the scene instead, at point, each pixel tested against the scene's depth (gpu/vk/
+       vk_world_layer.h world_labels_publish) */
     uint8_t occlude;
     /* World: billboard, its prop (it faces the camera: as every World root is drawn yet, so it changes nothing drawn); and,
        when it gives metres (its height in the world), that height as virtual px at its point this frame (the host's, through
        the same view: smaller the farther it is). The renderer scales the root to it about its point; 0: its own size */
     uint8_t billboard;
     float metres_px;
+    /* (7) World: its point this frame (its at plus its offset, metres, the game's world: what fx and fy were projected from;
+       0 while not visible), and its metres prop (0: none). Where a DEPTH root stands in the scene, and how high */
+    float point[3];
+    float metres;
     /* (6) Window: its x and y props as given (MKWVK_UI_PLACED_X, _Y: each one given), its frame's top-left in the virtual
        space; the renderer keeps it on the screen, and a window the player dragged stays where it was dropped until the mod
        gives another place. resizable: the player may resize it by its corner (its width and height are then the renderer's
@@ -186,7 +194,7 @@ typedef struct MkwVkUiSurface {
     uint8_t fullscreen;
 } MkwVkUiSurface;
 enum { MKWVK_UI_PLACED_X = 1, MKWVK_UI_PLACED_Y = 2 };
-enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE };
+enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE, MKWVK_UI_OCCLUDE_DEPTH };
 
 typedef struct MkwVkUiMod {
     uint32_t serial;          /* the mod's UI, for events (never reused in a run) */

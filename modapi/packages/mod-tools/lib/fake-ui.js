@@ -42,8 +42,8 @@ const WEIGHT = ["regular", "bold"];
 const ACTION = ["confirm", "back", "updown", "leftright", "tabs", "key"];
 const REGION = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 const ANCHOR = ["start", "center", "end"];
-const OCCLUDE = ["hide", "fade", "none"];   // (host/modapi/ui.c occlude_names; true is "hide", false "none")
-/** A World's occlude as the host takes it: "hide", "fade" or "none" */
+const OCCLUDE = ["hide", "fade", "none", "depth"];   // (host/modapi/ui.c occlude_names; true is "hide", false "none")
+/** A World's occlude as the host takes it: "hide", "fade", "none" or "depth" */
 const occludeOf = (v) => (v === true || v === undefined || v === null ? "hide" : v === false ? "none" : v);
 const COLORS = ["accent", "muted", "danger", "ink"];
 const SIZES = ["small", "body", "large", "title"];
@@ -845,9 +845,10 @@ export class FakeUi {
 
   /**
    * The World roots, in the order mounted, each placed as the game's host places it this frame (host/modapi/ui.c
-   * world_resolve): {root, at, offset, maxDistance, fade, occlude ("hide", "fade", "none"), occluded, visible, billboard,
-   * metres, metresPx (its metres as virtual px at its point this frame, the height the renderer scales it to; 0 without
-   * metres), x, y (the 1920x1080 virtual space), fx, fy (fractions
+   * world_resolve): {root, at, offset, maxDistance, fade, occlude ("hide", "fade", "none", "depth"), occluded, visible,
+   * billboard, metres, metresPx (its metres as virtual px at its point this frame, the height the renderer scales it to; 0
+   * without metres), point (its at plus its offset, metres: where an occlude "depth" root stands in the scene; null while
+   * hidden), x, y (the 1920x1080 virtual space), fx, fy (fractions
    * of the picture), depth, distance, alpha}. Hidden (visible false) behind the camera, off the picture, beyond
    * maxDistance, its actor gone, or with no camera. The fake game gives the camera and the actors (this._world).
    */
@@ -863,14 +864,16 @@ export class FakeUi {
       const occlude = occludeOf(m.opts.occlude ?? el.occlude);
       const metres = el.metres ?? 0;
       const out = { root: this.node(m.node), at, offset, maxDistance: far, fade, occlude, occluded: false, visible: false,
-        billboard: el.billboard === true, metres, metresPx: 0, x: 0, y: 0, fx: 0, fy: 0, depth: 0, distance: 0, alpha: 0 };
+        billboard: el.billboard === true, metres, metresPx: 0, point: null, x: 0, y: 0, fx: 0, fy: 0, depth: 0, distance: 0,
+        alpha: 0 };
       const w = this._world;
       const base = !at || !w ? null : at.actor ? w.actorPosition(at.actor.id, at.actor.generation) : at;
-      const pr = base ? w.project({ x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z }) : null;
+      const point = base ? { x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z } : null;
+      const pr = point ? w.project(point) : null;
       if (pr && pr.inFront && pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 && pr.fy <= 1.2 && pr.distance <= far) {
         const alpha = fade > 0 ? Math.min(1, (far - pr.distance) / fade) : 1;
         if (alpha > 0.004)
-          Object.assign(out, { visible: true, x: pr.x, y: pr.y, fx: pr.fx, fy: pr.fy, depth: pr.depth,
+          Object.assign(out, { visible: true, point, x: pr.x, y: pr.y, fx: pr.fx, fy: pr.fy, depth: pr.depth,
             distance: pr.distance, alpha, metresPx: metres > 0 ? metres * pr.pxPerMetre : 0 });
       }
       return out;

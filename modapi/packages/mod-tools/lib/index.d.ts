@@ -528,12 +528,15 @@ export interface UiWorld {
   readonly offset: Vec3;
   readonly maxDistance: number;
   readonly fade: number;
-  readonly occlude: string;
+  /** "hide", "fade", "none", or "depth" (drawn in the scene, each pixel tested against its depth). */
+  readonly occlude: "hide" | "fade" | "none" | "depth";
   readonly occluded: boolean;
   readonly visible: boolean;
   readonly billboard: boolean;
   readonly metres: number;
   readonly metresPx: number;
+  /** Its at plus its offset (metres): where an occlude "depth" root stands in the scene. Null while hidden. */
+  readonly point: Vec3 | null;
   /** Where on the screen (virtual px of 1920x1080), its fade's point, and its depth, distance and opacity. */
   readonly x: number;
   readonly y: number;

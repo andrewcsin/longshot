@@ -357,8 +357,10 @@ declare module "longshot/ui" {
     /** Faded out over its last metres before maxDistance (default a fifth of maxDistance; 0 none). */
     fade?: number;
     /** Behind the scene (a wall, a hill, a pillar, by the game's own depth): "hide" (the default, or true) hides it, "fade"
-     *  dims it to under a third, "none" (or false) draws it anyway. Tested a frame or two late and eased over about 0.1 s. */
-    occlude?: "hide" | "fade" | "none" | boolean;
+     *  dims it to under a third, "none" (or false) draws it anyway: tested at its point a frame or two late, eased over
+     *  about 0.1 s, the label as a whole. "depth" draws it in the scene instead, each pixel tested against the scene's
+     *  depth at its point's, so a wall or a pillar in front cuts it edge by edge, in the same frame. */
+    occlude?: "hide" | "fade" | "none" | "depth" | boolean;
     /** It faces the camera: as every World root is drawn (a fixed orientation, a sign on a wall, is not built yet). */
     billboard?: boolean;
     /** Its height in the world, in metres (0.05 to 100): drawn smaller the farther it is, scaled about its point. Left

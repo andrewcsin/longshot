@@ -63,8 +63,9 @@ static const char *const action_names[] = {"confirm", "back", "updown", "leftrig
 static const char *const region_names[] = {"top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom",
                                            "bottom-right", NULL};
 static const char *const anchor_names[] = {"start", "center", "end", NULL};   /* (+1: MKWVK_UI_ALIGN_START..END) */
-/* (MKWVK_UI_OCCLUDE_*; true is "hide" and false "none", as the spec's 10.2 writes it: occlude) */
-static const char *const occlude_names[] = {"hide", "fade", "none", NULL};
+/* (MKWVK_UI_OCCLUDE_*; true is "hide" and false "none", as the spec's 10.2 writes it: occlude. "depth": drawn in the scene,
+   each pixel tested against its depth: gpu/vk/vk_world_layer.h world_labels_publish) */
+static const char *const occlude_names[] = {"hide", "fade", "none", "depth", NULL};
 static const char *const fit_names[] = {"contain", "cover", "fill", "none", NULL};   /* (MKWVK_UI_FIT_*) */
 static const char *const icon_names[] = {MKWVK_UI_ICON_NAMES, NULL};               /* (MKWVK_UI_ICON_*) */
 _Static_assert(sizeof icon_names / sizeof *icon_names == MKWVK_UI_ICON_COUNT + 1, "an icon's name for each MKWVK_UI_ICON_*");
@@ -227,6 +228,7 @@ typedef struct UiMount {
     uint8_t occlude;          /* (MKWVK_UI_OCCLUDE_*) */
     float fx, fy, depth, alpha;
     float metres_px;          /* (its metres as virtual px at its point this frame; 0: its own size) */
+    float point[3];           /* (its point this frame, at plus offset, metres: MkwVkUiSurface.point) */
     uint8_t visible;
     uint8_t occluded;         /* (the renderer says its point is behind the scene's depth: MKWVK_UI_EVENT_OCCLUDED) */
 } UiMount;
@@ -2079,8 +2081,10 @@ static void surfaces_of(Build *bd, int kind) {
                 s.fx = mt->fx, s.fy = mt->fy, s.depth = mt->depth, s.alpha = mt->alpha;
                 s.visible = mt->visible;
                 s.metres_px = mt->metres_px;
+                memcpy(s.point, mt->point, sizeof s.point);
                 const int world_el = u->nodes[mt->node].type == MKWVK_UI_WORLD && p;
                 s.billboard = world_el && p->billboard;
+                s.metres = world_el && (p->has >> P_METRES & 1) ? p->metres : 0.0f;
                 s.occlude = mt->has_occlude ? mt->occlude
                           : world_el && (p->has >> P_OCCLUDE & 1) ? p->occlude : MKWVK_UI_OCCLUDE_HIDE;
             }
@@ -2137,7 +2141,7 @@ static int world_resolve(void) {
             const float far = mt->has_max ? mt->max_distance
                             : el && (p->has >> P_MAX_DISTANCE & 1) ? p->max_distance : WORLD_DISTANCE;
             const float fade = mt->has_fade ? mt->fade : el && (p->has >> P_FADE & 1) ? p->fade : far * WORLD_FADE_SHARE;
-            double w[3];
+            double w[3] = {0, 0, 0};
             int have = 0;
             if (at.kind == AT_POINT) memcpy(w, at.p, sizeof w), have = 1;
             else if (at.kind == AT_ACTOR) have = modrt_actor_position(at.id, at.gen, w);
@@ -2164,6 +2168,7 @@ static int world_resolve(void) {
                 }
             }
             if (!vis) fx = fy = depth = alpha = metres_px = 0;
+            for (int k = 0; k < 3; k++) mt->point[k] = vis ? (float)w[k] : 0.0f;   /* (occlude "depth": where it stands) */
             if (vis != mt->visible || fabsf(fx - mt->fx) > 1e-5f || fabsf(fy - mt->fy) > 1e-5f || fabsf(alpha - mt->alpha) > 0.004f ||
                 fabsf(depth - mt->depth) > 0.01f || fabsf(metres_px - mt->metres_px) > 0.25f)
                 changed = 1;

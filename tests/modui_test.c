@@ -362,7 +362,7 @@ static int windows_and_pointers(void) {
                     "\"onPointer\":true}],[\"insert\",1,2,0],[\"mount\",1,\"window\",{\"id\":\"insp\"}],"
                     "[\"create\",3,\"Window\",{\"id\":\"plain\",\"fullscreen\":true,\"width\":500}],[\"mount\",3,\"window\",{\"id\":\"plain\"}]]"));
     const MkwVkUiSnapshot *s = frame();
-    CHECK(s && s->version == 6 && surfaces(s, MKWVK_UI_SURFACE_WINDOW) == 2);
+    CHECK(s && s->version == MKWVK_UI_SNAPSHOT_VERSION && surfaces(s, MKWVK_UI_SURFACE_WINDOW) == 2);
     const MkwVkUiSurface *a = NULL, *b = NULL;
     for (uint32_t i = 0; i < s->nsurfaces; i++)
         if (s->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW) {
@@ -868,6 +868,10 @@ int main(int argc, char **argv) {
         CHECK(commit(g, "[[\"set\",1,{\"at\":{\"x\":0,\"y\":0,\"z\":-27}}]]"));
         const MkwVkUiSnapshot *t5 = frame();
         CHECK(t5->layout != layout && fabsf(world_of(t5, 0)->alpha - 0.5f) < 1e-4f);
+        /* its point (at plus offset, metres: where an occlude "depth" root stands in the scene), 0 while hidden; its metres */
+        CHECK(world_of(t5, 0)->point[0] == 0 && world_of(t5, 0)->point[1] == 0 && world_of(t5, 0)->point[2] == -27.0f);
+        CHECK(!world_of(t5, 2)->visible && world_of(t5, 2)->point[0] == 0 && world_of(t5, 2)->point[2] == 0);
+        CHECK(world_of(t5, 0)->metres == 0);
         /* occlude: "hide" when not given; a World's prop ("hide", "fade", "none", or true and false as the spec writes it) or
            its mount's opts, over the prop; anything else refused */
         CHECK(world_of(t5, 0)->occlude == MKWVK_UI_OCCLUDE_HIDE && world_of(t5, 2)->occlude == MKWVK_UI_OCCLUDE_HIDE);
@@ -877,10 +881,19 @@ int main(int argc, char **argv) {
         CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_NONE);
         CHECK(commit(g, "[[\"set\",3,{\"occlude\":true}]]"));
         CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_HIDE);
+        /* "depth": drawn in the scene, each pixel tested (the renderer's world layer); a prop or a mount's opts */
+        CHECK(commit(g, "[[\"set\",3,{\"occlude\":\"depth\",\"metres\":0.6}]]"));
+        CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_DEPTH && fabsf(world_of(frame(), 1)->metres - 0.6f) < 1e-6f);
+        CHECK(commit(g, "[[\"set\",3,{\"occlude\":\"hide\",\"metres\":null}]]"));
+        CHECK(world_of(frame(), 1)->occlude == MKWVK_UI_OCCLUDE_HIDE && world_of(frame(), 1)->metres == 0);
+        CHECK(refused(g, "[[\"set\",3,{\"occlude\":\"Depth\"}]]"));
         CHECK(refused(g, "[[\"set\",3,{\"occlude\":\"sometimes\"}]]"));
         CHECK(refused(g, "[[\"create\",8,\"Text\",{\"occlude\":\"none\"}]]"));   /* (a World's alone) */
         CHECK(commit(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":\"none\"}]]"));
         CHECK(world_of(frame(), 3)->occlude == MKWVK_UI_OCCLUDE_NONE);   /* (mounted again: the last of the four) */
+        CHECK(commit(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":\"depth\"}]]"));
+        CHECK(world_of(frame(), 3)->occlude == MKWVK_UI_OCCLUDE_DEPTH);
+        CHECK(commit(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":\"none\"}]]"));
         CHECK(refused(g, "[[\"unmount\",4],[\"mount\",4,\"world\",{\"at\":{\"x\":0,\"y\":0,\"z\":5},\"occlude\":3}]]"));
         /* the renderer's OCCLUDED event (a root's point behind the scene's depth): the host's own, counted in the line as
            placed but occluded, never the mod's; out again, it is visible again */

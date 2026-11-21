@@ -18,13 +18,25 @@ int self_is_guest;
 Ctx self_ctx;
 void hos_log(const char *fmt, ...) { (void)fmt; }
 
-extern const void *volatile hos_rewards_drop_table;
-volatile uint32_t hos_table_readers_rewards_drop;
-static int npublished;
+extern const void *volatile hos_rewards_drop_table, *volatile hos_rewards_gift_table;
+volatile uint32_t hos_table_readers_rewards_drop, hos_table_readers_rewards_gift;
+static int npublished, ngifts_published;
 int hos_table_publish(const char *name, const void *table) {
-    CHECK(!strcmp(name, "rewards.drop"));
+    CHECK(!strcmp(name, "rewards.drop") || !strcmp(name, "rewards.gift"));
+    if (!strcmp(name, "rewards.gift")) {
+        __atomic_store_n(&hos_rewards_gift_table, table, __ATOMIC_SEQ_CST);
+        ngifts_published++;
+        return 1;
+    }
     __atomic_store_n(&hos_rewards_drop_table, table, __ATOMIC_SEQ_CST);   /* (the old one kept: never freed here) */
     npublished++;
+    return 1;
+}
+/* (host/game/state.c's place: the map the gifts' site asks for) */
+static const char *current_map = "LostWoods";
+int game_state_map(uint64_t mgr, char *buf, size_t size) {
+    (void)mgr;
+    snprintf(buf, size, "%s", current_map);
     return 1;
 }
 int hos_site_set(const char *name, HosSiteFn fn) { (void)name, (void)fn; return 0; }
@@ -121,6 +133,47 @@ int main(void) {
     /* a table of only id 0: nothing published but the NULL */
     const GameReward z[] = {reward(0, "Item_Bomb")};
     CHECK(game_rewards_set(z, 1) == 1 && !hos_rewards_drop_table);
+    /* ---- what an event gives (rewards.gift): the action's frame (x29) with its name's text pointer at -0x98, its
+       capacity at -0x90 and the buffer after it; the node (x19) whose [[+8]+8]+0x1f0 is the owner actor ---- */
+    {
+        const uint64_t frame = HEAP + 0xa0000, node = HEAP + 0xa1000, owner = AT(6) + 0x1000;
+        char *buf = (char *)hos_guest_range(frame - 0x88, 0x80);
+#define GIVE(name) do { put64(frame - 0x98, frame - 0x88); put32(frame - 0x90, 0x80); strcpy(buf, name); \
+                        Ctx g; memset(&g, 0, sizeof g); g.x[29] = frame, g.x[19] = node; hook_gift(&g); } while (0)
+        dropper(6, 0x3333333333333333ull, 1, 64, "Npc");   /* (the owner's placement record: its saved id) */
+        put64(node + 8, HEAP + 0xa2000), put64(HEAP + 0xa2000 + 8, HEAP + 0xa3000), put64(HEAP + 0xa3000 + 0x1f0, owner);
+        GIVE("Item_Melody_SariaSong");
+        CHECK(!strcmp(buf, "Item_Melody_SariaSong") && game_gifts_given() == 0);   /* (no table: one load) */
+        GameGift gs[4];
+        memset(gs, 0, sizeof gs);
+        strcpy(gs[0].gives, "Item_Melody_SariaSong"), strcpy(gs[0].item, "Item_Hookshot");
+        strcpy(gs[1].gives, "Item_Melody_SariaSong"), strcpy(gs[1].map, "LostWoods"), strcpy(gs[1].item, "Item_Bomb");
+        strcpy(gs[2].gives, "Item_Bottle_Empty"), gs[2].giver = 0x3333333333333333ull, strcpy(gs[2].item, "Item_Arrow");
+        strcpy(gs[3].gives, "Item_Bottle_Empty"), strcpy(gs[3].map, "LostWoods"), strcpy(gs[3].item, "Item_Seed");
+        CHECK(game_gifts_set(gs, 4) == 1 && hos_rewards_gift_table && ngifts_published == 1);
+        GIVE("Item_Melody_SariaSong");
+        CHECK(!strcmp(buf, "Item_Bomb"));            /* (the map's over any map's) */
+        current_map = "KokiriForest";
+        GIVE("Item_Melody_SariaSong");
+        CHECK(!strcmp(buf, "Item_Hookshot"));        /* (another map: the one for any map) */
+        current_map = "LostWoods";
+        GIVE("Item_Bottle_Empty");
+        CHECK(!strcmp(buf, "Item_Arrow"));           /* (the giver's over the map's) */
+        put64(HEAP + 0xa3000 + 0x1f0, 0);            /* (no owner: no giver; the map's) */
+        GIVE("Item_Bottle_Empty");
+        CHECK(!strcmp(buf, "Item_Seed"));
+        GIVE("Item_Bomb");
+        CHECK(!strcmp(buf, "Item_Bomb") && game_gifts_given() == 4);   /* (nothing for it: its own) */
+        /* a text that is not the frame's own buffer, or a capacity too small: never written */
+        put64(frame - 0x98, AT(6) + 0x4000), put32(frame - 0x90, 0x80);
+        { Ctx g; memset(&g, 0, sizeof g); g.x[29] = frame, g.x[19] = node; hook_gift(&g); }
+        CHECK(!strcmp(NAME(6), "Npc"));
+        put64(frame - 0x98, frame - 0x88), put32(frame - 0x90, 8), strcpy(buf, "Item_Melody_SariaSong");
+        { Ctx g; memset(&g, 0, sizeof g); g.x[29] = frame, g.x[19] = node; hook_gift(&g); }
+        CHECK(!strcmp(buf, "Item_Melody_SariaSong"));
+        CHECK(game_gifts_set(NULL, 0) == 1 && !hos_rewards_gift_table);
+#undef GIVE
+    }
     puts("PASS: the rewards' table and the drop sites' C over made-up drops");
     return 0;
 }

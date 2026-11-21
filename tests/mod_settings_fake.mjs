@@ -349,6 +349,20 @@ await run("world state", mod(`
     && game.flag("Market_Child_TimeTempleDoor_Opened") === 1, "world: a state by its flags, set on", JSON.stringify(texts(game)));
 });
 
+// ---- rules.rewards' gifts: an event's give changed by the item, the map and the giver ----
+await run("gifts", mod(`
+  import { rewards } from "longshot/rules";
+  rewards.add({ where: { gives: "Item_Melody_SariaSong" }, give: { item: "Item_Hookshot" } });
+  rewards.add({ where: { gives: "Item_Melody_SariaSong", map: "LostWoods" }, give: { item: "Item_Bomb" } });
+  rewards.add({ where: { gives: "Item_Bottle_Empty", giver: "00A1B2C3D4E5F607" }, give: { item: "Item_Arrow" } });
+`, { permissions: ["state.write"], claims: ["items.rewards"], multiplayer: "all" }), {}, async (game) => {
+  await game.frames(1);
+  const got = [game.giftFor("Item_Melody_SariaSong", { map: "LostWoods" }), game.giftFor("Item_Melody_SariaSong", { map: "Field" }),
+    game.giftFor("Item_Bottle_Empty", { giver: "00a1b2c3d4e5f607" }), game.giftFor("Item_Bottle_Empty"), game.giftFor("Item_Nut")];
+  check(eq(got, ["Item_Bomb", "Item_Hookshot", "Item_Arrow", "Item_Bottle_Empty", "Item_Nut"]),
+    "rules: an event's give by item, map and giver", JSON.stringify(got));
+});
+
 // ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----
 await run("a void function's result", mod(`
   import log from "longshot/log";

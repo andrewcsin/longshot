@@ -1675,6 +1675,34 @@ def check_actor_writes(exe, tmp, c):
            "\n".join(lines))
 
 
+GIFTS = r"""
+import { rewards } from "longshot/rules";
+const out = [];
+rewards.add({ where: { gives: "Item_Melody_SariaSong", map: "LostWoods" }, give: { item: "Item_Hookshot" } });
+rewards.add({ where: { gives: "Item_Bottle_Empty", giver: "00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+rewards.add({ where: { location: "00a1b2c3d4e5f607" }, give: { item: "Item_Arrow" } });
+for (const bad of [{ where: { gives: "a b" }, give: { item: "Item_Bomb" } },
+                   { where: { gives: "Item_Bomb", location: "00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } },
+                   { where: { location: "00a1b2c3d4e5f607", map: "X" }, give: { item: "Item_Bomb" } },
+                   { where: { gives: "Item_Bomb", giver: "nope" }, give: { item: "Item_Bomb" } },
+                   { where: { gives: "Item_Bomb", map: "a/b" }, give: { item: "Item_Bomb" } }])
+  try { rewards.add(bad); out.push("took"); } catch (e) { out.push(e.name); }
+log.info(out.join(" "));
+"""
+
+
+def check_gifts(exe, tmp, c):
+    """rules.rewards' gifts (where.gives: host/modapi/rules.c, its table beside the drops' one, host/game/rewards.c's own
+    checks are tests/test_game_rewards.py's)"""
+    lines = run_direct(exe, tmp, "gifts", GIFTS, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12"], after=["frames 2"])
+    c.eq("gifts: each bad one ArgumentError", mod_lines(lines, "local/gifts")[:1], [" ".join(["ArgumentError"] * 5)])
+    c.eq("gifts: the gifts' table and the drops' at the frame's end",
+         [l for l in lines if l.startswith("gift") or l.startswith("reward")],
+         ["gifts 2", "gift Item_Melody_SariaSong LostWoods - Item_Hookshot", "gift Item_Bottle_Empty - giver Item_Bomb",
+          "rewards 1", "reward 00a1b2c3d4e5f607 Item_Arrow"])
+
+
 SKIPS = r"""
 import { skips, remove } from "longshot/rules";
 const out = [];
@@ -3799,7 +3827,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
-                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_skips, check_player_move, check_actor_hits,
+                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_gifts, check_skips, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,

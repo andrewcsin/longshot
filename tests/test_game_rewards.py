@@ -67,6 +67,18 @@ def source_checks():
               < text.index("__atomic_sub_fetch(&hos_table_readers_rewards_drop"),
               "%s: the rule's C is not load, enter, apply, leave" % name)
         lines[name] = text
+    # the gifts' site: in OneShotAddOrRemovePouchContent's execute, where its four paths join with the name in its buffer
+    s = table.get("rewards.gift")
+    check(s is not None and s.function == "f_828d4a70" and s.at == "before" and s.offset == 0x254,
+          "rewards.gift: at f_828d4a70 +0x254 (the join, the name copied into the action's buffer)")
+    check(s.shape == "data" and s.thread == "worker" and s.rule == "reward_rules_gift" and s.value == "rewards.gift"
+          and list(s.args) == ["x29:ptr:frame", "x19:ptr:node"], "rewards.gift: the table template over its frame and node")
+    check(values.get("rewards.gift") == ("rewards_gift", "table", "hos_rewards_gift_table"),
+          "host/game/sites.def has no HOS_TABLE line for rewards.gift")
+    text = hooks.line(s, values)
+    check(text.index("if (__atomic_load_n(&hos_rewards_gift_table, __ATOMIC_RELAXED))")
+          < text.index("hos_rewards_gift(c, _t, c->x[29], c->x[19]);"), "rewards.gift: the rule's C is not load, then apply")
+    lines["rewards.gift"] = text
     rewards = (ROOT / "host/game/rewards.c").read_text(encoding="utf-8")
     check("void hos_rewards_drop(Ctx *c, const void *table, uint64_t drop, uint64_t info) {" in rewards and
           "const void *volatile hos_rewards_drop_table;" in rewards, "host/game/rewards.c: the sites' function and table")
@@ -95,10 +107,11 @@ def main():
         (tmp / "game").mkdir()
         (tmp / "hos.h").write_text(test_game_rules.HOS_H, encoding="utf-8")
         (tmp / "game" / "sites.h").write_text(test_game_rules.SITES_H, encoding="utf-8")
-        for name in ("flags.c", "flags.h", "game.h", "rewards.c", "rewards.h"):
+        for name in ("flags.c", "flags.h", "game.h", "rewards.c", "rewards.h", "state.h"):
             (tmp / "game" / name).write_text((ROOT / "host" / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
         (tmp / "hooks_lines.h").write_text("static void hook_drop(Ctx *c) {\n%s\n}\nstatic void hook_drop_other(Ctx *c) {\n"
-                                           "%s\n}\n" % (lines["rewards.drop"], lines["rewards.dropOther"]),
+                                           "%s\n}\nstatic void hook_gift(Ctx *c) {\n%s\n}\n"
+                                           % (lines["rewards.drop"], lines["rewards.dropOther"], lines["rewards.gift"]),
                                            encoding="utf-8")
         exe = tmp / ("game_rewards_test.exe" if os.name == "nt" else "game_rewards_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),

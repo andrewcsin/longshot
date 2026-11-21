@@ -893,6 +893,13 @@ int game_rewards_set(const GameReward *r, int n) {
     return 1;
 }
 unsigned game_rewards_given(void) { return 0; }
+/* (the gifts' table, printed: "gifts <n>", then "gift <gives> <map or -> <giver or -> <item>") */
+int game_gifts_set(const GameGift *g, int n) {
+    printf("gifts %d\n", n);
+    for (int i = 0; i < n; i++)
+        printf("gift %s %s %s %s\n", g[i].gives, g[i].map[0] ? g[i].map : "-", g[i].giver ? "giver" : "-", g[i].item);
+    return 1;
+}
 /* (skips: host/game/skips.c's place. The table handed over is printed: "skips <n>", then "skip <event>") */
 int game_skips_set(const char (*names)[GAME_SKIP_NAME], int n) {
     printf("skips %d\n", n);

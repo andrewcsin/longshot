@@ -56,13 +56,16 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { lock_depth--; if ((void *)l ==
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
 typedef struct Obj {
     uint64_t key, event; int sem_max, kind; struct Obj **links; int nlinks, caplinks; struct Obj *mw;
-    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait; SRWLOCK lk; CONDITION_VARIABLE cv;
+    int64_t due_ns, sig_ns, period_ns; int sem, qlen, qcap, signaled, autoclear, mwait; SRWLOCK lk; CONDITION_VARIABLE cv;
 } Obj;
 typedef unsigned long DWORD;
 #define INFINITE 0xFFFFFFFFu
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
 static LONG InterlockedDecrement(volatile LONG *p) { return --*p; }
-static int64_t hos_now_ns(void) { static int64_t t = 1000; return t += 100000; }   /* (0.1 ms a call: timed waits end) */
+static int64_t now_ns = 1000, now_tick_ns = 100000;   /* (0.1 ms a call, so timed waits end; a case may freeze both) */
+static int64_t hos_now_ns(void) { return now_ns += now_tick_ns; }
+static int logs;
+static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }   /* (a degraded path said so once) */
 /* (scheduling points and blocking waits: counted when a lock is held; a sleep there never ends in this fixture) */
 static int sched_locked;
 static void (*on_sleep)(void);
@@ -129,6 +132,38 @@ int main(int argc, char **argv) {
     if (poked(1, 1) != 1 || poked(2, 1) != 1) { puts("FAIL: a watched change did not wake WaitAny"); bad = 1; }
     if (poked(5, 1) != all) { puts("FAIL: an unwatched change woke WaitAny with holders linked"); bad = 1; }
     if (poked(1, 0)) { puts("FAIL: a wake with no WaitAny waiting"); bad = 1; }
+    {   /* A periodic timer every wait is due, linked as a multi-wait holder: the wait that finds it ready consumes the
+           periods that passed, as TryWaitTimerEvent does, so the next TryWaitAny (no time to pass) does not report it
+           again. Left as it was, a guest wait-any loop over a periodic timer spun forever on a timer that stayed due.
+           The clock is frozen here so the periods skipped are the ones written below, not whatever the fixture's 0.1 ms
+           tick had run up, and the second timer is several periods behind: its due time moves on past the clock by the
+           whole count, in one step (the point of doing it under mw_lock arithmetically). */
+        const uint64_t mw = 43, ht = 24, mw2 = 46, ht2 = 26;
+        now_tick_ns = 0, now_ns = 10000000;   /* (frozen at 10 ms) */
+        objs[91].key = 91; objs[91].due_ns = 9999999; objs[91].period_ns = 1000000;   /* (1 ns overdue, 1 ms periods) */
+        objs[ht].event = 91; objs[ht].sem_max = H_TIMER;
+        call(LINK, mw, ht);
+        if (wait_any(mw, 0) != ht) { puts("FAIL: TryWaitAny did not report a due timer holder"); bad = 1; }
+        if (objs[91].due_ns != 10999999) {
+            printf("FAIL: TryWaitAny left the timer holder due at %lld (want 10999999: the next period on)\n",
+                   (long long)objs[91].due_ns);
+            bad = 1;
+        }
+        if (wait_any(mw, 0)) { puts("FAIL: TryWaitAny reported the periodic timer holder again without a period passing"); bad = 1; }
+        call(UNLINKALL, mw, 0);
+        objs[92].key = 92; objs[92].due_ns = 6500000; objs[92].period_ns = 1000000;   /* (3.5 periods behind the clock) */
+        objs[ht2].event = 92; objs[ht2].sem_max = H_TIMER;
+        call(LINK, mw2, ht2);
+        if (wait_any(mw2, 0) != ht2) { puts("FAIL: TryWaitAny did not report a long-overdue timer holder"); bad = 1; }
+        if (objs[92].due_ns != 10500000) {
+            printf("FAIL: a timer 3.5 periods overdue moved on to %lld (want 10500000: four periods on)\n",
+                   (long long)objs[92].due_ns);
+            bad = 1;
+        }
+        if (wait_any(mw2, 0)) { puts("FAIL: TryWaitAny reported the long-overdue timer holder again"); bad = 1; }
+        call(UNLINKALL, mw2, 0);
+        now_tick_ns = 100000;   /* (the fixture's 0.1 ms a call again: the timed waits below need it) */
+    }
     call(UNLINK, h2, 0);
     expect("unlink one", 1, 1);
     call(UNLINK, h2, 0);
@@ -198,6 +233,32 @@ int main(int argc, char **argv) {
     if (poked(17, 1) != 1) { puts("FAIL: unlink of an uncounted holder hid another live holder"); bad = 1; }
     call(UNLINKALL, 40, 0);
     if (mw_nwatched) { puts("FAIL: watches remain after OOM-case cleanup"); bad = 1; }
+    {   /* A fresh multi-wait's first link allocates its holder array: a failure is a refusal (no holder linked), not a write
+           through NULL, and it says so once (mw_refused). And moving a multi-wait onto itself moves nothing: appending
+           while iterating the same list would double its count until the growth fails, then write through NULL. A failed
+           move is refused whole, so the source keeps its holders. */
+        const uint64_t mw = 44, other = 45, h = 25;
+        objs[h].event = 2; objs[h].sem_max = H_EVENT;
+        fail_next_realloc = 1;
+        call(LINK, mw, h);
+        if (objs[mw].nlinks || objs[h].mw) { puts("FAIL: a failed holder-array allocation linked the holder anyway"); bad = 1; }
+        if (logs != 1) { printf("FAIL: a refused link logged %d lines (want 1)\n", logs); bad = 1; }
+        call(LINK, mw, h);
+        if (objs[mw].nlinks != 1 || objs[h].mw != &objs[mw]) { puts("FAIL: a link after a failed allocation did not link"); bad = 1; }
+        fail_next_realloc = 1;
+        call(MOVEALL, mw, mw);
+        if (!fail_next_realloc || objs[mw].nlinks != 1 || objs[h].mw != &objs[mw]) {
+            puts("FAIL: moving a multi-wait onto itself changed the list or allocated"); bad = 1;
+        }
+        if (logs != 1) { puts("FAIL: moving a multi-wait onto itself logged a refusal"); bad = 1; }
+        fail_next_realloc = 1;
+        call(MOVEALL, other, mw);
+        if (!objs[mw].nlinks || objs[other].nlinks) { puts("FAIL: a failed move of all holders lost them"); bad = 1; }
+        if (logs != 1) { printf("FAIL: refusals logged %d lines (want one a process)\n", logs); bad = 1; }
+        fail_next_realloc = 0;
+        call(UNLINKALL, mw, 0);
+        if (mw_nwatched) { puts("FAIL: watches remain after the link and move cases"); bad = 1; }
+    }
     if (target_lookups) { printf("FAIL: %d lookups of a watched object (link, unlink, poke look up none)\n", target_lookups); bad = 1; }
     if (lookups_locked) { printf("FAIL: %d lookups (scheduling points) under mw_lock\n", lookups_locked); bad = 1; }
     puts(bad ? "FAILED" : "ok");
@@ -217,7 +278,8 @@ def fixture(source):
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
-    parts += [block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
+    parts += [block(source, "static void timer_consumed("),
+              block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
     return HARNESS.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts + defines))
 
@@ -389,7 +451,9 @@ def main():
                 raise SystemExit("FAIL: " + mode)
     print("PASS: WaitAny woken only for watched addresses (HOS_MW_WAKE=all: every change); link, unlink, unlink all and move all"
           " keep the counts by address; a re-initialized watched event still wakes; finalize-before-unlink resurrects nothing;"
-          " no watched-target lookups or lookups under the extracted paths' mw_lock; allocation failure preserves wakes")
+          " no watched-target lookups or lookups under the extracted paths' mw_lock; a periodic timer holder is reported by"
+          " the first TryWaitAny only, its due time moved on by every period that passed; allocation failure preserves"
+          " wakes, links and moves nothing, and says so once")
 
 
 if __name__ == "__main__":

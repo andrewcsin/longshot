@@ -436,6 +436,15 @@ static void mw_watch_remove_locked(uint64_t key) {
         __atomic_sub_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
     }
 }
+/* A link or a move whose holder array cannot grow is refused, as a failed watch registration is: both SDK calls are void,
+   so there is no error to return, and without this line a holder would just be missing from its wait. One line per
+   process (an OOM here is rare), logged with mw_lock released: logging takes the log's own lock. */
+static int mw_alloc_refused;
+static void mw_refused(const char *what) {
+    if (!__atomic_exchange_n(&mw_alloc_refused, 1, __ATOMIC_RELAXED))
+        hos_log("multi-wait: %s refused, no memory for its holder list: the holder is not linked or stays in its old wait",
+                what);
+}
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
    others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
    nn.npln threads (offline: their own events never set) woke ~8,500 times a second each to sleep again, 57% of the game's
@@ -1146,6 +1155,22 @@ HLE(_ZN2nn2os23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_) {
     WakeAllConditionVariable(&t->cv);   /* (a first wait that beat this start sleeps on the cv) */
     poke_multiwait(t);
 }
+/* Consume a timer a wait found due, as WaitTimerEvent, TryWaitTimerEvent and WaitAny's scan do: a periodic one moves on
+   past the wait by a whole number of periods, the missed ones skipped, as a hardware timer would. One step, not a loop:
+   WaitAny's scan calls this under mw_lock, where a catch-up loop over a long-overdue timer holds every WaitAny up. A
+   one-shot timer (period 0) is left due. The rule for what a wait consumes there is the unimplemented half of TimerEvent's
+   clear mode: InitializeTimerEvent stores t->autoclear and nothing reads it, for any path, so Horizon's rule is missing
+   here rather than one-shot specific; no SDK evidence here says what it is, and the single-timer paths report it due
+   again too, so this is left for that change. */
+static void timer_consumed(Obj *t) {
+    AcquireSRWLockExclusive(&t->lk);
+    if (t->period_ns > 0) {
+        const int64_t now = hos_now_ns(), period = t->period_ns;
+        if (t->due_ns && t->due_ns <= now)
+            t->due_ns += ((now - t->due_ns) / period + 1) * period;   /* (every whole period that passed, in one step) */
+    }
+    ReleaseSRWLockExclusive(&t->lk);
+}
 HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     Obj *t = obj(ARG(0), K_TIMER);
     AcquireSRWLockExclusive(&t->lk);
@@ -1154,12 +1179,7 @@ HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     ReleaseSRWLockExclusive(&t->lk);
     /* (chrispository, PR 55: a first wait before the start blocks until it, as on Horizon) */
     hos_sleep_ns(due - hos_now_ns());
-    AcquireSRWLockExclusive(&t->lk);
-    if (t->period_ns > 0) {
-        int64_t now = hos_now_ns();
-        while (t->due_ns <= now) t->due_ns += t->period_ns;   /* skip missed periods, as a hardware timer would */
-    }
-    ReleaseSRWLockExclusive(&t->lk);
+    timer_consumed(t);
 }
 
 /* ---- semaphores (normal and light) ------------------------------------------------------------------------ */
@@ -1455,8 +1475,11 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     Obj *mw = obj(ARG(0), K_MULTIWAIT), *h = obj(ARG(1), K_HOLDER);
     AcquireSRWLockExclusive(&mw_lock);
     if (mw->nlinks == mw->caplinks) {
-        mw->caplinks = mw->caplinks ? mw->caplinks * 2 : 8;
-        mw->links = (Obj **)realloc(mw->links, mw->caplinks * sizeof *mw->links);
+        const int cap = mw->caplinks ? mw->caplinks * 2 : 8;
+        Obj **links = (Obj **)realloc(mw->links, cap * sizeof *links);
+        if (!links) { ReleaseSRWLockExclusive(&mw_lock); mw_refused("link"); return; }   /* (refused: the holder is not linked) */
+        mw->links = links;
+        mw->caplinks = cap;
     }
     mw->links[mw->nlinks++] = h;
     h->mw = mw;
@@ -1491,8 +1514,10 @@ static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
     for (;;) {
         int64_t wake = deadline ? deadline : INT64_MAX;
         for (int i = 0; i < mw->nlinks && !found; i++) {
-            if (holder_ready(mw->links[i])) found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
-            else if (mw->links[i]->sem_max == H_TIMER) {
+            if (holder_ready(mw->links[i])) {
+                found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
+                if (mw->links[i]->sem_max == H_TIMER) timer_consumed(obj_nockpt(mw->links[i]->event, K_TIMER));
+            } else if (mw->links[i]->sem_max == H_TIMER) {
                 const int64_t due = obj_nockpt(mw->links[i]->event, K_TIMER)->due_ns;
                 if (due && due < wake) wake = due;
             }
@@ -1523,12 +1548,18 @@ HLE(_ZN2nn2os24UnlinkAllMultiWaitHolderEPNS0_13MultiWaitTypeE) {
 }
 HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
     Obj *to = obj(ARG(0), K_MULTIWAIT), *from = obj(ARG(1), K_MULTIWAIT);
+    if (to == from) return;   /* (onto itself: appending while iterating the same list would double it until growth failed) */
     AcquireSRWLockExclusive(&mw_lock);
+    const int need = to->nlinks + from->nlinks;
+    if (need > to->caplinks) {
+        int cap = to->caplinks ? to->caplinks : 8;
+        while (cap < need) cap *= 2;
+        Obj **links = (Obj **)realloc(to->links, (size_t)cap * sizeof *links);
+        if (!links) { ReleaseSRWLockExclusive(&mw_lock); mw_refused("move all"); return; }   /* (refused whole: from keeps its holders) */
+        to->links = links;
+        to->caplinks = cap;
+    }
     for (int i = 0; i < from->nlinks; i++) {
-        if (to->nlinks == to->caplinks) {
-            to->caplinks = to->caplinks ? to->caplinks * 2 : 8;
-            to->links = (Obj **)realloc(to->links, to->caplinks * sizeof *to->links);
-        }
         to->links[to->nlinks++] = from->links[i];
         from->links[i]->mw = to;
     }
@@ -1570,7 +1601,8 @@ HLE(_ZN2nn2os17TryWaitTimerEventEPNS0_14TimerEventTypeE) {
     int64_t now = hos_now_ns();
     AcquireSRWLockExclusive(&t->lk);
     int ready = t->due_ns && now >= t->due_ns;
-    if (ready && t->period_ns > 0) while (t->due_ns <= now) t->due_ns += t->period_ns;
+    /* (the same one step as timer_consumed, inline to keep this check and its consume under the one lock acquisition) */
+    if (ready && t->period_ns > 0) t->due_ns += ((now - t->due_ns) / t->period_ns + 1) * t->period_ns;
     ReleaseSRWLockExclusive(&t->lk);
     RET(ready);
 }

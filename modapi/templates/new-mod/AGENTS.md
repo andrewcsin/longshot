@@ -7,16 +7,23 @@ prints the folder), then `sdk/docs/modding/getting-started.md` and `scripting.md
 
 ## The loop
 
-1. `longshot mod run` starts the game in its Dev profile (its own mods list, trust file and a copy of the player's
-   newest save), in dev mode, with the control bridge on. Once.
-2. Change `src/`. The game reloads the mod when a file changes; `longshot mod reload` asks for it at once.
-3. `longshot mod log --follow` shows the mod's log lines and faults; `longshot mod status` the game and its mods.
-4. `longshot-mod test` runs `test/` against the fake game, no game needed (Node and `npm i -D @longshot/mod-tools`, or
-   the tools of a Longshot checkout). Add a test for each thing the mod does.
-5. `longshot mod stop` closes the game.
+Every command is the game's own, `longshot mod <command>`: no Node, npm or checkout needed. Run `longshot` as the game
+folder's `bin/longshot` (Linux: `./longshot` in the game folder works too; Windows: `longshot.exe` in the game folder);
+from this folder it is three folders up (`../../../longshot mod check`). `longshot mod where` prints its exact path.
 
-Run `longshot` as the game folder's `bin/longshot` (Linux: `./longshot` in the folder works too; Windows:
-`bin\longshot.exe`).
+1. `longshot mod check` after each change: mod.json, the modules compiled with the game's compiler and linked as the
+   game links them, and the types when a `tsc` 7 is found (the mod's `node_modules`, `LONGSHOT_TSC`, the PATH; without
+   one it says so). `longshot mod lint`: the permissions the code uses against those declared, and the manifest's rules.
+2. `longshot mod run` starts the game in its Dev profile (its own mods list, trust file and a copy of the player's
+   newest save), in dev mode, with the control bridge on. Once. The player turns the mod on and accepts its code in the
+   game.
+3. `longshot mod dev` (in this folder) watches it: each change checked, and the running game asked to reload it; the
+   mod's log lines and faults as they come. Without it: `longshot mod reload`, `longshot mod log --follow`,
+   `longshot mod status`.
+4. `longshot mod test --game` runs `test/` in the game (its test mode, the newest save, no window). Add a test for each
+   thing the mod does; what only the fake game can set up is `{ fake: true }` (the fake game, `longshot-mod test`, needs
+   Node: optional).
+5. `longshot mod pack` when the person wants the `.lsmod`; `longshot mod stop` closes the game.
 
 ## The rules
 

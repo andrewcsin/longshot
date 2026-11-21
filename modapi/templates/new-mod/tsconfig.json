@@ -1,13 +1,16 @@
 {
   // tsc only checks (noEmit): the game compiles src/ itself as it loads it, one file at a time, as ES modules at ES2023.
   // The API's types and the fake game's are in .longshot/types/, copied from the game's SDK by `longshot mod new`: no
-  // npm install needed. With @longshot/api and @longshot/mod-tools installed from npm instead, drop "paths".
+  // npm install needed. longshot-env.d.ts: written by longshot mod check (and dev, and types) from mod.json's "requires"
+  // and "settings". With @longshot/api and @longshot/mod-tools from a Longshot checkout instead, drop "paths".
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023"],
-    "module": "NodeNext",
+    "module": "ESNext",                 // ES modules (no package.json says "type": "module" here, so not NodeNext)
     "moduleDetection": "force",
-    "moduleResolution": "NodeNext",
+    "moduleResolution": "Bundler",      // imports name a file with .js, which is found as its .ts, as the game does
+    "jsx": "react-jsx",
+    "jsxImportSource": "longshot/ui",
     "types": [],
     "paths": { "@longshot/mod-tools": ["./.longshot/types/mod-tools/index.d.ts"] },
     "strict": true,

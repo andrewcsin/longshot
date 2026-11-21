@@ -22,7 +22,9 @@ const LEFT_OUT = new Set(["test", "tests", "node_modules", "package.json", "pack
   "types", "longshot-lock.json",
   // (longshot-mod types --game's: made of the player's own game files, which never ship)
   "longshot-components.d.ts", "longshot-components.json",
-  "longshot-ainb-schema.txt"]);
+  "longshot-ainb-schema.txt",
+  // (longshot mod new's: the coding agent's instructions for the author, not for the player)
+  "AGENTS.md", "CLAUDE.md"]);
 const ARCHIVE = /\.(zip|lsmod|7z|rar|tar|tgz|tar\.gz|tar\.xz|tar\.zst|tar\.bz2|txz|tbz2?|jar|cab|apk|war|ear|xpi|crx|iso|dmg)$/i;
 
 /** The files a package of the mod holds: [{name, file}], name relative with "/". */

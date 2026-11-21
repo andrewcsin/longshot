@@ -63,16 +63,19 @@ static int hud_minimap_placement = HOS_HUD_DEFAULT_PLACEMENT;
 
 void hos_gameplay_hud_toggle(void) {
     const uint32_t was = __atomic_fetch_xor(&hos_gameplay_hud_hidden, 1u, __ATOMIC_RELAXED);
+    hos_wide_ui_force = 3;
     hos_log("hud: gameplay HUD %s", was ? "visible" : "hidden");
 }
 
-enum { HUD_HEALTH, HUD_ITEMS, HUD_ACTION, HUD_GROUPS };
+enum { HUD_HEALTH, HUD_ITEMS, HUD_ACTION, HUD_EQUIP, HUD_GROUPS };
 typedef struct { float scale, x, y; } HudTransform;
 static const HudTransform identity = {1.0f, 0.0f, 0.0f};
 static _Thread_local HudTransform minimap_transform;
 static uint32_t minimap_placing;
 static HudTransform group_plan[HUD_GROUPS];
 static atomic_flag group_plan_lock = ATOMIC_FLAG_INIT;
+
+static volatile int hud_opt_health = 1, hud_opt_equip = 1, hud_opt_minimap = 1, hud_opt_items = 1;
 
 static void lock_group_plan(void) {
     while (atomic_flag_test_and_set_explicit(&group_plan_lock, memory_order_acquire)) {}
@@ -295,8 +298,10 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
     n->minimap_group = (uint8_t)(guest_is(lname, "MapMenu_00") &&
                                  (guest_is(pname, "N_InOut_00") || guest_is(pname, "Pa_KeySmall_00")));
     if (guest_is(lname, "PlayerStatus_00")) {
-        if (guest_is(pname, "Pa_HeartGauge_00") || guest_is(pname, "Pa_MpGauge_00")) n->custom_group = HUD_HEALTH + 1;
+        if (guest_is(pname, "Pa_HeartGauge_00") || guest_is(pname, "Pa_MpGauge_00") ||
+            guest_is(pname, "N_HeartPos_00") || guest_is(pname, "N_MpGauge_00")) n->custom_group = HUD_HEALTH + 1;
         else if (guest_is(pname, "Pa_SelectItem_00")) n->custom_group = HUD_ITEMS + 1;
+        else if (guest_is(pname, "Pa_GuideCross_00") || guest_is(pname, "N_Shortcut_00") || guest_is(pname, "Pa_AgonyStone_00")) n->custom_group = HUD_EQUIP + 1;
     } else if (n->action_layout && guest_is(pname, "N_PosType_00")) n->custom_group = HUD_ACTION + 1;
     for (int i = 0; i < COUNT(RULES) && pname; i++)
         if (guest_is(lname, RULES[i].layout) && guest_is(pname, RULES[i].pane)) n->rule = RULES[i].rule;
@@ -698,12 +703,19 @@ void hos_wide_ui_tick(void) {
         group_placement[HUD_HEALTH] = rx_option(HOS_OPT_HUD_HEALTH, HOS_HUD_DEFAULT_PLACEMENT);
         group_placement[HUD_ITEMS] = group_placement[HUD_ACTION] = rx_option(HOS_OPT_HUD_BUTTONS, HOS_HUD_DEFAULT_PLACEMENT);
     }
+    hud_opt_health = rx_option(HOS_OPT_HUD_HEALTH_MODE, 1);
+    hud_opt_equip = rx_option(HOS_OPT_HUD_EQUIP_MODE, 1);
+    hud_opt_minimap = rx_option(HOS_OPT_HUD_MINIMAP_MODE, 1);
+    hud_opt_items = rx_option(HOS_OPT_HUD_ITEMS_MODE, 1);
+
     const int map_placement = custom ? rx_option(HOS_OPT_HUD_MINIMAP, HOS_HUD_DEFAULT_PLACEMENT) : HOS_HUD_DEFAULT_PLACEMENT;
     __atomic_store_n(&hud_minimap_placement, map_placement, __ATOMIC_RELAXED);
     const int place_groups = custom && (group_placement[HUD_HEALTH] != HOS_HUD_DEFAULT_PLACEMENT ||
                                         group_placement[HUD_ITEMS] != HOS_HUD_DEFAULT_PLACEMENT);
     const int transform = place_groups || map_placement != HOS_HUD_DEFAULT_PLACEMENT;
-    const int on = transform || ex != 0.0f || ey != 0.0f || fit != 1.0f || fill_x != 1.0f || fill_y != 1.0f;
+    const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
+    const int selective = hidden && (hud_opt_health || hud_opt_equip || hud_opt_minimap || hud_opt_items);
+    const int on = transform || ex != 0.0f || ey != 0.0f || fit != 1.0f || fill_x != 1.0f || fill_y != 1.0f || selective;
     const float now[10] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)transform, (float)place_groups};
     if (memcmp(now, last, sizeof now)) {
         ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_on = on;
@@ -799,6 +811,23 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     n->movedy = inherited_y + up, n->pushedy = pushed_y + up;
     if (up != 0.0f) store_f(c, pane + PANE_Y, stored_y + up * placed.scale);
     n->placed = placed;
+    const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
+    if (hidden) {
+        int hide_pane = 0;
+        if (n->custom_group == HUD_HEALTH + 1 && hud_opt_health) hide_pane = 1;
+        else if (n->custom_group == HUD_EQUIP + 1 && hud_opt_equip) hide_pane = 1;
+        else if ((n->custom_group == HUD_ITEMS + 1 || n->custom_group == HUD_ACTION + 1) && hud_opt_items) hide_pane = 1;
+        else if (pn && pn->placed.scale == 0.0f) hide_pane = 1;
+
+        if (hide_pane) {
+            for (int k = 0; k < 9; k++) {
+                store_f(c, pane + PANE_XX + 4 * (uint64_t)k, 0.0f);
+            }
+            store_f(c, pane + PANE_X, 100000.0f);
+            store_f(c, pane + PANE_Y, 100000.0f);
+            n->placed = (HudTransform){0.0f, 100000.0f, 100000.0f};
+        }
+    }
     if (custom && (n->custom_group || n->minimap_group)) {
         HudTransform adjust = minimap_transform;
         if (n->custom_group) {
@@ -889,8 +918,21 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     }
     const uint64_t vtable = recomp_load64(c, screen);
     if (vtable != 0x84c08300ULL) {
-        if (hidden && gameplay_hud_screen(vtable)) draw_hidden_hud(c, update, screen);
-        else update(c);
+        if (hidden && gameplay_hud_screen(vtable)) {
+            int collapse = 0;
+            if (vtable == 0x84c0b710ULL) {
+                collapse = (hud_opt_health && hud_opt_equip && hud_opt_items);
+            } else if (vtable == 0x84c05a50ULL || vtable == 0x84c02d48ULL || vtable == 0x84c05318ULL) {
+                collapse = hud_opt_items;
+            } else if (vtable == 0x84c0afe0ULL || vtable == 0x84c07400ULL) {
+                collapse = hud_opt_health;
+            }
+            if (collapse) {
+                draw_hidden_hud(c, update, screen);
+                return;
+            }
+        }
+        update(c);
         return;
     }
     const int mini = recomp_load8(c, screen + 0x2350) == 1;
@@ -907,7 +949,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     } else {
         minimap_transform = identity;
     }
-    if (mini && hidden) draw_hidden_hud(c, update, screen);
+    if (mini && hidden && hud_opt_minimap) draw_hidden_hud(c, update, screen);
     else update(c);
     minimap_transform = previous;
 }

@@ -112,11 +112,12 @@ enum MenuTab {
     TAB_GRAPHICS = 0,
     TAB_AUDIO = 1,
     TAB_GAMEPLAY = 2,
-    TAB_CONTROLS = 3,
-    TAB_NFC = 4,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
-    TAB_MODS = 5,    // (the mods folder's mods and their cheats, shown when there are mods: draw_mods)
-    TAB_DEBUG = 6,   // (the OoT debug tools, a tab of their own)
-    TAB_COUNT = 7,
+    TAB_INTERFACE = 3,
+    TAB_CONTROLS = 4,
+    TAB_NFC = 5,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
+    TAB_MODS = 6,    // (the mods folder's mods and their cheats, shown when there are mods: draw_mods)
+    TAB_DEBUG = 7,   // (the OoT debug tools, a tab of their own)
+    TAB_COUNT = 8,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_FPS_DEV = TAB_MOTION + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
@@ -402,9 +403,9 @@ constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
 // tests/test_menu_rows_model.py checks it.
 const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
-const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
+const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "interface",    "controls",     "nfc",
                                            "mods",     "debug",  "motion",      "fps_details",  "controls_page"};
-const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
+const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Interface", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "FPS counter details", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
@@ -1068,7 +1069,7 @@ void save() {
         // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
         // screen narrower than 16:9, see menu_init and host/hos_wide_size.h)
-        fprintf(f, "options_version=6\n");
+        fprintf(f, "options_version=7\n");
         fputs(others.c_str(), f);
         if (!can_bind()) fputs(kept.c_str(), f);
         else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
@@ -2244,7 +2245,7 @@ void bug_report_save() {
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug"};
+const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Interface", "Controls", "NFC", "Mods", "Debug"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
@@ -4326,7 +4327,7 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion",
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "interface", "controls", "nfc", "mods", "debug", "motion",
                                        "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];

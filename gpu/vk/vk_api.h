@@ -107,6 +107,13 @@ enum { HOS_OPT_NATIVE_ZSTD = 65 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71, HOS_OPT_HUD_HEALTH, HOS_OPT_HUD_BUTTONS, HOS_OPT_HUD_MINIMAP };
+/* Interface tab: selective HUD display mode (0: Always visible, 1: Toggle with L3) */
+enum {
+    HOS_OPT_HUD_HEALTH_MODE = 75,
+    HOS_OPT_HUD_EQUIP_MODE = 76,
+    HOS_OPT_HUD_MINIMAP_MODE = 77,
+    HOS_OPT_HUD_ITEMS_MODE = 78
+};
 /* One packed placement per group: x and y in percent of the picture (signed, biased by 16), scale in percent. */
 enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
 /* (longshot) Controls' DualSense HD Haptics, 1 on (the default): a DualSense that RenHDrum plays (host/rumble_renhdrum.c)

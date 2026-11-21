@@ -56,6 +56,10 @@ struct Options {
                           // The Quality presets set it back to Auto (apply_preset)
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
+    int hud_health_mode = 1;   // 0: Always visible, 1: Toggle with L3 (host/hos_wide_ui.c, HOS_OPT_HUD_HEALTH_MODE)
+    int hud_equip_mode = 1;    // 0: Always visible, 1: Toggle with L3 (host/hos_wide_ui.c, HOS_OPT_HUD_EQUIP_MODE)
+    int hud_minimap_mode = 1;  // 0: Always visible, 1: Toggle with L3 (host/hos_wide_ui.c, HOS_OPT_HUD_MINIMAP_MODE)
+    int hud_items_mode = 1;    // 0: Always visible, 1: Toggle with L3 (host/hos_wide_ui.c, HOS_OPT_HUD_ITEMS_MODE)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own
                           // shape (the default), 0 the game's 16:9 (an older file's 0 on a screen narrower than 16:9 moves to 1,
                           // options_version 6: host/hos_wide_size.h hos_aspect_on). In the menu, from menu_init on: a place in
@@ -189,6 +193,7 @@ int menu_link_speed();   // (Movement speed in percent, 100 while the tools are 
 int menu_transition_autosave();
 void menu_sync_hud_placement();
 int menu_hud_option(int id);
+int menu_interface_option(int id);
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known

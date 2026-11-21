@@ -541,6 +541,9 @@ static int pad_swaps(int i) { return i < HOS_SW_N || i == HOS_KEY_SPRINT; }
 #define VK_XBUTTON1 0x05
 #define VK_XBUTTON2 0x06
 #endif
+#ifndef VK_F2
+#define VK_F2 0x71
+#endif
 /* (a mouse button bound to a note row would be seen by nobody: oc_notes never reads the mouse) */
 static int is_mouse_vk(int vk) { return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON ||
                                         vk == VK_XBUTTON1 || vk == VK_XBUTTON2; }
@@ -550,8 +553,8 @@ static int is_mouse_vk(int vk) { return vk == VK_LBUTTON || vk == VK_RBUTTON || 
 static const unsigned char key_default[HOS_KEY_N][2] = {
     {'E'}, {VK_SHIFT}, {VK_SPACE}, {VK_LBUTTON}, {VK_CONTROL}, {'C'}, {'Q'}, {'R'}, {'Z', VK_RBUTTON}, {'X', 'F'},
     {VK_TAB, VK_RETURN}, {'M'}, {'1'}, {'2'}, {'3'}, {'4'}, {'W'}, {'S'}, {'A'}, {'D'}, {VK_UP, 'I'}, {VK_DOWN, 'K'},
-    {VK_LEFT, 'J'}, {VK_RIGHT, 'L'}, {0}, {0}, {0}, {0}, {0}, {VK_CAPITAL}};   /* (the five note rows start unset: oc_pad_word; the HUD's
-                                                                                  and Sprint too) */
+    {VK_LEFT, 'J'}, {VK_RIGHT, 'L'}, {0}, {0}, {0}, {0}, {0}, {VK_CAPITAL}, {VK_F2}, {0}};   /* (the five note rows start unset: oc_pad_word;
+                                                                                  Sprint too) */
 static volatile LONG toggle_reset, sprint_reset_pending, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
@@ -586,6 +589,7 @@ static void binds_default(void) {
         pad_bind[i][0] = i < HOS_SW_N ? pad_default[i] : -1;   /* (the note rows and Sprint: -1, unset) */
         pad_bind[i][1] = -1;
     }
+    pad_bind[HOS_KEY_TOGGLE_HUD][0] = HOS_PAD_LSTICK;
     ReleaseSRWLockExclusive(&pad_bind_lock);
     for (int i = 0; i < HOS_KEY_N; i++)
         for (int k = 0; k < 2; k++) InterlockedExchange(&key_bind[i][k], key_default[i][k]);
@@ -661,6 +665,16 @@ static void binds_load(void) {
                 key_bind[HOS_KEY_WALK][0] = 0;
                 hos_log("hid: no Walk key: longshot_options.ini gives its default key (%d) to another control",
                         key_default[HOS_KEY_WALK][0]);
+            }
+        }
+        /* An options file from before version 7 wrote pad_toggle_hud=-1 and key_toggle_hud=0,0 as the unbound default
+           it had then: move to the defaults (L3 and F2) unless the user explicitly bound them */
+        if (version < 7) {
+            if (pad_bind[HOS_KEY_TOGGLE_HUD][0] == -1 && pad_bind[HOS_KEY_TOGGLE_HUD][1] == -1) {
+                pad_bind[HOS_KEY_TOGGLE_HUD][0] = HOS_PAD_LSTICK;
+            }
+            if (key_bind[HOS_KEY_TOGGLE_HUD][0] == 0 && key_bind[HOS_KEY_TOGGLE_HUD][1] == 0) {
+                key_bind[HOS_KEY_TOGGLE_HUD][0] = VK_F2;
             }
         }
     }

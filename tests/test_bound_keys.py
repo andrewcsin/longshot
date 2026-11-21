@@ -77,6 +77,7 @@ static void ReleaseSRWLockShared(SRWLOCK *p) { (void)p; }
 #define VK_UP 0x26
 #define VK_RIGHT 0x27
 #define VK_DOWN 0x28
+#define VK_F2 0x71
 #define MAX_PATH 260
 #define NULL_MODULE 0
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
@@ -197,8 +198,8 @@ int main(int argc, char **argv) {
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == -1 && bound_pad_buttons(face) == a);
     CHECK(toggle_reset);
     /* A live shortcut may overlap the original key and both gamepad slots. It owns each physical press. */
-    CHECK(hos_binding(HOS_BIND_KEY, HOS_KEY_TOGGLE_HUD, 0) == 0);
-    CHECK(hos_binding(HOS_BIND_PAD, HOS_KEY_TOGGLE_HUD, 0) == -1);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_KEY_TOGGLE_HUD, 0) == VK_F2);
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_KEY_TOGGLE_HUD, 0) == HOS_PAD_LSTICK);
     release(), hud_shortcut(1, 0);
     held['E'] = 1;
     hos_bind(HOS_BIND_KEY, HOS_KEY_TOGGLE_HUD, 0, 'E');

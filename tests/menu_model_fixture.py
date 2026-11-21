@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_MOTION", "TAB_FPS_DEV", "TAB_PAGE"]
+TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_INTERFACE", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_MOTION", "TAB_FPS_DEV", "TAB_PAGE"]
 
 # (an item of a page as built: heading, its key (a section's id), label, shown (a module's row with a shown() of its own, which
 # can hide it), and value: the core row's value expression in vk_menu.cpp ("&opts.x", "nullptr"), "" for a module's)
@@ -54,7 +54,7 @@ def menu_sources(root=None):
                      sorted((vk / "menu").glob("*.cpp")))
 
 
-TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "controls": "TAB_CONTROLS",
+TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "interface": "TAB_INTERFACE", "controls": "TAB_CONTROLS",
                "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "motion": "TAB_MOTION", "fps_details": "TAB_FPS_DEV",
                "controls_page": "TAB_PAGE"}
 
@@ -196,7 +196,7 @@ def core_module(menu):
     out = ["[[maybe_unused]] static int core_value[%d];   // (the core's value rows: none left, #1633)" % max(1, len(rows)), "MENU_MODULE(core) {"]
     for t, tab in enumerate(TABS):
         label = tab_ids[t]
-        out.append('    { auto b = %s;' % ('menu::tab("%s", "%s", menu::order(%d))' % (label, label, (t + 1) * 100) if t < 6 else
+        out.append('    { auto b = %s;' % ('menu::tab("%s", "%s", menu::order(%d))' % (label, label, (t + 1) * 100) if t < 7 else
                                            'menu::page("%s", "%s")' % (label, label)))
         for i, (row_tab, name, value, heading) in enumerate(rows):
             if row_tab != tab:

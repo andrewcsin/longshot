@@ -3,7 +3,7 @@
    spanning the canvas drawn the screen's width. The pane planner is ozwaldorf's ("Extended" ultrawide menus,
    https://github.com/NotRexed/Hookshot/pull/2843), here for the HUD's layouts on every shape, by
    default, both ways and up and down. The menus are not moved (on a narrower screen they are drawn smaller to fit), except
-   with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS, 73) on a wider screen: their layouts are planned as the
+   with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS, 102) on a wider screen: their layouts are planned as the
    HUD's are, by the screen's whole extra width, with the pause menu's pages spaced wider apart and its background drawn in
    three pieces (hos_wide_ui_bg), and the lists kept at the screen's width widened as they are built (hos_wide_ui_built).
 
@@ -722,6 +722,7 @@ void hos_wide_ui_tick(void) {
         /* Keep list bookkeeping until its layout thread can restore the width. */
         for (int i = 0; i < NODES; i++) {
             Node *n = &nodes[i];
+            if (n->key && alive(n)) classify(n, n->key, n->layout);
             n->plan = n->space = n->plany = 0.0f;
             n->wide = n->tall = 1.0f;
             n->in_menu = n->in_hud = n->as_menu = 0;

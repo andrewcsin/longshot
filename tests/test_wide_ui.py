@@ -48,7 +48,7 @@ static void hos_log(const char *f, ...) { (void)f; }
 static int64_t hos_now_ns(void) { return 0; }
 /* (the Insert menu's rows, host/rx_backend.c rx_option: the Graphics tab's HUD layout, 71, as fixture_hud_layout says) */
 int fixture_hud_layout, fixture_wide_menus, fixture_world;
-enum { HOS_OPT_WORLD_DRAWN = 72, HOS_OPT_WIDE_MENUS = 73, HOS_WIDE_MENUS_EXTENDED = 3 };   /* (gpu/vk/vk_api.h: test_wide_ui.py checks them there) */
+enum { HOS_OPT_WORLD_DRAWN = 101, HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };   /* (gpu/vk/vk_api.h: test_wide_ui.py checks them there) */
 int rx_option(int id, int otherwise) {
     return id == 71 ? fixture_hud_layout : id == HOS_OPT_WIDE_MENUS ? fixture_wide_menus : id == HOS_OPT_WORLD_DRAWN ? fixture_world : otherwise;
 }
@@ -286,15 +286,15 @@ int main(int argc, char **argv) {
         const uint64_t sc = pane_in(MENU, 46, "S_List_00", -1060, 1600, 1, 4), grp = pane_in(MENU, 47, "N_List_00", -1060, 0, 1, 0),
                        bg = pane_in(MENU, 48, "P_ListBg_00", -1060, 1600, 1, 1);
         float msc = 0, mbg = 0;
-        for (int pass = 0; pass < 2; pass++) {
-            fixture_wide_menus = pass ? 0 : HOS_WIDE_MENUS_EXTENDED;
+        for (int pass = 0; pass < 3; pass++) {
+            fixture_wide_menus = pass == 1 ? HOS_WIDE_MENUS_EXTENDED : 0;
             hos_wide_keep_mask = 0x15;   /* (the row's Centred choices' mask: the system overlay's bit 4 kept) */
             for (int i = 0; i < 4; i++) { hos_wide_ui_tick(); FRAME(); place(mroot, 0, 0); place(mleft, mroot, -1920); place(mback, mroot, 0);
                 place(oroot, 0, 0); place(oback, oroot, 1626);
                 place(lroot, 0, 0); place(lcover, lroot, 0); place(licon, lroot, 1778);
                 msc = place(sc, mroot, -1060) + 1060, place(grp, sc, -1060 + msc), mbg = place(bg, grp, -1060 + msc) + 1060;
                 place(proot, 0, 0); place(strip, proot, 0); place(page0, strip, 0); place(page1, strip, 4280); place(split, strip, 4280); }
-            if (!pass) {
+            if (pass == 1) {
                 hos_wide_ui_built(&c, LIST);
                 CHECK(near(getf(list + PANE_W), 3840 / hos_wide_squeeze));
                 hos_wide_ui_built(&c, LIST);   /* construction called twice must not compound the width */
@@ -391,8 +391,8 @@ def main():
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     opt = re.search(r"HOS_OPT_WIDE_MENUS = (\d+), HOS_WIDE_MENUS_EXTENDED = (\d+)", api)
     check(opt is not None, "vk_api.h no longer names the Ultrawide menus option")
-    check(opt.groups() == ("73", "3"), "the Ultrawide menus option or its Extended value moved: update FIXTURE_HEAD")
-    check("HOS_OPT_WORLD_DRAWN = 72" in api, "the world-drawn option id moved: update FIXTURE_HEAD")
+    check(opt.groups() == ("102", "3"), "the Ultrawide menus option or its Extended value moved: update FIXTURE_HEAD")
+    check("HOS_OPT_WORLD_DRAWN = 101" in api, "the world-drawn option id moved: update FIXTURE_HEAD")
     for name in ("hos_wide_ui_parent(uint64_t parent)", "hos_wide_ui_placed(Ctx *c, uint64_t pane)",
                  "hos_wide_ui_size(Ctx *c, uint64_t pane)"):
         check(("void " + name) in host, "the host's %s has another signature" % name.split("(")[0])

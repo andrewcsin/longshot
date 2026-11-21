@@ -6,7 +6,7 @@
     dev.py ab                                   this checkout's committed change (its pack) against its base (main)
        [--scene NAME | --save FOLDER [--slot NN]] [--seconds 60] [--runs 3] [--warmup 10] [--options FILE] [--dynamic]
        [--set NAME=VALUE] [--framegen] [--vsync] [--headless] [--runtime DIR] [--separate] [--allow KEY] [--dirty]
-       [--dry-run] [--scenes]
+       [--threads] [--dry-run] [--scenes]
 
 What it does:
   - builds (a change): `dev.py base` (only when missing), `dev.py pack` (the pack layer builds only what changed), and the
@@ -22,6 +22,7 @@ What it does:
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
     values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
+  - with --threads, both sides log each thread's CPU (HOS_THREAD_TIMES) and the table adds the busiest threads;
   - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
     the development folder's runs/ab/<time>-<what>/ and prints the section. Exit status: 0, 1 a run failed, 3 the sides
     differed.
@@ -76,6 +77,9 @@ WIRED = re.compile(r'hos_ab_value\("([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
+THREADS_LINE = re.compile(r"prof: threads in \d+ s:(.*)$")   # (HOS_THREAD_TIMES: host/posix/prof.c, host/mkw_glue.c)
+THREAD_SHARE = re.compile(r"(.+?) (\d+)%$")
+THREAD_EVERY_S = 5
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
@@ -271,6 +275,52 @@ def frame_stats(ms):
             "p99_ms": p99, "low1_fps": 1000.0 / p99 if p99 else 0.0, "n50": sum(1 for x in s if x >= SLOW_MS)}
 
 
+def thread_lines(text):
+    """HOS_THREAD_TIMES's lines in a log, in order, each {thread name: % of a core} (threads of one name summed; a line
+    names only the threads over 5 %). Read from the log file: the bridge's log events cut a long line short, and the
+    busy threads can come last in it"""
+    out = []
+    for line in text.splitlines():
+        m = THREADS_LINE.search(line)
+        if m:
+            shares = {}
+            for part in m.group(1).split(";"):
+                mm = THREAD_SHARE.match(part.strip())
+                if mm:
+                    shares[mm.group(1)] = shares.get(mm.group(1), 0) + int(mm.group(2))
+            out.append(shares)
+    return out
+
+
+def thread_shares(lines, before, after):
+    """Each thread's mean % of a core over the measured stretch, from its HOS_THREAD_TIMES lines (thread_lines): those
+    the log had after the stretch began (before: how many there were then) and when it ended (after), less the first,
+    which began before the stretch; None when none is left"""
+    inside = lines[before + 1:after]
+    if not inside:
+        return None
+    names = {n for shares in inside for n in shares}
+    return {n: sum(shares.get(n, 0) for shares in inside) / len(inside) for n in names}
+
+
+def count_thread_lines(log):
+    """How many HOS_THREAD_TIMES lines the game's log holds now (the supervisor writes it as the game logs)"""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if THREADS_LINE.search(line))
+    except OSError:
+        return 0
+
+
+def top_threads(stats, n=4):
+    """The threads the most CPU went to over these runs (HOS_THREAD_TIMES), busiest first"""
+    total = {}
+    for s in stats:
+        for name, v in (s.get("threads") or {}).items():
+            total[name] = total.get(name, 0.0) + v
+    return [name for name, _ in sorted(total.items(), key=lambda kv: -kv[1])[:n]]
+
+
 def in_run_stats(rows, name):
     """perf.py ab's summary (scripts/profiling/ab.py) of the measured rows of a HOS_AB run"""
     from profiling import ab as abtrace
@@ -421,6 +471,12 @@ def table(plan, results):
             rows.append("| %s | %s (median %.1f) | %s (median %.1f) | %s |" % (label, cells(va, fmt), ma, cells(vb, fmt), mb, delta))
         else:
             rows.append("| %s | %s | %s | %s |" % (label, fmt % ma, fmt % mb, delta))
+    for name in top_threads(by["A"] + by["B"]):
+        va = [s["threads"].get(name, 0.0) for s in by["A"] if s.get("threads")]
+        vb = [s["threads"].get(name, 0.0) for s in by["B"] if s.get("threads")]
+        if va and vb:
+            ma, mb = statistics.median(va), statistics.median(vb)
+            rows.append("| %s CPU (%% of a core, median) | %.0f | %.0f | %+.0f |" % (name, ma, mb, mb - ma))
     return "\n".join(rows)
 
 
@@ -614,7 +670,11 @@ def run_one(plan, side, k, pinned):
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
         start = num(rows[-1], "at_ns")
-        time.sleep(plan["seconds"] + 3)   # (3 s more: the trace is flushed every 60 frames)
+        live_log = session.info()["log"]
+        threads_at = count_thread_lines(live_log)
+        time.sleep(plan["seconds"])
+        threads_at = (threads_at, count_thread_lines(live_log))
+        time.sleep(3)   # (the trace is flushed every 60 frames)
         if session.info()["state"] != "running":
             raise drive.Failed("the game ended while measured")
         info = session.stop(timeout=30)
@@ -625,7 +685,8 @@ def run_one(plan, side, k, pinned):
         if not rows or num(rows[-1], "at_ns") < start + 0.9 * plan["seconds"] * 1e9:
             raise drive.Failed("the frame trace covers less than 90 %% of the %d s measured" % plan["seconds"])
         with open(info["log"], encoding="utf-8", errors="replace") as f:
-            facts = log_facts(f.read())
+            text = f.read()
+        facts, threads = log_facts(text), thread_lines(text)
         skip = set(plan["compared"]) | set(plan["allow"]) | {"HOS_AB"}
         r.update(ran=dict(what_ran(status, options, facts, skip), version=facts["version"]), gpu=facts["gpu"],
                  cold=sum(1 for x in rows if cold(x)), log_lines=[l for l in [facts["switches_line"]] + facts["ab_lines"] if l])
@@ -635,6 +696,9 @@ def run_one(plan, side, k, pinned):
                 raise drive.Failed("%s was never read during the A/B: both sides ran the same" % plan["compared"][0])
         else:
             r["stats"] = frame_stats([num(x, "ms") for x in rows])
+            shares = thread_shares(threads, *threads_at)
+            if shares:
+                r["stats"]["threads"] = shares
     except (drive.Failed, longshot_bridge.Failed, OSError) as e:
         r["error"] = str(e)
         if session is not None:
@@ -700,6 +764,10 @@ def cmd_ab(a):
     common_env = dict(COMMON_ENV, **both)
     if a.headless:
         common_env["HOS_HEADLESS"] = "1"
+    if a.threads:
+        if "HOS_THREAD_TIMES" in set(a_env) | set(b_env):
+            die("--threads sets HOS_THREAD_TIMES, which is compared here")
+        common_env.setdefault("HOS_THREAD_TIMES", str(THREAD_EVERY_S))
     how, why = "separate", ""
     if not change:
         ok, why = in_run(a_env, b_env, wired_switches())
@@ -791,5 +859,7 @@ def add_commands(sub):
     p.add_argument("--allow", action="append", metavar="KEY", help="a menu row (its options-file key) or switch the runs "
                                                                     "may differ in (a row the change adds)")
     p.add_argument("--dirty", action="store_true", help="measure a change with uncommitted files")
+    p.add_argument("--threads", action="store_true", help="each thread's CPU too (HOS_THREAD_TIMES=%d on both sides): "
+                                                          "the busiest in the table" % THREAD_EVERY_S)
     p.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
     p.set_defaults(func=cmd_ab)

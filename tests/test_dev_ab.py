@@ -270,6 +270,10 @@ class WriteUp(unittest.TestCase):
         one = dict(res, runs=runs[:2], verdict=ab.verdict([60], [66]))
         self.assertIn("**Spread:** with 1 run a side, the runs have no spread to measure", ab.measurements(p, one))
         self.assertIn("FAILED: boom", ab.run_line({"side": "B", "k": 2, "error": "boom"}))
+        self.assertNotIn("CPU (% of a core", text)
+        for r in runs:   # (--threads: the busiest threads' rows)
+            r["stats"]["threads"] = {"Main": 80.0, "RenderThread": 30.0 if r["side"] == "A" else 20.0}
+        self.assertIn("| RenderThread CPU (% of a core, median) | 30 | 20 | -10 |", ab.table(p, res))
 
     def write_up(self, p, version="v0.9.1-12-g7afe6ae1"):
         runs = []
@@ -306,6 +310,17 @@ class WriteUp(unittest.TestCase):
         self.assertEqual(ab.spread_pct([60.0, 60.0], [70.0, 70.0]), 0.0)
         s = ab.spread_pct([60.0, 62.0, 61.0], [66.0, 67.0, 65.0])
         self.assertTrue(2.0 < s < 6.0, s)
+
+    def test_thread_shares(self):
+        lines = ["[hos main] prof: threads in 5 s: Main 80%; RenderThread 40%; Pool 3%; Pool 4%;",
+                 "[hos main] vk: something else",
+                 "[hos main] prof: threads in 5 s: Main 70%; RenderThread 50%; Pool 2%;",
+                 "[hos main] prof: threads in 5 s: Main 60%;"]
+        self.assertEqual(ab.thread_lines("\n".join(lines)), [{"Main": 80, "RenderThread": 40, "Pool": 7},
+                                                            {"Main": 70, "RenderThread": 50, "Pool": 2}, {"Main": 60}])
+        shares = ab.thread_shares(ab.thread_lines("\n".join(lines)), 0, 3)   # (the first line after the start left out)
+        self.assertEqual(shares, {"Main": 65.0, "RenderThread": 25.0, "Pool": 1.0})
+        self.assertIsNone(ab.thread_shares([], 0, 0))
 
     def test_in_run_table_without_a_number(self):
         """The in-run table: a side missing a number leaves its Δ empty instead of failing"""

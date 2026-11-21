@@ -305,6 +305,28 @@ await run("travel", mod(`
     "world: travel and setAge, one at a time, at the next frame in play", JSON.stringify([texts(game), game.travels]));
 });
 
+// ---- rules.skips: the names handed to the game at the frame's end, as host/modapi/rules.c ----
+await run("skips", mod(`
+  import { skips, remove } from "longshot/rules";
+  import log from "longshot/log";
+  const a = skips.add({ event: "Ev_First" });
+  const b = skips.add({ event: "Ev_Second" });
+  try { skips.add({ event: "a b" }); } catch (e) { log.info(e.name); }
+  globalThis.drop = () => log.info("removed " + remove(b) + " " + remove(b));
+  import { update } from "longshot/game";
+  let n = 0;
+  update.on(() => { if (++n === 2) globalThis.drop(); });
+`, { permissions: ["state.read", "state.write"], multiplayer: "all" }), {}, async (game) => {
+  game.enterMap("Field");
+  await game.frames(1);
+  const first = [game.skips, game.requestEvent("Ev_Second"), game.requestEvent("Ev_Played")];
+  await game.frames(2);
+  const then = [game.skips, game.requestEvent("Ev_Second"), game.eventsSkipped];
+  check(eq(first, [["Ev_First", "Ev_Second"], "skipped", "played"]) && eq(then, [["Ev_First"], "played", ["Ev_Second"]])
+    && texts(game).includes("ArgumentError") && texts(game).includes("removed true false"),
+    "rules: skips handed to the game, an event skipped, removed", JSON.stringify([first, then, texts(game)]));
+});
+
 // ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----
 await run("a void function's result", mod(`
   import log from "longshot/log";

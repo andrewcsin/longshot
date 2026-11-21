@@ -1675,6 +1675,37 @@ def check_actor_writes(exe, tmp, c):
            "\n".join(lines))
 
 
+SKIPS = r"""
+import { skips, remove } from "longshot/rules";
+const out = [];
+const a = skips.add({ event: "Ev_First" });
+const b = skips.add({ event: "Ev_Second" });
+skips.add({ event: "Ev_First" });   // (the same name twice: once in the table)
+out.push(typeof a + ":" + remove(b) + ":" + remove(b));
+for (const bad of [{}, { event: "" }, { event: "a b" }, { event: "x".repeat(80) }])
+  try { skips.add(bad); out.push("took"); } catch (e) { out.push(e.name); }
+log.info(out.join(" "));
+let n = 0;
+game.update.on(() => { if (++n === 2) log.info("again " + a.remove()); });
+"""
+
+
+def check_skips(exe, tmp, c):
+    """rules.skips (host/modapi/rules.c: its Rule handles, checked at the call, each name once in the table handed to the
+    game at the rules' point; host/game/skips.c's own checks are tests/test_game_skips.py's)"""
+    lines = run_direct(exe, tmp, "skips", SKIPS, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12"], after=["frames 3"])
+    c.eq("skips: a Rule handle, removed once; each bad rule ArgumentError", mod_lines(lines, "local/skips")[:1],
+         ["object:true:false " + " ".join(["ArgumentError"] * 4)])
+    c.eq("skips: the table (each name once) at the frame's end, then the rest once one is removed",
+         [l for l in lines if l.startswith("skip")], ["skips 1", "skip Ev_First", "skips 1", "skip Ev_First"])
+    lines = run_direct(exe, tmp / "noskip", "skips2",
+                       'import { skips } from "longshot/rules";\n'
+                       'try { skips.add({ event: "Ev_First" }); log.info("took"); } catch (e) { log.info(e.name); }\n',
+                       grant=("state.read",), before=["state play test-field child 12"], after=["frames 1"])
+    c.eq("skips: without state.write, PermissionError", mod_lines(lines, "local/skips2"), ["PermissionError"])
+
+
 SPAWN = r"""
 import { spawn, remove } from "longshot/actors";
 const keys = [];
@@ -3767,7 +3798,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
-                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
+                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_skips, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,

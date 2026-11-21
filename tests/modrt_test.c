@@ -175,6 +175,7 @@
 #include "modapi/audio_mix.h"
 #include "game/phases.h"
 #include "game/rewards.h"
+#include "game/skips.h"
 #include "game/rules.h"
 #include "../gpu/vk/mod_gfx.h"
 #include "../gpu/vk/mod_world.h"
@@ -880,6 +881,12 @@ int game_rewards_set(const GameReward *r, int n) {
     return 1;
 }
 unsigned game_rewards_given(void) { return 0; }
+/* (skips: host/game/skips.c's place. The table handed over is printed: "skips <n>", then "skip <event>") */
+int game_skips_set(const char (*names)[GAME_SKIP_NAME], int n) {
+    printf("skips %d\n", n);
+    for (int i = 0; i < n; i++) printf("skip %s\n", names[i]);
+    return 1;
+}
 /* (an item's name as the game names its actors: host/game/items.c's rule) */
 int game_item_name_ok(const char *s, size_t n) {
     if (!n || n > 63) return 0;

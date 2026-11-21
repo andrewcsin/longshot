@@ -9,6 +9,9 @@ Also longshot/ipc's local endpoints (host/ipc_endpoint.h): the patterns' grammar
 that the engine opens only what this build's system mods declare, and on Linux the engine's local connections to a fake
 Unix-socket peer, in-process and through a broker child.
 
+And on Linux that the broker's engine keeps each grant within what the mod's own mod.json declares, read by the broker
+itself (host/broker_grants.c): a grant the game made up, for an id no manifest has, is refused.
+
 Game-free, and nothing reaches the network: the link cases are refused before an address is looked up, or look up
 localhost alone (which is refused without net.lan).
 
@@ -360,6 +363,22 @@ def main(argv=None):
                 finally:
                     import shutil
                     shutil.rmtree(short, ignore_errors=True)
+
+            # The broker's engine keeps each grant within what the mod's own mod.json declares, which it reads itself
+            # (host/broker_grants.c): a grant the game made up for an id no manifest has is refused, whatever it holds
+            short = tempfile.mkdtemp(prefix="lsb", dir="/tmp")
+            try:
+                env = dict(os.environ, XDG_RUNTIME_DIR=short)
+                got = dict(l.split(" ")[1:3] for l in run(exe, "bound", short, env=env, timeout=120).splitlines()
+                           if l.startswith("bound ") and len(l.split(" ")) == 3)
+                tls = run(exe, "link") != "unavailable"   # (no TLS library: a fetch is "unavailable" before any grant)
+                want = {"made-up-any": "refused" if tls else "unavailable", "made-up-ipc": "refused"}
+                for case, result in want.items():
+                    if got.get(case) != result:
+                        failures.append("bound %s: want %s, got %s" % (case, result, got.get(case)))
+            finally:
+                import shutil
+                shutil.rmtree(short, ignore_errors=True)
 
         def link_answers(what, lines, available):
             refused = {10: "refused", 11: "refused", 12: "refused", 13: "refused", 14: "refused", 15: "address"}

@@ -42,7 +42,10 @@
                                                  <dir>/t-ipc-0 (XDG_RUNTIME_DIR=<dir>): queued sends, echo, the peer's and
                                                  the game's close, failed, unavailable, refused (grant, build, grammar),
                                                  the connection limit, the attempt rate, the bytes a second, a regrant
-     broker_net_test ipcbroker <dir>             (Linux) the same through bnet_use_broker, the engine in a child process */
+     broker_net_test ipcbroker <dir>             (Linux) the same through bnet_use_broker, the engine in a child process
+     broker_net_test bound <dir>                 (Linux) the broker's engine keeps a grant to what the mod's own mod.json
+                                                 declares: a grant the game made up (net:*, net.lan, a local endpoint, for
+                                                 an id no manifest has) is refused, "bound <case> <result>" a line */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -884,6 +887,39 @@ static int ipc_cases(const char *dir, int broker) {
 }
 #endif
 
+#ifdef __linux__
+/* ---- the broker's engine bounds a grant by the mod's own manifest (M1): a game taken over cannot grant itself more ----
+   Each open is to something no one answers (https://localhost:1, a socket at <dir>/t-ipc-3 nobody listens on): an open
+   the engine lets through is tried and fails ("failed"; "unavailable" with no TLS library), one it refuses is "refused" */
+static int bound_case(const char *dir) {
+    (void)dir;
+    memset(seen, 0, sizeof seen);
+    bnet_ipc_allow_test("unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}");
+    bnet_use_broker(child_running, fork_broker_channel);
+    BNetLink *l = bnet_link_open();
+    if (!l) return printf("FAIL no link\n"), 1;
+    const char *ep[] = {"unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}"};
+    /* a made-up mod: any server, the home network, and a local endpoint, with no manifest that declares them */
+    bnet_grant(l, 1, 1, 1, NULL, 0, NULL, 0);
+    bnet_grant(l, 2, 0, 0, NULL, 0, ep, 1);
+    bnet_open(l, 1, 1, BNET_FETCH, "https://localhost:1/", "GET", NULL, NULL, NULL, 0, 5000);
+    bnet_open(l, 2, 2, BNET_IPC, "unix:$XDG_RUNTIME_DIR/t-ipc-3", NULL, NULL, NULL, NULL, 0, 2000);
+    WAIT(l, seen[1].closed && seen[2].closed, 10000);
+    printf("bound made-up-any %s\n", seen[1].closed ? bnet_result_name(seen[1].opened_result) : "none");
+    printf("bound made-up-ipc %s\n", seen[2].closed ? bnet_result_name(seen[2].opened_result) : "none");
+    bnet_link_close(l);
+    if (broker_child > 0) {
+        int status = -1, waited = 0;
+        for (int i = 0; i < 500 && !waited; i++) {
+            waited = waitpid(broker_child, &status, WNOHANG) == broker_child;
+            if (!waited) sleep_a_bit();
+        }
+        if (!waited) kill(broker_child, SIGKILL), waitpid(broker_child, &status, 0);
+    }
+    return 0;
+}
+#endif
+
 /* ---- longshot/ipc: the grammar (host/ipc_endpoint.h) and the engine's resolve ---- */
 static int ipc_grammar(int argc, char **argv) {
     const char *cmd = argv[1];
@@ -1005,6 +1041,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "nowait")) return nowait();
     if (!strcmp(cmd, "ipc") && argc == 3) return ipc_cases(argv[2], 0);
     if (!strcmp(cmd, "ipcbroker") && argc == 3) return ipc_cases(argv[2], 1);
+    if (!strcmp(cmd, "bound") && argc == 3) return bound_case(argv[2]);
 #endif
     return 2;
 }

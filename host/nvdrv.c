@@ -177,16 +177,15 @@ void hos_gpu_track(uint64_t guest, uint64_t size, int on) {
 /* The guest memory the GPU can reach (every mapping's guest range, merged, page aligned), for the renderer's change
    tracking: GetWriteWatch over the whole guest arena cost ~2.5 ms a call, and the GPU only reads these. Returns
    the number of ranges (at most max) written to out as {start, end} pairs. */
-#if !defined(__x86_64__)
-static int cmp_range(const void *a, const void *b) {   /* (the sort by start on other CPUs: qsort's comparison) */
+static int cmp_range(const void *a, const void *b) {   /* (the sort by start with qsort: other CPUs, or no scratch list) */
     const uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0];
     return x < y ? -1 : x > y;
 }
-#endif
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
     static uint64_t (*merged)[2];
 #if defined(__x86_64__)
-    static uint64_t (*sorting)[2];   /* (lsasm_sort_ranges' second list, as long as merged) */
+    static uint64_t (*sorting)[2];   /* (lsasm_sort_ranges' second list, grown with merged) */
+    static int capsorting;
 #endif
     static int nmerged, capmerged;
     LOCK();
@@ -196,9 +195,6 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
         if (capmerged < nall) {
             capmerged = nall + 64;
             merged = (uint64_t (*)[2])hos_xrealloc(merged, (size_t)capmerged * sizeof *merged, "GPU ranges");
-#if defined(__x86_64__)
-            sorting = (uint64_t (*)[2])hos_xrealloc(sorting, (size_t)capmerged * sizeof *sorting, "GPU ranges' sort");
-#endif
         }
         for (int i = 0; i < nmaps; i++) {
             merged[i][0] = maps[i].guest & ~0xFFFULL;
@@ -210,7 +206,15 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
            together come in any order from qsort, and the merge below makes the same ones of them in any order (one
            starts the range, the others reach to their ends: an end is never below its start). Other CPUs: qsort */
 #if defined(__x86_64__)
-        lsasm_sort_ranges(merged, sorting, (size_t)nall);
+        /* (its scratch list through plain realloc, not hos_xrealloc: refused at the commit limit, that tries again for
+           up to 5 s with this lock held, and every mapping change and lookup waits. Refused, qsort sorts in place this
+           time, and the next change asks again) */
+        if (capsorting < nall) {
+            uint64_t (*grown)[2] = (uint64_t (*)[2])realloc(sorting, (size_t)capmerged * sizeof *sorting);
+            if (grown) sorting = grown, capsorting = capmerged;
+        }
+        if (capsorting >= nall) lsasm_sort_ranges(merged, sorting, (size_t)nall);
+        else qsort(merged, (size_t)nall, sizeof *merged, cmp_range);
 #else
         qsort(merged, (size_t)nall, sizeof *merged, cmp_range);
 #endif

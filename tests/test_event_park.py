@@ -30,7 +30,10 @@ cores are left out (hos_vcore_away counts the sleeps). Each part runs in a proce
   asleep through another alert for its thread, and a timed one through its deadline; it ends once the alert is sent.
   Control: the sleep leaving at PARK_WOKEN fails it.
 - a failing wait (NtWaitForAlertByThreadId answers STATUS_NOT_IMPLEMENTED once the park is on): a timed sleep ends at its
-  deadline, without a hot loop, and a wake ends an untimed one. A wait that answers so from the start leaves the park off.
+  deadline, without a hot loop. An untimed sleep woken while its wait fails gets its wake's real alert, and no alert
+  may be pending for its thread when it leaves (asked with the real NtWaitForAlertByThreadId on the thread, before it
+  exits): it stays while the wait fails (its zero-time take of the alert fails too) and ends once the wait answers
+  again. A wait that answers so from the start leaves the park off.
 - a failing alert (NtAlertThreadByThreadId answers an error and sends none): an untimed and a timed sleep end at the wake.
 - HOS_CV_PARK=1: no alert is left for a thread by a wake of one of its park sleeps (asked before and after every sleep:
   a wait for an alert that returns at once). Windows' WaitOnAddress returns at the first alert its thread gets, its
@@ -126,13 +129,14 @@ static void park_pause(void) { InterlockedIncrement(&park_pauses); _mm_pause(); 
 #undef GetProcAddress
 #undef _mm_pause
 /* (an alert still pending for this thread: a wake of one of its earlier park sleeps sent it after the sleep had gone on.
-   Windows' next wait for an alert on the thread, a WaitOnAddress, takes it for its own) */
-static int probing = 1;   /* (off where the fixture breaks the park's wait on purpose) */
+   Windows' next wait for an alert on the thread, a WaitOnAddress, takes it for its own. Asked with ntdll's own wait,
+   also where the fixture breaks the park's) */
+static ParkWaitFn real_wait;
 static volatile LONG alerts_left;
 static void alert_left(void) {
     LARGE_INTEGER now;
     now.QuadPart = 0;
-    while (probing && park_on() && park_wait((void *)&alerts_left, &now) != 0x102 /* STATUS_TIMEOUT */) InterlockedIncrement(&alerts_left);
+    while (real_wait && real_wait((void *)&alerts_left, &now) != 0x102 /* STATUS_TIMEOUT */) InterlockedIncrement(&alerts_left);
 }
 static volatile LONG first_spun = -1;   /* (the spun of the first sleep since it was set to -1) */
 static int probed_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
@@ -203,7 +207,7 @@ static LONG NTAPI counted_alert(HANDLE t) {
     return real_alert(t);
 }
 static void counting_alerts(void) {   /* (after park_on, before any thread parks: the wakes' alerts counted) */
-    if (parked() && !real_alert) real_alert = park_alert, park_alert = counted_alert;
+    if (parked() && !real_alert) real_wait = park_wait, real_alert = park_alert, park_alert = counted_alert;
 }
 static void wait_for(volatile LONG *v, LONG want, const char *what) {   /* (a lost wake: 5 s without it) */
     const int64_t end = hos_now_ns() + 5000000000LL;
@@ -611,10 +615,15 @@ static void test_own(void) {
 }
 
 /* ---- failing native calls ---- */
+static volatile LONG wait_broken;   /* (the park's wait answers STATUS_NOT_IMPLEMENTED while it is set) */
+static LONG NTAPI flaky_wait(void *address, LARGE_INTEGER *timeout) {
+    if (__atomic_load_n(&wait_broken, __ATOMIC_SEQ_CST)) return broken_wait(address, timeout);
+    return real_wait(address, timeout);
+}
 static void test_fault_wait(void) {
-    CHECK(parked());
-    probing = 0;
-    park_wait = broken_wait;
+    CHECK(parked() && real_wait);
+    park_wait = flaky_wait;
+    __atomic_store_n(&wait_broken, 1, __ATOMIC_SEQ_CST);
     AcquireSRWLockExclusive(&plk);
     const int64_t t0 = hos_now_ns();
     SetLastError(0);
@@ -626,13 +635,30 @@ static void test_fault_wait(void) {
     CHECK(pcv.Ptr == NULL);
     const LONG timed_waits = broken_waits;
     CHECK(timed_waits < 200);   /* (no hot loop: about one a ms) */
+    /* an untimed sleep, blocked while its wait fails, gets its wake's real alert: none may be left for its thread
+       (fifo_sleeper's sleep asks the real wait before it returns, on its thread) */
     norder = 0;
     HANDLE h = start(fifo_sleeper, (void *)(intptr_t)1);
     wait_blocked(&pcv, 1);
+    const LONG a0 = alerts;
     hos_park_wake(&pcv, 0);
-    wait_for(&norder, 1, "a sleep whose wait fails is woken");
+    CHECK(alerts == a0 + 1);   /* (blocked: the wake sent it an alert, ntdll's own) */
+    const LONG w0 = broken_waits;
+    const int64_t end = hos_now_ns() + 5000000000LL;
+    while (!__atomic_load_n(&norder, __ATOMIC_SEQ_CST) && __atomic_load_n(&broken_waits, __ATOMIC_SEQ_CST) < w0 + 3) {
+        if (hos_now_ns() > end) FAIL("a woken sleep whose wait fails neither left nor waited again in 5 s");
+        Sleep(1);
+    }
+    const int left_broken = __atomic_load_n(&norder, __ATOMIC_SEQ_CST) != 0;
+    __atomic_store_n(&wait_broken, 0, __ATOMIC_SEQ_CST);   /* (the wait answers again) */
+    wait_for(&norder, 1, "a sleep woken while its wait failed ends once the wait answers");
     join(&h, 1, 5000);
-    printf("a failing wait: a 30 ms sleep timed out after %ld waits, a wake ended an untimed one\n", (long)timed_waits);
+    if (alerts_left)
+        FAIL("a park sleep woken while its wait failed left%s with its wake's alert still pending for its thread "
+             "(the real NtWaitForAlertByThreadId took it on the thread before it exited): the thread's next wait, a "
+             "WaitOnAddress, gets it", left_broken ? " while the wait still failed" : "");
+    printf("a failing wait: a 30 ms sleep timed out after %ld waits; a woken untimed one %s, and left no alert\n",
+           (long)timed_waits, left_broken ? "left while the wait failed" : "stayed while its wait failed, left once it answered");
 }
 static void test_fault_alert(void) {
     CHECK(parked());

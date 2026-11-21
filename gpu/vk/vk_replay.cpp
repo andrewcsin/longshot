@@ -2985,6 +2985,18 @@ bool per_queue_fences_off() {
     static const bool v = getenv("RX_VK_PER_QUEUE_FENCES") && atoi(getenv("RX_VK_PER_QUEUE_FENCES")) == 0;
     return v;
 }
+// ---- (longshot, RX_VK_ASYNC_PARTS) with the replay on its own thread (RX_VK_ASYNC=1): a readback that waits for its place
+// in the queue and for its write-back's part (defined with the replay thread, below) ----
+bool async_parts();
+bool async_catch_up();
+void async_texels_to_guest(uint64_t gpu, uint64_t size);
+uint64_t async_present_value();
+thread_local int64_t async_queue_waits = 0;   // (this thread's waits for the whole queue, wait_queue_empty there: invalidate's log)
+thread_local int64_t async_real_waits = 0;    // (and those of them, or of async_catch_up, that had to wait for the replay thread)
+// (what the readbacks waited for, for invalidate's log line)
+struct {
+    std::atomic<int64_t> reached{0}, reach_ns{0}, by_part{0}, by_value{0}, queue{0}, this_frame{0}, earlier{0};
+} async_rb;
 std::mutex sync_order_mu;   // (before replay_mu, always; all of the order's state: qruns, burst_*)
 bool sync_waits_on() {
     return !async_on() && !dump_on();
@@ -4043,6 +4055,9 @@ void invalidate(uint64_t gpu, uint64_t size) {
             const bool behind = async_on();
             const bool unforced = behind || (sync_waits_on() && !per_queue_fences_off());
             static std::atomic<int64_t> settled{0}, held_back{0}, in_place{0};
+            // (RX_VK_ASYNC_PARTS, on unless =0: catch up to this read's place before looking up its write-back)
+            const bool parts = async_parts() && !dump_on();
+            const int64_t aq0 = async_queue_waits, rw0 = async_real_waits;
             // That is the console's answer for a read the game makes without waiting for the GPU: the latest result that has
             // landed. Where the game does wait first (a fence, nvnSyncWait, nvnQueueFinish), that wait is the exact one and
             // the read after it finds its write-back recorded. RX_VK_READBACK_EXACT (a test, off): 1, every range is read
@@ -4055,13 +4070,15 @@ void invalidate(uint64_t gpu, uint64_t size) {
             static std::atomic<int64_t> st_early_rec{0}, st_early_rec_ns{0}, st_early_rec_late{0};   // (and the waits for the writer's recording first)
             if (behind0 && !no_catchup) {   // (work handed over may write it back too)
                 if (!unforced) wait_queue_empty();
-                else if (behind) {   // (the render thread: neither, see above; but an exact range)
+                else if (behind) {   // (the render thread: neither, see above; but an exact range, or RX_VK_ASYNC_PARTS)
                     if (exact) wait_queue_empty(), readback_fell_back(3);
+                    else if (parts) async_catch_up();
                 }
                 else if (sync_settle_met()) settled++;
-                w = !behind || exact;
+                w = !behind || exact || parts;
             }
             const auto w1 = std::chrono::steady_clock::now();
+            const bool caught_up = async_real_waits != rw0;   // (RX_VK_ASYNC_PARTS: the catch-up had to wait for the replay thread)
             // (longshot) what is waited for is the part of the submission that writes the range back, when its pages come
             // from a mirror (memory_end_submission, at each part's end), not the submission's last part: the range is in
             // guest memory once that part's copy is done, and the later parts read their mirrors and the submit's capture,
@@ -4083,6 +4100,11 @@ void invalidate(uint64_t gpu, uint64_t size) {
             }
             const bool pending = v > completed(), newest = pending && v >= f0;
             const bool late = pending && readback_late_wanted(size, newest);   // (RX_VK_READBACK_LATE: read without its wait)
+            // (RX_VK_ASYNC_PARTS, for its log line: what the wait below is for, from the values it goes by; a wait for the
+            // whole queue is counted by wait_queue_empty itself)
+            const int64_t aq1 = async_queue_waits;
+            const bool a_wait = parts && pending && !late;
+            const bool a_part = a_wait && part && whole <= completed() && memory_in_place_part() <= part;
             if (rb_writers_on() && pending && !late && !rb_probe_only())
                 rb_diag_wait(gpu, size, rbd, whole, part, unforced && whole > completed());
             // (longshot) RX_VK_READBACK_EARLY (on where no pool has a mirror): pages written in place (the Steam Deck's every page) wait for
@@ -4140,6 +4162,16 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 }
                 w = true;
             }
+            if (parts) {
+                if (caught_up)
+                    async_rb.reached++, async_rb.reach_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(w1 - w0).count();
+                if (async_queue_waits != aq0) async_rb.queue++;
+                if (a_wait) {
+                    if (async_queue_waits == aq1) (a_part ? async_rb.by_part : async_rb.by_value)++;
+                    // (the work that wrote it back: handed over after the last present, the frame being built, or before)
+                    (v > async_present_value() ? async_rb.this_frame : async_rb.earlier)++;
+                }
+            }
             if (w) {
                 rb_diag_finish(rbd, v);
                 waited++;
@@ -4186,6 +4218,17 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 logf("vk: invalidates since the last readbacks line: %lld kept their virtual core (nothing there to wait for), %lld "
                      "gave it up (counted by 256 a thread; RX_VK_INVALIDATE_QUICK=0: none kept)",
                      (long long)inv_kept.exchange(0), (long long)inv_gave.exchange(0));
+                if (parts) {
+                    const int64_t r = async_rb.reached.exchange(0);
+                    logf("vk: readbacks with the replay on its thread (RX_VK_ASYNC_PARTS, the same 3000): %lld waited for the "
+                         "replay thread to reach their place in the queue, %.2f ms each; write-backs waited for by their part "
+                         "%lld, by their submission's last recording %lld; %lld readbacks waited for the whole queue; the "
+                         "write-backs waited for were of work handed over since the last present %lld, of earlier work %lld",
+                         (long long)r, r ? async_rb.reach_ns.exchange(0) / (double)r / 1e6 : 0.0,
+                         (long long)async_rb.by_part.exchange(0), (long long)async_rb.by_value.exchange(0),
+                         (long long)async_rb.queue.exchange(0), (long long)async_rb.this_frame.exchange(0),
+                         (long long)async_rb.earlier.exchange(0));
+                }
             }
         }
     }
@@ -4208,6 +4251,9 @@ void invalidate(uint64_t gpu, uint64_t size) {
     // (RX_VK_ASYNC=1, the render thread: wait_queue_empty there waits for what was handed over before this call, nothing
     // forced)
     const bool unforced = !async_on() && sync_waits_on() && !per_queue_fences_off();
+    // (longshot, RX_VK_ASYNC_PARTS=1, the replay on its own thread: caught up as far as the submits handed over before this call,
+    // nothing forced, and the texels written back by a job in its place among the jobs: async_catch_up, async_texels_to_guest)
+    const bool parts = async_parts() && !dump_on();
     if (!texture_gpu_written_in(gpu, size)) {
         if (!replay_behind()) return;
         if (!tex_pages_any(gpu, size)) return;   // (no texture's storage there: buffers only)
@@ -4217,18 +4263,22 @@ void invalidate(uint64_t gpu, uint64_t size) {
             static std::atomic<int> told{0};
             if (told++ < 24) logf("vk: a readback in a live texture's storage: %#llx +%#llx", (unsigned long long)gpu, (unsigned long long)size);
         }
-        unforced ? sync_settle() : wait_queue_empty();
+        if (parts) async_catch_up();
+        else unforced ? sync_settle() : wait_queue_empty();
         if (!texture_gpu_written_in(gpu, size)) return;
     }
     {   // (what the catch-ups for a texture cost the game's thread, every 300 calls)
         static std::atomic<int64_t> calls{0}, ns{0};
         const auto w0 = std::chrono::steady_clock::now();
-        unforced ? sync_settle() : wait_queue_empty();
+        if (parts) async_texels_to_guest(gpu, size);
+        else unforced ? sync_settle() : wait_queue_empty();
         ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
         if (++calls % 300 == 0)
-            logf("vk: invalidate %#llx +%#llx: textures there; the catch-ups waited %.2f ms each (300 calls)",
-                 (unsigned long long)gpu, (unsigned long long)size, ns.exchange(0) / 300.0 / 1e6);
+            logf("vk: invalidate %#llx +%#llx: textures there; the catch-ups waited %.2f ms each (300 calls)%s",
+                 (unsigned long long)gpu, (unsigned long long)size, ns.exchange(0) / 300.0 / 1e6,
+                 parts ? " (RX_VK_ASYNC_PARTS: with the texels' write-back itself, a job of the replay thread's)" : "");
     }
+    if (parts) return;   // (written back on the replay thread: async_texels_to_guest)
     std::lock_guard lk(replay_mu);
     texture_flush_to_guest(gpu, size);
 }
@@ -7120,7 +7170,7 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL };
+               JOB_EVENT_SIGNAL, JOB_TEXELS_TO_GUEST };
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -7140,6 +7190,8 @@ struct Job {
     nvn_prog prog;
     std::chrono::steady_clock::time_point queued;
     uint64_t cap_seq = 0;       // (RX_VK_MEM_CHECK: the number of the capture made with it, for its take to match; 0: none)
+    uint64_t seq = 0;           // (its number among the jobs, in the order handed over: enqueue)
+    uint64_t rb_gpu = 0, rb_size = 0;   // (JOB_TEXELS_TO_GUEST: the range the CPU is about to read)
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -7147,6 +7199,12 @@ std::deque<Job> q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
+// (longshot, RX_VK_ASYNC_PARTS; q_mu) the number of the last submit handed over; q_done has moved (notified while
+// q_reach_waiters); the timeline value of the last present handed over (a value above it is of the frame being built)
+uint64_t q_last_submit = 0;
+std::condition_variable q_reached;
+int q_reach_waiters = 0;
+std::atomic<uint64_t> q_present_value{0};
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -7458,6 +7516,26 @@ bool async_on() {
 void readback_fell_back(int what) {
     (what == 0 ? bh_st.rb_fallback : what == 1 ? bh_st.tex_page_only : what == 2 ? bh_st.tex_exact : bh_st.rb_exact)++;
 }
+// ---- (longshot) RX_VK_ASYNC_PARTS (kill, on unless =0): with the replay on its own thread, a readback waits for the submits
+// handed over before it to be replayed (async_catch_up: nothing forced, the stopped work still stopped), then for the part
+// that writes its range back, as on the submitting thread; and a texture's texels go to guest memory by a job in its place
+// among the jobs (async_texels_to_guest). With =0 the render thread's readback reads what the work recorded so far wrote
+// back (invalidate) and a texture's catch-up waits for the whole queue, as before. Not yet measured ----
+bool async_parts() {
+    static const bool on = [] {
+        if (!env_on_or("RX_VK_ASYNC_PARTS", 1)) return false;
+        if (!async_on() || per_queue_fences_off()) {   // (the part wait is the recordings' timeline's: wait_recorded_part)
+            if (env_on("RX_VK_ASYNC_PARTS"))   // (said only when it was set: unset, it is simply not for this run)
+                logf("vk: RX_VK_ASYNC_PARTS is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
+            return false;
+        }
+        logf("vk: RX_VK_ASYNC_PARTS (on; =0 turns it off): a readback waits for the replay thread to reach its place in the "
+             "queue and for the part that writes its range back, not for the queue to be empty and the main timeline");
+        return true;
+    }();
+    return on;
+}
+uint64_t async_present_value() { return q_present_value.load(std::memory_order_relaxed); }
 #ifdef _WIN32
 /// (longshot) The logical processors of the cores of the fastest kind in the calling thread's processor group: the highest
 /// EfficiencyClass, a hybrid CPU's performance cores; every core on a CPU of one kind (replay_thread_main)
@@ -7667,6 +7745,11 @@ void replay_thread_main() {
             burst_end();
             fa_in_signal.store(false, std::memory_order_release);
             break;
+        case JOB_TEXELS_TO_GUEST: {   // (RX_VK_ASYNC_PARTS: invalidate's, in its place; the stopped work stays stopped)
+            std::lock_guard rk(replay_mu);
+            texture_flush_to_guest(j.rb_gpu, j.rb_size);
+            break;
+        }
         }
         update_blocked();
         if (j.kind == JOB_PRESENT && !deferred && presents % 3600 == 0) log_order_stats();
@@ -7712,10 +7795,11 @@ void replay_thread_main() {
         q_busy = false;
         q_done++;
         q_idle.notify_all();   // (wait_queue_empty: a job done)
+        if (q_reach_waiters) q_reached.notify_all();   // (RX_VK_ASYNC_PARTS: async_catch_up, async_texels_to_guest)
     }
 }
 
-void enqueue(Job&& j) {
+uint64_t enqueue(Job&& j) {   // (its number among the jobs, in the order handed over)
 #ifdef TRACY_ENABLE
     HT_SCOPE("enqueue (game thread)");
 #endif
@@ -7738,14 +7822,17 @@ void enqueue(Job&& j) {
         q_presents++;
     }
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
+    if (j.kind == JOB_PRESENT) q_present_value.store(j.value, std::memory_order_relaxed);   // (the frame being built begins here)
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
-    q_handed++;
+    const uint64_t seq = j.seq = ++q_handed;
+    if (j.kind == JOB_SUBMIT) q_last_submit = seq;
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
     }
     q_jobs.push_back(std::move(j));
     q_cv.notify_one();
+    return seq;
 }
 
 void wait_queue_empty() {
@@ -7766,11 +7853,13 @@ void wait_queue_empty() {
         return;
     }
     // (the render thread: what was handed over before this call, replayed as far as its waits allow: nothing forced)
+    async_queue_waits++;
     std::unique_lock lk(q_mu);
     const uint64_t upto = q_handed;
     if (q_done >= upto) return;
     if (gate_on() && upto > gate_upto) gate_upto = upto, gate_st.demands++, q_cv.notify_all();   // (on without their present)
     const int64_t t0 = bh_now();
+    async_real_waits++;
     q_idle.wait(lk, [upto] { return q_done >= upto; });
     bh_st.catchup_ns += bh_now() - t0, bh_st.catchup_n++;
 }
@@ -7779,6 +7868,46 @@ bool replay_behind() {
     if (!async_on()) return blocked_n.load() > 0;
     std::lock_guard lk(q_mu);
     return !q_jobs.empty() || q_busy || blocked_n.load() > 0;
+}
+
+/// (RX_VK_ASYNC_PARTS) Wait for the submits handed over before this read, then for the other jobs before it if anything is
+/// stopped: their signals or presents can let it on. Jobs handed over later are not waited for. Opening the frame gate is
+/// needed for a read before its present, but forces no stopped queue past its event wait. With a queue stopped at an event
+/// stored in guest memory (no job lets that on) the whole hand-over catch-up, wait_queue_empty, with the same no-force rule:
+/// false then
+bool async_catch_up() {
+    {
+        std::unique_lock lk(q_mu);
+        const uint64_t all = q_handed, submits = q_last_submit;
+        if (q_done < submits || (blocked_n.load() && q_done < all)) {   // (a wait that waits: the same two below)
+            if (gate_on() && all > gate_upto) gate_upto = all, gate_st.demands++, q_cv.notify_all();
+            async_real_waits++;
+            q_reach_waiters++;
+            q_reached.wait(lk, [submits] { return q_done >= submits; });
+            if (blocked_n.load()) q_reached.wait(lk, [all] { return q_done >= all; });
+            q_reach_waiters--;
+        }
+    }
+    if (!ev_wait_in_memory.load(std::memory_order_acquire)) return true;
+    wait_queue_empty();
+    return false;
+}
+/// (RX_VK_ASYNC_PARTS) What the GPU wrote into the textures of [gpu, gpu + size) goes into guest memory by a job in its place
+/// among the jobs, waited for here. invalidate caught up and then took replay_mu for it, which the replay thread holds for
+/// each submission's whole replay: with the queue no longer waited empty the next job would have it first, a frame's ~10 ms.
+/// The job comes after everything handed over before this call, as the catch-up did
+void async_texels_to_guest(uint64_t gpu, uint64_t size) {
+    async_catch_up();   // (the same no-force hand-over catch-up as the buffer readback)
+    Job j{JOB_TEXELS_TO_GUEST};
+    j.rb_gpu = gpu, j.rb_size = size;
+    const uint64_t seq = enqueue(std::move(j));
+    std::unique_lock lk(q_mu);
+    if (q_done >= seq) return;
+    if (gate_on() && seq > gate_upto) gate_upto = seq, gate_st.demands++, q_cv.notify_all();
+    async_real_waits++;
+    q_reach_waiters++;
+    q_reached.wait(lk, [seq] { return q_done >= seq; });
+    q_reach_waiters--;
 }
 
 std::mutex submit_order_mu;   // (captures and submits queued in the same order)

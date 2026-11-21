@@ -33,7 +33,7 @@ def main():
     ordered_submit='\n'.join(next(l for l in source_submit.splitlines() if text in l)
                              for text in ('const uint64_t value = ++q_values;','submit_job(h, value, queue);'))
     ordered_present=next(l for l in source_present.splitlines() if 'present_value = ++q_values;' in l)
-    enqueue=next(l for l in block(s,'void enqueue(').splitlines() if 'j.value = ++q_values;' in l)
+    enqueue=next(l for l in block(s,'uint64_t enqueue(').splitlines() if 'j.value = ++q_values;' in l)
     fixture=r'''#include <algorithm>
 #include <atomic>
 #include <cstdint>

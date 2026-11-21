@@ -75,17 +75,18 @@ CsLayout cs_layout_of(const uint8_t* c) {   // (c: the control section from +0x5
     l.push = ((uint32_t)c[0xa9 - 0x58] * 4 + 15) & ~15u;
     return l;
 }
-// (longshot) RX_VK_CS_LAYOUT_FAST (off until measured in play): every word of c0 a compute stage reads comes through here
+// (longshot) RX_VK_CS_LAYOUT_FAST (on; not measured in play yet): every word of c0 a compute stage reads comes through here
 // (driver_bank_word: the pick's answers, each texture and image handle and three or four words of each storage buffer at the
-// descriptors), and each takes the mutex and looks the program up in the map for five numbers that never change for a
-// serial. With =1 each thread keeps the last one it was given, good while the map has not been emptied (cs_layout_epoch: the
-// map's entries are written once and never changed, so what a thread kept is what the map would give)
+// descriptors), and each took the mutex and looked the program up in the map for five numbers that never change for a
+// serial. Each thread keeps the last one it was given, good while the map has not been emptied (cs_layout_epoch: the map's
+// entries are written once and never changed, so what a thread kept is what the map would give). =0: the mutex and the map
+// at every word, as before
 bool cs_layout_fast() {
     static const bool on = [] {
-        const bool v = env_on_or("RX_VK_CS_LAYOUT_FAST", 0);
-        logf(v ? "vk: compute banks: a program's c0 layout is kept by each thread between the words it reads (RX_VK_CS_LAYOUT_FAST)"
-               : "vk: compute banks: a program's c0 layout is looked up under its lock at every word (RX_VK_CS_LAYOUT_FAST=1: kept "
-                 "by each thread)");
+        const bool v = env_on_or("RX_VK_CS_LAYOUT_FAST", 1);
+        logf(v ? "vk: compute banks: a program's c0 layout is kept by each thread between the words it reads "
+                 "(RX_VK_CS_LAYOUT_FAST=0: looked up under its lock at every word, as before)"
+               : "vk: compute banks: a program's c0 layout is looked up under its lock at every word, as before (RX_VK_CS_LAYOUT_FAST=0)");
         return v;
     }();
     return on;
@@ -99,6 +100,10 @@ CsLayout cs_layout(const NvnState& s) {
     };
     static thread_local Last last{0, 0, {}};
     const bool fast = cs_layout_fast();
+    // (`last` is this thread's own, written only below under the mutex, and the epoch moves only under it too. A hit that
+    // races another thread's emptying of the map (its epoch move not seen yet) returns what the map held for this serial,
+    // which it never changed: the same answer the lock would have given just before. The acquire is not needed for that;
+    // it costs nothing on x86)
     if (fast && last.epoch == cs_layout_epoch.load(std::memory_order_acquire) && last.serial == s.prog.serial) return last.l;
     static std::mutex mu;
     static std::unordered_map<uint64_t, CsLayout> by_serial;
@@ -129,7 +134,10 @@ CsLayout cs_layout(const NvnState& s) {
         }
         break;
     }
-    if (by_serial.size() > 4096) by_serial.clear(), cs_layout_epoch.fetch_add(1, std::memory_order_acq_rel);
+    if (by_serial.size() > 4096) {
+        by_serial.clear();
+        cs_layout_epoch.fetch_add(1, std::memory_order_acq_rel);   // (what every thread kept is stale from here)
+    }
     by_serial[s.prog.serial] = l;
     if (fast) last = {s.prog.serial, cs_layout_epoch.load(std::memory_order_relaxed), l};
     return l;

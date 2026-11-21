@@ -56,9 +56,10 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { lock_depth--; if ((void *)l ==
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
 typedef struct Obj {
     uint64_t key, event; int sem_max, kind; struct Obj **links; int nlinks, caplinks; struct Obj *mw;
-    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait, grants; unsigned wseq;
-    struct { unsigned seq; int64_t ns; } grant[8]; SRWLOCK lk; CONDITION_VARIABLE cv;
+    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait; struct EventHandoff *ho;
+    SRWLOCK lk; CONDITION_VARIABLE cv;
 } Obj;
+static int event_handoff(void) { return 0; }   /* (HOS_EVENT_HANDOFF: off here) */
 typedef unsigned long DWORD;
 #define INFINITE 0xFFFFFFFFu
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
@@ -218,6 +219,7 @@ def fixture(source):
         parts.append(block(source, marker.group(0)))
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
+    parts.append(block(source, "struct EventHandoff {") + ";")
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
     parts += [block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
@@ -328,8 +330,8 @@ def main():
     for what, old, new in (("a checkpoint in event_signal holding e->lk", "        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait",
                             "        hos_vcore_checkpoint();\n        hos_park_wake(&e->cv, __atomic_load_n(&e->mwait"),
                            ("a checkpoint in event_signal's hand-off holding e->lk",
-                            "        AcquireSRWLockExclusive(&e->lk);\n        const int hand",
-                            "        AcquireSRWLockExclusive(&e->lk);\n        hos_vcore_checkpoint();\n        const int hand"),
+                            "        AcquireSRWLockExclusive(&e->lk);\n        struct EventHandoff *h = e->ho;",
+                            "        AcquireSRWLockExclusive(&e->lk);\n        hos_vcore_checkpoint();\n        struct EventHandoff *h = e->ho;"),
                            ("an obj() lookup under table_lock", "static Obj *obj_lookup(uint64_t key, int kind) {",
                             "static Obj *obj_lookup(uint64_t key, int kind) { AcquireSRWLockShared(&table_lock); obj(1, 2); ReleaseSRWLockShared(&table_lock);")):
         if old not in source:

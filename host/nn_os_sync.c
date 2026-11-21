@@ -38,17 +38,12 @@ typedef struct Obj {
     int mwait;   /* mutex or event: threads asleep on it (or about to be): unlock wakes only then */
     /* event / timer */
     int signaled, autoclear;
-    /* (HOS_EVENT_HANDOFF, an event's, under lk) the signals handed to its sleepers and not yet taken, oldest first: each
-       with the number of the last sleeper it was handed to (wseq then: sleepers are numbered as they come in) and its
-       time (HOS_WAKE_LAT); at most 8 at once */
-    int grants;
-    unsigned wseq;
-    struct { unsigned seq; int64_t ns; } grant[8];
     int64_t due_ns, period_ns;
     /* semaphore */
     int sem, sem_max;
-    /* queue */
-    uint64_t *q;
+    /* queue: its entries. An event with HOS_EVENT_HANDOFF=1: its hand-offs (struct EventHandoff, made by its first
+       sleeper), freed with them (free(o->q): the object made again or spare) */
+    union { uint64_t *q; struct EventHandoff *ho; };
     int qcap, qhead, qlen;
     /* condvar */
     uint64_t gen;
@@ -891,8 +886,13 @@ static int event_peek(Obj *e) {
     return __atomic_compare_exchange_n(&e->signaled, &ready, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
+struct EventHandoff {   /* (an event's, under its lk) the signals handed to its sleepers and not yet taken, oldest first */
+    int grants;
+    unsigned wseq;   /* (its sleepers' numbers: the last one) */
+    struct { unsigned seq; int64_t ns; } grant[8];   /* (the last sleeper's number at the signal; its time: HOS_WAKE_LAT) */
+};
 /* (HOS_EVENT_HANDOFF=1, experiment, off) A signal of an auto-clear event that finds more sleepers than signals already
-   handed to them hands the event to them (e->grant) and leaves it clear, as Horizon's kernel releases one waiter and
+   handed to them hands the event to them (e->ho) and leaves it clear, as Horizon's kernel releases one waiter and
    clears the event: a woken sleeper takes it, so it no longer finds the event taken by a spinner or a newcomer and
    sleeps again, and each signal that finds sleepers lets one go, where two signals before the woken one looked let one
    go for both. A spinner, a TryWait or WaitAny cannot take a handed event: it is clear, as on Horizon (and WaitAny is
@@ -905,7 +905,9 @@ static int event_peek(Obj *e) {
    may take it, and every sleeper looks before it leaves. The wake is the one event_signal makes otherwise: one sleeper,
    or all of them when several sleep, so one on a free virtual core is not left asleep behind one whose core is busy
    (the first back takes it, the others sleep again). With 8 hand-offs waiting, a signal sets the event as before.
-   Off: nothing is handed, the event's mode is not read here, and event_wait only numbers its sleepers (under e->lk).
+   The hand-offs are an event's side block (e->ho, in the union with a queue's entries: no room in other objects),
+   made by its first sleeper with the switch on and freed with the object's queue entries; one that cannot be made
+   leaves that event's signals as before. Off: no block, nothing handed, the event's mode is not read here.
    Read once, atomically (several threads' first signals read it at once) */
 static int event_handoff(void) {
     static int v = -1;
@@ -924,11 +926,12 @@ static void event_signal(Obj *e) {
     if (event_handoff() && __atomic_load_n(&e->autoclear, __ATOMIC_RELAXED) &&
         __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         AcquireSRWLockExclusive(&e->lk);
-        const int hand = e->mwait > e->grants && e->grants < (int)(sizeof e->grant / sizeof e->grant[0]);
+        struct EventHandoff *h = e->ho;   /* (none: no sleeper has come in with the switch on, or none could be made) */
+        const int hand = h && e->mwait > h->grants && h->grants < (int)(sizeof h->grant / sizeof h->grant[0]);
         if (hand) {
-            e->grant[e->grants].seq = e->wseq;
-            e->grant[e->grants].ns = now;
-            e->grants++;
+            h->grant[h->grants].seq = h->wseq;
+            h->grant[h->grants].ns = now;
+            h->grants++;
             hos_park_wake(&e->cv, e->mwait != 1);
         }
         ReleaseSRWLockExclusive(&e->lk);
@@ -1009,14 +1012,18 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
     if (!got) {
         AcquireSRWLockExclusive(&e->lk);
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
-        const unsigned me = ++e->wseq;   /* (HOS_EVENT_HANDOFF: a signal from now on may hand it the event) */
+        /* (HOS_EVENT_HANDOFF: numbered, a signal from now on may hand it the event; the event's first sleeper makes
+           its hand-offs, under e->lk) */
+        if (event_handoff() && !e->ho) e->ho = (struct EventHandoff *)calloc(1, sizeof *e->ho);
+        const unsigned me = e->ho ? ++e->ho->wseq : 0;
         for (;;) {
+            struct EventHandoff *h = e->ho;
             int g = 0;   /* (HOS_EVENT_HANDOFF: the oldest hand-off made while this sleeper was in) */
-            while (g < e->grants && (int)(e->grant[g].seq - me) < 0) g++;
-            if (g < e->grants) {
-                signaled_at = e->grant[g].ns;
-                e->grants--;
-                memmove(&e->grant[g], &e->grant[g + 1], (size_t)(e->grants - g) * sizeof e->grant[0]);
+            while (h && g < h->grants && (int)(h->grant[g].seq - me) < 0) g++;
+            if (h && g < h->grants) {
+                signaled_at = h->grant[g].ns;
+                h->grants--;
+                memmove(&h->grant[g], &h->grant[g + 1], (size_t)(h->grants - g) * sizeof h->grant[0]);
                 got = handed = 1;
                 break;
             }

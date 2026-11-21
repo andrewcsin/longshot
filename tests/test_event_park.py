@@ -75,6 +75,7 @@ SYNC = {"@SPINBEGIN@": "static int spin_begin(Obj *o, int *misses",
         "@SPIN@": "static int spin_until_set(Obj *o, volatile int *flag) {",
         "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline, int park) {",
         "@PEEK@": "static int event_peek(Obj *e) {", "@HANDOFF@": "static int event_handoff(void) {",
+        "@EVHO@": "struct EventHandoff {",
         "@SIGNAL@": "static void event_signal(Obj *e) {",
         "@WAIT@": "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {",
         "@SACQ@": "static void sema_acquire(Obj *s) {", "@SREL@": "static void sema_release(Obj *s, int n) {",
@@ -90,7 +91,7 @@ DONE = "if (state == PARK_DONE) break;"
 GIVE_UP = "if (hos_now_ns() >= give_up) {"
 SETTLE = "int hos_park_settle(void) { return !park_owed || park_take(); }"
 MUTE = "if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {"
-GRANT = "while (g < e->grants && (int)(e->grant[g].seq - me) < 0) g++;"
+GRANT = "while (h && g < h->grants && (int)(h->grant[g].seq - me) < 0) g++;"
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -181,6 +182,7 @@ static void nvn_detached_present_received(SRWLOCK *queue_lock, unsigned instance
 @SPINEND@
 @SPIN@
 @UNTIL@
+@EVHO@;
 @PEEK@
 @HANDOFF@
 @SIGNAL@
@@ -461,9 +463,10 @@ static void test_handoff(void) {
     event_signal(ho), event_signal(ho);
     CHECK(event_wait(ho, 0, 1) == 0);   /* (handed over: clear for a TryWait, as on Horizon) */
     join(h, 2, 5000);
-    CHECK(ho_got == 2 && ho->grants == 0 && ho->mwait == 0 && ho->signaled == 0);
+    CHECK(ho_got == 2 && ho->ho && ho->ho->grants == 0 && ho->mwait == 0 && ho->signaled == 0);
     event_signal(ho);   /* (nobody asleep: set, as before) */
-    CHECK(ho->signaled == 1 && ho->grants == 0);
+    CHECK(ho->signaled == 1 && ho->ho->grants == 0);
+    free(ho->ho);
     free(ho);
     printf("handoff: two signals let two sleepers go\n");
 }
@@ -956,10 +959,10 @@ def main():
                      "the wait failing for good", dict(HOS_CV_PARK="1", T_MODE="lasting")),
                     (MUTE, "if (1) {", "a park that goes on sending alerts passes the wait failing for good",
                      dict(HOS_CV_PARK="1", T_MODE="lasting")),
-                    (GRANT, "g = e->grants; (void)me;",
+                    (GRANT, "g = h ? h->grants : 0; (void)me;",
                      "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (park unset)",
                      dict(HOS_EVENT_HANDOFF="1")),
-                    (GRANT, "g = e->grants; (void)me;",
+                    (GRANT, "g = h ? h->grants : 0; (void)me;",
                      "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (HOS_CV_PARK=1)",
                      dict(HOS_EVENT_HANDOFF="1", HOS_CV_PARK="1")))
         for i, (old, new, what, changed) in enumerate(controls):

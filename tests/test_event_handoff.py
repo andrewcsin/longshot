@@ -42,9 +42,9 @@ HARNESS = r"""
 #include <vector>
 #include <cstdint>
 #include <climits>
+struct EventHandoff;   // (host/nn_os_sync.c's, below: an event's hand-offs, made by its first sleeper with the switch on)
 struct Obj {
-    uint64_t key{}; int signaled{}, autoclear{}, mwait{}, grants{}; unsigned wseq{};
-    struct { unsigned seq; int64_t ns; } grant[8]{}; int64_t sig_ns{};
+    uint64_t key{}; int signaled{}, autoclear{}, mwait{}; EventHandoff *ho{}; int64_t sig_ns{};
     std::mutex lk; std::condition_variable_any cv;
 };
 std::atomic<int> wakes{}, parked{}, passed{};
@@ -171,7 +171,7 @@ static void case_late(Obj& e) {
     if (b!=0) FAIL("a timed wait started after the signal took the event handed to the sleeper before it");
     open_gate(e);
     A.join();
-    CHECK(a==1 && e.grants==0 && !event_peek(&e));
+    CHECK(a==1 && e.ho && e.ho->grants==0 && !event_peek(&e));
 }
 static void case_timeout(Obj& e) {
     e.autoclear=1; gate_open=false;
@@ -182,7 +182,7 @@ static void case_timeout(Obj& e) {
     std::this_thread::sleep_for(std::chrono::milliseconds(60));     // (A held past it)
     open_gate(e);
     A.join();
-    CHECK(a==1 && e.grants==0 && !event_peek(&e));
+    CHECK(a==1 && e.ho && e.ho->grants==0 && !event_peek(&e));
 }
 static void case_lat(Obj& e) {
     e.autoclear=1; gate_open=false; lat_on=true;
@@ -222,8 +222,8 @@ def main():
     parser.add_argument("--cxx", default="c++")
     args = parser.parse_args()
     source = (ROOT / "host/nn_os_sync.c").read_text()
-    functions = "\n".join(block(source, name) for name in
-                          ("static int event_peek(", "static void event_clear(", "static void event_signal(",
+    functions = "\n".join(block(source, name) + (";" if name.startswith("struct ") else "") for name in
+                          ("struct EventHandoff {", "static int event_peek(", "static void event_clear(", "static void event_signal(",
                            "static int event_wait("))
     failed = []
     with tempfile.TemporaryDirectory() as tmp:

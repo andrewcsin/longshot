@@ -3,8 +3,12 @@
 from pathlib import Path
 
 
-def build_jobs(cxx, root, generated, objects, own_flags, vendor_flags, backend_headers, *, windows):
-    """Keep the FX compiler's flags and dependencies away from the rest of the renderer."""
+def build_jobs(cxx, root, generated, objects, own_flags, vendor_flags, backend_headers, *, windows, third_party=b""):
+    """Keep the FX compiler's flags and dependencies away from the rest of the renderer.
+
+    The upstream files' jobs end their dependencies with third_party (build.py's tp_deps), so they are in the release's
+    prebuilt set (nx2/third_party_objects.py SOURCES) and a player's build links them instead of compiling them. The adapted
+    preprocessor is made in the work folder, so it is not in the set: it is compiled as the renderer's own files are."""
     root, generated, objects = Path(root), Path(generated), Path(objects)
     upstream = root / "third_party" / "reshade_fx" / "source"
     bridge = root / "gpu" / "vk" / "reshade"
@@ -19,7 +23,8 @@ def build_jobs(cxx, root, generated, objects, own_flags, vendor_flags, backend_h
         source = adapted if name == "preprocessor" else upstream / f"effect_{name}.cpp"
         # Optimizing the generated intrinsic table dominates the build. FX compilation runs on a worker.
         options = flags + (["-O0"] if name == "symbol_table" else [])
-        jobs.append((cxx, str(source), str(objects / f"vk_reshade_vendor_{name}.o"), options, headers))
+        jobs.append((cxx, str(source), str(objects / f"vk_reshade_vendor_{name}.o"), options,
+                     headers + (b"" if name == "preprocessor" else third_party)))
     for name in ("compile", "files", "pipeline_cache", "preset", "runtime", "texture"):
         options, dependencies = own_flags + include, backend_headers + headers
         if name == "texture":

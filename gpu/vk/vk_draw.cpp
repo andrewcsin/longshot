@@ -339,7 +339,8 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
 }
 /// (longshot, RX_VK_GP_TABLE) the storage buffers bound to vertex, fragment and compute stages that read global memory, as the search had
 /// them: the table holds the same memory (a pool, or its mirror once made: vk_memory.cpp), but not a virtual pool's (from 1 TB) or
-/// a pool outside its windows (page_table_census.h), where a load through it reads 0. Counted, the first ten named
+/// a pool outside its windows (page_table_census.h), or on pages it has no entry for, where a load through it reads 0. Counted,
+/// the first ten programs named
 std::atomic<uint64_t> gp_reach_bound{0}, gp_reach_outside{0};
 void gp_table_reach(uint64_t prog, const Stage& st, uint64_t addr, uint64_t size) {
     static const bool on = [] {
@@ -351,11 +352,19 @@ void gp_table_reach(uint64_t prog, const Stage& st, uint64_t addr, uint64_t size
         st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT)
         return;
     gp_reach_bound.fetch_add(1, std::memory_order_relaxed);
-    if (addr < (1ull << 40) && !page_table_outside(addr, addr + std::max<uint64_t>(size, 4))) return;
-    if (gp_reach_outside.fetch_add(1, std::memory_order_relaxed) < 10)
-        logf("vk: page table check: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
-             (unsigned long long)addr, (unsigned long long)size,
-             addr >= (1ull << 40) ? "in a virtual pool (from 1 TB), which the table does not map" : "outside the table's windows");
+    const bool virt = addr >= (1ull << 40), outside = !virt && page_table_outside(addr, addr + std::max<uint64_t>(size, 4));
+    if (!virt && !outside && memory_table_maps(addr, size)) return;
+    gp_reach_outside.fetch_add(1, std::memory_order_relaxed);
+    static std::mutex named_mu;
+    static std::unordered_set<uint64_t> named;   // (each program named once, the first ten)
+    {
+        std::lock_guard lk(named_mu);
+        if (named.size() >= 10 || !named.insert(prog).second) return;
+    }
+    logf("vk: page table check: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
+         (unsigned long long)addr, (unsigned long long)size,
+         virt ? "in a virtual pool (from 1 TB), which the table does not map"
+              : outside ? "outside the table's windows" : "on pages the table has no entry for");
 }
 /// (longshot, RX_VK_GP_TABLE=2) the vertex and fragment loads the guest page table answers otherwise than the bound buffer, by
 /// program, from the miss buffer: a line every 30 s, the first programs with their addresses

@@ -684,12 +684,21 @@ void coopmat_init() {
     Shader::Backend::SPIRV::global_table_loop = table_loop_wanted(dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing,
                                                                   std::getenv("RX_VK_GM_LOOP"));
     if (Shader::Backend::SPIRV::global_table_loop) logf("vk: storage buffer tables searched in loops (RX_VK_GM_LOOP=0: written out)");
-    if (const char* e = std::getenv("RX_VK_GP_TABLE")) {
-        const int v = std::atoi(e);
-        Shader::Backend::SPIRV::graphics_table_loads = v == 1 || v == 2 ? v : 0;
+    {   // (mma_layout.h graphics_table_loads: on where the table can hold the pools, the guest's memory imported with device addresses;
+        // elsewhere it stays empty and every load through it would read 0)
+        const char* e = std::getenv("RX_VK_GP_TABLE");
+        int v = e ? std::atoi(e) : 1;
+        if (v != 1 && v != 2) v = 0;
+        if (v && !(dev.external_memory_host && dev.facts.buffer_device_address)) {
+            logf("vk: global loads search the storage buffers: the guest page table needs host memory import and buffer device "
+                 "addresses (RX_VK_GP_TABLE=%d not taken)", v);
+            v = 0;
+        }
+        Shader::Backend::SPIRV::graphics_table_loads = v;
     }
     if (Shader::Backend::SPIRV::graphics_table_loads == 1)
-        logf("vk: vertex, fragment and compute stages' global loads read the guest page table alone (RX_VK_GP_TABLE=1)");
+        logf("vk: vertex, fragment and compute stages' global loads read the guest page table alone (RX_VK_GP_TABLE=0: they search the "
+             "storage buffers)");
     else if (Shader::Backend::SPIRV::graphics_table_loads == 2)
         logf("vk: vertex, fragment and compute stages' global loads checked against the guest page table (RX_VK_GP_TABLE=2)");
     Shader::Backend::SPIRV::mesh_fallback_pages = mesh_pages_wanted(dev.driver_id, std::getenv("RX_VK_MESH_PAGES"));

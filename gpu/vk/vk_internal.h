@@ -281,6 +281,7 @@ struct BufferRef {
     }
 };
 bool memory_init();                                   // vk_memory.cpp
+bool memory_table_maps(uint64_t gpu, uint64_t n);     // (vk_memory.cpp: the guest page table has [gpu, gpu + n)'s pages)
 void memory_cpu_owned(uint64_t guest, uint64_t size);   // (longshot: words the replay writes on the CPU, left out of write-backs)
 // (longshot) The replay's own CPU writes of guest memory, by GPU address: every one goes through guest_cpu_write (or, for a
 // write made in pieces, host->gpu_write and then guest_cpu_wrote over the whole range), so that the write-back diff's shadows

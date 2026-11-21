@@ -80,7 +80,7 @@ inline bool mesh_fallback_pages = false;
 // table alone, as mesh_fallback_pages does. The search
 // over every bound storage buffer, inlined at each load, made a vertex stage with 61 loads 585 ms of RADV's compile (44 ms through
 // the table). 1: the table alone; 2: the search kept, a load where the two disagree recorded in the miss log's buffer
-// (vk_draw.cpp gp_table_check_log). RX_VK_GP_TABLE
+// (vk_draw.cpp gp_table_check_log). On by default where the table holds the pools (vk_coopmat.cpp); RX_VK_GP_TABLE=0, 1 or 2
 inline int graphics_table_loads = 0;
 // (longshot) The mesh fallback's mesh workgroups keep their attribute region (the stage buffer's vertex and primitive lines, up to
 // 32 KB) in a slot of a pool in the records buffer instead of in workgroup memory (emit_spirv.h MESH_FALLBACK_POOL_*). Intel

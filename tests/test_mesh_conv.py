@@ -73,11 +73,19 @@ def source_checks(src):
         fail("vk_replay.cpp: a mesh draw does not carry its op")
     at = block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end")
     # (the list and the Ops made from it, as the replay makes them: `static const` before the table, `static constexpr` with it)
-    head = re.search(r"static (?:const|constexpr) uint32_t pass_ops\[\] = \{", at)
-    made = re.search(r"static (?:const|constexpr) mesh_conv::Ops ops\s*(?:=\s*([^;]*?)|(\{[^;]*?\}));", at)
-    if not head or not made:
+    heads = list(re.finditer(r"static (?:const|constexpr) uint32_t pass_ops\[\] = \{", at))
+    mades = list(re.finditer(r"static (?:const|constexpr) mesh_conv::Ops ops\s*(?:=\s*([^;]*?)|(\{[^;]*?\}));", at))
+    if not heads or not mades:
         fail("vk_replay.cpp mesh_conv_at_barrier: no `static const(expr) uint32_t pass_ops[] = {` or no "
              "`static const(expr) mesh_conv::Ops ops` made from it")
+    # (exactly one of each, and not in a comment: a commented-out copy beside the live one would be cut instead of it, and
+    # the model would test that copy's list and Ops while the replay uses another)
+    for what, found in (("pass_ops[]", heads), ("mesh_conv::Ops ops", mades)):
+        line = at[at.rfind("\n", 0, found[0].start()) + 1:found[0].start()]
+        if len(found) != 1 or line.strip() or at[:found[0].start()].count("/*") != at[:found[0].start()].count("*/"):
+            fail("vk_replay.cpp mesh_conv_at_barrier: the `static const(expr) %s` declaration is not alone on its line or "
+                 "is found %d times (a commented-out copy would be tested instead of the replay's)" % (what, len(found)))
+    head, made = heads[0], mades[0]
     ops = at[head.end():at.index("};", head.end())]
     return ops, " ".join((made.group(1) or made.group(2)).split())
 

@@ -61,6 +61,7 @@ with mock.patch.dict(os.environ, FIXED, clear=True), mock.patch("subprocess.run"
 from devtools import packs  # noqa: E402
 
 FAILS = []
+SWITCH = "RX_POLL_PRESERVE"
 OFF = (None, "", "0", "off", "false", "no", " OFF ")
 ON = ("1", "on", "yes", "true")
 
@@ -345,6 +346,42 @@ def program_checks(cc, cflags, rts, d):
     check(any(caught), "a poll defined without the switch, called by loops built with it, goes wrong (the check can see it)")
 
 
+def base_checks(d):
+    """dev.py base (scripts/devtools/build.py cmd_base) at one revision, with the switch on first and unset second, then the
+    other way round: the shared base is built once, with the switch left out of its build, so a pack with the switch unset
+    (nothing changed: the base's game) runs main's mode, and a pack with it on builds its own game"""
+    from devtools import build as db
+    for order in (("1", None), (None, "1")):
+        bases, built = os.path.join(d, "bases-" + "-".join(str(v) for v in order)), []
+
+        def queued(name, mode, cmd, environ, cwd=None):
+            built.append(dict(environ))
+            target = cmd[cmd.index("base") + 1]
+            os.makedirs(target, exist_ok=True)
+            open(os.path.join(target, "base.json"), "w").write("{}")
+
+        def fake_run(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(db, "resolve", lambda rev: "ab" * 20), \
+                mock.patch.object(db, "base_dir", lambda commit: os.path.join(bases, commit[:8])), \
+                mock.patch.object(db, "not_on_ram", lambda *args: None), \
+                mock.patch.object(db, "environment", lambda quiet=False: ("python", dict(os.environ))), \
+                mock.patch.object(db, "game_files", lambda c: ("romfs", "exefs")), \
+                mock.patch.object(db, "config", lambda: {}), mock.patch.object(db, "out", lambda *a, **k: ""), \
+                mock.patch.object(db, "windows_prebuilt", lambda src: None), mock.patch.object(db, "bases", lambda: []), \
+                mock.patch.object(db, "jj_repo", lambda: False), mock.patch.object(db, "queued", queued), \
+                mock.patch.object(db.subprocess, "run", fake_run):
+            for value in order:
+                with env(value):
+                    db.cmd_base(argparse.Namespace(rev="x", romfs_in_place=False))
+        what = "dev.py base, %s then %s" % tuple("%s=%s" % (SWITCH, v) if v else "unset" for v in order)
+        check(len(built) == 1, "%s: the shared base is built once (%d builds)" % (what, len(built)))
+        check(all(SWITCH not in e for e in built), "%s: its build leaves %s out, as main builds it" % (what, SWITCH))
+    check(packs.pack_route(None, {}) is None and packs.pack_route(None, {SWITCH: "1"}) == "game",
+          "an unchanged tree's pack: the base's game unset, its own game with %s=1" % SWITCH)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", help="Clang (default: $CC, clang on PATH, or LONGSHOT_MINGW's)")
@@ -353,6 +390,7 @@ def main():
     d = tempfile.mkdtemp(prefix="poll-preserve-")
     try:
         rts = flag_checks(d)
+        base_checks(d)
         cc = find_cc(a.cc)
         check(cc is not None, "a Clang compiler (--cc, $CC, clang on PATH or LONGSHOT_MINGW)")
         if cc:

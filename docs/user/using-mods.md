@@ -8,6 +8,11 @@ and what to do when one goes wrong. To make mods, start with [your first mod](..
 > permissions) run in the game, but few have been played with yet: tell us what goes wrong
 > ([below](#report-a-broken-mod)).
 
+> **Script mods need a build of [#1958](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1958) for now.** Until
+> it is merged, the Modding API is only in that pull request. Build it in the launcher: set **Track** to **Pull
+> request**, choose **Find a pull request…**, enter `1958`, and build it. It sits next to your other versions, with its
+> own game folder and `mods` folder. File mods and texture packs work in every version.
+
 ## What mods can do
 
 | Kind | What it does | For example |
@@ -33,6 +38,8 @@ A mod can be more than one kind: a script mod can bring its own textures, or add
 ## Install a mod
 
 ### From the launcher
+
+(The launcher's Mods page comes with a launcher update that is not out yet. Until then, install by hand, [below](#by-hand-the-mods-folder).)
 
 Select the version and choose **Mods**. The launcher's Mods page lists that version's mods in the order the game loads
 them, with what each holds and its switch, and:

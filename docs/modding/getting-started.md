@@ -46,7 +46,9 @@ Longshot's checks.
   so a misspelt call, a missing permission or a value that can be `null` is marked before anything runs. `tsc` only
   checks: there is no build step. The game compiles your TypeScript to JavaScript itself as it loads it, and the
   tools' fake game does the same with the same compiler ([How TypeScript runs](scripting.md#how-typescript-runs)).
-- **The game**, built by the launcher, to try the mod in (step 5). Steps 6 to 9 need no game.
+- **The game**, built by the launcher, to try the mod in (step 5). Steps 6 to 9 need no game. Until
+  [#1958](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1958) is merged, that means a build of it: in the
+  launcher, set **Track** to **Pull request**, choose **Find a pull request…**, enter `1958`, and build it.
 
 ## 2. Make the mod's folder
 

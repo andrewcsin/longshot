@@ -3590,7 +3590,7 @@ struct HandleHit {
     bool sampling;    // (its use reads the texture's contents)
 };
 TLS_OBJECT(handle_hits, FlatMap<uint64_t, HandleHit>)
-// ---- (longshot) RX_VK_TEX_HIT_FLAT=1: the resolved handles in a table of their own (unset or 0: the map above, handle_hits) ----
+// ---- (longshot) RX_VK_TEX_HIT_FLAT (on by default): the resolved handles in a table of their own (0: the map above, handle_hits) ----
 // Every texture and every storage image of every descriptor build is looked up here. The map above is a FlatMap (#231)
 // whose entries keep their destroy generation each. The table is one array of 40-byte places found by the key's hash,
 // the next place taken on a collision: a lookup reads the place, one line most of the time, the one after it the rest of
@@ -3701,18 +3701,20 @@ struct HitTable {
 };
 static_assert(sizeof(HitSlot) <= 40, "a resolved handle's place: two to a little over a cache line");
 TLS_OBJECT(flat_hits, HitTable)
-/// RX_VK_TEX_HIT_FLAT, read once: off unless it says on (set to anything but "", 0, false, off or no)
+/// RX_VK_TEX_HIT_FLAT, read once: on unless it says off (set to "", 0, false, off or no)
 bool tex_hit_flat() {
     static const bool on = [] {
-        const bool flat = env_on("RX_VK_TEX_HIT_FLAT");
-        logf(flat ? "vk: RX_VK_TEX_HIT_FLAT: resolved texture handles are kept in a flat table"
-                  : "vk: texture handles ready: resolved handles are kept in the map (RX_VK_TEX_HIT_FLAT=1: a flat table)");
+        const bool flat = env_on_or("RX_VK_TEX_HIT_FLAT", 1);
+        logf(flat ? "vk: texture handles ready: resolved handles are kept in a flat table (RX_VK_TEX_HIT_FLAT=0: the map)"
+                  : "vk: RX_VK_TEX_HIT_FLAT=0: resolved texture handles are kept in the map, as before");
         return flat;
     }();
     return on;
 }
 /// At a submission's first recording (draw_begin_recording): the resolved handles of the way in use start over past their
-/// bound, the map past 65536 keys as before, the table at its own with its places given back
+/// bound, the map past 65536 keys as before, the table at its own with its places given back. A thread that resolves handles
+/// but never runs draw_begin_recording never starts over: its table, once at the bound, keeps no new key for good (each new
+/// one resolved again at every lookup, a cost in time only), where the map would grow on
 void resolved_handles_new_submission() {
     if (tex_hit_flat()) flat_hits().new_submission();
     else if (handle_hits().size() > 65536) handle_hits().clear();

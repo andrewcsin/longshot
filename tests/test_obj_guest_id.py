@@ -20,7 +20,8 @@ neither (3, 12, on), each in a fresh process with the child's environment set ex
   number, any other object's) is never taken: the right object all the same, and the word is fixed; with 1 and no cache,
   a table lookup exactly when the word was wrong;
 - an object made past the numbered ones (no number) leaves its word alone; a mutex whose word lies outside the guest
-  window, or off a 4-byte boundary, is found all the same and its bytes are left alone;
+  window, whose address plus the word's offset wraps past 2^64 (into the window's first bytes), or whose word is off a
+  4-byte boundary, is found all the same and its bytes are left alone;
 - only the mutexes' words ever change.
 
 python -I -B tests/test_obj_guest_id.py [--cc COMPILER]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else cc, clang or
@@ -143,9 +144,11 @@ int main(int argc, char **argv) {
     Obj *u = lock(fresh_key);
     require(!u->id && word(fresh_key) == keep, "an object with no number leaves the word alone");
     numbered = 1;
-    /* outside the guest window, and off a 4-byte boundary (no atomic access): found all the same, the bytes left alone */
+    /* outside the guest window, wrapping past 2^64, and off a 4-byte boundary (no atomic access): found all the same, the
+       bytes left alone */
     lock(WINDOW + 0x40);
     lock((uint64_t)WINDOW - 0x18);   /* (its word would lie past the window's end) */
+    lock(0xFFFFFFFFFFFFFFF0ull);     /* (its address plus MUTEX_GUEST_WORD wraps round to guest address 8) */
     lock(0xE00002);
     /* only the mutexes' words changed */
     if (g) {

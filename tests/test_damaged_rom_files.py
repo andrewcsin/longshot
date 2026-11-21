@@ -48,10 +48,12 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <strings.h>
 #define _stricmp strcasecmp
-#endif
 typedef void *HANDLE;
 typedef unsigned long DWORD;
 typedef int BOOL;
@@ -64,6 +66,7 @@ typedef struct { DWORD Offset, OffsetHigh; } OVERLAPPED;
 #define FILE_SHARE_WRITE 2
 #define OPEN_EXISTING 3
 #define FILE_ATTRIBUTE_NORMAL 0x80
+#endif
 typedef struct { uint64_t x[32]; } Ctx;
 #define HLE(sym) void imp_##sym(Ctx *c)
 #define ARG(n) (c->x[n])
@@ -91,17 +94,31 @@ int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
 
 /* the romfs mount: "content:/<rel>" is <romfs>/<rel> */
-static char romfs[512];
+static char romfs[HOS_FS_PATH], mod[HOS_FS_PATH];
 static int host_path(const char *g, char *out, size_t cap, int *writable) {
     const char *rel = strstr(g, ":/");
     if (!rel) return 0;
-    snprintf(out, cap, "%s/%s", romfs, rel + 2);
+    snprintf(out, cap, "%s/%s", mod[0] && strstr(rel, "Soil_FairyFountain") ? mod : romfs, rel + 2);
     if (writable) *writable = 0;
     return 1;
 }
 int hos_ultrawide_redirect(const char *guest, char *out, size_t cap) { (void)guest, (void)out, (void)cap; return 0; }
 static int hos_blank_cached_icon(const char *guest, const char *host) { (void)guest, (void)host; return 0; }
-static DWORD GetFileAttributesA(const char *p) { (void)p; return INVALID_FILE_ATTRIBUTES; }
+#ifdef _WIN32
+@WIDE@
+static thread_local wchar_t fs_wbuf[HOS_FS_PATH + 8];
+#define FS_W(p) fs_wide((p), fs_wbuf, HOS_FS_PATH + 8)
+@CREATE@
+#define CreateFileA fs_CreateFile
+static DWORD fs_GetFileAttributes(const char *p) { return GetFileAttributesW(FS_W(p)); }
+#define GetFileAttributesA fs_GetFileAttributes
+#else
+static DWORD GetFileAttributesA(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (!f) return INVALID_FILE_ATTRIBUTES;
+    fclose(f);
+    return 0;
+}
 /* files as stdio streams: what the host's open and read calls see */
 static HANDLE CreateFileA(const char *p, DWORD a, DWORD s, void *sa, DWORD d, DWORD f, HANDLE t) {
     (void)a, (void)s, (void)sa, (void)d, (void)f, (void)t;
@@ -115,11 +132,13 @@ static BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, OVERLAPPED *ov) {
     return 1;
 }
 static BOOL CloseHandle(HANDLE h) { return fclose((FILE *)h) == 0; }
+#endif
 typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; } Handle;
 static Handle *opened;
 static uint64_t new_handle(Handle *h) { opened = h; return 7; }
 static int writes_open;
 
+@FS_HELPERS@
 @STAND_INS@
 
 @OPEN@
@@ -136,10 +155,9 @@ static int open_and_read(const char *rel, char *out, size_t cap) {
     imp__ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci(&c);
     out[0] = 0;
     if (c.x[0] || !opened) return 0;
-    FILE *file = (FILE *)opened->h;
     static char whole[1 << 16];
-    fseek(file, 0, SEEK_SET);
-    const size_t n = fread(whole, 1, sizeof whole, file);
+    DWORD n = 0;
+    ReadFile(opened->h, whole, sizeof whole, &n, NULL);
     /* (its first 4 bytes, a |, and its last 24, as text: a zero as 0, the frame's magic as dots) */
     size_t at = 0;
     for (size_t i = 0; i < n && at + 1 < cap; i++) {
@@ -150,13 +168,31 @@ static int open_and_read(const char *rel, char *out, size_t cap) {
         out[at++] = b < 32 || b > 126 ? (b ? '.' : '0') : (char)b;
     }
     out[at] = 0;
-    fclose(file);
+    CloseHandle(opened->h);
     free(opened);
     return 1;
 }
+static void unhex(char *out, size_t cap, const char *hex) {
+    size_t i = 0;
+    while (hex[0] && hex[1] && i + 1 < cap) {
+        unsigned int c;
+        if (sscanf(hex, "%2x", &c) != 1) break;
+        out[i++] = (char)c;
+        hex += 2;
+    }
+    out[i] = 0;
+}
 int main(int argc, char **argv) {
-    snprintf(romfs, sizeof romfs, "%s", argv[1]);
-    for (int i = 2; i + 1 < argc; i += 2) {   /* <rel> <times>: opened that many times */
+    unhex(romfs, sizeof romfs, argv[1]);
+    unhex(mod, sizeof mod, argv[2]);
+    char overlay[HOS_FS_PATH + 16] = "HOS_FS_OVERLAY=";
+    unhex(overlay + strlen(overlay), sizeof overlay - strlen(overlay), argv[3]);
+#ifdef _WIN32
+    _putenv(overlay);
+#else
+    putenv(overlay);
+#endif
+    for (int i = 4; i + 1 < argc; i += 2) {   /* <rel> <times>: opened that many times */
         char got[64];
         for (int n = atoi(argv[i + 1]); n > 0; n--) open_and_read(argv[i], got, sizeof got);
         printf("read %s: %s\n", argv[i], got);
@@ -168,6 +204,8 @@ int main(int argc, char **argv) {
 
 
 def write(path, data):
+    if os.name == "nt":
+        path = Path("\\\\?\\" + str(path.resolve()))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
@@ -214,7 +252,13 @@ def main():
                   picked and Path(picked) == tex / Path(stand_in).name)
 
     src = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
-    fixture = HARNESS.replace("@STAND_INS@", stand_ins_source()).replace(
+    helpers = "\n".join(block(src, marker) for marker in (
+        "HANDLE hos_fs_open_read(const char *path) {",
+        "static void fs_overlay_path(const char *guest, char *path, size_t cap) {",
+        "int hos_fs_resolve_read(const char *guest, char *path, size_t cap) {"))
+    fixture = HARNESS.replace("@WIDE@", block(src, "static const wchar_t *fs_wide("))
+    fixture = fixture.replace("@CREATE@", block(src, "static HANDLE fs_CreateFile("))
+    fixture = fixture.replace("@FS_HELPERS@", helpers).replace("@STAND_INS@", stand_ins_source()).replace(
         "@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"))
     fixture = "#include <stdarg.h>\n" + fixture
     compiler = shutil.which(args.cxx)
@@ -227,8 +271,9 @@ def main():
         subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)],
                        check=True, timeout=120)
 
-        def run(romfs, *opens):
-            argv = [str(exe), str(romfs)]
+        def run(romfs, *opens, mod=None, overlay=None):
+            encode = lambda path: (str(path) if path else "").encode("utf-8").hex()
+            argv = [str(exe), encode(romfs), encode(mod), encode(overlay)]
             for rel, times in opens:
                 argv += [rel, str(times)]
             out = subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout
@@ -269,6 +314,22 @@ def main():
         check("a whole texture under a damaged name is read as it is (read %r)" % reads.get(FAIRY),
               reads.get(FAIRY, "").endswith("fairy floor"))
         check("a complete dump logs nothing (%r)" % lines, not lines and warnings == 0)
+
+        # Both override sources can supply only the damaged file; the stand-in is in the game folder.
+        for source in ("mod", "overlay"):
+            override = folder / source
+            write(override / FAIRY, bytes(128) + b"override")
+            reads, warnings, lines = run(whole_romfs, (FAIRY, 1), **{source: override})
+            check("%s damaged override uses the game's stand-in (%r)" % (source, reads),
+                  reads.get(FAIRY, "").endswith("sand floor") and warnings == 1)
+
+        # The probe and final open must both handle UTF-8 and Windows extended-length paths.
+        long_romfs = folder / "\u6e38\u620f" / ("a" * 100) / ("b" * 100) / "romfs"
+        write(long_romfs / FAIRY, bytes(128) + b"damaged")
+        write(long_romfs / FAIRY_STAND_IN, ZSTD + b"long path stand-in")
+        reads, warnings, lines = run(long_romfs, (FAIRY, 1))
+        check("UTF-8 long path opens the stand-in (%r)" % reads,
+              reads.get(FAIRY, "").endswith("long path stand-in") and warnings == 1)
 
     if failures:
         for failure in failures:

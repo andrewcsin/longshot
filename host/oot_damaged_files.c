@@ -12,6 +12,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+HANDLE hos_fs_open_read(const char *path);   /* nn_fs.c */
+int hos_fs_resolve_read(const char *guest, char *path, size_t cap);
+
 /* Each damaged texture and the stand-in nx2/nup.py stand_in_for picks for it in the game's Tex folder (the same kind
    of texture by the end of its name, then the longest common start): the builder's choice, so a game folder looks
    the same whichever fixed it. tests/test_damaged_rom_files.py holds the two to each other */
@@ -25,7 +28,7 @@ static const struct { const char *damaged, *stand_in; } stand_ins[] = {
 /* 1: the file starts as zstd data (a frame, or a skippable frame: nup.py zstd_start); 0: it does not; -1: it could not
    be read, and is left to the open that follows */
 static int starts_as_zstd(const char *path) {
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = hos_fs_open_read(path);
     if (h == INVALID_HANDLE_VALUE) return -1;
     unsigned char b[4];
     DWORD got = 0;
@@ -47,12 +50,11 @@ int hos_stand_in_damaged(const char *guest, char *path, size_t cap) {
     if (strncmp(rel, "Tex/", 4)) return 0;
     for (size_t i = 0; i < STAND_INS; i++) {
         if (strcmp(rel, stand_ins[i].damaged)) continue;
-        if (starts_as_zstd(path)) return 0;
-        char *name = path + strlen(path);
-        while (name > path && name[-1] != '\\' && name[-1] != '/') name--;
+        if (starts_as_zstd(path) != 0) return 0;
         const char *stand_in = stand_ins[i].stand_in + 4;
-        char alt[1024];
-        if ((size_t)snprintf(alt, sizeof alt, "%.*s%s", (int)(name - path), path, stand_in) >= sizeof alt ||
+        char alt[1024], alt_guest[1024];
+        if ((size_t)snprintf(alt_guest, sizeof alt_guest, "%.*s%s", (int)(rel - guest), guest, stand_ins[i].stand_in) >= sizeof alt_guest ||
+            !hos_fs_resolve_read(alt_guest, alt, sizeof alt) ||
             strlen(alt) >= cap || starts_as_zstd(alt) != 1) {
             if (!__atomic_fetch_add(&said[i], 1, __ATOMIC_RELAXED))
                 hos_log_at(HOS_LOG_WARN, "fs: %s is damaged in this copy of the game (zeros where its data starts) and its stand-in %s "

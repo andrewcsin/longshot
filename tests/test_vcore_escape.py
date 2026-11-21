@@ -18,7 +18,12 @@ host-only work (hos_vcore_back), asks a holder as good as itself at once, not af
 guest's own waits (hos_vcore_back_guest) it waits for the slice as before. Off, nothing of it happens. The other thread's
 turn comes while the waiter sleeps or spins (a hook in the sleep and in the clock); vc_lock is never taken twice and a
 wait for a core sleeps with it held. The switches are read once, at startup (hos_vcore_env): the switch flipped after it
-changes nothing, and a time that is not a whole number of microseconds from 0 to an hour is the default.
+changes nothing, and a time that is not a whole number of microseconds from 0 to an hour is the default. With a spin of
+1 s (HOS_SPIN_US=1000000), a deadline that is 0 or already past at the waiter's first look is decided before the spin,
+not at its end: an escape with HOS_VCORE_ESCAPE_EQ_US=0 (with HOS_VCORE_SLICE_US=0 too), and a starved time past at the
+first look (the request it makes is answered in the spin); and an escape is decided from the holders there are when it
+is decided: a worse holder that gives its core to a better waiter during the spin or the sleep leaves the waiter
+HOS_VCORE_ESCAPE_EQ_US against that one, not the shorter HOS_VCORE_ESCAPE_US (#1974's second review).
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]   (default: $CXX, else clang++)
 """
@@ -360,6 +365,88 @@ static void budgets(void) {
     budget_case("a better serial thread back from host-only work", 10, 16, 1, 0, vc_esc_better);
     owners_ok("the escape budgets");
 }
+/* (#1974's second review) the scheduler's deadlines and a serial thread's spin of HOS_SPIN_US=1000000 (1 s: hos_spin_ns),
+   each case run where this run's times make it one: a deadline that is 0, or already past at the waiter's first look, is
+   decided before the spin (not after the whole spin), and the escape is decided from the holders there are when it is
+   decided (not those of before the spin or the sleep) */
+static HosThread due_w, due_b;
+static int64_t due_n0;
+static void due_b_blocks(void) {   /* (the better thread that was given the core blocks, 3 ms into the wait) */
+    if (due_b.vc_held && now_ns - due_n0 > 3000000) hook_thread = &due_b, gives_up();
+}
+static void due_cases(void) {
+    static HosThread h0, t;
+    if (vc_esc_eq == 0) {
+        /* HOS_VCORE_ESCAPE_EQ_US=0 (and HOS_VCORE_SLICE_US=0 in one run): a holder as good runs on and never answers; the
+           serial thread's escape is due at its first look, so it runs without a core then */
+        thread(&h0, "holder0", 16, 1), thread(&t, "serial", 16, 1);
+        memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0;
+        t.serial = 1;
+        vc_take(&h0, 0);
+        on_sleep = NULL, spin_stub = 1000000000, clock_step = 10000;
+        const int e0 = escapes_logged;
+        const int64_t n0 = now_ns;
+        cur = &t; hos_vcore_back_guest();
+        const int64_t waited = now_ns - n0;
+        spin_stub = 0, clock_step = 0;
+        if (escapes_logged != e0 + 1 || t.vc_held || h0.vc_held != 1 || waited > 1500000) {
+            printf("FAIL: an escape due at once (HOS_VCORE_ESCAPE_EQ_US=0, slice %.1f ms) came after %.1f ms (a spin of 1 s; "
+                   "at most a look and a sleep of 1 ms)\n", vc_slice / 1e6, waited / 1e6);
+            bad = 1;
+        }
+        t.vc_escaped = 0;
+        owners_ok("an escape due at once");
+    }
+    if (vc_starve > 0 && vc_starve < 10000 && vc_esc_eq > 1000000000) {
+        /* HOS_VCORE_STARVE_US=5: past at the first look (the clock goes 10 us a read). A worse serial thread is starved
+           there and asks the better holder, which answers at its next checkpoint (in the spin, or in a sleep) */
+        thread(&h0, "holder0", 16, 3), thread(&t, "serial", 20, 1);
+        memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0;
+        t.serial = 1;
+        vc_take(&h0, 0);
+        asked_holder = &h0, on_sleep = checkpoint_when_asked, clock_hook = checkpoint_when_asked;
+        spin_stub = 1000000000, clock_step = 10000;
+        const int e0 = escapes_logged;
+        const int64_t n0 = now_ns;
+        cur = &t; hos_vcore_back_guest();
+        const int64_t waited = now_ns - n0;
+        spin_stub = 0, clock_step = 0, on_sleep = NULL, clock_hook = 0;
+        check(t.vc_held == 1 && h0.vc_held == 2 && escapes_logged == e0, "(the starved thread was given the core)");
+        if (waited > 3000000) {
+            printf("FAIL: a starved time past at the first look: the request after %.1f ms (a spin of 1 s; at most two "
+                   "sleeps of 1 ms)\n", waited / 1e6);
+            bad = 1;
+        }
+        t.vc_starved = 0;
+        owners_ok("a starved time past at the first look");
+    }
+    if (vc_esc_better < vc_esc_eq) {
+        /* HOS_VCORE_ESCAPE_US=1000 (1 ms), shorter than HOS_VCORE_ESCAPE_EQ_US: t (16) starts its wait against a worse
+           holder (20), and a better waiter (10) is queued too. The worse holder blocks during t's spin (or its first
+           sleep), and the core goes to the better waiter, which then runs on for 3 ms. Against it t's budget is
+           HOS_VCORE_ESCAPE_EQ_US: t does not escape after 1 ms, and is given the core when that thread blocks */
+        thread(&due_w, "worse", 20, 1), thread(&due_b, "better", 10, 1), thread(&t, "serial", 16, 1);
+        memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0;
+        t.serial = 1;
+        vc_take(&due_w, 0), enqueue(&due_b);
+        hook_thread = &due_w, clock_hook = gives_up, sleep_hook = gives_up, on_sleep = due_b_blocks;
+        spin_stub = 1000000000, clock_step = 1000;
+        const int e0 = escapes_logged;
+        due_n0 = now_ns;
+        cur = &t; hos_vcore_back_guest();
+        const int64_t waited = now_ns - due_n0;
+        spin_stub = 0, clock_step = 0, on_sleep = NULL, clock_hook = 0, sleep_hook = 0;
+        if (escapes_logged != e0 || t.vc_held != 1 || due_b.vc_held || waited < 3000000) {
+            printf("FAIL: the core given on to a better thread during the wait: the serial thread %s after %.1f ms "
+                   "(HOS_VCORE_ESCAPE_EQ_US applies against the better holder: it is given the core after 3 ms)\n",
+                   escapes_logged != e0 ? "ran without a core" : t.vc_held ? "held the wrong core" : "had no core",
+                   waited / 1e6);
+            bad = 1;
+        }
+        cur = &t; hos_vcore_away();
+        owners_ok("a core given on during the wait");
+    }
+}
 /* HOS_VCORE_SERIAL_SPIN: a serial thread's way back to a core, as this run's environment has the switch */
 static void serial(void) {
     const int spin_on = serial_asked;
@@ -439,6 +526,11 @@ int main(int argc, char **argv) {
     hos_vcore_env();   /* (as game_main does, before any thread) */
     putenv((char *)(serial_asked ? "HOS_VCORE_SERIAL_SPIN=0" : "HOS_VCORE_SERIAL_SPIN=1"));   /* (read once: no effect) */
     env_times();
+    if (argc > 1 && !strcmp(argv[1], "due")) {   /* zero, past and unequal deadlines with a spin of 1 s */
+        due_cases();
+        if (!bad) puts("ok");
+        return bad;
+    }
     if (argc > 1 && !strcmp(argv[1], "budget")) {   /* HOS_VCORE_ESCAPE_US or HOS_VCORE_ESCAPE_EQ_US set */
         budgets();
         if (!bad) puts("ok");
@@ -568,6 +660,19 @@ def main():
                 print(mode + ":", result.stdout, end="")
                 if result.returncode or "ok" not in result.stdout:
                     failed.append("%s: a waiter's escape budget is not its priority's" % mode)
+        # (#1974's second review: a spin of 1 s, as HOS_SPIN_US=1000000, with an escape that is 0 (and a slice that is 0),
+        # a starved time past at the first look, and unequal budgets with the core given on during the spin or the sleep)
+        for times in ({"HOS_VCORE_ESCAPE_EQ_US": "0", "HOS_VCORE_SLICE_US": "0"}, {"HOS_VCORE_ESCAPE_EQ_US": "0"},
+                      {"HOS_VCORE_STARVE_US": "5", "HOS_VCORE_SLICE_US": "0"}, {"HOS_VCORE_ESCAPE_US": "1000"}):
+            for spin in ({}, {"HOS_VCORE_SERIAL_SPIN": "1"}):
+                config = dict(times, **spin)
+                mode = ", ".join(name + "=" + value for name, value in config.items())
+                result = subprocess.run([str(exe), "due"], env=dict(env, **config), capture_output=True, text=True,
+                                        timeout=60)
+                print(mode + ":", result.stdout, end="")
+                if result.returncode or "ok" not in result.stdout:
+                    failed.append("%s: a deadline due at once or past is left to the spin's end, or the escape is "
+                                  "decided from holders gone since" % mode)
         if failed:
             raise SystemExit("FAIL with " + "; ".join(failed))
 

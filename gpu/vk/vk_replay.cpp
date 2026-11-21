@@ -5373,7 +5373,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         // A held present may resume after its generation's texture release. Finish its bookkeeping
         // without recreating an image from that old descriptor at the reusable reservation.
         const bool dropped_output = output_trial_skip_present(t, trial.native_generation);
-        Texture* tex = t && !dropped_output ? texture_for_present(t) : nullptr;
+        Texture* tex = texture_for_present(dropped_output ? nullptr : t);   // (none, or a dropped output: no texture is the source)
         static int logged_p;
         if (logged_p++ < 4)
             logf("vk: present texture %#llx %ux%u format %#x: %s", (unsigned long long)(t ? t->gpu : 0),

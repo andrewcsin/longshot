@@ -4914,8 +4914,9 @@ void compact_step(uint64_t completed) {
         const auto f = by_allocation.find(moves[i].src);
         Texture* t = f == by_allocation.end() ? nullptr : f->second;   // (none: an image the GPU is not done with)
         const VkImageUsageFlags both = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        bool ok = t && t->image && !t->sparse && t != present_source && t->samples == VK_SAMPLE_COUNT_1_BIT &&
-                  (t->usage & both) == both;
+        // (nor what a present showed lately: the window may still copy it, dead_targets::present_held)
+        bool ok = t && t->image && !t->sparse && t != present_source && !dead_targets::present_held(frame_no, t->presented) &&
+                  t->samples == VK_SAMPLE_COUNT_1_BIT && (t->usage & both) == both;
         VkImage image = VK_NULL_HANDLE;
         if (ok) {
             VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};   // (as create() made it)
@@ -4994,17 +4995,25 @@ void compact_step(uint64_t completed) {
 }
 
 
+// (what the present shows, held for dead_targets::kPresentHold presents from here (Texture::presented): its window copy's frame
+// slot comes round again kPresentSlotsMax presents later at most. A present of nothing (t null: none, or a dropped output) shows
+// nothing: no source)
+static_assert(dead_targets::kPresentHold > (uint64_t)kPresentSlotsMax);
 Texture* texture_for_present(const nvn_tex* t) {
-    Texture* tex = texture_get(t, false);
-    if ((t && t->output_preview) || (tex && tex->gpu_written)) return present_source = tex, tex;
+    Texture* tex = t ? texture_get(t, false) : nullptr;
     Texture* best = nullptr;   // (one rendered at its storage in another description)
-    auto [a, b] = by_gpu.equal_range(t ? t->gpu : 0);
-    for (auto it = a; it != b; ++it)
-        if (it->second->gpu_written && (it->second->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
-            (!best || it->second->last_frame > best->last_frame))
-            best = it->second;
-    present_source = best ? best : tex;
-    return best ? best : tex;
+    if ((t && t->output_preview) || (tex && tex->gpu_written)) {
+        best = tex;   // (the Output preview's own texture too: held as any other)
+    } else if (t) {
+        auto [a, b] = by_gpu.equal_range(t->gpu);
+        for (auto it = a; it != b; ++it)
+            if (it->second->gpu_written && (it->second->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
+                (!best || it->second->last_frame > best->last_frame))
+                best = it->second;
+    }
+    if (!best) best = tex;
+    if (best) best->presented = frame_no;
+    return present_source = best, best;
 }
 
 int64_t texture_readback_wait_ns() { return st_readback_wait_ns.load(std::memory_order_relaxed); }
@@ -5037,7 +5046,8 @@ void dead_targets_sweep(uint64_t completed) {
     uint64_t longest = 0;
     bool any = false;
     const auto candidate = [&](const Texture* tex) {
-        return tex->gpu_written && tex->first_render_frame && tex->guest_size &&
+        return !dead_targets::present_held(frame_no, tex->presented) &&   // (nor one a present showed lately: dead_targets.h)
+               tex->gpu_written && tex->first_render_frame && tex->guest_size &&
                dead_targets::candidate(frame_no, tex->last_frame, need, tex->last_value, completed,
                                        tex->levels == 1 && tex->layers == 1 && tex->depth <= 1);
     };
@@ -5096,6 +5106,7 @@ void reuse_retire_frame() {
     for (Texture* t : went) {
         if (!t->reuse_retire) continue;
         t->reuse_retire = false;
+        if (dead_targets::present_held(frame_no, t->presented)) continue;   // (nor one a present showed lately: dead_targets.h)
         watch_tex(t, "its image served a new texture: retired");
         if (!t->gpu_written && t->uploaded) {   // (made again here, it is uploaded from memory: evict's)
             std::lock_guard lk(from_memory_mu);
@@ -5935,6 +5946,7 @@ void texture_frame(uint64_t completed) {
         for (auto& [last, tex] : order) {
             if (frame_no - last < need_dead) break;
             if (tex->last_value > completed) continue;
+            if (dead_targets::present_held(frame_no, tex->presented)) continue;   // (it stays: below)
             const bool shifted = drawn_over_shifted(tex);
             if (frame_no - last < need_unused && !shifted) continue;
             if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;
@@ -5948,6 +5960,7 @@ void texture_frame(uint64_t completed) {
         const bool shifted = drawn_over_shifted(tex);
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
         if (tex->last_value > completed) continue;
+        if (dead_targets::present_held(frame_no, tex->presented)) continue;   // (nor one a present showed lately: dead_targets.h)
         // (nor what the GPU wrote and the game still has: the image is its only copy, and one made again over that
         // storage started empty or from stale memory: a sky or course texture drawn once, garbage from then on)
         // (one unused for 3600 presents (a minute) goes: a course left behind; the game draws it again when it comes

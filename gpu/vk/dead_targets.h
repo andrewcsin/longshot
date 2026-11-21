@@ -32,4 +32,12 @@ inline bool candidate(uint64_t frame_no, uint64_t last_frame, uint64_t need, uin
     return single && frame_no - last_frame >= need && last_value <= completed;
 }
 
+/// A texture a present showed (`presented`: that present's frame_no, 0: none) is held for kPresentHold presents: not evicted,
+/// let go as a dead target, retired or moved by the compaction. What reads it is not all on the replay's timeline: the window's
+/// copy (present_image) is submitted after the present's value, and only the frame slot's fence says it is done, waited when
+/// that slot comes round again, kPresentSlotsMax (8) presents later at most, and after that present's texture_frame: one more.
+/// Nor does a plain blit of a texture rendered in another description (texture_for_present's fallback) raise its last_value
+inline constexpr uint64_t kPresentHold = 9;
+inline bool present_held(uint64_t frame_no, uint64_t presented) { return presented && frame_no - presented <= kPresentHold; }
+
 }  // namespace mkwvk::dead_targets

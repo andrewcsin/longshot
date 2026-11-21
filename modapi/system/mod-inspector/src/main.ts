@@ -443,7 +443,9 @@ function LogLines({ lines, withMod, height: hgt }: { lines: readonly LogRow[]; w
   const items = useMemo(() => keyed(lines), [lines]);
   if (!items.length)
     return line({ size: "small", color: "muted", height: hgt }, "No log lines here yet");
-  return h(List<LogRow>, { items, height: hgt, padding: [0, BAR, 0, 0], keyOf: keyOfLine,
+  // (follow "end": the newest line kept in view as lines come, until the player scrolls back to read; at the end again, it
+  // follows again)
+  return h(List<LogRow>, { items, height: hgt, padding: [0, BAR, 0, 0], keyOf: keyOfLine, follow: "end",
     render: withMod ? renderLine : renderOwnLine });
 }
 

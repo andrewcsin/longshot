@@ -7218,8 +7218,15 @@ declare module "longshot/ui" {
   }
   /** Cells of equal width. */
   export function Grid(props: GridProps): UiNode;
+  /** "end": kept at its end while it is at its end, so what is added there shows (a log's newest line); scrolled back
+   *  by the player (the wheel, the focus), it stays where they left it until they scroll to the end again. Default
+   *  "none": it stays where it is. */
+  export type Follow = "none" | "end";
+  export interface ScrollProps extends StackProps {
+    follow?: Follow;
+  }
   /** A column that scrolls (the wheel; the focus kept in view). */
-  export function Scroll(props: StackProps): UiNode;
+  export function Scroll(props: ScrollProps): UiNode;
   export interface SpacerProps extends LayoutProps {
     /** Its length along the axis, 0 to 4096; with none it grows. */
     size?: number;
@@ -7409,8 +7416,11 @@ declare module "longshot/ui" {
     onPress?: (item: T, index: number) => void;
     /** The selection moved. */
     onChange?: (index: number, item: T) => void;
+    /** "end": kept at its end while it is at its end (a log: its newest item in view as items are added at the end). */
+    follow?: Follow;
   }
-  /** A list that scrolls, each item focusable; the game draws only the items that show. */
+  /** A list that scrolls, each item focusable (Up and Down go item by item, scrolling the next into view); the game draws
+   *  only the items that show. */
   export function List<T>(props: ListProps<T>): UiNode;
 
   // ---- surfaces: the root of a mount ----

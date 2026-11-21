@@ -107,8 +107,14 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
   `label`, `disabled`, `help` (shown in the menu's help box; in a fullscreen window's status bar), `focusKey`, `autoFocus`, `onFocus`, `onBlur`.
 - **Button**: `onPress`, its label as children.
 - **List**: `items`, `keyOf(item, index)`, `render(item, index)`, `selected`, `onPress(item, index)` (an item
-  chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show; each
-  item is a component of its own, so `render` may use hooks.
+  chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show, each
+  cut to its view (inside its padding); Up and Down go item by item, past the view too, which scrolls the item reached
+  into it. Each item is a component of its own, so `render` may use hooks.
+- **Following the end** (`Scroll`, `List`): `follow="end"` keeps it at its end while it is at its end, so what is
+  added at the end shows, as a log's view does: it starts at its end, stays there as items come, and stays where the
+  player leaves it once they scroll back (the wheel, or the focus moved up to an earlier item) until they scroll to the
+  end again. The default, `"none"`, stays where it is. The mod inspector's Log tab is one:
+  `<List items={lines} render={line} follow="end" />`.
 - **Tabs**: `Tab` children with a `title`; `selected` and `onChange(index)`, or leave `selected` out and Tabs keeps the
   tab itself.
 - **ButtonPrompt**: `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`) shows the player's own

@@ -52,7 +52,7 @@ enum {
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
     P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
-    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER, P_TEXT_ALIGN, P_ON_OPEN,
+    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER, P_TEXT_ALIGN, P_ON_OPEN, P_FOLLOW,
     P_COUNT
 };
 
@@ -67,6 +67,7 @@ static const char *const anchor_names[] = {"start", "center", "end", NULL};   /*
    each pixel tested against its depth: gpu/vk/vk_world_layer.h world_labels_publish) */
 static const char *const occlude_names[] = {"hide", "fade", "none", "depth", NULL};
 static const char *const fit_names[] = {"contain", "cover", "fill", "none", NULL};   /* (MKWVK_UI_FIT_*) */
+static const char *const follow_names[] = {"none", "end", NULL};   /* ("end": MKWVK_UI_FLAG_FOLLOW_END) */
 static const char *const icon_names[] = {MKWVK_UI_ICON_NAMES, NULL};               /* (MKWVK_UI_ICON_*) */
 _Static_assert(sizeof icon_names / sizeof *icon_names == MKWVK_UI_ICON_COUNT + 1, "an icon's name for each MKWVK_UI_ICON_*");
 
@@ -150,6 +151,8 @@ static const Prop props_table[P_COUNT] = {
     [P_TEXT_ALIGN] = {"textAlign", K_ENUM, -1, 0, 0, anchor_names, E(TEXT)},
     /* (a debug page opened by the player: the Mods tab's Debug line, or its key; onClose, closed) */
     [P_ON_OPEN] = {"onOpen", K_EVENT, -1, MKWVK_UI_WANT_OPEN, 0, NULL, E(DEBUG_PAGE)},
+    /* (a Scroll or a List kept at its end while it is at its end, as a log's view: the renderer's modui::follow_offset) */
+    [P_FOLLOW] = {"follow", K_ENUM, -1, 0, 0, follow_names, E(SCROLL) | E(LIST)},
 };
 _Static_assert(P_COUNT <= 64, "UiProps.has holds a bit a prop");
 
@@ -475,6 +478,7 @@ static void clear_prop(UiProps *p, int k) {
     case P_SIZE: n->size = 0; break;
     case P_WEIGHT: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_BOLD; break;
     case P_OUTLINE: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_OUTLINE; break;
+    case P_FOLLOW: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_FOLLOW_END; break;
     case P_VALUE:
         n->value = 0;
         free(p->s[S_VALUE]), p->s[S_VALUE] = NULL, p->slen[S_VALUE] = 0;
@@ -667,6 +671,9 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_TEXT_ALIGN: n->text_align = (uint8_t)(e + 1); break;
         case P_OCCLUDE: p->occlude = (uint8_t)e; break;
         case P_FIT: n->fit = (uint8_t)e; break;
+        case P_FOLLOW:
+            n->flags = e ? n->flags | MKWVK_UI_FLAG_FOLLOW_END : n->flags & ~(uint32_t)MKWVK_UI_FLAG_FOLLOW_END;
+            break;
         }
         break;
     }

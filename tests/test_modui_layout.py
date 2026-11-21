@@ -363,6 +363,33 @@ int main() {
         CHECK(near(L.content_h, 200) && near(scroll_most(L), 120) && near(L.offset, 120));
         CHECK(near(l.out[(size_t)t.n[(size_t)li].first].box.y, 10 - 120));
     }
+    {   /* follow="end": a log's List kept at its end while lines are added, as the renderer lays it out a frame after the
+           other (modui::follow_offset from where it was and its most then); scrolled back by the player, it stays there as
+           lines come; scrolled to the end again, it follows again. Without follow, it stays where it was */
+        Tree t;
+        const int li = t.add(MKWVK_UI_LIST, -1);
+        t.gap(li, 0), t.height(li, 100);
+        std::vector<int> lines;
+        float was = 0, most = -1;   /* (the renderer's: scroll_px and follow_most, none before the first frame) */
+        auto frame = [&](int add, bool follow) {
+            for (int i = 0; i < add; i++) lines.push_back(t.text("ab", li));   /* (20 a line) */
+            std::vector<float> scroll(t.n.size(), 0.0f);
+            scroll[(size_t)li] = follow_offset(follow, was, most);
+            Layout l(t.snap(), tm, Inputs{scroll.data(), nullptr});
+            l.place(li, Rect{0, 0, 200, 100}, all);
+            was = l.out[(size_t)li].offset, most = scroll_most(l.out[(size_t)li]);
+            return l.out[(size_t)lines.back()].box;   /* (the newest line) */
+        };
+        CHECK(near(frame(3, true).y, 40) && near(was, 0));         /* (it all shows: at its end, which is 0) */
+        CHECK(near(frame(4, true).y, 80) && near(was, 40));        /* (7 lines: the newest at the bottom) */
+        CHECK(near(frame(10, true).y, 80) && near(was, 240));      /* (17: still) */
+        was -= 60;                                                 /* (the player scrolls back by three lines) */
+        CHECK(near(frame(5, true).y, 80 + 100 + 60) && near(was, 180));   /* (it stays: the new lines below the view) */
+        was = most;                                                /* (the player scrolls to the end again) */
+        CHECK(near(frame(2, true).y, 80) && near(was, 380));       /* (it follows again) */
+        CHECK(near(frame(2, false).y, 80 + 40) && near(was, 380)); /* (no follow: where it was) */
+        CHECK(near(follow_offset(true, 0, -1), kFollowEnd) && near(follow_offset(false, 7, -1), 7));
+    }
     {   /* cost: 24 nested Rows, each too wide for its room (a long text beside the next Row), are measured once a (node,
            room), nodes times depth at most: without the memo each level measured its children again narrower, some 2^24 calls; and a second layout
            with the same memo (the next present) measures nothing again */

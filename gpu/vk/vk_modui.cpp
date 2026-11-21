@@ -90,6 +90,8 @@ std::string debug_mods;   // (the mods with a debug page, their ids one a line: 
 // ---- the renderer's own state, by node key (it outlives a snapshot) ----
 
 std::unordered_map<uint64_t, float> scroll_px;   // (a Scroll's or a List's offset, virtual px; a window's body by its root)
+std::unordered_map<uint64_t, float> follow_most; // (a follow="end" one's most, the last time it was laid out: at its end
+                                                 // then, it is kept at its end: modui::follow_offset)
 std::unordered_map<uint64_t, int> tab_sel;       // (a Tabs' tab when the mod does not say)
 std::unordered_map<uint64_t, std::pair<float, float>> layout_sent;   // (the size last posted to an onLayout node)
 std::vector<std::string> window_order;           // (back to front)
@@ -330,6 +332,7 @@ void adopt() {
     if (hover_canvas && node_of(hover_canvas) < 0) hover_canvas = 0, hover_pending = false;
     // the renderer's state of nodes no longer in the snapshot: let go, so it never grows past the mods' nodes
     for (auto it = scroll_px.begin(); it != scroll_px.end();) it = by_key.count(it->first) ? std::next(it) : scroll_px.erase(it);
+    for (auto it = follow_most.begin(); it != follow_most.end();) it = by_key.count(it->first) ? std::next(it) : follow_most.erase(it);
     for (auto it = tab_sel.begin(); it != tab_sel.end();) it = by_key.count(it->first) ? std::next(it) : tab_sel.erase(it);
     for (auto it = layout_sent.begin(); it != layout_sent.end();) it = by_key.count(it->first) ? std::next(it) : layout_sent.erase(it);
     // the focused control gone: found again by its focusKey at the next drawing, else the first one
@@ -907,6 +910,8 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), ui::kAccent, 2 * s);
         }
         if (d.collect) scrollables.push_back(Scrollable{key, r, modui::scroll_most(L)});   // (to the end: inside its padding)
+        if (n.flags & MKWVK_UI_FLAG_FOLLOW_END)   // (where it was laid out, and its end then: the next frame's follow_offset)
+            scroll_px[key] = L.offset, follow_most[key] = modui::scroll_most(L);
         break;
     case MKWVK_UI_WORLD:   // (a container: its children are the label drawn over its point, never nothing)
     default:               // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
@@ -1312,7 +1317,7 @@ void modui_tick() {
         if (captures.load(std::memory_order_relaxed) || editing) end_edit(false), captures.store(false), listening = false;
         if (snap_serial) {   // (the mods' UI gone, after one: nothing of it kept, so the next snapshot is adopted afresh)
             snap_serial = 0;
-            by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
+            by_key.clear(), scroll_px.clear(), follow_most.clear(), tab_sel.clear(), layout_sent.clear();
             image_at.clear(), textures_keep(nullptr);
             window_order.clear(), window_opened.clear(), closing.clear(), cascade_slot.clear(), win_place.clear();
             debug_back.clear(), debug_mods.clear();
@@ -1613,6 +1618,10 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         const uint64_t k = key_of((int)i);
         if (const auto it = scroll_px.find(k); it != scroll_px.end()) scroll[i] = it->second;
         if (const auto it = tab_sel.find(k); it != tab_sel.end()) tabs[i] = it->second;
+        if (snap->nodes[i].flags & MKWVK_UI_FLAG_FOLLOW_END) {   // (follow="end": at its end last time, at its end now)
+            const auto most = follow_most.find(k);
+            scroll[i] = modui::follow_offset(true, scroll[i], most == follow_most.end() ? -1.0f : most->second);
+        }
     }
     // (what measure found, kept across presents while the snapshot, the text's scale and the tabs shown are the same:
     // modui::MeasureMemo; placing is then one walk of the tree a present)

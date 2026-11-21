@@ -148,7 +148,7 @@ along its parent's axis) and `onLayout`.
 | `Column` | `gap`, `padding`, `align`, `justify`, `wrap`, `outline` | any | children down; `align` default stretch |
 | `Stack` | `gap`, `padding`, `align` (across), `justify` (down), `outline` | any | children over each other |
 | `Grid` | `columns` (1 to 32, default 2), `gap`, `padding`, `align`, `outline` | any | cells of equal width, rows as tall as their tallest |
-| `Scroll` | `gap`, `padding`, `align`, `justify`, `outline` | any | a column that scrolls (the wheel; the focus kept in view) |
+| `Scroll` | `gap`, `padding`, `align`, `justify`, `outline`, `follow` (`"none"`, `"end"`: kept at its end while it is there, `MKWVK_UI_FLAG_FOLLOW_END`) | any | a column that scrolls in its content rect, inside its padding (the wheel; the focus kept in view) |
 | `Spacer` | `size` (its length along the axis, 0 to 4096) | none | nothing; with no size it grows |
 | `Divider` | `color` | none | a fine line across its parent |
 | `Tabs` | `selected` (index), `gap`, `padding`, `align`, `onChange` | `Tab` only | a strip of the tabs' titles, the one shown in gold |
@@ -167,7 +167,7 @@ along its parent's axis) and `onLayout`.
 | `Slider` | `label`, `value`, `min`, `max`, `step`, `unit`, and the input props | none | the menu's slider cell |
 | `TextInput` | `label`, `value` (4 KiB), `placeholder`, `maxLength`, `onSubmit`, and the input props | none | the menu's text cell, a caret while typed into |
 | `Keybind` | `label`, `value` (a key's name), and the input props | none | a key cap; "Press a key" while it waits |
-| `List` | `selected` (index), `gap`, `padding`, `align`, `onPress`, `onChange`, the input props | its items | a column that scrolls, each item focusable |
+| `List` | `selected` (index), `gap`, `padding`, `align`, `follow` (as `Scroll`'s), `onPress`, `onChange`, the input props | its items | a column that scrolls, each item focusable (Up and Down item by item, past its view: `modui::nav_focus`), its items cut to its content rect |
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen, its body between its title bar and a status bar the renderer draws at the bottom, the prompt strip's height at the menu's size (`modui::kStatusBar`, 86 at the default: a 1920 x 940 body on 16:9), with the focused control's help and the prompts; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |

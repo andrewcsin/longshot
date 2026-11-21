@@ -44,6 +44,7 @@ export const FULLSCREEN_BODY = Object.freeze({ width: 1920, height: 1080 - 54 - 
 
 const ALIGN = ["start", "center", "end", "stretch"];
 const JUSTIFY = ["start", "center", "end", "between", "around"];
+const FOLLOW = ["none", "end"];   // (a Scroll's or a List's follow: "end" keeps it at its end while it is there)
 const WEIGHT = ["regular", "bold"];
 const ACTION = ["confirm", "back", "updown", "leftright", "tabs", "key"];
 const REGION = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
@@ -122,6 +123,7 @@ const P = {
   onResize: ["event", 0, 0, set("Window")],
   onPointer: ["event", 0, 0, set("Canvas")],
   textAlign: ["enum", 0, ANCHOR, set("Text")],
+  follow: ["enum", 0, FOLLOW, set("Scroll", "List")],
 };
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");

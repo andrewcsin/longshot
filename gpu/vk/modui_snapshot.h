@@ -91,7 +91,9 @@ enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT =
 enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OUTLINE = 4, MKWVK_UI_FLAG_WRAP = 8,
        MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
        MKWVK_UI_FLAG_HAS_WRAP = 256, MKWVK_UI_FLAG_HAS_GAP = 512, MKWVK_UI_FLAG_HAS_PADDING = 1024,
-       MKWVK_UI_FLAG_SLOT = 2048 /* a declared slot: the roots of the mods that fill it are its last children */ };
+       MKWVK_UI_FLAG_SLOT = 2048, /* a declared slot: the roots of the mods that fill it are its last children */
+       MKWVK_UI_FLAG_FOLLOW_END = 4096 /* a Scroll's or a List's follow="end": kept at its end while it is at its end (the
+                                          renderer's modui::follow_offset); a renderer without it ignores it */ };
 
 /* An image of a mod's own (an Image's src, a Canvas's image command): a PNG of its folder, decoded by the host on a thread
    of its own and capped (docs/modding/ui-channel.md, Images). Its pixels belong to the snapshot that lists it, as long as

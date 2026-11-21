@@ -367,6 +367,7 @@ export default {
     const t = logText();
     assert.ok(t.indexOf("a1") < t.indexOf("b1") && t.indexOf("b1") < t.indexOf("a2"), t);
     assert.ok(game.ui.query("7  [mooki/bbb]  error: b1"), t);
+    assert.equal(game.ui.find({ type: "List" }).props.follow, "end", "the newest line kept in view as lines come");
     game.ui.change({ type: "Choice", label: "Mod" }, 3);   // (All mods, the inspector, aaa, bbb)
     await game.frames(1);
     assert.ok(game.ui.query("7  error: b1") && !logText().includes("a1"), logText());

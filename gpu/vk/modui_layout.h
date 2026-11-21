@@ -67,6 +67,17 @@ struct Laid {
 /// The furthest a Scroll or a List scrolls (virtual px): what it holds past its view (its content rect, inside its padding)
 inline float scroll_most(const Laid& l) { return l.content_h > l.view.h ? l.content_h - l.view.h : 0; }
 
+/// What a Scroll or a List is scrolled by this frame (virtual px, Inputs.scroll: the layout holds it to its ends). was: where
+/// the player left it (from the last frame, the wheel or the focus); was_most: scroll_most the last frame it was laid out (<0:
+/// never laid out). follow_end (its follow="end", MKWVK_UI_FLAG_FOLLOW_END): while it was at its end it stays at its end,
+/// whatever was added to it since (a log's newest line kept in view); scrolled back from its end, it stays where the
+/// player left it until they scroll to the end again. Without it, was
+constexpr float kFollowSlack = 0.5f;   // (virtual px from its end that is still at its end)
+constexpr float kFollowEnd = 1e30f;    // (an offset past any end: the layout holds it to the end)
+inline float follow_offset(bool follow_end, float was, float was_most) {
+    return follow_end && (was_most < 0 || was >= was_most - kFollowSlack) ? kFollowEnd : was;
+}
+
 /// The text size of a Text (or an Icon's), in virtual px
 float text_px(const MkwVkUiSnapshot& s, int node);
 /// Whether a Text wraps to its box: its wrap prop, else true, but for a Button's or a Badge's label, one line (a label cut

@@ -484,6 +484,17 @@ int main(int argc, char **argv) {
     CHECK(commit(a, "[[\"set\",3,{\"textAlign\":null,\"wrap\":null}]]"));
     CHECK(by_id(frame(), "a", 3)->text_align == MKWVK_UI_ALIGN_DEFAULT);
 
+    /* ---- a Scroll's or a List's follow: "end" keeps it at its end (MKWVK_UI_FLAG_FOLLOW_END); "none", or taken off, not ---- */
+    CHECK(commit(a, "[[\"create\",40,\"List\",{\"follow\":\"end\"}],[\"insert\",2,40,0],"
+                    "[\"create\",41,\"Scroll\",{\"follow\":\"end\",\"height\":100}],[\"insert\",2,41,0]]"));
+    const MkwVkUiSnapshot *sf = frame();
+    CHECK((by_id(sf, "a", 40)->flags & MKWVK_UI_FLAG_FOLLOW_END) && (by_id(sf, "a", 41)->flags & MKWVK_UI_FLAG_FOLLOW_END));
+    CHECK(commit(a, "[[\"set\",40,{\"follow\":\"none\"}],[\"set\",41,{\"follow\":null}]]"));
+    sf = frame();
+    CHECK(!(by_id(sf, "a", 40)->flags & MKWVK_UI_FLAG_FOLLOW_END) && !(by_id(sf, "a", 41)->flags & MKWVK_UI_FLAG_FOLLOW_END));
+    CHECK(commit(a, "[[\"remove\",40],[\"remove\",41]]"));
+    frame();
+
     /* ---- refusals: a fault each, nothing changed ---- */
     CHECK(refused(a, "[[\"create\",10,\"Marquee\",{}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"onPress\":true}]]"));
@@ -491,6 +502,8 @@ int main(int argc, char **argv) {
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"fontFamily\":\"serif\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"textAlign\":\"stretch\"}]]"));   /* (start, center or end) */
     CHECK(refused(a, "[[\"create\",10,\"Row\",{\"textAlign\":\"end\"}]]"));      /* (a Text's only) */
+    CHECK(refused(a, "[[\"create\",10,\"List\",{\"follow\":\"start\"}]]"));      /* (none or end) */
+    CHECK(refused(a, "[[\"create\",10,\"Column\",{\"follow\":\"end\"}]]"));      /* (a Scroll's or a List's only) */
     CHECK(refused(a, "[[\"create\",10,\"Button\",{\"onPress\":\"yes\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Row\",{\"gap\":-1}]]"));
     CHECK(refused(a, "[[\"create\",10,\"World\",{\"at\":\"here\"}]]"));

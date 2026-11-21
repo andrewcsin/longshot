@@ -51,8 +51,10 @@
 namespace mkwvk {
 
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp do_present: the game presents its own HDR10 picture, Native)
-VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp: through the pipeline cache kept across runs)
-void pipeline_cache_save_play();   // (vk_draw.cpp)
+// (vk_draw.cpp: a pipeline cache of FSR 4's own in cache/, apart from the translator's files; a pipeline built through it)
+VkPipelineCache own_pipeline_cache(const char* name, size_t* read, bool* refused);
+bool own_pipeline_cache_save(VkPipelineCache cache, const char* name, size_t* saved);
+VkResult own_cache_compute_pipeline(VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* out);
 
 namespace {
 int env_switch(const char* name) {   // (-1: unset)
@@ -175,7 +177,7 @@ void* symbol(const char* name) {
 /// buffer instead. Later: the smaller layers with their loops unrolled from the library's own code (spirv_unroll.h, its
 /// weights then constants in the code), built one at a time on a thread of their own and bound in place of the library's once
 /// made (about a minute each the first time, the pipeline cache after). On an RX 6700 XT at 720p -> 1440p: 8.97 ms -> 4.04 ms.
-/// RX_VK_FSR4_TUNE=0: as AMD made them; RX_VK_FSR4_UNROLL=0: no unrolled layers. On AMD's GPUs only.
+/// RX_VK_FSR4_TUNE=0: as AMD made them. On AMD's GPUs only.
 /// The tail is kept per buffer: a pipeline reads it only in the buffer it was rewritten against, while that buffer lives and
 /// every binding of it seen takes the tail in (offset 0, the whole buffer). Otherwise (the buffer destroyed, a binding that
 /// leaves the tail out, or none seen through the functions watched here) AMD's own shader is built and bound in its place,
@@ -266,7 +268,13 @@ struct TailPipe {
 };
 std::unordered_map<VkPipeline, TailPipe> tail_pipes;
 std::atomic<int> tail_count{0};
-std::unordered_map<VkCommandBuffer, VkPipeline> bound;   // (the library's pipeline as it bound it)
+/// (a command buffer's last compute bind: the library's pipeline, and whether its unrolled one was bound in its place.
+/// cmd_dispatch goes by what was bound: a job may publish the unrolled one between the bind and the dispatch)
+struct Bind {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    bool unrolled = false;
+};
+std::unordered_map<VkCommandBuffer, Bind> bound;
 int layers64 = 0;
 
 // (the unrolled pipelines: made by jobs, bound in the library's place; a job whose pipeline was destroyed meanwhile drops
@@ -291,11 +299,7 @@ constexpr size_t kUnrollWords = 120000;              // (a layer unrolled to mor
 constexpr uint64_t kBuildHeadroom = 8ull << 30;     // (memory to spare before a build starts)
 
 bool on() {
-    static const bool v = env_switch("RX_VK_FSR4_TUNE") != 0 && dev.props.vendorID == 0x1002;
-    return v;
-}
-bool unroll_on() {
-    static const bool v = env_switch("RX_VK_FSR4_UNROLL") != 0;
+    static const bool v = dev.policy.fsr4_tune;   // (device_policy.h: AMD's GPUs, unless the switch says off)
     return v;
 }
 /// What the system can still commit: Windows' commit charge left (RAM and page file), Linux's available memory and free swap.
@@ -610,6 +614,28 @@ VkPipeline make_plain(const Plain& p) {
     return made;
 }
 
+/// The unrolled layers' pipeline cache (cache/longshot_fsr4_pipelines.bin): kept apart from the translator's pipeline cache,
+/// whose files a new translator drops (pcache_stamp.h), so that an update keeps them: the launcher moves cache/ into the new
+/// build's folder whole. Before it, an update that changed the translator built them cold again at its first FSR 4 frame, about 50
+/// s and 3 GB of memory each on an RX 6700 XT. Made at the first build; written after a layer's build when its data grew: the
+/// driver may hand a layer over at once from its own disk cache, which a game folder of another path (an update's) does not
+/// share, so a quick build is no sign that the file holds it
+constexpr const char* kOwnCacheFile = "longshot_fsr4_pipelines.bin";
+size_t own_cache_saved = 0;   // (the bytes last read or written: own_cache, build_unrolled)
+VkPipelineCache own_cache() {
+    static std::mutex m;
+    static VkPipelineCache cache = VK_NULL_HANDLE;
+    static bool made = false;
+    std::lock_guard lk(m);
+    if (made) return cache;
+    made = true;
+    size_t read = 0;
+    bool refused = false;
+    cache = own_pipeline_cache(kOwnCacheFile, &read, &refused);
+    own_cache_saved = read;
+    logf("vk: AMD FSR 4: the unrolled layers' pipeline cache: %s", read ? "read" : refused ? "made by another driver or GPU: starts empty" : "starts empty");
+    return cache;
+}
 /// A job: the layer unrolled and built with copies of its layouts; bound in the library's pipeline's place when made. Its
 /// thread counted in jobs().running from before it starts (fsr4_close waits for it)
 void build_unrolled(VkPipeline original, std::shared_ptr<const std::vector<uint32_t>> code, std::string name, VkComputePipelineCreateInfo ci,
@@ -640,12 +666,8 @@ void build_unrolled(VkPipeline original, std::shared_ptr<const std::vector<uint3
     int left = -1;
     const bool ok = spirv_unroll::unroll_all(code->data(), code->size(), unrolled, kUnrollWords, 64, &left) && left == 0;
     VkPipeline made = VK_NULL_HANDLE;
-    uint64_t avail = 0;
-    const bool room = ok && !closing && build_headroom(&avail);
-    if (ok && !room && !closing)
-        logf("vk: AMD FSR 4: %s: not unrolled now: %llu MB of memory to spare, %llu wanted (the next start tries again)",
-             name.c_str(), (unsigned long long)(avail >> 20), (unsigned long long)(kBuildHeadroom >> 20));
-    if (room) {
+    bool cached = false;   // (taken from the cache, not compiled)
+    if (ok && !closing) {
         VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mci.codeSize = unrolled.size() * 4, mci.pCode = unrolled.data();
         VkShaderModule module = VK_NULL_HANDLE;
@@ -656,13 +678,38 @@ void build_unrolled(VkPipeline original, std::shared_ptr<const std::vector<uint3
             ci.stage.pSpecializationInfo = nullptr;   // (only layers without one are taken)
             ci.basePipelineHandle = VK_NULL_HANDLE, ci.basePipelineIndex = -1;
             ci.flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DERIVATIVE_BIT;
-            // (through the pipeline cache kept across runs, as FSR 3.1's: built once, loaded after. A failure is not tried again:
-            // the library's pipeline stays)
-            const VkResult rr = shared_compute_pipeline(&ci, &made);
+            // (through its own pipeline cache, kept across runs and updates: built once, loaded after. Asked of the caches
+            // first, with no compile: a layer built before costs nothing then, and the memory a compile wants is not asked
+            // for it. Before, a PC with less than kBuildHeadroom to spare at the first FSR 4 frame (a 16 GB one, often) ran
+            // without the unrolled layers even when their pipelines were in the caches. A failure is not tried again: the
+            // library's pipeline stays)
+            VkResult rr = VK_PIPELINE_COMPILE_REQUIRED;
+            if (dev.vk13.pipelineCreationCacheControl) {
+                VkComputePipelineCreateInfo ask = ci;
+                ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+                rr = own_cache_compute_pipeline(own_cache(), &ask, &made);
+                cached = rr == VK_SUCCESS && made;
+                if (!cached) made = VK_NULL_HANDLE, rr = VK_PIPELINE_COMPILE_REQUIRED;
+            }
+            uint64_t avail = 0;
+            if (!cached && !closing) {
+                if (build_headroom(&avail)) {
+                    rr = own_cache_compute_pipeline(own_cache(), &ci, &made);
+                } else {
+                    logf("vk: AMD FSR 4: %s: not unrolled now: %llu MB of memory to spare, %llu wanted (the next start tries again)",
+                         name.c_str(), (unsigned long long)(avail >> 20), (unsigned long long)(kBuildHeadroom >> 20));
+                    rr = VK_PIPELINE_COMPILE_REQUIRED;
+                }
+            }
             // (the window closed while the driver built it: fsr4_close may have stopped waiting, and the process be ending.
-            // Nothing more is touched; the pipeline cache's save at the close has what the driver made)
+            // Nothing more is touched, its cache not written either: the next start finds it in the driver's own disk cache, or
+            // builds it again, and writes the file then)
             if (closing) return;
-            if (rr != VK_SUCCESS) made = VK_NULL_HANDLE, logf("vk: AMD FSR 4: %s: its unrolled pipeline was not built (%d): AMD's stays", name.c_str(), (int)rr);
+            if (rr != VK_SUCCESS) {
+                made = VK_NULL_HANDLE;
+                if (rr != VK_PIPELINE_COMPILE_REQUIRED)
+                    logf("vk: AMD FSR 4: %s: its unrolled pipeline was not built (%d): AMD's stays", name.c_str(), (int)rr);
+            }
             real_dsm(dev.device, module, nullptr);
         }
     }
@@ -681,9 +728,10 @@ void build_unrolled(VkPipeline original, std::shared_ptr<const std::vector<uint3
         }
     }
     // (each one kept as soon as it is built, whether or not the game closes normally: a build of a minute is not done again)
-    if (made && s > 1.0) pipeline_cache_save_play();
-    if (made) logf("vk: AMD FSR 4: tuned %s: its loops unrolled (%zu -> %zu words), bound in its place from now (%.1f s to build)",
-                   name.c_str(), code->size(), unrolled.size(), s);
+    if (made && own_cache() && !own_pipeline_cache_save(own_cache(), kOwnCacheFile, &own_cache_saved))
+        logf("vk: AMD FSR 4: %s: its unrolled pipeline could not be saved (the next start builds it again)", name.c_str());
+    if (made) logf("vk: AMD FSR 4: tuned %s: its loops unrolled (%zu -> %zu words), bound in its place from now (%.1f s %s)",
+                   name.c_str(), code->size(), unrolled.size(), s, cached ? "from the caches" : "to build");
     else if (!ok) logf("vk: AMD FSR 4: %s left rolled (%d loops kept: unrolled whole it would pass %zu words, or they cannot be)",
                        name.c_str(), left, kUnrollWords);
 }
@@ -759,7 +807,7 @@ VKAPI_ATTR VkResult VKAPI_CALL create_compute_pipelines(VkDevice d, VkPipelineCa
         // (a layer with weight tables, from the library's own code: unrolled, its weights become constants in the code, which
         // is where the gain is. One without tables gains nothing: pass 3, 0.07 ms either way. Only one whose creation carried
         // nothing else: no specialization, no other structures)
-        if (!(kind[i] & 1) || !(kind[i] & 2) || !unroll_on() || closing || ci[i].stage.pSpecializationInfo || lanes[i].pNext || ci[i].pNext) continue;
+        if (!(kind[i] & 1) || !(kind[i] & 2) || closing || ci[i].stage.pSpecializationInfo || lanes[i].pNext || ci[i].pNext) continue;
         // (copies of its layouts, made now while the library's are alive: identically defined, so compatible with its sets)
         LayoutCopy lc;
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -793,8 +841,8 @@ VKAPI_ATTR void VKAPI_CALL cmd_bind_pipeline(VkCommandBuffer cb, VkPipelineBindP
     if (bp == VK_PIPELINE_BIND_POINT_COMPUTE && (tail_count.load(std::memory_order_relaxed) || better_count.load(std::memory_order_relaxed))) {
         std::lock_guard lk(mu);
         if (bound.size() > 256) bound.clear();   // (command buffers of the renderer's, made and freed: only the last bind matters)
-        bound[cb] = pl;
         auto b = better.find(pl);
+        bound[cb] = {pl, b != better.end()};
         if (b != better.end()) pl = b->second;
     }
     real_bind(cb, bp, pl);
@@ -809,8 +857,8 @@ VKAPI_ATTR void VKAPI_CALL cmd_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t
         {
             std::lock_guard lk(mu);
             auto b = bound.find(cb);
-            auto t = b == bound.end() ? tail_pipes.end() : tail_pipes.find(b->second);
-            if (t != tail_pipes.end() && !better.count(b->second)) {
+            auto t = b == bound.end() ? tail_pipes.end() : tail_pipes.find(b->second.pipeline);
+            if (t != tail_pipes.end() && !b->second.unrolled) {
                 auto g = bigs.find(t->second.gen);
                 if (g != bigs.end() && g->second.bound == 1) {
                     Big& big = g->second;
@@ -830,7 +878,7 @@ VKAPI_ATTR void VKAPI_CALL cmd_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t
                                              : g->second.bound == 0 ? "its storage buffer was not seen bound (a way of binding not checked here)"
                                                                     : "its storage buffer is bound without the tail");
                     if (t->second.twin) use = t->second.twin;
-                    else if (!t->second.twin_failed) make = t->second.plain, original = b->second;
+                    else if (!t->second.twin_failed) make = t->second.plain, original = b->second.pipeline;
                 }
             }
         }
@@ -1178,7 +1226,7 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
         GprofSpan timed(cmd, "fsr4 ffxDispatch (AMD's passes)");   // (RX_VK_PASS_TIMING=1: AMD's own GPU time, named)
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (ffxDispatch records into cmd itself: what this thread recorded through vk_work.h reaches cmd first)
         r = l.dispatch(&s.context->context, &d.header);
-        note_work();   // (AMD's dispatches: full_barrier must not take the next barrier for a repeat of the one before them)
+        note_other_work();   // (AMD's dispatches: full_barrier must not take the next barrier for a repeat of the one before them)
     }
 
     const VkImageMemoryBarrier2 out[4] = {barrier(f.color.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G),

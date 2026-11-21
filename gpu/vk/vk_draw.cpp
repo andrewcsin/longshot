@@ -382,9 +382,9 @@ void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, c
                                    : "outside the table's windows: its loads through the table read 0");
 }
 /// (longshot, RX_VK_GP_TABLE) how the storage buffers of the stages reading through the guest page table were covered
-/// (gp_table_cover), a line every 30 s with RX_VK_GP_TABLE set, else when bindings could not be covered or conflicted; and with
-/// =2 the loads the table answers otherwise than the bound buffer, by program, from the miss buffer. final (at close): the GPU
-/// waited for and the buffer invalidated first, so the counts are the whole run's
+/// (gp_table_cover, the CPU's own counts), a line every 30 s with RX_VK_GP_TABLE set, else when bindings could not be covered or
+/// conflicted; and with =2, at close only (final), the loads the table answered otherwise than the bound buffer, by program, from
+/// the miss buffer the shaders write: read once the GPU is idle and the buffer invalidated, never while shaders may still write it
 void gp_table_check_log(bool final) {
     static const int mode = [] {
         const char* e = getenv("RX_VK_GP_TABLE");
@@ -405,8 +405,8 @@ void gp_table_check_log(bool final) {
              final ? " (close)" : "", (unsigned long long)(c[0] + c[1] + c[2] + c[3] + c[4]), (unsigned long long)c[0],
              (unsigned long long)c[1], (unsigned long long)c[2], (unsigned long long)c[3], (unsigned long long)c[4]);
     }
-    if (Shader::Backend::SPIRV::graphics_table_loads != 2) return;
-    if (final) {   // (what the shaders wrote, all of it: no submission running, the buffer seen as the GPU left it)
+    if (Shader::Backend::SPIRV::graphics_table_loads != 2 || !final) return;
+    {   // (what the shaders wrote, all of it: no submission running, the buffer seen as the GPU left it)
         std::lock_guard lk(dev.present_mu);
         device_wait_idle_locked();
     }
@@ -417,7 +417,7 @@ void gp_table_check_log(bool final) {
     {
         std::lock_guard ml(miss_mu);
         if (!miss_map) return;
-        if (final) invalidate_mapped(miss_mem, (uint64_t)kMissSlice * kMissSlices);
+        invalidate_mapped(miss_mem, (uint64_t)kMissSlice * kMissSlices);
         checked = miss_slot.size();
         for (const auto& [prog, slot] : miss_slot)
             if (const uint32_t m = miss_map[(size_t)slot * (kMissSlice / 4)]) rows.emplace_back(m, prog), total += m;
@@ -434,8 +434,8 @@ void gp_table_check_log(bool final) {
     char none[128] = "";
     if (unchecked)
         snprintf(none, sizeof none, "; %u programs not checked: no room for the check's buffer among their storage buffers", unchecked);
-    logf("vk: page table check%s: %llu loads of %zu of %zu checked programs read otherwise through the table%s%s%s",
-         final ? " (close)" : "", (unsigned long long)total, rows.size(), checked, rows.empty() ? "" : ": ", first.c_str(), none);
+    logf("vk: page table check (close): %llu loads of %zu of %zu checked programs read otherwise through the table%s%s%s",
+         (unsigned long long)total, rows.size(), checked, rows.empty() ? "" : ": ", first.c_str(), none);
 }
 /// (RX_VK_DRAW_STATS_PROGS) a stage's uniform and storage buffers as recorded, hex (first 1 KB each), once per program
 void stats_dump_stage(uint64_t prog, const NvnState& s, int stage) {

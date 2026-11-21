@@ -3,8 +3,10 @@
    without one), read from the RomFS once, the first time a frame asks for one (its dictionary id). host/mods.c reads the
    resource size tables with it (the game's and the mods'), the packs mods serve and the archives several mods have
    (merge_archives), and host/texture_packs.c the game's .bntx.zs files when a texture pack is on (hos_zs_read_prefix: their
-   headers, for the texture index; hos_zs_read: a replaced texture's data); nothing else does, so a game without mods never
-   loads them.
+   headers, for the texture index; hos_zs_read: a replaced texture's data) and content.read's reader thread the tables, texts
+   and maps it is asked for (host/modapi/content_read.c); nothing else does, so a game without mods never loads them. Those
+   threads decode at once: the first frame that names a dictionary makes them all while the others wait (dict_of). Paths are
+   UTF-8, opened with the W call on Windows.
    zstd's decoder is third_party/zstd (BSD), built into the executable (nx2/build.py) as into the Vulkan back end.
    hos_zs_write writes a frame of raw blocks, as host/prompts.c does: the game's decoder takes a frame made without its
    dictionary. */
@@ -21,14 +23,29 @@ extern const char *hos_romfs_dir;   /* nn_fs.c */
 
 typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;
 static Dict dicts[8];
-static int ndicts, dicts_read;
+static int ndicts;
+static SRWLOCK dicts_lock = SRWLOCK_INIT;   /* (held while the first frame that names one makes them) */
+static int dicts_made;                       /* (set, with release, once they are all made: read with acquire) */
+
+/* (longshot) a file by its UTF-8 path (the game's paths are: on Windows the W call, as host/nn_fs.c opens them) */
+static FILE *open_file(const char *path) {
+#ifdef _WIN32
+    const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    wchar_t *w = wn > 0 ? (wchar_t *)malloc(sizeof *w * (size_t)wn) : NULL;
+    FILE *f = w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, wn) ? _wfopen(w, L"rb") : NULL;
+    free(w);
+    return f;
+#else
+    return fopen(path, "rb");
+#endif
+}
 
 static uint8_t *read_file(const char *path, size_t *n) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path);
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    const long long size = _ftelli64(f);
-    fseek(f, 0, SEEK_SET);
+    long long size = -1;   /* (64-bit seeks, each checked: a file that cannot be sized is not read) */
+    if (!_fseeki64(f, 0, SEEK_END)) size = _ftelli64(f);
+    if (size >= 0 && _fseeki64(f, 0, SEEK_SET)) size = -1;
     uint8_t *b = size >= 0 && size < (1ll << 30) ? (uint8_t *)malloc((size_t)size + 1) : NULL;
     if (b && fread(b, 1, (size_t)size, f) != (size_t)size) free(b), b = NULL;
     fclose(f);
@@ -60,18 +77,21 @@ static uint8_t *decode(const uint8_t *z, size_t zn, size_t *n, size_t limit, con
    after the header: "SFAT", u16 header size, u16 node count, u32 hash key, nodes of {u32 hash, u32 attributes, u32 start,
    u32 end}; then SFNT and the names) */
 static void read_dicts(void) {
-    dicts_read = 1;
-    char path[MAX_PATH];
     if (!hos_romfs_dir) return;
-    snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
+    static const char tail[] = "/Pack/ZsDic.pack.zs";
+    const size_t root = strlen(hos_romfs_dir);
+    char *path = (char *)malloc(root + sizeof tail);   /* (the game folder's whole path, however long) */
+    if (!path) return;
+    memcpy(path, hos_romfs_dir, root), memcpy(path + root, tail, sizeof tail);
     size_t zn = 0, n = 0;
     uint8_t *z = read_file(path, &zn), *p = z ? decode(z, zn, &n, 64u << 20, NULL) : NULL;
     free(z);
     if (!p || n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) {
         hos_log("zs: no dictionaries (%s)", path);
-        free(p);
+        free(p), free(path);
         return;
     }
+    free(path);
     const size_t head = rd16(p + 4), data = rd32(p + 12);
     if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) {
         free(p);
@@ -90,10 +110,17 @@ static void read_dicts(void) {
     hos_log("zs: %d dictionaries", ndicts);
 }
 
-/* the game's dictionary a frame names by its id, NULL when the game has none of that id */
+/* the game's dictionary a frame names by its id, NULL when the game has none of that id. The first frame that names one
+   makes them all, under dicts_lock; another thread that asks meanwhile waits there, so none reads the table half made */
 static const ZSTD_DDict *dict_of(unsigned id) {
-    static volatile LONG once;
-    if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
+    if (!__atomic_load_n(&dicts_made, __ATOMIC_ACQUIRE)) {
+        AcquireSRWLockExclusive(&dicts_lock);
+        if (!dicts_made) {
+            read_dicts();
+            __atomic_store_n(&dicts_made, 1, __ATOMIC_RELEASE);
+        }
+        ReleaseSRWLockExclusive(&dicts_lock);
+    }
     for (int i = 0; i < ndicts; i++)
         if (dicts[i].id == id) return dicts[i].dict;
     return NULL;
@@ -111,7 +138,7 @@ uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
    128 KB at most) */
 size_t hos_zs_head(const char *path, uint8_t *out, size_t want) {
     enum { HEAD = 256 << 10 };
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path);
     if (!f) return 0;
     uint8_t *z = (uint8_t *)malloc(HEAD);
     const size_t zn = z ? fread(z, 1, HEAD, f) : 0;
@@ -138,7 +165,7 @@ size_t hos_zs_head(const char *path, uint8_t *out, size_t want) {
    need (a texture file's header is in its first few KB). malloc'd, *n bytes (fewer when the content is shorter), *total the
    content's size as the frame says (0 when it does not). NULL when the file is not a frame or cannot be read */
 uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *total) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path);
     if (!f) return NULL;
     enum { PIECE = 16384 };
     uint8_t in[PIECE];
@@ -183,12 +210,12 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {
 /* the size a .zs file decompresses to, as its frame says (the game's tools and zstd's write it), from its first bytes;
    4 times the bytes when the frame does not say; the bytes themselves for a file that is not a frame */
 uint64_t hos_zs_content_size(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path);
     if (!f) return 0;
     uint8_t head[18];
     const size_t got = fread(head, 1, sizeof head, f);
-    fseek(f, 0, SEEK_END);
-    const long long size = _ftelli64(f);
+    long long size = 0;
+    if (!_fseeki64(f, 0, SEEK_END) && (size = _ftelli64(f)) < 0) size = 0;
     fclose(f);
     const unsigned long long c = ZSTD_getFrameContentSize(head, got);
     return c == ZSTD_CONTENTSIZE_ERROR ? (uint64_t)size : c == ZSTD_CONTENTSIZE_UNKNOWN ? (uint64_t)size * 4 : c;

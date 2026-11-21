@@ -8,8 +8,9 @@ recordings (HOS_AB) and the ring coming round. Then variants that must fail: slo
 once is then wrong), a draw that stores to memory not dropping the batch, the scan stepping over buffer clears, a slot the ring
 came round onto used. The op kinds: the scan's kind_of, from the Ops the replay makes (its initializer cut from
 vk_replay.cpp too), answers as a walk of the list does for every opcode up to 4096 and a few huge ones, and keeps answering
-so once the list it was made from is overwritten: a table, not a walk of the list at each op (main before the table fails
-there). Their broken variants: the table shifted by one opcode, an op past the table answered Pass. The source checks:
+so once the list it was made from is overwritten: a table, not a walk of the list at each op (main, with no table, fails
+sooner: the model does not build without make_ops and kOpTable). Their broken variants: the table shifted by one opcode,
+an op past the table answered Pass. The source checks:
 vk_draw.cpp drops the batch at a dispatch and at a draw whose program writes memory, reads the switch at each recording's
 start (through the host's A/B, version 36), and fills the ring once with 1s; the replay scans right after the game's barrier
 and names each mesh draw's op; and a GPU without mesh shaders in use (the compute fallback, which dispatches each indirect

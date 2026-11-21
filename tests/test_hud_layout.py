@@ -333,6 +333,17 @@ int main(void) {
     put32(MAP_SCREEN + 0x2350, 1);
     hos_gameplay_hud_screen(&c, draw_map);
     CHECK(near(map_group_x, 100.0f) && near(live_key_x, 140.0f));
+
+    fixture_hud_layout = 2;
+    fixture_hud_map = 6 | (16 << 6) | (100 << 12);
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, 244.0f) && near(live_key_x, 284.0f));
+    fixture_hud_layout = 0;
+    hos_wide_ratio = 1.6f;
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, -92.0f) && near(live_key_x, -52.0f));
     at(0.0f);
 
     /* Health, items, action prompts, control guides, horse and dive gauges retain their updates. */

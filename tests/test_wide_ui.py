@@ -48,7 +48,7 @@ A64Fn a64_lookup(uint64_t addr);
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t hos_now_ns(void) { return 0; }
 /* (the Insert menu's rows, host/rx_backend.c rx_option: the Graphics tab's HUD layout, 71, as fixture_hud_layout says) */
-int fixture_hud_layout, fixture_wide_menus, fixture_world;
+int fixture_hud_layout, fixture_wide_menus;
 int fixture_hud_health = HOS_HUD_DEFAULT_PLACEMENT;
 int fixture_hud_map = HOS_HUD_DEFAULT_PLACEMENT;
 int rx_option(int id, int otherwise) {
@@ -56,7 +56,6 @@ int rx_option(int id, int otherwise) {
     if (id == HOS_OPT_HUD_HEALTH) return fixture_hud_health;
     if (id == HOS_OPT_HUD_MINIMAP) return fixture_hud_map;
     if (id == HOS_OPT_WIDE_MENUS) return fixture_wide_menus;
-    if (id == HOS_OPT_WORLD_DRAWN) return fixture_world;
     return otherwise;
 }
 '''
@@ -252,11 +251,11 @@ int main(int argc, char **argv) {
         CHECK(near(getf(icons + 0x4c), 1490 + extra));
         CHECK(near(getf(title + 0x4c), -1702 - extra) && near(getf(mframe + 0x4c), -1700 - extra));
         /* the dungeon's minimap: its icon group at the origin as the page has it, its icons on the right over the small map. While the
-           frames draw the world it is the HUD's, the icons moved out with the map; with none drawn it is the map page */
-        fixture_world = 1, ix = 0, root_x = 1790;
+           frames draw the world it is the HUD's, the icons moved out with the map; the map page keeps its own layout */
+        map_scope = MAP_MINIMAP, ix = 0, root_x = 1790;
         for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
         CHECK(near(getf(icon + 0x4c), 1800 + extra) && near(getf(title + 0x4c), -1702 - extra));
-        fixture_world = 0;
+        map_scope = MAP_PAGE;
         for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
         CHECK(near(getf(icon + 0x4c), 1800) && getf(title + 0x4c) == -1702);
         /* the page with the Ultrawide menus row at Extended: a side pane moves out, but the floor list, as the title, stays beside the map */
@@ -264,6 +263,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
         CHECK(near(getf(vignette + 0x4c), -2040 - extra) && getf(floortab + 0x4c) == -1770 && getf(title + 0x4c) == -1702);
         fixture_wide_menus = 0;
+        map_scope = MAP_UNSCOPED;
     }
 
     /* the Ultrawide menus row at Extended: a menu's layout is placed as the HUD's is, by the screen's whole extra width; the row
@@ -322,6 +322,16 @@ int main(int argc, char **argv) {
                 CHECK(draw_count == 2 && drawn_constants[0] == 100 && drawn_constants[1] == 110 && recomp_load64(&c, drawer + 0x48) == 120);
                 CHECK(getf(page0 + 0x4c) == 0 && near(getf(page1 + 0x4c), 4280 + 2 * extra));
                 CHECK(near(getf(oback + 0x4c), 1626 + extra) && !(hos_wide_keep_mask & 0x10u));
+                draw_count = 0;
+                hos_wide_ui_bg_draw(&c);
+                CHECK(draw_count == 2);   /* Another pass still uses the same packed draw. */
+
+                /* Reusing a drawer's address with a different packed draw cannot read its old pieces. */
+                put64(drawer + 0x48, 300);
+                draw_count = 0;
+                hos_wide_ui_bg_draw(&c);
+                CHECK(draw_count == 0);
+
                 /* Reopen at more drawer addresses than the split ring can retain. */
                 for (int reopen = 1; reopen <= 10; reopen++) {
                     const uint64_t reopened = drawer + 0x80 * (uint64_t)reopen;
@@ -338,12 +348,6 @@ int main(int argc, char **argv) {
                     CHECK(draw_count == 2 && drawn_constants[0] == 100 && drawn_constants[1] == 110);
                     CHECK(recomp_load64(&c, reopened + 0x48) == 120);
                 }
-                /* The old address now belongs to a drawer with a different packed draw. */
-                put64(drawer + 0x48, 300);
-                c.x[0] = drawer;
-                draw_count = 0;
-                hos_wide_ui_bg_draw(&c);
-                CHECK(draw_count == 0);   /* (squeezed with the menus, not kept) */
                 CHECK(near(msc, -extra) && near(mbg, -extra));
                 CHECK(near(getf(licon + 0x4c), 1778 + extra) && near(drawn_width(lcover), 3840 / hos_wide_squeeze));
                 CHECK(near(getf(mleft + 0x4c), -1920 - extra));

@@ -114,9 +114,6 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
-/* (HOS_OPT_WORLD_DRAWN, 76: 1 while the frames still draw the world, 0 for a pause, the map page, a loading screen or a movie, which draw none:
-   host/hos_wide_ui.c tells the HUD's minimap from the map page, one layout, by it. The existing option callback: no new member.) */
-enum { HOS_OPT_WORLD_DRAWN = 76 };
 /* (HOS_OPT_WIDE_MENUS, 75: Graphics' Ultrawide menus, host/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 75, HOS_WIDE_MENUS_EXTENDED = 3 };

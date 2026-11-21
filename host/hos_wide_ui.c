@@ -74,6 +74,8 @@ void hos_gameplay_hud_toggle(void) {
 enum { HUD_HEALTH, HUD_ITEMS, HUD_ACTION, HUD_GROUPS };
 typedef struct { float scale, x, y; } HudTransform;
 static const HudTransform identity = {1.0f, 0.0f, 0.0f};
+enum { MAP_UNSCOPED, MAP_MINIMAP, MAP_PAGE };
+static _Thread_local uint8_t map_scope;
 static _Thread_local HudTransform minimap_transform;
 static uint32_t minimap_placing;
 static HudTransform group_plan[HUD_GROUPS];
@@ -122,7 +124,7 @@ static volatile float ui_ex, ui_ey, ui_wx = 1.0f, ui_fit = 1.0f;
 static volatile float ui_mex, ui_mwx = 1.0f;
 static volatile int ui_menus, ui_overlay;   /* (ui_overlay: the system overlay's layout planned as a menu's) */
 static int menus_fast;   /* (avoid taking the planner lock in menu-only hooks while off) */
-static volatile int ui_world;   /* (the frames draw the world: not a menu's, the map page's, a loading screen's or a movie's; HOS_OPT_WORLD_DRAWN) */
+static unsigned menu_generation;
 /* (the loading fade's pane that spans its canvas, drawn the whole picture: ui_fill_x wider (a wider screen, its layout in the
    middle 16:9), ui_fill_y taller (a narrower one, its layout at the HUD's size). Longshot #82,
    https://github.com/NotRexed/Hookshot/issues/2220: in the centred Ultrawide menus modes the fade covered the middle 16:9
@@ -155,10 +157,16 @@ typedef struct {
     uint32_t in_menu;      /* (its root layout is a menu's and the menus are placed: Extended) */
     uint8_t hud, whole;    /* (its own layout is one of HUD_LAYOUTS; one drawn over the whole picture, never made smaller) */
     uint8_t fade;          /* (its layout is the loading fade's) */
+    uint8_t overlay, map_layout, map_mode, reclassify;
     uint8_t tree;          /* (the panes made from it are noted: a HUD tree's or the loading fade's) */
     uint8_t as_menu;       /* (a HUD root drawn as a menu's: the map page, MapMenu_00 showing it. Set by the plan) */
     uint32_t dead;         /* (its layout let it go: its slot is taken by the next new pane) */
 } Node;
+
+static int whole_layout(const Node *n) {
+    return n->whole || (n->overlay && !ui_overlay);
+}
+
 enum { NODES = 1 << 16 };
 static Node nodes[NODES];
 static volatile int nodes_used;
@@ -226,6 +234,11 @@ enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, 
           wider than the screen (ui_ex < 0: 16:10 and narrower), so it keeps 16:9's distance from it; on a wider screen held
           beside its box with the rest. The menus' (Extended): a strip of pages; a pane in one whose children are its pages'
           too; the pages' background, drawn in pieces) */
+
+/* These siblings use one horizontal delta, independent of their visibility or bounds. */
+static int live_map_anchor(const Node *n) {
+    return n->map_mode == MAP_MINIMAP && (n->minimap_group || n->rule == RULE_KEEP_ORIGIN);
+}
 
 static const char *const WORLD_LAYOUTS[] = {"PlayerStatus3D_00", "Pointer_00", "BalloonMessage_00"};
 static const char *const PAGE_LAYOUTS[] = {"PaCollectMenu_00", "PaItemMenu_00", "PaEquipmentMenu_00"};
@@ -336,15 +349,15 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
              : guest_in(lname, HELD_LAYOUTS, COUNT(HELD_LAYOUTS)) ? LK_HELD : LK_PLAIN;
     n->lname = lname, n->pname = pname, n->rule = RULE_NONE;
     n->hud = (uint8_t)guest_in(lname, HUD_LAYOUTS, COUNT(HUD_LAYOUTS));
-    /* (the system overlay: its screen is kept whole, but with the menus placed (Extended) it is squeezed and its layout, the system
-       menus' header and buttons and the item quick select's background, is planned as a menu's) */
-    n->whole = (uint8_t)(n->lkind == LK_WHOLE || guest_in(lname, FULL_LAYOUTS, COUNT(FULL_LAYOUTS)) ||
-                         (!ui_overlay && guest_is(lname, "SystemOverlay_00")));
+    n->whole = (uint8_t)(n->lkind == LK_WHOLE || guest_in(lname, FULL_LAYOUTS, COUNT(FULL_LAYOUTS)));
+    n->overlay = (uint8_t)guest_is(lname, "SystemOverlay_00");
+    n->map_layout = (uint8_t)guest_is(lname, "MapMenu_00");
+    n->reclassify = 0;
     n->fade = (uint8_t)guest_is(lname, "LoadingFade_00");
     n->custom_group = 0;
     n->action_layout = (uint8_t)guest_is(lname, "DoCommand_00");
     /* (the visible map, markers and frame, including the visible map's scissor. The capture roots are its siblings.) */
-    n->minimap_group = (uint8_t)(guest_is(lname, "MapMenu_00") &&
+    n->minimap_group = (uint8_t)(n->map_layout &&
                                  (guest_is(pname, "N_InOut_00") || guest_is(pname, "Pa_KeySmall_00")));
     if (guest_is(lname, "PlayerStatus_00")) {
         if (guest_is(pname, "Pa_HeartGauge_00") || guest_is(pname, "Pa_MpGauge_00")) n->custom_group = HUD_HEALTH + 1;
@@ -475,9 +488,11 @@ static void visit(int p, int depth) {
     float glo[2] = {INFINITY, INFINITY}, ghi[2] = {-INFINITY, -INFINITY};
     for (int c = first_child[p]; c >= 0; c = next_sibling[c]) {
         const Node *n = &nodes[c];
+        if (live_map_anchor(n)) continue;
         const float ox = n->ox - rest[c], x0 = n->x0 - rest[c], x1 = n->x1 - rest[c];
         if (n->rule == RULE_KEEP_WIDE) wide_new[c] = ui_mwx;   /* (only in a menu) */
-        if ((n->rule == RULE_KEEP_ORIGIN && n->in_menu && fabsf(ox) < 1.0f) || (n->rule == RULE_KEEP_TAB && in_tab(n->layout)))
+        if ((n->rule == RULE_KEEP_ORIGIN && n->in_menu && fabsf(ox) < 1.0f) || (n->rule == RULE_KEEP_TAB && (n->map_mode == MAP_PAGE ||
+                (n->map_mode == MAP_UNSCOPED && in_tab(n->layout)))))
             continue;   /* (the map page's: kept over the map) */
         if (n->lkind == LK_WORLD || n->lkind == LK_WHOLE || n->lkind == LK_HELD || n->lkind == LK_PAGE || n->rule == RULE_KEEP ||
             n->rule == RULE_KEEP_WIDE || n->rule == RULE_GROW || n->rule == RULE_LEFT || n->rule == RULE_RIGHT ||
@@ -648,20 +663,21 @@ static void plan(int custom) {
             if (nodes[i].key && nodes[i].layout) rest_of(i, 0);
         tab_count = 0;
         FOR_USED(i)
-            if (nodes[i].key && nodes[i].layout && nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
-                !in_tab(nodes[i].layout) && tab_count < TAB_LAYOUTS) {
-                /* (the map page: the layout, the HUD's minimap too, puts its icon group at the origin while the frames draw no world) */
-                if (!ui_world) tab_layouts[tab_count++] = nodes[i].layout;
-            }
+            if (nodes[i].key && nodes[i].layout && nodes[i].map_mode == MAP_UNSCOPED &&
+                nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
+                !in_tab(nodes[i].layout) && tab_count < TAB_LAYOUTS)
+                tab_layouts[tab_count++] = nodes[i].layout;
         FOR_USED(i) {   /* (a HUD's pane: its root layout is one of HUD_LAYOUTS, not showing the map page) */
             if (!nodes[i].key || !nodes[i].layout) continue;
             int top = i;
             for (int d = 0; parent_of[top] >= 0 && d < 64; d++) top = parent_of[top];
-            as_menu_new[top] = (uint8_t)(nodes[top].hud && in_tab(nodes[top].layout));
+            const Node *root = &nodes[top];
+            as_menu_new[top] = (uint8_t)(root->map_mode == MAP_PAGE ||
+                (root->map_mode == MAP_UNSCOPED && root->hud && in_tab(root->layout)));
             nodes[i].in_hud = (nodes[top].hud && !as_menu_new[top]) || (nodes[top].fade && fade_icon_planned);
             /* (a menu's pane, Extended: its root is not the HUD's, held, placed from the world or kept whole. The loading fade's layout is: its
                screen is squeezed with the menus, its icon goes to the screen's corner and its cover spans the screen) */
-            nodes[i].in_menu = ui_menus && !nodes[i].in_hud && (!nodes[top].whole || nodes[top].fade) &&
+            nodes[i].in_menu = ui_menus && !nodes[i].in_hud && (!whole_layout(root) || root->fade) &&
                                nodes[top].lkind != LK_HELD && nodes[top].lkind != LK_WORLD && (!nodes[top].hud || as_menu_new[top]);
         }
         /* (the roots: a HUD layout's root pane, each walked as the canvas's root; the map page's, drawn as a menu's, is
@@ -680,9 +696,7 @@ static void plan(int custom) {
             const Node *n = &nodes[i];
             if (!n->key || !n->layout || !(n->in_hud || n->in_menu)) continue;
             if (n->rule == RULE_GROW && n->x1 > n->x0) wide_new[i] = (n->x1 - n->x0 + 2.0f * ui_mex) / (n->x1 - n->x0);
-            /* (the dungeon's minimap: its icon group at the canvas's origin, the icons in the small map's own places on the right: out with it) */
-            const int icons = n->rule == RULE_KEEP_ORIGIN && n->in_hud && fabsf(n->ox - rest[i]) < 1.0f;
-            if (n->rule != RULE_LEFT && n->rule != RULE_RIGHT && !icons) continue;
+            if (n->rule != RULE_LEFT && n->rule != RULE_RIGHT) continue;
             int moved = 0;
             for (int a = parent_of[i], d = 0; a >= 0 && d < 64 && !moved; a = parent_of[a], d++) moved = plan_new[a] != 0.0f;
             if (!moved) push(i, n->rule == RULE_LEFT ? -1 : 1);
@@ -786,7 +800,6 @@ void hos_wide_ui_tick(void) {
     const int layout = env && *env ? (env_value_off(env) ? 1 : 0) : rx_option(HOS_OPT_HUD_LAYOUT, 0);
     const int custom = layout == 2;
     const int hud = layout != 1;
-    ui_world = rx_option(HOS_OPT_WORLD_DRAWN, 0);
     float qx = 0.0f, qy = 0.0f, fit = 1.0f, ex = 0.0f, ey = 0.0f;
     if (r > GAME * 1.001f) {   /* (wider: the middle 16:9 at the height's scale, as before) */
         qx = GAME / r, qy = 1.0f;
@@ -824,6 +837,7 @@ void hos_wide_ui_tick(void) {
     const float now[13] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)transform, (float)place_groups,
                            (float)menus, mex, (float)overlay};
     if (memcmp(now, last, sizeof now)) {
+        if (ui_menus != menus) menu_generation++;
         ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_mex = mex, ui_mwx = 1.0f + mex / CANVAS_HALF, ui_menus = menus, ui_overlay = overlay, ui_on = on;
         __atomic_store_n(&menus_fast, menus, __ATOMIC_RELEASE);
         fade_planned = fade_free, fade_icon_planned = fade_free && r > 0.0f && r < GAME * 0.999f;   /* (narrower only) */
@@ -837,6 +851,7 @@ void hos_wide_ui_tick(void) {
             n->plan = n->space = n->plany = 0.0f;
             n->wide = n->tall = 1.0f;
             n->in_menu = n->in_hud = n->as_menu = 0;
+            n->reclassify = 1;
         }
         hos_wide_ui_force = 3;   /* (a few frames: the layouts not drawn this frame catch up when they are) */
         log_left = log_each;
@@ -925,15 +940,24 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint32_t ox = ((flags >> 11) & 0x7f) % 3;   /* (0 left, 1 centre, 2 right: f_8154a820) */
     const uint32_t oy = ((flags >> 11) & 0x7f) / 3 % 3;   /* (0 top, 1 centre, 2 bottom) */
     const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
-    if (n->layout != layout) classify(n, pane, layout);
+    if (n->layout != layout || n->reclassify) classify(n, pane, layout);
+    const uint8_t mode = n->map_layout && map_scope ? map_scope : pn ? pn->map_mode : n->map_mode;
+    if (mode != n->map_mode) {
+        /* The same pane can be drawn by the other map before the next present. */
+        restore_width(c, n, pane);
+        n->map_mode = mode;
+        n->plan = n->space = n->plany = 0.0f;
+        n->wide = n->tall = 1.0f;
+        n->in_menu = 0;
+    }
     /* (a held layout's panes too, for its groups moved by name; the plan walks none of them) */
     /* (Extended: a menu's root too, and so every pane made from it) */
     n->tree = (uint8_t)(((n->lkind == LK_PLAIN || n->lkind == LK_PAGE || n->lkind == LK_CANVAS) &&
-                         (parent || n->hud || n->fade || (custom && n->action_layout) || (ui_menus && !n->whole))) || n->lkind == LK_HELD);
+                         (parent || n->hud || n->fade || (custom && n->action_layout) || (ui_menus && !whole_layout(n)))) || n->lkind == LK_HELD);
     n->parent = parent, n->layout = layout, n->type = (flags >> 22) & 0xf, n->ox = x, n->from = pn ? pn->ox : NAN;
     n->x0 = x - (ox == 1 ? w * 0.5f : ox == 2 ? w : 0.0f), n->x1 = n->x0 + w;
     n->oy = y, n->y1 = y + (oy == 1 ? h * 0.5f : oy == 2 ? h : 0.0f), n->y0 = n->y1 - h;
-    const float side = pushed != 0.0f ? 0.0f : n->plan;   /* (made from a parent moved out: already moved with it) */
+    const float side = pushed != 0.0f ? 0.0f : live_map_anchor(n) ? ui_ex : n->plan;   /* (made from a parent moved out: already moved with it) */
     float own = side + n->space;
     if (n->rule == RULE_STRIP && parent)   /* (a strip: the page it shows, or between, at the wider spacing) */
         own += (x + inherited - load_f(c, parent + PANE_X)) * (2.0f * ui_mex / PAGE_STRIDE);
@@ -971,7 +995,7 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
                                       placed.x * adjust.scale + adjust.x, placed.y * adjust.scale + adjust.y};
         }
     }
-    if (!parent && (!n->hud || n->as_menu) && !n->whole && n->lkind != LK_HELD && ui_fit != 1.0f) {
+    if (!parent && (!n->hud || n->map_mode == MAP_PAGE || (n->map_mode == MAP_UNSCOPED && n->as_menu)) && !whole_layout(n) && n->lkind != LK_HELD && ui_fit != 1.0f) {
         /* (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it is made
            from it) */
         for (int k = 0; k < 9; k++) store_f(c, pane + PANE_XX + 4 * (uint64_t)k, load_f(c, pane + PANE_XX + 4 * (uint64_t)k) * ui_fit);
@@ -986,7 +1010,7 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
             char name[40];
             told[told_n++] = n->lname;
             guest_copy(name, sizeof name, n->lname);
-            hos_log("wide ui: root layout %s: %s", name, n->hud ? "the HUD's" : n->whole ? "over the whole picture"
+            hos_log("wide ui: root layout %s: %s", name, n->hud ? "the HUD's" : whole_layout(n) ? "over the whole picture"
                     : n->lkind == LK_HELD ? "held at the HUD's size" : "a menu's");
         }
     }
@@ -1038,7 +1062,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
     const int packed = __atomic_load_n(&hud_minimap_placement, __ATOMIC_RELAXED);
     const uint64_t screen = c->x[0];
-    if ((!hidden && packed == HOS_HUD_DEFAULT_PLACEMENT) || !screen) {
+    if (!screen) {
         update(c);
         return;
     }
@@ -1052,7 +1076,9 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     const int place = mini && packed != HOS_HUD_DEFAULT_PLACEMENT;
     if (__atomic_exchange_n(&minimap_placing, (uint32_t)place, __ATOMIC_RELAXED) != (uint32_t)place)
         hos_wide_ui_force = 3;   /* the same layout may still hold the other map's transform */
+    const uint8_t previous_scope = map_scope;
     const HudTransform previous = minimap_transform;
+    map_scope = mini ? MAP_MINIMAP : MAP_PAGE;
     if (place) {
         /* (the map's frame is centred at (1536, -690) at 16:9, with its labels and direction marker just outside it) */
         const float ex = ui_ex, ey = ui_ey;
@@ -1065,6 +1091,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     if (mini && hidden) draw_hidden_hud(c, update, screen);
     else update(c);
     minimap_transform = previous;
+    map_scope = previous_scope;
 }
 
 /* The drawn size of a pane, its width in the low lane of v0 and its height in v1's (f_8154ac30: ldp s0, s1) */
@@ -1124,19 +1151,36 @@ static const float QUAD_LEFT = -0.5f;   /* (the quad's left side, in widths from
 static const float SPLIT_AT = 0.5f;     /* (the cut, in widths from the picture's left: its centre, the Equipment page's) */
 
 /* Slots and drawer use are serialized, including packing and the two draws. */
-typedef struct { uint64_t drawer; uint64_t out[2][3]; } Split;
+typedef struct {
+    uint64_t drawer, pane, layout;
+    uint64_t left[3], out[2][3];
+    unsigned generation;
+    int drawn;
+} Split;
 static Split splits[SPLITS];
 static unsigned split_lock_word;
 static void split_lock(void) { while (__atomic_exchange_n(&split_lock_word, 1, __ATOMIC_ACQUIRE)) {} }
 static void split_unlock(void) { __atomic_store_n(&split_lock_word, 0, __ATOMIC_RELEASE); }
 
-static Split *split_at(uint64_t drawer, int take) {
+static Split *split_find(uint64_t drawer) {
     for (int i = 0; i < SPLITS; i++)
         if (splits[i].drawer == drawer) return &splits[i];
-    for (int i = 0; i < SPLITS && take; i++) {
-        if (!splits[i].drawer) return &splits[i];
-    }
     return NULL;
+}
+
+/* Called with both locks held. Keep a completed draw for repeated passes until its slot is needed. */
+static Split *split_slot(uint64_t drawer, unsigned generation) {
+    Split *own = split_find(drawer);
+    if (own) return own;
+    Split *completed = NULL;
+    for (int i = 0; i < SPLITS; i++) {
+        Split *slot = &splits[i];
+        if (!slot->drawer || slot->generation != generation) return slot;
+        const Node *owner = node_find(slot->pane);
+        if (!owner || owner->dead || owner->layout != slot->layout) return slot;
+        if (slot->drawn && !completed) completed = slot;
+    }
+    return completed;
 }
 
 /* The record as the game filled it: what a piece changes */
@@ -1178,14 +1222,19 @@ static void split_drop(Split *s) {
 /* After f_815505b0 packed a picture's record (x19 the drawer, x20 the pane, x23 what it draws with), before the drawer keeps
    what it returned (in x8, x9 and at sp + 0x18) */
 void hos_wide_ui_bg(Ctx *c) {
-    const uint64_t drawer = c->x[19], rec = c->x[31] + REC_AT, out = c->x[31] + REC_OUT, info = c->x[23];
-    ui_lock();
-    const Node *n = ui_menus ? node_find(c->x[20]) : NULL;
-    const float e = n && n->rule == RULE_SPLIT && n->space > 0.0f ? ui_mex : 0.0f;
-    ui_unlock();
+    if (!__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
+    const uint64_t drawer = c->x[19], pane = c->x[20];
+    const uint64_t rec = c->x[31] + REC_AT, out = c->x[31] + REC_OUT, info = c->x[23];
     split_lock();
+    ui_lock();
+    const Node *n = ui_menus ? node_find(pane) : NULL;
+    const float e = n && n->rule == RULE_SPLIT && n->space > 0.0f ? ui_mex : 0.0f;
+    const uint64_t layout = n ? n->layout : 0;
+    const unsigned generation = menu_generation;
+    Split *s = e > 0.0f ? split_slot(drawer, generation) : split_find(drawer);
+    ui_unlock();
     if (e <= 0.0f) {   /* (spaced as a page: the pages are apart) */
-        split_drop(split_at(drawer, 0));
+        split_drop(s);
         split_unlock(); return;
     }
     Whole o;
@@ -1196,7 +1245,6 @@ void hos_wide_ui_bg(Ctx *c) {
     if (o.count > 6) o.count = 6;
     for (int i = 0; i < o.count; i++)
         for (int k = 0; k < 8; k++) o.uv[i][k] = load_f(c, rec + REC_UV[i] + 4 * (uint64_t)k);
-    Split *s = split_at(drawer, 1);
     if (!s || !(o.w > 1.0f) || !(o.m0[0] > 1e-3f)) {
         split_drop(s);
         split_unlock(); return;
@@ -1217,7 +1265,12 @@ void hos_wide_ui_bg(Ctx *c) {
     c->x[8] = recomp_load64(c, out), c->x[9] = recomp_load64(c, out + 8);
     for (int p = 0; p < 2; p++)
         for (int k = 0; k < 3; k++) s->out[p][k] = made[p][k];
+    for (int k = 0; k < 3; k++) s->left[k] = recomp_load64(c, out + 8 * (uint64_t)k);
     s->drawer = drawer;
+    s->pane = pane;
+    s->layout = layout;
+    s->generation = generation;
+    s->drawn = 0;
     static int told;
     if (!told) told = 1, hos_log("wide ui: the pause menu's background drawn in three pieces, %.0f units apart", (double)(2.0f * e));
     split_unlock();
@@ -1230,21 +1283,25 @@ void hos_wide_ui_bg_draw(Ctx *c) {
     if (inside || !__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
     ui_lock();
     const int menus = ui_menus;
+    const unsigned generation = menu_generation;
     ui_unlock();
     if (!menus) return;
     split_lock();
-    Split *s = split_at(drawer, 0);
-    if (!s) { split_unlock(); return; }
-    uint64_t made[2][3];
-    for (int p = 0; p < 2; p++)
-        for (int k = 0; k < 3; k++) made[p][k] = s->out[p][k];
-    const A64Fn fn = a64_lookup(SPLIT_DRAW);
-    if (!fn) { split_unlock(); return; }
+    Split *s = split_find(drawer);
+    if (!s || s->generation != generation) { split_unlock(); return; }
     uint64_t own[3];
     for (int k = 0; k < 3; k++) own[k] = recomp_load64(c, drawer + 0x48 + 8 * (uint64_t)k);
+    /* The drawer can have been destroyed and rebuilt at the same address. */
+    if (memcmp(s->left, own, sizeof own) != 0) {
+        split_drop(s);
+        split_unlock();
+        return;
+    }
+    const A64Fn fn = a64_lookup(SPLIT_DRAW);
+    if (!fn) { split_unlock(); return; }
     inside = 1;
     for (int p = 0; p < 2; p++) {
-        for (int k = 0; k < 3; k++) recomp_store64(c, drawer + 0x48 + 8 * (uint64_t)k, made[p][k]);
+        for (int k = 0; k < 3; k++) recomp_store64(c, drawer + 0x48 + 8 * (uint64_t)k, s->out[p][k]);
         const Ctx saved = *c;
         c->x[0] = drawer, c->x[1] = saved.x[1], c->x[30] = 0;
         fn(c);
@@ -1252,5 +1309,6 @@ void hos_wide_ui_bg_draw(Ctx *c) {
     }
     inside = 0;
     for (int k = 0; k < 3; k++) recomp_store64(c, drawer + 0x48 + 8 * (uint64_t)k, own[k]);
+    s->drawn = 1;
     split_unlock();
 }

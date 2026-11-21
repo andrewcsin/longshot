@@ -18,6 +18,10 @@ With the hand-off on also:
 - lat (HOS_WAKE_LAT): two signals 30 ms apart hand the event to two held sleepers, released 20 ms after the second, on
   a controlled clock: the two latencies must be exactly 50 and 20 ms (each from its own signal). Controls that must
   fail it: every hand-off timed by the event's last signal, and every hand-off timed by the first.
+- crossing, crossing_lat (HOS_WAKE_LAT off and on; also run with the hand-off off): a timed sleeper's wait has ended
+  and it is held on its way back; a signal begins 1 ms before its deadline and has e->lk 1 ms after it (the controlled
+  clock steps while the signaling thread waits for the lock). The signal is not handed to the sleeper: the event is set
+  (WaitAny poked) and a TryWait takes it; the sleeper times out. The same with the diagnostic on and off.
 
 python -I -B tests/test_event_handoff.py [--cxx <C++ compiler>]
 """
@@ -57,7 +61,15 @@ constexpr unsigned INFINITE = UINT_MAX;
 int hos_chain_on = 0;
 enum { HOS_CHAIN_WAIT, HOS_CHAIN_WOKE };
 void hos_chain_note(int, uint64_t, int) {}
-void AcquireSRWLockExclusive(std::mutex* m) { m->lock(); }
+// (a step of the controlled clock (below), taken when the thread lock_stepper next waits for a lock: time that passes
+// while it waits)
+std::atomic<int64_t> lock_step_ns{0};
+std::thread::id lock_stepper;
+extern std::atomic<int64_t> fake_ns;
+void AcquireSRWLockExclusive(std::mutex* m) {
+    if (lock_step_ns && std::this_thread::get_id() == lock_stepper) fake_ns += lock_step_ns.exchange(0);
+    m->lock();
+}
 void ReleaseSRWLockExclusive(std::mutex* m) { m->unlock(); }
 // Model a legal host wake-one choice: core 0's worker wakes first, but cannot
 // resume guest execution until its busy core is available. Core 1 is idle.
@@ -207,6 +219,26 @@ static void case_expired(Obj& e) {
     A.join();
     CHECK(a==0 && (!e.ho || e.ho->grants==0) && !event_peek(&e));
 }
+// (a timed sleeper's deadline passes while a signal that began just before it waits for e->lk: whether the signal is
+// handed to the sleeper is judged at e->lk, the same with HOS_WAKE_LAT on and off)
+static void case_crossing(Obj& e, bool lat) {
+    e.autoclear=1; gate_open=false; lat_on=lat; fake_clock=true; fake_ns=1000000000;
+    std::atomic<int> a{-1};
+    std::thread A([&] { core=2; a=event_wait(&e,30000000,0); });   // (its deadline at 1.030 s on the controlled clock)
+    while (gated!=1) std::this_thread::yield();                     // (its wait ended; held on its way back)
+    fake_ns=1029000000;                                             // (the signal begins 1 ms before the deadline,
+    lock_stepper=std::this_thread::get_id(); lock_step_ns=2000000;  //  and has e->lk 1 ms after it)
+    const int p0=pokes;
+    event_signal(&e);
+    CHECK(lock_step_ns==0);                                         // (the signal waited for e->lk)
+    const bool ready=event_wait(&e,0,1);                            // (a TryWait)
+    if (!ready) FAIL(lat ? "with HOS_WAKE_LAT=1, a signal that had e->lk after a timed sleeper's deadline was handed to it (its time taken before the lock): a TryWait could not take it"
+                         : "a signal that had e->lk after a timed sleeper's deadline was handed to it: a TryWait could not take it");
+    if (pokes==p0) FAIL("a signal that had e->lk after a timed sleeper's deadline did not tell WaitAny");
+    open_gate(e);
+    A.join();
+    CHECK(a==0 && (!e.ho || e.ho->grants==0) && !event_peek(&e));
+}
 static void case_lat(Obj& e) {
     e.autoclear=1; gate_open=false; lat_on=true; fake_clock=true; fake_ns=1000000000;
     std::vector<std::thread> workers;
@@ -235,13 +267,15 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(c,"timeout")) case_timeout(e);
     else if (!std::strcmp(c,"expired")) case_expired(e);
     else if (!std::strcmp(c,"lat")) case_lat(e);
+    else if (!std::strcmp(c,"crossing")) case_crossing(e,false);
+    else if (!std::strcmp(c,"crossing_lat")) case_crossing(e,true);
     else FAIL("no such case");
     std::printf("ok\n");
 }
 """
 
 RUNS = (("0", "basic"), ("0", "busy"), ("1", "basic"), ("1", "busy"), ("1", "late"), ("1", "timeout"), ("1", "expired"),
-        ("1", "lat"))
+        ("1", "lat"), ("0", "crossing"), ("0", "crossing_lat"), ("1", "crossing"), ("1", "crossing_lat"))
 # (source text, its replacement, what passing would mean, the case): each must fail its case
 CONTROLS = (("signaled_at = h->grant[g].ns;", "signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);",
              "every hand-off timed by the event's last signal passes", "lat"),
@@ -294,8 +328,8 @@ def main():
         raise SystemExit("FAIL:\n" + "\n".join(failed))
     print("PASS: main's event behaviour with the hand-off off and on, including the busy virtual core; with it on, "
           "only a sleeper from before the signal takes it, a reservation made before a deadline is the outcome, a signal "
-          "after a deadline is set for a TryWait or WaitAny, and each hand-off's latency is from its own signal; the "
-          "controls fail")
+          "after a deadline (also one that has e->lk after it, HOS_WAKE_LAT on or off) is set for a TryWait or WaitAny, "
+          "and each hand-off's latency is from its own signal; the controls fail")
 
 
 if __name__ == "__main__":

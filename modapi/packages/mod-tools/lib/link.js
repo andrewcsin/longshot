@@ -9,6 +9,7 @@ import vm from "node:vm";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { schema } from "./fake-game.js";
 import { compileSource, helperSource, isTypeScript, resolveSourceImport } from "./compile.js";
+import { importKind, parseJson, pathProblem, textOf } from "./fake-files.js";
 
 /** A module's export names, as the game's bindings make them (one namespace's members, its nested namespaces, and for
  *  "longshot" the error classes): null when the API has no such module, or it is reserved. */
@@ -90,8 +91,14 @@ export async function linkCheck(modDir, compiler, entryRel, files = null) {
         return c;
     return null;
   };
-  const linker = async (specifier, referencing) => {
+  const linker = async (specifier, referencing, extra) => {
     const from = path.relative(modDir, fileURLToPath(referencing.identifier)).split(path.sep).join("/");
+    let json;
+    try {
+      json = importKind(specifier, extra?.attributes);
+    } catch (err) {
+      throw new Error(`${from}: ${err.message}`);
+    }
     if (specifier === "longshot" || specifier.startsWith("longshot/")) {
       const names = apiExports(specifier);
       if (!names && schema.modules.some((x) => x.name === specifier && x.js)) {
@@ -116,6 +123,22 @@ export async function linkCheck(modDir, compiler, entryRel, files = null) {
     const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));
     if (target.startsWith("../"))
       throw new Error(`${from} imports "${specifier}", outside the mod's folder`);
+    if (json) {   // (a JSON module: the file there and JSON, by the game's rules; its one export is default)
+      const problem = pathProblem(target);
+      let text = problem ? null : files ? files.get(target) ?? null : null;
+      if (!problem && !files)
+        try {
+          text = textOf(fs.readFileSync(path.join(modDir, ...target.split("/"))));
+        } catch {
+          text = undefined;
+        }
+      if (problem || text === undefined || (files && !files.has(target)))
+        throw new Error(`${from} imports "${specifier}", and ${problem ? problem : `the mod has no ${target}`}`);
+      const j = text === null ? { why: "not UTF-8 text" } : parseJson(text);
+      if (j.why)
+        throw new Error(`${from} imports "${specifier}": ${target}: ${j.why}`);
+      return new vm.SyntheticModule(["default"], () => {}, { context, identifier: pathToFileURL(path.join(modDir, ...target.split("/"))).href });
+    }
     const found = resolve(target);
     if (!found)
       throw new Error(`${from} imports "${specifier}", and the mod has no ${target}`

@@ -39,6 +39,7 @@ import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
 import { FakeNative } from "./fake-native.js";
 import { FakeAudio } from "./fake-audio.js";
+import { importKind, jsonModule } from "./fake-files.js";
 import { SourceMaps } from "./source-maps.js";
 import { FakeModStandIn, Together, WORKER_QUEUE_BYTES, dependencies, isOriginPermission, loadOrder, manifestProblems,
   netPermissions } from "./together.js";
@@ -57,7 +58,7 @@ const TOGETHER_RUNTIME = path.join(HERE, "together-runtime.js");
 // longshot/behaviour: the game's own source (modapi/behaviour/runtime.js), copied here
 const BEHAVIOUR_RUNTIME = path.join(HERE, "behaviour-runtime.js");
 // What a worker imports of the API (spec 7.4): no game API
-const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
+const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker", "longshot/files"]);
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
 const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
   "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs", "_mapNow", "_mapWas",
@@ -1480,7 +1481,13 @@ export class FakeGame {
       }
       return modules.get(file);
     };
-    const linker = async (specifier, referencing) => {
+    const loadJson = (file) => {   // (one module a file: every importer gets the same value, as in the game)
+      if (!modules.has("json:" + file))
+        modules.set("json:" + file, jsonModule(this.modDir, file, context));
+      return modules.get("json:" + file);
+    };
+    const linker = async (specifier, referencing, extra) => {
+      const json = importKind(specifier, extra?.attributes);   // (a JSON module: { type: "json" }, lib/fake-files.js)
       const helper = helperSource(specifier);   // (a runtime helper a compiled module imports: `using`'s, as the game's)
       if (helper !== null)
         return new vm.SourceTextModule(helper, { context, identifier: specifier });
@@ -1494,6 +1501,8 @@ export class FakeGame {
           + "packages first");
       const from = path.dirname(fileURLToPath(referencing.identifier));
       const target = path.join(from, specifier);
+      if (json)
+        return loadJson(path.resolve(target));
       return load(inside(this.modDir, resolveSourceImport(target) ?? target));   // (./x.js: x.js, else x.ts, else x.tsx)
     };
     if (this.manifest.content !== undefined) {   // (the content stage: once, before the entry, as the game runs it: a
@@ -3361,14 +3370,20 @@ class FakeWorker {
       }
       return modules.get(file);
     };
-    const linker = async (specifier, referencing) => {
+    const loadJson = (file) => {
+      if (!modules.has("json:" + file))
+        modules.set("json:" + file, jsonModule(this.modDir, file, context));
+      return modules.get("json:" + file);
+    };
+    const linker = async (specifier, referencing, extra) => {
+      const json = importKind(specifier, extra?.attributes);
       const helper = helperSource(specifier);   // (a runtime helper a compiled module imports: `using`'s, as the game's)
       if (helper !== null)
         return new vm.SourceTextModule(helper, { context, identifier: specifier });
       if (specifier === "longshot" || specifier.startsWith("longshot/")) {
         if (!WORKER_MODULES.has(specifier))
-          throw new Error(`import "${specifier}" in a worker: a worker imports only "longshot", "longshot/log" and `
-            + "\"longshot/worker\" (it has no game API; spec 7.4)");
+          throw new Error(`import "${specifier}" in a worker: a worker imports only "longshot", "longshot/log", `
+            + "\"longshot/worker\" and \"longshot/files\" (it has no game API; spec 7.4)");
         let obj = realm.modules[specifier];
         if (specifier === "longshot/worker") {
           if (!together) {
@@ -3386,8 +3401,10 @@ class FakeWorker {
         }, { context, identifier: `longshot:${specifier}` });
       }
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
-        throw new Error(`import "${specifier}" in a worker: a worker imports the API's three modules and its mod's own files`);
+        throw new Error(`import "${specifier}" in a worker: a worker imports the API's four modules and its mod's own files`);
       const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
+      if (json)
+        return loadJson(path.resolve(target));
       return load(inside(this.modDir, resolveSourceImport(target) ?? target));
     };
     const file = path.join(this.modDir, this.record.path);
@@ -3456,8 +3473,11 @@ class FakeWorker {
             { permission: f.permission });
         if (f.feature && !this.hasFeature(f.feature))
           throw new ApiError("NotAvailableError", `${what}: this game build has no "${f.feature}"`, { feature: f.feature });
-        if (op === "call")
+        if (op === "call") {
           value = services[a](this, ...JSON.parse(b)) ?? null;
+          if (f.returns?.kind === "bytes")   // (a fresh copy, which the prelude makes a frozen ArrayBuffer of the worker's)
+            value = { $bytes: Array.from(value) };
+        }
       } else if (op === "enterEvent") {
         throw new ApiError("ContextError", `${memberName(a, ".on()")} cannot be called from a worker (it has no game events)`);
       } else if (op === "frame") {

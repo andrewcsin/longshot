@@ -937,3 +937,23 @@ char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len
 /* 1 when rel (as modrt_read_file takes it) is a file in root: a cheap look, for an import's resolution; the read says
    the rest */
 int modrt_file_is(const char *root, const char *rel);
+
+/* ---- longshot/files and JSON modules: a mod's own files by the API's path rules (host/modapi/files.c) ---- */
+
+#define MODRT_FILES_MAX ((size_t)4 << 20)        /* one file read (text, bytes, json and a JSON module), at most */
+#define MODRT_FILES_PENDING ((size_t)16 << 20)   /* the bytes of one mod's reads waiting or being read at once */
+#define MODRT_FILES_LIST 4096                    /* the files list() gives, at most */
+#define MODRT_FILES_DEPTH 255                    /* arrays and objects a JSON file nests, at most */
+/* path (len bytes) as a path of the mod's files into out (cap bytes): relative, '/' between, UTF-8, no empty, "." or ".."
+   part, no '\\' or ':' (a drive, a stream), no part that starts with '.' or is node_modules (folder: "" is the mod's own
+   folder). 1, or 0 with why */
+int modrt_files_path(const char *path, size_t len, int folder, char *out, size_t cap, char *why, size_t why_cap);
+/* The file rel (modrt_files_path's) of root read whole, at most max bytes, NUL-terminated (malloc'd): never through a link,
+   its name's case as on disk. NULL with *status LSAPI_E_NOT_FOUND (no such file), LSAPI_E_LIMIT (over max) or
+   LSAPI_E_HOST (out of memory, unreadable), and why. Any thread */
+char *modrt_files_load(const char *root, const char *rel, size_t max, size_t *len, int *status, char *why, size_t why_cap);
+/* The one JSON value of text (RFC 8259; white space around it, nothing else; no byte order mark), at most
+   MODRT_FILES_DEPTH deep: 1 with its bytes at *at, *n, or 0 with why. Any thread */
+int modrt_files_json(const char *text, size_t len, size_t *at, size_t *n, char *why, size_t why_cap);
+/* 1 when no read of longshot/files waits or runs (tests/modrt_test.c fileswait) */
+int modrt_files_idle(void);

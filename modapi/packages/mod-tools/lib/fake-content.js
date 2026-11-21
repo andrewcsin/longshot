@@ -16,10 +16,11 @@ import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
 import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
+import { importKind, jsonModule } from "./fake-files.js";
 
 // (content.change's file: a map's file of placements, as the host's reader names it)
 const CHANGE_FILE = /^Banc\/[A-Za-z0-9_]{1,63}\/[A-Za-z0-9_]{1,63}_(Dynamic|Static)\.bcett\.byml\.zs$/;
-export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content", "longshot/settings"]);
+export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content", "longshot/settings", "longshot/files"]);
 const ID_MAX = 24;
 const NAME_MAX = 64;
 const DECLS_MAX = 1024;
@@ -850,11 +851,18 @@ export class FakeContentStage {
       }
       return modules.get(file);
     };
-    const linker = async (specifier, referencing) => {
+    const loadJson = (file) => {   // (a JSON module: lib/fake-files.js, as host/modapi/runtime.c)
+      if (!modules.has("json:" + file))
+        modules.set("json:" + file, jsonModule(this.modDir, file, context));
+      return modules.get("json:" + file);
+    };
+    const linker = async (specifier, referencing, extra) => {
+      const json = importKind(specifier, extra?.attributes);
       if (specifier === "longshot" || specifier.startsWith("longshot/")) {
         if (!CONTENT_MODULES.has(specifier))
           throw new Error(`import "${specifier}" in the content module: it runs before the game, with no game API; it `
-            + "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\" and its mod's own files (spec 6.2)");
+            + "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\", \"longshot/files\" and its mod's "
+            + "own files (spec 6.2)");
         const obj = realm.modules[specifier];
         const names = Object.keys(obj);
         return new vm.SyntheticModule([...names, "default"], function init() {
@@ -864,8 +872,10 @@ export class FakeContentStage {
         }, { context, identifier: `longshot:${specifier}` });
       }
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
-        throw new Error(`import "${specifier}" in the content module: it imports the API's three modules and its mod's own files`);
+        throw new Error(`import "${specifier}" in the content module: it imports the API's modules and its mod's own files`);
       const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
+      if (json)
+        return loadJson(path.resolve(target));
       return load(inside(this.modDir, resolveSourceImport(target) ?? target));
     };
     const contentFile = path.join(this.modDir, this.manifest.content);
@@ -912,6 +922,10 @@ export class FakeContentStage {
             }
           } else if (a === "settings.get") {   // (the mod's settings as the game has them: read only, the schema's contexts)
             value = services[a](this.owner, ...args);
+          } else if (a.startsWith("files.")) {   // (the mod's own files, read at the call: lib/fake-files.js)
+            value = services[a](this.owner, ...args);
+            if (f.returns?.kind === "bytes")
+              value = { $bytes: Array.from(value) };
           } else {   // (has() and log: the game's own fakes, the lines in the mod's log under "content")
             value = services[a]({ hasFeature: (n) => this.owner.hasFeature(n),
               _log: (level, parts) => this.owner._log(level, parts, "content") }, ...args);

@@ -311,12 +311,14 @@ static void refuse_import(JSContext *cx, const char *base, const char *name, JSV
 
 /* What a worker may import of the API (spec 7.4): no game, only the version and errors, the log and its messages */
 static int worker_module(const char *name) {
-    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/worker");
+    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/worker")
+        || !strcmp(name, "longshot/files");   /* (the mod's own files, read at the call: files.c) */
 }
 /* What the content module may (spec 6.2): no game, no frames, the version and errors, the log and longshot/content */
 static int content_module(const char *name) {
     return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/content")
-        || !strcmp(name, "longshot/settings");   /* (its get only: the schema's contexts refuse the rest) */
+        || !strcmp(name, "longshot/settings")    /* (its get only: the schema's contexts refuse the rest) */
+        || !strcmp(name, "longshot/files");      /* (the mod's own files, read at the call: files.c) */
 }
 
 static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
@@ -331,12 +333,13 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
     if (!strcmp(name, "longshot") || !strncmp(name, "longshot/", 9)) {
         if (m->api.where == LSAPI_CONTEXT_WORKER && !worker_module(name)) {
             JS_ThrowReferenceError(cx, "import \"%s\" in a worker: a worker has no game API; it imports \"longshot\", "
-                                   "\"longshot/log\", \"longshot/worker\" and its mod's own files (spec 7.4)", name);
+                                   "\"longshot/log\", \"longshot/worker\", \"longshot/files\" and its mod's own files (spec 7.4)", name);
             return NULL;
         }
         if (m->api.where == LSAPI_CONTEXT_CONTENT && !content_module(name)) {
             JS_ThrowReferenceError(cx, "import \"%s\" in the content module: it runs before the game, with no game API; it "
-                                   "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\" and its mod's own files "
+                                   "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\", \"longshot/files\" and its "
+                                   "mod's own files "
                                    "(spec 6.2)", name);
             return NULL;
         }
@@ -427,7 +430,8 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
     const size_t nl = strlen(name);
     const int ts = modrt_ts_is(name);
     if (!ts && (nl < 4 || (strcmp(name + nl - 3, ".js") && (nl < 5 || strcmp(name + nl - 4, ".mjs")))))
-        return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js, .mjs, .ts, .tsx or .mts file", name + 1);
+        return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js, .mjs, .ts, .tsx or .mts file (or a .json "
+                                   "one, imported with { type: \"json\" })", name + 1);
     /* (a test runner's entry is made by testing.c, never read: no file of the mod's can stand in for it) */
     char *src = NULL;
     if (m->tests_entry && !strcmp(name, "/longshot-tests-entry.js")) {
@@ -467,7 +471,97 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
     return v;
 }
 
-static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
+/* ---- JSON modules: `import t from "./t.json" with { type: "json" }`, its default export the file's value ---- */
+
+static int json_module_init(JSContext *cx, JSModuleDef *def) {
+    return JS_SetModuleExport(cx, def, "default", JS_GetModulePrivateValue(cx, def));
+}
+
+/* The JSON file of the mod's (name: "/<path>"), by longshot/files' rules (files.c: never through a link, no '.' name, at
+   most MODRT_FILES_MAX, RFC 8259): a module whose default export is its value, parsed now (a fresh value, as JSON.parse
+   makes it; each importer of the module gets the same one). NULL with the exception thrown */
+static JSModuleDef *json_module(JSContext *cx, ModRt *m, const char *name) {
+    char rel[512], why[400];
+    size_t len = 0, at = 0, n = 0;
+    int status = LSAPI_E_HOST;
+    if (!modrt_files_path(name + 1, strlen(name + 1), 0, rel, sizeof rel, why, sizeof why)) {
+        JS_ThrowReferenceError(cx, "import \"%s\": %s", name + 1, why);
+        return NULL;
+    }
+    char *text = m->root ? modrt_files_load(m->root, rel, MODRT_FILES_MAX, &len, &status, why, sizeof why) : NULL;
+    if (!text) {
+        JS_ThrowReferenceError(cx, "import \"%s\": %s", name + 1, m->root ? why : "the mod has no folder");
+        return NULL;
+    }
+    if (!modrt_utf8(text, len) || !modrt_files_json(text, len, &at, &n, why, sizeof why)) {
+        if (!modrt_utf8(text, len)) snprintf(why, sizeof why, "not UTF-8 text");
+        free(text);
+        JS_ThrowSyntaxError(cx, "%s: %s", name + 1, why);
+        return NULL;
+    }
+    text[at + n] = 0;   /* (JS_ParseJSON reads up to a NUL: only white space followed) */
+    JSValue v = JS_ParseJSON(cx, text + at, n, name + 1);
+    free(text);
+    if (JS_IsException(v)) return NULL;
+    JSModuleDef *def = JS_NewCModule(cx, name, json_module_init);
+    if (!def || JS_AddModuleExport(cx, def, "default") < 0) {
+        JS_FreeValue(cx, v);
+        return NULL;
+    }
+    JS_SetModulePrivateValue(cx, def, v);
+    return def;
+}
+
+/* An import's `with { type: "..." }`: 1 with *json set (type "json"), or 0 with a SyntaxError thrown for any other
+   attribute (spec 7.2: JSON is the one kind of module besides JavaScript and TypeScript) */
+static int import_type(JSContext *cx, const char *name, JSValueConst attributes, int *json) {
+    *json = 0;
+    if (!JS_IsObject(attributes)) return 1;
+    JSPropertyEnum *props = NULL;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(cx, &props, &count, attributes, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return 0;
+    int ok = 1;
+    for (uint32_t i = 0; ok && i < count; i++) {
+        const char *key = JS_AtomToCString(cx, props[i].atom);
+        JSValue val = key && !strcmp(key, "type") ? JS_GetProperty(cx, attributes, props[i].atom) : JS_UNDEFINED;
+        const char *type = JS_IsString(val) ? JS_ToCString(cx, val) : NULL;
+        if (type && !strcmp(type, "json")) *json = 1;
+        else {
+            JS_ThrowSyntaxError(cx, "import \"%s\" with { %s%s%s%s }: the game's imports take only { type: \"json\" }",
+                                name[0] == '/' ? name + 1 : name, key ? key : "?", type ? ": \"" : "", type ? type : "",
+                                type ? "\"" : "");
+            ok = 0;
+        }
+        JS_FreeCString(cx, type);
+        JS_FreeValue(cx, val);
+        JS_FreeCString(cx, key);
+    }
+    JS_FreePropertyEnum(cx, props, count);
+    return ok;
+}
+
+static JSModuleDef *module_load_js(JSContext *cx, const char *name, void *opaque);
+
+static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque, JSValueConst attributes) {
+    int json = 0;
+    if (!import_type(cx, name, attributes, &json)) return NULL;
+    const size_t nl = strlen(name);
+    const int dot_json = name[0] == '/' && nl > 5 && !strcmp(name + nl - 5, ".json");
+    if (json && !dot_json) {
+        JS_ThrowSyntaxError(cx, "import \"%s\" with { type: \"json\" }: a JSON module is a .json file of the mod's",
+                            name[0] == '/' ? name + 1 : name);
+        return NULL;
+    }
+    if (dot_json && !json) {
+        JS_ThrowSyntaxError(cx, "import \"%s\": a JSON file is imported with { type: \"json\" } (import t from "
+                            "\"./%s\" with { type: \"json\" })", name + 1, strrchr(name, '/') + 1);
+        return NULL;
+    }
+    if (json) return json_module(cx, (ModRt *)opaque, name);
+    return module_load_js(cx, name, opaque);
+}
+
+static JSModuleDef *module_load_js(JSContext *cx, const char *name, void *opaque) {
     if (!strncmp(name, "mod:", 4)) return modtogether_module(cx, (ModRt *)opaque, name);   /* (another mod's exports) */
     if (!strcmp(name, "longshot/testing")) return modrt_tests_module(cx, (ModRt *)opaque);   /* (a runner's: testing.c) */
     size_t hl;
@@ -537,7 +631,7 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
     JS_UpdateStackTop(m->rt);
     JS_SetInterruptHandler(m->rt, on_interrupt, m);
     JS_SetHostPromiseRejectionTracker(m->rt, on_rejection, m);
-    JS_SetModuleLoaderFunc(m->rt, module_normalize, module_load, m);
+    JS_SetModuleLoaderFunc2(m->rt, module_normalize, module_load, NULL, m);   /* (with its import attributes: JSON) */
     JS_SetDynamicImportFunc(m->rt, refuse_import, m);
     JS_SetCanBlock(m->rt, false);
     /* The intrinsics of JS_NewContext but `performance`, atob/btoa and DOMException: the language and nothing of a host.

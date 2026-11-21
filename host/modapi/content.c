@@ -5,8 +5,9 @@
    serves through the RomFS layers as the mod's (host/romfs_merge.c builds the new packs). Cached by content in the game
    folder's modcache/content/:
 
-     plans/<key>.json  the declarations (plan.json), by the content hash of the mod's script files and mod.json: a start
-                       with the same files runs no script
+     plans/<key>.json  the declarations (plan.json), by the content hash of the mod's script files and mod.json, and its
+                       other files' paths, sizes and times of writing (its data, which a JSON module or longshot/files
+                       reads): a start with the same files runs no script
      <key>/            the outputs, by the plan, the game's files they name and the mod's asset files (size, last write):
                        a start with the same ones writes nothing
 
@@ -174,8 +175,9 @@ static void remove_tree(const char *dir, int depth) {
 }
 
 /* the mod's script files (.js, .mjs, and the TypeScript the game compiles: .ts, .tsx, .mts) and mod.json, by their paths in
-   its folder, sorted: the plan's key */
-typedef struct { char **v; int n; } Names;
+   its folder, sorted: the plan's key; and every other file of it by its path, size and time of writing (others, a sum in
+   any order): the data its content module may read (a JSON module, longshot/files), so a changed one runs it again */
+typedef struct { char **v; int n; uint64_t others; } Names;
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static void walk(const char *root, const char *rel, int depth, Names *out) {
     char pat[1100];
@@ -194,8 +196,12 @@ static void walk(const char *root, const char *rel, int depth, Names *out) {
             continue;
         }
         const size_t n = strlen(sub);
-        if ((n > 3 && !strcmp(sub + n - 3, ".js")) || (n > 4 && !strcmp(sub + n - 4, ".mjs")) || modrt_ts_is(sub) ||
-            !strcmp(sub, "mod.json")) {
+        if (!((n > 3 && !strcmp(sub + n - 3, ".js")) || (n > 4 && !strcmp(sub + n - 4, ".mjs")) || modrt_ts_is(sub) ||
+              !strcmp(sub, "mod.json"))) {
+            const uint64_t size = (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+            const uint64_t at = (uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime;
+            out->others += mix(mix(mix_str(0xcbf29ce484222325ull, sub), &size, sizeof size), &at, sizeof at);
+        } else {
             char **g = (char **)realloc(out->v, sizeof *g * (size_t)(out->n + 1));
             if (!g) continue;
             out->v = g;
@@ -219,8 +225,9 @@ static uint64_t plan_key(const char *id, const char *root, const ModManifest *ma
         h = modrt_setting_value(id, man->settings[i].id, &v) > 0 && v ? mix_str(h, v) : mix_str(h, "(none)");
         free(v);
     }
-    Names names = {NULL, 0};
+    Names names = {NULL, 0, 0};
     walk(root, "", 0, &names);
+    h = mix(h, &names.others, sizeof names.others);
     if (names.n) qsort(names.v, (size_t)names.n, sizeof *names.v, name_cmp);
     for (int i = 0; i < names.n; i++) {
         size_t n = 0;

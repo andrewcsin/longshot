@@ -11,6 +11,7 @@
 
 import { valueProblem } from "./settings.js";
 import { memoryRead, memoryWrite, romfsRead, romfsSize } from "./fake-unsafe.js";
+import * as fakeFiles from "./fake-files.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -310,6 +311,17 @@ export const services = {
   "voice.setPan": (game, id, pan) => game.audio._set(id, "pan", pan, -1, 1),
   "voice.setPitch": (game, id, pitch) => game.audio._set(id, "pitch", pitch, 0.25, 4),
   "voice.moveTo": (game, id, position) => game.audio._moveTo(id, position),
+
+  // the mod's own files (lib/fake-files.js, as host/modapi/files.c): the reads of its script settle at the next frame; a
+  // worker's and the content module's sync ones read at the call (game: the mod's FakeGame, or its worker)
+  "files.text": (game, p, promise) => fakeFiles.readAsync(game, "text", p, promise),
+  "files.bytes": (game, p, promise) => fakeFiles.readAsync(game, "bytes", p, promise),
+  "files.json": (game, p, promise) => fakeFiles.readAsync(game, "json", p, promise),
+  "files.textSync": (game, p) => fakeFiles.readSync(game, "text", p),
+  "files.bytesSync": (game, p) => fakeFiles.readSync(game, "bytes", p),
+  "files.list": (game, folder) => fakeFiles.list(game, folder),
+  "files.exists": (game, p) => fakeFiles.exists(game, p),
+  "files.size": (game, p) => fakeFiles.size(game, p),
 
   // actors (host/modapi/actors.c over the actors a test placed: game.setActor)
   // the unsafe tier (lib/fake-unsafe.js, as host/modapi/memory.c and hooks.c)

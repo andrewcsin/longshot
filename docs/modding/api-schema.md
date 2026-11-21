@@ -188,13 +188,15 @@ linking: the resolver keeps it off from its manifest's `api` (reason `api`).
 **Lua** (after 1.0, spec 7.1) gets the same modules as tables: `require("longshot.game")` returns the table whose
 members are the module's exports, the same objects `import game from "longshot/game"` gives JavaScript.
 
-**Workers** (spec 7.4, [workers.md](workers.md)) import only `"longshot"`, `"longshot/log"`, `"longshot/worker"` and
-their mod's own files (`host/modapi/runtime.c`'s module normalizer); their context is `worker`, so the thunks refuse every
-function whose `contexts` does not name it.
+**Workers** (spec 7.4, [workers.md](workers.md)) import only `"longshot"`, `"longshot/log"`, `"longshot/worker"`,
+`"longshot/files"` and their mod's own files (`host/modapi/runtime.c`'s module normalizer); their context is `worker`, so
+the thunks refuse every function whose `contexts` does not name it.
 
 **The content module** (spec 6.2, [content.md](content.md)) imports only `"longshot"`, `"longshot/log"`,
-`"longshot/content"` and its mod's own files; its context is `content`, the only one `longshot/content`'s functions name
-(and `longshot/content` is refused in the other two). Its namespace's `ts_types` (a string of TypeScript in its
+`"longshot/content"`, `"longshot/settings"` (its `get`), `"longshot/files"` and its mod's own files; its context is
+`content`, the only one `longshot/content`'s functions name (and `longshot/content` is refused in the other two). Besides
+`longshot` and `log`, only `files` (the mod's own files, read-only) and `settings.get` may name the `worker` or `content`
+context: the generator refuses any other function that does. Its namespace's `ts_types` (a string of TypeScript in its
 `[namespace]`) declares the shapes its `value` arguments take, beside the module's members in `longshot.d.ts`.
 
 **Another mod's exports** are imported as `"mod:<owner>/<name>"` (spec 9.8): not a module of the schema but the callee's
@@ -304,7 +306,9 @@ scope = "mod"                      # fired to one mod by the host (lsapi_fire_se
   later, from any thread, with the typed `lsapi_resolve_<fn>(promise, value)` (or `lsapi_host_settle` to reject). The
   settlements are queued and delivered at the next serial point of the acquire phase (`modrt_promises_settle`, before
   `frame`), each one's continuations run there under the mod's budget: a mod's code after an `await` runs at a serial
-  point, on the main thread, as the rest of it does. A mod that stops leaves its Promises pending.
+  point, on the main thread, as the rest of it does. A mod that stops leaves its Promises pending. A Promise settles with
+  a `bool`, `int`, `number`, `string`, enum, `value` or `bytes` (`files.bytes`: copied when settled, a frozen
+  `ArrayBuffer` of the mod's at its frame).
 - **`ts`** writes a function's TypeScript signature by hand (generics over a mod's own types: `ModSettings`); a
   param's `ts` its type. The C side and the checks keep the schema's types.
 - **`scope = "mod"`** on an event: the host fires it to one mod (`lsapi_fire_<event>(ctx, &payload)` through
@@ -375,7 +379,7 @@ value model's (the spec's 7.1):
 | `int` | a whole number within ±2^53 (every language holds it exactly) | `int64_t` | `number` |
 | `number` | a finite double: NaN and the infinities are refused, `-0` may read back as `0` | `double` | `number` |
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
-| `bytes` | a byte buffer, at most 4 MiB (`LSAPI_BYTES_MAX`): a parameter takes a `Uint8Array` or an `ArrayBuffer`, copied by the adapter; a result is a fresh frozen `ArrayBuffer` (`longshot/memory`, `longshot/romfs`), the service's own storage valid until its next call. Neither variadic, optional, async nor cached | `lsapi_bytes` | `Uint8Array \| ArrayBuffer` in, `ArrayBuffer` out |
+| `bytes` | a byte buffer, at most 4 MiB (`LSAPI_BYTES_MAX`): a parameter takes a `Uint8Array` or an `ArrayBuffer`, copied by the adapter; a result is a fresh frozen `ArrayBuffer` (`longshot/memory`, `longshot/romfs`, `longshot/files`), the service's own storage valid until its next call (an async one's copied when it settles). Neither variadic, optional nor cached | `lsapi_bytes` | `Uint8Array \| ArrayBuffer` in, `ArrayBuffer` out |
 | `value` | as log's variadic parts: anything, shown as text. Anywhere else, a structured value: JSON's data within `api.toml`'s `[value]` limits (depth, bytes), crossing as checked JSON text (`LSAPI_V_JSON`) | `lsapi_value` (parts); `lsapi_json` | `unknown` (parts); `Value` |
 | `feature` | a feature's name (has()'s parameter): any text at run time, `LSAPI_FEATURE_NONE` for a name this version does not have (has() says false); the types name the closed list | `lsapi_feature` | `Feature` |
 | a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
@@ -750,9 +754,10 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
 | 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's when the game is confined ([broker-net.md](../dev/reference/broker-net.md)) |
 | 9.4.1 | `ipc` (`longshot/ipc`: JavaScript) | `ipc` | | **In** for system mods ([ipc.md](ipc.md)): a local endpoint the manifest's `ipc` declares, opened by the same engine; only an endpoint a system mod of this build declares (`modrt_system_ipc`) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
-| 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
+| 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log`, `longshot/worker` and `longshot/files` |
 | 7.6 | `lifecycle` (`stopping`) | none | | **In** ([lifecycle.md](lifecycle.md)): the Mods tab's switch while the game runs |
 | 9 | `audio` | `audio` | M7 | **In** ([audio.md](audio.md)): `Sound`, a mod's resource; `Voice`, a handle that ends rather than being released (its methods answer `false`, as a game object's); `playAt`/`playOn` as module methods, since a handle's own method makes no handle yet and an options record holds no handle or `Vec3`; setters (`setVolume`) rather than properties |
+| | `files` (`longshot/files`), JSON modules | none | | **In** ([data-files.md](data-files.md)): the mod's own files, read-only: `text`, `bytes` and `json` async in the mod's script (`bytes` an async `bytes` result), `textSync` and `bytesSync` in a worker and the content module, `list`, `exists` and `size` in all three; `NotFoundError`. A JSON file imported with `with { type: "json" }` (the runtime's loader takes import attributes) |
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer **in** (`gfx.world`, under its own `gfx.world`: [world.md](world.md)); models later |
 | 9 | `world` (`ray`) | `state.read` | | Its export is there; no build answers it yet (`has("world.ray")` is false), as `modapi/schema/world.toml` says |

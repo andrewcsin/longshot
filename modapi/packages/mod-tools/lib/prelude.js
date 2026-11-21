@@ -955,6 +955,8 @@
       promises.delete(p.id);
       if (p.error)
         waiting.reject(makeError(p.error.name, p.error.message, p.error.fields));
+      else if (p.bytes)   // (files.bytes: a frozen ArrayBuffer of the mod's, as a bytes result is)
+        waiting.resolve(Object.freeze(new Uint8Array(p.bytes).buffer));
       else
         waiting.resolve(p.value);
       return "[]";

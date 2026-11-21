@@ -1673,6 +1673,8 @@ void lsapi_host_settle(lsapi_promise promise, int status, const lsapi_value *val
     if (status != LSAPI_OK) text = message ? message : "", len = strlen(text);
     else if (value && (value->kind == LSAPI_V_STRING || value->kind == LSAPI_V_JSON))
         text = value->as.s.ptr ? value->as.s.ptr : "", len = value->as.s.len;
+    else if (value && value->kind == LSAPI_V_BYTES)   /* (files.bytes: copied, as a string's text is) */
+        text = value->as.bytes.ptr ? (const char *)value->as.bytes.ptr : "", len = value->as.bytes.len;
     else if (value) s->b = value->as.b, s->i = value->as.i, s->n = value->as.n;
     if (text && !(s->text = (char *)malloc(len + 1))) {
         free(s);
@@ -1772,6 +1774,9 @@ void modrt_promises_settle(void) {
                 arg = JS_ParseJSON(m->cx, s->text, s->len, "<value>");
             } else if (s->kind == LSAPI_V_STRING) {
                 const lsapi_value v = {s->kind, {.s = {s->text, s->len}}};
+                arg = from_value(m, &v, 0);
+            } else if (s->kind == LSAPI_V_BYTES) {   /* (a frozen ArrayBuffer of the mod's, as a bytes result is) */
+                const lsapi_value v = {s->kind, {.bytes = {(const uint8_t *)s->text, s->len}}};
                 arg = from_value(m, &v, 0);
             } else {
                 lsapi_value v = {s->kind, {0}};

@@ -18,7 +18,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "native", "content", "content.read", "audio",
-              "lifecycle"]
+              "files", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -152,6 +152,12 @@ the mods' changes (`read`)."""
 name = "longshot/audio"
 doc = """The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or \
 placed in the world (at a point, or on an actor) and heard from the camera."""
+
+[[module]]
+name = "longshot/files"
+doc = """The mod's own files, read-only and with no permission: its data beside its scripts (JSON, text, bytes), read \
+off the game's thread, and the files it has (`list`, `exists`, `size`). A JSON file can be imported as a module too: \
+`import table from "./data/table.json" with { type: "json" }`."""
 
 [[module]]
 name = "longshot/mods"
@@ -341,6 +347,12 @@ fields = [
 [[error]]
 name = "LimitError"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
+
+[[error]]
+name = "NotFoundError"
+doc = """The mod has no file of that path (`longshot/files`): none there, a folder where a file was asked for, or one \
+whose name differs in case from the path's (paths are compared as written, on every system). The message names the \
+path."""
 
 [[error]]
 name = "HostError"

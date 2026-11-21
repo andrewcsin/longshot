@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `4e089b078821189d`).
+This guide describes API **0.1** (schema sha256 `4f0bc86da06c7cf8`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -135,6 +135,21 @@ libraries that are plain JavaScript can be bundled into the mod by a tool of you
 bundler). `longshot-mod lint` (and the portal) refuse a package whose scripts come to more than 2 MB together; the
 game reads a module of up to 8 MB.
 
+A JSON file of the mod's is a module too, imported with its attribute: its default export is the file's value.
+
+```ts
+import log from "longshot/log";
+import items from "../data/items.json" with { type: "json" };   // in src/main.ts: the mod's data/items.json
+
+for (const item of items.rewards) log.info(item.name);
+```
+
+The `with { type: "json" }` is needed (without it the import is refused, as in a browser and in Node), the file is
+strict JSON (no comments, no trailing commas) of at most 4 MB, and its path follows the rules of the mod's other
+files: inside its folder, never through a link, no `.` name. Two modules that import the same file get the same value.
+TypeScript types it from the file (`resolveJsonModule`, in the settings below). A file read at run time, or one that is
+not JSON, is [`longshot/files`](data-files.md)'s.
+
 ### How TypeScript runs
 
 The game compiles each `.ts`, `.mts` and `.tsx` module the first time it loads it, with [oxc](https://oxc.rs)'s
@@ -179,6 +194,7 @@ from the same schema as the game's own bindings, it cannot disagree with them. `
     "strict": true,
     "isolatedModules": true,            // each file compiles alone, as the game compiles it
     "verbatimModuleSyntax": true,       // a type-only import says so (import type)
+    "resolveJsonModule": true,          // import t from "./t.json" with { type: "json" }, typed from the file
     "jsx": "react-jsx",                 // a .tsx: longshot/ui's JSX runtime, as the game compiles it
     "jsxImportSource": "longshot/ui",
     "noEmit": true                      // tsc only checks: the game compiles src/
@@ -373,7 +389,7 @@ beside a game in dev mode to try it there, `longshot-mod lint` before you share 
 | `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port)) |
 
 `longshot-mod pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
-and the mod's other files (assets, README, LICENSE, a library's `mod.d.ts`), and leaves out `test/`, `node_modules/`,
+and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`), and leaves out `test/`, `node_modules/`,
 dot files, `package.json` and its lock files, `tsconfig.json`, `longshot-env.d.ts`, and what `longshot-mod add` writes for you (`types/`, `longshot-lock.json`). It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
 and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
 stamps, so the same files make the same package).
@@ -391,7 +407,7 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `ClaimError`, `StaleHandleError`, `ModCallError`, `NetError`, `MemoryError`, `NewerDataError`, `QuotaError`, `WriteRefusedError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `ClaimError`, `StaleHandleError`, `ModCallError`, `NetError`, `MemoryError`, `NewerDataError`, `QuotaError`, `WriteRefusedError`, `LimitError`, `NotFoundError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `pause`, `frame`, `update`, `mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`, `paused`, `textShown`, `flags` | `camera.write`, `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set`, `setPosition`, `setAge` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
@@ -416,6 +432,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/native` | Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. | `call` | `none` | [longshot/native](reference.md#longshotnative) |
 | `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `place`, `change`, `text`, `flag`, `tree`, `read` | `content.add`, `content.read` | [longshot/content](reference.md#longshotcontent) |
 | `longshot/audio` | The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or placed in the world (at a point, or on an actor) and heard from the camera. | `load`, `play`, `playAt`, `playOn` | `audio` | [longshot/audio](reference.md#longshotaudio) |
+| `longshot/files` | The mod's own files, read-only and with no permission: its data beside its scripts (JSON, text, bytes), read off the game's thread, and the files it has (`list`, `exists`, `size`). | `text`, `bytes`, `json`, `textSync`, `bytesSync`, `list`, `exists`, `size` | `none` | [longshot/files](reference.md#longshotfiles) |
 | `longshot/mods` | Other mods (spec 9.8): their exports (`import ... from "mod:owner/name"`, or `load()` for an optional one), their events, registries several mods add to, and claims. | [mods-together.md](mods-together.md) | `mods.inspect`, `mods.control` | [longshot/mods](reference.md#longshotmods) |
 | `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
 | `longshot/ipc` | Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are heard at a serial phase. | [ipc.md](ipc.md) | `ipc` | [longshot/ipc](reference.md#longshotipc) |
@@ -713,7 +730,7 @@ TypeScript catches a typo; at run time `has()` takes any text and says `false` f
 have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
-`actors`, `actors.alive`, `actors.answer`, `actors.attach`, `actors.attached`, `actors.damaged`, `actors.detach`, `actors.died`, `actors.dropped`, `actors.info`, `actors.lifted`, `actors.light`, `actors.list`, `actors.remove`, `actors.removed`, `actors.setLife`, `actors.setPosition`, `actors.setRotation`, `actors.setVelocity`, `actors.setVisible`, `actors.spawn`, `actors.spawned`, `actors.thrown`, `audio`, `audio.load`, `audio.play`, `audio.playAt`, `audio.playOn`, `camera`, `camera.override`, `camera.state`, `camera.state.fov`, `content`, `content.actor`, `content.change`, `content.flag`, `content.item`, `content.model`, `content.place`, `content.read`, `content.read.actorName`, `content.read.component`, `content.read.placements`, `content.read.row`, `content.read.text`, `content.text`, `content.tree`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flagChanged`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.mapLoaded`, `game.mapLoading`, `game.pause`, `game.paused`, `game.saveWriting`, `game.state`, `game.state.timeOfDay`, `game.textShown`, `game.update`, `gfx`, `gfx.effect`, `gfx.world`, `gfx.world.billboard`, `gfx.world.box`, `gfx.world.circle`, `gfx.world.line`, `hooks`, `hooks.listen`, `hooks.setValue`, `hooks.sites`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `ipc`, `ipc.connect`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `items.remove`, `lifecycle`, `lifecycle.stopping`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `memory`, `memory.read`, `memory.regions`, `memory.write`, `mods`, `native`, `native.call`, `net`, `net.connect`, `net.fetch`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.setAge`, `player.setPosition`, `player.state`, `player.state.heartPieces`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.skulltulas`, `player.state.velocity`, `romfs`, `romfs.read`, `romfs.size`, `rules`, `rules.actorLife`, `rules.actorLife.add`, `rules.damageDealt`, `rules.damageDealt.add`, `rules.damageTaken`, `rules.damageTaken.add`, `rules.remove`, `rules.rewards`, `rules.rewards.add`, `rules.skips`, `rules.skips.add`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.flags`, `storage.save.flags.get`, `storage.save.flags.has`, `storage.save.flags.names`, `storage.save.flags.set`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`, `time.gameStarted`, `worker`, `world`, `world.destinations`, `world.ray`, `world.setState`, `world.state`, `world.states`, `world.travel`
+`actors`, `actors.alive`, `actors.answer`, `actors.attach`, `actors.attached`, `actors.damaged`, `actors.detach`, `actors.died`, `actors.dropped`, `actors.info`, `actors.lifted`, `actors.light`, `actors.list`, `actors.remove`, `actors.removed`, `actors.setLife`, `actors.setPosition`, `actors.setRotation`, `actors.setVelocity`, `actors.setVisible`, `actors.spawn`, `actors.spawned`, `actors.thrown`, `audio`, `audio.load`, `audio.play`, `audio.playAt`, `audio.playOn`, `camera`, `camera.override`, `camera.state`, `camera.state.fov`, `content`, `content.actor`, `content.change`, `content.flag`, `content.item`, `content.model`, `content.place`, `content.read`, `content.read.actorName`, `content.read.component`, `content.read.placements`, `content.read.row`, `content.read.text`, `content.text`, `content.tree`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `files`, `files.bytes`, `files.bytesSync`, `files.exists`, `files.json`, `files.list`, `files.size`, `files.text`, `files.textSync`, `game`, `game.after`, `game.flagChanged`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.mapLoaded`, `game.mapLoading`, `game.pause`, `game.paused`, `game.saveWriting`, `game.state`, `game.state.timeOfDay`, `game.textShown`, `game.update`, `gfx`, `gfx.effect`, `gfx.world`, `gfx.world.billboard`, `gfx.world.box`, `gfx.world.circle`, `gfx.world.line`, `hooks`, `hooks.listen`, `hooks.setValue`, `hooks.sites`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `ipc`, `ipc.connect`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `items.remove`, `lifecycle`, `lifecycle.stopping`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `memory`, `memory.read`, `memory.regions`, `memory.write`, `mods`, `native`, `native.call`, `net`, `net.connect`, `net.fetch`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.setAge`, `player.setPosition`, `player.state`, `player.state.heartPieces`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.skulltulas`, `player.state.velocity`, `romfs`, `romfs.read`, `romfs.size`, `rules`, `rules.actorLife`, `rules.actorLife.add`, `rules.damageDealt`, `rules.damageDealt.add`, `rules.damageTaken`, `rules.damageTaken.add`, `rules.remove`, `rules.rewards`, `rules.rewards.add`, `rules.skips`, `rules.skips.add`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.flags`, `storage.save.flags.get`, `storage.save.flags.has`, `storage.save.flags.names`, `storage.save.flags.set`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`, `time.gameStarted`, `worker`, `world`, `world.destinations`, `world.ray`, `world.setState`, `world.state`, `world.states`, `world.travel`
 <!-- /generated:features -->
 
 ```js
@@ -737,7 +754,8 @@ In the game, the script runs in a sandbox with nothing but the language and the 
 gives your script the same environment, so a mod that reaches for more fails in your tests too, but it does not
 enforce it against a mod that tries to escape (see [the warning above](#testing-with-the-fake-game)):
 
-- no files, no network, no `process`, no `require`, no timers of the browser's or Node's kind;
+- no files but its own, read-only ([`longshot/files`](data-files.md), JSON imports), no network but what
+  `longshot/net` allows, no `process`, no `require`, no timers of the browser's or Node's kind;
 - no `eval` or `new Function`, no `SharedArrayBuffer`, `Atomics` or `WebAssembly`;
 - **built-in prototypes are frozen**, and so are the API's modules. Assigning over an inherited property throws: in
   an `Error` subclass, write `name = "MyError";` as a class field (or use `Object.defineProperty`) rather than
@@ -769,6 +787,7 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
 | `WriteRefusedError` | Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the call returns false. The message says why. | `flag`, `reason` |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
+| `NotFoundError` | The mod has no file of that path (`longshot/files`): none there, a folder where a file was asked for, or one whose name differs in case from the path's (paths are compared as written, on every system). The message names the path. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
 <!-- /generated:errors -->
 

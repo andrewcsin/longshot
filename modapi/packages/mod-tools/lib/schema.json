@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "4e089b078821189dc1544812c02d6f03383ef8110fd48afb83a1ac35cd097f3f",
+ "schemaSha256": "4f0bc86da06c7cf8f89a3febb69f83b2f5212e8188f37dde11be33670e623a30",
  "version": "0.1",
  "modules": [
   {
@@ -179,6 +179,13 @@
    "source": null
   },
   {
+   "name": "longshot/files",
+   "namespace": "files",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
    "name": "longshot/mods",
    "namespace": null,
    "reserved": false,
@@ -328,6 +335,11 @@
   },
   {
    "name": "LimitError",
+   "base": false,
+   "fields": []
+  },
+  {
+   "name": "NotFoundError",
    "base": false,
    "fields": []
   },
@@ -787,6 +799,42 @@
   {
    "name": "dev.reloading",
    "kind": "event"
+  },
+  {
+   "name": "files",
+   "kind": "namespace"
+  },
+  {
+   "name": "files.bytes",
+   "kind": "function"
+  },
+  {
+   "name": "files.bytesSync",
+   "kind": "function"
+  },
+  {
+   "name": "files.exists",
+   "kind": "function"
+  },
+  {
+   "name": "files.json",
+   "kind": "function"
+  },
+  {
+   "name": "files.list",
+   "kind": "function"
+  },
+  {
+   "name": "files.size",
+   "kind": "function"
+  },
+  {
+   "name": "files.text",
+   "kind": "function"
+  },
+  {
+   "name": "files.textSync",
+   "kind": "function"
   },
   {
    "name": "game",
@@ -11036,6 +11084,348 @@
      "interface": null,
      "handle": null,
      "method": "Sound",
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "files",
+   "module": "longshot/files",
+   "parent": null,
+   "member": "files",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "text",
+     "path": "files.text",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "files.text",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "bytes",
+     "path": "files.bytes",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "files.bytes",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bytes"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "json",
+     "path": "files.json",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "files.json",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "textSync",
+     "path": "files.textSync",
+     "permission": "none",
+     "contexts": [
+      "worker",
+      "content"
+     ],
+     "feature": "files.textSync",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "bytesSync",
+     "path": "files.bytesSync",
+     "permission": "none",
+     "contexts": [
+      "worker",
+      "content"
+     ],
+     "feature": "files.bytesSync",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bytes"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "list",
+     "path": "files.list",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker",
+      "content"
+     ],
+     "feature": "files.list",
+     "params": [
+      {
+       "name": "folder",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "exists",
+     "path": "files.exists",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker",
+      "content"
+     ],
+     "feature": "files.exists",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "size",
+     "path": "files.size",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker",
+      "content"
+     ],
+     "feature": "files.size",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
      "dispose": false
     }
    ],

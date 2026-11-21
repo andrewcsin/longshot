@@ -96,7 +96,8 @@ CALLBACK = "callback"
 SUBSCRIPTION = "subscription"
 # What an asynchronous function's Promise may settle with (returns.async = true): the service settles it later, from any
 # thread, and the script's continuations run at the next acquire phase, under that callback's budget
-ASYNC_RESULTS = {"bool", "int", "number", "string", "enum", "value"}
+# (bytes: a fresh copy the host settles with, made a frozen ArrayBuffer of the mod's at that frame, as a bytes result is)
+ASYNC_RESULTS = {"bool", "int", "number", "string", "enum", "value", "bytes"}
 # What a list result may hold, with its C list type (lsapi_<x>_list) and the scratch field it lands in
 LIST_ITEMS = {"bool": "bool", "int": "int", "number": "number", "string": "str"}
 # The most bytes a bytes argument or result holds (LSAPI_BYTES_MAX): a 4 MiB part of a RomFS file is the largest result
@@ -517,11 +518,13 @@ def load():
         if ns == "content" and f["contexts"] != ["content"]:   # (the content stage's own: no game, no frames)
             fail(where, "content's functions run in the content context only (spec 6.2)")
         # (an interface's too: its bindings are game data. settings.get alone also in the content module: the mod's own
-        #  values, read only, which its plan is kept by)
+        #  values, read only, which its plan is kept by; files' too: the mod's own files, read only, never the game's)
         if ns == "settings" and f["name"] == "get" and f["contexts"] == ["mod", "content"]:
             pass
+        elif ns == "files":
+            pass
         elif ns not in (ROOT_NS, "log", "content") and f["contexts"] != ["mod"]:
-            fail(where, "only longshot and log are callable from a worker or the content module (spec 7.4, 6.2)")
+            fail(where, "only longshot, log and files are callable from a worker or the content module (spec 7.4, 6.2)")
         params, pseen = [], set()
         for j, p in enumerate(f.get("params", [])):
             pw = "%s param %s" % (where, p.get("name"))
@@ -583,8 +586,8 @@ def load():
             if rt["kind"] == SUBSCRIPTION and (len(callbacks) != 1 or is_async):
                 fail(where, "a function that returns a subscription takes one callback (the subscription ends it), "
                      "and is not async")
-            if rt["kind"] == "bytes" and (is_async or f.get("cache")):
-                fail(where, "a bytes result is a fresh copy at each call: neither async nor cached")
+            if rt["kind"] == "bytes" and f.get("cache"):
+                fail(where, "a bytes result is a fresh copy at each call: never cached")
             if is_async and base_type(rt)["kind"] not in ASYNC_RESULTS:
                 fail(where, "an async function's Promise settles with one of %s" % ", ".join(sorted(ASYNC_RESULTS)))
             listed = rt["kind"] == "list" and (rt["of"]["kind"] in LIST_ITEMS or (
@@ -1908,7 +1911,8 @@ def emit_header(s):
                      "int": "v.kind = LSAPI_V_INT;\n    v.as.i = value;",
                      "number": "v.kind = LSAPI_V_NUMBER;\n    v.as.n = value;",
                      "string": "v.kind = LSAPI_V_STRING;\n    v.as.s = value;",
-                     "value": "v.kind = LSAPI_V_JSON;\n    v.as.s = value;"}.get(k)
+                     "value": "v.kind = LSAPI_V_JSON;\n    v.as.s = value;",
+                     "bytes": "v.kind = LSAPI_V_BYTES;\n    v.as.bytes = value;"}.get(k)
         if k == "enum":
             set_value = ("v.kind = LSAPI_V_STRING;\n    v.as.s.ptr = lsapi_%s_names[value];\n"
                          "    v.as.s.len = strlen(v.as.s.ptr);" % c_ident(t["name"]))

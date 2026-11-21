@@ -1,0 +1,13 @@
+{
+  "id": "local/puffed-cucco",
+  "name": "Puffed Cucco",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "content": "src/content.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["content.add"],
+  "multiplayer": "all",
+  "requires": ["content.actor", "content.place"]
+}

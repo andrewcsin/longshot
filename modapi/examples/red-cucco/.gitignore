@@ -1,0 +1,6 @@
+# node_modules from npm install, and packages from longshot-mod pack. Nothing is built: the game compiles src/ as it
+# loads it.
+node_modules/
+*.lsmod
+# Written by longshot-mod (check, dev and types) from mod.json's "requires".
+longshot-env.d.ts

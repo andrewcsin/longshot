@@ -731,25 +731,6 @@ def main():
     a = p.parse_args()
     vk = a.source / "gpu" / "vk"
     source = (vk / "vk_framegen.cpp").read_text(encoding="utf-8")
-    if "struct FixedClock {" not in source:   # (main: the set put at the render thread's hand-over, as before)
-        source += r'''
-struct FixedClock {
-    int64_t game = 0, lag = 0, at = 0, frame = 0;
-};
-struct ClockPlace {
-    int64_t before = 0, at = 0, lag = -1;
-    bool timed = false;
-};
-ClockPlace fixed_clock(FixedClock& c, int64_t, int64_t now, bool hitch, bool) {
-    ClockPlace p{c.at, now, -1, c.at != 0 && !hitch && now - c.at <= 100000000};
-    if (p.timed) c.frame = c.frame ? (c.frame * 7 + (now - c.at)) / 8 : now - c.at;
-    c.at = now;
-    return p;
-}
-bool pace_feeds(int64_t span, int64_t frame, int64_t, int64_t) {
-    return span * 2 <= frame * 3;
-}
-'''
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     internal = (vk / "vk_internal.h").read_text(encoding="utf-8")

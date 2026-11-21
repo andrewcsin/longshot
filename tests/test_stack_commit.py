@@ -11,6 +11,9 @@ commit limit and fills it:
 - recovers: commit comes back 300 ms after a thread with a reserved 64 MB stack starts growing it: it gets 6.4 MB deep and
   returns (on main it died with 0xc00000fd);
 - never: nothing comes back: after the wait, the out-of-memory line, then 0xc00000fd (the crash report's, as before);
+- both again with 512-byte frames ("small"), whose stack pointer is in the last committed page when the next is refused, as
+  in the game: the handler has under 4 KB to run on, and the stand-in hos_log takes the real one's 4.3 KB, so a handler
+  that logs before it has committed room below the stack dies there with no line;
 - ran-out: a stack that really runs out (1.6 GB deep): 0xc00000fd at once, never tried again forever.
 
 Windows only (Job objects, the stack's guard page); skipped elsewhere.
@@ -43,13 +46,20 @@ def cut(glue):
 
 
 def handlers(glue, code):
-    """the AddVectoredExceptionHandler calls in hos_commit_init whose handler is in the cut code"""
+    """hos_commit_init's lines for the cut code, in its order: the AddVectoredExceptionHandler calls whose handler is in it,
+    and what it sets of the cut code's own statics (stack_spare, the commit held back for a stack that never grew)"""
     init = glue.find("void hos_commit_init(void)")
     body = glue[init:glue.index("\n}", init)] if init >= 0 else ""
-    calls = re.findall(r"AddVectoredExceptionHandler\((\d+), (\w+)\);", body)
-    kept = ["AddVectoredExceptionHandler(%s, %s);" % (first, name) for first, name in calls
-            if re.search(r"static LONG CALLBACK %s\(" % name, code)]
-    if not kept:
+    kept = []
+    for line in body.splitlines():
+        line = line.strip()
+        call = re.fullmatch(r"AddVectoredExceptionHandler\((\d+), (\w+)\);", line)
+        if call and re.search(r"static LONG CALLBACK %s\(" % call.group(2), code):
+            kept.append(line)
+        static = re.fullmatch(r"(\w+) = .*;", line)
+        if static and re.search(r"^static [^;(]*\b%s;" % static.group(1), code, re.M):
+            kept.append(line)
+    if not any(line.startswith("AddVectoredExceptionHandler") for line in kept):
         raise SystemExit("FAIL: hos_commit_init registers no handler from the cut code")
     return kept
 
@@ -76,11 +86,11 @@ def main():
                         str(ROOT / "tests/stack_commit_test.c"), "-o", str(executable), "-luser32"], check=True,
                        creationflags=flags)
 
-        def run(case):
-            result = subprocess.run([str(executable), case], capture_output=True, text=True, encoding="utf-8",
+        def run(case, *more):
+            result = subprocess.run([str(executable), case, *more], capture_output=True, text=True, encoding="utf-8",
                                     errors="replace", timeout=60, creationflags=flags)
             code = result.returncode & 0xFFFFFFFF
-            print("%s: exit %#x\n%s" % (case, code, result.stderr), end="")
+            print("%s: exit %#x\n%s" % (" ".join((case,) + more), code, result.stderr), end="")
             if code == 4:
                 raise SystemExit("SKIP: " + result.stderr.strip())
             return code, result.stderr
@@ -91,9 +101,15 @@ def main():
                              "(0xc00000fd), with commit given back 300 ms later and most of its 64 MB unused")
         if code or "returned 0" not in err:
             raise SystemExit("FAIL: recovers: the thread did not grow its stack and return (exit %#x)" % code)
-        code, err = run("never")
-        if code != STACK_OVERFLOW or OOM_LINE not in err:
-            raise SystemExit("FAIL: never: wanted the out-of-memory line, then 0xc00000fd (exit %#x)" % code)
+        code, err = run("recovers", "small")
+        if code or "returned 0" not in err:
+            raise SystemExit("FAIL: recovers small: with 512-byte frames (under 4 KB of stack left to the handler) the thread "
+                             "did not grow its stack and return (exit %#x)" % code)
+        for more in ((), ("small",)):
+            code, err = run("never", *more)
+            if code != STACK_OVERFLOW or OOM_LINE not in err:
+                raise SystemExit("FAIL: never%s: wanted the out-of-memory line, then 0xc00000fd (exit %#x)"
+                                 % ("".join(" " + m for m in more), code))
         code, err = run("ran-out")
         if code != STACK_OVERFLOW:
             raise SystemExit("FAIL: ran-out: a stack that really ran out did not end with 0xc00000fd (exit %#x)" % code)

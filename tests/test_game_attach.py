@@ -44,9 +44,11 @@ SITES_H = r'''#pragma once
 #include "../hos.h"
 int hos_table_publish(const char *name, const void *table);
 '''
-# (the game's routines the notes name: the attacher must name these, and no others)
+# (the game's routines the notes name: the attacher must name these, and no others. The ModelBind's class is the vtable
+# its constructor f_83b3d8a0 stores, 0x84c81350 (the image's one pointer to it is [0x84ca7960] + 0x10); the notes'
+# 0x84c81388 is 0x38 into that table, which no object holds: a game run found 0x84c81350 at a pot's components +0x18)
 NOTES = {"MODELBIND_SET_FN": "0x808b01e0", "MODELBIND_CLEAR_FN": "0x80980340", "LINK_SET_FN": "0x802dc440",
-         "MODELBIND_VTABLE": "0x84c81388"}
+         "MODELBIND_VTABLE": "0x84c81350"}
 QUERIES = {"actors.answers.isDead": ("f_808541b0", 0x74, ["x0:ptr:node", "w21:u32:answer"], "hos_query_dead_table"),
            "actors.answers.isThrown": ("f_82a6b220", 0x8c, ["x0:ptr:node", "w19:u32:answer"], "hos_query_thrown_table"),
            "actors.answers.isPutAway": ("f_82a6aeb0", 0x40, ["x19:ptr:node", "w1:u32:answer"], "hos_query_put_table")}

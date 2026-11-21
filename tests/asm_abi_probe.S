@@ -144,6 +144,44 @@ LSASM_FUNC lsasm_probe_align2
     LSASM_RET
 LSASM_ENDFUNC lsasm_probe_align2
 
+/* uint64_t lsasm_probe_table(x): table[x & 3], from LSASM_RODATA, reached RIP-relative */
+    LSASM_RODATA
+    .p2align 4
+lsasm_probe_table_data:
+    .quad 0x1111, 0x2222, 0x3333, 0x4444
+LSASM_FUNC lsasm_probe_table
+    LSASM_ARGS
+    LSASM_END_PROLOGUE
+    and edi, 3
+    lea rax, [rip + lsasm_probe_table_data]
+    mov rax, [rax + rdi * 8]
+    LSASM_RET
+LSASM_ENDFUNC lsasm_probe_table
+
+#ifndef _WIN32
+/* uint64_t lsasm_probe_unwind(x) (Linux): the frame of a kernel with scratch and padding, the callee-saved registers it
+   pushed clobbered, then a call to the fixture's lsasm_unwind_check, which unwinds from there through the DWARF CFI: as a
+   profiler or a debugger stopping a kernel in its body does. Its answer is the result. (A kernel calls nothing: the probe
+   calls out only to be stopped mid-body. rsp is 16-byte aligned for the call: two pushes, the padding, 48 of scratch) */
+LSASM_FUNC lsasm_probe_unwind
+    LSASM_ARGS
+    LSASM_PUSH rbx
+    LSASM_PUSH r12
+    LSASM_ALLOC 40
+    LSASM_END_PROLOGUE
+    mov qword ptr [rsp], -1
+    mov rbx, -1
+    mov r12, -1
+    call lsasm_unwind_check
+    .globl lsasm_probe_unwind_ret
+lsasm_probe_unwind_ret:
+    LSASM_FREE 40
+    LSASM_POP r12
+    LSASM_POP rbx
+    LSASM_RET
+LSASM_ENDFUNC lsasm_probe_unwind
+#endif
+
 /* uint64_t lsasm_probe_harness(uint64_t (*fn)(uint64_t), uint64_t arg, uint64_t* result): fn(arg) into *result, called
    with every callee-saved register of the convention set to its own value; returns a bit for each that came back changed
    (bit order: rbx, rbp, r12, r13, r14, r15, rsi, rdi, xmm6-xmm15). Not a kernel: its own frame, no unwind data. */
@@ -194,6 +232,8 @@ lsasm_probe_harness:
     .endr
 #endif
     call rax
+    .globl lsasm_probe_harness_ret   /* (where fn returns to: tests/test_asm_abi.py's Linux unwind checks it) */
+lsasm_probe_harness_ret:
 #ifdef LSASM_WIN64
     mov r8, [rsp + 32]
 #else

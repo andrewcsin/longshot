@@ -43,6 +43,9 @@ bool temporal_full_scale();
 /// `camera` (its size): the camera of the frame, when that buffer holds one
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size);
+/// (RX_VK_PROF_FINE=1; fine_report, every 120 frames) logs the scene draws at the camera's test since the last call, a frame:
+/// those RX_VK_CHAIN_LOCKLESS's test returned without the chain's lock, and those that went on to it
+void temporal_scene_draw_report(double frames);
 /// Whether a target of width x height can be the scene the gameplay upscale takes (1 to 3 times smaller than its output, as
 /// last seen; dlss_checks.h scene_size_fits): the camera, the actor motion and RX_VK_DLSS_TRACE take only those
 bool temporal_scene_size(uint32_t width, uint32_t height);

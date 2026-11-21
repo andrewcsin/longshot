@@ -361,6 +361,14 @@ void cam_drop(State& s) {
     s.cam.valid = false;
     cam_tell(s);
 }
+/// (RX_VK_PROF_FINE=1, the frame log's "a frame (fine)" lines) the scene draws that reached the camera's test, by the way they
+/// went: returned by RX_VK_CHAIN_LOCKLESS's test without the chain's lock, or on to the lock. Relaxed: counts alone, read
+/// every 120 frames by temporal_scene_draw_report. Off, never touched
+std::atomic<int64_t> scene_draws_lockless{0}, scene_draws_locked{0};
+bool scene_draw_counts_on() {
+    static const bool on = env_on("RX_VK_PROF_FINE");
+    return on;
+}
 
 /// The gameplay upscale's output size, as it is seen: the scene sizes the upscaler can take (temporal_scene_size). Until the
 /// first one, none: that frame keeps the game's upscale
@@ -989,11 +997,14 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // lock below says, here without it (chain_lockless, above). The two loads are of one camera as replay_mu holds every
     // writer off (cam_tell)
     if (chain_lockless() && s.cam_frame.load(std::memory_order_acquire) == texture_frame_no() &&
-        (uint64_t)width * height <= s.cam_area.load(std::memory_order_acquire))
+        (uint64_t)width * height <= s.cam_area.load(std::memory_order_acquire)) {
+        if (scene_draw_counts_on()) scene_draws_lockless.fetch_add(1, std::memory_order_relaxed);
         return;
+    }
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
     if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
+    if (scene_draw_counts_on()) scene_draws_locked.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
     if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
@@ -1028,6 +1039,16 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     s.pre_scene_frame.store(pre ? now : 0, std::memory_order_relaxed);
     s.pre_scene.store(pre ? color0 : nullptr, std::memory_order_relaxed);
     cam_tell(s);
+}
+
+void temporal_scene_draw_report(double frames) {
+    if (!scene_draw_counts_on()) return;
+    static int64_t last_lockless, last_locked;   // (the caller's thread alone, every 120 frames)
+    const int64_t a = scene_draws_lockless.load(std::memory_order_relaxed), b = scene_draws_locked.load(std::memory_order_relaxed);
+    logf("vk: a frame (fine): scene draws at the camera's test: %.1f returned without the chain's lock (RX_VK_CHAIN_LOCKLESS), "
+         "%.1f went on to the lock", (a - last_lockless) / frames, (b - last_locked) / frames);
+    last_lockless = a;
+    last_locked = b;
 }
 
 bool temporal_scene_size(uint32_t width, uint32_t height) {

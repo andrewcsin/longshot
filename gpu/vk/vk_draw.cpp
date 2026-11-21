@@ -207,6 +207,7 @@ void fine_report(double frames) {
     }
     logf("%s", line);
     for (int i = 0; i < FC_COUNT; i++) last_n[i] = fine_n[i];
+    temporal_scene_draw_report(frames);   // (the scene draws at the camera's test, by the way they went: vk_temporal.cpp)
 }
 
 /// 32 lanes, where the stage can be held to it (workgroup_x: a compute stage's width, which full subgroups must divide)

@@ -607,7 +607,7 @@ SW(RX_VK_PROBE_MIN, diag, int, "384 pixels", "Sets the smallest image width RX_V
 SW(RX_VK_PROBE_UBO, diag, string, "unset: no uniform buffers probed at speed", "With RX_VK_PROBE=2, probes the uniform buffers of programs matching the key prefixes.")
 SW(RX_VK_PROBE_UBO_HEX, diag, bool, "off", "Adds the probed uniform buffers' words in hex to the probe output.")
 SW(RX_VK_PROF_ALL, diag, bool, "off: one draw in eight is timed", "Times every profiling scope instead of sampling, making the phase breakdown exact.")
-SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases.")
+SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases; also counts the scene draws at the temporal camera's test, a frame, by the way they went (`vk: a frame (fine): scene draws at the camera's test: <n> returned without the chain's lock (RX_VK_CHAIN_LOCKLESS), <n> went on to the lock`).")
 SW(RX_VK_PROGRAM_CACHE_ZSTD, attempt, bool, "off", "Stores program cache records zstd-compressed in a separate file (longshot_programs.zst.bin).")
 SW(RX_VK_PROTECT_BARE, attempt, bool, "off", "1 keeps the GPU's version of pages a shader writes through a bare table pointer when the CPU also wrote them.")
 SW(RX_VK_PSYCHOV35_DLSS, kill, bool, "on: compatible engines take Native PsychoV35's RGBA16F scene", "=0 disables the Native PsychoV35 HDR route for the upscalers, for troubleshooting.")

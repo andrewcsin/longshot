@@ -1395,10 +1395,12 @@ void modtogether_frame(void) {
             emit_free(e);
         }
         for (int i = 0; i < nregistries; i++) {
-            Registry *r = &registries[i];
-            if (!r->dirty) continue;
-            r->dirty = 0;
+            if (!registries[i].dirty) continue;
+            registries[i].dirty = 0;
             for (int k = 0; k < modrt_nrunning; k++) {
+                /* (taken again for each mod: a listener may make a registry, which moves the table (registry_of's realloc),
+                   or watch one, which moves its watchers) */
+                const Registry *r = &registries[i];
                 ModRt *m = modrt_running[k];
                 int watches = 0;
                 for (int j = 0; j < r->nwatchers && !watches; j++) watches = !strcmp(r->watchers[j], m->id);

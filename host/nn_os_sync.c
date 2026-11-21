@@ -14,6 +14,9 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifndef _WIN32
+#include <pthread.h>   /* (HOS_OBJ_CACHE=sets: a thread's cache freed as it ends) */
+#endif
 #ifdef TRACY_ENABLE
 #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
 #include "hos_tracy.h"
@@ -195,6 +198,17 @@ static void insert_locked(Obj *o) {
     __atomic_store_n(&table[i], o, __ATOMIC_RELEASE);
 }
 
+/* Whether o is key's object of that kind, read without table_lock (the caches, find_unlocked). The kind first, with
+   acquire, then the key: a spare given to another address (obj_lookup) is stored kind 0, its new key, then its new kind
+   (release), so a reader that sees the new kind sees the new key, and one that sees the old kind (0 since it was dropped)
+   fails. Read the other way, the old key then the new kind could pass: the spare, now another address's, returned for
+   the old one (tests/test_obj_cache_size.py, reuse). What it returns stays that address's until the guest drops it: an
+   object is never freed, and a dropped one is reused only after 30 s in the graves, not while a condition variable
+   waiter or a multi-wait holds it (bury_locked) */
+static inline int obj_is(Obj *o, uint64_t key, int kind) {
+    return __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key;
+}
+
 static Obj *find_unlocked(uint64_t key, int kind) {
     const Table *t = __atomic_load_n(&live, __ATOMIC_ACQUIRE);
     if (!t) return NULL;
@@ -202,9 +216,9 @@ static Obj *find_unlocked(uint64_t key, int kind) {
     for (uint64_t i = slot_of(key, t->cap), n = 0; n < t->cap; i = (i + 1) & (t->cap - 1), n++) {
         Obj *o = __atomic_load_n(&t->slot[i], __ATOMIC_ACQUIRE);
         if (!o) return NULL;
-        /* (the key beside the slot first; a slot changing meanwhile gives a miss, and the locked lookup answers) */
-        if (__atomic_load_n(&keys[i], __ATOMIC_RELAXED) == key && o->key == key &&
-            __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+        /* (the key beside the slot first; a slot changing meanwhile gives a miss, and the locked lookup answers. Then the
+           object's kind before its key: see obj_is) */
+        if (__atomic_load_n(&keys[i], __ATOMIC_RELAXED) == key && obj_is(o, key, kind))
             return o;
     }
     return NULL;
@@ -256,9 +270,22 @@ static int obj_cache_entries(const char *v) {
     while (e < n && e < 65536) e <<= 1;
     return e;
 }
-/* (longshot) Objects numbered as the table makes them, kept in chunks of 1024 that are never freed (objects never are:
-   spares), so a number always names an object's memory: HOS_OBJ_CACHE=sets keeps numbers, not pointers. Past the
-   numbered ones (4M objects) an object is made alone, with no number, and that cache leaves it out */
+/* HOS_NO_OBJ_CACHE and HOS_OBJ_CACHE, read once, as one atomic word: -1 not read yet, OBJ_CACHE_OFF no cache, 0 the fixed
+   cache, OBJ_CACHE_SETS, or a size. Two first lookups at once may both read them; both store the same value */
+#define OBJ_CACHE_OFF (-2)
+static int obj_cache_mode = -1;
+static int obj_cache_mode_read(void) {
+    int m = __atomic_load_n(&obj_cache_mode, __ATOMIC_RELAXED);
+    if (m == -1) {
+        m = env_on("HOS_NO_OBJ_CACHE") ? OBJ_CACHE_OFF : obj_cache_entries(getenv("HOS_OBJ_CACHE"));
+        __atomic_store_n(&obj_cache_mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+/* (longshot) HOS_OBJ_CACHE=sets only: objects numbered as the table makes them, kept in chunks of 1024 that are never freed
+   (objects never are: spares), so a number always names an object's memory: that cache keeps numbers, not pointers. Past
+   the numbered ones (4M objects), or if a chunk cannot be had, an object is made alone, with no number, and that cache
+   leaves it out. Without sets, every object is made alone, as before (obj_new_locked is not called) */
 #define OBJ_CHUNK_BITS 10
 #define OBJ_CHUNKS 4096
 static Obj *volatile obj_chunks[OBJ_CHUNKS];
@@ -267,7 +294,7 @@ static Obj *obj_of_id(uint32_t id) {
     Obj *k = id && id >> OBJ_CHUNK_BITS < OBJ_CHUNKS ? __atomic_load_n(&obj_chunks[id >> OBJ_CHUNK_BITS], __ATOMIC_ACQUIRE) : NULL;
     return k ? &k[id & ((1u << OBJ_CHUNK_BITS) - 1)] : NULL;
 }
-static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with its number, or one with none */
+static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with its number, or one with none, or NULL */
     const uint32_t id = obj_count + 1;
     if (id >> OBJ_CHUNK_BITS >= OBJ_CHUNKS) return (Obj *)calloc(1, sizeof(Obj));
     Obj *k = obj_chunks[id >> OBJ_CHUNK_BITS];
@@ -304,8 +331,7 @@ static Obj *obj_lookup_cached(uint64_t key, int kind, int entries) {
     obj_cache_tl_looks++;
     for (int w = 0; w < 4; w++) {
         Obj *o = set[w].o;
-        if (set[w].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
-            __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+        if (set[w].key == key && o && obj_is(o, key, kind))
             return o;   /* (a hit: no shared write) */
     }
     obj_cache_tl_misses++;
@@ -331,13 +357,40 @@ static void obj_cache_flush(void) {
     }
 }
 /* (longshot) HOS_OBJ_CACHE=sets (experiment): the per-thread cache as 2048 sets of 8 ways, a set one 64-byte line (8 tags,
-   then the 8 objects' numbers), 128 KB a thread made at its first lookup, an address in either of two sets (two
-   hashes), so no set overflows before the cache is nearly full; a miss replaces a stale way of the address's, else an
-   empty one (the first set first), else a way of either at random. 16384 entries, as many as HOS_OBJ_CACHE's default, in
-   another shape, to compare the two. An entry is a hint: its object is taken while it is still that address's of that
-   kind, as with the sized cache. Counted in the same log line */
+   then the 8 objects' numbers), 128 KB a thread made at its first lookup (in place of the default sized cache's 256 KB)
+   and freed as the thread ends; an address in either of two sets (two hashes), which makes a full set rarer, though
+   both of an address's sets can fill while others are empty. A miss replaces a way of the address's tag whose object is
+   no longer its (stale), else an empty way (the first set first), else the next of the two sets' 16 ways in turn (a
+   per-thread counter). 16384 entries, as many as HOS_OBJ_CACHE's default, in another shape, to compare the two. An entry
+   is a hint: its object is taken while it is still that address's of that kind (obj_is), as with the sized cache.
+   Counted in the same log line */
 #define OBJ_SET_BITS 11
 typedef struct { uint32_t tag[8], id[8]; } ObjSet;
+/* A thread's sets are freed as it ends (allocation base kept): an FLS slot's callback on Windows (ExitThread too), a
+   pthread key's destructor elsewhere (the POSIX layer's ExitThread is pthread_exit); the slot or key made once */
+static void obj_sets_end(void *raw) { free(raw); }
+#ifdef _WIN32
+static DWORD obj_sets_slot = FLS_OUT_OF_INDEXES;
+static INIT_ONCE obj_sets_once = INIT_ONCE_STATIC_INIT;
+static void WINAPI obj_sets_fls_end(void *raw) { obj_sets_end(raw); }
+static BOOL CALLBACK obj_sets_slot_make(INIT_ONCE *once, void *arg, void **ctx) {
+    (void)once, (void)arg, (void)ctx;
+    obj_sets_slot = FlsAlloc(obj_sets_fls_end);
+    return TRUE;
+}
+static int obj_sets_own(void *raw) {   /* 1: raw is freed as this thread ends */
+    return InitOnceExecuteOnce(&obj_sets_once, obj_sets_slot_make, NULL, NULL) && obj_sets_slot != FLS_OUT_OF_INDEXES &&
+           FlsSetValue(obj_sets_slot, raw);
+}
+#else
+static pthread_key_t obj_sets_key;
+static int obj_sets_key_made;
+static pthread_once_t obj_sets_once = PTHREAD_ONCE_INIT;
+static void obj_sets_key_make(void) { obj_sets_key_made = !pthread_key_create(&obj_sets_key, obj_sets_end); }
+static int obj_sets_own(void *raw) {
+    return !pthread_once(&obj_sets_once, obj_sets_key_make) && obj_sets_key_made && !pthread_setspecific(obj_sets_key, raw);
+}
+#endif
 static unsigned obj_set_ways(const ObjSet *s, uint32_t tag) {   /* (way i: bit i) */
     unsigned m = 0;
     for (int i = 0; i < 8; i++) m |= (unsigned)(s->tag[i] == tag) << i;
@@ -347,7 +400,7 @@ static Obj *obj_set_find(const ObjSet *s, uint32_t tag, uint64_t key, int kind, 
     for (unsigned m = obj_set_ways(s, tag); m; m &= m - 1) {
         const unsigned i = (unsigned)__builtin_ctz(m);
         Obj *o = obj_of_id(s->id[i]);
-        if (o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key && __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+        if (o && obj_is(o, key, kind))
             return o;
         *stale = i;
     }
@@ -356,9 +409,15 @@ static Obj *obj_set_find(const ObjSet *s, uint32_t tag, uint64_t key, int kind, 
 static Obj *obj_lookup_sets(uint64_t key, int kind) {
     static _Thread_local ObjSet *sets;
     static _Thread_local unsigned victim;
+    static _Thread_local int failed;   /* (no cache for this thread: not asked again on every lookup) */
     if (!sets) {
-        void *raw = calloc(((size_t)1 << OBJ_SET_BITS) * sizeof(ObjSet) + 63, 1);   /* (the thread's, for its life) */
-        if (!raw) return obj_lookup(key, kind);
+        if (failed) return obj_lookup(key, kind);
+        void *raw = calloc(((size_t)1 << OBJ_SET_BITS) * sizeof(ObjSet) + 63, 1);   /* (freed as the thread ends) */
+        if (!raw || !obj_sets_own(raw)) {
+            free(raw);
+            failed = 1;
+            return obj_lookup(key, kind);
+        }
         sets = (ObjSet *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
         obj_cache_tl_made = 1;
         __atomic_store_n(&obj_cache_size_logged, 8 << OBJ_SET_BITS, __ATOMIC_RELAXED);
@@ -391,16 +450,13 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
     /* (longshot: 128 still missed: obj_lookup was the busiest leaf in dense Kokiri, 3.2% of all samples, 4.3% of the instants when one
        thread alone ran; each actor has its own mutexes) */
     static _Thread_local struct { uint64_t key; Obj *o; } cache[1024];
-    static int off = -1, entries = -1;
-    if (off < 0) off = env_on("HOS_NO_OBJ_CACHE");
-    if (entries < 0) entries = obj_cache_entries(getenv("HOS_OBJ_CACHE"));
-    if (!off && entries == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
-    if (!off && entries) return obj_lookup_cached(key, kind, entries);
-    if (!off) {
+    const int mode = obj_cache_mode_read();
+    if (mode == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
+    if (mode > 0) return obj_lookup_cached(key, kind, mode);
+    if (!mode) {
         const unsigned i = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 54);
         Obj *o = cache[i].o;
-        if (cache[i].key == key && o && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key &&
-            __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind)
+        if (cache[i].key == key && o && obj_is(o, key, kind))
             return o;
         o = obj_lookup(key, kind);
         cache[i].key = key, cache[i].o = o;
@@ -410,8 +466,9 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
 }
 
 static Obj *obj_lookup(uint64_t key, int kind) {
-    static int locked_reads = -1;
-    if (locked_reads < 0) locked_reads = env_on("HOS_SYNC_TABLE_LOCK");
+    static int locked_read = -1;   /* (HOS_SYNC_TABLE_LOCK, read once through an atomic: as obj_cache_mode) */
+    int locked_reads = __atomic_load_n(&locked_read, __ATOMIC_RELAXED);
+    if (locked_reads < 0) locked_reads = env_on("HOS_SYNC_TABLE_LOCK"), __atomic_store_n(&locked_read, locked_reads, __ATOMIC_RELAXED);
     Obj *o;
     if (!locked_reads) {
         if ((o = find_unlocked(key, kind))) return o;
@@ -441,8 +498,9 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);   /* (as above) */
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
-        } else {
-            o = obj_new_locked();
+        } else {   /* (numbered for HOS_OBJ_CACHE=sets only; the mode is read before any lookup reaches here) */
+            o = obj_cache_mode_read() == OBJ_CACHE_SETS ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
+            if (!o) hos_fatal(NULL, "os: no memory for a sync object at %#llx", (unsigned long long)key);
         }
         InitializeSRWLock(&o->lk);
         InitializeConditionVariable(&o->cv);

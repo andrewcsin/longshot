@@ -8,7 +8,8 @@
                     (the suite's folder, or the mod's parent with HOS_MOD_TESTS_ONLY its folder's name: host/mods.c looks at
                     nothing else), HOS_MODS_DEV=1, and HOS_MODS_LIST=<game>/modcache/mod-tests/mods.json, a list of the
                     run's own made empty each time, so the player's mods.json is never read or written. Every mod tested is
-                    on, granted what its manifest lists (host/mods.c, loader.c modrt_listed): asking for it is the run
+                    on, granted what its manifest lists (host/mods.c, loader.c modrt_listed): asking for it is the run, but of
+                    the unsafe tier (native, memory.*, hooks.unsafe) only what the player's trust file grants that id
     the runners     once the mods started (loader.c on_frame calls modrt_tests_frame), one mod at a time in load order: a
                     runtime of the runner's own ("tests:<id>", the mod's folder as its root) whose entry, made here,
                     imports "longshot/testing" (the runner's alone: runtime.c), the API's modules and every test file of
@@ -145,6 +146,10 @@ void modrt_tests_args(int argc, char **argv, const char *game_dir, const ModRtTe
     snprintf(list, sizeof list, "%s/mods.json", dir);
     FILE *f = fopen(list, "wb");
     if (f) fputs("{\n  \"mods\": []\n}\n", f), fclose(f);
+    /* (the player's list as the run was started, kept: its trust file is the one host/mods.c reads in a test run, and an
+       unsafe permission is granted only when the player granted it there, audit L8) */
+    const char *player = getenv("HOS_MODS_LIST");
+    if (player && player[0] && strcmp(player, list) && !getenv("HOS_MOD_TESTS_PLAYER_LIST")) set_env("HOS_MOD_TESTS_PLAYER_LIST", player);
     set_env("HOS_MODS_LIST", list);
     snprintf(dir, sizeof dir, "%s%slogs", game_dir, *game_dir ? "/" : "");
     make_dir(dir);

@@ -540,9 +540,30 @@ out_of_memory:
     return NULL;
 }
 
+/* (longshot) Whether a permission is of the unsafe tier (modapi/schema/api.toml risk "unsafe": native, memory.read,
+   memory.write, hooks.unsafe; and ipc, which only a system mod holds) */
+static int unsafe_permission(const char *name) {
+    for (int p = 1; p < LSAPI_PERM_COUNT; p++)
+        if (!strcmp(name, lsapi_permissions[p].name)) return lsapi_permissions[p].risk == LSAPI_RISK_UNSAFE;
+    return 0;
+}
+
+/* (longshot) Whether a "granted" JSON array (NULL none) names a permission */
+static int granted_names(const char *json, const char *name) {
+    char why[64];
+    ModJson *g = json ? mod_json_parse(json, strlen(json), why, sizeof why) : NULL;
+    int has = 0;
+    for (const ModJson *e = g && g->type == MOD_JSON_ARRAY ? g->child : NULL; e && !has; e = e->next)
+        has = e->type == MOD_JSON_STRING && !strcmp(e->str, name);
+    mod_json_free(g);
+    return has;
+}
+
 /* (longshot) A trusted system mod's grants: every permission its manifest lists, required and optional, as mods.json's
-   "granted" text (no prompt: it ships with Longshot). NULL when the id is no trusted system mod's */
-static char *manifest_granted(const char *id, int system) {
+   "granted" text (no prompt: it ships with Longshot). NULL when the id is no trusted system mod's. system 0 (a tested
+   mod's, the game's test mode): the same, but a permission of the unsafe tier only when trusted (the grants mods.c merged
+   from the trust file, NULL none) names it: running someone else's tests never gives their mod the player's PC (audit L8) */
+static char *manifest_granted(const char *id, int system, const char *trusted) {
     const Found *f = NULL;
     for (int i = 0; i < nfound && !f; i++)
         if ((!system || found[i].system) && !strcmp(found[i].id, id)) f = &found[i];
@@ -553,9 +574,10 @@ static char *manifest_granted(const char *id, int system) {
     char *json = (char *)malloc(cap);
     if (!json) return NULL;
     json[k++] = '[';
-    for (int i = 0; i < f->man.npermissions + f->man.noptional_permissions; i++) {
+    for (int i = 0, n = 0; i < f->man.npermissions + f->man.noptional_permissions; i++) {
         const char *p = i < f->man.npermissions ? f->man.permissions[i] : f->man.optional_permissions[i - f->man.npermissions];
-        k += (size_t)snprintf(json + k, cap - k, "%s\"%s\"", i ? "," : "", p);   /* (the reader took them: no quote in one) */
+        if (!system && unsafe_permission(p) && !granted_names(trusted, p)) continue;
+        k += (size_t)snprintf(json + k, cap - k, "%s\"%s\"", n++ ? "," : "", p);   /* (the reader took them: no quote in one) */
     }
     snprintf(json + k, cap - k, "]");
     return json;
@@ -582,11 +604,12 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     r->enabled = enabled;
     r->start_enabled = enabled, r->switch_on = enabled;
     /* (longshot) a system mod: granted what its manifest lists, whatever mods.json says, and never pinned to a version */
-    char *system_json = manifest_granted(id, 1);
+    char *system_json = manifest_granted(id, 1, NULL);
     r->system = system_json != NULL;
-    /* (the game's test mode, host/modapi/testing.c: a mod tested is granted what its manifest lists, as the run asks; the
-       list is the run's own, never the player's mods.json) */
-    if (!r->system && modrt_tests_on()) system_json = manifest_granted(id, 0), granted_json = system_json;
+    /* (the game's test mode, host/modapi/testing.c: a mod tested is granted what its manifest lists, as the run asks, but
+       of the unsafe tier only what the trust file grants it (granted_json: mods.c merged it in); the list is the run's own,
+       never the player's mods.json) */
+    if (!r->system && modrt_tests_on()) system_json = manifest_granted(id, 0, granted_json), granted_json = system_json;
     if (r->system) {
         granted_json = system_json, version_json = NULL;
         for (int i = 0; i < nfound; i++)

@@ -538,7 +538,7 @@ static void recover_writes(void) {
    HOS_ENV_FILE=<path> reads that file instead: a scripted or A/B test run brings its own switches and leaves the
    player's longshot_env.txt as it is.
    (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
-   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL_PEER_SID or SDL's library override, and no
+   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, a control switch (HOS_CONTROL*) or SDL's library override, and no
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything. */
 static int env_line_allowed(const char *name, const char *value) {
@@ -549,6 +549,10 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor any control switch (HOS_CONTROL, its guest memory HOS_CONTROL_MEM, an eval to come, any HOS_CONTROL_
+       name): a shared file must not open the running game to another program; `longshot mod run` and the tests set them in
+       the real environment */
+    if (!strncmp(name, "HOS_CONTROL", 11)) return 0;
     /* (longshot) nor HOS_SANDBOX, nor the broker's channel: a run the sandbox confined (host/sandbox_linux.c) must not be
        able to turn the next run's sandbox off through a file; only the real environment does (docs/dev/reference/sandbox.md) */
     if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
@@ -568,7 +572,7 @@ static int env_line_allowed(const char *name, const char *value) {
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
     static const char *const by_name[] = {
-        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_MODS_LIST", "HOS_MOD_TESTS", "HOS_INPUT_LIVE",
+        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_MODS_LIST", "HOS_MOD_TESTS", "HOS_MOD_TESTS_PLAYER_LIST", "HOS_INPUT_LIVE",
         "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};

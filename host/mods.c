@@ -640,13 +640,30 @@ static int write_file(const char *path, const char *text, size_t len) {
     return 0;
 }
 
-/* (longshot) the trust file, read again (at the start, and after a yes is kept): nothing of a file that is not a list */
 static char trust_path[MAX_PATH + 16], trust_game_dir[MAX_PATH];   /* (the game folder: state_file's) */
+/* (longshot) A test run's (HOS_MOD_TESTS): the player's list, whose trust file the run reads, into out: the HOS_MODS_LIST
+   the run was started with (testing.c keeps it as HOS_MOD_TESTS_PLAYER_LIST), else beside the settings file, else the game
+   folder's. 0 outside a test run */
+static int tests_player_list(char *out, size_t cap) {
+    const char *tests = getenv("HOS_MOD_TESTS"), *named = getenv("HOS_MOD_TESTS_PLAYER_LIST");
+    if (!tests || !tests[0]) return 0;
+    const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
+    const int n = named && named[0] ? snprintf(out, cap, "%s", named)
+                : sep ? snprintf(out, cap, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
+    if (n < 0 || (size_t)n >= cap) snprintf(out, cap, "%smods.json", trust_game_dir);
+    return 1;
+}
+
+/* (longshot) the trust file, read again (at the start, and after a yes is kept): nothing of a file that is not a list */
 static void read_trust(void) {
     mods_list_free(&trust);
     memset(&trust, 0, sizeof trust);
     trust_bad = 0;
-    if (!mods_trust_path(state_path, trust_game_dir, trust_path, sizeof trust_path)) trust_path[0] = 0;
+    /* (the game's test mode, host/modapi/testing.c: its list is the run's own, but the trust file is the player's, read
+       and never written: an unsafe permission is granted a tested mod only when the player granted it, audit L8) */
+    char player[MAX_PATH];
+    const char *list = tests_player_list(player, sizeof player) ? player : state_path;
+    if (!mods_trust_path(list, trust_game_dir, trust_path, sizeof trust_path)) trust_path[0] = 0;
     if (!trust_path[0] || !path_exists(trust_path)) return;
     size_t len = 0;
     const char *why = "";
@@ -675,7 +692,8 @@ static const char *trusted_raw(const char *id, const char *key) {
    it asks the broker to (hos_broker_trust_set, which shows nothing itself); an unconfined one, with no broker, writes it in
    place. 1 kept (and read again) */
 static int trust_keep(const char *id, const char *key, const char *value) {
-    if (list_read_only || !trust_path[0]) return 0;
+    char player[MAX_PATH];
+    if (list_read_only || !trust_path[0] || tests_player_list(player, sizeof player)) return 0;   /* (a test run: never written) */
     int kept = hos_broker_trust_set(id, key, value);
     if (kept < 0) {   /* (no broker: the game is not confined, and writes it itself) */
         size_t len = 0, out_len = 0;

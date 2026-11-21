@@ -5,7 +5,9 @@ host/nn_hid.c's binding table and its bound_down are compiled alone, against fak
 longshot_options.ini: the defaults (WASD, the arrows, the mouse's left button Y and right button ZL), a mouse button
 only while the mouse is captured and only once the click that captured it was let go (the side buttons also while one
 of the game's menus has the mouse, Longshot #1306), key_move_up from the file, a
-pad_ line for a keys-only control ignored, a key taken from the control that had it, and Enter with Alt still no key.
+pad_ line for a keys-only control ignored, sprint_auto_bind (a later one out of range ignored), sprint (any number above 0
+on, the last line the one that counts), key_walk keeping Walk's key while X has its default, a key taken from the control
+that had it, and Enter with Alt still no key.
 Gamepad checks cover old single bindings, a saved alternate, either slot pressing the same button, reassignment and clearing.
 python -I -B tests/test_bound_keys.py   (needs a C compiler)
 """
@@ -118,6 +120,11 @@ int main(int argc, char **argv) {
     CHECK(hos_binding(HOS_BIND_KEY, HOS_KEY_MOVE_LEFT, 0) == 'A');   /* the default */
     CHECK(hos_binding(HOS_BIND_PAD, HOS_KEY_MOVE_UP, 0) == -1);   /* no gamepad input for a keys-only control */
     CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_Y, 0) == VK_LBUTTON && hos_binding(HOS_BIND_KEY, HOS_SW_ZL, 1) == VK_RBUTTON);
+    /* sprint_auto_bind from the file, a later one out of range ignored; Walk named by the file keeps its key though
+       X has its default (Caps Lock) */
+    CHECK(hos_binding(HOS_BIND_SPRINT_AUTO, 0, 0) == HOS_SPRINT_AUTO_KEY && hos_binding(HOS_BIND_KEY, HOS_KEY_SPRINT, 0) == VK_SHIFT);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_X, 0) == 20 && hos_binding(HOS_BIND_KEY, HOS_KEY_WALK, 0) == 'V');
+    CHECK(hos_binding(HOS_BIND_SPRINT_ON, 0, 0) == 1);   /* sprint=0, then sprint=2: on */
     release(), held['Z'] = 1;
     CHECK(bound_down(HOS_KEY_MOVE_UP, 0));
     release(), held[VK_LEFT] = 1;
@@ -253,7 +260,8 @@ class BoundKeysTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="longshot-bound-keys-") as tmp:
             tmp = Path(tmp)
             (tmp / "longshot_options.ini").write_text(
-                "key_move_up=90,0\npad_move_up=0\npad_a=1,17\npad_b=0\npad_x=3,99\n", encoding="utf-8"
+                "key_move_up=90,0\npad_move_up=0\npad_a=1,17\npad_b=0\npad_x=3,99\n"
+                "sprint_auto_bind=1\nkey_sprint=16,0\nsprint_auto_bind=1048576\nkey_x=20,0\nkey_walk=86,0\nsprint=0\nsprint=2\n", encoding="utf-8"
             )
             (tmp / "t.c").write_text(PRELUDE + code + MAIN, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")

@@ -7,12 +7,15 @@ back, and on Windows a fault inside a kernel unwinds through its SEH data to the
 guarded_copy's __try needs, gpu/vk/vk_memory.cpp). On Windows each probe is also run one instruction at a time (the trap
 flag) and every step unwound by Windows' own unwinder, as a sampler stopping the thread there does (host/mkw_glue.c): it
 must give the caller, its stack pointer and the callee-saved registers, in the epilogue too, which Windows takes only as
-one add to rsp, pops and the ret (a vzeroupper before the ret, or xmm restores after a first add, failed this). clang's
-assembler takes the macros for ELF and COFF.
+one add to rsp, pops and the ret (a vzeroupper before the ret, or xmm restores after a first add, failed this). The body
+runs with rsp 16-byte aligned (Win64 asks it of a function with a frame), with an even and an odd count of pushes, and a
+frame over a page (4096 bytes) stops the assembly: no store of it can skip Windows' stack guard page. clang's assembler
+takes the macros for ELF and COFF.
 
 python -I -B tests/test_asm_abi.py --cxx <compiler>
 """
 import argparse
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -36,6 +39,9 @@ typedef uint64_t (LSASM_ABI *Fn)(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_args(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_clobber(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_fault(uint64_t);
+extern "C" LSASM_ABI uint64_t lsasm_probe_align0(uint64_t);
+extern "C" LSASM_ABI uint64_t lsasm_probe_align1(uint64_t);
+extern "C" LSASM_ABI uint64_t lsasm_probe_align2(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_harness(Fn fn, uint64_t arg, uint64_t* result);
 #ifdef _WIN32
 static int unwound;
@@ -104,7 +110,7 @@ template <class Call> static void step_through(uint64_t fn, const char* name, Ca
     if (step_bad)
         std::fprintf(stderr, "%s: %d of %d steps unwound wrong, the first at +%#llx\n", name, step_bad, step_count,
                      (unsigned long long)step_bad_at);
-    CHECK(step_inside && step_count > 10 && step_bad == 0);
+    CHECK(step_inside && step_count > 5 && step_bad == 0);   // (align0 in System V is the shortest probe)
 }
 #endif
 int main() {
@@ -121,6 +127,13 @@ int main() {
     const uint64_t changed = lsasm_probe_harness(lsasm_probe_clobber, 41, &r);
     if (changed) std::fprintf(stderr, "callee-saved registers changed: %#llx\n", (unsigned long long)changed);
     CHECK(changed == 0 && r == 42);
+    const Fn aligned[] = {lsasm_probe_align0, lsasm_probe_align1, lsasm_probe_align2};
+    for (int i = 0; i < 3; i++) {   // (the body's rsp 16-byte aligned, with an even and an odd count of pushes)
+        r = 99;
+        const uint64_t kept = lsasm_probe_harness(aligned[i], 0, &r);
+        if (r) std::fprintf(stderr, "lsasm_probe_align%d: rsp %% 16 == %llu in the body\n", i, (unsigned long long)r);
+        CHECK(kept == 0 && r == 0);
+    }
 #ifdef _WIN32
     AddVectoredExceptionHandler(1, on_fault);
     r = 0;
@@ -136,10 +149,43 @@ int main() {
     step_through((uint64_t)(uintptr_t)lsasm_probe_fault, "lsasm_probe_fault",
                  [&] { r = lsasm_probe_fault((uint64_t)(uintptr_t)&cell); });
     CHECK(r == 7);
+    step_through((uint64_t)(uintptr_t)lsasm_probe_align0, "lsasm_probe_align0", [&] { r = lsasm_probe_align0(0); });
+    step_through((uint64_t)(uintptr_t)lsasm_probe_align1, "lsasm_probe_align1", [&] { r = lsasm_probe_align1(0); });
+    step_through((uint64_t)(uintptr_t)lsasm_probe_align2, "lsasm_probe_align2", [&] { r = lsasm_probe_align2(0); });
+    CHECK(r == 0);
 #endif
     return 0;
 }
 '''
+
+# (a kernel whose frame is more than a page could skip Windows' guard page below the stack with its first store: the
+# macros probe nothing, so lsasm.h stops the assembly of one instead)
+FRAME = """#include "gpu/asm/lsasm.h"
+LSASM_FUNC lsasm_frame
+    LSASM_ARGS
+    LSASM_PUSH rbx
+    LSASM_ALLOC %d
+    LSASM_END_PROLOGUE
+    mov qword ptr [rsp], 0
+    LSASM_FREE %d
+    LSASM_POP rbx
+    LSASM_RET
+LSASM_ENDFUNC lsasm_frame
+"""
+
+
+def frame_bound(cxx, work):
+    """In each convention, a frame of 3 KB scratch assembles and one of 4 KB (a page and the push) does not"""
+    for conv, defines in asm_kit.conventions():
+        for scratch, fits in ((3072, True), (4096, False)):
+            src = Path(work) / ("frame_%s_%d.S" % (conv, scratch))
+            src.write_text(FRAME % (scratch, scratch), encoding="utf-8")
+            r = subprocess.run([cxx, *defines, "-I" + str(asm_kit.ROOT), "-x", "assembler-with-cpp", "-c", str(src),
+                                "-o", str(src.with_suffix(".o"))], capture_output=True, text=True)
+            if (r.returncode == 0) != fits or (not fits and "4096" not in r.stderr):
+                raise SystemExit("FAIL frame bound (%s): LSASM_ALLOC %d %s\n%s" % (
+                    conv, scratch, "did not assemble" if fits else "assembled, or not stopped by the bound", r.stderr))
+        print("PASS frame bound (%s): LSASM_ALLOC 3072 assembles, 4096 stops at the page" % conv)
 
 
 def main():
@@ -151,6 +197,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="asm-abi-") as tmp:
         asm_kit.run_fixture(args.cxx, "asm_abi", FIXTURE, [asm_kit.ROOT / "tests/asm_abi_probe.S"], tmp)
+        frame_bound(args.cxx, tmp)
 
 
 if __name__ == "__main__":

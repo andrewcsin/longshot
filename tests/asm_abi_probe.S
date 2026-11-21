@@ -97,6 +97,53 @@ LSASM_FUNC lsasm_probe_fault
     LSASM_RET
 LSASM_ENDFUNC lsasm_probe_fault
 
+/* uint64_t lsasm_probe_align0/1/2(x): rsp modulo 16 in the body, which must be 0 (Win64 asks it of a function with a
+   frame; LSASM_ALLOC's scratch at [rsp] is 16-byte aligned so). Scratch alone, one push and scratch, two pushes and the
+   xmm saves: an even and an odd count of pushes in both conventions (Win64's LSASM_ARGS pushes two more) */
+LSASM_FUNC lsasm_probe_align0
+    LSASM_ARGS
+    LSASM_ALLOC 16
+    LSASM_END_PROLOGUE
+    mov qword ptr [rsp], -1
+    mov rax, rsp
+    and rax, 15
+    LSASM_FREE 16
+    LSASM_RET
+LSASM_ENDFUNC lsasm_probe_align0
+
+LSASM_FUNC lsasm_probe_align1
+    LSASM_ARGS
+    LSASM_PUSH rbx
+    LSASM_ALLOC 8
+    LSASM_END_PROLOGUE
+    mov qword ptr [rsp], -1
+    mov rbx, -1
+    mov rax, rsp
+    and rax, 15
+    LSASM_FREE 8
+    LSASM_POP rbx
+    LSASM_RET
+LSASM_ENDFUNC lsasm_probe_align1
+
+LSASM_FUNC lsasm_probe_align2
+    LSASM_ARGS
+    LSASM_PUSH rbx
+    LSASM_PUSH r12
+    LSASM_SAVE_XMM
+    LSASM_END_PROLOGUE
+    mov rbx, -1
+    mov r12, -1
+    .irp i, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    pcmpeqd xmm\i, xmm\i
+    .endr
+    mov rax, rsp
+    and rax, 15
+    LSASM_RESTORE_XMM
+    LSASM_POP r12
+    LSASM_POP rbx
+    LSASM_RET
+LSASM_ENDFUNC lsasm_probe_align2
+
 /* uint64_t lsasm_probe_harness(uint64_t (*fn)(uint64_t), uint64_t arg, uint64_t* result): fn(arg) into *result, called
    with every callee-saved register of the convention set to its own value; returns a bit for each that came back changed
    (bit order: rbx, rbp, r12, r13, r14, r15, rsi, rdi, xmm6-xmm15). Not a kernel: its own frame, no unwind data. */

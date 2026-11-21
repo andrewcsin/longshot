@@ -79,7 +79,7 @@ def save(img_dir, starts):
     os.makedirs(img_dir, exist_ok=True)
     text = ("# first guest address of each lifted C chunk after the first (nx2/chunks.py)\n"
             + "".join("%08x\n" % s for s in sorted(starts)))
-    whole_write.write_whole(os.path.join(img_dir, FILE), text)
+    whole_write.write_whole(os.path.join(img_dir, FILE), text, sync=True)   # (read by every later lift: issue #765)
 
 
 def seed_from_gen(gen_dir):

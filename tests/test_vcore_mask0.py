@@ -22,6 +22,7 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")   # (env_on_or: the vcore block reads HOS_VCORES with it)
 
 
 def block(source, marker):
@@ -253,8 +254,8 @@ def main():
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         flags = ["-pthread"] if os.name != "nt" else []
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, str(folder / "fixture.cpp"), "-o", str(exe)],
-                       check=True, timeout=120)
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, "-include", ENV_ON_H, str(folder / "fixture.cpp"),
+                        "-o", str(exe)], check=True, timeout=120)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")
         if result.returncode or "ok" not in result.stdout:

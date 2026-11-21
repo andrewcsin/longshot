@@ -16,7 +16,8 @@ the keep_* functions lift.py asks before the functions are written change these 
   - keep_entered_below(): a function whose code starts below its entry joins no_local: nx2/lift_fixes.py jumps to
     the entry from the function's head, over the place where the locals are loaded.
   - keep_not_ran(): only the functions nx2/ran_funcs.txt names (play was seen to run them) may have locals; the rest
-    join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may).
+    join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may; A64_LOCAL_FUNCS=hot:
+    nx2/hot_local_regs.py chooses instead, registers only: the flags stay in the context).
   - keep_spliced(): a function with C spliced after one of its instructions (Lifter.after: widescreen, the field of
     view, the shadow cascades, DLSS jitter) joins no_local when it may access integer registers or flags. Explicitly
     marked vector-only hooks leave those locals intact.
@@ -44,13 +45,21 @@ def local_regs():
     return int(v) if v.isdigit() else REGS
 
 
+def hot_only():
+    """A64_LOCAL_FUNCS=hot: the lift's hot list and nx2/hot_local_regs.py's checks choose the functions with locals,
+    not nx2/ran_funcs.txt"""
+    return os.environ.get("A64_LOCAL_FUNCS", "").strip().lower() == "hot"
+
+
 def local_flags():
     """the four flags as locals, unless A64_LOCAL_FLAGS=0, or the kit's A64_PACKED_FLAGS experiment is set (any value,
     as the kit's pack_flags reads it): it folds a flag-setting instruction's four stores into a64_set_nzcv(c, ...),
-    which writes the context where localize_regs does not see it, so a later B.EQ would read a stale local Z"""
+    which writes the context where localize_regs does not see it, so a later B.EQ would read a stale local Z.
+    With A64_LOCAL_FUNCS=hot, off when A64_LOCAL_FLAGS is unset (nx2/hot_local_regs.py: registers only, and it stops a
+    lift asked for flags as locals too)"""
     if os.environ.get("A64_PACKED_FLAGS"):
         return False
-    return os.environ.get("A64_LOCAL_FLAGS", "1")[:1] != "0"
+    return os.environ.get("A64_LOCAL_FLAGS", "0" if hot_only() else "1")[:1] != "0"
 
 
 def keep_spliced(lifter):

@@ -1424,23 +1424,29 @@ static int os_yield(void) {
     }
     return hos_ab_value("HOS_OS_YIELD", v);
 }
-/* (longshot) HOS_YIELD_PAUSE=1 (experiment, off): a yield that keeps its virtual core and does not give up the processor
-   runs one CPU pause hint (YieldProcessor), so a thread that yields in a loop waiting for another one's work spins
-   gently on its processor instead of at full speed. Read once */
+/* (longshot) HOS_YIELD_PAUSE=1 (experiment, off): a yield that kept its virtual core all along (hos_vcore_yield's answer:
+   not one that gave it to a waiter and took the same core or another again) and does not give up the processor runs
+   one CPU pause hint (YieldProcessor), so a thread that yields in a loop waiting for another one's work spins gently on
+   its processor instead of at full speed. Read once; the first yields of two threads can come at once, so the value is
+   published atomically (both read the same environment) */
 static int yield_pause(void) {
     static int v = -1;
-    if (v < 0) v = env_on("HOS_YIELD_PAUSE");
-    return v;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        on = env_on("HOS_YIELD_PAUSE");
+        __atomic_store_n(&v, on, __ATOMIC_RELAXED);
+    }
+    return on;
 }
 HLE(_ZN2nn2os11YieldThreadEv) {
 #ifdef TRACY_ENABLE
     HT_WAIT(tz, "YieldThread");
     HT_ZONE_TEXTF(tz, "lr %#llx", (unsigned long long)c->x[30]);
 #endif
-    hos_vcore_yield();
+    const int kept = hos_vcore_yield();   /* (the virtual core's decision first, then the processor's) */
     if (os_yield())
         SwitchToThread();
-    else if (yield_pause() && hos_vcores_on() && cur && __atomic_load_n(&cur->vc_held, __ATOMIC_RELAXED))
+    else if (kept && yield_pause())
         YieldProcessor();
 }
 /* HOS_SLEEP_LOG=1 (diagnostic): guest sleeps by caller (LR) every 5 s: count, asked, slept */
@@ -2152,12 +2158,14 @@ static void vc_release(HosThread *t) {
     vc_release_locked(t);
     ReleaseSRWLockExclusive(&vc_lock);
 }
-/* gives the core to a waiter allowed on it that is better than t (strict) or as good (a yield), or starved */
-static void vc_yield(HosThread *t, int strict) {
-    if (!t->vc_held) return;
+/* gives the core to a waiter allowed on it that is better than t (strict) or as good (a yield), or starved, or moves for
+   a mask change, and takes one again. 1: t held its core all along; 0: it gave it up (whatever it holds now, the same
+   core included) or held none */
+static int vc_yield(HosThread *t, int strict) {
+    if (!t->vc_held) return 0;
     /* An empty queue has nobody to yield to. A later waiter can still request a checkpoint.
        A stale kick goes through the lock so it is cleared without losing a newer request. */
-    if (!__atomic_load_n(&vc_nq, __ATOMIC_ACQUIRE) && !__atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED)) return;
+    if (!__atomic_load_n(&vc_nq, __ATOMIC_ACQUIRE) && !__atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED)) return 1;
     AcquireSRWLockExclusive(&vc_lock);
     const int c = t->vc_held - 1;
     /* a mask change that excludes the held core must move even when nobody waits; a nonzero mask
@@ -2183,6 +2191,7 @@ static void vc_yield(HosThread *t, int strict) {
 #endif
         vc_acquire(t);
     }
+    return !any;
 }
 /* 1 when the caller is to take a core again after its block (hos_vcore_back): it gave its core up, or it has run without
    one since an escape. An escape lasts until the thread's next block, as every other thread waits for a core after one;
@@ -2219,9 +2228,9 @@ void hos_vcore_checkpoint(void) {
     const int kick = t ? __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED) : 0;
     if (kick) vc_yield(t, kick == 1);
 }
-void hos_vcore_yield(void) {
+int hos_vcore_yield(void) {
     HosThread *t = cur;
-    if (hos_vcores_on() && t) vc_yield(t, 0);
+    return hos_vcores_on() && t ? vc_yield(t, 0) : 0;
 }
 /* SleepConditionVariableSRW for guest threads: the core given up for the wait; after it the lock is let go while a
    core is taken again (waiting for a core while holding it could stall the thread that will wake the next waiter),
@@ -2247,7 +2256,7 @@ int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
 void hos_vcore_checkpoint(void) {}
-void hos_vcore_yield(void) {}
+int hos_vcore_yield(void) { return 0; }
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
 }

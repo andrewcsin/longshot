@@ -14,6 +14,8 @@ compiler links it (a use of freed memory then stops the run, where without it th
 - an export's code that runs after its call has returned (a getter of its answer, the own then of the promise it
   answers with, a getter of the error it threw) runs under a deadline: an endless one is interrupted, and the caller's
   call rejects, where the game hung for good;
+- a mod's frame budget (8 ms of CPU) holds during the frame, not only after it: of ten callbacks of 4 ms each in one frame,
+  those past the budget are cut short or not run, where all ten ran (40 ms) and the frame faulted after;
 
     python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
 """
@@ -225,7 +227,17 @@ def check_export_deadlines(exe, tmp, c):
            any(l.startswith("thrown ") for l in got), text)
 
 
-CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies, check_export_deadlines)
+def check_frame_budget(exe, tmp, c):
+    main = "".join('game.update.on(() => { game.flags.get("spin:4"); log.info("done %d"); });\n' % i for i in range(10))
+    lines = modrt.run_direct(exe, tmp, "frame", main, after=["frames 1", "faults"])
+    text = "\n".join(lines)
+    done = [l for l in modrt.mod_lines(lines, "local/frame") if l.startswith("done ")]
+    c.true("frame budget: callbacks past the frame's 8 ms are cut short or not run (%d of 10 ran)" % len(done),
+           len(done) <= 3, text)
+    c.eq("frame budget: one fault for the frame", [l for l in lines if l.startswith("faults")], ["faults local/frame 1 0"])
+
+
+CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies, check_export_deadlines, check_frame_budget)
 
 
 def main():

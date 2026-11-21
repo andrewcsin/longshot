@@ -131,6 +131,21 @@ static uint64_t bool_flag(const char *name) {
     put32(MGR + 0x008 + 8, nbools);
     return e + 0x16;   /* (the value's byte) */
 }
+/* an Int container (flags.c's layout: at +0xc8, entries of 0x28 with the value at +0x1c), for the dungeons' key counts */
+#define INT_ENTRIES (HEAP + 0x40000)
+#define INT_TABLE (HEAP + 0x42000)
+static uint32_t nints;
+static uint64_t int_flag(const char *name, int32_t value) {
+    const uint32_t h = game_flag_hash(name, strlen(name));
+    uint32_t slot = h % BOOL_SIZE;
+    while (get32(INT_TABLE + slot * 8ULL)) slot = (slot + 1) % BOOL_SIZE;
+    put32(INT_TABLE + slot * 8ULL, h), put32(INT_TABLE + slot * 8ULL + 4, nints);
+    const uint64_t e = INT_ENTRIES + nints++ * 0x28ULL;
+    put32(MGR + 0x0c8 + 8, nints);
+    put64(MGR + 0x0c8 + 16, INT_ENTRIES), put64(MGR + 0x0c8 + 24, INT_TABLE), put32(MGR + 0x0c8 + 36, BOOL_SIZE);
+    put32(e + 0x1c, (uint32_t)value);
+    return e + 0x1c;
+}
 static void b64(int i, uint64_t id, int value, int resets) {
     put64(B64 + i * 16ULL, id), put8(B64 + i * 16ULL + 12, (uint8_t)value), put8(B64 + i * 16ULL + 15, (uint8_t)resets);
 }
@@ -329,6 +344,34 @@ int main(void) {
     CHECK(game_items_give("Item_Bomb", 1, 8) == 0);
     CHECK(game_items_take("Item_Bomb", 1) == 0);
     put64(0x84c9e0d0ULL, HEAP + 0x30000);
+
+    /* dungeon items: Item_Dungeon_<kind>_<dungeon>, the game's DungeonInfo.<dungeon> flags (a Bool through the setter, the
+       key counts in place), each give reported with its tag, never below 0 keys, an unknown dungeon or kind no item */
+    {
+        const uint64_t map = bool_flag("DungeonInfo.ForestTemple.IsGetMap");
+        const uint64_t keys = int_flag("DungeonInfo.ForestTemple.SmallKeyNum", 0);
+        const uint64_t total = int_flag("DungeonInfo.ForestTemple.SmallKeyTotalNum", 0);
+        CHECK(game_items_dungeon_item("Item_Dungeon_Map_ForestTemple") && game_items_dungeon_item("Item_Dungeon_SmallKey_WaterTemple"));
+        CHECK(!game_items_dungeon_item("Item_Dungeon_Map_Nowhere") && !game_items_dungeon_item("Item_Dungeon_Key_ForestTemple")
+              && !game_items_dungeon_item("Item_Dungeon_Map"));
+        CHECK(game_items_held("Item_Dungeon_Map_ForestTemple") == 0 && game_items_held("Item_Dungeon_SmallKey_ForestTemple") == 0);
+        CHECK(game_items_held("Item_Dungeon_Map_FireTemple") == -1);   /* (no such flag here) */
+        CHECK(game_items_give("Item_Dungeon_Map_ForestTemple", 1, 21) == 1 && nsetter == 1);
+        game_update();
+        CHECK(*(uint8_t *)hos_guest_range(map, 1) == 1 && game_items_held("Item_Dungeon_Map_ForestTemple") == 1);
+        CHECK(game_items_give("Item_Dungeon_SmallKey_ForestTemple", 2, 22) == 1);
+        CHECK((int32_t)get32(keys) == 2 && (int32_t)get32(total) == 2 && game_items_held("Item_Dungeon_SmallKey_ForestTemple") == 2);
+        poll();
+        CHECK(ngrants == 2 && !strcmp(grants[0].item, "Item_Dungeon_Map_ForestTemple") && grants[0].tag == 21
+              && !strcmp(grants[1].item, "Item_Dungeon_SmallKey_ForestTemple") && grants[1].count == 2 && grants[1].tag == 22);
+        CHECK(game_items_take("Item_Dungeon_SmallKey_ForestTemple", 5) == 1 && (int32_t)get32(keys) == 0 && (int32_t)get32(total) == 2);
+        CHECK(game_items_take("Item_Dungeon_Map_ForestTemple", 1) == 1);
+        game_update();
+        CHECK(*(uint8_t *)hos_guest_range(map, 1) == 0);
+        poll();
+        CHECK(!ngrants);
+        CHECK(game_items_give("Item_Dungeon_BossKey_ForestTemple", 1, 23) == 0);   /* (no such flag here: not now) */
+    }
 
     /* ready: in play, no event */
     CHECK(game_items_ready());

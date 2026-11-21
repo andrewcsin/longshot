@@ -7,6 +7,6 @@
   "runtime": "js",
   "entry": "src/main.tsx",
   "game": { "builds": ["*"] },
-  "permissions": ["actors.read", "state.read", "ui.hud"],
+  "permissions": ["actors.read", "state.read", "ui.hud", "ui.settings"],
   "requires": ["actors.list"]
 }

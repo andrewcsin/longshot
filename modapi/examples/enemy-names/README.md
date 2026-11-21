@@ -18,10 +18,14 @@ What it shows:
 - a line in the log once a second, `enemies: listed 3, near 1, labels 1` (the enemies the list had, from a
   `list({ typePrefix: "Enemy_" })` made only then, those within 25 m of Link, the labels mounted), beside the game's own
   `mods: world:` line, which says how many labels are drawn and why the others are not. It is `log.info`, so it shows
-  outside dev mode too: a mod of your own would say it with `log.debug` once it works.
+  outside dev mode too: a mod of your own would say it with `log.debug` once it works;
+- a debug page, `<DebugPage>` ([A debug page](../../../docs/modding/ui.md#a-debug-page)): **Mods > Enemy Names > Debug**
+  (or its **Open debug page** key on that page, once you set one) shows a table of the enemies the mod sees, nearest
+  first, with their distance, health and whether they have a label, and a toggle for those without one (too far from
+  Link, or defeated). Its table is rendered only between `onOpen` and `onClose`, so it costs nothing while closed.
 
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
-the labels (a World is drawn with the HUD, over the picture).
+the labels (a World is drawn with the HUD, over the picture), `ui.settings` for the debug page.
 
 Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
 and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a Longshot

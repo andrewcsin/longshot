@@ -110,6 +110,57 @@ export default {
     await assert.rejects(game.frames(3), /PermissionError/);
   },
 
+  "the debug page: closed (nothing rendered), opened from the Mods tab, a table of the enemies; Back to the mod's page": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    game.setActor("far", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -60 } });
+    await game.frames(3);
+    const page = () => {
+      const p = game.ui.debugPage();
+      if (!p)
+        throw new Error("no debug page mounted");
+      return p;
+    };
+    assert.equal(page().open, false, "it starts closed: the player opens it");
+    assert.equal(page().title, "Enemies");
+    assert.equal(game.ui.text(page().root), "", "closed, it renders nothing");
+    game.ui.openDebugPage("mods");
+    await game.frames(2);
+    assert.equal(page().from, "mods");
+    const table = () => game.ui.text(page().root);
+    assert.match(table(), /Octorok 5\.0 8\/8 yes/);
+    assert.ok(!table().includes("Keese"), "the enemies without a label are left out until asked for");
+    game.ui.change({ type: "Toggle" }, true);
+    await game.frames(2);
+    assert.match(table(), /Keese 60\.0 2\/2 no/);
+    assert.equal(game.ui.closeDebugPage(), "mods", "Back comes back to the mod's page in the Mods tab");
+    await game.frames(2);
+    assert.equal(table(), "", "closed again: its table is gone");
+    const idle = game.ui.commits;
+    await game.frames(5);
+    assert.equal(game.ui.commits, idle, "closed, it costs no batch");
+  },
+
+  "the debug page's key: none until the player sets one; then it opens the page in play, and closes it to the game": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    assert.throws(() => game.ui.openDebugPage("key"), /unset/);
+    game.input.holdKey("F9");
+    await game.frames(1);
+    assert.equal(game.ui.debugPage()?.open, false, "no key opens it by default");
+    game.input.releaseKey("F9");
+    game.ui.setDebugKey("F9");
+    game.input.holdKey("F9");
+    await game.frames(2);
+    assert.equal(game.ui.debugPage()?.open, true);
+    assert.equal(game.ui.debugPage()?.from, "key");
+    game.input.releaseKey("F9");
+    game.input.holdKey("F9");   // (again: closed)
+    await game.frames(1);
+    assert.equal(game.ui.debugPage()?.open, false);
+    assert.equal(game.ui.debugBackTo, "game", "opened by its key, it closes back to the game");
+  },
+
   "once a second the log says the enemies listed, near Link and labelled": async (game, assert) => {
     game.enterMap("test-field");
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });

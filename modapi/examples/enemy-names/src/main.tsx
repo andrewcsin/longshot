@@ -1,13 +1,17 @@
 // Enemy Names: each enemy's name over its head in the world, with its health, for the enemies within 25 m of Link.
 // Built on <World>, longshot/ui's labels over the world: a World follows an actor itself, every frame, with no script
 // running, so this mod only says which enemies have a label. TSX, compiled by the game as it loads it.
+//
+// And a debug page (<DebugPage>): Mods > Enemy Names > Debug, or its key once the player sets one, shows a table of the
+// enemies the mod sees, and with a toggle those it gives no label (too far from Link, or defeated). It renders only while
+// it is open: closed, it costs nothing.
 
 import type { ActorInfo, QuarterHearts } from "longshot";
 import { list } from "longshot/actors";
 import game from "longshot/game";
 import log from "longshot/log";
 import player from "longshot/player";
-import { Column, Progress, Text, World, mount } from "longshot/ui";
+import { Column, DebugPage, Grid, Row, Text, Toggle, World, Progress, mount, useGame, useState } from "longshot/ui";
 import type { Mounted } from "longshot/ui";
 
 const ENEMY = /^Enemy_/;   // (the game names its enemies' actors Enemy_<name>)
@@ -60,6 +64,61 @@ function Label({ enemy }: { enemy: ActorInfo }) {
 // key -> { handle, life, maxLife }: one World root each, mounted when the enemy comes near and unmounted when it goes.
 // Each frame costs one list() of at most MOST; a root is sent again only when its enemy's health changes (its place is the host's)
 const shown = new Map<string, { handle: Mounted; life: QuarterHearts | null; maxLife: QuarterHearts | null }>();
+
+// ---- the debug page: every enemy the list has, nearest first, and whether it has a label ----
+
+const TABLE_MOST = 64;   // rows at once
+
+/** One line of the table, as text: the selector's value compares them, so a frame where nothing changed renders nothing */
+function rowsNow(withHidden: boolean): string[] {
+  const position = player.state()?.position;
+  if (!position)
+    return [];
+  const all = list({ typePrefix: "Enemy_", limit: TABLE_MOST }).map((a) => {
+    const p = a.position;
+    return { a, metres: p ? Math.hypot(p.x - position.x, p.y - position.y, p.z - position.z) : Infinity };
+  }).sort((x, y) => x.metres - y.metres);
+  const rows: string[] = [];
+  for (const { a, metres } of all) {
+    const labelled = shown.has(a.key);
+    if (!labelled && !withHidden)
+      continue;
+    const life = a.life === null ? "?" : `${a.life}/${a.maxLife ?? "?"}`;
+    rows.push([nameOf(a.type), metres === Infinity ? "?" : metres.toFixed(1), life, labelled ? "yes" : "no"].join("\t"));
+  }
+  return rows;
+}
+
+function Table({ withHidden }: { withHidden: boolean }) {
+  const rows = useGame(() => rowsNow(withHidden));
+  const cells = ["Enemy", "Metres", "Health", "Label"].map((h) => <Text key={"h" + h} weight="bold">{h}</Text>);
+  rows.forEach((r, i) => r.split("\t").forEach((c, k) => cells.push(<Text key={i + ":" + k}>{c}</Text>)));
+  return (
+    <Column gap={12}>
+      <Text color="muted">{rows.length ? `${rows.length} shown` : "None to show (or no Link to measure from)."}</Text>
+      <Grid columns={4} gap={8}>{cells}</Grid>
+    </Column>
+  );
+}
+
+function Debug() {
+  const [open, setOpen] = useState(false);
+  const [withHidden, setWithHidden] = useState(false);
+  return (
+    <DebugPage title="Enemies" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+      {open ? (
+        <Column gap={16}>
+          <Row>
+            <Toggle label="Show the enemies without a label" value={withHidden} onChange={setWithHidden}
+              help="Those more than 25 m from Link, or defeated: the labels leave them out." />
+          </Row>
+          <Table withHidden={withHidden} />
+        </Column>
+      ) : null}
+    </DebugPage>
+  );
+}
+mount(<Debug />);
 
 // What the mod sees, in the log once a second while it runs: the enemies listed, those near Link, the labels mounted (the
 // host's "mods: world:" line says which of those are drawn, and why the others are not). log.info, so it shows outside dev

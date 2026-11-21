@@ -835,6 +835,37 @@ def source_checks():
           "the stage before the index, the schema's context")
 
 
+def anims_pack_checks(h):
+    """content.actor's "animations" in the pack (host/mod_content_pack.c): each file's project put in the copy's Animation
+    component's AnimationResources, first ones before the game's in their order, last ones after, the list a parent gives
+    copied into the file first"""
+    name = "Animal_M00000001_Dancer"
+    for inherited in (False, True):
+        own = {"AnimationResources": [{"ModelProjectName": "Game_Anim"}]}
+        files = {"Actor/Animal_Src.engine__actor__ActorParam.bgyml": mp.byml({"Components": {
+                     "AnimationRef": "?Component/AnimationParam/Src.engine__component__AnimationParam.bgyml"}}),
+                 "Component/AnimationParam/Src.engine__component__AnimationParam.bgyml": mp.byml(
+                     {"$parent": "Work/Component/AnimationParam/Base.engine__component__AnimationParam.gyml"} if inherited else own),
+                 "Component/AnimationParam/Base.engine__component__AnimationParam.bgyml": mp.byml(own)}
+        d = h.fresh("anims")
+        (d / "base.sarc").write_bytes(arch.sarc(files))
+        (d / ("packs/" + name)).mkdir(parents=True)
+        (d / ("packs/%s/AnimationRef.json" % name)).write_text(json.dumps({"target": "component", "ops": [
+            {"op": "add", "path": "AnimationResources/0", "value": {"ModelProjectName": "M00000001_Dancer_A0"}},
+            {"op": "add", "path": "AnimationResources/-", "value": {"ModelProjectName": "M00000001_Dancer_A1"}},
+            {"op": "add", "path": "AnimationResources/1", "value": {"ModelProjectName": "M00000001_Dancer_A2"}}]}))
+        (d / "spec.txt").write_text("longshot content pack 1\nname %s\nfrom Animal_Src\ncomponent AnimationRef packs/%s/AnimationRef.json\n"
+                                    "anim Model/M00000001_Dancer_A0.anim.bfres.zs\n" % (name, name))
+        said = h.run("pack", d / "base.sarc", d / "spec.txt", d, d / "out.sarc")
+        check(said.startswith("made "), "animations (%s): not made: %s" % ("inherited" if inherited else "own", said))
+        members = {n: b for n, b, _, _ in arch.read_sarc((d / "out.sarc").read_bytes(), "pack")}
+        comp = mp.read_byml(members["Component/AnimationParam/%s.engine__component__AnimationParam.bgyml" % name])
+        check([e["ModelProjectName"] for e in comp["AnimationResources"]] == [
+            "M00000001_Dancer_A0", "M00000001_Dancer_A2", "Game_Anim", "M00000001_Dancer_A1"],
+            "animations (%s list): AnimationResources is %r" % ("an inherited" if inherited else "its own", comp))
+    print("ok: animations: the mod's put in the copy's AnimationResources, first and last, over a list of its own or its parent's")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -851,6 +882,7 @@ def main():
         texts_checks(h)
         pack_checks(h)
         kit_checks(h)
+        anims_pack_checks(h)
         read_checks(h)
     print("PASS: the content stage's names, outputs, rows, placements, texts and packs, and content.read's reader")
 

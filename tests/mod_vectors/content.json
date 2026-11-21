@@ -2927,6 +2927,177 @@
      ]
     }
    }
+  },
+  {
+   "name": "animations of the mod's in a copied actor's AnimationResources, and their refusals",
+   "mod": "local/dancing-cucco",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Dancer",
+      "from": "Animal_Cucco",
+      "animations": [
+       "anims/dance.anim.bfres",
+       {
+        "file": "anims/wait.anim.bfres.zs",
+        "order": "last"
+       },
+       {
+        "file": "anims/hop.anim.bfres",
+        "order": "first"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Many",
+      "from": "Animal_Cucco",
+      "animations": []
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Animal_Cucco",
+      "components": {
+       "Animation": {
+        "X": 1
+       }
+      },
+      "animations": [
+       "a.anim.bfres"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Ext",
+      "from": "Animal_Cucco",
+      "animations": [
+       "a.bfres"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Ord",
+      "from": "Animal_Cucco",
+      "animations": [
+       {
+        "file": "a.anim.bfres",
+        "order": "middle"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fld",
+      "from": "Animal_Cucco",
+      "animations": [
+       {
+        "file": "a.anim.bfres",
+        "loop": true
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Animal_M14cee539_Dancer"
+    },
+    {
+     "error": "an actor's \"animations\" is a list of 1 to 8 animation files"
+    },
+    {
+     "error": "an actor changes its Animation component and has \"animations\""
+    },
+    {
+     "error": "an actor's animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or { file, order }"
+    },
+    {
+     "error": "an actor's animation a.anim.bfres: \"order\" is \"first\" (before the game's) or \"last\""
+    },
+    {
+     "error": "an animation has the field \"loop\", which it does not take"
+    }
+   ],
+   "outputs": {
+    "packs/Animal_M14cee539_Dancer.txt": "longshot content pack 1\nname Animal_M14cee539_Dancer\nfrom Animal_Cucco\ncomponent AnimationRef packs/Animal_M14cee539_Dancer/AnimationRef.json\nanim Model/M14cee539_Dancer_A0.anim.bfres.zs\nanim Model/M14cee539_Dancer_A1.anim.bfres.zs\nanim Model/M14cee539_Dancer_A2.anim.bfres.zs\n",
+    "packs/Animal_M14cee539_Dancer/AnimationRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "add",
+       "path": "AnimationResources/0",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A0"
+       }
+      },
+      {
+       "op": "add",
+       "path": "AnimationResources/-",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A1"
+       }
+      },
+      {
+       "op": "add",
+       "path": "AnimationResources/1",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A2"
+       }
+      }
+     ]
+    },
+    "romfs/Model/M14cee539_Dancer_A0.anim.bfres.zs": {
+     "from": "zs:anims/dance.anim.bfres"
+    },
+    "romfs/Model/M14cee539_Dancer_A1.anim.bfres.zs": {
+     "from": "anims/wait.anim.bfres.zs"
+    },
+    "romfs/Model/M14cee539_Dancer_A2.anim.bfres.zs": {
+     "from": "zs:anims/hop.anim.bfres"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/dancing-cucco",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Dancer",
+        "from": "Animal_Cucco",
+        "animations": [
+         "anims/dance.anim.bfres",
+         {
+          "file": "anims/wait.anim.bfres.zs",
+          "order": "last"
+         },
+         {
+          "file": "anims/hop.anim.bfres",
+          "order": "first"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

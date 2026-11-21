@@ -21,6 +21,11 @@ host/mod_assets.c; docs/modding/assets.md). On files made here only (no game dat
 - a model a mod brings (host/mod_assets.c mod_assets_model_check): a BFRES 10 of one model named as its file, every texture
   its materials name the mod's or the game's, and the bones its actor's components name (every string under a key with
   "Bone" in it in the pack's BYML members, made here) that its skeleton lacks, said; refused otherwise;
+- animations: a glTF made here written by longshot-mod anim (modapi/packages/mod-tools/lib/assets.js) and read here on its own:
+  the header, two animations, each bone's base values and curves (16-bit frames, Hermite values and slopes, quaternions),
+  the values sampled at each frame (linear, step, the rotation's slerp), the dictionary (every name found by the game's
+  radix-tree search), every pointer in the relocation table; host/mod_assets.c's check of it against a model (the bones it
+  lacks said), and of cut and damaged copies, without a crash;
 - the content stage's side (host/mod_content.c, the fake game) is tests/test_mod_content.py's vectors.
 
     python -I tests/test_mod_assets.py [--cc gcc] [--cxx clang++]
@@ -202,6 +207,16 @@ int main(int argc, char **argv) {
         if (!mod_assets_model_check(b, n, argv[3], has_texture, NULL, p, pn, missing, sizeof missing, why, sizeof why))
             return printf("refused %s\n", why), 0;
         return printf("ok [%s]\n", missing), 0;
+    }
+    if (!strcmp(argv[1], "anim") && argc == 4) {   /* anim <animation file> <model|->: what it holds, the bones the model lacks */
+        size_t n, mn = 0;
+        uint8_t *a = load(argv[2], &n), *m = strcmp(argv[3], "-") ? load(argv[3], &mn) : NULL;
+        char names[300], missing[300];
+        int anims = 0;
+        if (!a) a = (uint8_t *)calloc(1, 1), n = 0;
+        if (!mod_assets_anim_check(a, n, m, mn, &anims, names, sizeof names, missing, sizeof missing, why, sizeof why))
+            return printf("refused %s\n", why), 0;
+        return printf("ok %d [%s] [%s]\n", anims, names, missing), 0;
     }
     if (!strcmp(argv[1], "skin") && argc >= 7) {   /* skin <model> <project> <fmdb> <in dir> <out dir> [<texture> <format> <file>]... */
         size_t n;
@@ -705,6 +720,148 @@ def model_checks(run, tmp):
     print("ok: a model of the mod's checked: its version, its name, its textures, the bones its actor's components name")
 
 
+# ---- animations: longshot-mod anim's file (modapi/packages/mod-tools/lib/assets.js), read here on its own ----
+ANIM_JS = r"""
+import fs from "node:fs";
+const { readGltf, sampleGltf, writeAnimFile, resDic } = await import(process.argv[2]);
+const anims = sampleGltf(readGltf(process.argv[3]), { fps: 30 });
+fs.writeFileSync(process.argv[4], writeAnimFile(anims, { name: "Test_Anim", loop: true }));
+fs.writeFileSync(process.argv[5], JSON.stringify(resDic(JSON.parse(process.argv[6]))));
+"""
+
+
+def gltf_file(path, anims):
+    """a glTF of nodes Root, Head and Wing_L, each animation {name: [(node, path, interpolation, times, values)]}"""
+    blob, views, accs = bytearray(), [], []
+
+    def acc(vals, kind):
+        at = len(blob)
+        for v in vals:
+            blob.extend(struct.pack("<%df" % len(v), *v))
+        views.append({"buffer": 0, "byteOffset": at, "byteLength": len(blob) - at})
+        accs.append({"bufferView": len(views) - 1, "componentType": 5126, "count": len(vals), "type": kind})
+        return len(accs) - 1
+    animations = []
+    for name, chans in anims.items():
+        samplers, channels = [], []
+        for node, pth, interp, times, values in chans:
+            samplers.append({"input": acc([[t] for t in times], "SCALAR"), "output": acc(values, "VEC4" if pth == "rotation" else "VEC3"),
+                             "interpolation": interp})
+            channels.append({"sampler": len(samplers) - 1, "target": {"node": ["Root", "Head", "Wing_L"].index(node), "path": pth}})
+        animations.append({"name": name, "samplers": samplers, "channels": channels})
+    import base64
+    json_ = {"asset": {"version": "2.0"}, "nodes": [{"name": "Root", "children": [1, 2]}, {"name": "Head"}, {"name": "Wing_L"}],
+             "buffers": [{"byteLength": len(blob), "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(blob)).decode()}],
+             "bufferViews": views, "accessors": accs, "animations": animations}
+    import json as _json
+    path.write_text(_json.dumps(json_), encoding="utf-8")
+
+
+def anim_checks(run, tmp):
+    import json as _json
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH: longshot-mod anim's file was not made or read")
+        return
+    half = math.sqrt(0.5)
+    gltf_file(tmp / "a.gltf", {
+        "Wait": [("Head", "translation", "LINEAR", [0, 1], [[0, 1, 0], [0, 3, 0]]),
+                 ("Head", "rotation", "LINEAR", [0, 1], [[0, 0, 0, 1], [0, half, 0, half]]),
+                 ("Wing_L", "scale", "STEP", [0, 0.5], [[1, 1, 1], [2, 2, 2]])],
+        "Dance": [("Root", "translation", "LINEAR", [0, 0.1], [[5, 0, 0], [5, 0, 0]])],
+    })
+    (tmp / "anim.mjs").write_text(ANIM_JS, encoding="utf-8")
+    names = ["Wait", "Dance", "Wait_Random_A", "Move_Run", "a", "Z"]
+    r = subprocess.run([node, str(tmp / "anim.mjs"), str(ROOT / "modapi/packages/mod-tools/lib/assets.js"), str(tmp / "a.gltf"),
+                        str(tmp / "a.anim.bfres"), str(tmp / "dic.json"), _json.dumps(names)], capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, "longshot-mod anim's writer: %s" % r.stderr[-2000:])
+    # (1) the dictionary: a radix tree whose every name is found by the game's search
+    nodes = _json.loads((tmp / "dic.json").read_text())
+
+    def bit(key, i):
+        at = len(key) - 1 - (i >> 3)
+        return 0 if at < 0 else (key[at] >> (i & 7)) & 1
+    for k, nm in enumerate(names):
+        key = nm.encode()
+        prev, cur = 0, nodes[0]["left"]
+        while nodes[cur]["ref"] > nodes[prev]["ref"]:
+            prev, cur = cur, nodes[cur]["right"] if bit(key, nodes[cur]["ref"]) else nodes[cur]["left"]
+        check(cur == k + 1, "the dictionary finds %s at node %d, not %d" % (nm, cur, k + 1))
+    # (2) the file, read here: header, animations, bones, base values, curves, dictionary, relocations
+    b = (tmp / "a.anim.bfres").read_bytes()
+    check(b[:8] == b"FRES    " and u32(b, 8) == 0x000a0400 and u16(b, 0xdc) == 0 and u16(b, 0xe2) == 2 and u32(b, 0x1c) == len(b),
+          "the animation file's header")
+    check(string_at(b, u64(b, 0x20)) == "Test_Anim" and string_at(b, u32(b, 0x10) - 2) == "Test_Anim", "its name")
+    rel = relocations(b, u32(b, 0x18))
+    for at in rel:
+        check(u64(b, at) < u32(b, 0x18), "a pointer past the file (at %x)" % at)
+    arr = u64(b, 0x58)
+    got = {}
+    for i in range(2):
+        a = arr + 0x50 * i
+        check(b[a:a + 4] == b"FSKA" and u32(b, a + 4) == 0x2204, "animation %d's flags: quaternions, looping" % i)
+        nm, frames, nb = string_at(b, u64(b, a + 8)), u32(b, a + 0x40), u16(b, a + 0x4c)
+        check(all(u16(b, u64(b, a + 0x20) + 2 * j) == 0xFFFF for j in range(nb)), "%s's bones bound by name" % nm)
+        bones = {}
+        total = 0
+        for j in range(nb):
+            bo = u64(b, a + 0x28) + 0x38 * j
+            bf = u32(b, bo + 0x28)
+            nbase = 3 * bool(bf & 8) + 4 * bool(bf & 0x10) + 3 * bool(bf & 0x20)
+            base = struct.unpack_from("<%df" % nbase, b, u64(b, bo + 0x10))
+            cc = b[bo + 0x2e]
+            check(b[bo + 0x2c:bo + 0x30] == bytes([3, 4, cc, 3 * bool(bf & 8) + 4 * bool(bf & 0x10)]) and u32(b, bo + 0x30) == total,
+                  "a bone's curve places and its base values' (packed: those it gives)")
+            total += cc
+            curves = {}
+            for k in range(cc):
+                c = u64(b, bo + 8) + 0x30 * k
+                fl, nk, off = u16(b, c + 0x10), u16(b, c + 0x12), u32(b, c + 0x14)
+                fr = [struct.unpack_from("<h", b, u64(b, c) + 2 * f)[0] / 32 for f in range(nk)]
+                width = 4 if fl & 0x80 else 2
+                keys = [struct.unpack_from("<%df" % width, b, u64(b, c + 8) + 4 * width * f) for f in range(nk)]
+                check(fl in (0x4001, 0x4081) and fr == list(range(nk)) and struct.unpack_from("<f", b, c + 0x1c)[0] == frames,
+                      "a curve's flags and frames")
+                curves[off] = keys
+            bones[string_at(b, u64(b, bo))] = (u32(b, bo + 0x28), base, curves)
+        check(total == u32(b, a + 0x44), "%s's curve count" % nm)
+        got[nm] = (frames, bones)
+    frames, bones = got["Wait"]
+    check(frames == 30 and sorted(bones) == ["Head", "Wing_L"], "Wait: 30 frames of Head and Wing_L")
+    flags, base, curves = bones["Head"]
+    check(sorted(curves) == [0x10 + 4 * 1, 0x20] and flags & 0xF038 == 0x30 | 1 << 12 | 1 << 14, "Head: rotation and translation y move: %x %s" % (flags, sorted(curves)))
+    ty = curves[0x14]
+    check(abs(ty[0][0] - 1) < 1e-6 and abs(ty[15][0] - 2) < 1e-5 and abs(ty[30][0] - 3) < 1e-5 and abs(ty[15][1] - 2 / 30) < 1e-5,
+          "Head's translation y: 1 to 3, its slope a frame: %s" % (ty[:2],))
+    q15 = curves[0x20][15]
+    check(abs(q15[1] - math.sin(math.pi / 8)) < 1e-5 and abs(q15[3] - math.cos(math.pi / 8)) < 1e-5, "Head's rotation halfway: %s" % (q15,))
+    check(len(base) == 7 and abs(base[3] - 1) < 1e-6 and abs(base[4]) < 1e-6 and abs(base[5] - 1) < 1e-6,
+          "Head's base values at frame 0, its rotation and translation: %s" % (base,))
+    flags, base, curves = bones["Wing_L"]
+    check(sorted(curves) == [4, 8, 12] and curves[4][14][0] == 1 and curves[4][15][0] == 2 and flags & 0x38 == 8 and base == (1, 1, 1),
+          "Wing_L's scale steps at 0.5 s, its scale alone in its base values")
+    frames, bones = got["Dance"]
+    check(frames == 3 and bones["Root"][2] == {} and bones["Root"][0] & (1 << 27) == 0 and bones["Root"][1] == (5, 0, 0),
+          "Dance: Root still, its translation in its base values alone")
+    # (3) host/mod_assets.c's check of it, against a model
+    f = Fres([("Mt", ["T"])], ["Root", "Head"], 64)
+    (tmp / "m.bfres").write_bytes(bytes(f.b))
+    out = run("anim", tmp / "a.anim.bfres", tmp / "m.bfres").strip()
+    check(out == "ok 2 [Wait, Dance] [Wing_L]", "the animation file checked against a model: %s" % out)
+    check(run("anim", tmp / "a.anim.bfres", "-").strip() == "ok 2 [Wait, Dance] []", "the animation file with no model")
+    check(run("anim", tmp / "m.bfres", "-").startswith("refused a BFRES with a model in it"), "a model is no animation file")
+    whole = bytes(b)
+    rng = random.Random(3)
+    for k in range(60):
+        cut = bytearray(whole[:rng.randrange(0x40, len(whole))]) if k < 20 else bytearray(whole)
+        for _ in range(0 if k < 20 else 6):
+            cut[rng.randrange(len(cut))] = rng.randrange(256)
+        (tmp / "x.bfres").write_bytes(bytes(cut))
+        run("anim", tmp / "x.bfres", tmp / "m.bfres")
+    print("ok: animations: a glTF's written as the game's animation file (curves, base values, dictionary, relocations), checked")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -742,7 +899,8 @@ def main():
         bfres_checks(run, tmp)
         skin_checks(run, tmp)
         model_checks(run, tmp)
-    print("PASS: BNTX files of the mods' images, models renamed, skins made, models checked")
+        anim_checks(run, tmp)
+    print("PASS: BNTX files of the mods' images, models renamed, skins made, models checked, animations written and checked")
 
 
 if __name__ == "__main__":

@@ -175,9 +175,6 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Autosave: | On or Off, available with Debug tools off. Enabling Debug tools switches Autosave to Off. Off skips supported autosaves, including the verified map transitions. You can still save manually. | On |
 | | Player: Damage taken | Half, Normal, Double, Quadruple (live, while Debug tools is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
-| | Developer: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the Debug tools' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
-| | Developer: Play last recording | Plays the last recording back from where it started (Link is put there first, on the same map); your controller does nothing until it ends or you press it again | |
-| | Developer: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |
 | | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 6 or more processor cores for the game, and the render thread alone with 4 or 5 | Auto |
 | | Developer: Descriptor reuse | Off, On (changes at once) | On |
@@ -188,6 +185,9 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
 | | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
+| | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the Debug tools' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
+| | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
+| | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
 

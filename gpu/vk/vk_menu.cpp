@@ -2076,8 +2076,13 @@ constexpr DebugGroup debug_groups[] = {{"Player", 0, 6}, {"Travel", 6, 9}, {"Cam
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
+/// (the sections after the Developer one, a module's (menu/input_recording.cpp's Input recording): each heading's row and
+/// where its rows begin in debug_rows' list; debug_rows fills them)
+int debug_sections[8][2];
+int debug_section_count;
 /// The Debug tab's rows as shown (its row numbers, tab_row_to_global's): the switch, the tools in debug_tools_order while they
-/// are on, then the Developer rows; *dev where those start, *dev_head the Developer heading's row (-1 none). Their count
+/// are on, then the Developer rows and those of the sections after it (debug_sections); *dev where those start, *dev_head the
+/// Developer heading's row (-1 none). Their count
 int debug_rows(int* out, int* dev, int* dev_head) {
     const int count = tab_row_count(TAB_DEBUG);
     int n = 0;
@@ -2092,11 +2097,14 @@ int debug_rows(int* out, int* dev, int* dev_head) {
             if (debug_tools_order[t] == -1 ? r.value == &opts.damage_taken : r.cheat == debug_tools_order[t]) out[n++] = k;
         }
     *dev = n;
+    debug_section_count = 0;
     if (quick_debug) return n;
     for (int k = 0; k < count; ++k) {
         const Row& r = rows[tab_row_to_global(TAB_DEBUG, k)];
-        if (r.heading) *dev_head = k;
-        else if (*dev_head >= 0 && r.cheat < 0 && r.value != &opts.debug_tools) out[n++] = k;
+        if (r.heading && *dev_head < 0) *dev_head = k;
+        else if (r.heading && debug_section_count < 8)   // (a section after Developer: its heading, where its rows begin)
+            debug_sections[debug_section_count][0] = k, debug_sections[debug_section_count++][1] = n;
+        else if (*dev_head >= 0 && !r.heading && r.cheat < 0 && r.value != &opts.debug_tools) out[n++] = k;
     }
     return n;
 }
@@ -2132,6 +2140,8 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
             return w + (tight ? 56 : 68) * s;
         }
         if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7 || r.value) return halves_w + pad;
+        if (!r.value && r.setting && r.setting->kind == menu::Kind::Page)   // (a page it opens: its text, room for the arrow)
+            return ui::size_of(c.f.strong, px, r.setting->text ? r.setting->text(0).c_str() : "").x + (tight ? 64 : 80) * s;
         if (!r.value && r.setting && !r.setting->choices.empty()) {   // (#1633: a module's button: the widest text its cell shows)
             float w = 0;
             for (const char* t : r.setting->choices) w = std::max(w, ui::size_of(c.f.strong, px, t).x);
@@ -2164,8 +2174,13 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
     int foot = std::max(next_row[0], next_row[1]);
     if (tools) foot++;
     const int dev_row = foot;
-    for (int i = dev; i < n; ++i) vrow[i] = dev_row + 1 + (i - dev);
-    const int visual_count = n > dev ? dev_row + 1 + (n - dev) : foot;
+    int extra = 0, sections = 0, section_row[8] = {};   // (a section after Developer: a gap, then its heading over its rows)
+    for (int i = dev; i < n; ++i) {
+        while (sections < debug_section_count && debug_sections[sections][1] == i)
+            extra += 2, section_row[sections++] = dev_row + (i - dev) + extra;
+        vrow[i] = dev_row + 1 + (i - dev) + extra;
+    }
+    const int visual_count = n > dev ? dev_row + 1 + (n - dev) + extra : foot;
     int sel_at = 0;
     for (int i = 0; i < n; ++i)
         if (order[i] == sel) sel_at = vrow[i];
@@ -2190,6 +2205,8 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
     for (int g = 0; tools && g < kDebugGroups; ++g)
         heading(head_col[g] ? mid + gap * .5f : left, !two || head_col[g] ? right : mid - gap * .5f, head_row[g], debug_groups[g].title);
     if (dev_head >= 0 && n > dev) heading(left, right, dev_row, rows[tab_row_to_global(TAB_DEBUG, dev_head)].name);
+    for (int k = 0; k < sections; ++k)   // (only those with a row shown: a heading over nothing is left out)
+        heading(left, right, section_row[k], rows[tab_row_to_global(TAB_DEBUG, debug_sections[k][0])].name);
     for (int i = 0; i < n; ++i) {
         const int k = order[i];
         const Row& r = rows[tab_row_to_global(TAB_DEBUG, k)];
@@ -2210,6 +2227,9 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
                         row_fixed(r.value));
         } else if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text) {   // (#1633: a module's button's text)
             choice_cell(c, va, vb, r.setting->text(0), selected, false, false);
+        } else if (r.setting && r.setting->kind == menu::Kind::Page) {   // (a page it opens: its text, and the arrow, as elsewhere)
+            choice_cell(c, va, vb, r.setting->text ? r.setting->text(0) : "", selected, false, false);
+            ui::triangle(c, ImVec2(vb.x - 15 * s, (va.y + vb.y) * 0.5f), 10 * s, 1, selected ? ui::kGoldInk : ui::kInk);
         } else if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7) {
             halves_cell(c, va, vb, "Off", "On", cheat_value(r.cheat) == "On", selected, false);
         } else if (age_shown(r.cheat)) {   // (Link's age now: the other half switches)
@@ -3917,6 +3937,11 @@ static void input_play(int start, int index) {
     const char* path = index >= 0 ? menu_input_recording(index) : nullptr;
     if (start && index >= 0 && !path) return;
     const int r = host->input_play(start, syncs[std::clamp(opts.input_replay_sync, 0, 3)], path);
+    if (start && r == 1 && open_now.load()) {   // (the game in view while it plays: the compact bar, on Stop playback)
+        tune_mode = true;
+        if (cur_tab == TAB_RECORDINGS) tab_selected[TAB_RECORDINGS] = 0;
+        menu_refresh = true;
+    }
     input_refused = !start || r == 1 ? nullptr
                     : r == -1      ? "That recording could not be played (made from the game's start, or not a recording)."
                     : r == -2      ? "That recording starts on a map no teleport goes to: go there first."

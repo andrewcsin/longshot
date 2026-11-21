@@ -1471,6 +1471,11 @@ static void npad_states(Ctx *c) {
     const int played = connected && hos_input_movie_begin(&given);
     uint64_t axes = 0, flight = 0;   /* (the free camera and flight cheats' inputs, taken from the sticks) */
     int height = 0;
+    if (connected && played) {   /* (a replay: the pads still read for the Insert menu (hos_pad_raw), not for the game) */
+        uint64_t menu_buttons = 0;
+        int32_t menu_stick[4] = {0, 0, 0, 0};
+        pads_read(&menu_buttons, menu_stick, NULL);
+    }
     if (connected && !played) {
         read_input(&buttons, &taps, stick);
         const int sprint_enabled = sprint_frame;

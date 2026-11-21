@@ -97,11 +97,14 @@ in the replay (`rx_option` answers those rows with the recording's), nor the rep
 
 ### Starting and stopping
 
-- **In the game:** the Insert menu's Debug tab, its Developer rows (`gpu/vk/menu/input_recording.cpp`). **Record input**
-  starts a recording from Link's next update and stops it (to the player's folder, `recordings/<date>-<time>-<map>.jsonl`);
-  **Play last recording** plays it from where it started: Link is put there first, on the same map (a recording that starts
-  on another map is not played); **Drift correction** is its `HOS_INPUT_SYNC` (Off, every update, every second, every 5 s).
-  The rows work with the Debug tools on or off.
+- **In the game:** the Insert menu's Debug tab, its Input recording section (`gpu/vk/menu/input_recording.cpp`).
+  **Record input** starts a recording from Link's next update and stops it (to the player's folder,
+  `recordings/<date>-<time>-<map>.jsonl`). **Play recording** opens a page: Stop playback while one plays (where it is,
+  the corrections), Last recording (after a restart, the folder's newest), then the folder's recordings newest first, or
+  No recordings yet. A recording plays from where it started: Link is taken to its age and map first (the Debug tab's age
+  switch and teleport) and put at its start; only a map no teleport goes to is refused. While it plays the menu is the
+  compact bar, and pressing any of the page's rows stops it. **Drift correction** is its `HOS_INPUT_SYNC` (Off, every
+  update, every second, every 5 s). The rows work with the Debug tools on or off.
 - **Over the control bridge:** `record` and `play` ([the bridge](control-bridge.md)), and `status`'s `recorder`.
 - **From the start, with the switches:**
 

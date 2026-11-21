@@ -104,7 +104,13 @@ const char* hn_refused(int, int variant) {
     return variant < 0 ? menu_input_status().refused : nullptr;
 }
 bool playing() { return menu_input_status().mode == 2; }
-bool listed(int i) { return !playing() && menu_input_recording(i) != nullptr; }
+bool listed(int i) { return menu_input_recording(i) != nullptr; }
+/// A recording row pressed: played, or while one plays, that one stopped (whichever row the selection is on)
+void play_or_stop(int index) {
+    if (playing()) menu_input_play(0);
+    else if (index < 0) menu_input_play(1);
+    else menu_input_play_file(index);
+}
 void record_press() { menu_input_record(menu_input_status().mode != 1); }
 #endif
 
@@ -117,6 +123,7 @@ const char* const kRecordingKeys[kListed] = {"@recording_1",  "@recording_2",  "
 
 MENU_MODULE(input_recording) {
     menu::tab("debug")
+        .heading("input_recording", "Input recording", menu::after("developer"))   // (a section of its own, after Developer)
         .row({.key = "record_input",
               .label = "Record input",
               .help = "Records everything your input does to the game from Link's next update until you stop it: the "
@@ -126,14 +133,14 @@ MENU_MODULE(input_recording) {
               .text = MENU_HOOK([](int) { return record_cell(); }),
               .hint = MENU_HOOK(hn_record),
               .on_activate = MENU_HOOK(record_press),
-              .verb = "Record"}, menu::after("save_pipeline_list").order(110))
+              .verb = "Record"})
         .row({.key = "@Play recording",
               .label = "Play recording",
               .help = "The last recording and the ones in your folder, to play back from where they started: Link is taken "
                       "to that map and age and put there first. Your controller does nothing until it ends or you stop it.",
               .kind = menu::Kind::Page,
               .opens = "recordings",
-              .text = MENU_HOOK([](int) { return play_cell(); })}, menu::after("save_pipeline_list").order(120))
+              .text = MENU_HOOK([](int) { return play_cell(); })})
         .row({.key = "drift_correction",
               .label = "Drift correction",
               .help = "How often a replay puts Link and the camera back on the recording while they are close to it. The "
@@ -142,7 +149,7 @@ MENU_MODULE(input_recording) {
               .lo = 0, .hi = 3,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_input_sync(v)); },
-              .hint = hn_input_sync}, menu::after("save_pipeline_list").order(130));
+              .hint = hn_input_sync});
     auto page = menu::page("recordings");
     page.row({.key = "@Stop playback",
               .label = "Stop playback",
@@ -160,7 +167,7 @@ MENU_MODULE(input_recording) {
               .shown = MENU_HOOK([] { return listed(0); }),
               .text = MENU_HOOK([](int) { return recording_text(menu_input_recording(0)); }),
               .hint = MENU_HOOK(hn_refused),
-              .on_activate = MENU_HOOK([] { menu_input_play(1); }),
+              .on_activate = MENU_HOOK([] { play_or_stop(-1); }),
               .verb = "Play"}, menu::order(10))
         .row({.key = "@No recordings yet",
               .label = "No recordings yet",
@@ -177,7 +184,7 @@ MENU_MODULE(input_recording) {
                   .shown = MENU_HOOK([i] { return listed(i); }),
                   .text = MENU_HOOK([i](int) { return recording_text(menu_input_recording(i)); }),
                   .hint = MENU_HOOK(hn_refused),
-                  .on_activate = MENU_HOOK([i] { menu_input_play_file(i); }),
+                  .on_activate = MENU_HOOK([i] { play_or_stop(i); }),
                   .verb = "Play"}, menu::order(20 + i));
 }
 

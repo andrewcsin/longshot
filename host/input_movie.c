@@ -81,6 +81,7 @@ int hos_oot_age_ask(int adult);                    /* (likewise the age switch) 
 extern const char *hos_user_dir;                   /* (host/nn_fs.c: the player's folder) */
 
 enum { MOVIE_OFF, MOVIE_RECORD, MOVIE_PLAY };
+#define MOVIE_SETTLE 30   /* (Link's updates a run-time playback holds him to the recording from its start: half a second) */
 
 static SRWLOCK movie_lock = SRWLOCK_INIT;
 /* (-1 until the first hook decides from the switches; then OFF, RECORD or PLAY, changed only under movie_lock (a start, a
@@ -655,14 +656,17 @@ int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
         r = 1;
         c->n = m;
         const MovieView *w = movie_tape_view(&S.tape, fr, at);
-        const int put = S.sync && !S.diverged && m % (uint32_t)S.sync == 0;   /* (HOS_INPUT_SYNC: this update put back) */
+        /* (HOS_INPUT_SYNC: this update put back; a run-time playback's camera held to the recording from its start, as Link
+           is (MOVIE_SETTLE), with or without it: not counted as corrections) */
+        const int settle = S.runtime && !S.diverged && m < MOVIE_SETTLE;
+        const int put = settle || (S.sync && !S.diverged && m % (uint32_t)S.sync == 0);
         if (w) {
             S.view_checked++;
             if (!movie_view_inputs_same(w, inputs)) {   /* (what the camera eases to is made from: apart before the camera is) */
                 if (!S.input_drifts)
                     hos_log("input: playback's camera inputs left the recording at its update %u (frame %u)", m, fr);
                 S.input_drifts++;
-                if (put && inputs) memcpy(inputs, w->in, sizeof w->in), S.syncs_input++;
+                if (put && inputs) memcpy(inputs, w->in, sizeof w->in), S.syncs_input += !settle;
             }
             if (!movie_view_same(w, block)) {
                 if (!S.view_drifts)
@@ -673,7 +677,7 @@ int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
                 if (put) {   /* (put back: the block, or the yaw and pitch of a route or an older recording) */
                     if (w->has_w) memcpy(block, w->w, sizeof w->w);
                     else memcpy(&block[MOVIE_VIEW_YAW], &w->yaw, 4), memcpy(&block[MOVIE_VIEW_PITCH], &w->pitch, 4);
-                    S.syncs_view++;
+                    S.syncs_view += !settle;
                 }
             }
         }
@@ -889,9 +893,11 @@ int hos_input_movie_link(const float pos[3], float to[3]) {
                 }
                 S.drifts++;
                 /* (a playback started at run time puts Link at the recording's start first, wherever he stands on its map,
-                   with or without drift correction; past HOS_INPUT_SYNC_MAX the replay has diverged, said with or without
-                   it too, so an exact test (HOS_INPUT_SYNC=0) fails on it as well) */
-                const int first = S.runtime && S.checked == 1;
+                   with or without drift correction, and holds him to the recording for its first MOVIE_SETTLE updates: the
+                   game's move of his controller lands an update late, so the update after the start still finds him where
+                   he stood. Those are not corrections, nor drift. Past HOS_INPUT_SYNC_MAX after them the replay has
+                   diverged, said with or without the correction, so an exact test (HOS_INPUT_SYNC=0) fails on it too) */
+                const int first = S.runtime && S.checked <= MOVIE_SETTLE;
                 if (!S.diverged) {
                     if (d > S.sync_max && !first) {
                         char why[96];
@@ -900,9 +906,9 @@ int hos_input_movie_link(const float pos[3], float to[3]) {
                         movie_diverge(fr, why);
                     } else if (first || (S.sync && k % (uint32_t)S.sync == 0)) {
                         memcpy(to, m->pos, sizeof m->pos);
-                        put = 1, S.syncs_link++;
-                        if (!first) {   /* (the start's put is no drift: not in the largest or the mean) */
-                            S.sync_total += d;
+                        put = 1;
+                        if (!first) {   /* (the start's put is no drift: not a correction, nor in the largest or the mean) */
+                            S.syncs_link++, S.sync_total += d;
                             if (d > S.sync_largest) S.sync_largest = d;
                         }
                     }

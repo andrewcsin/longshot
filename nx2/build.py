@@ -2076,6 +2076,10 @@ def main():
                 vk_pgo_flags = ["-fprofile-instr-use=" + vk_pgo,
                                 "-DLONGSHOT_VK_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
             print("the Vulkan back end: built with the profile %s" % vk_pgo, flush=True)
+        vk_lto_flags = []
+        if not LINUX and toolchain.mingw() and vk_pgo != "gen" and os.environ.get("LONGSHOT_VK_THIN_LTO") == "1":
+            vk_lto_flags = ["-flto=thin"]
+            print("the Vulkan back end: ThinLTO enabled", flush=True)
         # (LONGSHOT_TRACY: the back end's own files' zones call the client in the executable. With the profile's flags, which
         # those files alone take. host/hos_tracy.h, which they include then from outside the folders their keys follow: its
         # contents in a flag. No other build reads it)
@@ -2098,7 +2102,7 @@ def main():
             if not lib:   # (the back end's own files: the headers their depfile names, renderer_deps; DEPFILE_JOBS re-keys them)
                 DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)
             vk_jobs.append((cxx, src, obj,
-                            (tp_vflags if lib else vflags + vk_pgo_flags) + ([] if lib else ["-MD"]) +
+                            (tp_vflags if lib else vflags + vk_pgo_flags + vk_lto_flags) + ([] if lib else ["-MD"]) +
                             ([shader_stamp] if os.path.basename(src) == "vk_shader.cpp" else []) +
                             ([stamp_def] if os.path.basename(src) == "vk_version.cpp" else []) +
                             (ngx_flags if os.path.basename(src) == "vk_dlss.cpp" else []) +
@@ -2342,7 +2346,7 @@ def main():
                 linker("-Map=" + vdll + ".map") + ["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc", "@" + vrsp] + \
                 ([ngx_library(NGX_SDK, True)] if NGX_SDK else []) + ["-ldl", "-lpthread", "-lm"]
         else:   # (RX_VK_PGO=gen: no profile library, as in the game's link; host/pgo_rt.c writes the counters)
-            link = [cc] + toolchain.native_target() + toolchain.native_link() + \
+            link = [cc] + toolchain.native_target() + toolchain.native_link() + vk_lto_flags + \
                 ["-shared", "-o", vdll] + linker("/map:" + vdll[:-4] + ".map") + ["@" + vrsp, "-luser32"] + \
                 (linker("/nodefaultlib:clang_rt.profile.lib") if os.environ.get("RX_VK_PGO") == "gen" else []) + \
                 (["-lc++", "-lunwind"] if toolchain.mingw() else []) + ngx_link(NGX_SDK, toolchain.mingw()) + \

@@ -249,6 +249,10 @@ def test_renderer_untouched():
     check("the op stream", not ru(["gpu/render/x.h"]))
     check("a build script", not ru(["nx2/build.py"]))
     check("a renderer profile for the pack", not ru(["host/hos_thread.c"], {"RX_VK_PGO": "gen"}))
+    thin_lto = {"LONGSHOT_VK_THIN_LTO": "1"}
+    check("renderer ThinLTO rebuilds the Windows renderer", ru(["host/hos_thread.c"], thin_lto) != packs.TARGET_WINDOWS)
+    check("renderer ThinLTO can build a renderer-only Windows pack",
+          packs.pack_route(None, thin_lto) == ("renderer" if packs.TARGET_WINDOWS else None))
     check("LONGSHOT_TRACY's zones are the renderer's too", not ru(["host/hos_thread.c"], {"LONGSHOT_TRACY": "1"}))
     check("the game's profile alone", ru([], {"RX_PGO": "x.profdata"}))
     src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")

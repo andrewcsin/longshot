@@ -276,7 +276,7 @@ class BuildScript(unittest.TestCase):
         # (the parts built for the set: the stamp in their headers, x86-64-v3)
         self.assertIn('oflags, b"opus-1.5.2" + tp_deps', main)
         self.assertIn("vk_lib_deps + tp_deps if lib else", main)
-        self.assertIn("(tp_vflags if lib else vflags + vk_pgo_flags)", main)
+        self.assertIn("(tp_vflags if lib else vflags + vk_pgo_flags + vk_lto_flags)", main)
         self.assertIn("imgui_deps + tp_deps", main)
         self.assertIn("zstd_deps + tp_deps", main)
         # (the release's run: those jobs alone, written as the set, nothing linked)

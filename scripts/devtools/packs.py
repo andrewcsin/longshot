@@ -246,13 +246,17 @@ def stamped_may_differ(paths, source):
     return source in paths
 
 
+def renderer_build_requested(environ):
+    return bool(environ.get("RX_VK_PGO")) or (TARGET_WINDOWS and environ.get("LONGSHOT_VK_THIN_LTO") == "1")
+
+
 def renderer_untouched(paths, lift_files, environ):
     """Whether a game pack's renderer would be the base's, so the pack builds the game alone (RX_GAME_ONLY): every file the
     change reaches the build with is a host/ C source the renderer's build does not compile (RENDERER_HOST), or a file of the
     lift that is not a header (the renderer is built without the game: RX_VK_ONLY), and no switch of the pack reaches the
-    renderer (RX_VK_PGO; LONGSHOT_TRACY's zones). Anything else (a header, gpu/, a build script) builds both. The caller
+    renderer. Anything else (a header, gpu/, a build script) builds both. The caller
     rules out a change link_inputs_changed names: build.py's own scripts can be the lift's too"""
-    if environ.get("RX_VK_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
+    if renderer_build_requested(environ) or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
         return False
     return all((p.startswith("host/") and p.endswith(".c") and not p.startswith(RENDERER_HOST))
                or (p in lift_files and not p.endswith(HEADERS)) for p in built_paths(paths))
@@ -439,11 +443,11 @@ def renderer_env(work, base_work, environ):
 
 def pack_route(how, environ):
     """What a pack builds: route()'s answer for the changed files, except that a profile switch set for this pack makes it build
-    even when no file changed. RX_VK_PGO (gen: a renderer that counts, for recording its profile; or another profile) builds
-    the renderer; RX_PGO (the game's hot pieces) and LONGSHOT_TRACY (its client is in the game's executable) the game"""
+    even when no file changed. RX_VK_PGO and Windows ThinLTO build the renderer.
+    RX_PGO (the game's hot pieces) and LONGSHOT_TRACY (its client is in the game's executable) build the game."""
     if environ.get("RX_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
         return "game"
-    if environ.get("RX_VK_PGO") and how is None:
+    if how is None and renderer_build_requested(environ):
         return "renderer"
     return how
 

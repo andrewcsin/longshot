@@ -182,6 +182,25 @@ lsasm_probe_unwind_ret:
 LSASM_ENDFUNC lsasm_probe_unwind
 #endif
 
+#ifdef LSASM_WIN64
+/* uint64_t lsasm_probe_on_stack(uint64_t (*fn)(uint64_t), uint64_t arg, void* top) (Win64): fn(arg) called on a stack
+   that ends at top, with only the 32-byte home area between the return address and top: all a one-argument call owes its
+   callee. tests/test_asm_abi.py leaves the page from top up unreadable, so a read of a fifth or sixth argument's slot
+   faults. Not a kernel: its own frame, no unwind data */
+    .text
+    .globl lsasm_probe_on_stack
+lsasm_probe_on_stack:
+    push rbx
+    mov rbx, rsp
+    lea rsp, [r8 - 32]
+    mov rax, rcx
+    mov rcx, rdx
+    call rax
+    mov rsp, rbx
+    pop rbx
+    ret
+#endif
+
 /* uint64_t lsasm_probe_harness(uint64_t (*fn)(uint64_t), uint64_t arg, uint64_t* result): fn(arg) into *result, called
    with every callee-saved register of the convention set to its own value; returns a bit for each that came back changed
    (bit order: rbx, rbp, r12, r13, r14, r15, rsi, rdi, xmm6-xmm15). Not a kernel: its own frame, no unwind data. */

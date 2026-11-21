@@ -2,18 +2,19 @@
 
 Probes (tests/asm_abi_probe.S) written with the macros take six arguments, push callee-saved registers, save xmm6-xmm15
 and clobber everything; a harness calls them with every callee-saved register set to its own value. Checked, in the host's
-convention and (Windows) in the System V one through sysv_abi: all six arguments arrive, every callee-saved register comes
-back, a table in LSASM_RODATA is read RIP-relative, and on Windows a fault inside a kernel unwinds through its SEH data to
-the caller with the registers restored, both by hand and by Windows' own dispatch to a caller's __except built with the
-game's -fms-extensions (what guarded_copy's __try needs, gpu/vk/vk_memory.cpp). On Windows each probe is also run one
-instruction at a time (the trap flag) and every step unwound by Windows' own unwinder, as a sampler stopping the thread
-there does (host/mkw_glue.c): it must give the caller, its stack pointer and the whole nonvolatile state (rsi, rdi and
-xmm6-xmm15 too in Win64), in the epilogue too, which Windows takes only as one add to rsp, pops and the ret (a vzeroupper
-before the ret, or xmm restores after a first add, failed this). On Linux a probe stopped in its body, its scratch and
-padding in place, is unwound by the system's unwinder through the DWARF CFI to its caller, with the callee-saved
-registers. The body runs with rsp 16-byte aligned (Win64 asks it of a function with a frame), with an even and an odd
-count of pushes, and a frame over a page (4096 bytes) stops the assembly: no store of it can skip Windows' stack guard
-page. clang's assembler takes the macros for ELF and COFF.
+convention and (Windows) in the System V one through sysv_abi: all six arguments arrive, a Win64 kernel of one argument
+called on a stack that ends at its 32-byte home area (all such a call owes) reads no stack slot it was not passed, every
+callee-saved register comes back, a table in LSASM_RODATA is read RIP-relative, and on Windows a fault inside a kernel
+unwinds through its SEH data to the caller with the registers restored, both by hand and by Windows' own dispatch to a
+caller's __except built with the game's -fms-extensions (what guarded_copy's __try needs, gpu/vk/vk_memory.cpp). On
+Windows each probe is also run one instruction at a time (the trap flag) and every step unwound by Windows' own unwinder,
+as a sampler stopping the thread there does (host/mkw_glue.c): it must give the caller, its stack pointer and the whole
+nonvolatile state (rsi, rdi and xmm6-xmm15 too in Win64), in the epilogue too, which Windows takes only as one add to
+rsp, pops and the ret (a vzeroupper before the ret, or xmm restores after a first add, failed this). On Linux a probe
+stopped in its body, its scratch and padding in place, is unwound by the system's unwinder through the DWARF CFI to its
+caller, with the callee-saved registers. The body runs with rsp 16-byte aligned (Win64 asks it of a function with a
+frame), with an even and an odd count of pushes, and a frame over a page (4096 bytes) stops the assembly: no store of it
+can skip Windows' stack guard page. clang's assembler takes the macros for ELF and COFF.
 
 python -I -B tests/test_asm_abi.py [--cxx <compiler>] [--clang <clang>]
 """
@@ -48,6 +49,9 @@ extern "C" LSASM_ABI uint64_t lsasm_probe_align1(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_align2(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_table(uint64_t);
 extern "C" LSASM_ABI uint64_t lsasm_probe_harness(Fn fn, uint64_t arg, uint64_t* result);
+#ifdef LSASM_WIN64
+extern "C" uint64_t lsasm_probe_on_stack(Fn fn, uint64_t arg, void* top);
+#endif
 #ifndef _WIN32
 // (Linux: a probe stopped in its body, with its scratch and padding, is unwound through its DWARF CFI by the system's
 // unwinder, as a profiler or a debugger stopping a kernel does: to the probe's call, then to the harness's, with the
@@ -194,6 +198,16 @@ int main() {
     const Fn table = lsasm_probe_table;   // (LSASM_RODATA's data, reached RIP-relative)
     CHECK(lsasm_probe_table(2) == 0x3333 && lsasm_probe_table(5) == 0x2222);
     CHECK(lsasm_probe_harness(table, 7, &r) == 0 && r == 0x4444);
+#ifdef LSASM_WIN64
+    // (a one-argument call owes its callee the 32-byte home area alone: on a stack that ends there, the page above it
+    // unreadable, a kernel of one argument must not read the fifth or sixth one's slot. Before any handler: a read is a crash)
+    char* stack = static_cast<char*>(VirtualAlloc(nullptr, 2 * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    DWORD was = 0;
+    CHECK(stack && VirtualProtect(stack + 4096, 4096, PAGE_NOACCESS, &was));
+    std::fprintf(stderr, "(a one-argument call with the home area alone: a crash here is a read of a slot it did not pass)\n");
+    CHECK(lsasm_probe_on_stack(lsasm_probe_clobber, 41, stack + 4096) == 42);
+    CHECK(lsasm_probe_on_stack(lsasm_probe_table, 2, stack + 4096) == 0x3333);
+#endif
 #ifndef _WIN32
     r = 0;
     const uint64_t walked = lsasm_probe_harness(lsasm_probe_unwind, 0, &r);

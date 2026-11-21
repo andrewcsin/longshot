@@ -4757,6 +4757,19 @@ void log_frame_stats() {
                  "ordered in their fragment stages only (draw passes after draw passes)", (made - l_made) / 120.0, (left - l_left) / 120.0,
                  (relaxed - l_relaxed) / 120.0);
             l_made = made, l_left = left, l_relaxed = relaxed;
+            {   // (RX_VK_DISPATCH_BARRIER: dispatches after only the game's dispatches, vk_draw.cpp dispatch)
+                static int64_t l_db[5], l_paid;
+                int64_t db[5];
+                dispatch_barrier_stats(db);
+                const int64_t paid = dispatch_orders_paid();
+                logf("vk: a frame: dispatches after only the game's dispatches (RX_VK_DISPATCH_BARRIER=%d): %.1f with no barrier (no "
+                     "written memory in common), %.1f waited in the compute stage (%.1f reach memory their bindings do not show, "
+                     "%.1f share written memory), %.1f a full barrier (other work or another's dispatch between); %.1f full "
+                     "barriers owed after them recorded", dispatch_barrier_mode_now(), (db[2] - l_db[2]) / 120.0,
+                     (db[1] + db[3] + db[4] - l_db[1] - l_db[3] - l_db[4]) / 120.0, (db[3] - l_db[3]) / 120.0,
+                     (db[4] - l_db[4]) / 120.0, (db[0] - l_db[0]) / 120.0, (paid - l_paid) / 120.0);
+                std::memcpy(l_db, db, sizeof db), l_paid = paid;
+            }
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {

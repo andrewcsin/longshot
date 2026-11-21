@@ -4187,6 +4187,72 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+// (longshot) RX_VK_DISPATCH_BARRIER: how a dispatch that follows only dispatches of the game's waits for them (dispatch(),
+// below; the rest of the order is vk_work.h's dispatch_order_owed). 0: a full barrier, as before. 1: in the compute stage
+// (a compute-to-compute barrier, indirect grids included). 2 (the default): not at all where neither it nor they reach
+// memory their bindings do not show and none writes what another binds; else as 1. Read at each recording's start
+// (HOS_AB may flip it). On the console's GPU a dispatch starts after the one before ends: a chain whose dispatch reads what
+// the last wrote has no barrier of the game's between
+thread_local int dispatch_barrier_mode = 2;
+// What a dispatch reads and writes as its bindings show it: its storage buffers' ranges (written or not), the uniform buffers
+// and indirect grid it reads, the GPU-written textures it samples and its storage images (written or not), by GPU address;
+// unknown where its program reaches memory its bindings do not show (global memory, storage buffer tables, texel buffers,
+// a network's library stand-in)
+struct DispatchFootprint {
+    struct Range { uint64_t lo, hi; bool written; };
+    struct Image { const Texture* tex; uint64_t lo, hi; bool written; };
+    std::vector<Range> ranges;
+    std::vector<Image> images;
+    bool unknown = false;
+    void clear() { ranges.clear(), images.clear(), unknown = false; }
+    void add(const DispatchFootprint& o) {
+        ranges.insert(ranges.end(), o.ranges.begin(), o.ranges.end());
+        images.insert(images.end(), o.images.begin(), o.images.end());
+        unknown |= o.unknown;
+    }
+};
+/// 0: nothing in common that either writes; 1: either is unknown; 2: a buffer range in common; 3: an image in common
+int footprint_conflict(const DispatchFootprint& a, const DispatchFootprint& b) {
+    if (a.unknown || b.unknown) return 1;
+    const auto overlap = [](uint64_t lo0, uint64_t hi0, uint64_t lo1, uint64_t hi1) { return lo0 < hi1 && lo1 < hi0; };
+    for (const auto& x : a.ranges)
+        for (const auto& y : b.ranges)
+            if ((x.written || y.written) && overlap(x.lo, x.hi, y.lo, y.hi)) return 2;
+    for (const auto& x : a.images)
+        for (const auto& y : b.images)
+            if ((x.written || y.written) && (x.tex == y.tex || overlap(x.lo, x.hi, y.lo, y.hi))) return 3;
+    for (const auto& x : a.images)   // (an image's storage against a buffer range, both ways)
+        for (const auto& y : b.ranges)
+            if ((x.written || y.written) && overlap(x.lo, x.hi, y.lo, y.hi)) return 3;
+    for (const auto& x : a.ranges)
+        for (const auto& y : b.images)
+            if ((x.written || y.written) && overlap(x.lo, x.hi, y.lo, y.hi)) return 3;
+    return 0;
+}
+thread_local DispatchFootprint dispatch_fp, dispatches_fp;   // (this dispatch's; the game's dispatches' since the last barrier)
+thread_local bool dispatch_fp_on = false;   // (build_descriptors notes the bindings while set: dispatch())
+thread_local uint64_t dispatches_fp_serial = ~0ull, dispatches_fp_own = 0;   // (the full barrier they follow; how many)
+enum { kDbFull, kDbCompute, kDbAlongside, kDbUnknown, kDbShared, kDbKinds };
+std::atomic<int64_t> st_db[kDbKinds];
+void footprint_range(uint64_t lo, uint64_t n, bool written) {
+    if (dispatch_fp_on) dispatch_fp.ranges.push_back({lo, lo + n, written});
+}
+void footprint_image(const Texture* tex, bool written) {
+    if (dispatch_fp_on && tex) dispatch_fp.images.push_back({tex, tex->gpu, tex->gpu + tex->guest_size, written});
+}
+/// the game's dispatches noted since the last full barrier (or compute-stage one: dispatch()): let go once another full
+/// barrier is recorded
+void dispatches_fp_sync() {
+    if (dispatches_fp_serial == full_barrier_serial()) return;
+    dispatches_fp.clear(), dispatches_fp_serial = full_barrier_serial(), dispatches_fp_own = 0;
+}
+} // namespace
+void dispatch_barrier_stats(int64_t out[5]) {
+    for (int i = 0; i < kDbKinds; i++) out[i] = st_db[i].load(std::memory_order_relaxed);
+}
+int dispatch_barrier_mode_now() { return dispatch_barrier_mode; }
+namespace {
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -4354,6 +4420,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     const BufferRef w = gpu_buffer_bind(base, wide_n, false);
                     if (w && w.buffer == b.buffer && w.offset == b.offset) b = w, n = wide_n;
                 }
+                if (b) footprint_range(base, n, d.is_written);   // (RX_VK_DISPATCH_BARRIER: a dispatch's footprint)
                 // (longshot) all a program may write through it, past what is marked written (a bare entry's guessed range, the
                 // pointer table's, a wide binding's): not copied back, but a GPU write hazard for the readback refresh of a later
                 // recording in the submission (vk_memory.cpp memory_rb_refresh)
@@ -4589,6 +4656,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && tex) footprint_image(tex, false);   // (RX_VK_DISPATCH_BARRIER: any it samples: a later dispatch may write it)
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
@@ -4609,7 +4677,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
-                if (view && tex) draw_sampled().push_back(tex);
+                if (view && tex) draw_sampled().push_back(tex), footprint_image(tex, d.is_written);
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
@@ -5995,6 +6063,11 @@ void mesh_conv_begin_recording();   // (below, with the indirect mesh draws' con
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
+    {   // (RX_VK_DISPATCH_BARRIER, above build_descriptors; HOS_AB=RX_VK_DISPATCH_BARRIER=<v>: each recording one way whole)
+        static const int env = std::clamp(env_int("RX_VK_DISPATCH_BARRIER", 2), 0, 2);
+        const int v = host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_DISPATCH_BARRIER", env) : env;
+        dispatch_barrier_mode = std::clamp(v, 0, 2);
+    }
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11850,7 +11923,24 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     dclock.t_pipe = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     end_pass(cmd);
     grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
+    dispatch_fp.clear(), dispatch_fp_on = dispatch_barrier_mode >= 2;   // (RX_VK_DISPATCH_BARRIER=2: what it binds)
     build_descriptors(s, p);
+    dispatch_fp_on = false;
+    if (dispatch_barrier_mode >= 2) {
+        for (const Stage& st : p.stages) {
+            const Shader::Info& in = st.info;
+            if (in.uses_global_memory || in.native_global_bounds || in.num_global_tables || in.uses_cooperative_matrix ||
+                !in.texture_buffer_descriptors.empty() || !in.image_buffer_descriptors.empty())
+                dispatch_fp.unknown = true;
+            for (const auto& d : in.storage_buffers_descriptors)
+                if (d.count > 1) dispatch_fp.unknown = true;   // (a table: entries past its end are guesses)
+            for (int i = 0; i < 16; i++)   // (the uniform buffers it reads: NVN's user banks are c3 on, as build_descriptors has them)
+                if (((in.constant_buffer_mask >> (3 + i)) & 1) && s.ubo[5][i].addr)
+                    dispatch_fp.ranges.push_back({s.ubo[5][i].addr, s.ubo[5][i].addr + s.ubo[5][i].size, false});
+        }
+        if (taau_key(p.key)) dispatch_fp.unknown = true;   // (a stand-in's own passes)
+        if (indirect) dispatch_fp.ranges.push_back({indirect, indirect + 12, false});
+    }
     grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
@@ -11882,8 +11972,40 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
-    if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
+    // RX_VK_DISPATCH_BARRIER (above build_descriptors): after only the game's dispatches since the last full barrier on cmd, a
+    // compute-to-compute barrier or none, and vk_work.h's dispatch_order_owed gives the first other command after them the
+    // full barrier it had before
+    bool ordered_here = false;
+    if (work_since_barrier) {
+        dispatches_fp_sync();
+        const int mode = dispatch_barrier_mode;
+        if (mode == 0 || besides_dispatches || !full_barrier_last_on(cmd) || full_barrier_just_before(cmd) ||
+            dispatches_since_full_barrier() != dispatches_fp_own) {
+            full_barrier(cmd, "barrier (dispatch)");   // (as before; left out where nothing was recorded since the last)
+            if (mode) st_db[kDbFull].fetch_add(1, std::memory_order_relaxed);
+        } else {
+            const int c = mode >= 2 && !indirect ? footprint_conflict(dispatch_fp, dispatches_fp) : -1;
+            if (c == 0) {
+                st_db[kDbAlongside].fetch_add(1, std::memory_order_relaxed);   // (no barrier: it may run beside them)
+            } else {
+                st_db[c == 1 ? kDbUnknown : c >= 2 ? kDbShared : kDbCompute].fetch_add(1, std::memory_order_relaxed);
+                GprofSpan gp(cmd, "barrier (dispatch, compute stage)");
+                VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+                b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+                b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+                VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                di.memoryBarrierCount = 1, di.pMemoryBarriers = &b;
+                vkCmdPipelineBarrier2(cmd, &di);
+                dispatches_fp.clear();   // (every dispatch before this barrier is done before any after it: none to compare)
+            }
+            dispatch_order_owed = cmd, ordered_here = true;
+        }
+    }
     work_since_barrier = true;
+    dispatches_fp_sync();
+    if (dispatch_barrier_mode >= 2) dispatches_fp.add(dispatch_fp);
     if (!p.stages.empty() && p.stages[0].info.uses_cooperative_matrix) {   // (the game's networks, once each: what they read and write)
         static std::mutex mu;
         static std::unordered_map<uint64_t, int> seen;
@@ -11983,10 +12105,17 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                          (unsigned long long)indirect);
                 dump_buffer(cmd, args.buffer, args.offset, 12, what);
             }
+            const VkCommandBuffer owed = dispatch_order_owed;   // (RX_VK_DISPATCH_BARRIER: this dispatch is one of them)
+            if (ordered_here) dispatch_order_owed = VK_NULL_HANDLE;
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
+            if (ordered_here) dispatch_order_owed = owed;
         } else {
+            const VkCommandBuffer owed = dispatch_order_owed;
+            if (ordered_here) dispatch_order_owed = VK_NULL_HANDLE;
             vkCmdDispatch(cmd, x, y, z);
+            if (ordered_here) dispatch_order_owed = owed;
         }
+        dispatches_fp_own++;   // (the game's: dispatches_since_full_barrier counts every code's)
     }
     framegen_hud_before(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)
     route_network_drawn(s, p);

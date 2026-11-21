@@ -347,6 +347,9 @@ WIRED = {
     "HOS_OOT_BARRIER_WAIT": "host/oot_barrier.c",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
+    # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording orders its dispatches one
+    # way whole: every recording starts and ends with a full barrier, and what one way leaves owed is paid before its end)
+    "RX_VK_DISPATCH_BARRIER": "gpu/vk/vk_draw.cpp",
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)

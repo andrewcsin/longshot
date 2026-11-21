@@ -1224,6 +1224,7 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     ffxReturnCode_t r;
     {
         GprofSpan timed(cmd, "fsr4 ffxDispatch (AMD's passes)");   // (RX_VK_PASS_TIMING=1: AMD's own GPU time, named)
+        ::mkwvk::dispatch_order_check(cmd);   // (RX_VK_DISPATCH_BARRIER: the full barrier owed after dispatches, vk_work.h)
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (ffxDispatch records into cmd itself: what this thread recorded through vk_work.h reaches cmd first)
         r = l.dispatch(&s.context->context, &d.header);
         note_other_work();   // (AMD's dispatches: full_barrier must not take the next barrier for a repeat of the one before them)

@@ -428,6 +428,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
                               (hdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0);
     const auto t0 = std::chrono::steady_clock::now();
+    ::mkwvk::dispatch_order_check(cmd);   // (RX_VK_DISPATCH_BARRIER: the full barrier owed after dispatches, vk_work.h)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself: what this thread recorded through vk_work.h reaches cmd first)
     const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(cmd, 1, 1, &s.feature, s.params, &cp);
     const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -479,6 +480,7 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
                                                       m.image_width, m.image_height, false);
         ep.pInBiasCurrentColorMask = &bias;
     }
+    ::mkwvk::dispatch_order_check(cmd);   // (RX_VK_DISPATCH_BARRIER: the full barrier owed after dispatches, vk_work.h)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself: what this thread recorded through vk_work.h reaches cmd first)
     const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, s.feature, s.params, &ep);
     note_other_work();   // (as at its creation: the barrier after it, and the game's next one, are recorded)
@@ -1073,6 +1075,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_InternalWidth, g.rw);
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_InternalHeight, g.rh);
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
+        ::mkwvk::dispatch_order_check(cmd);   // (RX_VK_DISPATCH_BARRIER: the full barrier owed after dispatches, vk_work.h)
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
         const NVSDK_NGX_Result r = NGX_VK_CREATE_DLSSG(cmd, 1, 1, &g.feature, g.params, &cp);
         note_other_work();
@@ -1162,6 +1165,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
                                                                             VK_FORMAT_R8G8B8A8_UNORM, w, h, true);
         ep.pOutputInterpFrame = &made;
         o.multiFrameIndex = (unsigned)k;
+        ::mkwvk::dispatch_order_check(cmd);   // (RX_VK_DISPATCH_BARRIER: the full barrier owed after dispatches, vk_work.h)
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
         const NVSDK_NGX_Result r = NGX_VK_EVALUATE_DLSSG(cmd, g.feature, g.params, &ep, &o);
         note_other_work();

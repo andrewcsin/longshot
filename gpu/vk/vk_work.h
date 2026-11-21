@@ -19,8 +19,23 @@ extern thread_local uint64_t work_epoch;   // (vk_texture.cpp)
 /// copy, a fill or update, a blit or resolve, a clear of a whole image, a query pool's results copied. Draws, the passes'
 /// begins and ends, their attachments' clears and queries are the draw passes' own
 extern thread_local bool other_work_since_barrier;
-inline void note_work() { work_epoch++; }
-inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }
+/// (vk_draw.cpp dispatch, RX_VK_DISPATCH_BARRIER) work other than dispatches recorded since this thread's last full barrier
+/// (a draw pass's commands, other work, an upscaler library's), and the dispatches this thread recorded: a dispatch after only
+/// dispatches of the game's since the last full barrier waits for them in the compute stage, or not at all
+extern thread_local bool besides_dispatches;
+extern thread_local uint64_t dispatches_recorded;
+/// The command buffer whose dispatches were ordered with less than a full barrier (a compute-to-compute barrier, or none): the
+/// next command there that is not one of those dispatches gets the full barrier main's order gave it first, so everything
+/// recorded after them waits for them as before (dispatch_order_check: every vkCmd* below but the barrier; vk_texture.cpp)
+extern thread_local VkCommandBuffer dispatch_order_owed;
+void dispatch_order_pay(VkCommandBuffer cmd);
+inline void dispatch_order_check(VkCommandBuffer cmd) {
+    if (dispatch_order_owed && cmd == dispatch_order_owed) dispatch_order_pay(cmd);
+}
+inline void note_barrier() { work_epoch++; }
+inline void note_work() { work_epoch++, besides_dispatches = true; }
+inline void note_other_work() { work_epoch++, other_work_since_barrier = true, besides_dispatches = true; }
+inline void note_dispatch() { work_epoch++, other_work_since_barrier = true, dispatches_recorded++; }
 /// (vk_gprof.cpp, RX_VK_PASS_TIMING=3: diag) A command recorded outside every named span of the GPU profile is timed as a
 /// span of its own, "glue: <command>", from its recording to the end of the statement: what the profile's spans leave out
 /// (the time between them) by what was recorded there. Nothing when the level is lower: one load of a static
@@ -39,34 +54,34 @@ struct GprofGlue {
 #define MKWVK_CMD0(...) MKWVK_CMD0_(__VA_ARGS__, 0)
 #define MKWVK_GLUE(name, ...) ::mkwvk::GprofGlue(MKWVK_CMD0(__VA_ARGS__), name)
 
-#define vkCmdPipelineBarrier2(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdPipelineBarrier2", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdPipelineBarrier2(__VA_ARGS__))
-#define vkCmdBeginRendering(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdBeginRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdBeginRendering(__VA_ARGS__))
-#define vkCmdEndRendering(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdEndRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdEndRendering(__VA_ARGS__))
-#define vkCmdDraw(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDraw(__VA_ARGS__))
-#define vkCmdDrawIndexed(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexed(__VA_ARGS__))
-#define vkCmdDrawIndirect(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndirect(__VA_ARGS__))
-#define vkCmdDrawIndexedIndirect(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexedIndirect(__VA_ARGS__))
-#define vkCmdDrawIndirectCount(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndirectCount(__VA_ARGS__))
-#define vkCmdDrawIndexedIndirectCount(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexedIndirectCount(__VA_ARGS__))
-#define vkCmdDrawMeshTasksEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksEXT(__VA_ARGS__))
-#define vkCmdDrawMeshTasksIndirectEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectEXT(__VA_ARGS__))
-#define vkCmdDrawMeshTasksIndirectCountEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectCountEXT(__VA_ARGS__))
-#define vkCmdDispatch(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdDispatch", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatch(__VA_ARGS__))
-#define vkCmdDispatchIndirect(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdDispatchIndirect", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatchIndirect(__VA_ARGS__))
-#define vkCmdCopyBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBuffer(__VA_ARGS__))
-#define vkCmdCopyBufferToImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBufferToImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBufferToImage(__VA_ARGS__))
-#define vkCmdCopyImageToBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyImageToBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyImageToBuffer(__VA_ARGS__))
-#define vkCmdCopyImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyImage(__VA_ARGS__))
-#define vkCmdBlitImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdBlitImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdBlitImage(__VA_ARGS__))
-#define vkCmdResolveImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdResolveImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdResolveImage(__VA_ARGS__))
-#define vkCmdClearColorImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdClearColorImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearColorImage(__VA_ARGS__))
-#define vkCmdClearDepthStencilImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdClearDepthStencilImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearDepthStencilImage(__VA_ARGS__))
-#define vkCmdClearAttachments(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdClearAttachments", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearAttachments(__VA_ARGS__))
-#define vkCmdFillBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdFillBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdFillBuffer(__VA_ARGS__))
-#define vkCmdUpdateBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdUpdateBuffer(__VA_ARGS__))
-#define vkCmdBeginQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBeginQuery(__VA_ARGS__))
-#define vkCmdEndQuery(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdEndQuery(__VA_ARGS__))
-#define vkCmdCopyQueryPoolResults(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyQueryPoolResults", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyQueryPoolResults(__VA_ARGS__))
+#define vkCmdPipelineBarrier2(...) (::mkwvk::note_barrier(), MKWVK_GLUE("vkCmdPipelineBarrier2", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdPipelineBarrier2(__VA_ARGS__))
+#define vkCmdBeginRendering(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), MKWVK_GLUE("vkCmdBeginRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdBeginRendering(__VA_ARGS__))
+#define vkCmdEndRendering(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), MKWVK_GLUE("vkCmdEndRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdEndRendering(__VA_ARGS__))
+#define vkCmdDraw(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDraw(__VA_ARGS__))
+#define vkCmdDrawIndexed(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexed(__VA_ARGS__))
+#define vkCmdDrawIndirect(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndirect(__VA_ARGS__))
+#define vkCmdDrawIndexedIndirect(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexedIndirect(__VA_ARGS__))
+#define vkCmdDrawIndirectCount(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndirectCount(__VA_ARGS__))
+#define vkCmdDrawIndexedIndirectCount(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawIndexedIndirectCount(__VA_ARGS__))
+#define vkCmdDrawMeshTasksEXT(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksEXT(__VA_ARGS__))
+#define vkCmdDrawMeshTasksIndirectEXT(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectEXT(__VA_ARGS__))
+#define vkCmdDrawMeshTasksIndirectCountEXT(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectCountEXT(__VA_ARGS__))
+#define vkCmdDispatch(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_dispatch(), MKWVK_GLUE("vkCmdDispatch", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatch(__VA_ARGS__))
+#define vkCmdDispatchIndirect(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_dispatch(), MKWVK_GLUE("vkCmdDispatchIndirect", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatchIndirect(__VA_ARGS__))
+#define vkCmdCopyBuffer(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBuffer(__VA_ARGS__))
+#define vkCmdCopyBufferToImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBufferToImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBufferToImage(__VA_ARGS__))
+#define vkCmdCopyImageToBuffer(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyImageToBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyImageToBuffer(__VA_ARGS__))
+#define vkCmdCopyImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyImage(__VA_ARGS__))
+#define vkCmdBlitImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdBlitImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdBlitImage(__VA_ARGS__))
+#define vkCmdResolveImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdResolveImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdResolveImage(__VA_ARGS__))
+#define vkCmdClearColorImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdClearColorImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearColorImage(__VA_ARGS__))
+#define vkCmdClearDepthStencilImage(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdClearDepthStencilImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearDepthStencilImage(__VA_ARGS__))
+#define vkCmdClearAttachments(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), MKWVK_GLUE("vkCmdClearAttachments", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdClearAttachments(__VA_ARGS__))
+#define vkCmdFillBuffer(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdFillBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdFillBuffer(__VA_ARGS__))
+#define vkCmdUpdateBuffer(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdUpdateBuffer(__VA_ARGS__))
+#define vkCmdBeginQuery(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdBeginQuery(__VA_ARGS__))
+#define vkCmdEndQuery(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdEndQuery(__VA_ARGS__))
+#define vkCmdCopyQueryPoolResults(...) (::mkwvk::dispatch_order_check(MKWVK_CMD0(__VA_ARGS__)), ::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyQueryPoolResults", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyQueryPoolResults(__VA_ARGS__))
 #define vkCmdResetQueryPool(...) (MKWVK_GLUE("vkCmdResetQueryPool", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdResetQueryPool(__VA_ARGS__))
 #define vkCmdWriteTimestamp2(...) (::mkwvk::rec::rx_vkCmdWriteTimestamp2(__VA_ARGS__))
 #define vkCmdWriteBufferMarkerAMD(...) (MKWVK_GLUE("vkCmdWriteBufferMarkerAMD", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdWriteBufferMarkerAMD(__VA_ARGS__))

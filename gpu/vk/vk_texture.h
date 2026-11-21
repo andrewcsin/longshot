@@ -243,6 +243,13 @@ extern thread_local bool upload_defer_ok;
 void pass_start_barrier(VkCommandBuffer cmd);
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
+/// (vk_draw.cpp dispatch, RX_VK_DISPATCH_BARRIER) the full barriers this thread has recorded, whether its last one went into cmd,
+/// and the full barriers owed after dispatches ordered among themselves that were recorded (vk_work.h dispatch_order_owed)
+uint64_t full_barrier_serial();
+bool full_barrier_last_on(VkCommandBuffer cmd);
+bool full_barrier_just_before(VkCommandBuffer cmd);   // (its last full barrier went into cmd, nothing recorded since)
+uint64_t dispatches_since_full_barrier();   // (this thread's, every code's)
+int64_t dispatch_orders_paid();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);
 /// (longshot) whether texture_read_texels' walk of r at that row stride (0: the region's own) and its own image stride
 /// stays within avail bytes of the data it is given (overflow-checked: the stride is the game's)

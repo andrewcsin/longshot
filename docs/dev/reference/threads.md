@@ -184,6 +184,12 @@ The log lines, in the order they come:
   their fragment stages only (draw passes after draw passes)` every 120 presents: a draw pass that came after only draw
   passes since the last full barrier on its command buffer waits for them in its fragment stages and its geometry starts
   at once; after a dispatch, copy, fill, blit, image clear or upscaler library's work, a full barrier.
+- `vk: a frame: dispatches after only the game's dispatches (RX_VK_DISPATCH_BARRIER=2): A with no barrier (no written memory
+  in common), B waited in the compute stage (...), C a full barrier (...); D full barriers owed after them recorded` every 120
+  presents: a dispatch that follows only the game's dispatches since the last full barrier waits for them with a
+  compute-to-compute barrier, or with none when its bindings and theirs share no memory one of them writes and none reaches
+  memory its bindings do not show (global memory, storage buffer tables, texel buffers); the first command after them that
+  is not one of them (a pass, a copy, the renderer's own dispatch, an upscaler library's work) gets the full barrier first.
 - `vk: readbacks read without their wait: the culling camera block (0x3980) by default (...)` at the first readback.
 - `vk: recorder: N packets run in 10.0 s (...); B batches over F frames (X a frame, Y packets a batch), P parts ended
   and submitted by it; the render thread (the replay lock's holder) waited for it W times, T ms (... a frame); every
@@ -196,7 +202,8 @@ The log lines, in the order they come:
 To compare against the old behaviour in one build, each change has its switch: `RX_VK_PART_FIRST=0 RX_VK_PART_MIN=240
 RX_VK_PART_MAX=240` (a part every 240 draws, wherever it falls, as before), `RX_VK_RECORDER_PARTS=0` (the render thread
 waits for the recorder at each part's end and submit), `RX_VK_PASS_BARRIER=full` (every draw pass
-starts with a full barrier), `RX_VK_READBACK_LATE=0` (every readback waits), `RX_VK_INDEX_REBASE=0` (an indexed draw's
+starts with a full barrier), `RX_VK_DISPATCH_BARRIER=0` (a full barrier before every dispatch after other work),
+`RX_VK_READBACK_LATE=0` (every readback waits), `RX_VK_INDEX_REBASE=0` (an indexed draw's
 index buffer bound at the draw's own offset, a bind for nearly every draw). `RX_VK_CALL_COUNT=1` logs the replay's
 Vulkan calls by kind, a frame and a draw. `RX_VK_GPU_TIMELINE=1` writes each recording's submit and GPU start and end,
 the jobs, the game's fence waits and the presents to `longshot_gpu_timeline.csv`. In a Tracy capture

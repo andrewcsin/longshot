@@ -85,6 +85,11 @@ void clear_stats(int64_t* clears, int64_t* masked);
 /// after it (none: the last batch let go); and the counts since the last call (vk_draw.cpp mesh_conv_stats)
 bool mesh_conv_batching();
 int mesh_conv_mode();
+/// (RX_VK_DISPATCH_BARRIER) dispatches after only the game's dispatches since the last full barrier, since the start: a full barrier
+/// all the same, a compute-stage one, none, a compute-stage one for an unknown footprint, one for written memory in common;
+/// and the recording's value
+void dispatch_barrier_stats(int64_t out[5]);
+int dispatch_barrier_mode_now();
 void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n);
 void mesh_conv_stats(int64_t out[7]);
 /// indirect: the workgroup counts' GPU address (x, y, z unused)

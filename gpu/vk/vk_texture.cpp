@@ -2903,9 +2903,14 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 
 thread_local uint64_t work_epoch = 0;   // (vk_work.h: the recording thread's own)
 thread_local bool other_work_since_barrier = true;   // (vk_work.h; true at the start: nothing known)
+thread_local bool besides_dispatches = true;   // (vk_work.h; true at the start: nothing known)
+thread_local uint64_t dispatches_recorded = 0;   // (vk_work.h)
+thread_local VkCommandBuffer dispatch_order_owed = VK_NULL_HANDLE;   // (vk_work.h)
 namespace {
 thread_local uint64_t last_barrier_epoch = 0;
-std::atomic<int64_t> st_barriers_made{0}, st_barriers_left_out{0};
+thread_local uint64_t full_barriers_recorded = 0;   // (this thread's, since its start: full_barrier_serial)
+thread_local uint64_t dispatches_at_full_barrier = 0;   // (dispatches_recorded then: dispatches_since_full_barrier)
+std::atomic<int64_t> st_barriers_made{0}, st_barriers_left_out{0}, st_order_paid{0};
 } // namespace
 void barrier_stats(int64_t* made, int64_t* left_out) {
     *made = st_barriers_made.load(std::memory_order_relaxed), *left_out = st_barriers_left_out.load(std::memory_order_relaxed);
@@ -2933,7 +2938,26 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
     vkCmdPipelineBarrier2(cmd, &d);
     last_barrier_cmd = cmd, last_barrier_epoch = work_epoch;
     other_work_since_barrier = false;
+    besides_dispatches = false, full_barriers_recorded++;   // (vk_draw.cpp dispatch: what came since is known again from here)
+    dispatches_at_full_barrier = dispatches_recorded;
+    if (cmd == dispatch_order_owed) dispatch_order_owed = VK_NULL_HANDLE;   // (this barrier is the one owed: vk_work.h)
 }
+
+// (longshot, vk_work.h) The full barrier owed after dispatches ordered among themselves with less (vk_draw.cpp dispatch,
+// RX_VK_DISPATCH_BARRIER), recorded before the first other command on their command buffer: what comes after them waits for
+// them, and for what came before them, as it did when each of them had a full barrier before it
+void dispatch_order_pay(VkCommandBuffer cmd) {
+    st_order_paid.fetch_add(1, std::memory_order_relaxed);
+    full_barrier(cmd, "barrier (after dispatches ordered among themselves)");
+    dispatch_order_owed = VK_NULL_HANDLE;   // (also where it was left out: nothing recorded since a full one is owed nothing)
+}
+int64_t dispatch_orders_paid() { return st_order_paid.load(std::memory_order_relaxed); }
+/// (vk_draw.cpp dispatch) the full barriers this thread has recorded, and whether its last one went into cmd with nothing
+/// recorded since
+uint64_t full_barrier_serial() { return full_barriers_recorded; }
+bool full_barrier_last_on(VkCommandBuffer cmd) { return cmd == last_barrier_cmd; }
+bool full_barrier_just_before(VkCommandBuffer cmd) { return cmd == last_barrier_cmd && work_epoch == last_barrier_epoch; }
+uint64_t dispatches_since_full_barrier() { return dispatches_recorded - dispatches_at_full_barrier; }
 
 namespace {
 std::atomic<int64_t> st_pass_relaxed{0};
@@ -2978,6 +3002,7 @@ void pass_start_barrier(VkCommandBuffer cmd) {
 
 void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
     last_barrier_cmd = VK_NULL_HANDLE;   // (a new recording: its command buffers start afresh, whatever their handles held)
+    dispatch_order_owed = VK_NULL_HANDLE;   // (the last one ended with a full barrier: "barrier (recording end)")
     up_cmd = upload;
     if (value != rec_value) epoch++;   // (a submission's parts check a texture's memory once: nothing is collected between)
     rec_value = value;

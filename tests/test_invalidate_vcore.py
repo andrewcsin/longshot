@@ -36,7 +36,7 @@ def main():
     wrapper = block(args.source.read_text(encoding="utf-8"), "void rx_nvn_invalidate(")
     threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     native = "\n".join(block(threads, marker) for marker in
-                       ("int hos_vcore_away(", "void hos_vcore_back("))
+                       ("int hos_vcore_away(", "static void vc_back(int owed) {", "void hos_vcore_back("))
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)

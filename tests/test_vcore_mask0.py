@@ -10,7 +10,10 @@ are stubs, and the SRW locks are real. The checks are:
   store: the store holds the slot lock, so the free waits for it;
 - a raw nonzero mask with no bit inside the virtual cores stays pinned.
 
-python -I -B tests/test_vcore_mask0.py [--cxx clang++]
+python -I -B tests/test_vcore_mask0.py [--cxx clang++]   (default: $CXX, else clang++)
+
+(No case here waits for a core, so HOS_VCORE_SERIAL_SPIN changes none of them: one run, with no HOS_ switch set. A
+serial thread's contended wait with mask 0 is in tests/test_vcore_escape.py.)
 """
 import argparse
 import os
@@ -136,6 +139,7 @@ static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
 }
 int main(void) {
     HosThread t, other;
+    hos_vcore_env();   /* (as game_main does, before any thread) */
 
     /* mask 0 is no affinity, but the guest's cached core is preferred */
     thread(&t, "mask0", 16, 0);
@@ -244,7 +248,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
@@ -264,12 +268,10 @@ def main():
         subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, *flags, str(folder / "fixture.cpp"),
                         "-o", str(exe)], check=True, timeout=120)
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
-        for config in ({}, {"HOS_VCORE_SERIAL_SPIN": "1"}):   # (the vcore block's switches: none changes these rules)
-            mode = ", ".join(name + "=" + value for name, value in config.items()) or "the defaults"
-            result = subprocess.run([str(exe)], env=dict(env, **config), capture_output=True, text=True, timeout=30)
-            print(mode + ":", result.stdout, end="")
-            if result.returncode or "ok" not in result.stdout:
-                raise SystemExit("the virtual-core mask/TLS checks failed with " + mode)
+        result = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=30)
+        print(result.stdout, end="")
+        if result.returncode or "ok" not in result.stdout:
+            raise SystemExit("the virtual-core mask/TLS checks failed")
 
 
 if __name__ == "__main__":

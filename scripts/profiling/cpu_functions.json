@@ -1308,7 +1308,7 @@
   "source": "read"
  },
  "vc_acquire": {
-  "does": "Virtual cores: waits for one of the game's six cores before running game code; after the escape time (HOS_VCORE_ESCAPE_US, 2 s by default on this build) it runs without one and logs an escape.",
+  "does": "Virtual cores: waits for one of the game's six cores before running game code; after the escape time (HOS_VCORE_ESCAPE_US, 2 s by default on this build) it runs without one and logs an escape. With HOS_VCORE_SERIAL_SPIN=1 the game thread and the Presentation Thread first spin here for up to HOS_SPIN_US: those samples are CPU time of this function (running), the sleep after it waits in SleepConditionVariableSRW.",
   "source": "read"
  },
  "vc_cores": {

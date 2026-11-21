@@ -15,16 +15,15 @@ The frame's serial threads (hos_thread_serial) and the host's own sleeps always 
 The fixture runs the real code cut from the source (the choice, hos_sleep_ns, sleep_ns and the game's entry
 hos_sleep_logged) over stubs that count the yields and the timer waits, one process a case (the choice is made once).
 
-python -I -B tests/test_short_sleep_timer.py [--cc gcc]
+python -I -B tests/test_short_sleep_timer.py [--cc gcc]   (default: $CC, else clang, gcc or cc, whichever is found first)
 """
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-
-RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 PROCS = "enum { SHORT_SLEEP_TIMER_THREADS = 6 };"   # (with process_threads: the processors, shared with hos_spin_ns)
@@ -117,7 +116,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
 static void hos_vcore_yield(void) { core_yields++; }
 static int hos_vcore_away(void) { aways++; return 1; }
 static void hos_vcore_back(void) { backs++; }
-static void vc_back_guest(void) { backs++; }   /* (a guest sleep's way back: HOS_VCORE_SERIAL_SPIN's vc_back_guest) */
+static void hos_vcore_back_guest(void) { backs++; }   /* (a guest sleep's way back) */
 static void sleep_ns(int64_t ns, int guest);
 
 @PROCS@
@@ -215,8 +214,10 @@ CASES = [(1, None, 1), (2, None, 1), (4, None, 1), (6, None, 1),
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or shutil.which("cc"))
     a = p.parse_args()
+    if not a.cc:
+        raise SystemExit("no C compiler: give --cc or CC, or put clang, gcc or cc on the PATH")
 
     src = (ROOT / "host" / "hos_thread.c").read_text(encoding="utf-8")
     parts = {"@PROCS@": block(src, PROCS), "@CHOICE@": block(src, CHOICE), "@POLLERS@": block(src, POLLERS), "@AWAY@": block(src, AWAY), "@SLEEP@": block(src, SLEEP),

@@ -1,4 +1,4 @@
-"""A guest thread that escaped a long wait for a virtual core (host/hos_thread.c vc_acquire_as: it runs without one) takes a
+"""A guest thread that escaped a long wait for a virtual core (host/hos_thread.c vc_acquire: it runs without one) takes a
 core again after its next block, like every other thread (issue 1929). The actual HosThread, hos_thread_core and the whole
 virtual-core block (from vc_lock to hos_cv_sleep) are compiled with a single-threaded harness: a clock the waits advance,
 no-op locks, a log that counts escapes. Before, hos_vcore_away answered 0 for the escaped thread (it held no core to give
@@ -13,20 +13,25 @@ it goes before every other waiter at the next release of its core and asks the h
 holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_STARVE_US=0 (the old rule) escapes after
 2 s in both cases. Before the starved time nothing changes: the better waiter still gets the core first.
 
-HOS_VCORE_SERIAL_SPIN, off (unset) and on (=1): a serial thread spins for a core before it sleeps and, back from a
-host-only block (hos_vcore_back), asks a holder as good as itself at once, not after the slice; back from one of the
-guest's own blocks (vc_back_guest) it waits for the slice as before. Off, nothing of it happens. The other thread's turn
-comes while the waiter sleeps or spins (a hook in the sleep and in the clock); vc_lock is never taken twice and a wait for
-a core sleeps with it held.
+HOS_VCORE_SERIAL_SPIN, off (unset) and on (=1): a serial thread spins for a core before it sleeps and, back from
+host-only work (hos_vcore_back), asks a holder as good as itself at once, not after the slice; back from one of the
+guest's own waits (hos_vcore_back_guest) it waits for the slice as before. Off, nothing of it happens. The other thread's
+turn comes while the waiter sleeps or spins (a hook in the sleep and in the clock); vc_lock is never taken twice and a
+wait for a core sleeps with it held. The switches are read once, at startup (hos_vcore_env): the switch flipped after it
+changes nothing, and a time that is not a whole number of microseconds from 0 to an hour is the default.
 
-python -I -B tests/test_vcore_escape.py [--cxx clang++]
+python -I -B tests/test_vcore_escape.py [--cxx clang++]   (default: $CXX, else clang++)
 """
 import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -34,16 +39,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
-
-
-def block(source, marker):
-    start = source.index(marker)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end] + (";" if source[end:end + 1] == ";" else "")
 
 
 HARNESS = r"""
@@ -150,6 +145,23 @@ static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) { (void)t; (void
 static int vc_serial_on(void) {   /* (the switch as this run's environment has it: env_on) */
     return env_on("HOS_VCORE_SERIAL_SPIN");
 }
+static int serial_asked;   /* (vc_serial_on before hos_vcore_env, which main then flips) */
+/* a time in us that is not a whole number from 0 to an hour is the default: HOS_VCORE_TEST_US, a name no code reads */
+static void env_times(void) {
+    static const struct { const char *value; int64_t ns; } cases[] = {
+        {"5", 5000}, {"0", 0}, {"3600000000", 3600000000000LL}, {"-1", 7000}, {"-2000000", 7000}, {"abc", 7000},
+        {"12x", 7000}, {"3600000001", 7000}, {"99999999999999999999", 7000}};
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char line[16][64];
+        snprintf(line[i], sizeof line[i], "HOS_VCORE_TEST_US=%s", cases[i].value);
+        putenv(line[i]);
+        if (vc_env_ns("HOS_VCORE_TEST_US", 7) != cases[i].ns) {
+            printf("FAIL: HOS_VCORE_TEST_US=%s read as %lld ns, not %lld\n", cases[i].value,
+                   (long long)vc_env_ns("HOS_VCORE_TEST_US", 7), (long long)cases[i].ns);
+            bad = 1;
+        }
+    }
+}
 static HosThread *hook_thread;   /* (the thread whose turn a hook is) */
 static void gives_up(void) {
     HosThread *me = cur;
@@ -249,8 +261,9 @@ static void starvation(int off) {
 }
 /* HOS_VCORE_SERIAL_SPIN: a serial thread's way back to a core, as this run's environment has the switch */
 static void serial(void) {
-    const int spin_on = vc_serial_on();
-    check(vc_serial_spin == spin_on, "HOS_VCORE_SERIAL_SPIN is read as the environment has it");
+    const int spin_on = serial_asked;
+    check(vc_serial_spin == spin_on && vc_serial_on() != spin_on,
+          "HOS_VCORE_SERIAL_SPIN is read once at startup, as the environment had it (flipped after it: no change)");
     static HosThread h0, t;
     SRWLOCK lk = SRWLOCK_INIT;
     CONDITION_VARIABLE cv = {0};
@@ -320,6 +333,10 @@ static void serial(void) {
 int main(int argc, char **argv) {
     (void)argv;
     vc_lock_at = &vc_lock;
+    serial_asked = vc_serial_on();
+    hos_vcore_env();   /* (as game_main does, before any thread) */
+    putenv((char *)(serial_asked ? "HOS_VCORE_SERIAL_SPIN=0" : "HOS_VCORE_SERIAL_SPIN=1"));   /* (read once: no effect) */
+    env_times();
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
         if (!bad) puts("ok");
@@ -399,13 +416,13 @@ int main(int argc, char **argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
     start = src.index("static SRWLOCK vc_lock = SRWLOCK_INIT;")
     end = src.index("\n#else", src.index("int hos_cv_sleep(void *cv, void *lk, unsigned ms) {", start))
-    fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + "\ntypedef struct HosThread HosThread;")
+    fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + ";\ntypedef struct HosThread HosThread;")
                .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {"))
                .replace("@VCORES@", src[start:end]))
     compiler = shutil.which(args.cxx)

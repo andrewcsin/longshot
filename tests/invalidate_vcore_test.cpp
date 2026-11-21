@@ -38,7 +38,8 @@ static void vc_release(HosThread* t) {
     t->releases++;
     lease_cv.notify_all();
 }
-static void vc_acquire(HosThread* t) {
+static void vc_acquire(HosThread* t, int owed) {
+    CHECK(owed == 1);   // (hos_vcore_back: host-only work, as the renderer's invalidate is)
     // Returning to guest execution must happen after the renderer's lock has unwound.
     if (t->returning_caller) {
         CHECK(!callback_active);
@@ -110,7 +111,7 @@ int main(int argc, char** argv) {
                 producer_queued = true;
                 progress_cv.notify_all();
             }
-            vc_acquire(&producer);
+            vc_acquire(&producer, 1);
             {
                 std::lock_guard<std::mutex> lock(lease_mu);
                 producer_done = true;

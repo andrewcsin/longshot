@@ -206,12 +206,16 @@ int hos_thread_priority(HosThread *t, int set, int value);
 int hos_thread_core(HosThread *t);
 int hos_cores(void);
 /* virtual cores (hos_thread.c, HOS_VCORES=1): a guest thread gives its core up for a block (hos_vcore_away: 1 if it
-   held one, or ran without one since an escape) and takes one again after it (hos_vcore_back); checkpoints hand it to a
-   better waiter that asked */
+   held one, or ran without one since an escape) and takes one again after it: hos_vcore_back after host-only work (a
+   present, a replay, a file read), hos_vcore_back_guest after a wait of the guest's own, where the console blocks too (a
+   timer, a poll, OoT's job barrier: the regular time slice, HOS_VCORE_SERIAL_SPIN); checkpoints hand it to a better
+   waiter that asked. hos_vcore_env: their switches, read once at startup, before the game's first thread */
 int hos_vcores_on(void);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
+void hos_vcore_back_guest(void);
 void hos_vcore_checkpoint(void);
+void hos_vcore_env(void);
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for
    scripts/perf.py chain's critical path. kind: a wait that blocks begins / ends, a signal that can end one, a sleep begins /
    ends, a present. lr 0: the current guest context's. */

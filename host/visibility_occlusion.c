@@ -590,12 +590,13 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
     if (!VIS_FMA_OK) return VIS_OCC_NO_FMA;
     /* ---- the blocks, their overlaps, the snapshot ---- */
     const int32_t gcols = (int32_t)ld32(O + 0x5c0), grows = (int32_t)ld32(O + 0x5c4);
-    const int32_t ncells = (int32_t)((uint32_t)gcols * (uint32_t)grows);
     const int32_t ocols = (int32_t)ld32(O + 0x510), orows = (int32_t)ld32(O + 0x514);
-    const int32_t nocc = (int32_t)((uint32_t)ocols * (uint32_t)orows);
+    if (gcols < 0 || grows < 0 || ocols < 0 || orows < 0) return VIS_OCC_RANGE;
+    const uint64_t grid_count = (uint64_t)gcols * (uint64_t)grows, occ_count = (uint64_t)ocols * (uint64_t)orows;
+    if (grid_count > MAX_CELLS || occ_count > MAX_CELLS) return VIS_OCC_RANGE;
+    const int32_t ncells = (int32_t)grid_count, nocc = (int32_t)occ_count;
     const uint8_t levels = O[0x6d8];
     const int bounds_fill = (ld16(O + 1) & 0x802) != 0, bounds_store = (O[1] & 2) != 0;
-    if ((ncells >= 1 && (uint32_t)ncells > MAX_CELLS) || (nocc >= 1 && (uint32_t)nocc > MAX_CELLS)) return VIS_OCC_RANGE;
     const uint32_t tcap = ld32(O + 0x6b0), lcap = ld32(O + 0x6c0), bcap = ld32(O + 0x6e8);
     const uint32_t c1cap = ld32(O + 0x4f0), r1cap = ld32(O + 0x500), c2cap = ld32(O + 0x5a0), r2cap = ld32(O + 0x5b0);
     if (tcap > MAX_CELLS || lcap > 64 || bcap > MAX_CELLS || c1cap > 4096 || r1cap > 4096 || c2cap > 4096 || r2cap > 4096)

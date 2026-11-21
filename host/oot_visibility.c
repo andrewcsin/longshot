@@ -2,7 +2,7 @@
    Off by default.
 
    nx2/oot_patches.py (patch_visibility, the supported build only) puts a gate first in each lifted routine:
-     if (__builtin_expect(hos_vis_on_<address>, 0) && hos_vis_<address>(c, f_<address>)) return;
+     if (__builtin_expect(__atomic_load_n(&hos_vis_on_<address>, __ATOMIC_ACQUIRE), 0) && hos_vis_<address>(c, f_<address>)) return;
    hos_vis_on_<address> is 1 until the first call has read the switch, then 0 unless the switch is on, so off the gate
    costs one load and a branch not taken. Routines:
    - f_80029240 (main+0x9240): the box-against-view test of the render calc's per-model visibility job (f_8009bb80): x0
@@ -34,7 +34,7 @@
 #define VIS_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (nx2/oot_patches.py LIFE_BUILD_ID: the addresses' build) */
 
 /* (nx2/oot_patches.py VIS_GATES: 1 until the first call has read the switch) */
-volatile int hos_vis_on_80029240 = 1, hos_vis_on_808226e0 = 1;
+int hos_vis_on_80029240 = 1, hos_vis_on_808226e0 = 1;
 
 enum { VIS_OFF, VIS_ON, VIS_CHECK };
 enum { WHY_TAKEN, WHY_FLOAT_MODE, WHY_RANGE, WHY_INPUT, WHY_PATH, WHY_DIFF, WHY_COUNT };
@@ -64,8 +64,9 @@ static void vis_start(void) {
                 "(HOS_NATIVE_VISIBILITY)",
                 m == VIS_CHECK ? ", each call checked against the lifted routine" : "");
     vis_mode = m;
-    hos_vis_on_80029240 = hos_vis_on_808226e0 = m != VIS_OFF;
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&hos_vis_on_80029240, m != VIS_OFF, __ATOMIC_RELEASE);
+    __atomic_store_n(&hos_vis_on_808226e0, m != VIS_OFF, __ATOMIC_RELEASE);
 }
 
 /* (the counts only when they are logged: the module workers calling this at once would share one cache line) */
@@ -106,7 +107,7 @@ static void regs_to(Ctx *c, const VisBoxRegs *r) {
 }
 
 int hos_vis_80029240(Ctx *c, A64Fn lifted) {
-    if (vis_mode < 0) vis_start();
+    vis_start();
     if (vis_mode == VIS_OFF || (vis_mode == VIS_CHECK && vis_inside)) return 0;   /* (the thread-local only in check mode: it can be a call) */
     if (!RECOMP_FPX_OPEN(c)) return vis_count(&stats_box, WHY_FLOAT_MODE), 0;
     const uint64_t vol = c->x[0];
@@ -165,24 +166,29 @@ static void occ_mark(void *p, uint64_t n, void *ctx) {
     (void)ctx;
     if (!n) return;
 #ifdef A64_GPU_PAGE
-    if (!A64_GPU_PAGE((uint64_t)((uint8_t *)p - A64_MEM))) return;
+    const uint64_t a = (uint64_t)((uint8_t *)p - A64_MEM);
+    int watched = A64_GPU_PAGE(a);
+    for (uint64_t q = (a & ~0xfffull) + 0x1000; !watched && q < a + n; q += 0x1000)
+        watched = A64_GPU_PAGE(q);
+    if (!watched) return;
 #endif
-    HOS_WRITTEN(p, n);   /* occ_range proved a uniform bitmap before the stores */
+    HOS_WRITTEN(p, n);   /* a mapping can have appeared since occ_range checked the bitmap */
 }
 
 /* (check mode: the regions the host wrote, kept to compare with the lifted routine's) */
 typedef struct OccRegion { uint8_t *p; uint64_t len; uint8_t *mine; } OccRegion;
-typedef struct OccCopy { int n, cap; OccRegion *r; } OccCopy;
+typedef struct OccCopy { int n, cap, failed; OccRegion *r; } OccCopy;
 static void occ_keep(void *p, uint64_t n, void *ctx) {
     OccCopy *k = (OccCopy *)ctx;
+    if (k->failed) return;
     if (k->n == k->cap) {
         const int cap = k->cap ? 2 * k->cap : 32;
         OccRegion *r = (OccRegion *)realloc(k->r, (size_t)cap * sizeof *r);
-        if (!r) return;
+        if (!r) { k->failed = 1; return; }
         k->r = r, k->cap = cap;
     }
     uint8_t *mine = (uint8_t *)malloc((size_t)n);
-    if (!mine) return;
+    if (!mine) { k->failed = 1; return; }
     memcpy(mine, p, (size_t)n);
     k->r[k->n].p = (uint8_t *)p, k->r[k->n].len = n, k->r[k->n].mine = mine;
     k->n++;
@@ -194,16 +200,21 @@ static void occ_free(OccCopy *k) {
 
 int hos_vis_808226e0(Ctx *c, A64Fn lifted) {
     VisStats *const st = &stats_occ;
-    if (vis_mode < 0) vis_start();
+    vis_start();
     if (vis_mode == VIS_OFF || (vis_mode == VIS_CHECK && vis_inside)) return 0;
     if (!RECOMP_FPX_OPEN(c)) return vis_count(st, WHY_FLOAT_MODE), 0;
     static const int why_of[VIS_OCC_REASONS] = {WHY_TAKEN, WHY_PATH, WHY_RANGE, WHY_INPUT, WHY_FLOAT_MODE};
     if (vis_mode == VIS_CHECK) {
-        OccCopy keep = {0, 0, 0};
+        OccCopy keep = {0};
         const int r = vis_occlusion_808226e0(c->x[0], c->x[1], occ_range, occ_keep, &keep, 1);
         if (r != VIS_OCC_OK) {
             occ_free(&keep);
             return vis_count(st, why_of[r]), 0;
+        }
+        if (keep.failed) {
+            hos_log("visibility: f_808226e0 comparison incomplete: allocation failed; using lifted routine");
+            occ_free(&keep);
+            return vis_count(st, WHY_RANGE), 0;
         }
         vis_inside = 1;
         lifted(c);

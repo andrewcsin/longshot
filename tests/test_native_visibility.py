@@ -30,6 +30,7 @@ needs the game: checked locally, not here (longshot-dev notes of the visibility 
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -88,7 +89,7 @@ FIXTURE = r'''
 #include "hos.h"
 #include "visibility_kernels.h"
 int hos_vis_80029240(Ctx *c, A64Fn lifted);
-extern volatile int hos_vis_on_80029240;
+extern int hos_vis_on_80029240;
 uint8_t *window;
 int unwatched_page = -1;
 int alias_4g;
@@ -403,7 +404,7 @@ OCC_FIXTURE = r'''
 #include "hos.h"
 #include "visibility_occlusion.h"
 int hos_vis_808226e0(Ctx *c, A64Fn lifted);
-extern volatile int hos_vis_on_808226e0;
+extern int hos_vis_on_808226e0;
 uint8_t *window;
 int unwatched_page = -1;
 int alias_4g;
@@ -543,6 +544,13 @@ static void empty_scene_on(void) {
         }
     }
     CHECK(lifted_calls == 0);
+    for (int grid = 0; grid < 2; grid++) {
+        scene(0x1), c = ctx();
+        const uint64_t dims = O + (grid ? 0x5c0 : 0x510);
+        put32(dims, 50000), put32(dims + 4, 50000);
+        memcpy(before, window, WINDOW);
+        CHECK(hos_vis_808226e0(&c, lifted) == 0 && !memcmp(before, window, WINDOW));
+    }
     puts("PASS: on: the cycle counter's and the set-up's flags, another float mode, a NaN height and a grid over the "
          "object are left to the lifted routine, memory as it was");
 }
@@ -585,7 +593,7 @@ def gate():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--cxx", default=None)
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
@@ -607,7 +615,13 @@ def main():
     print("PASS: nx2/oot_patches.py: a gate first in f_80029240 and in f_808226e0, once each, with their declarations and "
           "the function's own at file scope, the supported build only")
 
-    cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
+    requested = os.environ.get("CC") or a.cxx
+    cc = shlex.split(requested) if requested else []
+    if cc and not shutil.which(cc[0]):
+        raise SystemExit("FAIL: requested C compiler unavailable: %s" % cc[0])
+    if not cc:
+        found = next((shutil.which(name) for name in ("cc", "clang", "gcc", "clang++", "g++") if shutil.which(name)), None)
+        cc = [found] if found else []
     if not cc:
         print("SKIP: no C compiler")
         return
@@ -622,12 +636,24 @@ def main():
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         occ = tmp / ("occ_fixture.exe" if os.name == "nt" else "occ_fixture")
-        # (-mfma where the compiler takes it: the grid's build needs a fused multiply-add, as the game's build has)
-        fma = ["-mfma"] if subprocess.run([cc, "-mfma", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
-                                          capture_output=True, text=True).returncode == 0 else []
+        # Probe CPU support in a baseline executable before compiling or running any FMA code.
+        probe = tmp / ("cpu_probe.exe" if os.name == "nt" else "cpu_probe")
+        probe_src = """int main(void) {
+#if (defined(__i386__) || defined(__x86_64__)) && (defined(__GNUC__) || defined(__clang__))
+    __builtin_cpu_init(); return !__builtin_cpu_supports("fma");
+#else
+    return 1;
+#endif
+}
+"""
+        built = subprocess.run(cc + ["-x", "c", "-o", str(probe), "-"], input=probe_src, capture_output=True, text=True)
+        cpu_fma = built.returncode == 0 and subprocess.run([str(probe)], capture_output=True).returncode == 0
+        fma = ["-mfma"] if cpu_fma and subprocess.run(cc + ["-mfma", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+                                                       capture_output=True, text=True).returncode == 0 else []
         for fx, out_exe in (("fixture.c", exe), ("occ_fixture.c", occ)):
-            subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
-                            ENV_ON_H, "-I", str(tmp)] + fma + [str(tmp / fx), str(tmp / "oot_visibility.c"),
+            flags = fma if fx == "occ_fixture.c" else []
+            subprocess.run(cc + ["-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
+                            ENV_ON_H, "-I", str(tmp)] + flags + [str(tmp / fx), str(tmp / "oot_visibility.c"),
                             str(tmp / "visibility_kernels.c"), str(tmp / "visibility_occlusion.c"), "-lm", "-o", str(out_exe)],
                            check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_VISIBILITY"}
@@ -637,10 +663,12 @@ def main():
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))
             if r.returncode:
                 raise SystemExit("FAIL (%s, %s):\n%s%s" % (mode, value, r.stdout, r.stderr))
-        if not fma:
-            print("SKIP: the grid's build: the compiler takes no -mfma (the kernel declines every call without one)")
-            return
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+        modes = [("off", None), ("off", "0")]
+        if fma:
+            modes += [("on", "1"), ("check", "check")]
+        else:
+            print("SKIP: the grid's build: FMA unavailable on the CPU or compiler (the kernel declines the build path)")
+        for mode, value in modes:
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VISIBILITY=value)
             r = subprocess.run([str(occ), mode], env=run_env, capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))

@@ -413,9 +413,9 @@ def patch_zstd_frames(source):
 # Each gets a gate first in its lifted function: hos_vis_on_<addr> is 1 until the first call has read the switch, then 0
 # unless it is on (one load and an untaken branch when off); hos_vis_<addr>(c, f_<addr>) returns 1 when it answered.
 VIS_GATES = ("80029240", "808226e0")
-VIS_GATE = ("    if (__builtin_expect(hos_vis_on_%s, 0) && hos_vis_%s(c, f_%s)) return;   "
+VIS_GATE = ("    if (__builtin_expect(__atomic_load_n(&hos_vis_on_%s, __ATOMIC_ACQUIRE), 0) && hos_vis_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_VISIBILITY, host/oot_visibility.c) */\n")
-VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
+VIS_DECL = "extern int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
 VIS_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (split_giants.py cuts a giant function into pieces)
 
 

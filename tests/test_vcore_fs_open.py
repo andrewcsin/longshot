@@ -8,7 +8,9 @@ that record whether the thread holds its core in host_path and in CreateFileA, t
 - host_path and CreateFileA run without the core, and the core is held again when OpenFile returns: a file opened, an
   unknown mount, a write to a mount that is not writable, a movie left out (HOS_NO_MOVIES), a blanked icon, a file not
   found;
-- HOS_NO_MOVIES is read once, at the first OpenFile that gets that far (it was a getenv at every OpenFile);
+- HOS_NO_MOVIES is read at the start (hos_fs_env, which game_main calls before the game's threads), not in OpenFile: each of
+  unset, 0, off, 1 and yes in a fresh process (its value checked there), the switch flipped right after the start's read
+  (and checked flipped), and two movies opened after an ordinary file follow the value at the start;
 - a thread that holds no core when it calls OpenFile takes none.
 
 python -I -B tests/test_vcore_fs_open.py [--cxx clang++]
@@ -87,6 +89,9 @@ static HANDLE CreateFileA(const char *p, DWORD a, DWORD s, void *sa, DWORD d, DW
 typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; } Handle;
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 static int writes_open;
+static int no_movies;   /* (host/nn_fs.c's, set by hos_fs_env) */
+
+@START@
 
 @OPEN@
 
@@ -109,8 +114,15 @@ static void set_env(const char *name, const char *value) {
     if (value) setenv(name, value, 1); else unsetenv(name);
 #endif
 }
-int main(void) {
-    set_env("HOS_NO_MOVIES", "1");   /* (read once a run, at the first OpenFile that gets that far: set before it) */
+int main(int argc, char **argv) {
+    /* argv[1]: 1 when HOS_NO_MOVIES is on at the start; argv[2]: its value in this process, "-" for unset */
+    const int movies_off = argc > 2 && !strcmp(argv[1], "1");
+    const char *start = getenv("HOS_NO_MOVIES");
+    check(argc > 2 && (strcmp(argv[2], "-") ? start && !strcmp(start, argv[2]) : !start), "HOS_NO_MOVIES at the start as asked");
+    check(env_on("HOS_NO_MOVIES") == movies_off, "HOS_NO_MOVIES at the start reads as asked");
+    hos_fs_env();   /* (game_main's read, before the game's threads) */
+    set_env("HOS_NO_MOVIES", movies_off ? NULL : "1");   /* (flipped after it: OpenFile must not see this) */
+    check(env_on("HOS_NO_MOVIES") == !movies_off, "HOS_NO_MOVIES is flipped in this process");
     set_env("HOS_FS_OVERLAY", NULL);
     path_ok = 1, path_writable = 0, create_ok = 1, blank = 0;
     uint64_t r = open_file("rom:/UI/LayoutArchive/Common.bntx.zs", 1, 1);
@@ -127,11 +139,14 @@ int main(void) {
     r = open_file("rom:/x", 2, 1);
     check(r == R_PATH_NOT_FOUND && held == 1 && held_in_create == -1, "a write to a mount that is not writable: the core back");
 
-    r = open_file("rom:/Movie/a.webm", 1, 1);
-    check(r == R_PATH_NOT_FOUND && held == 1 && held_in_create == -1, "a movie left out (HOS_NO_MOVIES): the core back");
-    set_env("HOS_NO_MOVIES", NULL);
-    r = open_file("rom:/Movie/b.webm", 1, 1);
-    check(r == R_PATH_NOT_FOUND && held_in_create == -1, "HOS_NO_MOVIES is read once, not at every OpenFile");
+    for (int i = 0; i < 2; i++) {   /* (a movie, then another: the same answer) */
+        r = open_file(i ? "rom:/Movie/b.webm" : "rom:/Movie/a.webm", 1, 1);
+        if (movies_off)
+            check(r == R_PATH_NOT_FOUND && held == 1 && held_in_create == -1,
+                  "a movie left out (HOS_NO_MOVIES on at the start, unset after it): the core back");
+        else
+            check(r == 0 && held == 1 && held_in_create == 0, "a movie opened (HOS_NO_MOVIES off at the start, 1 after it)");
+    }
 
     blank = 1;
     r = open_file("rom:/UI/icon.bntx", 1, 1);
@@ -157,7 +172,8 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_fs.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
-    fixture = HARNESS.replace("@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"))
+    fixture = HARNESS.replace("@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {")) \
+                     .replace("@START@", block(src, "void hos_fs_env(void) {"))
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)
@@ -167,10 +183,16 @@ def main():
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("OpenFile holds its virtual core through host_path (issue 1929)")
+        env = {k: v for k, v in os.environ.items() if k not in ("HOS_NO_MOVIES", "HOS_FS_OVERLAY")}
+        for start in (None, "0", "off", "1", "yes"):   # (HOS_NO_MOVIES at the start: each in a fresh process)
+            run_env = env if start is None else dict(env, HOS_NO_MOVIES=start)
+            on = "1" if start in ("1", "yes") else "0"
+            result = subprocess.run([str(exe), on, "-" if start is None else start], env=run_env, capture_output=True,
+                                    text=True, timeout=30)
+            print("HOS_NO_MOVIES=%s at the start: %s" % (start, result.stdout), end="")
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit("OpenFile holds its virtual core through host_path (issue 1929), or does not follow HOS_NO_MOVIES "
+                                 "as read at the start")
 
 
 if __name__ == "__main__":

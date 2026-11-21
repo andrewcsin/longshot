@@ -225,7 +225,8 @@ int hos_anim_814f0620(Ctx *c, A64Fn lifted) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     if (!took) return anim_count(s, WHY_INPUT), 0;
-    /* (the game's writes, in its order: a curve's record, then its value; none lands on another's, or the kernel declined) */
+    /* (the game's writes, in its order: a curve's record, then its value; no value lands on a record or on anything the
+       routine reads, or the kernel declined; values may share bytes, and then the later one's stay, as in the game) */
     for (uint32_t i = 0; i < plan.n; i++) {
         if (plan.changed[i]) {
             uint8_t *const g = (uint8_t *)hos_guest_range(cache + 32ull * i, 32);

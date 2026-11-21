@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The per-area grass settings over a sparse stand-in for the guest window, without Vulkan or the game.
+// The per-area simulated-turf settings over a sparse stand-in for the guest window, without Vulkan or the game.
 #define NOMINMAX
 #include <windows.h>
 
@@ -35,11 +35,11 @@ void logf(const char*, ...) {}
 void menu_redraw() {}
 } // namespace mkwvk
 
-#include "menu/grass_settings.h"
+#include "menu/sim_turf_settings.h"
 
 namespace {
 using namespace mkwvk;
-using namespace mkwvk::grass_settings;
+using namespace mkwvk::sim_turf_settings;
 
 template<class T> void put(uint64_t at, T value) { std::memcpy(memory + at, &value, sizeof value); }
 template<class T> T get(uint64_t at) {
@@ -77,7 +77,7 @@ std::string config_text() {
 int main(int argc, char** argv) {
     assert(argc == 2);
     using namespace mkwvk;
-    using namespace mkwvk::grass_settings;
+    using namespace mkwvk::sim_turf_settings;
     fixture = argv[1];
     assert(!std::filesystem::exists(config_path()));
 
@@ -150,10 +150,10 @@ int main(int argc, char** argv) {
     assert(!save_failed && !can_reset_area());
     assert(get<int>(market + 0x70) == 2 && get<uint8_t>(market + 0xb1) == 0);
 
-    // Returning to the first area reapplies its own zero-grass edit, not Market's values.
+    // Returning to the first area reapplies its own zero-turf edit, not Market's values.
     load(field, "HyruleField_Adult (adult)");
     assert(get<float>(field + 0x7c) == 0.0f && get<int>(field + 0x70) == 0);
     load(market, "Market_Adult (adult)");
     assert(get<int>(market + 0x70) == 2 && !can_reset_area());
-    std::puts("PASS: per-area grass settings, zero-grass mode, inheritance, persistence and reset rollback");
+    std::puts("PASS: per-area simulated-turf settings, zero-turf mode, inheritance, persistence and reset rollback");
 }

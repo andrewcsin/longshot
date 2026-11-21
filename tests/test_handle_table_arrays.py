@@ -58,9 +58,9 @@ def main():
         'namespace Shader {',
         block(info_h, 'enum class HandleOp : u32 {'),
         block(info_h, 'template <typename ReadCbuf, typename ReadStorage>\nstd::optional<u32> EvaluateHandleProgram('),
-        # (the private storage buffers' encoding, which stage_storage_base reads through)
-        info_h[info_h.index('inline constexpr u32 kPrivateStorageBit'):info_h.index('[[nodiscard]] constexpr u32 PrivateStorageOrig(')],
-        block(info_h, '[[nodiscard]] constexpr u32 PrivateStorageOrig('),
+        # (the simulated-turf private storage buffers' encoding, which stage_storage_base reads through)
+        info_h[info_h.index('inline constexpr u32 kSimTurfStorageBit'):info_h.index('[[nodiscard]] constexpr u32 SimTurfStorageOrig(')],
+        block(info_h, '[[nodiscard]] constexpr u32 SimTurfStorageOrig('),
         '}',
         'namespace Shader::Optimization {',
         block(texture_pass, 'size_t HandleOperands(HandleOp op)'),

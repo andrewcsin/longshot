@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A game-free policy for the renderer-owned grass record buffers. The Vulkan side supplies the raw requested count,
+// A game-free policy for the renderer-owned simulated-turf record buffers. The Vulkan side supplies the raw requested count,
 // installs target() when allocation succeeds, and keeps capacity() when it does not.
 #pragma once
 
 #include <algorithm>
 #include <cstdint>
 
-namespace mkwvk::grass_capacity {
+namespace mkwvk::sim_turf_capacity {
 
 class Policy {
 public:
@@ -69,4 +69,4 @@ private:
     uint64_t low_since_ = 0;
 };
 
-} // namespace mkwvk::grass_capacity
+} // namespace mkwvk::sim_turf_capacity

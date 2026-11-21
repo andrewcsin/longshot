@@ -1,6 +1,6 @@
-"""Build and run the game-free adaptive grass-capacity policy check.
+"""Build and run the game-free adaptive simulated-turf-capacity policy check.
 
-python -I -B tests/test_grass_capacity_policy.py [--cxx clang++]
+python -I -B tests/test_sim_turf_capacity_policy.py [--cxx clang++]
 """
 from __future__ import annotations
 
@@ -17,11 +17,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="grass-capacity-") as folder:
-        exe = Path(folder) / "grass_capacity_policy.exe"
+    with tempfile.TemporaryDirectory(prefix="sim-turf-capacity-") as folder:
+        exe = Path(folder) / "sim_turf_capacity_policy.exe"
         subprocess.run([
             args.cxx, "-std=c++20", "-I" + str(ROOT / "gpu" / "vk"),
-            str(ROOT / "tests" / "grass_capacity_policy.cpp"), "-o", str(exe),
+            str(ROOT / "tests" / "sim_turf_capacity_policy.cpp"), "-o", str(exe),
         ], check=True)
         env = os.environ.copy()
         env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")

@@ -1,6 +1,6 @@
 #pragma once
 
-// The grass settings page's state and guest resource edits. Included once by menu/grass.cpp; the game-free fixture includes
+// The simulated-turf page's state and guest resource edits. Included once by menu/sim_turf.cpp; the game-free fixture includes
 // the same implementation over a small host stand-in.
 #include <algorithm>
 #include <array>
@@ -19,7 +19,7 @@
 #include <unistd.h>
 #endif
 
-namespace mkwvk::grass_settings {
+namespace mkwvk::sim_turf_settings {
 
 struct Field {
     uint64_t offset, flag;
@@ -35,7 +35,7 @@ constexpr Field fields[] = {
 constexpr size_t count = std::size(fields);
 constexpr uint64_t vtable = 0x84b43228;
 constexpr int one = 10, max_factor = 100;
-constexpr char area_note[] = "Each area has its own preset. Visit an area to tune its grass. Changes save automatically.";
+constexpr char area_note[] = "Each area has its own preset. Visit an area to tune its simulated turf. Changes save automatically.";
 
 int global = 0;
 std::array<int, count> multipliers{one, one, one, one};
@@ -172,7 +172,7 @@ bool capture(const Scene& current) {
 
 std::filesystem::path config_path() {
     const std::string options = options_path();
-    return options.empty() ? std::filesystem::path{} : std::filesystem::path(options).parent_path() / "grass_settings.ini";
+    return options.empty() ? std::filesystem::path{} : std::filesystem::path(options).parent_path() / "sim_turf_settings.ini";
 }
 
 void load_config() {
@@ -247,9 +247,9 @@ void flush_config() {
         return;
     }
 #ifdef _WIN32
-    logf("grass: could not save settings (Windows error %u)", error);
+    logf("simulated turf: could not save settings (Windows error %u)", error);
 #else
-    logf("grass: could not save settings");
+    logf("simulated turf: could not save settings");
 #endif
 }
 
@@ -343,7 +343,7 @@ bool tick(int64_t now) {
     if (!capture(candidate.scene)) return false;
     if (!(location == candidate)) {
         location = candidate;
-        logf("grass: %s (%s)", location.area.c_str(), global ? "global multipliers" :
+        logf("simulated turf: %s (%s)", location.area.c_str(), global ? "global multipliers" :
              area_preset().changed ? "saved area preset" : "installed profile");
     }
     ready = true;
@@ -380,4 +380,4 @@ std::string decimal(int value, int scale, int decimals, bool multiplier = false)
     return text;
 }
 
-} // namespace mkwvk::grass_settings
+} // namespace mkwvk::sim_turf_settings

@@ -1,6 +1,6 @@
-"""Build and run the game-free per-area grass settings check.
+"""Build and run the game-free per-area simulated-turf settings check.
 
-python -I -B tests/test_grass_settings.py [--cxx clang++]
+python -I -B tests/test_sim_turf_settings.py [--cxx clang++]
 """
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="grass-settings-") as folder:
-        exe = Path(folder) / "grass_settings.exe"
+    with tempfile.TemporaryDirectory(prefix="sim-turf-settings-") as folder:
+        exe = Path(folder) / "sim_turf_settings.exe"
         subprocess.run([
             args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
-            "-I" + str(ROOT / "gpu" / "vk"), str(ROOT / "tests" / "grass_settings_test.cpp"), "-o", str(exe),
+            "-I" + str(ROOT / "gpu" / "vk"), str(ROOT / "tests" / "sim_turf_settings_test.cpp"), "-o", str(exe),
         ], check=True)
         env = os.environ.copy()
         env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")

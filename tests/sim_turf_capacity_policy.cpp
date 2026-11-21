@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The grass capacity policy without Vulkan: demand grows only the saturated list, allocation failure leaves the
+// The simulated-turf capacity policy without Vulkan: demand grows only the saturated list, allocation failure leaves the
 // installed cap alone, and sustained lower demand observes the configured floor.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
-#include "grass_capacity.h"
+#include "sim_turf_capacity.h"
 
-using mkwvk::grass_capacity::Policy;
+using mkwvk::sim_turf_capacity::Policy;
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
@@ -67,5 +67,5 @@ int main() {
     CHECK(pool.observe(UINT32_MAX, 700));
     CHECK(pool.target() == 786432);
 
-    std::puts("PASS: adaptive grass capacity policy");
+    std::puts("PASS: adaptive simulated-turf capacity policy");
 }

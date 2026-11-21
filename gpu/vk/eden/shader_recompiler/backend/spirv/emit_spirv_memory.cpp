@@ -78,7 +78,7 @@ void WriteStorageByCasLoop(EmitContext& ctx, const IR::Value& binding, const IR:
 }
 } // Anonymous namespace
 
-// The descriptor's range in bytes. Private grass buffers use it as their one source of truth: allocation, producer
+// The descriptor's range in bytes. Private simulated-turf buffers use it as their one source of truth: allocation, producer
 // guards and readers therefore cannot disagree when a buffer grows, shrinks or falls back to the game's own range.
 Id EmitStorageBufferLength(EmitContext& ctx, const IR::Value& binding) {
     if (!binding.IsImmediate()) throw NotImplementedException("Dynamic storage buffer length");

@@ -21,10 +21,10 @@ def main():
     used=source[start:stop]
     begin=source.index('const uint32_t n =',stop);end=source.index(';',begin)+1
     rounded=source[begin:end]
-    # (the private storage buffers' encoding, which the range reads through: ir_opt/grass_pool_pass.h)
+    # (the simulated-turf private storage buffers' encoding, which the range reads through: ir_opt/sim_turf_pool_pass.h)
     info_h=(ROOT/'gpu/vk/eden/shader_recompiler/shader_info.h').read_text(encoding='utf-8')
-    private=info_h[info_h.index('inline constexpr u32 kPrivateStorageBit'):]
-    private=private[:private.index('\n}\n',private.index('constexpr u32 PrivateStorageOrig('))+3]
+    private=info_h[info_h.index('inline constexpr u32 kSimTurfStorageBit'):]
+    private=private[:private.index('\n}\n',private.index('constexpr u32 SimTurfStorageOrig('))+3]
     fixture=r'''
 #include <algorithm>
 #include <array>

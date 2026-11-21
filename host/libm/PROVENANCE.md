@@ -5,6 +5,8 @@ These are the sources the offline compare compiles (`longshot-dev/libm-rewrite-t
 
 ## Arm Optimized Routines 23.01 (`or/`)
 
+From the `v23.01` tag of https://github.com/ARM-software/optimized-routines, `math/`.
+
 Single-precision `sinf`, `cosf`, `sincosf`, `powf`, `expf`, `exp2f`, `logf`, `log2f`, their tables and
 `math_errf.c`. Copyright Arm Limited, MIT OR Apache-2.0 WITH LLVM-exception. The license text is
 `LICENSE.arm-optimized-routines`. Each file keeps its SPDX header.
@@ -18,6 +20,8 @@ the C runtime's `round` and `lround`. `round` is exactly specified, so the value
 those were calls into the CRT, about 13 ns each on mingw. Marked `(longshot)` in the file.
 
 ## musl 1.2.5 (`musl/`)
+
+From the `v1.2.5` tag of https://git.musl-libc.org/cgit/musl, `src/math/`.
 
 `fmodf`, `log10f`, `acos`, `acosf`, `atan2f`, `atanf`. MIT, with the Sun Microsystems notice kept in the
 files that carry it. `COPYRIGHT.musl` is musl's copyright file. `libm.h` is a short shim of the word macros

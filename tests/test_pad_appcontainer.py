@@ -31,6 +31,8 @@ FIXTURE = r'''
 #define HOS_SDL_GAMEPAD 0x2000
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL: %s\n", #x); exit(1); } } while (0)
 int confined, initialized, wgi, calls, init_ok = 1;
+int switch2_calls;
+void hos_switch2_start(void) { switch2_calls++; }
 int hos_sandbox_confined(void) { return confined; }
 void hos_sdl_hint(const char *key, const char *value) {
     if (!strcmp(key, "SDL_JOYSTICK_WGI")) {
@@ -58,6 +60,7 @@ int hos_sdl_hint_override(const char *key, const char *value) { (void)key; (void
 const char *hos_sdl_error(void) { return "fixture error"; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 PAD_START
+SWITCH2_START
 int main(void) {
     for (confined = 0; confined <= 1; confined++) {
         for (init_ok = 0; init_ok <= 1; init_ok++) {
@@ -70,6 +73,11 @@ int main(void) {
             CHECK(initialized);
 #endif
             CHECK(!calls);
+#ifdef _WIN32
+            switch2_calls = 0;
+            switch2_start_if_available();
+            CHECK(switch2_calls == !confined);
+#endif
         }
     }
     puts("ok: controller backend policy and initialization order");
@@ -84,6 +92,7 @@ def main():
     args = parser.parse_args()
     source = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
     fixture = FIXTURE.replace("PAD_START", block(source, "static int pads_start(void)"))
+    fixture = fixture.replace("SWITCH2_START", "#ifdef _WIN32\n" + block(source, "static void switch2_start_if_available(void)") + "\n#endif")
     with tempfile.TemporaryDirectory(prefix="pad-appcontainer-") as tmp:
         c = Path(tmp) / "test.c"
         c.write_text(fixture, encoding="utf-8")

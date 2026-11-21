@@ -179,6 +179,10 @@ static void socketpair_frames(void) {
     static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1], big[BROKER_HEADER + BROKER_PAYLOAD_MAX + 512];
     BrokerFrame f;
     int fd = -1;
+    CHECK("controller frame accepted by shared parser", broker_frame_put(buf, sizeof buf, BROKER_PADS, NULL, 0) &&
+          broker_frame_parse(buf, BROKER_HEADER, 0, 0, &f) == BROKER_PARSE_OK);
+    CHECK("controller request sent", broker_send(sv[0], BROKER_PADS, NULL, 0, -1));
+    CHECK("Linux rejects controller request", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_TYPE);
     CHECK("nothing to read", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == 2);
     const int file = open("/dev/null", O_RDONLY | O_CLOEXEC);
     CHECK("send with an fd", broker_send(sv[0], BROKER_PERF_SEND, NULL, 0, file));

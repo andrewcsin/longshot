@@ -1157,7 +1157,7 @@ int32_t hos_sdl_pad_id(void *pad) {
                         : CALL(int32_t (*)(void *), JoystickInstanceID)(CALL(void *(*)(void *), GetJoystick)(pad));
 }
 void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
-    PAD_REMOTE_VOID(hos_pad_broker_rumble(pad, low, high, ms, 0));
+    PAD_REMOTE_VOID(hos_pad_broker_rumble(pad, low, high, ms));
     if (version == 3) CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
     else CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
 }
@@ -1217,7 +1217,7 @@ int hos_sdl_pad_wireless(void *pad) {
 }
 /* an Xbox One or Series pad's trigger motors; 1 when sent */
 int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms) {
-    PAD_REMOTE((hos_pad_broker_rumble(pad, left, right, ms, 1), 1));
+    PAD_REMOTE(0);
     if (!f.PadTriggers) return 0;
     if (version == 3) return CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms);
     return CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms) == 0;

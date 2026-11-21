@@ -583,7 +583,11 @@ static void pads_poll(void) {
     if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
     hos_sdl_pads_update();
         const int64_t now = hos_now_ns();
-        if (now >= next_scan) {   /* new controllers (and ones that went away) */
+        if (now >= next_scan
+#ifdef _WIN32
+            || hos_sandbox_confined()
+#endif
+        ) {   /* new controllers (and ones that went away) */
             next_scan = now + 1000000000LL;
             for (int i = 0; i < MAX_PADS; i++)
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
@@ -859,6 +863,16 @@ static DWORD WINAPI pad_main(void *arg) {
     for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
     return 0;
 }
+#ifdef _WIN32
+static void switch2_start_if_available(void) {
+    if (hos_sandbox_confined()) {
+        hos_log("hid: Switch 2 Pro USB driver unavailable in the Windows sandbox");
+        return;
+    }
+    void hos_switch2_start(void);
+    hos_switch2_start();
+}
+#endif
 #ifndef _WIN32
 int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 /* (linux) SDL also runs the window (host/posix/display_sdl.c), and its event queue is not for two threads. Polled
@@ -886,10 +900,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
         }
 #ifdef _WIN32
         CreateThread(NULL, 0, pad_main, NULL, 0, NULL);
-        {   /* (longshot) the Switch 2 Pro Controller over USB, which Windows and this SDL have no driver for: host/pad_switch2.c */
-            void hos_switch2_start(void);
-            hos_switch2_start();
-        }
+        switch2_start_if_available();
 #else
         if (hos_display_owns_sdl())
             InterlockedExchange(&pads_loaded, 1);   /* (the window's thread polls: hos_sdl_pads_pump) */

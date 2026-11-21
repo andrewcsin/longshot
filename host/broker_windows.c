@@ -150,6 +150,11 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
             r = (int)broker_le32(f.payload);
             const size_t data = f.length - 4;
             if (out && out_n) {
+                if (data > out_cap) {
+                    drop_in(cp);
+                    r = -1;
+                    break;
+                }
                 const size_t k = data < out_cap ? data : out_cap;
                 memcpy(out, f.payload + 4, k);
                 *out_n = k;
@@ -224,7 +229,8 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     /* Opening Bluetooth devices can involve several 100 ms exchanges. The
        poller's device scan can take that long locally too; don't continually
        tear down a newly opened device before its first snapshot is ready. */
-    return request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000) == BROKER_OK && n == sizeof *out;
+    return request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000) == BROKER_OK &&
+           broker_pad_snapshot_valid(out, n);
 }
 
 /* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */
@@ -719,7 +725,8 @@ static DWORD WINAPI client_thread(void *arg) {
             break;
         case BROKER_PADS:
             r = hos_pad_broker_serve(&pads, f.payload, f.length, (BrokerPadSnapshot *)out);
-            reply(cl->pipe, f.type, r, out, r == BROKER_OK ? sizeof(BrokerPadSnapshot) : 0);
+            reply(cl->pipe, f.type, r, out, r == BROKER_OK ? offsetof(BrokerPadSnapshot, pads) +
+                  ((BrokerPadSnapshot *)out)->count * sizeof(BrokerPadState) : 0);
             break;
         case BROKER_OPEN: reply(cl->pipe, f.type, open_thing(f.payload, f.length), NULL, 0); break;
         case BROKER_PERF_SEND:

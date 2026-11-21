@@ -39,7 +39,11 @@ static const BrokerPadState *find_pad(uint32_t id) {
 void hos_pad_broker_update(void) {
     BrokerPadSnapshot got = {0};
     pending.version = 1;
-    if (!hos_broker_pad_exchange(&pending, &got) || got.count > BROKER_PADS_MAX) memset(&got, 0, sizeof got);
+    if (!hos_broker_pad_exchange(&pending, &got) || got.count > BROKER_PADS_MAX) {
+        memset(&got, 0, sizeof got);
+        /* A new session can reuse SDL instance IDs, but not sensor state. */
+        memset(handles, 0, sizeof handles);
+    }
     memset(&pending, 0, sizeof pending);
     latest = got;
     for (int i = 0; i < BROKER_PADS_MAX; i++) {
@@ -103,7 +107,7 @@ int hos_pad_broker_sensor(void *pad, int type, float *data, int n) {
     memcpy(data, ((BrokerPadState *)pad)->motion + (type - 1) * 3, (size_t)n * sizeof(float));
     return 1;
 }
-void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms, int triggers) {
+void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
     if (!pad) return;
     const uint32_t id = ((BrokerPadState *)pad)->id;
     if (!id) return;
@@ -111,8 +115,7 @@ void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms, 
         BrokerPadCommand *c = &pending.pads[i];
         c->id = id;
         if (ms > 1000) ms = 1000;
-        if (triggers) c->flags |= 2, c->left = low, c->right = high, c->trigger_ms = ms;
-        else c->flags |= 1, c->low = low, c->high = high, c->ms = ms;
+        c->flags |= 1, c->low = low, c->high = high, c->ms = ms;
         break;
     }
 }
@@ -187,7 +190,6 @@ int hos_pad_broker_serve(void **session, const void *request, size_t bytes, Brok
             const BrokerPadCommand *c = &req.pads[j];
             if (c->id != v->id) continue;
             if (c->flags & 1) hos_sdl_pad_rumble(p, (uint16_t)c->low, (uint16_t)c->high, c->ms);
-            if (c->flags & 2) hos_sdl_pad_rumble_triggers(p, (uint16_t)c->left, (uint16_t)c->right, c->trigger_ms);
             for (int t = 1; t <= 2; t++) {
                 const uint32_t bit = 1u << (t - 1);
                 if ((c->flags & (bit << 2)) && hos_sdl_pad_sensor_enable(p, t, (c->enabled & bit) != 0)) {
@@ -203,7 +205,11 @@ int hos_pad_broker_serve(void **session, const void *request, size_t bytes, Brok
         v->enabled = s->enabled[i];
         const uint64_t steam = hos_sdl_pad_steam_handle(p);
         v->steam[0] = (uint32_t)steam; v->steam[1] = (uint32_t)(steam >> 32);
-        snprintf(v->name, sizeof v->name, "%s", hos_sdl_pad_name(p));
+        const char *name = hos_sdl_pad_name(p);
+        size_t name_len = name ? strnlen(name, sizeof v->name - 1) : 0;
+        if (name && name[name_len]) while (name_len && ((unsigned char)name[name_len] & 0xc0) == 0x80) name_len--;
+        if (name_len) memcpy(v->name, name, name_len);
+        v->name[name_len] = 0;
         for (int t = 1; t <= 2; t++) if (hos_sdl_pad_has_sensor(p, t)) {
             v->sensors |= 1u << (t - 1);
             if ((v->enabled & (1u << (t - 1))) && hos_sdl_pad_sensor(p, t, v->motion + (t - 1) * 3, 3)) v->valid |= 1u << (t - 1);

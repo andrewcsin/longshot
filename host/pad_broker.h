@@ -4,10 +4,12 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
+#include <math.h>
 
 #define BROKER_PADS_MAX 8
-/* Fixed-width, little-endian Windows wire structures. No pointers or implicit
-   padding; every reply is zero initialized, including the unused slots. */
+/* Fixed-width, little-endian Windows wire structures. Replies carry only the
+   count and populated slots; there are no pointers or implicit padding. */
 typedef struct {
     uint32_t id, buttons;
     int32_t axes[6];
@@ -18,21 +20,35 @@ typedef struct {
     char name[128];
 } BrokerPadState;
 typedef struct { uint32_t count; BrokerPadState pads[BROKER_PADS_MAX]; } BrokerPadSnapshot;
-/* flags: 1 ordinary motors, 2 trigger motors, 4 accelerometer, 8 gyroscope.
+/* flags: 1 ordinary motors, 4 accelerometer, 8 gyroscope.
    enabled: bit 0 accelerometer, bit 1 gyroscope; changed only when its flag is set. */
-typedef struct { uint32_t id, flags, low, high, ms, left, right, trigger_ms, enabled; } BrokerPadCommand;
+typedef struct { uint32_t id, flags, low, high, ms, enabled; } BrokerPadCommand;
 typedef struct { uint32_t version; BrokerPadCommand pads[BROKER_PADS_MAX]; } BrokerPadRequest;
 _Static_assert(sizeof(BrokerPadState) == 220, "controller wire state");
 _Static_assert(sizeof(BrokerPadSnapshot) == 1764, "controller wire snapshot");
-_Static_assert(sizeof(BrokerPadRequest) == 292, "controller wire request");
+_Static_assert(sizeof(BrokerPadRequest) == 196, "controller wire request");
+
+static inline int broker_pad_snapshot_valid(const BrokerPadSnapshot *s, size_t bytes) {
+    if (bytes < offsetof(BrokerPadSnapshot, pads) || s->count > BROKER_PADS_MAX ||
+        bytes != offsetof(BrokerPadSnapshot, pads) + s->count * sizeof s->pads[0]) return 0;
+    for (uint32_t i = 0; i < s->count; i++) {
+        const BrokerPadState *p = &s->pads[i];
+        if (!p->id || !memchr(p->name, 0, sizeof p->name) || (p->buttons >> 26) ||
+            (p->sensors & ~3u) || (p->enabled & ~p->sensors) || (p->valid & ~p->enabled)) return 0;
+        for (int a = 0; a < 6; a++)
+            if (p->axes[a] < -32768 || p->axes[a] > 32767 || !isfinite(p->motion[a])) return 0;
+        for (uint32_t j = 0; j < i; j++) if (s->pads[j].id == p->id) return 0;
+    }
+    return 1;
+}
 
 /* Reject the complete request before performing any device operation. */
 static inline int broker_pad_request_valid(const BrokerPadRequest *r) {
     if (r->version != 1) return 0;
     for (int i = 0; i < BROKER_PADS_MAX; i++) {
         const BrokerPadCommand *c = &r->pads[i];
-        if (c->flags > 15 || c->enabled > 3 || (c->flags && !c->id) || c->low > 65535 || c->high > 65535 ||
-            c->left > 65535 || c->right > 65535 || c->ms > 1000 || c->trigger_ms > 1000) return 0;
+        if ((c->flags & ~13u) || c->enabled > 3 || (c->flags && !c->id) || c->low > 65535 || c->high > 65535 ||
+            c->ms > 1000) return 0;
     }
     return 1;
 }
@@ -49,7 +65,7 @@ int hos_pad_broker_button(void *pad, int button);
 int hos_pad_broker_sensor(void *pad, int type, float *data, int n);
 int hos_pad_broker_has_sensor(void *pad, int type);
 int hos_pad_broker_sensor_enable(void *pad, int type, int on);
-void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms, int triggers);
+void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
 
 /* A dedicated authenticated broker connection; failure clears the client's
    input and retries at most once a second. Only the controller poller calls it. */

@@ -932,12 +932,7 @@ def main():
                    "void fixed_dues(", "ClockPlace fixed_clock(", "bool pace_feeds(", "int64_t pace_lead(",
                    "int64_t pace_delay(", "bool fixed_on_timeline(", "int64_t fifo_slot(", "int fifo_pick(",
                    "int fifo_catch_up(")) + "\n" +
-               block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + "\n")
-    if not re.search(r"ClockPlace fixed_clock\(FixedClock& c, int64_t game_at, int64_t wait,", source):
-        # (the branch before fixed_clock took the game's thread's wait in its present: the place without it)
-        fixture += ("ClockPlace fixed_clock(FixedClock& c, int64_t game_at, int64_t, int64_t now, bool hitch, bool env_off) "
-                    "{ return fixed_clock(c, game_at, now, hitch, env_off); }\n")
-    fixture += MAIN
+               block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + MAIN)
     with tempfile.TemporaryDirectory(prefix="framegen-fixed-pace-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"

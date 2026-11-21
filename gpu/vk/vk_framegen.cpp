@@ -90,8 +90,10 @@ struct OutSet {
     // (by_time: the game's frame time it was made at (smoothed), the time since the game frame before (span), the same two
     // on the render thread's hand-overs (hand_span, hand_frame: pace_feeds), and the GPU's delay its times have
     // (fg.late_ns then): for pace_delay on the display thread. lag_ns: how long after the game's thread presented its game
-    // frame the render thread handed it over, -1 not known (fixed_clock), for the log)
+    // frame the render thread handed it over, -1 not known (fixed_clock), for the log; below_cap: at its hand-over because
+    // the game ran below its cap, for the log)
     int64_t frame_ns = 0, span_ns = 0, hand_span_ns = 0, hand_frame_ns = 0, extra_ns = 0, lag_ns = -1;
+    bool below_cap = false;
     uint64_t reflex_id = 0;   // (NVIDIA Reflex: the game frame it was made at, 0 none: its game frame is presented with it)
     uint64_t antilag_id = 0;  // (AMD Anti-Lag 2: the same, its game frame's present stage)
 };
@@ -108,12 +110,14 @@ struct Pipe {
 };
 // (a fixed multiplier's sets on the game's timeline, fixed_clock: the last game frame's present known (game), the
 // render thread's lag after the presents, smoothed (lag), the set before's place (at), and the game's frame time there,
-// smoothed (frame))
+// smoothed (frame), how long the game's thread was held in its presents, smoothed (wait), and whether that puts the
+// sets at their hand-over (held: below the game's cap))
 struct FixedClock {
-    int64_t game = 0, lag = 0, at = 0, frame = 0;
+    int64_t game = 0, lag = 0, at = 0, frame = 0, wait = 0;
+    bool held = false;
 };
 // (a set's place there: the set before's (before) and its own (at), the lag it was handed over at (-1: its present's time
-// not known, at is the hand-over's), and whether it gets its times (timed))
+// not known, or the game below its cap: at is the hand-over's), and whether it gets its times (timed))
 struct ClockPlace {
     int64_t before = 0, at = 0, lag = -1;
     bool timed = false;
@@ -234,15 +238,31 @@ void fixed_dues(int64_t last, int64_t now, int made, int64_t delay, int64_t* due
 /// is about where they put it). A hitch (the hand-over over 100 ms after the one before) takes the lag again. The set
 /// gets its times (timed) after a place, not after a hitch and at most 100 ms after it (two places far apart on either
 /// timeline: nothing to place it between), and only then is the frame time smoothed, as framegen_record's game_ns on the
-/// hand-overs. RX_VK_FG_GAME_CLOCK=0 (env_off): now, as before
-ClockPlace fixed_clock(FixedClock& c, int64_t game_at, int64_t now, bool hitch, bool env_off) {
+/// hand-overs. Only while the game runs at its cap: below it its thread waits in its present (wait: from game_at until
+/// its job is in vk_replay.cpp's queue, the main thread's signal that the frame's data is written, then the room
+/// there), so each present comes its own work after the one before let it go, and sets placed on them took in how both
+/// vary (RTX 4090 under a GPU load at 33 to 50 fps: 436 to 599 presents of 600 waited 7 to 21 ms each for the signal;
+/// on one scene at about 50 fps the GPU's delay reached a game frame 10.6 times a log window on the presents, against
+/// 0.5 at the hand-over, that run first; at the cap 4 to 47 waited for it, 0.1 to 0.2 ms). How long it waited, each
+/// taken to 2 ms at most, is smoothed over the known presents (c.wait): over 1 ms the set is at its hand-over (c.held),
+/// until it is under 0.5 ms; the lag is then taken again, so the first set on the presents is at its hand-over too. A
+/// 30 ms wait once a second (a load) raises it to 0.13 ms.
+/// RX_VK_FG_GAME_CLOCK=0 (env_off): now, as before, no wait taken
+ClockPlace fixed_clock(FixedClock& c, int64_t game_at, int64_t wait, int64_t now, bool hitch, bool env_off) {
     ClockPlace p{c.at, now, -1, false};
     if (!env_off && game_at > 0 && game_at > c.game && game_at <= now && now - game_at <= 100000000) {
-        const int64_t lag = now - game_at;
-        c.lag = c.lag && !hitch ? (c.lag * 15 + lag) / 16 : lag;
+        c.wait += (std::clamp<int64_t>(wait, 0, 2000000) - c.wait) / 16;
+        if (c.wait > 1000000) c.held = true;
+        else if (c.wait < 500000) c.held = false;
         c.game = game_at;
-        p.at = game_at + c.lag;
-        p.lag = lag;
+        if (c.held) {
+            c.lag = 0;   // (taken again on the presents: the first set there is at its hand-over)
+        } else {
+            const int64_t lag = now - game_at;
+            c.lag = c.lag && !hitch ? (c.lag * 15 + lag) / 16 : lag;
+            p.at = game_at + c.lag;
+            p.lag = lag;
+        }
     }
     p.timed = p.before && !hitch && p.at > p.before && p.at - p.before <= 100000000;
     if (p.timed) c.frame = c.frame ? (c.frame * 7 + (p.at - p.before)) / 8 : p.at - p.before;
@@ -806,9 +826,10 @@ void display_main() {
     // left out by FIFO's catch-up, fifo_catch_up; games, game_ns: the sets' game frames presented and their time from the
     // game's handing over (framegen_record) to their present call, summed; clocked, lag_ns, lag_max: the sets on the line
     // placed on the game's presents (fixed_clock) and how long after them they were handed over, summed and at most;
-    // capped: the GPU's delay fed back at its most, a game frame (pace_delay))
+    // below: the others at their hand-over because the game ran below its cap; capped: the GPU's delay fed back at its
+    // most, a game frame (pace_delay))
     struct { int on_time, late, skipped; int64_t since; int by_time, early, waited, ready; int64_t ready_ns; int slotted, caught,
-             games; int64_t game_ns; int clocked; int64_t lag_ns, lag_max; int capped; } stat{};
+             games; int64_t game_ns; int clocked, below; int64_t lag_ns, lag_max; int capped; } stat{};
     int64_t next_show = 0, shown_at = 0, slot = 0;   // (slot: the time the last frame was given, for fifo_slot)
     int64_t fifo_refresh = 0;   // (the last set on the line's refresh, ns: take's catch-up under FIFO)
     int hist[7] = {};   // (<2 ms apart: two presents the screen hardly tells apart)
@@ -884,16 +905,16 @@ void display_main() {
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
             if (stat.by_time && !stat.clocked)
                 logf("vk: frame interpolation: none of the sets on the game's timeline placed on the game's presents, all "
-                     "at their hand-over (RX_VK_FG_GAME_CLOCK=0, or no present's time known); the GPU's delay at its most, "
-                     "a game frame, %d times",
-                     stat.capped);
+                     "at their hand-over (%d with the game below its cap; RX_VK_FG_GAME_CLOCK=0, or no present's time known: "
+                     "all); the GPU's delay at its most, a game frame, %d times",
+                     stat.below, stat.capped);
             else if (stat.by_time)
                 logf("vk: frame interpolation: %d of the sets on the game's timeline placed on the game's presents, the "
-                     "others at their hand-over (RX_VK_FG_GAME_CLOCK=0: all); handed over %.1f ms after their present (at "
-                     "most %.1f); the GPU's delay at its most, a game frame, %d times",
-                     stat.clocked, stat.lag_ns / 1e6 / stat.clocked, stat.lag_max / 1e6, stat.capped);
+                     "others at their hand-over (%d with the game below its cap; RX_VK_FG_GAME_CLOCK=0: all); handed over "
+                     "%.1f ms after their present (at most %.1f); the GPU's delay at its most, a game frame, %d times",
+                     stat.clocked, stat.below, stat.lag_ns / 1e6 / stat.clocked, stat.lag_max / 1e6, stat.capped);
             memset(hist, 0, sizeof hist);
-            stat = {0, 0, 0, j.at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            stat = {0, 0, 0, j.at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         }
         // (longshot) The pacer. The game hands over frames 12 to 28 ms apart around a mean of 19, and shown as they came that
         // was the stutter, whatever the frame rate. Every frame now has its place on an even line, the recent frame time
@@ -992,6 +1013,8 @@ void display_main() {
             stat.waited += !s.as_came;
             if (j.set->lag_ns >= 0)
                 stat.clocked++, stat.lag_ns += j.set->lag_ns, stat.lag_max = std::max(stat.lag_max, j.set->lag_ns);
+            else
+                stat.below += j.set->below_cap;
             if (first && s.as_came) {
                 const int64_t at = s.ready_at ? s.ready_at : now_ns();
                 stat.ready++;
@@ -1677,7 +1700,7 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
 }
 
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq,
-                     int64_t game_at) {
+                     int64_t game_at, int64_t game_wait) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const int x0 = (int)source.x, y0 = (int)source.y, w = (int)source.w, h = (int)source.h;
     if (!src || w <= 0 || h <= 0 || !init() || !ensure_size(cmd, (uint32_t)w, (uint32_t)h)) return false;
@@ -1691,10 +1714,10 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         fg.game_ns = fg.game_ns ? (fg.game_ns * 7 + (now - fg.last_at)) / 8 : now - fg.last_at;
     fg.last_at = now;
     // (a fixed multiplier's sets: at the game's own presents, the render thread's smoothed lag later (fixed_clock), from
-    // the game frame before's place there)
+    // the game frame before's place there; below the game's cap at their hand-over)
     static const char* clock_env = getenv("RX_VK_FG_GAME_CLOCK");
     static const bool clock_off = clock_env && env_value_off(clock_env);
-    const ClockPlace place = fixed_clock(fg.clock, game_at, now, gap, clock_off);
+    const ClockPlace place = fixed_clock(fg.clock, game_at, game_wait, now, gap, clock_off);
     OutSet* set;
     {
         std::unique_lock lk(fg.mu);
@@ -1829,6 +1852,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->hand_span_ns = now - before;
         set->hand_frame_ns = fg.game_ns;
         set->lag_ns = place.lag;
+        set->below_cap = place.lag < 0 && fg.clock.held;
         set->extra_ns = extra;
         set->by_time = true;
     }

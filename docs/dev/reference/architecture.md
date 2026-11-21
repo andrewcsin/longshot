@@ -502,6 +502,12 @@ frame rate. `tests/test_framegen_fixed_pace.py` runs the timing functions throug
      times are taken from. So the presents give the intervals and the hand-over's lag after them, smoothed, the phase:
      the GPU's delay (rule 3) then takes up only how much the lag varies, and stays under a game frame even when the lag
      is near one. A set whose present is not known is put at its hand-over, the lag kept.
+   - That holds while the game runs at its cap. Below it, the game's thread waits in its present: for the main thread's
+     signal that the frame's data is written, then for room in the render thread's queue. Each present then comes the
+     game's own work after the present before let it go, and sets placed on them take in how both vary. `fixed_clock`
+     smooths how long the thread waited in its present (`game_wait`, from the present's time to its job in the queue,
+     taken in `enqueue`): over 1 ms the sets are at their hand-over, under 0.5 ms they go back on the presents. Without
+     the render thread (`RX_VK_ASYNC=0`) no wait is taken and the sets stay on the presents.
      `RX_VK_FG_GAME_CLOCK=0` takes the times from the hand-over for an A/B.
    - `RX_VK_FG_TIMELINE=0` turns this off for an A/B.
 3. **The GPU's delay is fed back only from sets taken as they came** (`pace_delay`, and `as_came` in `display_main`).

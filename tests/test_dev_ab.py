@@ -235,6 +235,35 @@ class Facts(unittest.TestCase):
         self.assertEqual(p["allow"], ["frame_rate_cap", "upscaler"])
 
 
+class Timing(unittest.TestCase):
+    """Where a job's time goes: each run's phases, the job's medians"""
+    def test_lap(self):
+        clock = ab.new_clock()
+        ab.lap(clock, "start")
+        ab.lap(clock, "warm-up")
+        ab.lap(clock, "warm-up")
+        done = ab.lap(clock, None)
+        self.assertEqual(set(done), {"start", "warm-up"})
+        self.assertTrue(all(v >= 0 for v in done.values()))
+
+    def test_summary(self):
+        runs = [{"timing": {"start": 60.0, "title and load": 30.0, "warm-up": 20.0, "measured": 63.0, "stop": 5.0}},
+                {"timing": {"start": 70.0, "title and load": 32.0, "warm-up": 40.0, "measured": 63.0, "stop": 5.0}},
+                {"error": "boom", "timing": {"start": 300.0}}]
+        t = ab.timing_summary(runs, 600.0)
+        self.assertEqual(t["job_s"], 600.0)
+        self.assertEqual(t["median_s"]["warm-up"], 30.0)
+        self.assertEqual(t["median_s"]["start"], 70.0)          # (the failed run counts: its time was spent too)
+        text = ab.timing_text(t)
+        self.assertIn("10.0 min for 3 runs", text)
+        self.assertIn("warm-up 30 s", text)
+
+    def test_before_runs_only_when_it_took_time(self):
+        t = ab.timing_summary([{"timing": {"start": 10.0}}], 60.0)
+        self.assertNotIn("builds and checks", ab.timing_text(dict(t, before_runs_s=0.6)))   # (a switch: no build)
+        self.assertIn("after 4.0 min of builds and checks", ab.timing_text(dict(t, before_runs_s=240.0)))
+
+
 class WriteUp(unittest.TestCase):
     def test_verdict(self):
         self.assertEqual(ab.verdict([60, 61, 62], [65, 66, 67])[0], "gain")

@@ -24,8 +24,8 @@ What it does:
     values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
   - with --threads, both sides log each thread's CPU (HOS_THREAD_TIMES) and the table adds the busiest threads;
   - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
-    the development folder's runs/ab/<time>-<what>/ and prints the section. Exit status: 0, 1 a run failed, 3 the sides
-    differed.
+    the development folder's runs/ab/<time>-<what>/, and prints where the job's time went (each run's phases are in
+    results.json), then the section. Exit status: 0, 1 a run failed, 3 the sides differed.
 """
 import argparse
 import csv
@@ -613,6 +613,41 @@ def pin_options(src, path, framegen, vsync, dynamic=False):
     set_ini(path, [SKIP_TITLE] + ([] if vsync else [VSYNC_OFF]) + ([] if framegen else [FRAMEGEN_OFF]) + fixed)
 
 
+def new_clock():
+    return {"_at": time.monotonic()}
+
+
+def lap(clock, phase):
+    """Adds the time since the last lap to phase, in seconds; lap(clock, None) ends the clock and returns the phases"""
+    now = time.monotonic()
+    if phase is None:
+        clock.pop("_at", None)
+        return clock
+    clock[phase] = round(clock.get(phase, 0.0) + now - clock["_at"], 1)
+    clock["_at"] = now
+    return clock
+
+
+TIMING_ORDER = ("start", "title and load", "teleport", "warm-up", "measured", "stop")
+
+
+def timing_summary(runs, job_s):
+    """Where the job's time went: its length and each phase's median over the runs (a failed one's too)"""
+    phases = {}
+    for r in runs:
+        for k, v in (r.get("timing") or {}).items():
+            phases.setdefault(k, []).append(v)
+    return {"job_s": round(job_s, 1), "runs": len(runs),
+            "median_s": {k: statistics.median(phases[k]) for k in TIMING_ORDER if k in phases}}
+
+
+def timing_text(t):
+    """The line printed after the runs; the time before the runs only when it is 0.1 min or more (a switch builds nothing)"""
+    return "the job took %.1f min for %d runs%s; a run's median: %s" % (
+        t["job_s"] / 60, t["runs"], ", after %.1f min of builds and checks" % (t["before_runs_s"] / 60)
+        if t.get("before_runs_s", 0) >= 6 else "", ", ".join("%s %.0f s" % kv for kv in t["median_s"].items()))
+
+
 def run_one(plan, side, k, pinned):
     """One game run: queued in timing mode, started once, driven to the scene, warmed up, measured, stopped"""
     import longshot_bridge
@@ -637,12 +672,14 @@ def run_one(plan, side, k, pinned):
                "--mode", "timing", "--desc", desc, "--"]
     r = {"side": side, "k": k, "folder": d, "seconds": plan["seconds"], "warm": False}
     session = None
+    clock = new_clock()   # (where the run's time goes: results.json, and the line after the runs)
     try:
         say("%s%d: queued (timing); %s" % (side, k, desc))
         session = longshot_bridge.start_session(
             s["runtime"], romfs=packs.runtime_romfs(s["runtime"]),   # (a --romfs-in-place base's runtime has none)
             run=os.path.join(d, "game"), user=os.path.join(d, "user"), save=scene["folder"], slot=scene["slot"],
             repo_save=scene["save"], env=env, ready="present", timeout=1800, wrapper=wrapper)
+        lap(clock, "start")   # (the queue's wait, the boot, to the first frame)
         g = drive.Game(session.connect(30), d, "", live=live)
         end = time.monotonic() + 300   # (the title skipped by the game: its presses start 20 s after the first controller read)
         while True:
@@ -652,6 +689,7 @@ def run_one(plan, side, k, pinned):
             if time.monotonic() > end:
                 raise drive.Failed("not in play 300 s after the first frame (is Skip title screen on? last state %s)" % st)
             time.sleep(1)
+        lap(clock, "title and load")
         if scene["age"] and st["age"] != scene["age"]:
             drive.switch_age(g, scene["age"])
         if scene["dest"]:
@@ -660,12 +698,14 @@ def run_one(plan, side, k, pinned):
             g.cheat(route.TIME_ACTION + scene["hour"])
         status = g.must("status")
         options = g.must("option_get", timeout=30).get("options") or []
+        lap(clock, "teleport")
         t0 = time.monotonic()
         while time.monotonic() - t0 < WARM_MAX_S:
             time.sleep(1)
             if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
                 r["warm"] = True
                 break
+        lap(clock, "warm-up")
         rows = read_trace(trace)
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
@@ -675,9 +715,11 @@ def run_one(plan, side, k, pinned):
         time.sleep(plan["seconds"])
         threads_at = (threads_at, count_thread_lines(live_log))
         time.sleep(3)   # (the trace is flushed every 60 frames)
+        lap(clock, "measured")
         if session.info()["state"] != "running":
             raise drive.Failed("the game ended while measured")
         info = session.stop(timeout=30)
+        lap(clock, "stop")
         if info.get("exit_code"):
             raise drive.Failed("the game exited %s" % info["exit_code"])
         shutil.copyfile(trace, os.path.join(d, "frames.csv"))
@@ -706,6 +748,8 @@ def run_one(plan, side, k, pinned):
                 session.stop(timeout=15, terminate=True)
             except longshot_bridge.Failed:
                 pass
+        lap(clock, "failed")
+    r["timing"] = lap(clock, None)
     r["line"] = run_line(r)
     say(r["line"])
     return r
@@ -738,6 +782,7 @@ def summarise(plan, runs):
 # ---- the command ----
 
 def cmd_ab(a):
+    called = time.monotonic()
     if a.scenes:
         for n, (save, to, age, hour, about) in SCENES.items():
             print("%-20s %s%s" % (n, about, "  (default)" if n == DEFAULT_SCENE else ""))
@@ -809,8 +854,11 @@ def cmd_ab(a):
             del os.environ[k]
     pinned = os.path.join(folder, "options.ini")
     pin_options(a.options, pinned, a.framegen, a.vsync, a.dynamic)
+    began = time.monotonic()
     runs = [run_one(plan, side, k, pinned) for side, k in plan["order"]]
     res = summarise(plan, runs)
+    res["timing"] = dict(timing_summary(runs, time.monotonic() - called), before_runs_s=round(began - called, 1))
+    say(timing_text(res["timing"]))
     for r in runs:   # (the analysis' own lists: results.json keeps the numbers)
         r.pop("periods", None)
     with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as f:   # (first: kept if the write-up fails)

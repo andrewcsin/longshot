@@ -22,7 +22,7 @@ What it does:
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
     values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
-  - with --threads, both sides log each thread's CPU (HOS_THREAD_TIMES) and the table adds the busiest threads;
+  - --threads is temporarily unavailable until CPU samples can be matched safely to the measured frames;
   - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
     the development folder's runs/ab/<time>-<what>/, and prints where the job's time went (each run's phases are in
     results.json), then the section. Exit status: 0, 1 a run failed, 3 the sides differed.
@@ -77,9 +77,6 @@ WIRED = re.compile(r'hos_ab_value\("([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
-THREADS_LINE = re.compile(r"prof: threads in \d+ s:(.*)$")   # (HOS_THREAD_TIMES: host/posix/prof.c, host/mkw_glue.c)
-THREAD_SHARE = re.compile(r"(.+?) (\d+)%$")
-THREAD_EVERY_S = 5
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
@@ -275,52 +272,6 @@ def frame_stats(ms):
             "p99_ms": p99, "low1_fps": 1000.0 / p99 if p99 else 0.0, "n50": sum(1 for x in s if x >= SLOW_MS)}
 
 
-def thread_lines(text):
-    """HOS_THREAD_TIMES's lines in a log, in order, each {thread name: % of a core} (threads of one name summed; a line
-    names only the threads over 5 %). Read from the log file: the bridge's log events cut a long line short, and the
-    busy threads can come last in it"""
-    out = []
-    for line in text.splitlines():
-        m = THREADS_LINE.search(line)
-        if m:
-            shares = {}
-            for part in m.group(1).split(";"):
-                mm = THREAD_SHARE.match(part.strip())
-                if mm:
-                    shares[mm.group(1)] = shares.get(mm.group(1), 0) + int(mm.group(2))
-            out.append(shares)
-    return out
-
-
-def thread_shares(lines, before, after):
-    """Each thread's mean % of a core over the measured stretch, from its HOS_THREAD_TIMES lines (thread_lines): those
-    the log had after the stretch began (before: how many there were then) and when it ended (after), less the first,
-    which began before the stretch; None when none is left"""
-    inside = lines[before + 1:after]
-    if not inside:
-        return None
-    names = {n for shares in inside for n in shares}
-    return {n: sum(shares.get(n, 0) for shares in inside) / len(inside) for n in names}
-
-
-def count_thread_lines(log):
-    """How many HOS_THREAD_TIMES lines the game's log holds now (the supervisor writes it as the game logs)"""
-    try:
-        with open(log, encoding="utf-8", errors="replace") as f:
-            return sum(1 for line in f if THREADS_LINE.search(line))
-    except OSError:
-        return 0
-
-
-def top_threads(stats, n=4):
-    """The threads the most CPU went to over these runs (HOS_THREAD_TIMES), busiest first"""
-    total = {}
-    for s in stats:
-        for name, v in (s.get("threads") or {}).items():
-            total[name] = total.get(name, 0.0) + v
-    return [name for name, _ in sorted(total.items(), key=lambda kv: -kv[1])[:n]]
-
-
 def in_run_stats(rows, name):
     """perf.py ab's summary (scripts/profiling/ab.py) of the measured rows of a HOS_AB run"""
     from profiling import ab as abtrace
@@ -391,29 +342,15 @@ def verdict(a_fps, b_fps):
                              "(A %.1f to %.1f, B %.1f to %.1f)" % (pct, mb, ma, min(a_fps), max(a_fps), min(b_fps), max(b_fps)))
 
 
-def spread_pct(a_fps, b_fps):
-    """The smallest fps difference, in %, that these runs would show most times (two-sided 5 %, 80 % power): 2.8 x the
-    runs' pooled coefficient of variation x sqrt(1/nA + 1/nB); None with fewer than 2 runs a side"""
-    if len(a_fps) < 2 or len(b_fps) < 2:
-        return None
-    var, df = 0.0, 0
-    for v in (a_fps, b_fps):
-        m = statistics.mean(v)
-        var += sum((x / m - 1) ** 2 for x in v)
-        df += len(v) - 1
-    return round(100 * 2.8 * (var / df) ** 0.5 * (1.0 / len(a_fps) + 1.0 / len(b_fps)) ** 0.5, 1)
-
-
 def spread_line(results):
-    """The Spread line of separate runs: the fps difference their own spread lets them show"""
+    """The observed fps ranges, not a prediction of detection probability."""
     ok = [r for r in results["runs"] if not r.get("error") and r.get("stats")]
     fps = {s: [r["stats"]["fps"] for r in ok if r["side"] == s] for s in ("A", "B")}
-    n = min(len(fps["A"]), len(fps["B"]))
-    v = spread_pct(fps["A"], fps["B"])
-    if v is None:
-        return "**Spread:** with %d run a side, the runs have no spread to measure: --runs 2 or more." % n
-    return ("**Spread:** with %d runs a side, an fps difference of about %.1f%% or more would show most times (2.8 x the "
-            "runs' spread x sqrt(1/nA + 1/nB)); a smaller one can go unseen." % (n, v))
+    if min(len(fps["A"]), len(fps["B"])) < 2:
+        return "**Spread:** fewer than 2 runs on a side; variability cannot be estimated."
+    return ("**Spread:** observed fps ranges: A %.1f to %.1f; B %.1f to %.1f. "
+            "These ranges do not predict what another run will show." %
+            (min(fps["A"]), max(fps["A"]), min(fps["B"]), max(fps["B"])))
 
 
 def verdict_in_run(pooled):
@@ -456,6 +393,16 @@ def table(plan, results):
             else:
                 delta = ""
             rows.append("| %s | %s | %s | %s |" % (label, fmt % s0.get(k, 0), fmt % s1.get(k, 0), delta))
+        periods = [p for r in results.get("runs", []) for p in r.get("periods", [])]
+        rates = []
+        for side in (0, 1):
+            ms = [v for p in periods if p["side"] == side for v in p["ms"]]
+            rates.append(60000 * sum(v >= SLOW_MS for v in ms) / sum(ms) if ms and sum(ms) else None)
+        if all(v is not None for v in rates):
+            rows.append("| frames of 50 ms or more per minute | %.2f | %.2f | %+.2f |" %
+                        (rates[0], rates[1], rates[1] - rates[0]))
+        else:
+            rows.append("| frames of 50 ms or more per minute | unavailable | unavailable | |")
         return "\n".join(rows)
     by = {s: [r["stats"] for r in results["runs"] if r["side"] == s and r.get("stats")] for s in ("A", "B")}
     for label, k, fmt, kind in (("fps (each run)", "fps", "%.1f", "pct"), ("1% low fps (1000 / p99)", "low1_fps", "%.1f", "pct"),
@@ -471,21 +418,21 @@ def table(plan, results):
             rows.append("| %s | %s (median %.1f) | %s (median %.1f) | %s |" % (label, cells(va, fmt), ma, cells(vb, fmt), mb, delta))
         else:
             rows.append("| %s | %s | %s | %s |" % (label, fmt % ma, fmt % mb, delta))
-    for name in top_threads(by["A"] + by["B"]):
-        va = [s["threads"].get(name, 0.0) for s in by["A"] if s.get("threads")]
-        vb = [s["threads"].get(name, 0.0) for s in by["B"] if s.get("threads")]
-        if va and vb:
-            ma, mb = statistics.median(va), statistics.median(vb)
-            rows.append("| %s CPU (%% of a core, median) | %.0f | %.0f | %+.0f |" % (name, ma, mb, mb - ma))
     return "\n".join(rows)
 
 
-def window_text(plan, ran):
-    """The window a run had; "headless" with HOS_HEADLESS=1, though the game's status still reports a window size"""
+def window_text(runs, ran):
+    """The effective display modes recorded for the runs."""
+    modes = []
+    for r in runs:
+        w = (r.get("ran") or {}).get("window")
+        mode = "headless" if r.get("headless") else ("window %sx%s" % (w.get("width"), w.get("height")) if w else "window size unavailable")
+        if mode not in modes:
+            modes.append(mode)
+    if modes:
+        return ", ".join(modes)
     w = ran.get("window")
-    if not w or plan["common_env"].get("HOS_HEADLESS") == "1":
-        return "headless"
-    return "window %sx%s" % (w.get("width"), w.get("height"))
+    return "window %sx%s" % (w.get("width"), w.get("height")) if w else "headless"
 
 
 def setup_line(plan, results, system=None):
@@ -495,7 +442,7 @@ def setup_line(plan, results, system=None):
     return ("**Setup:** %s, %s; %s (%s); %s; uncapped (HOS_FPS_MAX=1000)%s; the frame trace, %d s each after a warm-up "
             "until no frame waited for a pipeline, %s; `dev.py ab`" % (
                 system or results.get("system", "?"), results.get("gpu") or "?", plan["scene"]["about"],
-                window_text(plan, ran),
+                window_text(results.get("runs", []), ran),
                 settings or "the options file's settings", ", frame generation off" if "frame_generation" not in opts else "",
                 plan["seconds"], "%d runs, the switch flipped every %d s within each (HOS_AB)" % (plan["runs"], AB_PERIOD_S)
                 if plan["how"] == "in-run" else "%d interleaved pairs, the median" % plan["runs"]))
@@ -636,24 +583,24 @@ def lap(clock, phase):
     return clock
 
 
-TIMING_ORDER = ("start", "title and load", "teleport", "warm-up", "measured", "stop")
+TIMING_ORDER = ("start", "title and load", "teleport", "warm-up", "measured", "stop", "copy and analysis", "cleanup")
 
 
-def timing_summary(runs, job_s):
+def timing_summary(runs, job_s, before_runs_s=0, batch_s=0):
     """Where the job's time went: its length and each phase's median over the runs (a failed one's too)"""
     phases = {}
     for r in runs:
         for k, v in (r.get("timing") or {}).items():
             phases.setdefault(k, []).append(v)
-    return {"job_s": round(job_s, 1), "runs": len(runs),
+    return {"job_s": round(job_s, 1), "before_runs_s": round(before_runs_s, 1), "batch_s": round(batch_s, 1), "runs": len(runs),
             "median_s": {k: statistics.median(phases[k]) for k in TIMING_ORDER if k in phases}}
 
 
 def timing_text(t):
-    """The line printed after the runs; the time before the runs only when it is 0.1 min or more (a switch builds nothing)"""
-    return "the job took %.1f min for %d runs%s; a run's median: %s" % (
-        t["job_s"] / 60, t["runs"], ", after %.1f min of builds and checks" % (t["before_runs_s"] / 60)
-        if t.get("before_runs_s", 0) >= 6 else "", ", ".join("%s %.0f s" % kv for kv in t["median_s"].items()))
+    """The time through the batch and summary, including preparation, and the runs' phase medians."""
+    return "the job took %.1f min through analysis (%d runs; preparation %.1f min, run batch %.1f min); a run's median: %s" % (
+        t["job_s"] / 60, t["runs"], t["before_runs_s"] / 60, t["batch_s"] / 60,
+        ", ".join("%s %.0f s" % kv for kv in t["median_s"].items()))
 
 
 def run_one(plan, side, k, pinned):
@@ -678,9 +625,11 @@ def run_one(plan, side, k, pinned):
     desc = "%s: %s · %s" % (side, s["label"], scene["name"])
     wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "ab-%s%d" % (side, k),
                "--mode", "timing", "--desc", desc, "--"]
-    r = {"side": side, "k": k, "folder": d, "seconds": plan["seconds"], "warm": False}
+    r = {"side": side, "k": k, "folder": d, "seconds": plan["seconds"], "warm": False,
+         "headless": env.get("HOS_HEADLESS", "").strip(" \t\r\n").lower() not in ("", "0", "false", "off", "no")}
     session = None
     clock = new_clock()   # (where the run's time goes: results.json, and the line after the runs)
+    phase = "start"
     try:
         say("%s%d: queued (timing); %s" % (side, k, desc))
         session = longshot_bridge.start_session(
@@ -688,6 +637,7 @@ def run_one(plan, side, k, pinned):
             run=os.path.join(d, "game"), user=os.path.join(d, "user"), save=scene["folder"], slot=scene["slot"],
             repo_save=scene["save"], env=env, ready="present", timeout=1800, wrapper=wrapper)
         lap(clock, "start")   # (the queue's wait, the boot, to the first frame)
+        phase = "title and load"
         g = drive.Game(session.connect(30), d, "", live=live)
         end = time.monotonic() + 300   # (the title skipped by the game: its presses start 20 s after the first controller read)
         while True:
@@ -698,6 +648,7 @@ def run_one(plan, side, k, pinned):
                 raise drive.Failed("not in play 300 s after the first frame (is Skip title screen on? last state %s)" % st)
             time.sleep(1)
         lap(clock, "title and load")
+        phase = "teleport"
         if scene["age"] and st["age"] != scene["age"]:
             drive.switch_age(g, scene["age"])
         if scene["dest"]:
@@ -707,6 +658,7 @@ def run_one(plan, side, k, pinned):
         status = g.must("status")
         options = g.must("option_get", timeout=30).get("options") or []
         lap(clock, "teleport")
+        phase = "warm-up"
         t0 = time.monotonic()
         while time.monotonic() - t0 < WARM_MAX_S:
             time.sleep(1)
@@ -714,20 +666,20 @@ def run_one(plan, side, k, pinned):
                 r["warm"] = True
                 break
         lap(clock, "warm-up")
+        phase = "measured"
         rows = read_trace(trace)
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
         start = num(rows[-1], "at_ns")
-        live_log = session.info()["log"]
-        threads_at = count_thread_lines(live_log)
         time.sleep(plan["seconds"])
-        threads_at = (threads_at, count_thread_lines(live_log))
         time.sleep(3)   # (the trace is flushed every 60 frames)
         lap(clock, "measured")
+        phase = "stop"
         if session.info()["state"] != "running":
             raise drive.Failed("the game ended while measured")
         info = session.stop(timeout=30)
         lap(clock, "stop")
+        phase = "copy and analysis"
         if info.get("exit_code"):
             raise drive.Failed("the game exited %s" % info["exit_code"])
         shutil.copyfile(trace, os.path.join(d, "frames.csv"))
@@ -736,7 +688,7 @@ def run_one(plan, side, k, pinned):
             raise drive.Failed("the frame trace covers less than 90 %% of the %d s measured" % plan["seconds"])
         with open(info["log"], encoding="utf-8", errors="replace") as f:
             text = f.read()
-        facts, threads = log_facts(text), thread_lines(text)
+        facts = log_facts(text)
         skip = set(plan["compared"]) | set(plan["allow"]) | {"HOS_AB"}
         r.update(ran=dict(what_ran(status, options, facts, skip), version=facts["version"]), gpu=facts["gpu"],
                  cold=sum(1 for x in rows if cold(x)), log_lines=[l for l in [facts["switches_line"]] + facts["ab_lines"] if l])
@@ -746,17 +698,18 @@ def run_one(plan, side, k, pinned):
                 raise drive.Failed("%s was never read during the A/B: both sides ran the same" % plan["compared"][0])
         else:
             r["stats"] = frame_stats([num(x, "ms") for x in rows])
-            shares = thread_shares(threads, *threads_at)
-            if shares:
-                r["stats"]["threads"] = shares
+        lap(clock, phase)
+        phase = None
     except (drive.Failed, longshot_bridge.Failed, OSError) as e:
         r["error"] = str(e)
+        if phase:
+            lap(clock, phase)
         if session is not None:
             try:
                 session.stop(timeout=15, terminate=True)
             except longshot_bridge.Failed:
                 pass
-        lap(clock, "failed")
+        lap(clock, "cleanup")
     r["timing"] = lap(clock, None)
     r["line"] = run_line(r)
     say(r["line"])
@@ -817,15 +770,17 @@ def cmd_ab(a):
     common_env = dict(COMMON_ENV, **both)
     if a.headless:
         common_env["HOS_HEADLESS"] = "1"
-    if a.threads:
-        if "HOS_THREAD_TIMES" in set(a_env) | set(b_env):
-            die("--threads sets HOS_THREAD_TIMES, which is compared here")
-        common_env.setdefault("HOS_THREAD_TIMES", str(THREAD_EVERY_S))
     how, why = "separate", ""
     if not change:
         ok, why = in_run(a_env, b_env, wired_switches())
         how = "in-run" if ok and not a.separate else "separate"
         why = "" if ok and not a.separate else why if not ok else "--separate"
+    if a.threads:
+        if "HOS_THREAD_TIMES" in set(both) | set(a_env) | set(b_env):
+            die("--threads cannot be combined with HOS_THREAD_TIMES overrides")
+        if how == "in-run":
+            die("--threads cannot sample an in-run comparison; use --separate (thread comparisons are currently unavailable)")
+        die("--threads is currently unavailable: CPU samples cannot be safely matched to measured frames")
     label = "change" if change else "-".join(differing(a_env, b_env)).lower()
     folder = os.path.join(common.dev_path("runs"), "ab", time.strftime("%Y%m%d-%H%M%S-") + label + "-" + scene["name"])
     if change:
@@ -864,12 +819,14 @@ def cmd_ab(a):
     pin_options(a.options, pinned, a.framegen, a.vsync, a.dynamic)
     began = time.monotonic()
     runs = [run_one(plan, side, k, pinned) for side, k in plan["order"]]
+    batch_end = time.monotonic()
     res = summarise(plan, runs)
-    res["timing"] = dict(timing_summary(runs, time.monotonic() - called), before_runs_s=round(began - called, 1))
+    res["timing"] = timing_summary(runs, time.monotonic() - called, began - called, batch_end - began)
     say(timing_text(res["timing"]))
+    text = measurements(plan, res) if res["verdict"] is not None else None
     for r in runs:   # (the analysis' own lists: results.json keeps the numbers)
         r.pop("periods", None)
-    with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as f:   # (first: kept if the write-up fails)
+    with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1)
     if res["verdict"] is None:
         say("no write-up: %s" % ("; ".join(res["problems"][:12])))
@@ -879,7 +836,6 @@ def cmd_ab(a):
                 % ", ".join(rows))
         say("the runs: %s" % folder)
         return 1 if any(r.get("error") for r in runs) else 3
-    text = measurements(plan, res)
     with open(os.path.join(folder, "measurements.md"), "w", encoding="utf-8") as f:
         f.write(text)
     print("\n" + text, flush=True)
@@ -915,7 +871,6 @@ def add_commands(sub):
     p.add_argument("--allow", action="append", metavar="KEY", help="a menu row (its options-file key) or switch the runs "
                                                                     "may differ in (a row the change adds)")
     p.add_argument("--dirty", action="store_true", help="measure a change with uncommitted files")
-    p.add_argument("--threads", action="store_true", help="each thread's CPU too (HOS_THREAD_TIMES=%d on both sides): "
-                                                          "the busiest in the table" % THREAD_EVERY_S)
+    p.add_argument("--threads", action="store_true", help="thread CPU comparison (currently unavailable)")
     p.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
     p.set_defaults(func=cmd_ab)

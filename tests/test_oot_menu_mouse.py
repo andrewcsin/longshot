@@ -100,6 +100,16 @@ static char taps[1024];
 void hos_hid_tap(const char *press) { strncat(taps, press, sizeof taps - strlen(taps) - 2), strcat(taps, ";"); }
 void hos_hid_stick(int lx, int ly, int rx, int ry, int hold_ms) { (void)lx, (void)ly, (void)rx, (void)ry, (void)hold_ms; }
 void hos_hid_drag(int dx, int dy, int right) { (void)dx, (void)dy, (void)right; }
+/* (host/input_movie.c: no recording plays here; what the mouse asked of the game is offered to a recording) */
+#include "input_movie.h"
+static int movie_focus, movie_items;
+void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {
+    (void)screen, (void)button, (void)key;
+    if (kind == 1) movie_focus++;
+    else movie_items++;
+}
+int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) { (void)screen, (void)out; return 0; }
+int hos_input_movie_playing(void) { return 0; }
 static uint64_t focus_asked, focus_screen;
 static int focus_calls;
 /* (a focus change reported from another of the game's threads while the setter runs: the hook there must not wait for
@@ -356,6 +366,7 @@ class OotMenuMouseTests(unittest.TestCase):
             (tmp / "gpu" / "vk" / "compat").mkdir()
             shutil.copy(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h", tmp / "gpu" / "vk" / "compat" / "longshot_env.h")
             shutil.copy(ROOT / "host" / "oot_menu.c", tmp / "host" / "oot_menu.c")
+            shutil.copy(ROOT / "host" / "input_movie.h", tmp / "host" / "input_movie.h")
             (tmp / "host" / "keys.h").write_text(KEYS_H, encoding="utf-8")
             (tmp / "host" / "t.c").write_text(FIXTURE, encoding="utf-8")
             binary = tmp / "t.exe"

@@ -69,6 +69,51 @@ it: position and window size in physical pixels, held buttons, pending presses a
 
 The Insert menu works in swapchain coordinates, independent of the game's letterbox (`vk_menu_hit.h`).
 
+## Input recordings
+
+`HOS_INPUT_RECORD=<file>` writes down what the player's input does to the game, where it reaches it
+([`host/input_movie.h`](../../../host/input_movie.h) the format and its logic, [`host/input_movie.c`](../../../host/input_movie.c)
+the switches and the file):
+
+- each read of controller No.1 (`npad_states`): the button word and the sticks after every source and filter (pads, keys,
+  the mouse as a stick, the script, the bridge, the toggles, the menus' filters), and the flight and free camera cheats'
+  inputs;
+- each motion read (`GetSixAxisSensorStates`): the gyroscope's readings the game is handed;
+- each player camera update (`hos_mouse_camera`, `host/mouse_native.c`): whether the native mouse camera was on, whether
+  the camera was free, whether a stick turned it, and the mouse's turn in degrees;
+- the mouse in the game's menus (`host/oot_menu.c`, Windows): the focus changes and Items page choices it makes by
+  calling the game (its clicks and scrolls are the controller's).
+
+`HOS_INPUT_PLAY=<file>` gives it all back in place of the player's devices, the script, the bridge and the mouse until the
+recording ends; then the input is the player's again.
+
+```
+HOS_INPUT_RECORD=run.jsonl HOS_REALTIME_STEP=0 HOS_FIXED_TIME=1767225600 ./longshot      # play, then quit
+HOS_INPUT_PLAY=run.jsonl   HOS_REALTIME_STEP=0 HOS_FIXED_TIME=1767225600 ./longshot      # the same input again
+```
+
+- **Frames.** `f` is the game frame, by the game clock. The game reads the controller twice in most frames, from its jobs,
+  while Link updates on another worker, so a frame has one pad: recording, its first read takes the input and its later
+  reads get the same; a replay gives every read of a frame that frame's pad. The reads each frame had are written down
+  (`frames` lines).
+- **Frame 0** is the frame after Link's first update, so a load that takes more or fewer frames does not move the input.
+  `HOS_INPUT_FROM=boot` starts at the game's first read instead (two runs of one nightly took 768 and 551 frames to load).
+- **Fingerprints.** After each of Link's updates the recording notes his position when it moved (`mark`), and at each
+  camera update its state block (`view`: 14 words from `+0x178`) and inputs (`in`: 13 words from `+0x45c` of the object
+  at `0x84c9ede0`). A replay holds each update to them exactly, logs the first that differs, and ends with `input:
+  playback over at frame N of N: ...`. `HOS_INPUT_RECORD` beside `HOS_INPUT_PLAY` records the replay's own fingerprints.
+- **`HOS_INPUT_SNAP=1`.** Where a replay leaves a fingerprint, the camera's block is written back and Link is moved to the
+  mark through the game's own move of his character controller (`OneShotPhysicsCctChangePosition`, as Mark and Return
+  do), each counted. Velocities, other actors and timers stay the replay's own: a snapped replay follows a route, it
+  doesn't prove the run.
+- **An exact replay** needs the same game: the 60 cap with Per frame (`HOS_REALTIME_STEP=0`), `HOS_FIXED_TIME`, the same
+  save, settings and build. The game's jobs and loads still run at the PC's pace, so a replay can leave the recording
+  where the game itself does not run the same twice; the fingerprints say where.
+- **Format:** ls-input-recording/1, the JSON lines of mooki's [ls-workbench](https://github.com/mooki000/ls-workbench)
+  (`play/pilot/inputlog.py`): a header, then one object a line with its frame `f` and `cmd` (`pad`, `cam`, `gyro`,
+  `motion`, `focus`, `itemkey`, `frames`, `view`, `mark`). A replay passes over that format's bridge commands (`press`,
+  `stick`, `sequence`, `live`). A recording is made from the game: it stays on the PC.
+
 ## Switches
 
 | Switch | Effect |
@@ -91,5 +136,6 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_display_pointer.py` | Pointer sampling and consumption on both hosts, DPI ratios, concurrent samples |
 | `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | Menu hit regions and the game-menu mailbox |
 | `tests/test_steam_pads.py` | Steam's ignore list |
+| `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment and the drift reports |
 
 None of these needs a controller; check a physical device in the game.

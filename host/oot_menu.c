@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../gpu/vk/vk_api.h"   /* (HOS_MOUSE_*) */
+#include "input_movie.h"         /* (MovieMenu: an input recording's menu choices, host/input_movie.c) */
+void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);
+int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out);
+int hos_input_movie_playing(void);
 
 /* A guest read, of the pointers the game's objects hold: inside the guest's space (below 1 MB: a null pointer's), it is
    read as the lifted code reads it; a page there not committed yet is committed on the touch (mkw_glue.c
@@ -84,6 +88,7 @@ static int set_focus(Ctx *c, uint64_t screen, uint64_t button) {
     fn(c);
     const int r = (int)(c->x[0] & 1);
     *c = saved;
+    hos_input_movie_menu(1, screen, button, NULL);   /* (HOS_INPUT_RECORD: the mouse's focus change, given again in a replay) */
     return r;
 }
 
@@ -152,6 +157,7 @@ static int set_item_key(Ctx *c, uint64_t screen, const char *key) {
     c->x[0] = screen, c->x[1] = screen + 760, c->x[30] = 0;
     fn(c);
     *c = saved;
+    hos_input_movie_menu(2, screen, 0, key);   /* (HOS_INPUT_RECORD: the mouse's item choice) */
     return 1;
 }
 
@@ -817,7 +823,17 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     none_since = front ? 0 : none_since ? none_since : now;
     ReleaseSRWLockExclusive(&seen_lock);
     if (gone) hos_mouse_game_menu_gone();
-    if (mine) mouse_tick(c, screen);
+    /* (HOS_INPUT_PLAY: the mouse is the recording's here, not the player's: its focus changes and item choices given at
+       the read they were made at, on their screen; its clicks and scrolls are the recording's pad) */
+    if (hos_input_movie_playing()) {
+        MovieMenu m;
+        while (hos_input_movie_menu_take(screen, &m)) {
+            if (m.kind == 1) set_focus(c, screen, m.button);
+            else set_item_key(c, screen, m.key);
+        }
+    } else if (mine) {
+        mouse_tick(c, screen);
+    }
     if (screen == pause_screen_now()) InterlockedIncrement(&ticks);
 }
 #else

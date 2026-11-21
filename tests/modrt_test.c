@@ -39,6 +39,8 @@
                                   5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
      readwait                     until longshot/content's reader thread has settled every read (content_read.c), at most
                                   5 s: "readidle 1", or "readidle 0"
+     readframes                   frames, 1 ms apart, until the reader thread has been idle for three of them (a reader
+                                  that waits for the mods to take its answers goes on), at most 3000: "readframes <n>"
      logstorm <n>                 n log lines from this thread and n from another at once ("storm a <i>", "storm b <i>"),
                                   then "logstorm done": each comes out whole (a reader or a decoding thread logs while the
                                   main thread does)
@@ -138,7 +140,9 @@
                                   zeroed; at most 8
      poke <addr> <hex>            bytes written into the fake memory, as the game would
      peek <addr> <n>              "peek <hex>" of the fake memory
-     romfs <dir>                  the dump's RomFS folder (hos_romfs_dir); nothing is a mod's layer
+     romfs <dir>                  the dump's RomFS folder (hos_romfs_dir); nothing is a mod's layer until `layer`
+     layer <rel> <host> <n> [dir] a mod's layer n serves its file (or folder) at host for the RomFS path rel
+                                  (host/romfs_layers.c romfs_add, as host/mods.c index_romfs adds each of a mod's)
      sites <path>                 modrt_sites_read of that mod_sites.txt: "sites <rows>"
      built <id> <hash>            modrt_sites_built: "built 1" or "built 0 <why>"
      visit <slot> <serial|worker> <v>...   the site of that slot reached, its argument values (decimal or 0x hex; a float
@@ -165,6 +169,8 @@
 #include "modapi/modrt.h"
 #include "modapi/modrt_internal.h"
 #include "modcache.h"
+#include "romfs_layers.h"
+#include "romfs_merge.h"
 #include "modapi/storage.h"
 #include "modapi/ui.h"
 #include "modapi/system_mods.h"   /* (ModRtSystemMod: the table type this test fills) */
@@ -221,22 +227,16 @@ static uint8_t *fake_at(uint64_t a) {
 }
 void hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) { memcpy(dst, fake_at(a), (size_t)n); }
 void hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) { memcpy(fake_at(a), src, (size_t)n); }
+/* (longshot/content's read, host/modapi/content_read.c) the RomFS as the game has it: host/romfs_layers.c's layers (a mod's
+   file or folder by `layer`) over the game's folder (`romfs`), and its .zs files read by host/zs.c and zstd's decoder, both
+   as they are (tests/test_modrt.py builds them in); the button prompts and the texts serve nothing here. The game's
+   language: MODRT_TEST_LANGUAGE, else English (US) */
 const char *hos_romfs_dir;
-static char romfs_dir[1024];
-int hos_romfs_resolve(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
-/* (longshot/content's read, host/modapi/content_read.c) the game's .zs files: here the test's files as they are, not
-   compressed; the game's language: MODRT_TEST_LANGUAGE, else English (US) */
-uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    const long k = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *b = k >= 0 && (size_t)k <= limit ? (uint8_t *)malloc((size_t)k + 1) : NULL;
-    *n = b ? fread(b, 1, (size_t)k, f) : 0;
-    fclose(f);
-    return b;
-}
+static char romfs_dir[4096];
+int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key, (void)mod, (void)out, (void)cap; return 0; }
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key, (void)mod, (void)out, (void)cap; return 0; }
+/* (content.c's merged-file step, host/romfs_merge.c, which no check here runs: its makers of a skin, a model and an animation) */
+void romfs_merge_assets(const RomfsAssets *makers) { (void)makers; }
 const char *hos_game_language(void) { return getenv("MODRT_TEST_LANGUAGE") ? getenv("MODRT_TEST_LANGUAGE") : "en-US"; }
 volatile uint8_t hos_modsite_on[HOS_MODSITES];
 volatile uint32_t hos_modsite_value[HOS_MODSITES];
@@ -1200,6 +1200,15 @@ int main(void) {
                 nanosleep(&ts, NULL);
             }
             printf("readidle %d\n", idle);
+        } else if (!strcmp(c, "readframes")) {   /* (frames until the reader is done: one that waits for them goes on) */
+            int n = 0;
+            for (int idle = 0; n < 3000 && idle < 3; n++) {
+                step();
+                struct timespec ts = {0, 1000000};
+                nanosleep(&ts, NULL);
+                idle = modrt_content_read_idle() ? idle + 1 : 0;
+            }
+            printf("readframes %d\n", n);
         } else if (!strcmp(c, "logstorm") && argc == 2) {
             int n = atoi(argv[1]);
             pthread_t t;
@@ -1575,6 +1584,10 @@ int main(void) {
         } else if (!strcmp(c, "romfs") && argc == 2) {
             snprintf(romfs_dir, sizeof romfs_dir, "%s", argv[1]);
             hos_romfs_dir = romfs_dir;
+        } else if (!strcmp(c, "layer") && (argc == 4 || (argc == 5 && !strcmp(argv[4], "dir")))) {
+            char key[1024];
+            romfs_key(argv[1], key, sizeof key);
+            printf("layer %d\n", romfs_add(key, argv[2], argv[1], 0, 0, argc == 5, atoi(argv[3])));
         } else if (!strcmp(c, "sites") && argc == 2) {
             printf("sites %d\n", modrt_sites_read(argv[1]));
         } else if (!strcmp(c, "built") && argc == 3) {

@@ -24,9 +24,20 @@ import tempfile
 import time
 import zipfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 QJS = ROOT / "third_party/quickjs-ng"
+# (the RomFS's layers and its .zs files, as the game has them: host/romfs_layers.c and host/zs.c over zstd's decoder, built
+#  in with a hos.h of the test's, its log modrt_test.c's; tests/test_mods_packs.py builds the same decoder)
+ZSTD = ROOT / "third_party/zstd/lib"
+ZSTD_SOURCES = ["common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c",
+                "common/xxhash.c", "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c",
+                "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c"]
+ROM_HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log_at(int level, const char *fmt, ...);\n"
+             "#define hos_log(...) hos_log_at(1, __VA_ARGS__)\n")
+# (longshot/content's read built with small parts, a small bound on its answers not yet taken and a small cap on a map's
+#  placements, so a made-up map of a few KB is delivered in many parts, waits for the frames that take them, and passes it)
+CONTENT_READ_SIZES = ["-DMODREAD_PART=256", "-DMODREAD_PENDING=512", "-DMODREAD_PLACED_MAX=6000"]
 EXAMPLE = ROOT / "modapi/examples/heart-log"
 # (the game's TypeScript compiler, host/ts, when scripts/longshot_ts.py build made it: linked in as nx2/build.py links it)
 TS_LIB = ROOT / "host/ts/lib/linux/liblongshot_ts.a"
@@ -53,6 +64,20 @@ def build(cc, out):
     #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it,
     #  content_read.c takes its reader thread from it (longshot/content's read), and audio_mix.c's decoding thread, the
     #  mods' sounds, takes its thread from it too)
+    rom = out / "rom_src"
+    rom.mkdir()
+    (rom / "hos.h").write_text(ROM_HOS_H, encoding="utf-8")
+    for name in ("zs.c", "romfs_layers.c"):
+        (rom / name).write_bytes((ROOT / "host" / name).read_bytes())
+        obj = out / (name[:-2] + ".o")
+        subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-Wall", "-I", str(ROOT / "host" / "posix"), "-I",
+                        str(ROOT / "host"), "-I", str(ZSTD), str(rom / name), "-o", str(obj)], check=True)
+        objs.append(str(obj))
+    for f in ZSTD_SOURCES:
+        obj = out / ("zstd_" + Path(f).stem + ".o")
+        subprocess.run([cc, "-c", "-O1", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0",
+                        "-I", str(ZSTD), str(ZSTD / f), "-o", str(obj)], check=True)
+        objs.append(str(obj))
     for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
                       ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
                       ("ui_images.o", "host/modapi/ui_images.c"),
@@ -61,7 +86,8 @@ def build(cc, out):
                       ("audio_mix.o", "host/modapi/audio_mix.c"), ("ts.o", "host/modapi/ts.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall"] +
-                       (["-DLONGSHOT_TS"] if TS_LIB.is_file() and name == "ts.o" else []) + [
+                       (["-DLONGSHOT_TS"] if TS_LIB.is_file() and name == "ts.o" else []) +
+                       (CONTENT_READ_SIZES if name == "content_read.o" else []) + [
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
                         "-I", str(QJS), "-I", str(ROOT / "third_party" / "stb_vorbis"), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
@@ -3555,37 +3581,157 @@ def check_log_lines_whole(exe, tmp, c):
            "%d of %d whole; cut: %r" % (len(want & set(got)), 2 * n, [l for l in got if l not in want][:5]))
 
 
+def zs_maker(rom, work):
+    """content.read's files as the game keeps them: zstd frames made by the zstd command, with a dictionary of the RomFS's
+    own (Pack/ZsDic.pack.zs, trained here on made-up words) where asked; without the command, frames of raw blocks (made
+    here, no dictionary). Returns (make(data, dictionary=False) -> bytes, whether the zstd command made them)"""
+    import random
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_mods_archives as arch
+    zstd = shutil.which("zstd")
+    if not zstd:
+        print("note: no zstd command on the PATH: content.read's files are frames of raw blocks, none with a dictionary")
+        return (lambda data, dictionary=False: arch.raw_frame(data)), False
+    rnd = random.Random(5)
+    words = ["".join(rnd.choice("abcdefghijklmnop") for _ in range(rnd.randint(3, 9))) for _ in range(80)]
+    samples = work / "zs_samples"
+    samples.mkdir(parents=True, exist_ok=True)
+    for i in range(300):
+        (samples / ("%d.txt" % i)).write_text(" ".join(rnd.choice(words) for _ in range(rnd.randint(40, 200))))
+    subprocess.run([zstd, "-q", "-f", "--train", *sorted(str(f) for f in samples.iterdir()), "--maxdict=4096", "-o",
+                    str(work / "zs_dict")], check=True)
+    (rom / "Pack").mkdir(parents=True, exist_ok=True)
+    (rom / "Pack" / "ZsDic.pack.zs").write_bytes(arch.raw_frame(arch.sarc({"zs.zsdic": (work / "zs_dict").read_bytes()})))
+
+    def make(data, dictionary=False):
+        (work / "zs_in").write_bytes(data)
+        subprocess.run([zstd, "-q", "-f", "-3", *(["-D", str(work / "zs_dict")] if dictionary else []), str(work / "zs_in"),
+                        "-o", str(work / "zs_out")], check=True)
+        return (work / "zs_out").read_bytes()
+    return make, True
+
+
+def said_values(lines, mod_id):
+    """a content.read mod's lines "name = <JSON>" or "name ! <error>": {name: value, or "! <error>"}"""
+    out = {}
+    for l in mod_lines(lines, mod_id):
+        if " = " in l:
+            k, v = l.split(" = ", 1)
+            try:
+                out[k] = json.loads(v)
+            except ValueError:   # (a line cut at the log's length: a long answer)
+                out[k] = "a value of %d bytes or more, cut" % len(v)
+        elif " ! " in l:
+            k, v = l.split(" ! ", 1)
+            out[k] = "! " + v
+    return out
+
+
+def placements_calls(calls):
+    """CONTENT_READ's t() of read.placements for each (name, map, options) of calls"""
+    return "".join("t(%s, () => read.placements(%s%s));\n" % (json.dumps(n), json.dumps(m), ", " + json.dumps(o) if o else "")
+                   for n, m, o in calls)
+
+
+def placements_script(calls, more=""):
+    """a mod reading each (name, map, options) of calls with read.placements (and more), saying each answer"""
+    return ('import { read } from "longshot/content";\nimport log from "longshot/log";\n'
+            'const t = async (name, f) => {\n  try { log.info(name + " = " + JSON.stringify(await f())); } '
+            'catch (e) { log.info(name + " ! " + e.name); }\n};\n' + more + placements_calls(calls))
+
+
+def a_map(mc, actors):
+    """a map file's BYML: {"Actors": [...]} of (actor, hash, position or None, Dynamic or None)"""
+    out = []
+    for actor, h, pos, dyn in actors:
+        a = {"Gyaml": actor, "Hash": mc.mp.U64(h)}
+        if pos is not None:
+            a["Translate"] = [mc.mp.F(float(x)) for x in pos]
+        if dyn is not None:
+            a["Dynamic"] = dyn
+        out.append(a)
+    return mc.mp.byml({"Actors": out})
+
+
+def placed(actor, h, layer, file, pos=(0, 0, 0), params=None, name=None):
+    p = {"id": "%016x" % h, "actor": actor, "layer": layer, "file": file}
+    if name is not None:
+        p["name"] = name
+    p.update({"position": list(pos), "params": params or {}})
+    return p
+
+
 def check_content_read(exe, tmp, c):
     """longshot/content's read (host/modapi/content_read.c) in the real runtime: a mod's entry imports longshot/content,
-    its reads answered by the reader thread at a later frame from the RomFS's files; the refusals at the call"""
+    its reads answered by the reader thread at a later frame from the RomFS's files, through the RomFS's layers
+    (host/romfs_layers.c) and host/zs.c, from zstd frames (a dictionary's too); the refusals at the call. A map's
+    placements: its files found among the game's Banc/ folders and the mods' layers (a folder only a mod has, a folder past
+    the first 64, beside files), one a layer serves over the game's; a map whose file is broken, or whose placements pass
+    the cap, is refused whole (none of it delivered); a map's placements delivered in parts the reader waits on the mods to
+    take; a game folder whose path is long; a Banc/ folder that cannot be listed"""
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     import test_mod_content as mc
     rom = tmp / "romfs"
     (rom / "RSDB").mkdir(parents=True)
     (rom / "Mals").mkdir()
+    zs, real = zs_maker(rom, tmp)
     rows = [{"__RowId": "Enemy_Octorok", "Life": mc.mp.I(4)}, {"__RowId": "Obj_Pot", "Life": mc.mp.I(1)}]
-    (rom / "RSDB" / "ActorInfo.Product.1.rstbl.byml.zs").write_bytes(mc.mp.byml(rows))   # (the test's zs reads it as it is)
+    (rom / "RSDB" / "ActorInfo.Product.1.rstbl.byml.zs").write_bytes(zs(mc.mp.byml(rows), dictionary=True))
     en = {"ActorMsg/Enemy.msbt": mc.msbt([("Enemy_Octorok_Name", "Octorok"), ("Enemy_Octorok_Caption", "Spits rocks")]),
           "ActorMsg/Npc.msbt": mc.msbt([("Npc_Mido_Name", "Mido")])}
     fr = {"ActorMsg/Enemy.msbt": mc.msbt([("Enemy_Octorok_Name", "Octorok rouge")])}
-    (rom / "Mals" / "USen.Product.1.sarc.zs").write_bytes(mc.arch.sarc(en))
-    (rom / "Mals" / "EUfr.Product.1.sarc.zs").write_bytes(mc.arch.sarc(fr))
-    (rom / "Banc" / "KokiriForest").mkdir(parents=True)
-    (rom / "Banc" / "KokiriForest" / "KokiriForest_Child_Dynamic.bcett.byml.zs").write_bytes(mc.mp.byml({"Actors": [
+    (rom / "Mals" / "USen.Product.1.sarc.zs").write_bytes(zs(mc.arch.sarc(en), dictionary=True))
+    (rom / "Mals" / "EUfr.Product.1.sarc.zs").write_bytes(zs(mc.arch.sarc(fr)))
+    banc = rom / "Banc"
+    (banc / "KokiriForest").mkdir(parents=True)
+    kf = "Banc/KokiriForest/KokiriForest_Child_"
+    (banc / "KokiriForest" / "KokiriForest_Child_Dynamic.bcett.byml.zs").write_bytes(zs(mc.mp.byml({"Actors": [
         {"Gyaml": "Obj_TreasureBox", "Hash": mc.mp.U64(0x00a1b2c3d4e5f607), "Translate": [mc.mp.F(1.0), mc.mp.F(2.0), mc.mp.F(3.0)],
          "Dynamic": {"Drop__DropActor": "Item_Bomb"}, "Name": "Chest_01"},
-        {"Gyaml": "Obj_Pot", "Hash": mc.mp.U64(9), "Translate": [mc.mp.F(0.0), mc.mp.F(0.0), mc.mp.F(0.0)]}]}))
-    after = ["frames 1", "readwait", "frames 2"]
-    lines = run_direct(exe, tmp, "cread", CONTENT_READ, before=["romfs %s" % rom], grant=("content.read",), imports=False,
+        {"Gyaml": "Obj_Pot", "Hash": mc.mp.U64(9), "Translate": [mc.mp.F(0.0), mc.mp.F(0.0), mc.mp.F(0.0)]}]}), dictionary=True))
+    # (a mod's layer: the Static file of a game map, which the game's folder lacks, and a map of a folder only it has)
+    mod = tmp / "mod" / "romfs" / "Banc"
+    (mod / "KokiriForest").mkdir(parents=True)
+    (mod / "ModLand").mkdir()
+    (mod / "KokiriForest" / "KokiriForest_Child_Static.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_Rock", 0x77, (4, 5, 6), None)])))
+    (mod / "ModLand" / "ModLand_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_ModThing", 0x5, None, None)])))
+    layers = ["layer Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml.zs %s 1"
+              % (mod / "KokiriForest" / "KokiriForest_Child_Static.bcett.byml.zs"),
+              "layer Banc/ModLand %s 1 dir" % (mod / "ModLand"),
+              "layer Banc/ModLand/ModLand_Child_Dynamic.bcett.byml.zs %s 1" % (mod / "ModLand" / "ModLand_Child_Dynamic.bcett.byml.zs")]
+    # (a map whose Dynamic is good and whose Static is no zstd frame; one whose placements pass the cap, 6000 bytes here)
+    (banc / "Broken").mkdir()
+    (banc / "Broken" / "Broken_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_Good", 0x1, None, None)])))
+    (banc / "Broken" / "Broken_Child_Static.bcett.byml.zs").write_bytes(b"not a zstd frame at all" * 4)
+    (banc / "Big").mkdir()
+    (banc / "Big" / "Big_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [
+        ("Obj_Many_%02d" % i, 0x1000 + i, (i, i, i), {"Drop__DropActor": "Item_Arrow_%02d" % i}) for i in range(80)])))
+    after = ["frames 1", "readframes", "frames 2"]
+    script = CONTENT_READ + placements_calls([
+        ("layered", "KokiriForest_Child", {"actor": "Obj_Rock"}), ("modmap", "ModLand_Child", None),
+        ("broken", "Broken_Child", None), ("big", "Big_Child", None)])
+    lines = run_direct(exe, tmp, "cread", script, before=["romfs %s" % rom] + layers, grant=("content.read",), imports=False,
                        after=after)
-    said = sorted(mod_lines(lines, "local/cread"))
-    c.eq("content.read: rows, texts and names read, the refusals at the call", said, sorted([
-        'row = {"Life":4,"__RowId":"Enemy_Octorok"}', "norow = null", "notable ! UnknownNameError",
-        "badtable ! ArgumentError", 'text = "Spits rocks"', 'fr = "Octorok rouge"', "nofile = null",
-        "badfile ! ArgumentError", 'name = "Mido"', "noname = null", "lang ! ArgumentError", "declare ! ContextError",
-        'placed = [{"id":"00a1b2c3d4e5f607","actor":"Obj_TreasureBox","layer":"dynamic",'
-        '"file":"Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs","name":"Chest_01","position":[1,2,3],'
-        '"params":{"Drop__DropActor":"Item_Bomb"}}]', "nomap = null", "badmap ! ArgumentError"]))
+    said = said_values(lines, "local/cread")
+    c.eq("content.read: rows, texts and names read (zstd frames%s), the refusals at the call" % (
+         ", with the RomFS's dictionary" if real else " of raw blocks"),
+         {k: said.get(k) for k in ("row", "norow", "notable", "badtable", "text", "fr", "nofile", "badfile", "name", "noname",
+                                   "lang", "declare", "nomap", "badmap")}, {
+        "row": {"Life": 4, "__RowId": "Enemy_Octorok"}, "norow": None, "notable": "! UnknownNameError",
+        "badtable": "! ArgumentError", "text": "Spits rocks", "fr": "Octorok rouge", "nofile": None,
+        "badfile": "! ArgumentError", "name": "Mido", "noname": None, "lang": "! ArgumentError", "declare": "! ContextError",
+        "nomap": None, "badmap": "! ArgumentError"})
+    c.eq("content.read: a map's placements with a parameter, from a zstd frame", said.get("placed"), [
+        placed("Obj_TreasureBox", 0x00a1b2c3d4e5f607, "dynamic", kf + "Dynamic.bcett.byml.zs", (1, 2, 3),
+               {"Drop__DropActor": "Item_Bomb"}, "Chest_01")])
+    c.eq("content.read: a map's file only a mod's layer serves, beside the game's", said.get("layered"), [
+        placed("Obj_Rock", 0x77, "static", kf + "Static.bcett.byml.zs", (4, 5, 6))])
+    c.eq("content.read: a map in a Banc/ folder only a mod's layer has", said.get("modmap"), [
+        placed("Obj_ModThing", 0x5, "dynamic", "Banc/ModLand/ModLand_Child_Dynamic.bcett.byml.zs")])
+    c.eq("content.read: a map whose Static file is broken is refused whole, none of its Dynamic given",
+         said.get("broken"), "! HostError")
+    c.eq("content.read: a map whose placements pass the cap is refused whole (LimitError), none of it given",
+         said.get("big"), "! LimitError")
     c.true("content.read: each file read once and said", sum("content.read: RSDB/ActorInfo" in l for l in lines) == 1
            and sum("content.read: Mals/USen" in l for l in lines) == 1, "\n".join(lines))
     lines = run_direct(exe, tmp, "cnoread", CONTENT_READ, before=["romfs %s" % rom], grant=("state.read",), imports=False,
@@ -3593,6 +3739,64 @@ def check_content_read(exe, tmp, c):
     said = mod_lines(lines, "local/cnoread")
     c.true("content.read: without the permission, PermissionError", "row ! PermissionError" in said
            and "declare ! ContextError" in said, "\n".join(said))
+
+    # a hundred Banc/ folders and seventy files beside them: a map in the last folder
+    far = tmp / "far"
+    for i in range(100):
+        (far / "Banc" / ("Area%03d" % i)).mkdir(parents=True)
+    for i in range(70):
+        (far / "Banc" / ("note%02d.txt" % i)).write_bytes(b"x")
+    (far / "Banc" / "Area099" / "Far_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_Far", 0x99, (7, 8, 9), None)])))
+    lines = run_direct(exe, tmp, "cfar", placements_script([("far", "Far_Child", None)]), before=["romfs %s" % far],
+                       grant=("content.read",), imports=False, after=after)
+    c.eq("content.read: a map in the last of a hundred Banc/ folders, files beside them",
+         said_values(lines, "local/cfar").get("far"), [placed("Obj_Far", 0x99, "dynamic", "Banc/Area099/Far_Child_Dynamic.bcett.byml.zs", (7, 8, 9))])
+
+    # a map's placements in parts (256 bytes here) that wait for the frames to take them (512 bytes at most not taken)
+    many = tmp / "many"
+    (many / "Banc" / "Many").mkdir(parents=True)
+    want = [("Obj_Many_%02d" % i, 0x2000 + i, (i, -i, 0.5), {"Drop__DropActor": "Item_Arrow"}) for i in range(30)]
+    (many / "Banc" / "Many" / "Many_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, want)))
+    lines = run_direct(exe, tmp, "cmany", 'import { read } from "longshot/content";\nimport log from "longshot/log";\n'
+                       'read.placements("Many_Child").then((r) => { log.info("many " + r.length);\n'
+                       '  for (const p of r) log.info("placed " + JSON.stringify(p)); });\n', before=["romfs %s" % many],
+                       grant=("content.read",), imports=False, after=["frames 1", "readwait", "readframes", "frames 2"])
+    said = mod_lines(lines, "local/cmany")
+    c.eq("content.read: a map's placements delivered in parts, all of them, in order",
+         ([l for l in said if l.startswith("many ")], [json.loads(l[7:]) for l in said if l.startswith("placed ")]),
+         (["many 30"], [placed(a, h, "dynamic", "Banc/Many/Many_Child_Dynamic.bcett.byml.zs", pos, d) for a, h, pos, d in want]))
+    c.true("content.read: its reader waits for the frames to take its parts (no frame: not done)", "readidle 0" in lines,
+           "\n".join(l for l in lines if "read" in l))
+
+    # a game folder whose path is longer than 1100 bytes: its files read whole, not cut
+    deep = tmp
+    for k in "abcde":
+        deep = deep / (k * 240)
+    deep.mkdir(parents=True)
+    (deep / "RSDB").mkdir()
+    (deep / "RSDB" / "ActorInfo.Product.1.rstbl.byml.zs").write_bytes(zs(mc.mp.byml(rows)))
+    (deep / "Banc" / "Deep").mkdir(parents=True)
+    (deep / "Banc" / "Deep" / "Deep_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_Deep", 0x3, None, None)])))
+    lines = run_direct(exe, tmp, "cdeep", placements_script([("deep", "Deep_Child", None)],
+                                                            't("row", () => read.row("ActorInfo", "Obj_Pot"));\n'),
+                       before=["romfs %s" % deep], grant=("content.read",), imports=False, after=after)
+    said = said_values(lines, "local/cdeep")
+    c.eq("content.read: a game folder whose path is long (%d bytes): a table's row and a map read" % len(str(deep)),
+         [said.get("row"), said.get("deep")], [{"Life": 1, "__RowId": "Obj_Pot"},
+                                               [placed("Obj_Deep", 0x3, "dynamic", "Banc/Deep/Deep_Child_Dynamic.bcett.byml.zs")]])
+
+    # a Banc/ folder that cannot be listed: refused (HostError), not a map the game lacks
+    if os.geteuid() != 0:
+        shut = tmp / "shut"
+        (shut / "Banc" / "Shut").mkdir(parents=True)
+        (shut / "Banc").chmod(0)
+        try:
+            lines = run_direct(exe, tmp, "cshut", placements_script([("shut", "Shut_Child", None)]), before=["romfs %s" % shut],
+                               grant=("content.read",), imports=False, after=after)
+        finally:
+            (shut / "Banc").chmod(0o755)
+        c.eq("content.read: a Banc/ folder that cannot be listed refuses the read (HostError)",
+             said_values(lines, "local/cshut").get("shut"), "! HostError")
 
 
 # ---- source maps: a fault's and a warning's frames named by the mod's .js.map (host/modapi/sourcemap.c) ----
@@ -3818,7 +4022,7 @@ def check_typescript(exe, tmp, c):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC") or "gcc")
     p.add_argument("--only", help="run only the checks whose name holds this (check_source_maps: source_maps)")
     a = p.parse_args()
     if os.name == "nt" or not shutil.which(a.cc):

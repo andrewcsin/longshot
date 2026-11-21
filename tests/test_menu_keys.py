@@ -8,6 +8,7 @@ are those positions (press[7], press[5]), RX_VK_MENU_SCRIPT's PADS/PADE/PADW/PAD
 link answers to confirm (Enter, A, a click) and back (Esc, B): Motion, Controls, and the debug tools' rows on the Debug tab,
 whose Teleport and Inventory open the map list and the inventory, which go back to the tab. The prompts light the same buttons.
 The real keyboard polling block is also compiled to exercise both shortcut keys with queued presses and with polling.
+The Controls confirmation block and its rebind helper run against test bindings and the real toggle and save helpers.
 With it, menu_tick's Esc block, gpu/vk/vk_menu.h's real Options and the Menu shortcut row's names: out of the box (no
 options file, or one without menu_shortcut=) the shortcut is "Insert, F1 or Esc", and Esc opens a closed menu, as a PC
 game's pause menu, without that press also going back a page; open, the press is left to go back or close it. And
@@ -75,6 +76,78 @@ static bool control_column_enabled(int row, int col) {
     return true;
 }
 // CONTROL_NAVIGATION
+// CONFIRMATION_STATE
+static struct { int button; } controls[kControls] = {{HOS_SW_A}, {HOS_SW_B}};
+static int blocked_reset_row = -1;
+// REBIND_CONTROL
+
+static bool answer_controls(bool back = false, bool confirm = false, bool select = false, int click = -1) {
+    [[maybe_unused]] bool press[18] = {};
+    press[5] = back;
+    press[7] = confirm;
+    press[4] = select;
+    bool changed = false;
+    const bool mouse = click >= 0, moved = false;
+    const float mx = click == 1 ? 30 : 10, my = 10;
+    MkwVkPointer ptr{};
+    menu_hit::Map hits;
+    if (mouse) {
+        hits.clear(0, 0, 40, 20);
+        hits.add(0, 0, 20, 20, menu_hit::kButton, 0);
+        hits.add(20, 0, 40, 20, menu_hit::kButton, 1);
+        ptr.pressed = HOS_MOUSE_LEFT;
+    }
+    // CONFIRMATION_BRANCH
+    return changed;
+}
+
+static void test_confirmations() {
+    host = &queue_host;
+    host->version = 44;
+    opts = Options{};
+    reset_rows = 0b11;
+    binding_a = 'T';
+    binding_b = 'X';
+    toggle_set(HOS_SW_A, true);
+    toggle_set(HOS_SW_B, true);
+    control_confirmation = {ControlAction::ResetRow, 0};
+    CHECK(!answer_controls());
+    CHECK(control_confirmation.action == ControlAction::ResetRow);
+    CHECK(answer_controls(false, true));   // Enter on the default Cancel.
+    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'T' && toggle_on(HOS_SW_A));
+    control_confirmation = {ControlAction::ResetRow, 0};
+    CHECK(answer_controls(false, false, true));
+    CHECK(control_confirmation.choice == 1 && binding_a == 'T');
+    CHECK(answer_controls(false, true));
+    CHECK(binding_a == 'E' && !toggle_on(HOS_SW_A) && binding_b == 'X' && toggle_on(HOS_SW_B));
+
+    binding_a = 'T';
+    binding_b = 'E';
+    toggle_set(HOS_SW_A, true);
+    control_confirmation = {ControlAction::ResetRow, 0};
+    CHECK(answer_controls(false, false, false, 1));
+    CHECK(blocked_reset_row == 0 && binding_a == 'T' && binding_b == 'E' && toggle_on(HOS_SW_A));
+
+    toggle_set(HOS_KEY_SPRINT, true);
+    control_confirmation = {ControlAction::ResetAll};
+    CHECK(answer_controls(false, false, false, 0));   // Click Cancel.
+    CHECK(binding_a == 'T' && binding_b == 'E' && toggle_on(HOS_SW_A) && toggle_on(HOS_KEY_SPRINT));
+    control_confirmation = {ControlAction::ResetAll};
+    CHECK(answer_controls(false, false, false, 1));
+    CHECK(binding_a == 'E' && binding_b == 'V' && !opts.hold_toggle && !host_sprint_toggle && !opts.sprint_toggle);
+
+    rebind_control(0, HOS_BIND_KEY, 0, 'V');
+    CHECK(control_confirmation.action == ControlAction::Rebind);
+    CHECK(control_confirmation.conflicts == (UINT64_C(1) << HOS_SW_B) && binding_a == 'E' && binding_b == 'V');
+    CHECK(answer_controls(false, false, true));   // Esc cancels even with Rebind selected.
+    CHECK(answer_controls(true));
+    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'E' && binding_b == 'V');
+    rebind_control(0, HOS_BIND_KEY, 0, 'V');
+    CHECK(answer_controls(false, false, false, 1));
+    CHECK(control_confirmation.action == ControlAction::None && binding_a == 'V' && binding_b == 0);
+    std::puts("PASS: row reset, Reset All and conflict rebind obey the dialog's answer");
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);   // (the options file to write: in the test's own folder)
     ini_file = argv[1];
@@ -90,6 +163,7 @@ int main(int argc, char** argv) {
     CHECK(next_control_selection(2, kCtlReset, 1) == 2);    // no other enabled cell
     CHECK(next_control_selection(7, kCtlKeyboard, 1) == 8); // Reset to defaults still reachable
     CHECK(next_control_selection(8, kCtlKeyboard, 1) == 0); // Layout preset still reachable
+    test_confirmations();
     expect(kEast, kSouth, kEast, kSouth, __LINE__);    // (Nintendo, the default: A right, B bottom)
     expect(kSouth, kEast, kSouth, kEast, __LINE__);    // (Xbox / PC)
     expect(kWest, kNorth, kWest, kNorth, __LINE__);    // (bound by hand elsewhere on the face)
@@ -148,8 +222,30 @@ static bool take_key_press(int key) {
     return true;
 }
 static int host_sprint_toggle;
-static void bind_test(int set, int, int, int value) { if (set == HOS_BIND_SPRINT_TOGGLE) host_sprint_toggle = value; }
-static int binding_test(int set, int, int) { return set == HOS_BIND_SPRINT_TOGGLE ? host_sprint_toggle : -1; }
+static int binding_a = 'E', binding_b = 'V';
+static void bind_test(int set, int button, int, int value) {
+    if (set == HOS_BIND_SPRINT_TOGGLE) host_sprint_toggle = value;
+    if (set == HOS_BIND_PAD && button == -1) binding_a = 'E', binding_b = 'V';
+}
+static int binding_test(int set, int button, int slot) {
+    if (set == HOS_BIND_SPRINT_TOGGLE) return host_sprint_toggle;
+    if (set == HOS_BIND_KEY && slot == 0) return button == HOS_SW_A ? binding_a : button == HOS_SW_B ? binding_b : 0;
+    return -1;
+}
+static int reset_binding_test(int button) {
+    CHECK(button == HOS_SW_A);
+    if (binding_b == 'E') return 0;
+    binding_a = 'E';
+    return 1;
+}
+static int rebind_test(int set, int button, int slot, int code, uint64_t approved, uint64_t* conflicts) {
+    CHECK(set == HOS_BIND_KEY && button == HOS_SW_A && slot == 0 && code == 'V');
+    const uint64_t owner = UINT64_C(1) << HOS_SW_B;
+    if (binding_b == code && approved != owner) { *conflicts = owner; return 0; }
+    binding_a = code;
+    binding_b = 0;
+    return 1;
+}
 static struct {
     int version;
     void (*bind)(int, int, int, int);
@@ -159,7 +255,10 @@ static struct {
     void (*audio_output_select)(const char*);
     void (*monitor_select)(const char*);
     int (*binding)(int, int, int);
-} queue_host{40, bind_test, take_key_press, nullptr, nullptr, nullptr, nullptr, binding_test}, *host;
+    int (*reset_binding)(int);
+    int (*rebind_control)(int, int, int, int, uint64_t, uint64_t*);
+} queue_host{40, bind_test, take_key_press, nullptr, nullptr, nullptr, nullptr, binding_test,
+             reset_binding_test, rebind_test}, *host;
 
 static bool keyboard_toggle(int mode, int key, bool queued, bool has_focus = true) {
     opts.menu_shortcut = mode;
@@ -447,7 +546,10 @@ def main():
                 .replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
                 .replace("SAVED_VERSION", saved_version.group(1)).replace("ESC_FROM", esc_from.group(1)))
     fixture = (FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
-               .replace("// CONTROL_NAVIGATION", block(menu, "int next_control_selection(")))
+               .replace("// CONTROL_NAVIGATION", block(menu, "int next_control_selection("))
+               .replace("// CONFIRMATION_STATE", menu[menu.index("enum class ControlAction"):menu.index("bool control_column_enabled(")])
+               .replace("// REBIND_CONTROL", block(menu, "void rebind_control(int row,"))
+               .replace("// CONFIRMATION_BRANCH", block(tick, "else if (control_confirmation.action != ControlAction::None)").removeprefix("else ")))
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
         cpp.write_text(menu_model_prelude() + fixture.replace("// MODEL_MEMBER", menu_model_member()), encoding="utf-8")
@@ -474,8 +576,6 @@ def main():
          "vertical navigation must use the column-aware row selection")
     need(tick, r"while \(!control_column_enabled\(i, ccol\)\);",
          "keyboard navigation must skip Plus and Minus Toggle cells")
-    need(tick, r"if \(!press\[5\] && ask.choice == 1\) \{\s*if \(ask.action == ControlAction::Rebind\)",
-         "Cancel must leave the pending control action unapplied")
     need(tick, r"if \(i == kControls\) control_confirmation = \{ControlAction::ResetAll\};",
          "Reset to defaults must ask first")
     need(tick, r"else if \(col == kCtlReset\) control_confirmation = \{ControlAction::ResetRow, i\};",

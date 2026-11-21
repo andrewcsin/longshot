@@ -3,7 +3,10 @@
 FlatMap (gpu/vk/flat_map.h) is checked against std::unordered_map on random keys shaped like the replay's, with the
 values the caches hold, through growth and the whole clears the replay does. texture_view_of is cut out of the source
 and built twice, once over FlatMap and once over std::unordered_map, and fed the same calls while slots are registered
-anew, textures destroyed and submissions pass: the views, the stubs called and their order must match.
+anew, textures destroyed (between lookups and inside a resolution) and submissions pass: the views, the stubs called and
+their order must match. It runs with RX_VK_TEX_HIT_FLAT unset, 0 and 1: the FlatMap side takes the map's branch, then the flat
+table's (vk_draw.cpp HitTable), against the same std::unordered_map one; with RX_VK_LOG_HITS=1 both log the 200000-binding
+line, and unset neither counts. Then a view refused for want of memory is not kept: made again from the next frame on.
 
 python -I -B tests/test_flat_map.py --cxx clang++
 """
@@ -12,8 +15,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_tex_hit_flat import compiler
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -40,7 +47,7 @@ enum VkImageViewType { VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VI
 enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_R8G8B8A8_UNORM = 37, VK_FORMAT_R32_UINT = 98 };
 #define VK_NULL_HANDLE nullptr
 enum class ViewUse { Sample, Attachment, Storage };
-struct Texture { int id; };
+struct Texture { int id; uint64_t view_failed_frame; };
 struct nvn_tex {
     struct { int target, format; uint32_t width, height, depth, levels; } d;
     uint64_t gpu;
@@ -51,6 +58,10 @@ std::string trace;   // what the stubs were asked, in order
 uint32_t versions[4096];
 uint64_t destroy_gen = 1;
 uint32_t epoch = 1;
+uint64_t frame_no = 1;
+bool no_memory = false;   // (texture_view: a view refused for want of memory, as cached_image_view marks it)
+uint64_t gen_bumps = 0;   // (texture_get's moves of the destroy generation)
+int* hit_lines = nullptr; // (where the logged "vk: handle hits" lines are counted: the side called)
 Texture textures[4096];
 void note(const char* what, uint64_t a, uint64_t b = 0) {
     char line[96];
@@ -60,9 +71,12 @@ void note(const char* what, uint64_t a, uint64_t b = 0) {
 uint32_t texture_slot_version(int id) { return versions[id & 4095]; }
 uint64_t texture_destroy_generation() { return destroy_gen; }
 uint32_t texture_epoch() { return epoch; }
-bool env_on(const char*) { return false; }
-void logf(const char*, ...) {}
+uint64_t texture_frame_no() { return frame_no; }
+void logf(const char* f, ...) {
+    if (hit_lines && !std::strncmp(f, "vk: handle hits", 15)) ++*hit_lines;
+}
 bool env_value_off(const char* e) { return e && (!*e || !std::strcmp(e, "0") || !std::strcmp(e, "off")); }
+bool env_on(const char* n) { const char* e = std::getenv(n); return e && !env_value_off(e); }
 bool env_on_or(const char* n, int d) { const char* e = std::getenv(n); return e ? !env_value_off(e) : d != 0; }
 #define TLS_OBJECT(name, ...) inline __VA_ARGS__& name() { static __VA_ARGS__ v; return v; }
 bool texture_touch_quick(Texture* t, bool sampling) {
@@ -84,6 +98,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     note("texture_get", t->gpu, for_sampling);
     const uint64_t id = t->gpu >> 12;
     if (id % 13 == 0) return nullptr;
+    if (id % 31 == 0 && ++gen_bumps % 3 == 0) destroy_gen++;   // (a texture let go to make this one: the generation moves inside)
     textures[id & 4095].id = (int)id;
     return &textures[id & 4095];
 }
@@ -91,6 +106,8 @@ VkImageView texture_view(Texture* tex, const nvn_tex*, const nvn_view* v, VkImag
                          VkFormat storage_as) {
     note("texture_view", (uint64_t)tex->id, (uint64_t)want << 8 | (uint64_t)use << 4 | (v != nullptr));
     *last = storage_as;
+    if (no_memory) tex->view_failed_frame = frame_no;   // (cached_image_view: no memory for it; uncached views wait a frame)
+    if (tex->view_failed_frame == frame_no) return VK_NULL_HANDLE;
     if ((tex->id + (int)want) % 11 == 0) return VK_NULL_HANDLE;
     return (VkImageView)(uintptr_t)(((uint64_t)tex->id << 16 | (uint64_t)want << 8 | (uint64_t)use << 4) + destroy_gen * 0x1000000 +
                                     (uint64_t)storage_as * 0x100000000ull + versions[tex->id & 4095] * 0x10000000000ull);
@@ -197,7 +214,9 @@ int main() {
         return p;
     }, 600, 200000);
 
-    // the replay's own code, over each map
+    // the replay's own code, over each map (RX_VK_TEX_HIT_FLAT=1: the FlatMap side keeps them in the flat table)
+    const bool flat = new_impl::tex_hit_flat();
+    int lines_old = 0, lines_new = 0;
     for (int step = 0; step < 300000; step++) {
         const uint64_t what = r() % 1000;
         if (what < 6) {
@@ -206,8 +225,16 @@ int main() {
             destroy_gen++;
         } else if (what < 12) {
             epoch++;
-            if (old_impl::handle_hits().size() > 1024) old_impl::handle_hits().clear();
-            if (new_impl::handle_hits().size() > 1024) new_impl::handle_hits().clear();
+            if (flat) {   // (the same keys in both; started over together, as the map is past its bound)
+                if (new_impl::flat_hits().used != old_impl::handle_hits().size()) {
+                    fprintf(stderr, "the table holds %u keys against %zu\n", new_impl::flat_hits().used, old_impl::handle_hits().size());
+                    return 1;
+                }
+                if (old_impl::handle_hits().size() > 1024) old_impl::handle_hits().clear(), new_impl::flat_hits().wipe();
+            } else {
+                if (old_impl::handle_hits().size() > 1024) old_impl::handle_hits().clear();
+                if (new_impl::handle_hits().size() > 1024) new_impl::handle_hits().clear();
+            }
         } else {
             const uint32_t handle = (uint32_t)(r() % 3000 + 1) | (uint32_t)(r() % 8) << 20;
             const VkImageViewType want = (VkImageViewType)(r() % 4);
@@ -216,22 +243,55 @@ int main() {
             Texture* ta = nullptr;
             Texture* tb = nullptr;
             uint32_t la = 7, lb = 7;
+            const uint64_t gen0 = destroy_gen, bumps0 = gen_bumps;   // (each side from the same state)
             trace.clear();
+            hit_lines = &lines_old;
             const VkImageView va = old_impl::texture_view_of(handle, want, use, as, &ta, &la);
             const std::string sa = trace;
+            const uint64_t gen_a = destroy_gen, bumps_a = gen_bumps;
+            destroy_gen = gen0, gen_bumps = bumps0;
             trace.clear();
+            hit_lines = &lines_new;
             const VkImageView vb = new_impl::texture_view_of(handle, want, use, as, &tb, &lb);
-            if (va != vb || ta != tb || la != lb || sa != trace) {
+            if (va != vb || ta != tb || la != lb || sa != trace || destroy_gen != gen_a || gen_bumps != bumps_a) {
                 fprintf(stderr, "texture_view_of(%#x) differs at step %d: [%s] against [%s]\n", handle, step, sa.c_str(), trace.c_str());
                 return 1;
             }
         }
     }
-    if (old_impl::handle_hits().size() != new_impl::handle_hits().size()) {
-        fprintf(stderr, "handle_hits holds %zu against %zu\n", old_impl::handle_hits().size(), new_impl::handle_hits().size());
+    const size_t held = flat ? new_impl::flat_hits().used : new_impl::handle_hits().size();
+    if (old_impl::handle_hits().size() != held) {
+        fprintf(stderr, "handle_hits holds %zu against %zu\n", old_impl::handle_hits().size(), held);
         return 1;
     }
-    puts("same");
+    hit_lines = nullptr;
+    // (a view refused for want of memory: not kept, either side; made again in that frame (the dummy still) and from the
+    // next frame on (a view))
+    auto refused = [](auto view_of, const char* side) {
+        const uint32_t handle = 2;   // (registered, an image, a 2D view: see the stubs)
+        versions[2]++, frame_no++;
+        no_memory = true;
+        const VkImageView v1 = view_of(handle);
+        no_memory = false;
+        trace.clear();
+        const VkImageView v2 = view_of(handle);
+        const bool again = trace.find("texture_of") != std::string::npos;
+        frame_no++;
+        const VkImageView v3 = view_of(handle);
+        if (v1 || v2 || !again || !v3) {
+            fprintf(stderr, "%s: a view refused for want of memory was kept (%p %p, resolved again: %d, next frame %p)\n", side,
+                    (void*)v1, (void*)v2, (int)again, (void*)v3);
+            return false;
+        }
+        return true;
+    };
+    if (!refused([](uint32_t h) { return old_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, "std::unordered_map") ||
+        !refused([](uint32_t h) { return new_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, flat ? "the table" : "FlatMap"))
+        return 1;
+    const long long counted = new_impl::st_hit_kept.load() + new_impl::st_hit_new.load() + new_impl::st_hit_ver.load() +
+                              new_impl::st_hit_gen.load() + new_impl::st_flat_stale.load() + new_impl::st_flat_touch.load() +
+                              new_impl::st_flat_touch_full.load();
+    printf("same %s %d %d %lld\n", flat ? "flat" : "map", lines_old, lines_new, counted);
 }
 '''
 
@@ -263,33 +323,55 @@ def harness():
     if "r.c1_at.reset();" not in draw or "r.c1_at.clear();" in draw:
         raise SystemExit("vk_draw.cpp: c1_at is emptied at each recording's start with reset (its array kept), not clear")
     body = "VkFormat last_view_format = VK_FORMAT_UNDEFINED;\n" + hits + view_of
-    old = "namespace old_impl {\ntemplate <class K, class V> using FlatMap = std::unordered_map<K, V>;\n" + body + "}\n"
+    # (the reference: std::unordered_map, the map's branch whatever RX_VK_TEX_HIT_FLAT says)
+    if body.count("bool tex_hit_flat() {") != 1:
+        raise SystemExit("vk_draw.cpp: tex_hit_flat() is gone: update this check")
+    reference = body.replace("bool tex_hit_flat() {", "bool tex_hit_flat() { return false; }\nbool tex_hit_flat_read() {")
+    old = "namespace old_impl {\ntemplate <class K, class V> using FlatMap = std::unordered_map<K, V>;\n" + reference + "}\n"
     new = "namespace new_impl {\n" + body + "}\n"
     return STUBS + old + new + MAIN
 
 
+# (RX_VK_TEX_HIT_FLAT, RX_VK_LOG_HITS) -> the way the FlatMap side takes, and whether the lookups are counted and logged
+RUNS = (((None, None), "map", False), (("0", None), "map", False), (("1", None), "flat", False), (("1", "1"), "flat", True),
+        (("0", "1"), "map", True))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cxx", default=shutil.which("clang++") or shutil.which("g++"))
+    parser.add_argument("--cxx", help="the C++ compiler (else CXX, then llvm-mingw's clang++, then clang++, g++ or c++)")
     args = parser.parse_args()
-    if not args.cxx:
-        print("SKIP: no C++ compiler")
-        return
+    cxx = compiler(args.cxx)
     with tempfile.TemporaryDirectory(prefix="longshot-flat-map-") as tmp:
         src = Path(tmp) / "flat_map_test.cpp"
         exe = Path(tmp) / "flat_map_test.exe"
         src.write_text(harness(), encoding="utf-8")
-        build = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wno-unused-variable", "-Wno-unused-function",
+        build = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wno-unused-variable", "-Wno-unused-function",
                                 "-I", str(VK), str(src), "-o", str(exe)], text=True, capture_output=True)
         if build.returncode:
             raise SystemExit(build.stderr[-4000:])
-        # (RX_VK_TEX_HIT_FLAT=0: texture_view_of's map branch, the one the two maps are compared through; the flat table
-        # is tests/test_tex_hit_flat.py's)
-        run = subprocess.run([str(exe)], text=True, capture_output=True, timeout=120,
-                             env=dict(os.environ, RX_VK_TEX_HIT_FLAT="0"))
-        if run.returncode or run.stdout.strip() != "same":
-            raise SystemExit(run.stderr or run.stdout or f"exit {run.returncode}")
-    print("PASS: FlatMap answers as std::unordered_map did, and texture_view_of does the same over either")
+        clean = {k: v for k, v in os.environ.items() if k.upper() not in ("RX_VK_TEX_HIT_FLAT", "RX_VK_LOG_HITS")}
+        for (flat, log), way, logged in RUNS:
+            env = dict(clean)
+            if flat is not None:
+                env["RX_VK_TEX_HIT_FLAT"] = flat
+            if log is not None:
+                env["RX_VK_LOG_HITS"] = log
+            run = subprocess.run([str(exe)], text=True, capture_output=True, timeout=120, env=env)
+            got = run.stdout.split()
+            case = "RX_VK_TEX_HIT_FLAT=%s RX_VK_LOG_HITS=%s" % (flat, log)
+            if run.returncode or len(got) != 5 or got[0] != "same":
+                raise SystemExit("%s: %s" % (case, run.stderr or run.stdout or f"exit {run.returncode}"))
+            lines_old, lines_new, counted = int(got[2]), int(got[3]), int(got[4])
+            if got[1] != way:
+                raise SystemExit("%s: texture_view_of took the %s, not the %s" % (case, got[1], way))
+            if logged and not (lines_new == lines_old >= 1 and counted > 0):
+                raise SystemExit("%s: the 200000-binding line logged %d times against the map's %d (counted %d)"
+                                 % (case, lines_new, lines_old, counted))
+            if not logged and (lines_new or lines_old or counted):
+                raise SystemExit("%s: lookups counted with RX_VK_LOG_HITS off (%d lines, %d counts)" % (case, lines_new, counted))
+            print("ok: %s: the %s, as the map%s" % (case, way, ", counted and logged" if logged else ", nothing counted"))
+    print("PASS: FlatMap answers as std::unordered_map did, and texture_view_of does the same over either, and over the flat table")
 
 
 if __name__ == "__main__":

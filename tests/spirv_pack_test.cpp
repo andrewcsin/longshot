@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
-#include <thread>
 #include <vector>
 
 static int failures = 0;
@@ -128,12 +127,7 @@ int main(int argc, char** argv) {
         spirv_pack::Store s;
         CHECK(s.open(sub));
         const int64_t at = s.put(a.data(), a.size());
-        {   // (read back on a thread of its own: read's handle is the thread's, and this thread's would keep the words it read in
-            // its buffer, the C library's, past the change below)
-            bool read_back = false;
-            std::thread([&] { read_back = reads(s, at, a); }).join();
-            CHECK(read_back);
-        }
+        CHECK(reads(s, at, a));   // (this thread, which reads again below: its handle is this thread's, and keeps what it read)
         {
             FILE* f = std::fopen((sub + "/spirv.pack").c_str(), "r+b");
             CHECK(f != nullptr);
@@ -144,6 +138,10 @@ int main(int argc, char** argv) {
         }
         std::vector<uint32_t> got(a.size());
         CHECK(!s.read(at, a.size(), hash(a), got.data()));   // (the words are not the hash's)
+        // (the read saw the file as it is now, not the copy this thread read above: old words that match the hash are
+        // exactly what a second read must not give out. glibc's fseeko, buffered, seeks within what it has already read;
+        // Windows' fseek reads the file again, which is why this failed only on Linux)
+        CHECK(got[10] == 0xDEADBEEF);   // (at + 40 bytes: the word the other writer changed)
         const int64_t again_at = s.put(a.data(), a.size());
         CHECK(again_at > at && reads(s, again_at, a));   // (written again, at a place of its own)
         s.close();
@@ -151,6 +149,27 @@ int main(int argc, char** argv) {
         CHECK(next.open(sub));
         CHECK(next.put(a.data(), a.size()) == again_at);
         next.close();
+    }
+
+    // (a head changed on the disk under a place put already read: put is not given out for these words, so no record names
+    // a place whose words are gone. put's head handle is unbuffered as read's)
+    {
+        const std::string sub = dir + "/head";
+        const auto q = words(14, 200);
+        spirv_pack::Store s;
+        CHECK(s.open(sub));
+        const int64_t at = s.put(q.data(), q.size());
+        CHECK(s.put(q.data(), q.size()) == at);   // (head_is reads the head of this place, into its buffer)
+        {
+            FILE* f = std::fopen((sub + "/spirv.pack").c_str(), "r+b");
+            CHECK(f != nullptr);
+            const uint64_t zero[3] = {};
+            std::fseek(f, (long)(at - 24), SEEK_SET);
+            std::fwrite(zero, 8, 3, f);
+            std::fclose(f);
+        }
+        CHECK(s.put(q.data(), q.size()) > at);   // (the head there is not these words' now: written again)
+        s.close();
     }
 
     // (zeros under an entry, as a crash can leave the disk's blocks: the next start writes those words again before any read)

@@ -247,6 +247,13 @@ public:
             if (h.f) std::fclose(h.f);
             h.f = std::fopen(pack_path.c_str(), "rb"), h.gen = my_gen;
             if (!h.f) return false;
+#ifndef _WIN32
+            // (the words must be read from the file every time: a blob's can be changed on the disk behind this handle (a
+            // damaged store, a pack made again), and glibc's fseeko seeks within what it has already buffered rather than
+            // reading the file again, serving the old words, which match the head's hash. Unbuffered, fread reads the
+            // blob straight into out: the buffer only ever saved a copy of the words, never a read of them)
+            std::setvbuf(h.f, nullptr, _IONBF, 0);
+#endif
         }
         uint64_t head[3];
         if (seek(h.f, at - (int64_t)kBlobHead) || std::fread(head, 8, 3, h.f) != 3) {
@@ -399,6 +406,10 @@ private:
         idx_out = std::fopen(idx_path.c_str(), "ab");
         idx_in = std::fopen(idx_path.c_str(), "rb");
         if (!pack_out || !pack_in || !idx_out || !idx_in) return false;
+#ifndef _WIN32
+        // (as read's handle: head_is must see the head the file has now, not one stdio buffered before the disk changed)
+        std::setvbuf(pack_in, nullptr, _IONBF, 0);
+#endif
         store_id = pid;
         my_gen = ++generations();
         idx_read = kHead;

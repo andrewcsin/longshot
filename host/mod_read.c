@@ -417,8 +417,37 @@ static int dict_get(const Doc *x, uint32_t off, const char *key, uint8_t *type, 
     return 0;
 }
 
-int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
-                             const char *actor, char **json, size_t *len, int *count, const char **why) {
+/* a placement's Translate, three finite numbers (ints, uints, floats or doubles), as "[x,y,z]" into b: 1, or 0 when it is
+   not one */
+static int position(const Doc *x, uint32_t off, char *b, size_t cap) {
+    if (!fits(x, off, 4 + 4 + 12) || x->d[off] != 0xC0 || rd(x, off + 1, 3) != 3) return 0;
+    size_t at = 0;
+    for (int i = 0; i < 3; i++) {
+        const uint8_t t = x->d[off + 4 + (size_t)i];
+        const uint32_t v = rd(x, off + 8 + 4 * (size_t)i, 4);
+        double d;
+        if (t == 0xD1) d = (int32_t)v;
+        else if (t == 0xD3) d = v;
+        else if (t == 0xD2) {
+            float f;
+            memcpy(&f, &v, 4);
+            d = f;
+        } else if ((t == 0xD4 || t == 0xD5 || t == 0xD6) && fits(x, v, 8)) {
+            const uint64_t q = rd64(x, v);
+            if (t == 0xD4) d = (double)(int64_t)q;
+            else if (t == 0xD5) d = (double)q;
+            else memcpy(&d, &q, 8);
+        } else return 0;
+        if (!isfinite(d)) return 0;
+        at += (size_t)snprintf(b + at, cap - at, "%s%.*g", i ? "," : "[", t == 0xD2 ? 9 : 17, d);
+    }
+    snprintf(b + at, cap - at, "]");
+    return 1;
+}
+
+int mod_read_placements_part(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
+                             const char *actor, uint32_t *next, size_t part, char **json, size_t *len, int *count,
+                             const char **why) {
     Doc x;
     uint32_t root = 0, actors = 0;
     uint8_t t;
@@ -428,8 +457,9 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
     const uint32_t na = rd(&x, actors + 1, 3);
     const size_t vals = actors + 4 + (((size_t)na + 3) & ~(size_t)3);
     if (!fits(&x, actors + 4, na) || !fits(&x, vals, (size_t)na * 4)) return *why = "its Actors array is broken", -1;
-    Out o = {*json, *len, *json ? *len + 1 : 0, 0, MOD_READ_PLACEMENTS_JSON};
-    for (uint32_t i = 0; i < na && !o.failed; i++) {
+    Out o = {*json, *len, *json ? *len + 1 : 0, 0, part ? part + MOD_READ_JSON + 1024 : MOD_READ_PLACEMENTS_JSON};
+    uint32_t i = *next;
+    for (; i < na && !o.failed && !(part && o.n >= part); i++) {
         if (x.d[actors + 4 + i] != 0xC1) continue;
         const uint32_t a = rd(&x, vals + 4 * (size_t)i, 4);
         uint8_t gt, ht, tt, dt;
@@ -442,8 +472,12 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
         if ((ht == 0xD4 || ht == 0xD5) && fits(&x, hv, 8)) id = rd64(&x, hv);
         else if (ht == 0xD1 || ht == 0xD3) id = hv;
         else continue;
+        if (!id) continue;   /* (0 is no placement's id: nothing names a check by it) */
+        char pos[200] = "[0,0,0]";
+        if (dict_get(&x, a, "Translate", &tt, &tv) && (tt != 0xC0 || !position(&x, tv, pos, sizeof pos))) continue;
         const int has_dynamic = dict_get(&x, a, "Dynamic", &dt, &dv) && dt == 0xC1;
         if (param && !(has_dynamic && dict_get(&x, dv, param, &t, &tv))) continue;
+        const size_t start = o.n;
         char head[64];
         snprintf(head, sizeof head, "%s{\"id\":\"%016llx\",\"actor\":", *count ? "," : "", (unsigned long long)id);
         puts_(&o, head);
@@ -459,18 +493,24 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
             if (nm) puts_(&o, ",\"name\":"), put_str(&o, nm, nl);
         }
         puts_(&o, ",\"position\":");
-        if (dict_get(&x, a, "Translate", &tt, &tv) && tt == 0xC0) node(&x, &o, tt, tv, 1);
-        else puts_(&o, "[0,0,0]");
+        puts_(&o, pos);
         puts_(&o, ",\"params\":");
         if (has_dynamic) node(&x, &o, dt, dv, 1);
         else puts_(&o, "{}");
         puts_(&o, "}");
+        if (part && !o.failed && o.n - start > MOD_READ_JSON) o.failed = 2;   /* (one placement: at most a row's size) */
         ++*count;
     }
-    *json = o.b, *len = o.n;
-    if (o.failed) return *why = o.failed == 1 ? "out of memory" : o.failed == 2 ? "its placements are over 8 MiB as JSON"
-                                                                              : "a placement is broken or nested too deep", -1;
-    return 1;
+    *json = o.b, *len = o.n, *next = i;
+    if (o.failed) return *why = o.failed == 1 ? "out of memory" : o.failed == 3 ? "a placement is broken or nested too deep"
+                                : part ? "a placement is over 256 KiB as JSON" : "its placements are over 8 MiB as JSON", -1;
+    return i < na ? 2 : 1;
+}
+
+int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
+                             const char *actor, char **json, size_t *len, int *count, const char **why) {
+    uint32_t next = 0;
+    return mod_read_placements_part(data, n, layer, file, param, actor, &next, 0, json, len, count, why);
 }
 
 int mod_read_table_rows(const ModReadTable *t) { return t ? t->nrows : 0; }

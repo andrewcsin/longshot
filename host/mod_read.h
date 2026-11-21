@@ -44,13 +44,20 @@ int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, c
    dictionaries, each with "Gyaml" its actor, "Hash" its 64-bit placement id, "Translate" its position and "Dynamic" its
    parameters) as the members of a JSON array, appended to *json (malloc'd and grown, *len its length, *count the members
    so far: each after the first comma-separated), each {"id": 16 lower-case hex digits, "actor", "layer": layer,
-   "position": [x, y, z], "params": the Dynamic by the rules above, {} without one}. An actor without a Gyaml or a Hash is
-   left out; param non-NULL keeps only those whose Dynamic has that key, actor non-NULL only that actor's. With file non-NULL each has "file": file too
-   (the map's file in the RomFS, which content.change names); one with a Name string has "name" (a Gossip Stone's is its
-   message's label). The whole is at most MOD_READ_PLACEMENTS_JSON bytes. 1, or
-   -1 with *why (no BYML, no Actors, broken, too large) */
+   "position": [x, y, z], "params": the Dynamic by the rules above, {} without one}. An actor without a Gyaml or a Hash,
+   with a Hash of 0, or with a Translate that is not three finite numbers (an int, a uint, a float or a double each) is
+   left out; one without a Translate is at [0, 0, 0]. param non-NULL keeps only those whose Dynamic has that key, actor
+   non-NULL only that actor's. With file non-NULL each has "file": file too (the map's file in the RomFS, which
+   content.change names); one with a Name string has "name" (a Gossip Stone's is its message's label). The whole is at most
+   MOD_READ_PLACEMENTS_JSON bytes. 1, or -1 with *why (no BYML, no Actors, broken, too large) */
 int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
                              const char *actor, char **json, size_t *len, int *count, const char **why);
+/* The same in parts (host/modapi/content_read.c delivers a map's placements so): from the Actors' entry *next on, members
+   appended until *json holds part bytes or more, one placement at most MOD_READ_JSON bytes. *next is then the entry to go
+   on from: 2 when there are more, 1 when the file is done, -1 with *why. part 0: no parts (mod_read_placements_json) */
+int mod_read_placements_part(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
+                             const char *actor, uint32_t *next, size_t part, char **json, size_t *len, int *count,
+                             const char **why);
 
 typedef struct ModReadTexts ModReadTexts;
 /* A text archive over sarc[0..n) (taken over, as mod_read_table's), or NULL with *why (not a SARC archive) */

@@ -24,7 +24,7 @@ extern "C" {
                                             fullscreen one (MkwVkUiSurface.fullscreen), and the move, resize and pointer
                                             events;
                                          7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres. All of it new in the Modding
-                                            API's pull request, as MKWVK_API_VERSION 40 is: no released host has another) */
+                                            API's pull request, as MKWVK_API_VERSION 42 is: no released host has another) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {

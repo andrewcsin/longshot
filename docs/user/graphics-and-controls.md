@@ -21,7 +21,7 @@ A and B on. Beside the rows, the help says what the row does and what the chosen
 
 </a>
 
-*UI-only example from development build 54d25c79 on Linux. The Custom values shown are illustrative, not recommended defaults.*
+*UI-only example from main f1f2dc5b (nightly 680) on Linux. The Custom values shown are illustrative, not recommended defaults.*
 
 Your choices are saved as you go, in `longshot_options.ini`: in `%APPDATA%\Longshot` when the launcher starts the game
 on Windows, so every version shares them, otherwise in the game folder ([where the files go](updates-and-saves.md#where-the-files-go)).
@@ -87,16 +87,16 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
 | | HUD layout | Screen's edges, Middle 16:9 or Custom. `HOS_WIDE_UI`, when set, overrides the choice | Screen's edges |
-| | Hearts and magic horizontal | From −15% to +15% of the picture's width (Custom) | 0% |
-| | Hearts and magic vertical | From −15% to +15% of the picture's height (Custom) | 0% |
-| | Hearts and magic size | From 75% to 125% (Custom) | 100% |
-| | Action and item buttons horizontal | From −15% to +15% of the picture's width (Custom) | 0% |
-| | Action and item buttons vertical | From −15% to +15% of the picture's height (Custom) | 0% |
-| | Action and item buttons size | From 75% to 125% (Custom) | 100% |
-| | Minimap horizontal | From −15% to +15% of the picture's width (Custom) | 0% |
-| | Minimap vertical | From −15% to +15% of the picture's height (Custom) | 0% |
-| | Minimap size | From 75% to 125% (Custom) | 100% |
-| | Reset HUD placement | Restores the three groups to their usual positions and sizes (Custom) | — |
+| | Hearts and magic horizontal | From −15% to +15% of the picture's width (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Hearts and magic vertical | From −15% to +15% of the picture's height (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Hearts and magic size | From 75% to 125% (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 100% |
+| | Action and item buttons horizontal | From −15% to +15% of the picture's width (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Action and item buttons vertical | From −15% to +15% of the picture's height (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Action and item buttons size | From 75% to 125% (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 100% |
+| | Minimap horizontal | From −15% to +15% of the picture's width (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Minimap vertical | From −15% to +15% of the picture's height (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
+| | Minimap size | From 75% to 125% (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 100% |
+| | Reset HUD placement | Restores the three groups to their usual positions and sizes (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
@@ -116,7 +116,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | Gameplay | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
-| | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the CPU and GPU lines (Off, On; On) | Version and hardware off, every line on |
+| | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
 | | Menu size | Small, Medium, Large | Medium |
 | | Game speed | Per frame, Real time | Real time |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
@@ -147,7 +147,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
-| | Sprint | Off, On (Link runs while you move and hold <kbd>Shift</kbd> or the left stick pressed in, without rolling; turning it on moves Shift and the left stick's press to Sprint) | Off |
+| | Sprint | Off, On (by default, Link runs while you move and hold <kbd>Shift</kbd> or the left stick pressed in, without rolling; the Controls page's Toggle cell changes this to a press; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
@@ -237,7 +237,9 @@ helper asks you to.
 - **FPS counter** has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
   red under two thirds of it); **Graph** (the last 4 seconds, red marks over frames that took twice the cap's time);
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
-  for bug reports). **FPS counter details** turns the Dev level's lines on or off.
+  for bug reports). Its footer shows the version, CPU, GPU and driver, then the resolution the 3D was drawn at and what
+  upscaled and anti-aliased it, as the last frame drew them. **FPS counter details** turns the Dev level's lines on or off
+  and can show the footer at every level.
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.
 - **Skip title screen** loads your most recent save at the start, once you have saved once.
@@ -263,9 +265,10 @@ helper asks you to.
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
 - **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll while A stays held,
-  without the roll. Hold <kbd>Shift</kbd> while you move, or on a controller hold the left stick pressed in; let go and
-  he moves as before. He runs past people, signs and pots without talking, reading or picking up; tap A to roll or
-  act as usual. While the ocarina waits for a note, Sprint does nothing. Turning the row on moves <kbd>Shift</kbd> from B
+  without the roll. By default, hold <kbd>Shift</kbd> while you move, or on a controller hold the left stick pressed in; let go and
+  he moves as before. With Sprint On, its **Toggle** cell on the Controls page instead starts and stops it with a press.
+  He runs past people, signs and pots without talking, reading or picking up; tap A to roll or
+  act as usual. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
   to Sprint (B goes to <kbd>V</kbd>, when no control has V) and the left stick's press from LS to Sprint; turning it off
   puts them back. Controls you rebound yourself are left alone, and the Controls page's **Sprint** line rebinds it.
 
@@ -303,7 +306,8 @@ over any gameplay action on the same key or button.
 **Change a binding** on the Controls tab's **Controls** page: choose a row and a column (Gamepad or Keyboard), press
 <kbd>Enter</kbd> (or the bottom face button), then the new button or key. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd>
 clears it, and **Reset to defaults** puts them all back. A gamepad button taken from another Switch button swaps with
-it. The **Toggle** column makes a Switch button stay held from one press to the next. The five note rows (the
+it. The **Toggle** column makes a Switch button stay held from one press to the next, and Sprint run from one press to
+the next instead of while held, when the Controls tab's Sprint setting is On. The five note rows (the
 instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
@@ -347,7 +351,7 @@ keys only, the left stick's and the camera's directions and walking: `move_up` `
 `cam_up` `cam_down` `cam_left` `cam_right` `walk`; and the five notes, which also take a `pad_` line:
 `note_l` `note_r` `note_a` `note_y` `note_x`; and `sprint`, which takes both lines (none by default; the Sprint row
 gives it Shift and the left stick's press). A button the file leaves out keeps its default. `toggle_<button>=1` turns
-that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk`, the notes or `sprint`).
+that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk` or the notes; `toggle_sprint=1` for Sprint).
 
 </details>
 

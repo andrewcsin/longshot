@@ -7,7 +7,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 #include "input_constants.inc"
 #include "../host/hold_toggle.h"
-static int toggle_flags, toggle_reset;
+static int toggle_flags, toggle_reset, sprint_reset_pending;
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
@@ -28,7 +28,9 @@ enum { GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x8000000,
        VK_MENU = 0x12, VK_CAPITAL = 0x14, VK_RETURN = 0x0d, VK_LEFT = 0x25, VK_UP, VK_RIGHT, VK_DOWN,
        VK_LBUTTON = 1, VK_RBUTTON = 2, VK_MBUTTON = 4, VK_XBUTTON1 = 5, VK_XBUTTON2 = 6 };
 static int front, menu_background, menu_open, bridge_active, bootstrap_polls, pad_merges, key_queries, mouse_queries, focus_queries, commands;
+static int focus_gain_after_query;
 static uint64_t bridge_buttons;
+static int bridge_up;
 typedef int64_t LONG64;
 volatile LONG64 hos_present_count = 1000;
 static int frame_reads;
@@ -51,7 +53,8 @@ static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_
 static LONG hud_bind_generation;
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
-static _Thread_local int sprint_frame, input_snapshot_active;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
+static _Thread_local uint64_t injected_buttons;
 static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
 static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : key_bind[i][k]; }
 static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
@@ -67,7 +70,14 @@ static long long logged_origin;
 volatile int64_t hos_hid_last_read;
 volatile uint64_t hos_hid_buttons;   /* (host/cheats.c reads it) */
 volatile int hos_nvn_sync_log_on;
-int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)stick; *buttons |= bridge_buttons; return bridge_active; }
+static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions case) */
+int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
+    if (bridge_up) stick[1] = 32767;
+    *buttons |= bridge_buttons;
+    for (int i = 0; i < 4; i++)
+        if (bridge_stick[i]) stick[i] = bridge_stick[i];
+    return bridge_active;
+}
 static void *at(uint64_t address) { CHECK(address <= 512 - 8); return memory + address; }
 #define GP(a) at(a)
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 512 - a ? memory + a : NULL; }
@@ -100,7 +110,11 @@ void hos_log(const char *format, ...) {
         CHECK(!strcmp(last_log, "hid: input frame clock origin=1000 native presents; rate=60"));
     }
 }
-HWND GetForegroundWindow(void) { focus_queries++; return (HWND)(uintptr_t)(front ? 1 : 2); }
+HWND GetForegroundWindow(void) {
+    const HWND result = (HWND)(uintptr_t)(front ? 1 : 2);
+    if (++focus_queries == focus_gain_after_query) front = 1;
+    return result;
+}
 DWORD GetWindowThreadProcessId(HWND window, DWORD *pid) { *pid = window == (HWND)(uintptr_t)1 ? 10 : 20; return 1; }
 DWORD GetCurrentProcessId(void) { return 10; }
 LONG_PTR GetWindowLongPtrA(HWND window, int index) { (void)window; (void)index; return 0; }
@@ -153,7 +167,7 @@ void rx_flash_dark_arm(void) { commands++; }
 
 #include "input_actual.inc"
 
-static void packet(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx) {
+static void packet4(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     static int64_t expected_sampling;
     Ctx context = {{0}};
     context.x[0] = 64; context.x[1] = 2; context.x[2] = 16; context.x[30] = 0x1234;
@@ -162,18 +176,46 @@ static void packet(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx) {
     npad_states(&context);
     CHECK(context.x[0] == 2);
     expected_sampling++;
-    const int32_t sticks[4] = {lx, ly, rx, 0};
-    buttons |= stick_buttons(sticks);   /* (the sticks' direction bits 16-23: tests/test_stick_buttons.py checks them) */
+    /* (the buttons alone, whatever the sticks: no direction bits 16-23. The game's own controllers read bits 16-19 as the
+       D-pad, so a stick pushed forward with them held the D-pad and A pressed then did not roll) */
     for (int i = 0; i < 2; i++) {
         const uint64_t address = 64 + (uint64_t)i * STATE_SIZE;
         CHECK(G64(address) == (uint64_t)(expected_sampling - i));
         CHECK(G64(address + 8) == buttons);
         CHECK((int32_t)G32(address + 16) == lx && (int32_t)G32(address + 20) == ly);
-        CHECK((int32_t)G32(address + 24) == rx && G32(address + 28) == 0);
+        CHECK((int32_t)G32(address + 24) == rx && (int32_t)G32(address + 28) == ry);
         CHECK(G32(address + 32) == ATTR_CONNECTED && G32(address + 36) == 0);
     }
     for (int i = 0; i < 8; i++) CHECK(memory[64 + 2 * STATE_SIZE + i] == 0xa5);
     CHECK(commands == 0);
+}
+static void packet(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx) { packet4(buttons, lx, ly, rx, 0); }
+/* (stick-directions) Each stick pushed all the way in each direction, and both diagonals of each, with A held, then the
+   D-pad's four with the left stick forward: the state carries the buttons alone, and a D-pad press still reaches it. With
+   the sticks' direction bits (16-23) the left stick forward reached the game's controllers as a held D-pad bit, and A
+   pressed while running forward did not roll */
+static void stick_directions_case(void) {
+    static const int32_t d[8][2] = {{0, 32767}, {0, -32767}, {-32767, 0}, {32767, 0},
+                                    {-23170, 23170}, {23170, 23170}, {-23170, -23170}, {23170, -23170}};
+    const uint64_t a = 1ULL << B_A;
+    front = bridge_active = 1;
+    for (int stick = 0; stick < 2; stick++)
+        for (int k = 0; k < 8; k++) {
+            memset(bridge_stick, 0, sizeof bridge_stick);
+            bridge_stick[2 * stick] = d[k][0], bridge_stick[2 * stick + 1] = d[k][1];
+            bridge_buttons = a;
+            packet4(a, bridge_stick[0], bridge_stick[1], bridge_stick[2], bridge_stick[3]);
+        }
+    static const int dpad[4] = {B_UP, B_DOWN, B_LEFT, B_RIGHT};
+    memset(bridge_stick, 0, sizeof bridge_stick);
+    bridge_stick[1] = 32767;
+    for (int k = 0; k < 4; k++) {
+        bridge_buttons = a | 1ULL << dpad[k];
+        packet4(bridge_buttons, 0, 32767, 0, 0);
+    }
+    memset(bridge_stick, 0, sizeof bridge_stick);
+    bridge_buttons = 0, bridge_active = 0;
+    packet(0, 0, 0, 0);
 }
 
 /* The real Npad writer, with the control socket boundary providing exclusive logical presses. */
@@ -209,6 +251,67 @@ static void hold_toggle_case(void) {
     bridge_buttons = plus; packet(plus, 0, 0, 0);   /* pause itself remains usable */
     packet(plus, 0, 0, 0); /* Plus stays an ordinary hold, even with a hand-written flag. */
     bridge_buttons = 0; packet(0, 0, 0, 0);
+}
+
+static void sprint_toggle_case(void) {
+    const uint64_t a = 1ULL << B_A;
+    controls_case = front = 1;
+    sprint_toggle_mode = 1;
+    key_bind[HOS_KEY_SPRINT][0] = 'G';
+    held_keys['W'] = 1;
+    packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    menu_open = 1; packet(0, 0, 0, 0);
+    menu_open = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    front = 0; focus_gain_after_query = focus_queries + 1; packet(0, 0, 0, 0);
+    CHECK(front); packet(0, 0, 32767, 0); /* focus returned after the background sample, while G was held */
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    bridge_active = 1; bridge_up = 1; bridge_buttons = a; packet(0, 0, 32767, 0);
+    uint64_t previous = G64(72);
+    bridge_active = 0; bridge_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_active = 1; packet(0, 0, 32767, 0); /* a second takeover preserves the bridge tap */
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
+    bridge_buttons = 0; now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0); /* exclusion kept the physical latch */
+    held_keys['G'] = 1; packet(0, 0, 32767, 0);
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    bridge_buttons = a; packet(0, 0, 32767, 0); /* nonexclusive injected tap during Sprint */
+    bridge_buttons = 0; bridge_active = 1; bridge_up = 1; packet(0, 0, 32767, 0);
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK(!(hos_sprint_press_mask & a));
+    now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0);
+    physical_buttons = a; packet(0, 0, 32767, 0); /* handoff pending */
+    physical_buttons = 0;
+    bridge_active = 1; bridge_buttons = 0; packet(0, 0, 32767, 0);
+    now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0);
+    physical_buttons = a; packet(0, 0, 32767, 0); /* physical tap starts the gap */
+    physical_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_buttons = a; packet(0, 0, 32767, 0); /* injected tap joins it */
+    bridge_buttons = 0; packet(0, 0, 32767, 0);
+    previous = G64(72);
+    bridge_active = 1; packet(0, 0, 32767, 0); /* movement-only exclusive takeover */
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
+    now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_up = 1;
+    bridge_buttons = 1ULL << B_SPRINT; packet(a, 0, 32767, 0);
+    bridge_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0); /* released G rearms the retained latch */
+    held_keys['G'] = 1; packet(0, 0, 32767, 0); /* turn the latch off */
+    held_keys['G'] = 0; packet(0, 0, 32767, 0);
+    held_keys['G'] = 1; packet(a, 0, 32767, 0);
+    held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    bridge_active = 1; front = 0; packet(0, 0, 32767, 0);
+    front = 1; bridge_active = 0; packet(0, 0, 32767, 0); /* real focus loss resets it */
 }
 
 /* The game's menus' mouse clicks (host/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
@@ -517,6 +620,10 @@ int main(int argc, char **argv) {
     CHECK(!pads_in_background("0", 1));    /* HOS_INPUT_BACKGROUND=0 wins over the menu */
     memory = calloc(512, 1); CHECK(memory);
     const char *name = argv[1];
+    if (!strcmp(name, "sprint-toggle")) {
+        sprint_toggle_case();
+        free(memory); return 0;
+    }
     if (!strcmp(name, "walk-toggle")) {
         walk_toggle_case();
         puts("PASS: Walk Hold/Toggle beside button Toggle; independent edges, speed and menu/focus/pause resets");
@@ -541,6 +648,11 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "deck-motion")) {
         deck_motion_case();
         puts("PASS: the Deck's built-in controls' right stick is the camera once, not the mouse's motion as well; the pointer is still taken in");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "stick-directions")) {
+        stick_directions_case();
+        puts("PASS: the Npad states carry the buttons alone, whatever the sticks; the D-pad still reaches them");
         free(memory); return 0;
     }
     if (!strcmp(name, "held-input")) {

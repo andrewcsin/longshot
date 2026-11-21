@@ -576,10 +576,12 @@ static Obj *obj_lookup(uint64_t key, int kind) {
 }
 /* (HOS_MUTEX_GUEST_ID, obj_at) the lookup with the mutex's guest word: mode 2, the object the word names before the
    per-thread cache; mode 1, the word where the cache misses (obj_miss). The word is then the object's number, written only
-   when it was not (an object past the numbered ones has none and leaves it). A word outside the guest window, or not on a
-   4-byte boundary (no atomic access): the lookup alone */
+   when it was not (an object past the numbered ones has none and leaves it). The struct is checked from its address to
+   the end of the word, as one guest range, so an address near 2^64 never wraps round to the window's first bytes. A word
+   outside the guest window, or not on a 4-byte boundary (no atomic access): the lookup alone */
 static __attribute__((noinline)) Obj *obj_by_word(uint64_t key, int kind, int mode) {
-    uint32_t *w = (key + MUTEX_GUEST_WORD) & 3 ? NULL : (uint32_t *)hos_guest_range(key + MUTEX_GUEST_WORD, 4);
+    char *m = (key + MUTEX_GUEST_WORD) & 3 ? NULL : (char *)hos_guest_range(key, MUTEX_GUEST_WORD + 4);
+    uint32_t *w = m ? (uint32_t *)(m + MUTEX_GUEST_WORD) : NULL;
     if (!w) return obj_nockpt(key, kind);
     Obj *o = mode == 2 ? obj_of_word(w, key, kind) : NULL;
     if (o) return o;

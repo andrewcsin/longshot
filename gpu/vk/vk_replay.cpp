@@ -6479,6 +6479,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height, applied_colour ? colour : 0);   // (longshot) Dear ImGui's overlays, over all of it
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.
+    if (trial.generation && preview_path && present_thread_on())
+        make_output_trial_frame(trial, dev.swapchain_generation, OutputPath::FifoShown);
     if (vkEndCommandBuffer(f.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
     // (no wait: the image was free before the copy was recorded, image_free above. Not on the timeline either: one queue runs
     // submits in order, and a wait for a value another thread had counted but not yet submitted blocked the queue for good)

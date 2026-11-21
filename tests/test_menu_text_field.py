@@ -96,7 +96,7 @@ bool screen_size(uint32_t* w, uint32_t* h) {
     return screen_w && screen_h ? (*w = screen_w, *h = screen_h, true) : false;
 }
 bool host_screen_size(uint32_t* w, uint32_t* h) { return screen_size(w, h); }
-std::vector<display_modes::Size> screen_modes() { return {{1920, 1080}}; }
+std::vector<display_modes::Size> screen_modes() { return {{1920, 1080}, {1024, 576}}; }
 void logf(const char*, ...) {}
 static int saves = 0;
 void save() { saves++; }
@@ -457,6 +457,9 @@ void test_unavailable_preview_restart() {
     startup("1280x720");
     CHECK(!apply("1536x864"));
     opts.output_res = output_choice_of(1280, 720);
+    const int arrow_target = output_choice_of(1024, 576);
+    CHECK(arrow_target != custom_index() && output_at(arrow_target).w == 1024 && output_at(arrow_target).h == 576);
+    CHECK(step_output_choice(opts.output_res, -1) == arrow_target);
     output_preview_target = {1024, 576};
     output_preview_from_field = false;
     unavailable_native_preview();

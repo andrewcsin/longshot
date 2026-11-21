@@ -35,7 +35,7 @@ def main():
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
 
-    out = block(replay, "static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial) {")
+    out = block(replay, "static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial, bool preview_path) {")
     hand = out[: out.index("present_hand_off(")]
     need("const bool hand_off = present_copy_done && present_thread_on();" in hand and "if (hand_off) {" in hand, "a present is handed over from frame generation")
     # (NVIDIA Reflex: its present id goes with the present; the game's thread lets go of the present marker, the presenter
@@ -51,7 +51,7 @@ def main():
          "a present made directly may go out before the one handed over, or waits for it with the queue's lock held")
 
     image = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
-    need("present_copy_done = f.done;\n    present_out(index, qk, trial);\n    present_copy_done = VK_NULL_HANDLE;" in image,
+    need("present_copy_done = f.done;\n    present_out(index, qk, trial, preview_path);\n    present_copy_done = VK_NULL_HANDLE;" in image,
          "present_image does not let its present (and only it) be handed over")
     for site in ("reflex_swapchain_stale() || hdr_changed || vsync_changed) {", "if (res == VK_ERROR_OUT_OF_DATE_KHR) {"):
         at = image[image.index(site):]

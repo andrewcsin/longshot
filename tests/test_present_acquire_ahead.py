@@ -273,7 +273,8 @@ void presenter_run() {   // (the presenter thread's turn: the present handed ove
     struct Off { ~Off() { presenter_lk = nullptr; } } off;
 @@LOOP_TAIL@@
 }
-bool present_out(uint32_t index, std::unique_lock<QueueLock>& qk, OutputTrialSource trial) {   // (present_out's hand-over, present_image's present)
+bool present_out(uint32_t index, std::unique_lock<QueueLock>& qk, OutputTrialSource trial, bool preview_path) {   // (present_out's hand-over, present_image's present)
+    (void)preview_path;
     if (!qk.owns_lock()) problem("the present made without the queue's lock");
     if (!present_copy_done) problem("present_image's present without its copy's fence: not handed to the presenter");
     qk.unlock();
@@ -290,6 +291,7 @@ void present(Frame& f, bool game = true) {
     }
     const uint64_t src = game ? 77 : 0;
     const OutputTrialSource trial{game ? 42u : 0u};
+    const bool preview_path = game;
     const int log_slot = 0;
     (void)log_slot;
 @@ACQUIRE@@
@@ -564,8 +566,8 @@ int main() {
 
 BROKEN = [
     ("the ahead acquire made on the render thread at the hand-over, before the present",
-     "    present_out(index, qk, trial);\n    present_copy_done = VK_NULL_HANDLE;\n    present_acquire_ahead = false;",
-     "    acquire_ahead(dev.swapchain, dev.swapchain_generation);\n    present_out(index, qk, trial);\n    present_copy_done = VK_NULL_HANDLE;\n"
+     "    present_out(index, qk, trial, preview_path);\n    present_copy_done = VK_NULL_HANDLE;\n    present_acquire_ahead = false;",
+     "    acquire_ahead(dev.swapchain, dev.swapchain_generation);\n    present_out(index, qk, trial, preview_path);\n    present_copy_done = VK_NULL_HANDLE;\n"
      "    present_acquire_ahead = false;"),
     ("the hand-over not passing acquire ahead to the presenter",
      "presenter.ahead = present_acquire_ahead;",

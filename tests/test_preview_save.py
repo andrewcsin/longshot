@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--cc", "{cc}"]
 
 
 def block(text, marker):
@@ -37,6 +37,7 @@ bool preview_path_is_link(const char* name) { return linked_path || hos_af_is_li
 #define hos_af_is_link preview_path_is_link
 struct { int handheld; int output_res; } opts{};
 Out output_preview_target{};
+bool output_preview_from_field;
 bool env_holds(int*) { return false; }
 Out shown_output() { return {1280, 720}; }
 int requests;
@@ -58,15 +59,16 @@ int main(int argc, char** argv) {
     CHECK(argc == 3);
     path = argv[1];
     linked_path = true;
-    CHECK(!request_native_preview({1024, 576}));
+    CHECK(!request_native_preview({1024, 576}, false));
     CHECK(!save_preview_size({1024, 576}));
     CHECK(requests == 0 && output_preview_target.w == 0);
     linked_path = false;
     path.clear();
-    CHECK(!request_native_preview({1024, 576}));
+    CHECK(!request_native_preview({1024, 576}, false));
     path = argv[1];
-    CHECK(request_native_preview({1024, 576}));
+    CHECK(request_native_preview({1024, 576}, true));
     CHECK(requests == 1 && output_preview_target.w == 1024 && output_preview_target.h == 576);
+    CHECK(output_preview_from_field);
     CHECK(save_preview_size({1024, 576}));
     CHECK(read_file() == "output_res=1024x576\n");
     FILE* f = std::fopen(path.c_str(), "wb");
@@ -85,13 +87,13 @@ int main(int argc, char** argv) {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     args = parser.parse_args()
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="preview-save-") as tmp:
         work = Path(tmp)
         source = work / "preview.cpp"
-        request = block(menu, "static bool request_native_preview(Out target) {")
+        request = block(menu, "static bool request_native_preview(Out target, bool from_field) {")
         save = block(menu, "static bool save_preview_size(")
         source.write_text(FIXTURE.replace("@@REQUEST@@", request).replace("@@SAVE@@", save), encoding="utf-8")
         exe = work / "preview"

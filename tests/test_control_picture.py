@@ -3,6 +3,7 @@
 Run with python -I -B tests/test_control_picture.py --cc clang.
 """
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block
 
-RUN_ALL_ARGS = ["--cc", "clang"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 HARNESS = r"""
@@ -93,7 +94,7 @@ int main(void) {
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--cc", default="clang")
+    cli.add_argument("--cc", default=os.environ.get("CC", "clang"))
     args = cli.parse_args()
     source = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     if "int rx_control_picture(" not in source:

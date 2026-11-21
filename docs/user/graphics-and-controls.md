@@ -41,7 +41,8 @@ Output resolution starts at the game's own 2560x1440, or at your screen's size w
 2256x1504, pixel for pixel. 2048x1152, marked "(reduced)", is the game's own smaller picture, lighter on the GPU.
 
 On supported Windows Vulkan setups, switching from 1280x720 to 1024x576 at 16:9 can preview the new Output resolution
-in play. Set **V-Sync** to **On**, enable **Threaded rendering**, and set **Upscaler** to **Game's own**. Turn off HDR,
+in play. Set **V-Sync** to **On**, enable **Threaded rendering** (its change takes effect at the next launch), and set
+**Upscaler** to **Game's own**. Turn off HDR,
 frame generation, and NVIDIA Reflex. If 1024x576 is missing from the list, type it in **Custom output size**.
 Choose **Yes** within ten seconds to keep the change. **No**, Back, or letting the countdown finish restores the
 previous resolution. Other mode changes apply after a restart.

@@ -4873,8 +4873,10 @@ void menu_tick() {
     if ((press[0] || press[6]) && debug_warning) {
         debug_warning = false;
         changed = true;
-    } else if (output_preview_target.w && !output_preview_countdown && (press[0] || press[5] || press[6])) {
+    } else if (output_preview_target.w && !output_preview_countdown &&
+               (press[0] || press[5] || press[6] || (open_now.load() && page == 0 && (ptr.pressed & HOS_MOUSE_RIGHT)))) {
         answer_native_preview(false);
+        if (ptr.pressed & HOS_MOUSE_RIGHT) ptr.pressed &= ~HOS_MOUSE_RIGHT;
     } else if ((press[0] || press[6]) && open_now.load() && page == 5) {
         if (output_preview_countdown) answer_native_preview(false);
         else later();

@@ -2,8 +2,9 @@
 
 Steam Input's Desktop layout sends a pad's stick and buttons to a focused window as key presses (left stick to the
 arrow keys, A to Enter, View to Tab, Menu to Escape). With the keyboard's controls read as the game's, walking moved
-the camera and View and Menu both pressed Plus on a Steam Deck in Desktop Mode. Auto (the default) counts the
-keyboard's bindings only while no controller is connected; On and Off force them.
+the camera and View and Menu both pressed Plus on a Steam Deck in Desktop Mode. On, the default, reads the keyboard
+beside a controller; Auto counts its bindings only while no controller is connected, which is the Desktop Mode
+workaround; Off drops them, except in the menu with no controller connected, so the row can still be changed.
 
 key() and keyboard_counts() are extracted unmodified from host/nn_hid.c; the option, keyboard and pad-count APIs are
 fakes. No device, desktop or game is accessed.
@@ -33,6 +34,22 @@ CASES = (
     ("off-menu-open", 1, 2, 0, 1, 0, 0),
     ("auto-menu-open", 1, 0, 0, 1, 0, 0),
     ("auto-key-up", 0, 0, 0, 0, 0, 0),
+)
+
+# keyboard_counts() itself, which the menu's own key intake and the text fields ask: (name, menu open, the row's
+# value, a controller is connected, expected). -1 is a renderer that cannot answer the row, which must mean On.
+COUNT_CASES = (
+    ("on-pad", 0, 1, 1, 1),
+    ("on-no-pad", 0, 1, 0, 1),
+    ("auto-pad", 0, 0, 1, 0),
+    ("auto-no-pad", 0, 0, 0, 1),
+    ("off-no-pad", 0, 2, 0, 0),
+    ("off-pad", 0, 2, 1, 0),
+    ("auto-menu-pad", 1, 0, 1, 0),
+    ("off-menu-pad", 1, 2, 1, 0),
+    ("off-menu-no-pad-recovers", 1, 2, 0, 1),
+    ("auto-menu-no-pad", 1, 0, 0, 1),
+    ("no-answer-means-on", 0, -1, 1, 1),
 )
 
 
@@ -89,7 +106,7 @@ static volatile LONG pad_count_now;
 static int menu_open, keyboard_mode, key_down, mouse_button;
 int rx_option(int id, int otherwise) {
     if (id == 1) return menu_open;
-    if (id == HOS_OPT_KEYBOARD) return keyboard_mode;
+    if (id == HOS_OPT_KEYBOARD) return keyboard_mode < 0 ? otherwise : keyboard_mode;
     return otherwise;
 }
 SHORT GetAsyncKeyState(int vk) {
@@ -102,13 +119,14 @@ SHORT GetAsyncKeyState(int vk) {
 #include <stdio.h>
 #include <stdlib.h>
 int main(int argc, char **argv) {
-    if (argc != 6) return 2;
+    if (argc != 6 && argc != 7) return 2;
     keyboard_mode = atoi(argv[1]);
     menu_open = atoi(argv[2]);
     pad_count_now = atoi(argv[3]);
     key_down = atoi(argv[4]);
     mouse_button = atoi(argv[5]);
     printf("%d\\n", key(mouse_button ? 0x01 : 0x26));   /* (VK_LBUTTON, or VK_UP: a camera key) */
+    if (argc == 7) printf("%d\\n", keyboard_counts(0x26));   /* (VK_UP through the menu's own path) */
     return 0;
 }
 """
@@ -129,7 +147,14 @@ int main(int argc, char **argv) {
             value = int(got.stdout.strip())
             if value != want:
                 raise SystemExit("FAIL %s: key() = %d, want %d" % (name, value, want))
-    print("keyboard option: %d cases pass" % len(CASES))
+        for name, menu_open_, mode, pads, want in COUNT_CASES:
+            got = subprocess.run([str(exe), str(mode), str(menu_open_), str(pads), "1", "0", "counts"],
+                                 capture_output=True, text=True)
+            got.check_returncode()
+            value = int(got.stdout.strip().split("\n")[-1])
+            if value != want:
+                raise SystemExit("FAIL %s: keyboard_counts() = %d, want %d" % (name, value, want))
+    print("keyboard option: %d cases pass" % (len(CASES) + len(COUNT_CASES)))
 
 
 if __name__ == "__main__":

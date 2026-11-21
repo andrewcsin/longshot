@@ -68,11 +68,13 @@ enum { HOS_OPT_SKIP_OPENING = 52 };
 enum { HOS_OPT_FPS_CAP = 53 };
 /* Hold-to-toggle's enabled Switch buttons, 1 << HOS_SW_*. Off (zero) by default; the existing option callback. */
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
-/* (HOS_OPT_KEYBOARD, 99: Controls' Keyboard row, host/nn_hid.c keyboard_counts: 0 Auto, 1 On, 2 Off. Auto counts the
-   keyboard's controls and the Insert menu's keys only while no controller is connected; mouse buttons stay independent, and
-   F1 and the enabled Insert shortcut always answer. The renderer's key intake asks the same member, so gameplay and the menu
-   answer by one rule (issue #1563). The existing option callback: no new member. 99 because 62 to 70, 80, 88 and 90 are
-   taken by open pull requests and 93, 97 and 98 are main's) */
+/* (HOS_OPT_KEYBOARD, 99: Controls' Keyboard row, host/nn_hid.c keyboard_counts: 1 On (the default, a keyboard beside a
+   controller), 0 Auto (the keyboard's controls and the Insert menu's keys count only while no controller is connected,
+   which stops Steam Input's Desktop layout doubling them on a Steam Deck in Desktop Mode), 2 Off. With no controller
+   connected the open menu keeps the keyboard whatever the row says, so Off can be undone without a mouse; mouse buttons
+   stay independent, and F1 and the enabled Insert shortcut always answer. The renderer's key intake asks the same member,
+   so gameplay and the menu answer by one rule (issue #1563). The existing option callback: no new member. 99 because 62 to
+   70, 80, 88 and 90 are taken by open pull requests and 93, 97 and 98 are main's) */
 enum { HOS_OPT_KEYBOARD = 99 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
@@ -370,7 +372,7 @@ typedef struct MkwVkHost {
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
     /* (version 42, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
-       keyboard_counts(): 0 Auto (the keyboard's controls count only while no controller is connected), 1 On, 2 Off —
+       keyboard_counts(): 1 On (a keyboard beside a controller), 0 Auto (only while no controller is connected), 2 Off —
        gameplay's key() and the Insert menu's own key intake answer by the same rule (issue #1563) */
     int (*keyboard_counts)(int key);
 } MkwVkHost;

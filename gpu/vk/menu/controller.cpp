@@ -74,17 +74,21 @@ MENU_MODULE(controller) {
               .lo = 0, .hi = 1,
               .preset_exempt = true,
               .hint = hn_background}, menu::before("@Controls").order(100))
-        // (issue #1563) the keyboard policy: the same Auto/On/Off rule for the game's controls (host/nn_hid.c's key())
-        // and the Insert menu's own keys (gpu/vk/vk_menu.cpp's menu_tick). Auto answers Steam Input's Desktop layout on a
-        // Steam Deck, which sends the stick and the face buttons as arrow keys, Enter, Esc and Tab: with a controller
-        // connected, those injected keys would move Link and the camera at once. F1 and the enabled Insert shortcut stay
-        // exempt, so the menu is always one key away. Mouse buttons stay independent. HOS_OPT_KEYBOARD (99) in vk_replay.cpp.
+        // (issue #1563) the keyboard policy: the same On/Auto/Off rule for the game's controls (host/nn_hid.c's key())
+        // and the Insert menu's own keys (gpu/vk/vk_menu.cpp's menu_tick). On is the default so a keyboard beside a
+        // controller keeps working. Auto answers Steam Input's Desktop layout on a Steam Deck, which sends the stick and
+        // the face buttons as arrow keys, Enter, Esc and Tab: with a controller connected, those injected keys would move
+        // Link and the camera at once, so Desktop Mode there wants Auto (or Off). F1 and the enabled Insert shortcut stay
+        // exempt, so the menu is always one key away, and with no controller connected the open menu keeps the keyboard
+        // whatever the row says (or Off could not be undone without a mouse). Mouse buttons stay independent.
+        // HOS_OPT_KEYBOARD (99) in vk_replay.cpp.
         .row({.key = "keyboard",
               .label = "Keyboard",
-              .help = "Whether the keyboard's controls count. Auto: only while no controller is connected, so a controller "
-                      "that sends key presses cannot reach the game's controls (Steam Input's Desktop layout on a Steam "
-                      "Deck sends the stick and the face buttons as the arrow keys, Enter, Esc and Tab). This also applies "
-                      "to menu navigation; F1 and the enabled Insert shortcut still open and close the menu.",
+              .help = "Whether the keyboard's controls count. On reads them beside a controller. Auto ignores them while "
+                      "a controller is connected: set it on a Steam Deck played in Desktop Mode outside Steam, where "
+                      "Steam Input's Desktop layout sends the stick and the face buttons to the game as the arrow keys, "
+                      "Enter, Esc and Tab. Off ignores them too, except in the menu with no controller connected, so the "
+                      "row can still be changed. F1 and the enabled Insert shortcut always open and close the menu.",
               .value = &opts.keyboard,
               .lo = 0, .hi = 2,
               .preset_exempt = true,

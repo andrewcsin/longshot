@@ -425,9 +425,17 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_KEY_DOWN: {
                     const int scancode = e.scancode, mod = e.mod;
-                    if (e.scancode == 41) {   /* Esc (it may open the Insert menu too: the capture comes back) */
-                        if (!menu_open && mouse_captured) esc_had_capture = 1;
-                        mouse_capture(0);
+                    {
+                        /* (the shared keyboard policy: a press it drops is noted once, and Esc's capture release
+                           waits for it: suppressed, nothing would open the menu to give the capture back) */
+                        int hos_keyboard_counts(int key);
+                        void hos_keyboard_note_dropped(void);
+                        const int counts = hos_keyboard_counts(0);
+                        if (!e.repeat && !counts) hos_keyboard_note_dropped();
+                        if (scancode == 41 && counts) {   /* Esc (it may open the Insert menu too: the capture comes back) */
+                            if (!menu_open && mouse_captured) esc_had_capture = 1;
+                            mouse_capture(0);
+                        }
                     }
                     if (!e.repeat && ((scancode == 68 && !(mod & 0x0FC3)) || (scancode == 40 && (mod & 0x300)))) set_fullscreen(!fullscreen);   /* F11, Alt+Enter */
                     if (hos_text_focus()) text_key(&e);   /* (a text field of the Insert menu has the keyboard) */

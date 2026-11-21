@@ -60,16 +60,32 @@ static int64_t sampling;
 
 int rx_option(int id, int otherwise);
 static volatile LONG pad_count_now;   /* (the controllers connected at the last read: pads_read) */
-/* (hookshot) Whether the keyboard's bindings count: the Insert menu's Keyboard row (HOS_OPT_KEYBOARD), 0 Auto (they count
-   only while no controller is connected), 1 On, 2 Off. Steam Input's Desktop layout sends a pad's stick and buttons to the
-   window in front as key presses (the left stick the arrow keys, A Enter, View Tab, Menu Esc), and those reached the game's
-   camera and Plus when they were read as the keyboard's: walking moved the camera, and View and Menu both opened the pause
-   menu, on a Steam Deck in Desktop Mode with the game started outside Steam. A mouse button is the mouse's, not the
-   keyboard's: only the keyboard's keys go through the row. The menu shares this policy, except its explicit shortcuts. */
+/* (hookshot) Whether the keyboard's bindings count: the Insert menu's Keyboard row (HOS_OPT_KEYBOARD), 1 On (the
+   default), 0 Auto (they count only while no controller is connected), 2 Off. Steam Input's Desktop layout sends a pad's
+   stick and buttons to the window in front as key presses (the left stick the arrow keys, A Enter, View Tab, Menu Esc),
+   and those reached the game's camera and Plus when they were read as the keyboard's: walking moved the camera, and View
+   and Menu both opened the pause menu, on a Steam Deck in Desktop Mode with the game started outside Steam. A mouse
+   button is the mouse's, not the keyboard's: only the keyboard's keys go through the row. The menu shares this policy,
+   except its explicit shortcuts. */
+static volatile LONG keyboard_dropped_noted;   /* (Auto's note said once a run) */
+
 static int keyboard_counts(int vk) {
     if (vk >= 0x01 && vk <= 0x06 && vk != 0x03) return 1;   /* (VK_LBUTTON to VK_XBUTTON2 but VK_CANCEL: the mouse's buttons) */
-    const int mode = rx_option(HOS_OPT_KEYBOARD, 0);
-    return mode == 1 ? 1 : mode == 2 ? 0 : pad_count_now == 0;
+    const int mode = rx_option(HOS_OPT_KEYBOARD, 1);   /* (On when the renderer cannot answer: the row's default) */
+    const int no_pad = pad_count_now == 0;
+    /* (no controller and the menu open: the keyboard drives the menu whatever the row says, or Off would leave a player
+       without a mouse unable to set it back to On. Gameplay's key() refuses the keyboard while the menu is open, so this
+       is the menu's input alone.) */
+    if (no_pad && rx_option(1, 0)) return 1;
+    return mode == 1 ? 1 : mode == 2 ? 0 : no_pad;
+}
+/* (the row is dropping the keyboard's keys: say so once a run, where a press arrives, so a bug report shows why the
+   keyboard stopped working. Off is the player's own choice and says nothing) */
+void hos_keyboard_note_dropped(void) {
+    if (rx_option(HOS_OPT_KEYBOARD, 1) != 0) return;
+    if (InterlockedExchange(&keyboard_dropped_noted, 1) != 0) return;
+    hos_log("hid: Controls > Keyboard is Auto and a controller is connected: the keyboard's keys are ignored, Steam's "
+            "Desktop layout's too. Set Controls > Keyboard to On to use a keyboard beside a controller");
 }
 /* The menu shares gameplay's keyboard policy, even while the connected controller is idle. */
 int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }

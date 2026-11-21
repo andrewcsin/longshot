@@ -504,8 +504,14 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN: {
         extern void hos_vk_note_key_press(unsigned key);
-        if (!(lp & (1 << 30))) hos_vk_note_key_press((unsigned)wp);
-        if (wp == VK_ESCAPE) {   /* (it may open the Insert menu too: a capture let go here comes back) */
+        extern int hos_keyboard_counts(int key);
+        extern void hos_keyboard_note_dropped(void);
+        const int first = !(lp & (1 << 30));
+        if (first) hos_vk_note_key_press((unsigned)wp);
+        const int counts = hos_keyboard_counts((int)wp);
+        /* (F1 and the enabled Insert shortcut stay ways out: a press they carry was not dropped) */
+        if (first && !counts && wp != VK_F1 && wp != VK_INSERT) hos_keyboard_note_dropped();
+        if (wp == VK_ESCAPE && counts) {   /* (it may open the Insert menu too: a capture let go here comes back. Suppressed, it must not let the capture go: nothing would open the menu to give it back) */
             if (!menu_open && !game_menu_open && mouse_captured) esc_had_capture = 1;
             mouse_capture(w, 0);
         }

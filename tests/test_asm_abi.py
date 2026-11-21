@@ -255,7 +255,7 @@ int main() {
 # macros probe nothing, so lsasm.h stops the assembly of one instead)
 FRAME = """#include "gpu/asm/lsasm.h"
 LSASM_FUNC lsasm_frame
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_ALLOC %d
     LSASM_END_PROLOGUE

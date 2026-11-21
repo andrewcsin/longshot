@@ -6,7 +6,8 @@
 
        #include "../../asm/lsasm.h"
        LSASM_FUNC lsasm_example        // the symbol, its unwind data begun
-           LSASM_ARGS                  // first, always: Win64 saves rdi/rsi and moves its arguments into the System V ones
+           LSASM_ARGS 3                // first, always, with the kernel's count of arguments (0-6): Win64 saves rdi/rsi and
+                                       // moves the arguments it was passed into the System V registers
            LSASM_PUSH rbx              // each callee-saved register the body uses: rbx, rbp, r12-r15
            LSASM_SAVE_XMM              // the body uses xmm6-xmm15 (their low halves are callee-saved on Win64 only)
            LSASM_ALLOC 64              // stack scratch for the body at [rsp], rounded up to 16 bytes (Win64 has no red zone)
@@ -30,11 +31,11 @@
     pushed (LSASM_PUSH) or saved (LSASM_SAVE_XMM) in the prologue; stack scratch is LSASM_ALLOC'd, after LSASM_SAVE_XMM so
     that it is at [rsp] in both conventions;
    - one epilogue (LSASM_RET) at the end: the DWARF CFI describes one exit. Early exits jump to it;
-   - six arguments at most, each an integer or a pointer: LSASM_ARGS maps Win64's integer argument registers onto System V's,
-    and a float or vector argument is in another register in each convention (Win64 numbers xmm0-xmm3 by the argument's
-    position, System V counts the float ones alone). The stack arguments 7 and up (System V's) are not supported. On Win64
-    the fifth and sixth are loaded whatever the caller passed: their slots are inside the caller's own frame (above its
-    32-byte home area, below or at its return address), so a shorter call's are read and not used;
+   - six arguments at most, each an integer or a pointer, and LSASM_ARGS given their count: it maps Win64's integer argument
+    registers onto System V's, and a float or vector argument is in another register in each convention (Win64 numbers
+    xmm0-xmm3 by the argument's position, System V counts the float ones alone). The stack arguments 7 and up (System V's)
+    are not supported. On Win64 the fifth and sixth are read from the caller's stack only when the count says they were
+    passed: a call of fewer owes its callee the 32-byte home area alone, and the slots above it may be past the stack's top;
    - AVX2/BMI2 only under #if defined(__AVX2__) / __BMI2__: the .S is preprocessed with the build's -march (x86-64-v3 or
      native on most PCs, x86-64-v2 or x86-64 on the CPUs without AVX2, nx2/build.py CPU), so each kernel has an SSE2 body too;
    - data (tables) in LSASM_RODATA, reached RIP-relative ([rip + table]): the Linux module is position-independent.
@@ -227,18 +228,36 @@
     .endif
     LSASM_UNWIND_END
 .endm
+.macro LSASM_ARGS_COUNT count
+    .if (\count < 0) || (\count > 6)
+    .error "lsasm.h: LSASM_ARGS takes the kernel's count of arguments, 0 to 6"
+    .endif
+.endm
 
 #ifdef LSASM_WIN64   /* ---- Win64: the System V registers made from it ---- */
 
-.macro LSASM_ARGS
+.macro LSASM_ARGS count:req
+    LSASM_ARGS_COUNT \count
     LSASM_PUSH rdi
     LSASM_PUSH rsi
+    .if \count >= 1
     mov rdi, rcx
+    .endif
+    .if \count >= 2
     mov rsi, rdx
+    .endif
+    .if \count >= 3
     mov rdx, r8
+    .endif
+    .if \count >= 4
     mov rcx, r9
+    .endif
+    .if \count >= 5
     mov r8, [rsp + 56]   /* (the fifth and sixth: above the two pushes, the return address and the 32-byte home area) */
+    .endif
+    .if \count >= 6
     mov r9, [rsp + 64]
+    .endif
 .endm
 /* xmm6-xmm15 in 160 bytes below the pushes and their padding (movups: no fault, should a caller have left the stack
    misaligned) */
@@ -266,7 +285,8 @@
 
 #else   /* ---- System V ---- */
 
-.macro LSASM_ARGS
+.macro LSASM_ARGS count:req
+    LSASM_ARGS_COUNT \count
 .endm
 .macro LSASM_SAVE_XMM
 .endm

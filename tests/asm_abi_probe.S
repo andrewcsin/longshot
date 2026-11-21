@@ -5,7 +5,7 @@
 
 /* uint64_t lsasm_probe_args(a, b, c, d, e, f): a + 2b + 3c + 4d + 5e + 6f, every saved register clobbered */
 LSASM_FUNC lsasm_probe_args
-    LSASM_ARGS
+    LSASM_ARGS 6
     LSASM_PUSH rbx
     LSASM_PUSH rbp
     LSASM_PUSH r12
@@ -46,7 +46,7 @@ LSASM_ENDFUNC lsasm_probe_args
 
 /* uint64_t lsasm_probe_clobber(x): x + 1, the same registers clobbered */
 LSASM_FUNC lsasm_probe_clobber
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_PUSH r12
     LSASM_PUSH r15
@@ -71,7 +71,7 @@ LSASM_ENDFUNC lsasm_probe_clobber
 /* uint64_t lsasm_probe_fault(const uint64_t* p): the same frame with 40 bytes of scratch, the registers clobbered, then *p
    read (a fault, for the unwind check) */
 LSASM_FUNC lsasm_probe_fault
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_PUSH r12
     LSASM_PUSH r15
@@ -101,7 +101,7 @@ LSASM_ENDFUNC lsasm_probe_fault
    frame; LSASM_ALLOC's scratch at [rsp] is 16-byte aligned so). Scratch alone, one push and scratch, two pushes and the
    xmm saves: an even and an odd count of pushes in both conventions (Win64's LSASM_ARGS pushes two more) */
 LSASM_FUNC lsasm_probe_align0
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_ALLOC 16
     LSASM_END_PROLOGUE
     mov qword ptr [rsp], -1
@@ -112,7 +112,7 @@ LSASM_FUNC lsasm_probe_align0
 LSASM_ENDFUNC lsasm_probe_align0
 
 LSASM_FUNC lsasm_probe_align1
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_ALLOC 8
     LSASM_END_PROLOGUE
@@ -126,7 +126,7 @@ LSASM_FUNC lsasm_probe_align1
 LSASM_ENDFUNC lsasm_probe_align1
 
 LSASM_FUNC lsasm_probe_align2
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_PUSH r12
     LSASM_SAVE_XMM
@@ -150,7 +150,7 @@ LSASM_ENDFUNC lsasm_probe_align2
 lsasm_probe_table_data:
     .quad 0x1111, 0x2222, 0x3333, 0x4444
 LSASM_FUNC lsasm_probe_table
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_END_PROLOGUE
     and edi, 3
     lea rax, [rip + lsasm_probe_table_data]
@@ -164,7 +164,7 @@ LSASM_ENDFUNC lsasm_probe_table
    profiler or a debugger stopping a kernel in its body does. Its answer is the result. (A kernel calls nothing: the probe
    calls out only to be stopped mid-body. rsp is 16-byte aligned for the call: two pushes, the padding, 48 of scratch) */
 LSASM_FUNC lsasm_probe_unwind
-    LSASM_ARGS
+    LSASM_ARGS 1
     LSASM_PUSH rbx
     LSASM_PUSH r12
     LSASM_ALLOC 40

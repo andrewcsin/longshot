@@ -28,12 +28,12 @@ inline uint64_t default_mb(uint64_t allowed) {
 /// Whether an image put into the pool at present `since` has waited too long at present `now`
 inline bool idle_out(uint64_t now, uint64_t since, uint64_t idle) { return now - since > idle; }
 
-/// (RX_VK_IMAGE_REUSE) The grace pool_trim gives an image put in the pool, in presents: RX_VK_TARGET_POOL_GRACE kept under the
+/// The grace pool_trim gives an image put in the pool, in presents: RX_VK_TARGET_POOL_GRACE (0: none) kept under the
 /// idle limit `idle` (RX_VK_POOL_IDLE). An image in its grace is not counted out by the bound, so a grace as long as the idle
 /// limit would leave the bound nothing to give back before the idle limit took it
 inline uint64_t effective_grace(uint64_t grace, uint64_t idle) { return std::min(grace, idle ? idle - 1 : 0); }
 
-/// (RX_VK_IMAGE_REUSE) The most the pool holds for the images in their grace, over its bound `cap`: twice the bound. Past it the
+/// (RX_VK_TARGET_POOL_GRACE) The most the pool holds for the images in their grace, over its bound `cap`: twice the bound. Past it the
 /// bound counts them out too, oldest first
 inline uint64_t grace_ceiling(uint64_t cap) { return cap * 2; }
 

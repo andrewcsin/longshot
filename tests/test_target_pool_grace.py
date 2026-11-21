@@ -1,17 +1,17 @@
-"""RX_VK_IMAGE_REUSE and RX_VK_TARGET_POOL_GRACE (gpu/vk/vk_texture.cpp pool_trim): an image put in the render target pool
+"""RX_VK_TARGET_POOL_GRACE (gpu/vk/vk_texture.cpp pool_trim): an image put in the render target pool
 in the last few presents is not counted out by the pool's bound while the pool holds no more than twice it, so the dead
 targets a present lets go of are taken by the next presents' targets instead of being destroyed and made new. No game or
 GPU required.
 
-Runs the real pool (struct Pooled, pool_put, pool_destroy, pool_trim, image_reuse_on, pool_grace), cut from vk_texture.cpp
-with target_pool.h, against stand-ins for the driver, each case in a process of its own with RX_VK_TARGET_POOL_GRACE,
-RX_VK_POOL_IDLE and RX_VK_IMAGE_REUSE taken out of its environment and set as the case says:
+Runs the real pool (struct Pooled, pool_put, pool_destroy, pool_trim, pool_grace), cut from vk_texture.cpp
+with target_pool.h, against stand-ins for the driver, each case in a process of its own with RX_VK_TARGET_POOL_GRACE and
+RX_VK_POOL_IDLE taken out of its environment and set as the case says:
 
   - over the bound, images within their grace stay; past it, the oldest go until the pool is under the bound;
   - the idle limit (RX_VK_POOL_IDLE) still takes an image whatever its grace;
   - while VRAM is short (pool_pressure) there is no grace;
-  - RX_VK_TARGET_POOL_GRACE=0 (an image put in at this very present counted out too) and RX_VK_IMAGE_REUSE=0: the bound
-    counts every image, as before;
+  - RX_VK_TARGET_POOL_GRACE=0, the one off switch (a kill switch in gpu/vk/switches.def): the bound counts every image, as
+    before, an image put in at this very present too, and one a present old;
   - a grace at or over the idle limit (RX_VK_TARGET_POOL_GRACE=8, or RX_VK_POOL_IDLE=2) is kept under it: the bound acts
     on an image as old as the idle limit;
   - over twice the bound the images in their grace go too, oldest first, and the most held over the bound is counted.
@@ -71,8 +71,6 @@ bool allocation_fit_info(VmaAllocation, uint64_t* bytes, uint64_t* offset, uint3
 uint64_t frame_no = 1;
 uint64_t cap_bytes = 100;
 uint64_t pool_cap() { return cap_bytes; }
-bool reuse_on = true;
-bool env_on_or(const char* name, int) { CHECK(!std::strcmp(name, "RX_VK_IMAGE_REUSE")); return reuse_on; }
 namespace {   // (as in vk_texture.cpp: the pool's own names, beside mkwvk::target_pool's)
 /* DEAD */
 /* SWITCHES */
@@ -151,11 +149,10 @@ CEILING = r"""
 """
 
 OFF = r"""
-    reuse_on = false;
     frame_no = 10;
     put(1, 60), put(2, 60), put(3, 60);
     frame_no = 11;
-    CHECK(pool_trim() == 2 && pool_n == 1);   // (RX_VK_IMAGE_REUSE=0: the bound counts every image, as before)
+    CHECK(pool_trim() == 2 && pool_n == 1);   // (RX_VK_TARGET_POOL_GRACE=0: the bound counts every image, as before)
 """
 
 
@@ -164,7 +161,7 @@ def need(ok, why):
         raise SystemExit("FAIL: " + why)
 
 
-POOL_SWITCHES = ("RX_VK_TARGET_POOL_GRACE", "RX_VK_POOL_IDLE", "RX_VK_IMAGE_REUSE")
+POOL_SWITCHES = ("RX_VK_TARGET_POOL_GRACE", "RX_VK_POOL_IDLE")
 
 
 def compiled(cxx, name, source, env=None):
@@ -221,8 +218,6 @@ int main(int, char** argv) {
     return 0;
 }
 """
-KILL_ON = ((None, 1), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: on; 0 or off: off; any other value: on)
-ATTEMPT_OFF = ((None, 0), ("0", 0), ("1", 1), ("2", 1), ("off", 0))   # (unset: off)
 
 
 def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
@@ -251,10 +246,11 @@ def main():
     p.add_argument("--cxx", default=None)
     a = p.parse_args()
     a.cxx = a.cxx or default_cxx()
-    check_switch_read(a.cxx, "gpu/vk/vk_texture.cpp", "bool image_reuse_on() {", "image_reuse_on()", "RX_VK_IMAGE_REUSE", KILL_ON)
     check_switch_read(a.cxx, "gpu/vk/vk_texture.cpp", "uint64_t pool_grace() {", "pool_grace()", "RX_VK_TARGET_POOL_GRACE", ((None, 4), ("0", 0), ("8", 8), ("abc", 4), ("-3", 0), ("99999999999999999999", 1024)))
+    table = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
+    need("SW(RX_VK_TARGET_POOL_GRACE, kill, int," in table, "RX_VK_TARGET_POOL_GRACE is not the grace's kill switch in switches.def")
     tex = (ROOT / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
-    switches = block(tex, "bool image_reuse_on() {") + "\n" + block(tex, "uint64_t pool_grace() {")
+    switches = block(tex, "uint64_t pool_grace() {")
     pool = between(tex, "struct Pooled {", "bool compact_on() {") + "uint64_t images_made = 0;\n"
     put_trim = (block(tex, "void pool_unindex(std::list<Pooled>::iterator it)") + "\n"
                 + block(tex, "void pool_destroy(Pooled& p)") + "\n" + block(tex, "void pool_put(Dead& d) {") + "\n"
@@ -267,13 +263,13 @@ def main():
         compiled(a.cxx, "pool_grace_at_idle", base.replace("/* MAIN */", GRACE_AT_IDLE), {"RX_VK_TARGET_POOL_GRACE": "8"}),
         compiled(a.cxx, "pool_grace_idle_2", base.replace("/* MAIN */", GRACE_AT_IDLE), {"RX_VK_POOL_IDLE": "2"}),
         compiled(a.cxx, "pool_grace_ceiling", base.replace("/* MAIN */", CEILING)),
-        compiled(a.cxx, "pool_grace_off", base.replace("/* MAIN */", OFF), {"RX_VK_TARGET_POOL_GRACE": "4"}),
+        compiled(a.cxx, "pool_grace_off", base.replace("/* MAIN */", OFF), {"RX_VK_TARGET_POOL_GRACE": "0"}),
     ) if f]
     for f in fails:
         print("FAIL: " + f)
     if fails:
         raise SystemExit(1)
-    print("PASS: RX_VK_IMAGE_REUSE, RX_VK_TARGET_POOL_GRACE")
+    print("PASS: RX_VK_TARGET_POOL_GRACE")
 
 
 if __name__ == "__main__":

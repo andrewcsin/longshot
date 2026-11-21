@@ -10,12 +10,12 @@ came round onto used. The source checks: vk_draw.cpp drops the batch at a dispat
 reads the switch at each recording's start (through the host's A/B, version 36), and fills the ring once with 1s; the replay
 scans right after the game's barrier and names each mesh draw's op; and a GPU without mesh shaders in use (the compute
 fallback, which dispatches each indirect mesh draw's workgroups from the converted records and leaves out a draw with none:
-every RADV GPU by default, the Steam Deck among them) still has its draws converted.
+every RADV GPU by default, the Steam Deck among them) still has its draws converted. The conversion and fallback functions are
+also compiled from the selected source with stand-ins, checking their copy, published slot and indirect dispatch.
 """
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -59,16 +59,6 @@ def source_checks(src):
         fail("vk_draw.cpp: a draw's slot is not taken from the batch with its checks, or not from mesh_conv::take")
     if "if (mode >= 1 && mesh_ring_filled.load(std::memory_order_acquire)) {" not in conv:
         fail("vk_draw.cpp mesh_indirect_convert: the fill is left out without the ring filled once")
-    # (the compute fallback's indirect dispatch reads the converted records, and fallback_record leaves the draw out without
-    # them: the conversion must not stop where the device has no mesh shaders in use, which is where the fallback runs. #1846
-    # returned there, and the Steam Deck drew no grass)
-    record = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
-    if "vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);" in record:
-        for m in re.finditer(r"if \(([^{;]*)\)\s*(\{[^}]*\}|[^;]*;)", conv):
-            if "!dev.mesh_shader" in m.group(1) and "return" in m.group(2):
-                fail("vk_draw.cpp mesh_indirect_convert returns without converting on a GPU without mesh shaders in use, "
-                     "whose compute fallback dispatches from the converted records (fallback_record) and leaves the draw "
-                     "out without them")
     barrier = between(replay, "        case NOP_BARRIER:", "        // ---- work ----")
     if not 0 <= barrier.index('full_barrier(cmd, "barrier (the game\'s nvnCommandBufferBarrier)");') < \
             barrier.index("mesh_conv_at_barrier(cmd, p + h.size, end);"):
@@ -98,6 +88,22 @@ def main():
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="longshot-mesh-conv-") as folder:
         tmp = Path(folder)
+        draw = (src / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+        (tmp / "mesh_conv_real.inc").write_text(
+            block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {") + "\n" +
+            block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {") + "\n",
+            encoding="utf-8")
+        real_exe = tmp / ("mesh_conv_real.exe" if os.name == "nt" else "mesh_conv_real")
+        real_cmd = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                    "-I" + str(src), "-I" + str(tmp), str(ROOT / "tests/mesh_conv_real_test.cpp"), "-o", str(real_exe)]
+        r = subprocess.run(real_cmd, capture_output=True, text=True, timeout=180, creationflags=flags)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            fail("the real conversion and fallback fixture did not build")
+        r = subprocess.run([str(real_exe)], capture_output=True, text=True, timeout=120, creationflags=flags)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            fail("the fallback did not copy, publish and dispatch the converted arguments")
         (tmp / "mesh_conv_pass_ops.inc").write_text("#define PASS_OPS " + " ".join(pass_ops.split()) + "\n", encoding="utf-8")
         exe = tmp / ("mesh_conv.exe" if os.name == "nt" else "mesh_conv")
         cmd = [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + str(src),

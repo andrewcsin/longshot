@@ -908,12 +908,14 @@ struct EventHandoff {   /* (an event's, under its lk) the signals handed to its 
    whose number is its own or later, so a wait that began after the signal (a timed one that timed out, say) cannot
    take it from the sleeper it was handed to. Nor does a sleeper whose deadline came before the signal: each sleeper's
    deadline is on the block's list (e->ho->sleepers), a signal counts only the sleepers in whose deadline has not
-   passed, and a sleeper takes only a hand-off made before its deadline. So a timed sleeper whose wait has ended but
-   which is not yet back under e->lk (its virtual core busy) is not handed a signal made after its deadline: the event is
-   set as without the switch, for a TryWait, WaitAny (poked) or that sleeper itself, as on main. Each sleeper looks for
-   one, before anything else, every time it is back under e->lk, and before its deadline is resolved there: a hand-off
-   made before that is its outcome. No hand-off is lost: one is made only while there are more sleepers in that may
-   take it (counted under e->lk) than hand-offs, each of them may take it, and every sleeper looks before it leaves.
+   passed, and a sleeper takes only a hand-off made before its deadline; a hand-off's time is taken under e->lk (with
+   HOS_WAKE_LAT on or off), so a signal that gets the lock after a deadline is after it. So a timed sleeper whose wait
+   has ended but which is not yet back under e->lk (its virtual core busy) is not handed a signal made after its
+   deadline: the event is set as without the switch, for a TryWait, WaitAny (poked) or that sleeper itself, as on
+   main. Each sleeper looks for one, before anything else, every time it is back under e->lk, and before its deadline
+   is resolved there: a hand-off made before that is its outcome. No hand-off is lost: one is made only while there
+   are more sleepers in that may take it (counted under e->lk) than hand-offs, each of them may take it, and every
+   sleeper looks before it leaves.
    The wake is the one event_signal makes otherwise: one sleeper, or all of them when several sleep, so one on a free
    virtual core is not left asleep behind one whose core is busy (the first back takes it, the others sleep again).
    With 8 hand-offs waiting, a signal sets the event as before.
@@ -933,15 +935,16 @@ static void event_signal(Obj *e) {
     HT_GUEST_TEXT(tz, e->key);
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, e->key);
-    int64_t now = wake_lat_on() ? hos_now_ns() : 0;
-    if (now) __atomic_store_n(&e->sig_ns, now, __ATOMIC_RELAXED);
+    const int64_t sig = wake_lat_on() ? hos_now_ns() : 0;   /* (HOS_WAKE_LAT: the signal's time for a set event) */
+    if (sig) __atomic_store_n(&e->sig_ns, sig, __ATOMIC_RELAXED);
     if (event_handoff() && __atomic_load_n(&e->autoclear, __ATOMIC_RELAXED) &&
         __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         AcquireSRWLockExclusive(&e->lk);
         struct EventHandoff *h = e->ho;   /* (none: no sleeper has come in with the switch on, or none could be made) */
         int hand = 0;
+        int64_t now = 0;   /* (the hand-off's time: taken under e->lk, with HOS_WAKE_LAT on or off) */
         if (h && h->grants < (int)(sizeof h->grant / sizeof h->grant[0])) {
-            if (!now) now = hos_now_ns();
+            now = hos_now_ns();
             int can = 0;   /* (sleepers in whose deadline has not passed: they may take a hand-off made now) */
             for (const struct EventSleeper *s = h->sleepers; s; s = s->next) can += !s->deadline || s->deadline > now;
             hand = can > h->grants;

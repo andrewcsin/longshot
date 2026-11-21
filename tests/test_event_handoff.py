@@ -21,7 +21,8 @@ With the hand-off on also:
 - crossing, crossing_lat (HOS_WAKE_LAT off and on; also run with the hand-off off): a timed sleeper's wait has ended
   and it is held on its way back; a signal begins 1 ms before its deadline and has e->lk 1 ms after it (the controlled
   clock steps while the signaling thread waits for the lock). The signal is not handed to the sleeper: the event is set
-  (WaitAny poked) and a TryWait takes it; the sleeper times out. The same with the diagnostic on and off.
+  (WaitAny poked) and a TryWait takes it; the sleeper times out. The same with the diagnostic on and off. Control that
+  must fail crossing_lat: the hand-off's time taken before e->lk when HOS_WAKE_LAT has one.
 
 python -I -B tests/test_event_handoff.py [--cxx <C++ compiler>]
 """
@@ -280,7 +281,9 @@ RUNS = (("0", "basic"), ("0", "busy"), ("1", "basic"), ("1", "busy"), ("1", "lat
 CONTROLS = (("signaled_at = h->grant[g].ns;", "signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);",
              "every hand-off timed by the event's last signal passes", "lat"),
             ("h->grant[h->grants].ns = now;", "h->grant[h->grants].ns = h->grants ? h->grant[0].ns : now;",
-             "every hand-off timed by the first signal passes", "lat"))
+             "every hand-off timed by the first signal passes", "lat"),
+            ("            now = hos_now_ns();", "            now = sig ? sig : hos_now_ns();",
+             "a hand-off's time taken before e->lk with HOS_WAKE_LAT passes", "crossing_lat"))
 
 
 def main():

@@ -412,7 +412,7 @@ const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    
                                            "recordings", "sim_turf_settings", "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "Controller speaker",  "FPS counter details",
-                                              "Simulated turf", "Controls"};
+                                              "Play recording", "Simulated turf", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
 // when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)

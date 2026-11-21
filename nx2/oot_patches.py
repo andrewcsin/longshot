@@ -407,9 +407,10 @@ def patch_zstd_frames(source):
                                                                   '#include "a64.h"\nextern int hos_zstd_frames(Ctx *c);\n', 1)
 
 
-# Small float routines of the physics and actor loops that host/hos_math.c answers natively, bit for bit (HOS_MATH, off by
-# default; after Hookshot's native engine, from the HeyListen fork): a box under a body's oriented box (0x81a040bc, also reached
-# through Havok's shape table), a centre / half-extents box under a 3x4 matrix (0x80ba6d80), a convex vertex set's box
+# Small float routines of the physics and actor loops that host/hos_math.c answers natively, bit for bit (HOS_MATH, on by
+# default, =0 runs them lifted; after Hookshot's native engine, from the HeyListen fork): a box under a body's oriented box
+# (0x81a040bc, also reached through Havok's shape table), a centre / half-extents box under a 3x4 matrix (0x80ba6d80), a
+# convex vertex set's box
 # (0x81746440), a model's bounding sphere (0x800a8400) and the per-body box update of the solver's last substep (0x817d9d80).
 # Each gets a gate first in its lifted function: hos_math_on_<addr> is 1 until the first call has read the switches, then 0
 # unless the unit is on (one load and an untaken branch when off); hos_math_<addr>(c) returns 1 when it answered.

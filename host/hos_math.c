@@ -27,8 +27,9 @@
    other flags (IOC, UFC, OFC, IDC) only the lifted function can raise, from lanes or conversions whose results it does not
    use or saturates; sticky, so the two differ only in which call raises one first.
 
-     HOS_MATH=1          every unit native (default off: not yet measured in the game on Longshot)
-     HOS_MATH_UNITS=affine,sphere   only these units (with HOS_MATH=1, or with the check); "all": every unit
+     HOS_MATH unset / 1  every unit native (on by default)
+     HOS_MATH=0          every call runs as lifted, as on main (also false, off, no)
+     HOS_MATH_UNITS=affine,sphere   only these units (with HOS_MATH on, or with the check); "all": every unit
      HOS_MATH_CHECK=1    the differential check on every unit (or those of HOS_MATH_UNITS): each call computes the native answer
                          into scratch, then runs the lifted function for real and compares what it wrote. The game gets the
                          lifted results. Counts and the first mismatches, with their inputs and both outputs, go to the log
@@ -302,7 +303,7 @@ static void start(void) {
         int zero = 0;
         if (s == 0 && __atomic_compare_exchange_n(&started, &zero, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
     }
-    mode = env_on("HOS_MATH");
+    mode = env_on_or("HOS_MATH", 1);
     check = env_on("HOS_MATH_CHECK");
     log_on = check || env_on("HOS_MATH_LOG");
     const char *e = getenv("HOS_MATH_UNITS");
@@ -323,8 +324,9 @@ static void start(void) {
     }
     if (any || mode || check) {
         if (!supported) snprintf(line + n, sizeof line - n, " (not the build the addresses are of: %s)", hos_main_build_id);
-        else snprintf(line + n, sizeof line - n, " (HOS_MATH=%d%s%s%s)", mode, check ? ", HOS_MATH_CHECK" : "",
-                      chosen[0] ? ", units " : "", chosen);
+        else snprintf(line + n, sizeof line - n, " (HOS_MATH%s%s%s%s)",
+                      !getenv("HOS_MATH") ? ", on by default; =0 runs them lifted" : mode ? "=1" : "=0",
+                      check ? ", HOS_MATH_CHECK" : "", chosen[0] ? ", units " : "", chosen);
         hos_log("%s", line);
     }
     if (log_on && any) atexit(report_at_exit);

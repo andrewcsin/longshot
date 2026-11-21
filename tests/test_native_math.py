@@ -7,8 +7,8 @@ guest memory (no game data):
   midpoint case where rounding twice is wrong (given up) and a midpoint reached exactly (answered); Arm's FMIN / FMAX
   truth table (signed zeros, NaNs quieted, the first operand's first); the outward rounding steps; every kernel gives up,
   writing nothing, on a NaN, an infinity or a subnormal input;
-- the gates: with HOS_MATH unset each answers nothing, writes nothing and leaves its switch 0 after the first call (so the
-  lifted code's gate is one load and a branch from then on); with HOS_MATH=1 each unit reads its function's arguments where
+- the gates: with HOS_MATH=0 (or off) each answers nothing, writes nothing and leaves its switch 0 after the first call (so the
+  lifted code's gate is one load and a branch from then on); with HOS_MATH unset (on by default) or 1 each unit reads its function's arguments where
   the function has them (x0..x5, SP; the relative vertex array, the model's descriptor single and several, the global bias
   object, the body's thread streams) and writes what the kernel computes, every byte it changes marked for the GPU mirror
   (A64_MARK, with the lifted store's watched-page filter), FPSR and the registers left as they were; an FPCR with any bit but FZ (the host's inhibit bit too), FPSR.IXC
@@ -1186,14 +1186,16 @@ BROKEN_MID = ("hos_math_kernels.c", "!= 0.0) hm_fail(g, HOS_MATH_WHY_FMA_MIDPOIN
 BROKEN_MARK = ("hos_math.c", "    A64_MARK(out, 32);\n", "")
 BROKEN_CHECK = ("hos_math.c", "        compare(u, c, out, mine);\n        return 1;", "        compare(u, c, out, mine);\n"
                 "        memcpy(GP(out), mine, 32);\n        return 1;")
-RUNS = (("kernels", {}), ("off", {}), ("on", {"HOS_MATH": "1"}), ("units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "sphere"}),
+RUNS = (("kernels", {}), ("off", {"HOS_MATH": "0"}), ("off", {"HOS_MATH": "off"}), ("on", {}), ("on", {"HOS_MATH": "1"}),
+        ("units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "sphere"}),
         ("check", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "affine"}), ("build", {"HOS_MATH": "1"}))
 # relxf (0x817036a0)
 BROKEN_RELXF_SUM = ("hos_math_kernels.c", "r.row[row][k] = hm_add32(&g, p2, hm_add32(&g, p0, p1));",
                     "r.row[row][k] = hm_add32(&g, hm_add32(&g, p2, p0), p1);")
 BROKEN_RELXF_ZERO = ("hos_math.c", "zero_at < c->x[i] + 76) return 0;", "zero_at < c->x[i] + 76) (void)0;")
 BROKEN_RELXF_MARK = ("hos_math.c", "    A64_MARK(out, len);\n", "")
-RUNS += (("relxf-kernel", {}), ("relxf-on", {"HOS_MATH": "1"}), ("relxf-off", {}),
+RUNS += (("relxf-kernel", {}), ("relxf-on", {}), ("relxf-on", {"HOS_MATH": "1"}), ("relxf-off", {"HOS_MATH": "0"}),
+         ("relxf-off", {"HOS_MATH": "off"}),
          ("relxf-units", {"HOS_MATH": "1", "HOS_MATH_UNITS": "relxf"}),
          ("relxf-check", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "relxf"}))
 BROKEN = (("relxf: the rows' sum in another order", BROKEN_RELXF_SUM, "relxf-kernel", {}),
@@ -1203,7 +1205,7 @@ BROKEN = (("relxf: the rows' sum in another order", BROKEN_RELXF_SUM, "relxf-ker
 BROKEN_SUPPORT_TIE = ("hos_math_kernels.c", "best[0] >= best[1] ? idx[0] : idx[1]", "best[0] > best[1] ? idx[0] : idx[1]")
 BROKEN_SUPPORT_START = ("hos_math_kernels.c", "start = jump == 88 ? 4 : 3;", "start = 3;")
 BROKEN_SUPPORT_MARK = ("hos_math.c", "    A64_MARK(out, 16);\n", "")
-RUNS += (("support", {"HOS_MATH": "1"}), ("check-support", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "support"}))
+RUNS += (("support", {}), ("support", {"HOS_MATH": "1"}), ("check-support", {"HOS_MATH_CHECK": "1", "HOS_MATH_UNITS": "support"}))
 BROKEN += (("support: a tie of lanes 0 and 1 taken by lane 1", BROKEN_SUPPORT_TIE, "support", {"HOS_MATH": "1"}),
            ("support: the rounds start at the fourth vertex for a count of 0 mod 4", BROKEN_SUPPORT_START, "support",
             {"HOS_MATH": "1"}),
@@ -1289,7 +1291,7 @@ def main():
             fails, last = run(exe, what, env)
             if fails:
                 raise SystemExit("FAIL (%s):\n  %s" % (what, "\n  ".join(fails[:20])))
-            print("PASS: %s (%s)" % (what, last))
+            print("PASS: %s%s (%s)" % (what, "".join(" %s=%s" % kv for kv in env.items()), last))
         for name, fault, what, env in (("the midpoint rule taken out", BROKEN_MID, "kernels", {}),
                                        ("the marks taken out", BROKEN_MARK, "on", {"HOS_MATH": "1"}),
                                        ("the check gives the game the native bytes", BROKEN_CHECK, "check",

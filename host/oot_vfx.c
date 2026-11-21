@@ -61,35 +61,49 @@
 
 enum { VFX_MODE_OFF, VFX_MODE_ON, VFX_MODE_CHECK };
 
-static int vfx_mode(void) {
-    static int mode = -1;
-    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
-    if (m < 0) {
-        const char *v = getenv("HOS_NATIVE_VFX");
-        int unset = -1;
-        m = !env_on("HOS_NATIVE_VFX") ? VFX_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? VFX_MODE_CHECK : VFX_MODE_ON;
-        if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("vfx: the particle routines f_81281850, f_81260600, f_812eed00, f_812ef8c0, f_8127a980, f_8128b800 and f_8125f0e0 on the host%s "
-                    "(HOS_NATIVE_VFX)", m == VFX_MODE_CHECK ? ", each call checked against the lifted code" : "");
-    }
+static int vfx_mode_now = -1;
+
+static __attribute__((noinline)) int vfx_mode_first(void) {
+    const char *v = getenv("HOS_NATIVE_VFX");
+    int unset = -1;
+    const int m = !env_on("HOS_NATIVE_VFX") ? VFX_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? VFX_MODE_CHECK : VFX_MODE_ON;
+    if (__atomic_compare_exchange_n(&vfx_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
+        hos_log("vfx: the particle routines f_81281850, f_81260600, f_812eed00, f_812ef8c0, f_8127a980, f_8128b800 and f_8125f0e0 on the host%s "
+                "(HOS_NATIVE_VFX)", m == VFX_MODE_CHECK ? ", each call checked against the lifted code" : "");
     return m;
+}
+
+static inline int vfx_mode(void) {
+    const int m = __atomic_load_n(&vfx_mode_now, __ATOMIC_RELAXED);
+    return m >= 0 ? m : vfx_mode_first();
 }
 
 static void *vfx_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
 
-/* the counts: VFX_OK = taken, the kernels' reasons, and a difference found in check mode */
+/* the counts: VFX_OK = taken, the kernels' reasons, and a difference found in check mode.
+   Each thread keeps its own counts and adds them to the shared ones every VFX_FLUSH_EVERY calls (a shared add on
+   every call, across the worker threads, took about a tenth of the hooked routines' time), and at once for a
+   difference; the line is logged when the shared total passes a multiple of VFX_LOG_EVERY. A thread's last few calls
+   may stay uncounted: the counts are a report, never a decision. */
 #define VFX_LOG_EVERY 65536
+#define VFX_FLUSH_EVERY 4096
 enum { VFX_DIFF = VFX_NREASONS, VFX_NCOUNTS };
 static const char *const vfx_why_name[VFX_NCOUNTS] = {"taken", "no FMA", "memory", "overlap", "constants", "values",
                                                        "powf", "FPCR/FPSR", "DIFFERENT"};
-typedef struct VfxStats { const char *name; long counts[VFX_NCOUNTS], calls; } VfxStats;
-static VfxStats st_grav = {.name = "f_81281850"}, st_draw = {.name = "f_81260600"}, st_rows = {.name = "f_8125f0e0 block"},
-                st_emit = {.name = "f_8125f0e0"};
+enum { VS_GRAV, VS_DRAW, VS_ROWS, VS_EMIT, VS_CREATE, VS_ENTRIES, VS_VEL, VS_EMISSION, VS_EMISSION_BLOCK, VS_N };
+typedef struct VfxStats { const char *name; int id; long counts[VFX_NCOUNTS], calls; } VfxStats;
+static VfxStats st_grav = {.name = "f_81281850", .id = VS_GRAV}, st_draw = {.name = "f_81260600", .id = VS_DRAW},
+                st_rows = {.name = "f_8125f0e0 block", .id = VS_ROWS}, st_emit = {.name = "f_8125f0e0", .id = VS_EMIT};
+static _Thread_local struct { long counts[VFX_NCOUNTS], calls; } vfx_mine[VS_N];
 
-static void vfx_count(VfxStats *s, int why) {
-    __atomic_fetch_add(&s->counts[why], 1, __ATOMIC_RELAXED);
-    const long calls = __atomic_add_fetch(&s->calls, 1, __ATOMIC_RELAXED);
-    if ((calls & (VFX_LOG_EVERY - 1)) == 0) {
+static __attribute__((noinline)) void vfx_flush(VfxStats *s) {
+    long *const m = vfx_mine[s->id].counts;
+    const long n = vfx_mine[s->id].calls;
+    for (int i = 0; i < VFX_NCOUNTS; i++)
+        if (m[i]) __atomic_fetch_add(&s->counts[i], m[i], __ATOMIC_RELAXED), m[i] = 0;
+    vfx_mine[s->id].calls = 0;
+    const long calls = __atomic_add_fetch(&s->calls, n, __ATOMIC_RELAXED);
+    if (calls / VFX_LOG_EVERY != (calls - n) / VFX_LOG_EVERY) {
         char line[512];
         int at = snprintf(line, sizeof line, "vfx: %s %ld calls: taken %ld; lifted for", s->name, calls,
                           __atomic_load_n(&s->counts[VFX_OK], __ATOMIC_RELAXED));
@@ -99,6 +113,13 @@ static void vfx_count(VfxStats *s, int why) {
         hos_log("%s", line);
     }
 }
+
+static inline void vfx_count_n(VfxStats *s, int why, long n) {
+    vfx_mine[s->id].counts[why] += n;
+    if ((vfx_mine[s->id].calls += n) >= VFX_FLUSH_EVERY || why == VFX_DIFF) vfx_flush(s);
+}
+
+static inline void vfx_count(VfxStats *s, int why) { vfx_count_n(s, why, 1); }
 
 static _Thread_local int vfx_inside;   /* (check mode: the lifted routine called from here skips the hooks) */
 
@@ -363,7 +384,7 @@ int hos_vfx_81260600(Ctx *c, A64Fn lifted) {
 /* ==== f_812eed00: the effect resources' u16 placement arrays (host/vfx_create.c) ====================================== */
 int vfx_create_812eed00(Ctx *c);
 int vfx_create_expect(uint64_t x2, uint16_t *out, uint32_t cap);
-static VfxStats st_create = {.name = "f_812eed00"};
+static VfxStats st_create = {.name = "f_812eed00", .id = VS_CREATE};
 
 int hos_vfx_812eed00(Ctx *c, A64Fn lifted) {
     VfxStats *const s = &st_create;
@@ -392,7 +413,7 @@ int hos_vfx_812eed00(Ctx *c, A64Fn lifted) {
 /* ==== f_812ef8c0: the effect resources' entry arrays (host/vfx_create.c) ============================================== */
 int vfx_create_812ef8c0(Ctx *c);
 int vfx_create_ef8c0_expect(uint64_t x2, uint8_t *out, uint32_t cap);
-static VfxStats st_entries = {.name = "f_812ef8c0"};
+static VfxStats st_entries = {.name = "f_812ef8c0", .id = VS_ENTRIES};
 
 int hos_vfx_812ef8c0(Ctx *c, A64Fn lifted) {
     VfxStats *const s = &st_entries;
@@ -424,7 +445,7 @@ int hos_vfx_812ef8c0(Ctx *c, A64Fn lifted) {
 }
 
 /* ==== f_8127a980, the initial-velocity module's emit callback (host/vfx_velocity.c) ================================== */
-static VfxStats st_vel = {.name = "f_8127a980"};
+static VfxStats st_vel = {.name = "f_8127a980", .id = VS_VEL};
 
 /* check mode: what the routine writes (its frame, the generator's state, the output through the binding and, for the
    attribute stream, its dirty range: host/vfx_velocity.c's writes) kept aside, the host's routine run, its bytes and
@@ -495,7 +516,8 @@ int hos_vfx_8127a980(Ctx *c, A64Fn lifted) {
 }
 
 /* ==== f_8128b800, an emitter's emission step (host/vfx_emission.c) ================================================== */
-static VfxStats st_emission = {.name = "f_8128b800"}, st_emission_block = {.name = "f_8128b800 block"};
+static VfxStats st_emission = {.name = "f_8128b800", .id = VS_EMISSION},
+                st_emission_block = {.name = "f_8128b800 block", .id = VS_EMISSION_BLOCK};
 
 int hos_vfx_8128b800(Ctx *c, A64Fn lifted, A64Fn block) {
     (void)lifted;
@@ -505,12 +527,12 @@ int hos_vfx_8128b800(Ctx *c, A64Fn lifted, A64Fn block) {
     memset(&e, 0, sizeof e);
     e.check = mode == VFX_MODE_CHECK;
     if (!vfx_emission_8128b800(c, block, &e)) return vfx_count(&st_emission, VFX_RANGE), 0;
-    for (long i = 0; i < e.block_native + e.block_same; i++) vfx_count(&st_emission_block, VFX_OK);
+    if (e.block_native + e.block_same) vfx_count_n(&st_emission_block, VFX_OK, e.block_native + e.block_same);
     for (int w = 0; w < VFX_NREASONS; w++)
-        for (long i = 0; i < e.block_why[w]; i++) vfx_count(&st_emission_block, w == VFX_OK ? VFX_FPX : w);
+        if (e.block_why[w]) vfx_count_n(&st_emission_block, w == VFX_OK ? VFX_FPX : w, e.block_why[w]);
     if (e.block_diff) {
         hos_log("vfx: %s DIFFERENT from the lifted code (the rotation block's struct)", st_emission_block.name);
-        for (long i = 0; i < e.block_diff; i++) vfx_count(&st_emission_block, VFX_DIFF);
+        vfx_count_n(&st_emission_block, VFX_DIFF, e.block_diff);
     }
     vfx_count(&st_emission, VFX_OK);
     return 1;
@@ -525,14 +547,13 @@ int hos_vfx_8125f0e0(Ctx *c, A64Fn lifted, A64Fn rows) {
     memset(&e, 0, sizeof e);
     e.check = mode == VFX_MODE_CHECK;
     if (!vfx_emitter_8125f0e0(c, rows, &e)) return vfx_count(&st_emit, VFX_RANGE), 0;
-    for (long i = 0; i < e.rows_native; i++) vfx_count(&st_rows, VFX_OK);
+    if (e.rows_native + e.rows_same) vfx_count_n(&st_rows, VFX_OK, e.rows_native + e.rows_same);
     for (int w = 0; w < VFX_NREASONS; w++)
-        for (long i = 0; i < e.rows_why[w]; i++) vfx_count(&st_rows, w == VFX_OK ? VFX_FPX : w);
-    for (long i = 0; i < e.rows_same; i++) vfx_count(&st_rows, VFX_OK);
+        if (e.rows_why[w]) vfx_count_n(&st_rows, w == VFX_OK ? VFX_FPX : w, e.rows_why[w]);
     if (e.rows_diff) {
         hos_log("vfx: %s DIFFERENT from the lifted code: the rows at x20+0xa80 / +0xb00 byte %#x (host %02x, lifted %02x)",
                 st_rows.name, e.diff_at, e.diff_mine, e.diff_game);
-        for (long i = 0; i < e.rows_diff; i++) vfx_count(&st_rows, VFX_DIFF);
+        vfx_count_n(&st_rows, VFX_DIFF, e.rows_diff);
     }
     vfx_count(&st_emit, VFX_OK);
     return 1;

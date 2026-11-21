@@ -253,6 +253,8 @@ SWITCH_CASES = ([(None, "NVIDIA_PROPRIETARY", 0x2684, 0, 1)] +
                  (None, INTEL_WIN, LNL, LNL_MEASURED - 1, 0), (None, INTEL_WIN, MTL, LNL_MEASURED, 0),
                  (None, INTEL_WIN, PTL, LNL_MEASURED, 0), (None, "INTEL_OPEN_SOURCE_MESA", LNL, LNL_MEASURED, 0),
                  ("0", INTEL_WIN, LNL, LNL_MEASURED, 0)] +
+                [(None, "AMD_PROPRIETARY", 0x1114, 0x8001a0, 1), (None, "AMD_PROPRIETARY", 0x1114, 0x80019f, 0),
+                 (None, "AMD_PROPRIETARY", 0x7550, 0x8001a0, 0), ("0", "AMD_PROPRIETARY", 0x1114, 0x8001a0, 0)] +
                 [(None, d, MTL, MEASURED, 0) for d in DRIVERS if d not in ("NVIDIA_PROPRIETARY", INTEL_WIN)] +
                 [(v, d, 0, 0, 1) for v in ("1", "on", "yes", "true", "2") for d in ("MESA_RADV", "NVIDIA_PROPRIETARY")] +
                 [(v, "AMD_PROPRIETARY", 0, 0, 1) for v in ("1", "on")] + [("1", "INTEL_OPEN_SOURCE_MESA", MTL, 0, 1)] +

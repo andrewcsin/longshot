@@ -63,6 +63,7 @@ static uint32_t movie_cams, movie_gyros;   /* (the camera's updates and the moti
 static uint32_t movie_cams_before;         /* (the camera's updates before the start: what a start shares with another) */
 static FILE *movie_file;
 static MovieRun movie_run;
+static MovieAt movie_cam_at, movie_gyro_at, movie_link_at;   /* (each hook's calls within the frame: the points' i) */
 static MovieCamRec movie_cam_rec_state;
 static MovieGyroRec movie_gyro_rec_state;
 static float movie_last_pos[3];
@@ -97,6 +98,14 @@ static char movie_rec_path[1024];
 
 static int movie_on(void) {   /* (started and not over: under movie_lock) */
     return movie_mode > MOVIE_OFF && movie_started && !movie_over;
+}
+
+/* (under movie_lock, started) The frame a hook runs in, by the game clock as the pads' frames are (else the pads' frame):
+   from the camera's, the motion's and Link's own threads, so not the frame the last controller read began */
+static uint32_t movie_hook_frame(void) {
+    if (!movie_by_clock) return movie_frame;
+    const double d = movie_clock() - movie_clock0;
+    return d > 0 ? (uint32_t)(d + 0.5) : 0;
 }
 
 static void movie_write(const char *line, int n) {
@@ -383,17 +392,17 @@ int hos_input_movie_gyro(MovieMotion *h, int max, int live) {
         ReleaseSRWLockExclusive(&movie_lock);
         return live;
     }
-    const uint32_t c = movie_gyros++;
-    if (movie_mode == MOVIE_PLAY) live = movie_tape_gyro(&movie_tape, c, h, max);
+    const uint32_t c = movie_gyros++, fr = movie_hook_frame(), at = movie_at_step(&movie_gyro_at, fr);
+    if (movie_mode == MOVIE_PLAY) live = movie_tape_gyro(&movie_tape, fr, at, h, max);
     if (movie_rec && live > 0) {
         int from;
         const int k = movie_gyro_new(&movie_gyro_rec_state, h, live, &from);
         char line[640];
         for (int i = from; i > from - k; i--) {   /* (the new ones, oldest first) */
-            movie_write(line, movie_motion_line(line, sizeof line, movie_frame, &h[i]));
+            movie_write(line, movie_motion_line(line, sizeof line, fr, &h[i]));
             movie_gyro_rec_state.written++;
         }
-        MovieGyro g = {c, movie_frame, (uint32_t)live, movie_gyro_rec_state.written, h[0].n};
+        MovieGyro g = {c, fr, (uint32_t)live, movie_gyro_rec_state.written, h[0].n, at};
         movie_write(line, movie_gyro_line(line, sizeof line, &g));
     }
     ReleaseSRWLockExclusive(&movie_lock);
@@ -415,26 +424,27 @@ int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
         ReleaseSRWLockExclusive(&movie_lock);
         return -1;
     }
-    const uint32_t m = movie_cams++;
+    const uint32_t m = movie_cams++, fr = movie_hook_frame(), at = movie_at_step(&movie_cam_at, fr);
     int r = 0;
-    const MovieView v = movie_view_of(m, movie_frame, block, inputs);
+    MovieView v = movie_view_of(m, fr, block, inputs);
+    v.i = at;
     if (movie_mode == MOVIE_PLAY) {
-        movie_tape_cam(&movie_tape, m, c);
+        movie_tape_cam(&movie_tape, fr, at, c);
         r = 1;
         c->n = m;
-        const MovieView *w = movie_tape_view(&movie_tape, m);
+        const MovieView *w = movie_tape_view(&movie_tape, fr, at);
         if (w) {
             movie_view_checked++;
             if (!movie_view_inputs_same(w, inputs)) {   /* (what the camera eases to is made from: apart before the camera is) */
                 if (!movie_input_drifts)
-                    hos_log("input: playback's camera inputs left the recording at its update %u (frame %u)", m, movie_frame);
+                    hos_log("input: playback's camera inputs left the recording at its update %u (frame %u)", m, fr);
                 movie_input_drifts++;
                 if (movie_snap) memcpy(inputs, w->in, sizeof w->in), movie_snaps_input++;
             }
             if (!movie_view_same(w, block)) {
                 if (!movie_view_drifts)
                     hos_log("input: playback's camera left the recording at its update %u (frame %u): yaw %.9g pitch %.9g, the "
-                            "recording's %.9g %.9g", m, movie_frame, (double)v.yaw, (double)v.pitch, (double)w->yaw,
+                            "recording's %.9g %.9g", m, fr, (double)v.yaw, (double)v.pitch, (double)w->yaw,
                             (double)w->pitch);
                 movie_view_drifts++;
                 if (movie_snap) {   /* (put back: the block, or the yaw and pitch of an older recording) */
@@ -454,7 +464,7 @@ int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
         movie_write(line, movie_view_line(line, sizeof line, &v));
         movie_last_view = v, movie_have_view = 1;
     }
-    c->f = movie_frame;
+    c->f = fr, c->i = at;
     ReleaseSRWLockExclusive(&movie_lock);
     return r;
 }
@@ -479,7 +489,7 @@ void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char
     if (movie_on()) {
         MovieMenu m;
         memset(&m, 0, sizeof m);
-        m.f = movie_frame, m.kind = (uint8_t)kind, m.screen = screen, m.button = button;
+        m.f = movie_hook_frame(), m.kind = (uint8_t)kind, m.screen = screen, m.button = button;
         if (key) snprintf(m.key, sizeof m.key, "%s", key);
         char line[256];
         movie_write(line, movie_menu_line(line, sizeof line, &m));
@@ -492,7 +502,7 @@ void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char
 int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
     if (!hos_input_movie_playing()) return 0;
     AcquireSRWLockExclusive(&movie_lock);
-    const MovieMenu *m = movie_on() ? movie_tape_menu(&movie_tape, movie_frame, screen, &movie_menu_missed) : NULL;
+    const MovieMenu *m = movie_on() ? movie_tape_menu(&movie_tape, movie_hook_frame(), screen, &movie_menu_missed) : NULL;
     if (m) *out = *m;
     ReleaseSRWLockExclusive(&movie_lock);
     return m != NULL;
@@ -521,14 +531,15 @@ int hos_input_movie_link(const float pos[3], float to[3]) {
         ReleaseSRWLockExclusive(&movie_lock);
         return 0;
     }
+    const uint32_t fr = movie_hook_frame(), at = movie_at_step(&movie_link_at, fr);
     if (movie_rec && (!movie_have_pos || memcmp(pos, movie_last_pos, sizeof movie_last_pos))) {
         char line[160];
-        movie_write(line, movie_mark_line(line, sizeof line, movie_frame, k, pos));
+        movie_write(line, movie_mark_line(line, sizeof line, fr, at, k, pos));
         memcpy(movie_last_pos, pos, sizeof movie_last_pos);
         movie_have_pos = 1;
     }
     if (movie_mode == MOVIE_PLAY) {
-        const MovieMark *m = movie_tape_mark(&movie_tape, k);
+        const MovieMark *m = movie_tape_mark(&movie_tape, fr, at);
         if (m) {
             movie_checked++;
             if (memcmp(pos, m->pos, sizeof m->pos)) {
@@ -541,7 +552,7 @@ int hos_input_movie_link(const float pos[3], float to[3]) {
                 }
                 if (!movie_drifts) {
                     hos_log("input: playback left the recording at Link's update %u (frame %u): at %.9g %.9g %.9g, the recording "
-                            "%.9g %.9g %.9g (%.4f m apart)", k, movie_frame, (double)pos[0], (double)pos[1], (double)pos[2],
+                            "%.9g %.9g %.9g (%.4f m apart)", k, fr, (double)pos[0], (double)pos[1], (double)pos[2],
                             (double)m->pos[0], (double)m->pos[1], (double)m->pos[2], (double)sqrtf(dx * dx + dy * dy + dz * dz));
                 }
                 movie_drifts++;

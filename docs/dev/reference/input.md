@@ -103,7 +103,9 @@ HOS_INPUT_PLAY=run.jsonl   HOS_REALTIME_STEP=0 HOS_FIXED_TIME=1767225600 ./longs
   `HOS_INPUT_FROM=boot` starts at the game's first read instead (two runs of one nightly took 768 and 551 frames to load).
 - **Fingerprints.** After each of Link's updates the recording notes his position when it moved (`mark`), and at each
   camera update its state block (`view`: 14 words from `+0x178`) and inputs (`in`: 13 words from `+0x45c` of the object
-  at `0x84c9ede0`). A replay holds each update to them exactly, logs the first that differs, and ends with `input:
+  at `0x84c9ede0`). A replay holds each update to them exactly, by its frame and its call within the frame (`i`), so
+  one more or one fewer camera update, motion read or Link update in a frame (the jobs' race) leaves the frames after it
+  alone. It logs the first that differs, and ends with `input:
   playback over at frame N of N: ...`. `HOS_INPUT_RECORD` beside `HOS_INPUT_PLAY` records the replay's own fingerprints,
   to another file: one that is the file played (its name, another spelling of it or a link to it) is refused, so the
   recording is kept, and the replay goes on unrecorded.

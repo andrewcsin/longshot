@@ -15,8 +15,10 @@
    every line, by the game clock (+1 a frame at the Per frame step). The game reads controller No.1 twice in most frames,
    from its jobs, so a frame has one pad: a replay gives every read of frame f the recording's pad of frame f, whatever
    count of reads a frame of its own has (each frame's reads are written down, `frames` lines, and a different count is
-   counted). The camera's updates (`n` of a cam or view line), the motion reads (`c`) and Link's updates (`n` of a mark)
-   are counted as they come.
+   counted). The camera's updates, the motion reads and Link's updates are held to the recording by their frame and `i`,
+   their call within it (0 the frame's first): one more or one fewer of them in a frame of a replay (the jobs' race
+   again) leaves the frames after it where they were, where a count from the start shifted every one after it. Their
+   counts from the start (`n` of a cam, view or mark line, `c` of a gyro line) are written too, for people and the log.
 
    The file is ls-input-recording/1, the format of mooki's ls-workbench (play/pilot/inputlog.py): JSON lines, the first a
    header ({"format":"ls-input-recording/1","fps":60,...}), then one object a line with its `f` and `cmd`. The game writes
@@ -25,13 +27,14 @@
          the word (NpadButton bits, as the game reads them) and the sticks (-32767..32767) for N frames from frame F;
          `buttons` is only for people (playback reads `bits`). With the flight or free camera cheat on, also "fl" and "fc"
          (the cheats' packed axes, hex) and "fh" (the free camera's height)
-     {"f":F,"cmd":"cam","n":M,"native":1,"free":1,"held":0,"dyaw":Y,"dpitch":P}
-         the native mouse camera at the camera's M-th update: whether it was on, whether the game left the camera free,
-         whether a stick turned it (its angles then the mouse's new start), and the degrees the mouse turned it by (only
-         when it did). Written when one of the three changed or the mouse moved; a replay takes the last line at or
-         before its own M, and the turn only at that M
-     {"f":F,"cmd":"gyro","c":C,"live":L,"top":T,"upto":U}
-         the C-th motion read: L live readings, the newest numbered T (then T-1, ...), among the first U motion lines
+     {"f":F,"cmd":"cam","n":M,"i":I,"native":1,"free":1,"held":0,"dyaw":Y,"dpitch":P}
+         the native mouse camera at the camera's M-th update, its I-th in frame F: whether it was on, whether the game
+         left the camera free, whether a stick turned it (its angles then the mouse's new start), and the degrees the mouse
+         turned it by (only when it did). Written when one of the three changed or the mouse moved; a replay takes the last
+         line at or before its own (F, I), and the turn only at that (F, I)
+     {"f":F,"cmd":"gyro","c":C,"i":I,"live":L,"top":T,"upto":U}
+         the C-th motion read, the I-th of frame F: L live readings, the newest numbered T (then T-1, ...), among the
+         first U motion lines
      {"f":F,"cmd":"motion","n":N,"dt":D,"v":[18 floats]}
          one motion reading (as host/hos_motion.h's HosMotionSample: acceleration, rates, rotation, direction), once
      {"f":F,"cmd":"focus","screen":"0x...","button":"0x..."}, {"f":F,"cmd":"itemkey","screen":"0x...","key":"..."}
@@ -39,8 +42,9 @@
          in frame F (a focus only to one of that screen's buttons then, an item only one of Key Items')
      {"f":F,"cmd":"frames","count":C,"reads":R,"read":N}
          C game frames from frame F, each of R controller reads, the first of them read N since the start
-     {"f":F,"cmd":"view","n":M,"yaw":Y,"pitch":P,"w":"<hex>"}
-         the player camera as its M-th update began (written when it changed): its state block, the 14 words from +0x178
+     {"f":F,"cmd":"view","n":M,"i":I,"yaw":Y,"pitch":P,"w":"<hex>"}
+         the player camera as its M-th update (the I-th of frame F) began, written when it changed: its state block, the
+         14 words from +0x178
          (the pitch limits, the pitch it eases to at +0x188, the pitch at +0x18c, the yaw at +0x1a4; host/mouse_native.c
          names them) as hex, and the yaw and pitch in degrees for people: the second fingerprint, the camera's, held to
          exactly as the marks are, and what HOS_INPUT_SNAP puts back. "in" (when the object is there): the camera's
@@ -48,9 +52,9 @@
          to from (f_80644c80 reads +0x45c..+0x464 and +0x484..+0x48c; the renderer's sun shadow fits a box at
          +0x478..+0x48c of an object like it each frame, rendering.md): told apart from the camera's own state, and put
          back before the camera reads them
-     {"f":F,"cmd":"mark","n":K,"pos":[x,y,z]}
-         Link's position after his K-th update since the start (written when it moved), in frame F: the run's
-         fingerprint; a replay compares its own K-th update with the last mark at or before K, exactly
+     {"f":F,"cmd":"mark","n":K,"i":I,"pos":[x,y,z]}
+         Link's position after his K-th update since the start, the I-th of frame F (written when he moved): the run's
+         fingerprint; a replay compares its own update (F, I) with the last mark at or before it, exactly
      {"f":F,"cmd":"note","text":"..."}
          something the recording does not hold
    Floats are written with %.9g: read back, the value is the same float; a NaN or an infinity (or a number past a float's
@@ -66,6 +70,24 @@
 #define MOVIE_FORMAT "ls-input-recording/1"
 #define MOVIE_RUN_MAX 600u   /* (a run is written at least every 600 frames: a crash loses 10 s at most) */
 #define MOVIE_MOTION_FLOATS 18
+#define MOVIE_CALLS_MAX 1000   /* (a hook's calls in one frame, at most: `i` past it refuses the line) */
+
+/* (a point of the run: frame f, the hook's call i within it; in the order they come) */
+static inline uint64_t movie_key(uint32_t f, uint32_t i) {
+    return (uint64_t)f << 32 | i;
+}
+
+/* (a hook's calls counted within their frame: i 0 at each new frame) */
+typedef struct {
+    uint32_t f, i;
+    int have;
+} MovieAt;
+
+static inline uint32_t movie_at_step(MovieAt *a, uint32_t f) {
+    if (a->have && a->f == f) return ++a->i;
+    a->f = f, a->i = 0, a->have = 1;
+    return 0;
+}
 
 typedef struct {
     uint64_t bits;
@@ -109,9 +131,9 @@ static inline int movie_pad_line(char *out, size_t cap, uint32_t f, uint32_t fra
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
-static inline int movie_mark_line(char *out, size_t cap, uint32_t f, uint32_t k, const float pos[3]) {
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"mark\",\"n\":%u,\"pos\":[%.9g,%.9g,%.9g]}\n", f, k, (double)pos[0],
-                           (double)pos[1], (double)pos[2]);
+static inline int movie_mark_line(char *out, size_t cap, uint32_t f, uint32_t i, uint32_t k, const float pos[3]) {
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"mark\",\"n\":%u,\"i\":%u,\"pos\":[%.9g,%.9g,%.9g]}\n", f, k, i,
+                           (double)pos[0], (double)pos[1], (double)pos[2]);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -186,6 +208,7 @@ typedef struct {
     uint32_t n, f;
     uint8_t native, free, held, moved;
     float dyaw, dpitch;   /* (subtracted from the yaw, added to the pitch, as hos_mouse_camera does) */
+    uint32_t i;           /* (the camera's update within frame f) */
 } MovieCam;
 
 typedef struct {
@@ -200,8 +223,8 @@ static inline int movie_cam_rec(MovieCamRec *r, const MovieCam *c, char *out, si
     r->last = *c, r->have = 1;
     char turn[64] = "";
     if (c->moved) snprintf(turn, sizeof turn, ",\"dyaw\":%.9g,\"dpitch\":%.9g", (double)c->dyaw, (double)c->dpitch);
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"cam\",\"n\":%u,\"native\":%d,\"free\":%d,\"held\":%d%s}\n", c->f, c->n,
-                           c->native, c->free, c->held, turn);
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"cam\",\"n\":%u,\"i\":%u,\"native\":%d,\"free\":%d,\"held\":%d%s}\n",
+                           c->f, c->n, c->i, c->native, c->free, c->held, turn);
     *len = n > 0 && (size_t)n < cap ? n : 0;
     return 1;
 }
@@ -215,7 +238,7 @@ static inline int movie_cam_rec(MovieCamRec *r, const MovieCam *c, char *out, si
 #define MOVIE_VIEW_IN_WORDS 13
 
 typedef struct {
-    uint32_t n, f;
+    uint32_t n, f, i;   /* (its update since the start, its frame, its update within the frame) */
     float yaw, pitch;
     uint32_t w[MOVIE_VIEW_WORDS];
     int has_w;   /* (a recording from before the block: yaw and pitch only) */
@@ -259,8 +282,8 @@ static inline int movie_view_line(char *out, size_t cap, const MovieView *v) {
         for (int i = 0; i < MOVIE_VIEW_IN_WORDS; i++) snprintf(in + 7 + 8 * i, 9, "%08x", (unsigned)v->in[i]);
         snprintf(in + 7 + 8 * MOVIE_VIEW_IN_WORDS, 2, "\"");
     }
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"view\",\"n\":%u,\"yaw\":%.9g,\"pitch\":%.9g,\"w\":\"%s\"%s}\n",
-                           v->f, v->n, (double)v->yaw, (double)v->pitch, hex, in);
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"view\",\"n\":%u,\"i\":%u,\"yaw\":%.9g,\"pitch\":%.9g,\"w\":\"%s\"%s}\n",
+                           v->f, v->n, v->i, (double)v->yaw, (double)v->pitch, hex, in);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -290,6 +313,7 @@ typedef struct {
 typedef struct {
     uint32_t c, f, live, upto;
     int64_t top;
+    uint32_t i;   /* (the motion read within frame f) */
 } MovieGyro;
 
 typedef struct {
@@ -319,8 +343,8 @@ static inline int movie_gyro_new(MovieGyroRec *r, const MovieMotion *h, int live
 }
 
 static inline int movie_gyro_line(char *out, size_t cap, const MovieGyro *g) {
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"gyro\",\"c\":%u,\"live\":%u,\"top\":%lld,\"upto\":%u}\n", g->f, g->c,
-                           g->live, (long long)g->top, g->upto);
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"gyro\",\"c\":%u,\"i\":%u,\"live\":%u,\"top\":%lld,\"upto\":%u}\n",
+                           g->f, g->c, g->i, g->live, (long long)g->top, g->upto);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -354,6 +378,7 @@ typedef struct {
 typedef struct {
     uint32_t k, f;
     float pos[3];
+    uint32_t i;   /* (Link's update within frame f) */
 } MovieMark;
 
 typedef struct {
@@ -459,6 +484,14 @@ static inline int movie_long_in(const char *line, const char *key, long long lo,
     return movie_json_long(line, key, v) && *v >= lo && *v <= hi;
 }
 
+/* (a line's "i", its hook's call within the frame: 0 when it has none; -1 when out of range) */
+static inline int movie_call_of(const char *line, uint32_t *i) {
+    long long v = 0;
+    if (movie_json_at(line, "i") && !movie_long_in(line, "i", 0, MOVIE_CALLS_MAX, &v)) return -1;
+    *i = (uint32_t)v;
+    return 0;
+}
+
 /* one line of the file: 1 taken (the header, a command of the game's, or one passed over), 0 blank, -1 not this format */
 static inline int movie_parse_line(MovieTape *t, const char *line) {
     while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n') line++;
@@ -496,9 +529,10 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
     if (!strcmp(text, "mark")) {
         long long k;
         MovieMark m;
-        if (!movie_long_in(line, "n", 0, 0x7fffffff, &k) || !movie_json_floats(line, "pos", m.pos, 3)) return -1;
+        if (!movie_long_in(line, "n", 0, 0x7fffffff, &k) || !movie_json_floats(line, "pos", m.pos, 3) || movie_call_of(line, &m.i))
+            return -1;
         m.k = (uint32_t)k, m.f = (uint32_t)f;
-        if (t->nm && m.k < t->m[t->nm - 1].k) return -1;
+        if (t->nm && (m.k < t->m[t->nm - 1].k || movie_key(m.f, m.i) < movie_key(t->m[t->nm - 1].f, t->m[t->nm - 1].i))) return -1;
         return movie_push((void **)&t->m, &t->nm, &t->cap_m, sizeof m, &m) ? 1 : -1;
     }
     if (!strcmp(text, "cam")) {
@@ -510,9 +544,10 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
             return -1;
         c.n = (uint32_t)n, c.f = (uint32_t)f, c.native = (uint8_t)native, c.free = (uint8_t)free, c.held = (uint8_t)held;
         const int yaw = movie_json_float(line, "dyaw", &c.dyaw), pitch = movie_json_float(line, "dpitch", &c.dpitch);
-        if (yaw != pitch) return -1;
+        if (yaw != pitch || movie_call_of(line, &c.i)) return -1;
         c.moved = (uint8_t)yaw;
-        if (t->ncam && c.n <= t->cam[t->ncam - 1].n) return -1;
+        if (t->ncam && (c.n <= t->cam[t->ncam - 1].n || movie_key(c.f, c.i) < movie_key(t->cam[t->ncam - 1].f, t->cam[t->ncam - 1].i)))
+            return -1;
         return movie_push((void **)&t->cam, &t->ncam, &t->cap_cam, sizeof c, &c) ? 1 : -1;
     }
     if (!strcmp(text, "motion")) {
@@ -532,7 +567,9 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
             (size_t)upto > t->nmotion)
             return -1;
         g.c = (uint32_t)c, g.f = (uint32_t)f, g.live = (uint32_t)live, g.top = top, g.upto = (uint32_t)upto;
-        if (t->ngyro && g.c <= t->gyro[t->ngyro - 1].c) return -1;
+        if (movie_call_of(line, &g.i)) return -1;
+        if (t->ngyro && (g.c <= t->gyro[t->ngyro - 1].c || movie_key(g.f, g.i) < movie_key(t->gyro[t->ngyro - 1].f, t->gyro[t->ngyro - 1].i)))
+            return -1;
         return movie_push((void **)&t->gyro, &t->ngyro, &t->cap_gyro, sizeof g, &g) ? 1 : -1;
     }
     if (!strcmp(text, "view")) {
@@ -544,14 +581,15 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
             return -1;
         v.n = (uint32_t)n, v.f = (uint32_t)f;
         const int w = movie_json_words(line, "w", v.w, MOVIE_VIEW_WORDS), in = movie_json_words(line, "in", v.in, MOVIE_VIEW_IN_WORDS);
-        if (w < 0 || in < 0) return -1;   /* (the block 14 words, the inputs 13: or the line is not this format's) */
+        if (w < 0 || in < 0 || movie_call_of(line, &v.i)) return -1;   /* (the block 14 words, the inputs 13: or the line is not this format's) */
         v.has_w = w, v.has_in = in;
         /* (the block's floats HOS_INPUT_SNAP writes back, the pitch limits, the pitch it eases to, the pitch and the yaw:
            finite, as the angles are) */
         static const int floats[] = {0, 1, (0x188 - MOVIE_VIEW_AT) / 4, MOVIE_VIEW_PITCH, MOVIE_VIEW_YAW};
         for (unsigned i = 0; w && i < sizeof floats / sizeof *floats; i++)
             if (!isfinite(movie_word_float(v.w[floats[i]]))) return -1;
-        if (t->nview && v.n <= t->view[t->nview - 1].n) return -1;
+        if (t->nview && (v.n <= t->view[t->nview - 1].n || movie_key(v.f, v.i) < movie_key(t->view[t->nview - 1].f, t->view[t->nview - 1].i)))
+            return -1;
         return movie_push((void **)&t->view, &t->nview, &t->cap_view, sizeof v, &v) ? 1 : -1;
     }
     if (!strcmp(text, "frames")) {
@@ -589,55 +627,60 @@ static inline int movie_tape_pad(MovieTape *t, uint32_t f, MoviePad *out) {
     return 1;
 }
 
-/* the mark a replay's k-th update is held to: the last one at or before k, NULL before the first */
-static inline const MovieMark *movie_tape_mark(const MovieTape *t, uint32_t k) {
+/* the mark a replay's update (f, i) is held to: the last one at or before it, NULL before the first */
+static inline const MovieMark *movie_tape_mark(const MovieTape *t, uint32_t f, uint32_t i) {
+    const uint64_t key = movie_key(f, i);
     size_t lo = 0, hi = t->nm;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
-        if (t->m[mid].k <= k) lo = mid + 1;
+        if (movie_key(t->m[mid].f, t->m[mid].i) <= key) lo = mid + 1;
         else hi = mid;
     }
     return lo ? &t->m[lo - 1] : NULL;
 }
 
-/* the angles the camera's update m is held to: the last view line at or before m, NULL before the first */
-static inline const MovieView *movie_tape_view(const MovieTape *t, uint32_t m) {
+/* the view the camera's update (f, i) is held to: the last view line at or before it, NULL before the first */
+static inline const MovieView *movie_tape_view(const MovieTape *t, uint32_t f, uint32_t i) {
+    const uint64_t key = movie_key(f, i);
     size_t lo = 0, hi = t->nview;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
-        if (t->view[mid].n <= m) lo = mid + 1;
+        if (movie_key(t->view[mid].f, t->view[mid].i) <= key) lo = mid + 1;
         else hi = mid;
     }
     return lo ? &t->view[lo - 1] : NULL;
 }
 
-/* the camera's update m as recorded: native, free and held from the last line at or before m, the turn only from a line at
-   m; 0 (the camera not the mouse's) before the first line */
-static inline int movie_tape_cam(const MovieTape *t, uint32_t m, MovieCam *out) {
+/* the camera's update (f, i) as recorded: native, free and held from the last line at or before it, the turn only from a
+   line of that update; 0 (the camera not the mouse's) before the first line */
+static inline int movie_tape_cam(const MovieTape *t, uint32_t f, uint32_t i, MovieCam *out) {
+    const uint64_t key = movie_key(f, i);
     size_t lo = 0, hi = t->ncam;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
-        if (t->cam[mid].n <= m) lo = mid + 1;
+        if (movie_key(t->cam[mid].f, t->cam[mid].i) <= key) lo = mid + 1;
         else hi = mid;
     }
     memset(out, 0, sizeof *out);
-    out->n = m;
+    out->f = f, out->i = i;
     if (!lo) return 0;
     const MovieCam *c = &t->cam[lo - 1];
     out->native = c->native, out->free = c->free, out->held = c->held;
-    if (c->n == m && c->moved) out->moved = 1, out->dyaw = c->dyaw, out->dpitch = c->dpitch;
+    if (movie_key(c->f, c->i) == key && c->moved) out->moved = 1, out->dyaw = c->dyaw, out->dpitch = c->dpitch;
     return 1;
 }
 
-/* the c-th motion read as recorded: its live readings into h (newest first), how many (0: none live then) */
-static inline int movie_tape_gyro(const MovieTape *t, uint32_t c, MovieMotion *h, int max) {
+/* the motion read (f, i) as recorded: its live readings into h (newest first), how many (0: none live then, or no such
+   read in the recording) */
+static inline int movie_tape_gyro(const MovieTape *t, uint32_t f, uint32_t i, MovieMotion *h, int max) {
+    const uint64_t key = movie_key(f, i);
     size_t lo = 0, hi = t->ngyro;
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
-        if (t->gyro[mid].c < c) lo = mid + 1;
+        if (movie_key(t->gyro[mid].f, t->gyro[mid].i) < key) lo = mid + 1;
         else hi = mid;
     }
-    if (lo >= t->ngyro || t->gyro[lo].c != c) return 0;
+    if (lo >= t->ngyro || movie_key(t->gyro[lo].f, t->gyro[lo].i) != key) return 0;
     const MovieGyro *g = &t->gyro[lo];
     int n = 0;
     for (uint32_t i = 0; i < g->live && n < max; i++) {

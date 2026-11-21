@@ -12,7 +12,8 @@
   the file), one plays the file back while the "player" gives something else entirely: the game gets the recording's
   pad, cheats' inputs, camera turns, motion readings and menu choices from the same point on, then the player's input
   once it ends; Link's positions held to the marks: none apart when they match, the first one apart logged with its update
-  and frame when one differs. The file reads as mooki's inputlog.py reads it (a header with format and fps, then lines
+  and frame when one differs. A replay with one more camera update, motion read and Link update in a frame and none in
+  another (the jobs' race) keeps every other frame the recording's: they are held by frame and call, not counted. The file reads as mooki's inputlog.py reads it (a header with format and fps, then lines
   with f and cmd). With neither switch set every hook returns after the one decision: no lock taken again, no guest
   read. A replay recorded to the file it plays (the same name, another spelling of it, a hard link to it) is refused and
   the recording's bytes kept, the playback going on; menu choices the game did not take are counted as not met. A NaN,
@@ -81,8 +82,8 @@ int main(void) {
     put(line, movie_pad_line(line, sizeof line, r.f, r.frames, &r.pad));
     CHECK(runs == 6);   /* (A, nothing, 600 + 600 + 100 of the stick, the cheat's 4: the last B still open above) */
     const float pos[3] = {1.0f / 3.0f, -123456.789f, 1e-7f}, pos2[3] = {2.5f, 0.0f, -0.0f};
-    put(line, movie_mark_line(line, sizeof line, 3, 0, pos));
-    put(line, movie_mark_line(line, sizeof line, 40, 30, pos2));
+    put(line, movie_mark_line(line, sizeof line, 3, 0, 0, pos));
+    put(line, movie_mark_line(line, sizeof line, 40, 0, 30, pos2));
     /* the camera: on from update 2, free except 6-7, held at 9, turned at 4 and 10 */
     MovieCamRec cr;
     memset(&cr, 0, sizeof cr);
@@ -111,7 +112,7 @@ int main(void) {
         int from;
         news[c] = (unsigned)movie_gyro_new(&gr, h, lives[c], &from);
         for (int i = from; i > from - (int)news[c]; i--) put(line, movie_motion_line(line, sizeof line, 50, &h[i])), gr.written++;
-        MovieGyro g = {(uint32_t)c * 2, 50, (uint32_t)lives[c], gr.written, h[0].n};
+        MovieGyro g = {(uint32_t)c * 2, 50, (uint32_t)lives[c], gr.written, h[0].n, (uint32_t)c * 2};   /* (all in frame 50) */
         put(line, movie_gyro_line(line, sizeof line, &g));
     }
     CHECK(news[0] == 2 && news[1] == 3 && news[2] == 3 && news[3] == 2);
@@ -160,21 +161,28 @@ int main(void) {
     CHECK(!movie_tape_pad(&t, 1320, &p));
     CHECK(movie_tape_pad(&t, 3, &p) && p.bits == 1);   /* (backwards: the cursor starts again) */
     CHECK(movie_tape_pad(&t, 1316, &p) && p.flight == 0x100007fffULL && p.height == -1 && p.axes == 0);
-    CHECK(movie_tape_mark(&t, 0) && !memcmp(movie_tape_mark(&t, 0)->pos, pos, sizeof pos));
-    CHECK(movie_tape_mark(&t, 29) == movie_tape_mark(&t, 0) && movie_tape_mark(&t, 30)->k == 30 && movie_tape_mark(&t, 99)->k == 30);
-    CHECK(!memcmp(movie_tape_mark(&t, 30)->pos, pos2, sizeof pos2));   /* (-0.0 kept as -0.0) */
-    for (uint32_t m = 0; m < 20; m++) {
+    /* (marks by frame and call: the last at or before it) */
+    CHECK(!movie_tape_mark(&t, 2, 7) && movie_tape_mark(&t, 3, 0) && !memcmp(movie_tape_mark(&t, 3, 0)->pos, pos, sizeof pos));
+    CHECK(movie_tape_mark(&t, 39, 5) == movie_tape_mark(&t, 3, 0) && movie_tape_mark(&t, 40, 0)->k == 30 && movie_tape_mark(&t, 99, 0)->k == 30);
+    CHECK(!memcmp(movie_tape_mark(&t, 40, 0)->pos, pos2, sizeof pos2));   /* (-0.0 kept as -0.0) */
+    for (uint32_t m = 0; m < 20; m++) {   /* (update m was frame m + 1's first) */
         MovieCam c;
-        CHECK(movie_tape_cam(&t, m, &c));
+        CHECK(movie_tape_cam(&t, m + 1, 0, &c));
         CHECK(c.native == (m >= 2) && c.free == !(m == 6 || m == 7) && c.held == (m == 9));
         CHECK(c.moved == (m == 4 || m == 10));
         if (c.moved) CHECK(c.dyaw == 0.1f * (float)m && c.dpitch == -1.0f / 3.0f);
+        /* (a second update in that frame, none in the recording: the first's state, and no turn of its) */
+        CHECK(movie_tape_cam(&t, m + 1, 1, &c) && c.native == (m >= 2) && !c.moved);
+    }
+    {
+        MovieCam c;
+        CHECK(!movie_tape_cam(&t, 0, 0, &c) && !c.native);   /* (before the first line: not the mouse's) */
     }
     for (int c = 0; c < 4; c++) {
         MovieMotion got[8];
-        CHECK(movie_tape_gyro(&t, (uint32_t)c * 2, got, 8) == lives[c]);
-        CHECK(!movie_tape_gyro(&t, (uint32_t)c * 2 + 1, got, 8));
-        movie_tape_gyro(&t, (uint32_t)c * 2, got, 8);
+        CHECK(movie_tape_gyro(&t, 50, (uint32_t)c * 2, got, 8) == lives[c]);
+        CHECK(!movie_tape_gyro(&t, 50, (uint32_t)c * 2 + 1, got, 8) && !movie_tape_gyro(&t, 51, (uint32_t)c * 2, got, 8));
+        movie_tape_gyro(&t, 50, (uint32_t)c * 2, got, 8);
         for (int i = 0; i < lives[c]; i++)
             CHECK(got[i].n == tops[c] - i && got[i].dt == 5000000 + got[i].n &&
                   got[i].v[3] == (float)got[i].n * 0.125f + (c == 3 ? 100.0f : 0.0f) + 3.0f / 7.0f);
@@ -215,6 +223,9 @@ int main(void) {
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"cam\",\"n\":4,\"native\":1,\"free\":1,\"held\":0,\"dyaw\":NaN,\"dpitch\":0}") == -1);
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"motion\",\"n\":1,\"dt\":1,\"v\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,inf]}") == -1);
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":1,\"pos\":[0,0,1e38]}") == 1);   /* (a float's own) */
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":2,\"i\":3,\"pos\":[0,0,1]}") == 1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":3,\"i\":1,\"pos\":[0,0,1]}") == -1);   /* (a call before the last) */
+    CHECK(movie_parse_line(&t, "{\"f\":2,\"cmd\":\"mark\",\"n\":3,\"i\":1001,\"pos\":[0,0,1]}") == -1);   /* (past MOVIE_CALLS_MAX) */
     movie_tape_free(&t);
     memset(&t, 0, sizeof t);
     CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/2\"}") == -1);
@@ -225,7 +236,7 @@ int main(void) {
         for (int i = 0; i < MOVIE_VIEW_IN_WORDS; i++) in[i] = 0x3f800000u + (uint32_t)i;
         const MovieView v = movie_view_of(7, 3, w, in);
         CHECK(v.yaw == movie_word_float(w[MOVIE_VIEW_YAW]) && v.pitch == movie_word_float(w[MOVIE_VIEW_PITCH]));
-        char vl[300];
+        char vl[448];   /* (as the glue's: the block's 112 hex digits and the inputs' 104) */
         CHECK(movie_view_line(vl, sizeof vl, &v) > 0);
         MovieTape t2;
         memset(&t2, 0, sizeof t2);
@@ -344,6 +355,10 @@ int main(int argc, char **argv) {
     const uint64_t menu_screen = getenv("MENUSCREEN") ? strtoull(getenv("MENUSCREEN"), NULL, 16) : 0xabc;
     const int vdrift = getenv("VIEWDRIFT") ? atoi(getenv("VIEWDRIFT")) : -1;
     const int indrift = getenv("INDRIFT") ? atoi(getenv("INDRIFT")) : -1;
+    /* (the jobs' race: one more camera update, motion read and Link update in frame EXTRAHOOKS, none in SKIPHOOKS; only
+       a frame's first is printed) */
+    const int extra_hooks = getenv("EXTRAHOOKS") ? atoi(getenv("EXTRAHOOKS")) : -1;
+    const int skip_hooks = getenv("SKIPHOOKS") ? atoi(getenv("SKIPHOOKS")) : -1;
     float x = 0;
     for (int fr = 0; fr < frames; fr++) {
         game_clock((double)fr);
@@ -361,6 +376,7 @@ int main(int argc, char **argv) {
                (unsigned long long)p.flight, (unsigned long long)p.axes, (int)p.height);
         /* motion */
         MovieMotion h[16];
+        memset(h, 0, sizeof h);
         int live = 0;
         if (scramble && fr >= 40 && fr < 70) {
             live = 2;
@@ -373,9 +389,15 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < MOVIE_MOTION_FLOATS; k++) h[i].v[k] = (float)h[i].n * 0.5f + (float)k;
             }
         }
-        live = hos_input_movie_gyro(h, 16, live);
-        printf("GYRO %d %d %lld %g\n", fr, live, live ? (long long)h[0].n : 0LL, live ? (double)h[0].v[0] : 0.0);
+        const int calls = fr == extra_hooks ? 2 : fr == skip_hooks ? 0 : 1;
+        for (int call = 0; call < calls; call++) {
+            MovieMotion hh[16];
+            memcpy(hh, h, sizeof hh);
+            const int got = hos_input_movie_gyro(hh, 16, live);
+            if (!call) printf("GYRO %d %d %lld %g\n", fr, got, got ? (long long)hh[0].n : 0LL, got ? (double)hh[0].v[0] : 0.0);
+        }
         /* the camera */
+        for (int call = 0; call < calls; call++) {
         MovieCam mc;
         /* (the camera's angles: 0.25 degrees a frame, VIEWDRIFT=<frame> a degree more from then) */
         const float yaw = 0.25f * (float)fr + (vdrift >= 0 && fr >= vdrift ? 1.0f : 0.0f), pitch = fr >= 100 ? 5.0f : 0.0f;
@@ -385,7 +407,7 @@ int main(int argc, char **argv) {
         uint32_t inputs[MOVIE_VIEW_IN_WORDS] = {0};
         inputs[5] = 0x40000000u + (uint32_t)fr + (indrift >= 0 && fr >= indrift ? 1u : 0u);
         const int cam = hos_input_movie_cam_begin(&mc, block, inputs);
-        if (cam == 1)   /* (after a snap: the recording's) */
+        if (cam == 1 && !call)   /* (after a snap: the recording's) */
             printf("VIEW %d %g %x\n", fr, (double)movie_word_float(block[MOVIE_VIEW_YAW]), (unsigned)inputs[5]);
         if (cam == 0) {
             mc.native = scramble ? 0 : fr >= 30;
@@ -394,8 +416,10 @@ int main(int argc, char **argv) {
             if (!scramble && fr >= 60 && fr < 70) mc.moved = 1, mc.dyaw = 0.5f * (float)(fr - 59), mc.dpitch = -0.25f;
             hos_input_movie_cam_end(&mc);
         } else if (cam == 1) {
-            printf("CAM %d %d %d %d %d %g %g\n", fr, mc.native, mc.free, mc.held, mc.moved, (double)mc.dyaw, (double)mc.dpitch);
+            if (!call)
+                printf("CAM %d %d %d %d %d %g %g\n", fr, mc.native, mc.free, mc.held, mc.moved, (double)mc.dyaw, (double)mc.dpitch);
             hos_input_movie_cam_end(&mc);   /* (as hos_mouse_camera: recorded too when the replay is) */
+        }
         }
         /* the menu */
         if (!played && !hos_input_movie_playing()) {
@@ -419,10 +443,11 @@ int main(int argc, char **argv) {
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
             const float pos[3] = {x, 2.0f, -3.0f};
             float to[3];
-            if (hos_input_movie_link(pos, to)) {
-                printf("SNAP %d %g\n", fr, (double)to[0]);
-                x = to[0];   /* (put back, as the game's move of his controller does) */
-            }
+            for (int call = 0; call < calls; call++)
+                if (hos_input_movie_link(pos, to)) {
+                    printf("SNAP %d %g\n", fr, (double)to[0]);
+                    x = to[0];   /* (put back, as the game's move of his controller does) */
+                }
         }
     }
     printf("COUNTS 0 %d %d\n", lock_takes, guest_reads);
@@ -527,7 +552,7 @@ def compile_c(cc, src, exe, extra):
 def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
-              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SNAP", "INDRIFT", "MENUREFUSE"):
+              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SNAP", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS", "SKIPHOOKS"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
@@ -639,6 +664,22 @@ def glue(cc, tmp):
               for ln in logs), "end log: %s" % logs)
     check(not any("left the recording" in ln for ln in logs), "a drift with the same positions: %s" % logs)
     print("PASS: playback (129 reads, the camera, motion and menu choices the recording's; 0 apart)")
+
+    # the jobs' race: one more camera update, motion read and Link update in frame 50 of the replay (29 of the recording's)
+    # and none in frame 75. Held by frame and call, every other frame is the recording's still, the turns of 60-69 too,
+    # and nothing is apart; counted from the start, every one after 50 was given its neighbour's
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "SCRAMBLE": "1", "EXTRAHOOKS": "50", "SKIPHOOKS": "75"}, 170)
+    for fr in [fr for fr in range(21, 150) if fr not in (50, 75)]:
+        want = ["%d" % (fr >= 30), "%d" % (fr % 40 < 35), "%d" % (fr == 45), "%d" % (60 <= fr < 70),
+                "%g" % (0.5 * (fr - 59) if 60 <= fr < 70 else 0), "%g" % (-0.25 if 60 <= fr < 70 else 0)]
+        check(got["CAM"].get(fr) == want, "one more update in frame 50: the camera at %d %s, not %s" % (fr, got["CAM"].get(fr), want))
+        want = (["%d" % min(8, 3 * (fr - 49)), "%d" % (100 + 3 * (fr - 49)), "%g" % ((100 + 3 * (fr - 49)) * 0.5)]
+                if 50 <= fr < 60 else ["0", "0", "0"])
+        check(got["GYRO"][fr] == want, "one more motion read in frame 50: frame %d %s, not %s" % (fr, got["GYRO"][fr], want))
+    check(any("playback over at frame 129 of 129: 0 of 129 updates of Link's apart from the recording; 2 menu choices given, "
+              "0 not met; 0 of 129 camera updates apart from it (its inputs at 0)" in ln for ln in logs),
+          "one more and one fewer update: %s" % logs[-3:])
+    print("PASS: one more camera update, motion read and Link update in a frame, and none in another: the rest the recording's")
 
     # a replay recorded too (HOS_INPUT_PLAY and HOS_INPUT_RECORD): it writes the recording's lines again, all but the header
     again = tmp / "again.jsonl"

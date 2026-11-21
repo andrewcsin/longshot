@@ -47,6 +47,7 @@
 #include "vk_fps.h"
 #include "perf_report.h"
 #include "vk_menu.h"
+#include "reshade/fx_runtime.h"
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_state.h"
@@ -65,6 +66,7 @@
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -99,6 +101,55 @@ std::atomic<uint64_t> timeline_sent{0};   // (the highest value a submission alr
 void note_timeline_sent(uint64_t v) {
     uint64_t was = timeline_sent.load(std::memory_order_relaxed);
     while (v > was && !timeline_sent.compare_exchange_weak(was, v, std::memory_order_relaxed)) {}
+}
+// ---- (longshot, #1879) a submit the driver refused for want of memory: memory given back and the submit made again
+// (submit_retry.h). The replay's vkQueueSubmit2 calls go through submit_or_retry, each under dev.present_mu ----
+bool submit_retry_on() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_SUBMIT_RETRY", 1);   // (longshot_env.h: unset is on)
+        if (!v) logf("vk: a submit refused for want of memory is dropped, as before (RX_VK_SUBMIT_RETRY=0)");
+        return v;
+    }();
+    return on;
+}
+/// (a test: RX_VK_TEST_SUBMIT_REFUSE=<n> answers the first try of every n-th submit with VK_ERROR_OUT_OF_DEVICE_MEMORY without
+/// making it, as AMD's Windows driver answered a Legion Go's, so any card plays the refusal and what follows it. Unset: never)
+bool test_submit_refused() {
+    static const uint64_t every = getenv("RX_VK_TEST_SUBMIT_REFUSE") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_TEST_SUBMIT_REFUSE"))) : 0;
+    static uint64_t submits = 0;   // (dev.present_mu)
+    return every && ++submits % every == 0;
+}
+/// What a refused submit does before it is made again (dev.present_mu held, so the queue is this thread's): it waits for the
+/// GPU's work before it, so nothing in flight holds memory resident, and tells the next present (texture_memory_refused) to
+/// free the idle staging arenas and the reaper's queue. Not here: under the queue's lock nothing may be destroyed (a destroy's
+/// rec::boundary can wait for the recorder, whose part's submit waits for this lock), and the arenas are the replay thread's
+void submit_give_back(int tried, VkResult res) {
+    const auto t0 = std::chrono::steady_clock::now();
+    vkQueueWaitIdle(dev.queue);
+    texture_memory_refused();
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1, std::memory_order_relaxed) < 16)
+        logf("vk: a submit refused for want of memory (%d): the GPU's work before it waited for (%.1f ms), the idle staging and "
+             "the reaper's queue freed at the next present; made again (try %d of %d)", (int)res,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), tried + 1, submit_retry::kTries);
+}
+/// vkQueueSubmit2 of one submit (dev.present_mu held), made again after submit_give_back while the driver refuses it for want
+/// of memory (submit_retry.h)
+VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
+    int tries = 0;
+    VkResult last = VK_SUCCESS;
+    const VkResult res = submit_retry::submit(
+        [&] {
+            const bool refuse = !tries++ && test_submit_refused();
+            return last = refuse ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkQueueSubmit2(dev.queue, 1, &si, fence);
+        },
+        [&](int tried) { submit_give_back(tried, last); }, [] { return submit_retry_on(); });
+    if (tries > 1) {
+        static std::atomic<int> told{0};
+        if (told.fetch_add(1, std::memory_order_relaxed) < 16)
+            logf("vk: the refused submit %s on try %d", res == VK_SUCCESS ? "was taken" : "was refused again, dropped", tries);
+    }
+    return res;
 }
 // ---- (longshot) recordings by number: a second timeline, signalled at the end of every recording with its number, and the
 // recording each submission was finished in. The timeline above is signalled only as far as no older submission is stopped
@@ -332,7 +383,7 @@ void queue_flush_locked() {   // (dev.present_mu held)
     si.pNext = reflex_submit_id(nullptr, pend.reflex);   // (NVIDIA Reflex: the game frame of the batch's first command buffer)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-    const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE);
+    const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: batched submit %llu failed (%d)", (unsigned long long)batch_next, (int)res);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -1060,7 +1111,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     si.pNext = reflex_submit_id(nullptr);   // (NVIDIA Reflex: the frame being made)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-    const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, r.fence);
+    const VkResult res = submit_or_retry(si, r.fence);
     r.submitted = res == VK_SUCCESS;
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
@@ -1115,7 +1166,7 @@ void part_submit(const PartSubmit& s) {
             si.pNext = reflex_submit_id(nullptr, s.reflex);   // (NVIDIA Reflex: the frame it was recorded in)
             VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-            const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, r.fence);
+            const VkResult res = submit_or_retry(si, r.fence);
             r.submitted = res == VK_SUCCESS;
             static std::atomic<int> failures{0};
             if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
@@ -5338,6 +5389,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     // present) the driver's sleep until the next frame should begin. AMD Anti-Lag 2 (vk_antilag.cpp) waits there as well: the
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
+    if (reshade::needs_tick.load(std::memory_order_relaxed)) reshade::tick();
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;
@@ -6133,6 +6185,18 @@ static void image_waits_note(int64_t ns) {
 // (250 ms: past a refresh of a 24 Hz display for each image FIFO may hold queued, at frame generation's most; far under the GPU
 // hang watch's 30 s)
 constexpr uint64_t kImageFreeNs = 250000000ull;
+// (longshot, #1482) An image held this long is taken as never coming back, and the swapchain is made again: then twice as
+// long, and at most 4 s, between the remakes that brought none back. With frame generation on an RX 9070 XT (Windows, full
+// screen) an image held after Alt+Tab was not given back once the game was in front again either, until F11 made the
+// swapchain again: the game and its sound went on, its picture stayed as it was. The system lets an image go when another
+// is shown, and while one is held nothing else is presented, so nothing ever let it go. A new swapchain's images are all
+// free; while the window stays hidden its first image is held again, and the remakes are kept far apart
+constexpr int64_t kHeldRemakeNs = 1000000000ll;
+/// Whether an image held for held_ns, after `remakes` swapchains made again for holds that brought no image back, is let go
+/// with its swapchain
+static bool held_remake_due(int64_t held_ns, int remakes) {
+    return held_ns >= kHeldRemakeNs << (remakes < 2 ? remakes : 2);
+}
 /// Whether the acquired image is free (acquire_fence signaled, and reset for the next acquire), waiting up to timeout_ns
 static bool image_free(uint64_t timeout_ns) {
     if (!acquire_fence) return false;   // (none could be made again: held_image_drop)
@@ -6359,16 +6423,31 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         if (image_count) image_waits_note(fps_clock() - image_t0);
         static int said;     // (the first 16 holds are said, and their ends)
         static bool told;    // (this hold was said)
+        static int64_t held_since;   // (#1482: when this hold began, fps_clock)
+        static int remakes, said_remakes;   // (swapchains made again for holds since an image last came back; the first 16 said)
         if (!ready) {
+            const int64_t now = fps_clock();
             if (!was_held || was_ahead) {
+                held_since = now;
                 told = said < 16;
                 if (told) said++, logf("vk: the window's image was not given back in 250 ms (the window hidden?): frames are not "
                                        "shown until it is");
             }
             held_image = {true, index, dev.swapchain_generation, false};
+            if (held_remake_due(now - held_since, remakes)) {   // (#1482: never given back; a new swapchain, as F11 makes)
+                if (said_remakes < 16)
+                    said_remakes++, logf("vk: the window's image was not given back in %.0f s: the swapchain made again",
+                                         (now - held_since) / 1e9);
+                if (remakes < 1000) remakes++;
+                present_thread_drain();   // (before the queue's lock: the presenter takes it)
+                std::lock_guard qk(dev.present_mu);
+                create_swapchain(dev.swap_extent.width, dev.swap_extent.height);   // (the held image let go at the next present)
+                held_since = now;   // (not made, a window with no size: tried again only after the next wait, not at each present)
+            }
             return;
         }
         held_image.held = false, held_image.ahead = false;
+        remakes = 0;
         if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
     if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost();
@@ -6517,7 +6596,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     reflex_submit_ends();
     // (NVIDIA Reflex: the frame this present shows; with frame generation the set's game frame, none for a made frame)
     si.pNext = reflex_submit_id(nullptr, reflex_present_frame);
-    res = vkQueueSubmit2(dev.queue, 1, &si, f.done);
+    res = submit_or_retry(si, f.done);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (present_defer_into) {   // (present ahead: the copy is queued; present_commit shows it at its time)
         present_defer_into->used = true;
@@ -8002,7 +8081,7 @@ bool replay_flush_upload(VkCommandBuffer cur) {
             si.pNext = reflex_submit_id(nullptr);
             VkSemaphoreSubmitInfo sparse_wait;
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-            sub_res = vkQueueSubmit2(dev.queue, 1, &si, r->fence);
+            sub_res = submit_or_retry(si, r->fence);
         }
         if (sub_res != VK_SUCCESS) {
             static int failures;
@@ -8030,6 +8109,7 @@ bool replay_flush_upload(VkCommandBuffer cur) {
 
 bool replay_start() {
     menu_init();
+    if (opts.reshade) reshade::select(opts.reshade);
     if (!memory_init() || !vma_init(instance_proc())) return false;
     VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -8137,6 +8217,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;
         if (id >= HOS_OPT_HUD_LAYOUT && id <= HOS_OPT_HUD_MINIMAP) return menu_hud_option(id);
+        if (id == HOS_OPT_WIDE_MENUS) return opts.wide_menus;
         if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;
         if (id == HOS_OPT_RENDER_THREAD) return async_on();   // (host/nvn_native.c: the present poll answered at once)
         if (id == HOS_OPT_NATIVE_ZSTD) return native_zstd_default.load(std::memory_order_acquire);   // (host/hos_zstd.c)

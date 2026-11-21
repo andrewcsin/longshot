@@ -1275,12 +1275,13 @@ static void oot_teleport_followup(Ctx *c, uint64_t actor) {
     hos_log("cheats: teleport check: reserved \"%s\", current \"%s\", event playing %d", next, current, playing);
     /* (dropped by the game, as a request a few frames after a save has loaded is: sent once more, the 8 s guard aside, so
        the control bridge's wait for the map sees it arrive. oot_teleport_check.h) */
-    if (oot_teleport_dropped(next, current, teleport.pending, playing, loading, teleport.resent)) {
-        hos_log("cheats: teleport to %s dropped by the game (nothing reserved, no event): sent again", teleport.pending);
+    if (oot_teleport_dropped(next, current, teleport.pending, playing, loading, teleport.result, teleport.resent)) {
+        hos_log("cheats: teleport to %s dropped by the game (answered 0, nothing reserved, no event): sending it again",
+                teleport.pending);
         teleport.requested_at = 0;
-        teleport.resent = 1;
-        oot_teleport(c, actor, teleport.destination);
+        const int sent = oot_teleport(c, actor, teleport.destination);
         teleport.resent = 1;   /* (oot_teleport set it for a new request: this one is the same) */
+        if (!sent) hos_log("cheats: teleport to %s: not sent again: %s", teleport.pending, teleport.why);
     }
 }
 
@@ -1945,7 +1946,7 @@ int hos_camera_trace_enabled(void) {
     fclose(marker);
     return 1;
 }
-volatile uint32_t hos_wide_keep_mask = 0xf;   /* (nx2/oot_wide.py KEEP_VTABLES: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
+volatile uint32_t hos_wide_keep_mask = 0x1f;   /* (nx2/oot_wide.py KEEP_VTABLES and KEEP_ALSO: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
 /* Swap can keep a small Linux PC from running out of backing storage without keeping it responsive.
    Warn below the existing 10 GiB floor in physical RAM there too; this is not a promise that 10 GiB is enough.
    The game starts anyway, and headless runs only log the warning. Windows keeps its commit-limit check. */

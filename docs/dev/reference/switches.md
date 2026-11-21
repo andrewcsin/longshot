@@ -107,6 +107,7 @@ Keys whose numbers are not obvious from the row:
 
 | Key | Values |
 |---|---|
+| `grass_distance` | The short grass blades' reach: 0 Game's (default; radius 22 m, blades thinned from 12 m to about 20 m), 1 2x, 2 3x, 3 4x. The radius and both fades extend by that factor at once. Hyrule Field's main grass keeps the game's density to avoid overflowing its fixed blade list (`gpu/vk/vk_draw.cpp` `grass_reach`; `RX_VK_GRASS_DISTANCE` overrides the row) |
 | `hud_layout` | HUD layout. 0 Screen's edges (default), 1 Middle 16:9, 2 Custom. Read at each present (`host/hos_wide_ui.c`). `HOS_WIDE_UI` overrides it |
 | `hud_health_x/y/scale`, `hud_buttons_x/y/scale`, `hud_minimap_x/y/scale` | Custom HUD placement, with horizontal and vertical offsets in percent of the picture and scale in percent of the usual size |
 | `key_toggle_hud`, `pad_toggle_hud` | Session HUD shortcut, unbound by default. Uses the Controls page's normal binding format |
@@ -165,6 +166,7 @@ These override a menu row for the run only (kind `player`).
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync on, off |
 | `RX_VK_PACE=0/1`, `RX_VK_UPSCALE=0..2` | Frame pacing, upscaling filter |
 | `RX_VK_DLSS=0/1/2`, `RX_VK_FSR4=0/1/2`, `RX_VK_XESS=0/1/2`, `RX_VK_FSR=0/1` | Upscaler: `0` never, `1` the upscaler, `2` its native AA |
+| `RX_VK_FSR4_MODEL=auto\|lite` | The FSR 4 network for one run: Auto lets AMD pick, Lite forces the INT8 Lite provider |
 | `RX_VK_FRAMEGEN=0`, `RX_VK_FRAMEGEN_MULT=2..8`, `RX_VK_DLSS_FG=0/1`, `RX_VK_FSR_FG=0/1` | Frame generation (`RX_VK_FRAMEGEN=0` keeps it off whatever the menu says) |
 | `RX_VK_ASYNC=0/1`, `RX_VK_RECORDER=sync\|defer\|thread` | Threaded rendering: the render thread, the recorder (the parallel replay is gone: [threads.md](threads.md)) |
 | `RX_VK_COMPILE_SHADERS=most\|all` | Compile shaders |
@@ -210,6 +212,16 @@ these (`vk: asked cold: Intel's gate busy`, the first 8, then at each power of t
 The Debug tab's Intel shader compiles row lifts the gate after a restart: Auto (default) is side by side on the Arc
 B-series (PCI device `0xE2xx`) with driver 101.9154 or newer, one at a time on every other Intel GPU
 (`intel_compiles.h`). `RX_VK_NO_INTEL_SERIAL=1` is side by side for a run, `=0` one at a time.
+
+The shader preparation (the launcher's Prepare shaders, and the start-up screen) goes further on Auto: from driver
+101.9175 its graphics pipelines and shader modules go side by side on every Intel GPU (`IntelPrepareLane`,
+`intel_prepare_side_by_side_chosen`), while its compute pipelines and everything play builds keep the row's choice. One
+at a time, the preparation took hours on an Arc A730M and a Core Ultra's Arc iGPU (#1706, #2011). The fault the gate was
+put in for was the pipeline cache's data fetched beside builds (#252), which `pcache_fetch_lock` keeps apart by itself.
+Side by side there, the threads that build pipelines are held to the free memory, 768 MB each past 4 GB
+(`intel_prepare_workers`): 16 on a 16 GB A730M ran into the commit limit (#1717). The log says it once a step
+(`vk: preparation (...): Intel's compiler takes the graphics pipelines side by side on N threads of M`). One at a time
+on the row, or `RX_VK_NO_INTEL_SERIAL=0`, keeps the preparation one at a time too.
 
 ### Mesh shaders
 

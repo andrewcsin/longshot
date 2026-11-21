@@ -46,8 +46,9 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
   no lasting check, and most mods skip them. A save loaded does not report the places that save already had done.
 - **Items**: everything that goes into Link's pouch (items, ammunition, masks, pieces of heart, Gold Skulltula tokens)
   and songs (`reason: "learned"`).
-- **Not items here**: rupees, hearts and heart containers (`player.state()` has them), and, for now, dungeon maps,
-  compasses and keys.
+- **Not items here**: rupees, hearts and heart containers (`player.state()` has them).
+- **Dungeon items** are named `Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`
+  (`Item_Dungeon_SmallKey_ForestTemple`, the game's DungeonInfo flags): `grant`, `held` and `remove` take them.
 
 ### Reading the inventory
 
@@ -88,6 +89,9 @@ granted.on((e) => {
 ```
 
 - `pending()` says how many of your grants wait.
+- `remove(item, { count })` takes items from Link at the call (count 1 to 999, one when left out; a song by unlearning
+  it), in play only: elsewhere it takes nothing and returns `false`. Nothing is queued, a load does not give it back,
+  and `granted` does not report it.
 - A name the game does not have is dropped when its turn comes, with a line in the log. A pouch with no room takes
   nothing: the grant then waits in the queue and is tried again some seconds later (the log says so once), and
   `granted` fires when it is taken.

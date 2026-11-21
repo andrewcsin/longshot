@@ -269,7 +269,8 @@ round's; what is left after 8 waits for the next frame. The fake game steps the 
 **A call**: the caller's `call()` converts the arguments to JSON text in the caller's runtime and queues them with the
 caller's promise. At the step the callee's export is read from its entry module's namespace (kept by `modrt_run_entry`),
 the arguments are parsed in the callee's runtime, and the function runs with `modrt_call_ex` under 5 ms with `caller`
-set. A throw is the caller's rejection, not the callee's fault (an interrupt or running out of memory still is). An answer
+set. A throw is the caller's rejection and nobody's fault; an interrupt (past the 5 ms) or running out of memory is a
+fault of the caller's (`fault_to`). An answer
 that is a promise still waiting gets reactions (`then`) that queue the answer when it settles. The answer is JSON again,
 parsed in the caller's runtime. A mod that stops answers what it owed with `not-running` (`modtogether_gone`, from
 `modrt_destroy`).

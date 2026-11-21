@@ -19,7 +19,6 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 | `flags.set(name, value)` (`longshot/game`) | any flag that is a switch or a counter, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; a flag with a [range](#ranges) within it |
 | `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
 | `player.setPosition(position)` (`longshot/player`) | where Link stands in his map: his character controller is asked to go there at his next update, as the Debug tab's Mark and Return move him | metres, finite, within 1,000 km of the origin |
-
 | `world.travel(map)` (`longshot/world`), `player.setAge(age)` (`longshot/player`) | the map Link is in, or his age (the game's own `Sequence_IsChildhood`, then the map loaded again for that age): through the game's own map change, the event request an entrance sends, as the Debug tab's Teleport and Switch age do. [`world.destinations()`](reference.md) lists the maps | a destination's map; `"child"` or `"adult"` |
 
 The first three return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
@@ -82,6 +81,7 @@ and is applied at the game's next update. Either way the next frame reads it.
 | the flag does not exist in this game build | `UnknownNameError` (`player.set`: `false`, its flags are not there now) |
 | the flag is not a switch or a counter (an option, a text, a float...) | `WriteRefusedError`, `reason` `"kind"` |
 | the value is outside the flag's kind, or its [range](#ranges) | `ArgumentError` |
+| more than 256 writes queued in one frame, all mods together | `LimitError`, nothing of the call written |
 
 `WriteRefusedError`'s `flag` names the flag (for `player.set`, the flag its field is) and `reason` says why. (It is
 `flag`, not `name`: an error's `name` is its class's.)

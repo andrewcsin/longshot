@@ -63,7 +63,7 @@ heart-log/
     hearts.test.ts    tests, run by longshot-mod test against the fake game
 ```
 
-The repository has this mod complete in [`modapi/examples/heart-log`](../../modapi/examples/heart-log): copy it to
+The repository has this mod complete (but its `mise.toml`, which first-mod has) in [`modapi/examples/heart-log`](../../modapi/examples/heart-log): copy it to
 start. [The other examples](examples.md) show timers, flags, dependencies and what each fault looks like.
 
 ### The manifest
@@ -132,7 +132,8 @@ file exists, else `./format.ts`, else `./format.tsx`; `.mjs` names a `.mts`). `"
 import with no extension does not resolve. Nothing else resolves either: no `node:` modules, no bare npm names, no
 `longshot/...` module this API version does not have, and no `import()`: a mod's modules are its static imports. npm
 libraries that are plain JavaScript can be bundled into the mod by a tool of your own (esbuild; `longshot-mod` has no
-bundler); the bundled script may be at most 2 MB.
+bundler). `longshot-mod lint` (and the portal) refuse a package whose scripts come to more than 2 MB together; the
+game reads a module of up to 8 MB.
 
 ### How TypeScript runs
 

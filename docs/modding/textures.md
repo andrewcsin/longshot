@@ -129,7 +129,7 @@ RomFS mod) changes what the texture is: a pack's image then replaces that mod's 
   has not, a name two files have (use the long form), an array or cube texture;
 - `making the texture index from your game, once` and then `the texture index made from your game: ...`: the first
   start with a pack, or the first after the game's files changed;
-- `<mod>: <image>: <why> (the game's own texture is drawn)`: the PNG could not be read;
+- `texture packs: <mod>: <image>: <why> (the game's own texture is drawn)`: the PNG could not be read;
 
 and while the game runs, `vk: texture packs: texture #... : <file>:<name> from <mod>` for the first textures replaced.
 

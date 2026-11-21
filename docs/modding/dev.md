@@ -23,8 +23,8 @@ instead of asking the system.
 The game watches the `mods` folder with the system's change notices (inotify on Linux, ReadDirectoryChangesW on
 Windows; where the system gives none, a walk every 2 s), so it does nothing while nothing changes. A change to a folder
 mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is
-checked against what the mod started with (by name, size and time; dot files, and `test/` and `node_modules/` at the
-top, are left out; `src/`, which the game runs, is watched). Changed, at the end of a frame:
+checked against what the mod started with (by name, size and time; dot files and `node_modules/` anywhere, and `src/` and
+`test/` at the top unless the entry is in them, are left out: a mod whose entry is `src/main.ts` has `src/` watched). Changed, at the end of a frame:
 
 1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;

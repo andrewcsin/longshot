@@ -16,7 +16,8 @@ and runs only there.
 
 ## A test file
 
-Tests live in `test/*.test.ts` (or `.mts`, `.js`, `.mjs`). The default export maps each test's name to a function, or to an object with
+Tests live in `test/*.test.ts` (or `.mts`, `.js`, `.mjs`): the game also runs `.test.tsx`, which the fake game does
+not, and the fake game also reads `tests/`, which the game does not, so keep to `test/` and those four for both. The default export maps each test's name to a function, or to an object with
 options:
 
 ```ts

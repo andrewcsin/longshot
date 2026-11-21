@@ -357,11 +357,13 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   its file with what it inherits filled in, and each file it names in that value's place, so a path read
   (`LifeParameters.MaxLife`) is the path `components` changes. `null` when the actor has no such component. For a value
   relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
-- **`placements(map, { param })`** (each with its `file`, which `change` names): the actors placed in one of the game's maps (`state().map`'s name:
+- **`placements(map, { param, actor })`** (each with its `file`, which `change` names): the actors placed in one of the game's maps (`state().map`'s name:
   `KokiriForest_Child`, `InsideTheDekuTree`), from its `Banc/.../<map>_Dynamic` and `_Static` files as the layers serve
-  them: each `{ id, actor, layer, position, params }`, `id` the placement id that `items.checked` names a check by and
+  them: each `{ id, actor, layer, file, name?, position, params }`, `name` the placement's `Name` when it has one (a
+  Gossip Stone's message label), `id` the placement id that `items.checked` names a check by and
   `rules.rewards` takes, `params` its placement's parameters (a chest's `Drop__DropActor`). `param` keeps the ones
-  whose parameters have that key. `null` when there is no such map. This is how a randomizer or a tracker learns the
+  whose parameters have that key, `actor` those of that actor (`Obj_GossipStone_A_01`). `null` when there is no such
+  map. This is how a randomizer or a tracker learns the
   game's checks from the player's own game at run time, with no table of ids in the mod. Each call reads the files
   again: read a map once.
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,

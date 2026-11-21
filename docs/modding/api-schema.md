@@ -25,7 +25,7 @@ fake game with `longshot-mod test`.
 > `host/modapi/audio.c` over `audio_mix.c` (decoding on a thread of its own, the mods' bus mixed by `host/nn_audio.c`:
 > [docs/dev/reference/mods-audio.md](../dev/reference/mods-audio.md)).
 >
-> Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/worker`) are modules the host ships as
+> Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/ipc`, `longshot/worker`) are modules the host ships as
 > JavaScript, `modapi/together/runtime.js`, over `host/modapi/together.c`, `net.c` and `worker.c`
 > ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)).
 >
@@ -160,7 +160,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player"]
                         # js + types + guide for one the host ships as JavaScript ("longshot/ui", "longshot/mods"...),
                         # with the features has() answers for it and the permissions its members check;
                         # reserved = true for a name kept for later: importing it is refused, saying so
-[[context]]             # where script runs: "mod" (the mod's interpreter) and "worker"
+[[context]]             # where script runs: "mod" (the mod's interpreter), "worker" and "content"
 [[thread]]              # the game's threads events fire on: "main"
 [[phase]]               # serial points of the frame: "acquire", on the main thread (plan S1)
 [[error]]               # classes: the base (LongshotError, base = true), then ArgumentError, ContextError,
@@ -227,10 +227,11 @@ named exports, the object the default). The fake game does the same in the mod's
 -1); the prelude does not freeze it (it freezes itself). The guide for authors is [Mods' UI](ui.md).
 
 A second source, `modapi/together/runtime.js` (made into `host/modapi/together_js.h` and `lib/together-runtime.js`),
-makes `longshot/mods`, `longshot/net`, `longshot/ipc` and `longshot/worker`, in a mod's runtime or a worker's. A third,
-`modapi/behaviour/runtime.js`, makes `longshot/behaviour` ([behaviour.md](behaviour.md)). It is called with
-`native`, `modtogether_js_define`'s object (`host/modapi/together.c`, with `worker.c`'s and `net.c`'s members; the list
-is in [mods together](mods-together.md#for-contributors)), and `api`, `{ longshot }`. `ui_module.c` picks the source by
+makes `longshot/mods`, `longshot/net`, `longshot/ipc` and `longshot/worker`, in a mod's runtime or a worker's. It is
+called with `native`, `modtogether_js_define`'s object (`host/modapi/together.c`, with `worker.c`'s and `net.c`'s
+members; the list is in [mods together](mods-together.md#for-contributors)), and `api`, `{ longshot }`. A third,
+`modapi/behaviour/runtime.js`, makes `longshot/behaviour` ([behaviour.md](behaviour.md)), called with `native`, `{
+attached }`, and `api`, `{ longshot, actors, game, log }`. `ui_module.c` picks the source by
 the specifier (`longshot/ui...` is the UI's). Such a module's `[[module]]` also names its `guide` (the page of
 `docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `ipc`, `ipc.connect`,
 `worker`, answered by `host/modapi/services.c`) and the `permissions` its members check (so the permission table lists them).

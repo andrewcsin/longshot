@@ -607,7 +607,9 @@ TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
     struct Seen { uint64_t gpu, n, address; uint32_t generation; TableCover how; };
     static thread_local Seen seen[4096]{};
     Seen& m = seen[((gpu >> 12) ^ (n >> 4) ^ (address >> 12) * 0x9E37u) & 4095];
-    const bool known = m.gpu == gpu && m.n == n && m.address == address && m.generation;
+    // (a virtual pool's pages are looked at every time: their entries are the memory behind them, which changes with that memory's
+    // own entries, not theirs)
+    const bool known = m.gpu == gpu && m.n == n && m.address == address && m.generation && gpu < (1ull << 40);
     const uint32_t now = table_generation.load(std::memory_order_relaxed);
     if (known && (m.how == TableCover::Outside || m.how == TableCover::Copy)) return m.how;   // (as before: it cannot be covered)
     // (the pieces to look at: all of them the first time, else those written since m.generation)

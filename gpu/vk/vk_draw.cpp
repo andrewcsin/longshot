@@ -340,13 +340,22 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
     }
     return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
 }
-/// (longshot, RX_VK_GP_TABLE: vk_memory.cpp memory_table_cover) the storage buffers bound to a stage that reads global memory
-/// through the guest page table: each binding's pages made to give its memory there, so a load through the table reads what the
-/// search read. Counted by what it took; the programs whose bindings could not be covered (outside the table's windows, or no
-/// device address) or were covered over another binding's this submission are named, the first ten, and gp_table_check_log
-/// sums them up
+/// (longshot, RX_VK_GP_TABLE: vk_memory.cpp memory_table_cover) a storage buffer bound to a stage that reads global memory through the
+/// guest page table alone must have its memory in the table, or a load the storage buffer search found there reads otherwise. The
+/// table follows the pools by itself: a pool's pages give its memory from its import, its mirror's from the moment the mirror is
+/// made, and every branch of gpu_buffer_bind binds what the table points at, but two: a sparse mirror's blocks with no memory
+/// (read in place where a game pool is, the table pointing there too; past every pool, where both read nothing) and NVN's virtual
+/// pools, from 1 TB, which no table write follows. So a virtual pool's binding is covered here, its pages looked at each time
+/// (what the table gives there is the memory behind them, which can change under them); any other is left alone, at the cost of
+/// one comparison. With RX_VK_GP_TABLE set, every binding is looked at, the check of that rule: written ones are where it failed.
+/// Counted by what it took, and the programs whose bindings could not be covered or conflicted named, the first ten
 std::atomic<uint64_t> gp_cover_count[5]{};   // (TableCover: held, written, conflict, outside, copy)
 void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, const BufferRef& b) {
+    static const bool every = [] {   // (RX_VK_GP_TABLE set: every binding looked at, the rule above checked)
+        const char* e = getenv("RX_VK_GP_TABLE");
+        return e && (atoi(e) == 1 || atoi(e) == 2);
+    }();
+    if (!page_table_cover_wanted(base, every)) return;
     if (!Shader::Backend::SPIRV::graphics_table_loads || !st.info.uses_global_memory || st.info.uses_render_area) return;
     // (what the binding reads: its buffer's device address, the pool's or its mirror's; 0 for one without, a copy)
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -355,7 +364,7 @@ void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, c
     const uint64_t address = at ? at + b.offset : 0;
     const TableCover c = memory_table_cover(base, n, address);
     gp_cover_count[(int)c].fetch_add(1, std::memory_order_relaxed);
-    if (c == TableCover::Held || c == TableCover::Written) return;
+    if (c == TableCover::Held || (c == TableCover::Written && base >= (1ull << 40))) return;   // (written: a virtual pool's, as meant)
     static std::mutex named_mu;
     static std::unordered_set<uint64_t> named;   // (each program named once, the first ten)
     {
@@ -364,8 +373,10 @@ void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, c
     }
     logf("vk: page table: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
          (unsigned long long)base, (unsigned long long)n,
-         c == TableCover::Conflict ? "whose pages another binding gave other memory this submission: its loads through the table "
-                                     "read what was bound last"
+         c == TableCover::Written  ? "whose pages the table did not give its memory (written now): a branch of gpu_buffer_bind "
+                                     "the table does not follow"
+         : c == TableCover::Conflict ? "whose pages another binding gave other memory this submission: its loads through the table "
+                                       "read what was bound last"
          : c == TableCover::Copy || !address ? "served from a copy: its loads through the table read the pool's memory"
          : base >= (1ull << 40)    ? "in a virtual pool past the table's window: its loads through the table read 0"
                                    : "outside the table's windows: its loads through the table read 0");

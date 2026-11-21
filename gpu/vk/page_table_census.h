@@ -70,6 +70,10 @@ inline void page_table_runs(uint64_t lo, uint64_t hi, uint64_t address, Emit&& e
         emit(w.first + ((a0 - w.base) >> 12), (a1 - a0 + 0xFFF) >> 12, address ? address + (a0 - lo) : 0);
     }
 }
+/// (RX_VK_GP_TABLE, vk_draw.cpp gp_table_cover) Whether a storage buffer bound at gpu is covered: one in a virtual pool (from 1 TB)
+/// always, as no table write follows those; a guest pool's only when every binding is checked (every: RX_VK_GP_TABLE set), the
+/// table following the pools by itself (vk_memory.cpp guest_pages_set at their import, mirror_make, sparse_table)
+inline bool page_table_cover_wanted(uint64_t gpu, bool every) { return every || gpu >= (1ull << 40); }
 /// The table's entry for the page at gpu, -1 outside the windows
 inline int64_t page_table_index(uint64_t gpu) {
     for (const PageWindow& w : kPageWindows)

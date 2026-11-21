@@ -90,6 +90,41 @@ static inline int sbx_manifest_runs_code(const char *text, size_t n) {
     if (c == 0) return 0;
     return c > 1 || keys[at].kind != JSON_STRING || keys[at].text[0] != 0;
 }
+/* A package's name, as host/mods.c package_name takes one for a manifest mod: a .lsmod, or a .zip (any case) */
+static inline int sbx_package_name(const char *name) {
+    const size_t n = strlen(name);
+    const char *const ends[] = {".lsmod", ".zip"};
+    for (int e = 0; e < 2; e++) {
+        const size_t k = strlen(ends[e]);
+        int same = n > k;
+        for (size_t i = 0; same && i < k; i++) {
+            const char c = name[n - k + i];
+            same = (c >= 'A' && c <= 'Z' ? c + 32 : c) == ends[e][i];
+        }
+        if (same) return 1;
+    }
+    return 0;
+}
+/* Whether a mod whose mod.json is text (NULL: there, but not read) is a script mod that is on. Named as the loader names
+   it (host/modapi/loader.c modrt_found): by its manifest's "id", else local/<its path> (local_id), and looked up in
+   mods.json with listed(id, ctx): 1 on, 0 off, -1 not in the list (on, as host/mods.c has it). A mod.json that cannot be
+   read counts as code, and an id that cannot be read (cut, twice, not a string) is looked up as local_id: only an entry
+   that names it as the loader does switches a script off */
+static inline int sbx_script_on(const char *text, size_t n, const char *local_id, int (*listed)(const char *id, void *ctx),
+                                void *ctx) {
+    if (text && !sbx_manifest_runs_code(text, n)) return 0;
+    if (text) {
+        JsonKey keys[64];
+        int at = -1;
+        if (json_key_count(text, n, "id", keys, 64, &at) == 1 && keys[at].kind == JSON_STRING && !keys[at].text_long &&
+            keys[at].text[0]) {
+            const int on = listed(keys[at].text, ctx);
+            return on < 0 ? 1 : on;
+        }
+    }
+    const int on = listed(local_id, ctx);
+    return on < 0 ? 1 : on;
+}
 
 /* ---- what an ABI allows ---- */
 typedef struct {

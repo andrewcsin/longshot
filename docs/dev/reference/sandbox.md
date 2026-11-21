@@ -8,8 +8,9 @@ send anything anywhere. Why, and what it is for: the Modding API spec, section 1
 [the architecture page](architecture.md#the-process-sandbox).
 
 **When it is on** (decided for now, pending the owner, so that a game with no mods starts nothing new, spec gate 16.5):
-only while a **script mod** is on, a mod in the mods folder whose `mod.json` names a `runtime` (`script_mod_on` in
-`host/sandbox_linux.c` and `host/sandbox_windows.c`, which read `mods.json` for its switch). The loader does not trust that
+only while a **script mod** is on, a mod in the mods folder, a folder or a package (`.lsmod`, or `.zip` with `mod.json` at
+its root), whose `mod.json` names a `runtime` (`script_mod_on` in `host/sandbox_linux.c` and `host/sandbox_windows.c`,
+which read `mods.json` for its switch, by the manifest's id as the loader names the mod). The loader does not trust that
 decision: it starts a player's script only when the process is confined, or `HOS_SANDBOX=0` turned the sandbox off, and
 otherwise leaves it unstarted and says why in the Mods tab and the log ([mods](mods.md#hot-reload)). A game with no mods, or with
 mods made of files alone (textures, ExeFS patches, cheats), runs as before: unconfined, and with no broker process. The

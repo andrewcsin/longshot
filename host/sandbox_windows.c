@@ -48,6 +48,7 @@
 #include "broker_net.h"
 #include "hos_atomic_file.h"
 #include "mods_list.h"
+#include "mod_archive.h"   /* (a package's mod.json: script_mod_in) */
 #include "options_path.h"
 #include "sandbox_win_plan.h"
 
@@ -170,20 +171,43 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
 }
 
 /* ---- is a script mod on? (spec 5.2: a mod.json with a "runtime"; as host/sandbox_linux.c and host/mods.c find mods) ---- */
+static int listed_in(const char *id, void *ctx) {
+    const ModsList *list = (const ModsList *)ctx;
+    for (int i = 0; list && i < list->nmods; i++)
+        if (!strcmp(list->mods[i].id, id)) return list->mods[i].enabled;
+    return -1;
+}
+/* a package (a .lsmod or .zip, path UTF-8), as host/sandbox_linux.c script_package: 1 when its mod.json says a script mod
+   that is on */
+static int script_package(const char *path, const char *name, const ModsList *list) {
+    char why[MOD_ARCHIVE_WHY], id[SBXW_PATH_MAX + 8];
+    ModArchive *a = mod_archive_open(path, NULL, why, sizeof why);
+    if (!a) return 0;
+    void *data = NULL;
+    size_t size = 0;
+    const int has = mod_archive_has_manifest(a);
+    const int read = has && mod_archive_read(a, mod_archive_find(a, "mod.json"), 1 << 20, &data, &size, why, sizeof why);
+    mod_archive_close(a);
+    if (!has) return 0;
+    snprintf(id, sizeof id, "local/%s", name);
+    char *text = read ? (char *)realloc(data, size + 1) : NULL;
+    if (read && !text) free(data);
+    if (text) text[size] = 0;
+    const int on = sbx_script_on(text, size, id, listed_in, (void *)list);
+    free(text);
+    return on;
+}
 static int script_mod_in(const char *dir, const char *name, int depth, const ModsList *list) {
     char manifest[SBXW_PATH_MAX + 16];
     snprintf(manifest, sizeof manifest, "%s\\mod.json", dir);
     size_t n = 0;
     char *text = read_small(manifest, 1 << 20, &n);
     if (text || exists(manifest)) {
-        const int code = !text || sbx_manifest_runs_code(text, n);
-        free(text);
-        if (!code) return 0;
         char id[SBXW_PATH_MAX + 8];
         snprintf(id, sizeof id, "local/%s", name);
-        for (int i = 0; list && i < list->nmods; i++)
-            if (!strcmp(list->mods[i].id, id)) return list->mods[i].enabled;
-        return 1;   /* (not in the list: on, as host/mods.c has it) */
+        const int on = sbx_script_on(text, n, id, listed_in, (void *)list);
+        free(text);
+        return on;
     }
     if (depth >= 4) return 0;
     char pattern[SBXW_PATH_MAX + 4];
@@ -196,12 +220,13 @@ static int script_mod_in(const char *dir, const char *name, int depth, const Mod
     int on = 0;
     do {
         char leaf[SBXW_PATH_MAX];
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !utf8_into(fd.cFileName, leaf, sizeof leaf)) continue;
+        const int folder = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!utf8_into(fd.cFileName, leaf, sizeof leaf) || (!folder && !sbx_package_name(leaf))) continue;
         if (leaf[0] == '.' || leaf[0] == '-' || leaf[0] == '_') continue;
         char sub[SBXW_PATH_MAX], sub_name[SBXW_PATH_MAX];
         if (snprintf(sub, sizeof sub, "%s\\%s", dir, leaf) >= (int)sizeof sub) continue;
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", leaf);
-        on = script_mod_in(sub, sub_name, depth + 1, list);
+        on = folder ? script_mod_in(sub, sub_name, depth + 1, list) : script_package(sub, sub_name, list);
     } while (!on && FindNextFileW(h, &fd));
     FindClose(h);
     return on;

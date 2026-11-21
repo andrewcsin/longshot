@@ -25,6 +25,7 @@
 #include "broker.h"
 #include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include "mods_list.h"
+#include "mod_archive.h"   /* (a package's mod.json: script_mod_in) */
 #include "options_path.h"
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
@@ -188,22 +189,46 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
     if (len) *len = n;
     return t;
 }
-/* the mods under dir (as host/mods.c finds them: folders not starting with '.', '-' or '_', at most 4 deep; a folder with a
-   mod.json is a mod), name its id's path: 1 when one that runs code is on in list */
+static int listed_in(const char *id, void *ctx) {
+    const ModsList *list = (const ModsList *)ctx;
+    for (int i = 0; list && i < list->nmods; i++)
+        if (!strcmp(list->mods[i].id, id)) return list->mods[i].enabled;
+    return -1;
+}
+/* a package at path (a .lsmod or .zip), name its path: 1 when it holds a mod.json at its root (a manifest mod, as the loader
+   reads one) whose mod runs code and is on in list. One that cannot be read is no mod the loader runs */
+static int script_package(const char *path, const char *name, const ModsList *list) {
+    char why[MOD_ARCHIVE_WHY], id[PATH_MAX + 8];
+    ModArchive *a = mod_archive_open(path, NULL, why, sizeof why);
+    if (!a) return 0;
+    void *data = NULL;
+    size_t size = 0;
+    const int has = mod_archive_has_manifest(a);
+    const int read = has && mod_archive_read(a, mod_archive_find(a, "mod.json"), 1 << 20, &data, &size, why, sizeof why);
+    mod_archive_close(a);
+    if (!has) return 0;
+    snprintf(id, sizeof id, "local/%s", name);
+    char *text = read ? (char *)realloc(data, size + 1) : NULL;
+    if (read && !text) free(data);
+    if (text) text[size] = 0;
+    const int on = sbx_script_on(text, size, id, listed_in, (void *)list);
+    free(text);
+    return on;
+}
+/* the mods under dir (as host/mods.c finds them: folders and packages not starting with '.', '-' or '_', at most 4 deep;
+   a folder with a mod.json is a mod, and so is a .lsmod or .zip with one at its root), name its path: 1 when one that runs
+   code is on in list */
 static int script_mod_in(const char *dir, const char *name, int depth, const ModsList *list) {
     char manifest[PATH_MAX + 16];
     snprintf(manifest, sizeof manifest, "%s/mod.json", dir);
     size_t n = 0;
     char *text = read_small(manifest, 1 << 20, &n);
     if (text || exists(manifest)) {
-        const int code = !text || sbx_manifest_runs_code(text, n);
-        free(text);
-        if (!code) return 0;
         char id[PATH_MAX + 8];
         snprintf(id, sizeof id, "local/%s", name);
-        for (int i = 0; list && i < list->nmods; i++)
-            if (!strcmp(list->mods[i].id, id)) return list->mods[i].enabled;
-        return 1;   /* (not in the list: on, as host/mods.c has it) */
+        const int on = sbx_script_on(text, n, id, listed_in, (void *)list);
+        free(text);
+        return on;
     }
     if (depth >= 4) return 0;
     DIR *d = opendir(dir);
@@ -215,6 +240,7 @@ static int script_mod_in(const char *dir, const char *name, int depth, const Mod
         if (snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name) >= (int)sizeof sub) continue;
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", e->d_name);
         if (is_dir(sub)) on = script_mod_in(sub, sub_name, depth + 1, list);
+        else if (sbx_package_name(e->d_name)) on = script_package(sub, sub_name, list);
     }
     closedir(d);
     return on;

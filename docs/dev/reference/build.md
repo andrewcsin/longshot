@@ -29,18 +29,25 @@ game folder are drawn in [architecture](architecture.md#from-dump-to-game-folder
   chunks' level.
 - **Giant functions** (256 KB of C or more) compile as pieces (`LONGSHOT_SPLIT_GIANTS`, 8 KB).
 - **An all-`-O2` build**: `LONGSHOT_CHUNK_OPT=all` (or a file naming `code_*.c` chunks or `f_` functions), cut into parts of
-  `LONGSHOT_CHUNK_PART_MB` (6) to keep the compile time down. Where every chunk is already at the hot pieces' level, the
-  hot list gathers the same code at the same level, and one measurement found no gain from it: a local performance
-  branch with everything at `-O3` (`exp/x86-asm`, 2026-11-18, i7-9700, RTX 4060, Windows 11), an 849-function list with
-  `A64_HOT_CHUNK=1` (846 found) against no list, Kokiri Forest at 804x581, 3 interleaved rounds: 57.3 fps and 68.7 CPU ms a
-  frame with the list, 59.1 and 66.1 without. The two builds were a commit apart (the one with the list also changed
-  some float helpers), so this says no gain, not a loss.
+  `LONGSHOT_CHUNK_PART_MB` (6) to keep the compile time down.
 - **The renderer** is built with a play profile, `assets/profiles/longshot_vk.profdata.xz`; a checkout's own
   `work/longshot_vk.profdata`, or `RX_VK_PGO` set by hand, goes first. A function changed since the recording compiles
   without profile data ([recording one](../developing.md#record-the-renderers-play-profile)).
 - **CPU level**: `-march=native` on a CPU with `x86-64-v3`'s features, else `x86-64-v2`, else `x86-64` (`RX_MARCH`).
 
 Each build writes `work/sa/build/compile_commands.json` for clangd and clang-tidy (the lifted C left out).
+
+**A hot list with every chunk at `-O3`: one historical comparison, inconclusive.** Not a build recipe, kept as a record.
+A local performance branch (`exp/x86-asm`, not published) built every lifted chunk at `-O3` and, by its defaults, its
+hot pieces at the same level; on `main`, `LONGSHOT_CHUNK_OPT=all` with `LONGSHOT_CHUNK_LEVEL=O3` raises the chunks
+only, and the hot pieces stay at `RX_HOT_OPT` (`-O2`). On 2026-11-18 (i7-9700, RTX 4060, Windows 11; Kokiri Forest at
+804x581, 3 interleaved rounds) its build at 0b58b38d with an 849-function list and `A64_HOT_CHUNK=1` (846 found) ran
+57.3 fps and 68.7 CPU ms a frame, and its build at a38a894b with no list ran 59.1 and 66.1. The two builds are three
+commits apart, and one of them changed the float helpers, so no part of the difference can be put on the list, in
+either direction; the per-round results are not in the run notes. At one level the list still changes the code: a hot
+function calls the float helpers' copies with the fast path inline (`a64_fpx_hot_*`,
+`third_party/a64-kit/lift/a64_lift.py`), and with `A64_HOT_CHUNK=1` the hot functions share their files, so a hot
+caller can inline a hot callee that would otherwise be in another chunk.
 
 ## Build switches
 

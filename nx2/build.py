@@ -1724,6 +1724,12 @@ def compile_one(job):
     if any(f.startswith("-DLONGSHOT_SPLIT_GIANTS=") for f in fl):   # (LONGSHOT_SPLIT_GIANTS: a copy with the giants cut, if any)
         import split_giants
         c_src = split_giants.compile_copy(src, obj, fl)
+    if os.path.exists(obj):
+        # (the compiler makes a new file: the object is a hard link to its cache entry (cache_put, or linked from the cache
+        # above), maybe to the base's of a pack (scripts/devtools/packs.py link_objects), and clang's assembler, which
+        # compiles the hand-written kernels (asm_jobs), writes its output in place: through that link, the entry kept under
+        # the old key became the new object, and a build back at that key (a revert, a pack) linked the wrong one)
+        os.remove(obj)
     lease = GATE.enter(c_src) if GATE else None
     t = time.time()
     try:

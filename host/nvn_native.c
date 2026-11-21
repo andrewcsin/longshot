@@ -1142,10 +1142,10 @@ static void held_flush(void) {
 #endif
     EnterCriticalSection(&held_cs);
     for (LONG i = 0; i < nheld; i++) rx_nvn_submit(held[i].h, held[i].n);
-    nheld = 0;
+    __atomic_store_n(&nheld, 0, __ATOMIC_RELEASE);   /* (after they are pushed: see release_copies' ticket) */
     LeaveCriticalSection(&held_cs);
 }
-static uint64_t held_count(void) { return (uint64_t)nheld; }
+static uint64_t held_count(void) { return (uint64_t)__atomic_load_n(&nheld, __ATOMIC_ACQUIRE); }
 
 NV(nvnQueueFenceSync) {
     held_init();
@@ -1484,14 +1484,18 @@ NV(nvnCommandBufferAddCommandMemory) {
 /* (longshot) A bucket is a flat array, oldest copy first, walked newest first as its linked list was (each copy went in
    at the list's head): copies are released, and wait dead, in the order they were. The list's nodes were malloc'd one a
    recording and lay scattered through the heap, so a walk of k copies was k dependent misses, the copies of the same
-   block that stay included (a release walks its blocks' buckets whole); an array is one run of entries, and
-   EndRecording mallocs nothing. An array grows by doubling (copy_lock held, as dead does) and never shrinks. No switch:
-   the same releases and frees, in the same order (tests/test_nvn_rec_release.py) */
+   block that stay included (a release walks its blocks' buckets whole); an array is one run of entries, and a recording
+   no longer allocates a node: what EndRecording allocates is its copy (from the pool, flatten), the buckets' table at
+   the first recording, and a bucket's room at its first entry and when it grows, as the handle set's room when that
+   grows. An array grows by doubling (copy_lock held, as dead and the handle set do) and never shrinks: rec_room, logged
+   with the recordings, is what all of them hold. No switch: the same releases and frees, in the same order
+   (tests/test_nvn_rec_release.py) */
 typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;
 typedef struct { rec_ent *e; uint32_t n, cap; } rec_list;
 #define REC_BUCKETS 65536u
-static rec_list *rec_buckets;
+static rec_list *rec_buckets;   /* (published by rec_buckets_make under copy_lock, then read under the lock) */
 static size_t ncopies;
+static size_t rec_room, rec_grown, rec_moved;   /* (copy_lock held: the buckets' entries' room, growths, entries moved back) */
 static size_t npins;   /* (tex_copy: the texture copies, logged with the recordings) */
 static unsigned rec_shift = 16;   /* (set when the buckets are made) */
 static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift) * 0x9E3779B97F4A7C15ull) >> 48) & (REC_BUCKETS - 1); }
@@ -1606,12 +1610,16 @@ static void copy_retire(uint8_t *copy, uint64_t after) {
     dead_copy_add(p, after);
     ncopies--;
 }
-/* a new copy in its bucket, the newest (copy_lock held exclusively) */
+/* a new copy in its bucket, the newest (copy_lock held exclusively). A bucket's room doubles: past 2^31 entries (48 GiB
+   of them, one bucket) it cannot, and stops the game rather than wrap */
 static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
     rec_list *l = &rec_buckets[rec_bucket(ctl)];
     if (l->n == l->cap) {
-        l->cap = l->cap ? l->cap * 2 : 4;
-        l->e = (rec_ent *)hos_xrealloc(l->e, l->cap * sizeof *l->e, "native NVN: recording bucket");
+        if (l->cap > UINT32_MAX / 2) die("native NVN: a recording bucket of %u copies is full", l->cap);
+        const uint32_t cap = l->cap ? l->cap * 2 : 4;
+        l->e = (rec_ent *)hos_xrealloc(l->e, (size_t)cap * sizeof *l->e, "native NVN: recording bucket");
+        rec_room += (size_t)(cap - l->cap), rec_grown++;
+        l->cap = cap;
     }
     rec_ent *e = &l->e[l->n++];
     e->ctl = ctl, e->copy = copy, e->marked = marked;
@@ -1619,13 +1627,40 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
 }
 /* (a bucket's walk, newest first, moves the copies it keeps to its top end in their order: back to its start) */
 static void rec_keep(rec_list *l, uint32_t from) {
-    if (from) memmove(l->e, l->e + from, (l->n - from) * sizeof *l->e);
+    if (from && l->n > from) memmove(l->e, l->e + from, (l->n - from) * sizeof *l->e), rec_moved += l->n - from;
     l->n -= from;
 }
-static void release_copies(uint64_t lo, uint64_t hi) {
-    if (hi <= lo || !rec_buckets) return;
-    const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
+/* The buckets' table, at the first recording: allocated before copy_lock is taken (the host's allocation waits at the
+   commit limit, hos_xcalloc), published under it with HOS_NVN_REC_SHIFT read once (a thread that lost the race frees its
+   table). Every other use reads rec_buckets under copy_lock */
+static void rec_buckets_make(void) {
+    if (__atomic_load_n(&rec_buckets, __ATOMIC_ACQUIRE)) return;
+    rec_list *t = (rec_list *)hos_xcalloc(REC_BUCKETS, sizeof *t, "native NVN: recording buckets");
     AcquireSRWLockExclusive(&copy_lock);
+    if (!rec_buckets) {
+        const char *e = getenv("HOS_NVN_REC_SHIFT");
+        const long shift = e ? strtol(e, NULL, 10) : 0;
+        if (shift >= 12 && shift <= 24) rec_shift = (unsigned)shift;
+        __atomic_store_n(&rec_buckets, t, __ATOMIC_RELEASE);
+        t = NULL;
+    }
+    ReleaseSRWLockExclusive(&copy_lock);
+    free(t);
+}
+static void release_copies(uint64_t lo, uint64_t hi) {
+    if (hi <= lo) return;
+    AcquireSRWLockExclusive(&copy_lock);
+    if (!rec_buckets) {   /* (no recording yet; read under the lock, which EndRecording's first insertion holds) */
+        ReleaseSRWLockExclusive(&copy_lock);
+        return;
+    }
+    /* The submits that can name a copy let go now: the pushed ones and the held ones. The held count is read first: a
+       flush between the two reads is then counted twice (the copy waits a few submits longer), never not at all, as the
+       held list is emptied only after its submits are pushed (held_flush). (A submit is checked before it is pushed or
+       held, without copy_lock: a copy let go between the two is a game calling a recording whose control memory it adds
+       again at the same time.) */
+    const uint64_t held_now = held_count();
+    const uint64_t after = rx_nvn_pushed() + held_now;
     free_dead_copies();
     /* (a range over 4 GiB: every bucket once instead of every block) */
     const uint64_t pages = ((hi - 1) >> rec_shift) - (lo >> rec_shift) + 1;
@@ -1636,8 +1671,8 @@ static void release_copies(uint64_t lo, uint64_t hi) {
         uint32_t keep = l->n;
         for (uint32_t i = l->n; i-- > 0;) {
             const rec_ent *e = &l->e[i];
-            if (e->ctl < lo || e->ctl >= hi) l->e[--keep] = *e;
-            else copy_retire(e->copy, after);
+            if (e->ctl >= lo && e->ctl < hi) copy_retire(e->copy, after);
+            else if (--keep != i) l->e[keep] = *e;   /* (in place until the first copy let go) */
         }
         rec_keep(l, keep);
     }
@@ -1660,7 +1695,8 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     if (off < 0) off = env_on("HOS_NVN_NO_SWEEP");
     if (off || !rec_buckets) return 0;
     free_dead_copies();
-    const uint64_t after = rx_nvn_pushed() + held_count();
+    const uint64_t held_now = held_count();   /* (first: see release_copies) */
+    const uint64_t after = rx_nvn_pushed() + held_now;
     size_t swept = 0;
     static unsigned next_slice;   /* (the next slice's first bucket) */
     const unsigned from = next_slice;
@@ -1675,7 +1711,7 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
             void *at = e->marked ? hos_guest_range(e->ctl, sizeof mark) : NULL;
             if (at) memcpy(mark, at, sizeof mark);
             if (!at || (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)e->copy)) {
-                l->e[--keep] = *e;
+                if (--keep != i) l->e[keep] = *e;   /* (in place until the first copy let go) */
                 continue;
             }
             copy_retire(e->copy, after);
@@ -1690,6 +1726,10 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
 }
 NV(nvnCommandBufferAddControlMemory) {
     nvn_cmd *o = CB(P(0));
+    /* (longshot) control memory is guest memory: a range past the guest window, or one whose end wraps around, would
+       let go of no copy, and EndRecording's marks could land outside it */
+    if (!hos_guest_range(U64(1), U64(2)))
+        die("AddControlMemory: %#llx bytes at %#llx are not guest memory", (unsigned long long)U64(2), (unsigned long long)U64(1));
     release_copies(U64(1), U64(1) + U64(2));
     o->ctl = U64(1);
     o->ctl_size = U64(2);
@@ -1768,12 +1808,8 @@ NV(nvnCommandBufferEndRecording) {
         memcpy(gw(at, sizeof mark), mark, sizeof mark);
         marked = 1;
     }
+    rec_buckets_make();
     AcquireSRWLockExclusive(&copy_lock);
-    if (!rec_buckets) {
-        const char *e = getenv("HOS_NVN_REC_SHIFT");
-        if (e && atoi(e) >= 12 && atoi(e) <= 24) rec_shift = (unsigned)atoi(e);
-        rec_buckets = (rec_list *)calloc(REC_BUCKETS, sizeof *rec_buckets);
-    }
     copy_track(ctl, copy, marked);
     live_handle_add((uint64_t)(uintptr_t)copy);
     static uint64_t made;
@@ -1781,6 +1817,7 @@ NV(nvnCommandBufferEndRecording) {
     const size_t swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
     const int report = recording % 50000 == 0;
     const size_t live_copies = (report || swept) ? ncopies : 0;
+    const size_t room = report ? rec_room : 0, grown = report ? rec_grown : 0, moved = report ? rec_moved : 0;
     ReleaseSRWLockExclusive(&copy_lock);
     if (report || swept) {
         /* stderr can block for hundreds of milliseconds. Other recorders and guests pinned to
@@ -1790,9 +1827,11 @@ NV(nvnCommandBufferEndRecording) {
             hos_log_at(HOS_LOG_DEBUG, "nvn: %zu copies of recordings whose control memory was reused let go (%zu live)", swept, live_copies);
         if (report)
             hos_log("nvn: %llu recordings made, %zu live copies (%.1f MB), %zu texture copies; %lld command buffers' segments "
-                    "(%.1f MB)", (unsigned long long)recording, live_copies, __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
+                    "(%.1f MB); the copies' buckets: room for %zu (%.1f MB), grown %zu times, %zu kept copies moved back",
+                    (unsigned long long)recording, live_copies, __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
                     __atomic_load_n(&npins, __ATOMIC_RELAXED), (long long)__atomic_load_n(&seg_count, __ATOMIC_RELAXED),
-                    __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0);
+                    __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0, room, room * sizeof(rec_ent) / 1048576.0,
+                    grown, moved);
         if (away) hos_vcore_back();
     }
     if (watch_draw_cmd && watch_draw_cmd == (void *)o && nwatch_handles < 16) {
@@ -2556,11 +2595,11 @@ NV(nvnQueueSubmitCommands) {
     EnterCriticalSection(&held_cs);
     if (nheld == (LONG)(sizeof held / sizeof *held)) {   /* (full: what is held goes now) */
         for (LONG i = 0; i < nheld; i++) rx_nvn_submit(held[i].h, held[i].n);
-        nheld = 0;
+        __atomic_store_n(&nheld, 0, __ATOMIC_RELEASE);   /* (after they are pushed, as held_flush) */
     }
     held[nheld].n = n;
     memcpy(held[nheld].h, h, 8 * (size_t)n);
-    nheld++;
+    __atomic_store_n(&nheld, nheld + 1, __ATOMIC_RELEASE);
     LeaveCriticalSection(&held_cs);
 }
 

@@ -53,7 +53,7 @@ def main():
 
     read = block(hid, "static void read_input(")
     behind = read[read.index("if (!game_in_front()"):]   # (with or without PR 545's scripted-background test)
-    behind = behind[:behind.index("return;") + len("return;")]
+    behind = behind[:behind.index("goto done;") + len("goto done;")]
     if "pads_in_background(" not in behind or "pads_read(" not in behind:
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:

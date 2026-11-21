@@ -564,6 +564,10 @@ static volatile LONG sprint_auto;
 /* Sprint and its bindings are read together under input_bind_lock. */
 static volatile LONG sprint_on;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
+static _Thread_local int input_snapshot_active;
+static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
+static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : (int)key_bind[i][k]; }
+static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
 
 /* ---- (longshot) the ocarina's five note controls, driven by the wait flag nx2/oot_patches.py's patch sets ---- */
 volatile uint64_t hos_oc_note_bits;
@@ -611,7 +615,7 @@ static void binds_load(void) {
             if (!eq) continue;
             *eq = 0;
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
-            if (!strcmp(line, "sprint")) InterlockedExchange(&sprint_on, atoi(eq + 1) == 1);
+            if (!strcmp(line, "sprint")) InterlockedExchange(&sprint_on, atoi(eq + 1) > 0);
             if (!strcmp(line, "sprint_auto_bind")) {
                 const long flags = strtol(eq + 1, NULL, 10);
                 if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
@@ -779,7 +783,7 @@ void hos_bind(int set, int button, int slot, int code) {
 /* The shortcut owns its physical inputs. Keep the other assignments so clearing the shortcut restores them.
    Call with pad_bind_lock held. */
 static uint64_t hud_pad_mask(void) {
-    const int a = pad_bind[HOS_KEY_TOGGLE_HUD][0], b = pad_bind[HOS_KEY_TOGGLE_HUD][1];
+    const int a = sampled_pad(HOS_KEY_TOGGLE_HUD, 0), b = sampled_pad(HOS_KEY_TOGGLE_HUD, 1);
     return (a >= 0 ? 1ULL << a : 0) | (b >= 0 ? 1ULL << b : 0);
 }
 
@@ -789,7 +793,7 @@ static uint64_t bound_pad_buttons(uint64_t raw) {
     AcquireSRWLockShared(&pad_bind_lock);
     raw &= ~hud_pad_mask();
     for (int i = 0; i < HOS_SW_N; i++) {
-        const int a = pad_bind[i][0], alt = pad_bind[i][1];
+        const int a = sampled_pad(i, 0), alt = sampled_pad(i, 1);
         if ((a >= 0 && (raw >> a & 1) && !(oc_consumed_pads >> a & 1)) ||
             (alt >= 0 && (raw >> alt & 1) && !(oc_consumed_pads >> alt & 1))) buttons |= 1ULL << i;
     }
@@ -826,7 +830,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     const int64_t now = hos_now_ns();
     const LONG generation = __atomic_load_n(&hud_bind_generation, __ATOMIC_ACQUIRE);
     if (now < next_read && generation == cached_hud_generation) {
-        *buttons |= cached_buttons;
+        *buttons |= bound_pad_buttons(pad_raw_game);
         stick_max(stick, cached_stick);
         if (deck_builtin_input) *deck_builtin_input = cached_deck_builtin;   /* (the same poll as the buttons) */
         return;
@@ -954,10 +958,10 @@ static void mouse_buttons_arm(int captured, int menu) {   /* (once a read) */
    mouse captured or a game menu's, and the button armed) */
 static int bound_down(int i, int mouse) {
     for (int k = 0; k < 2; k++) {
-        const int vk = (int)key_bind[i][k];
+        const int vk = sampled_key(i, k);
         if (vk <= 0) continue;
         if (i != HOS_KEY_TOGGLE_HUD &&
-            (oc_consumed_keys[vk] || vk == key_bind[HOS_KEY_TOGGLE_HUD][0] || vk == key_bind[HOS_KEY_TOGGLE_HUD][1]))
+            (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1)))
             continue;
         const int m = mouse_vk_slot(vk);
         if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(vk, key)) return 1;
@@ -979,7 +983,7 @@ static int pad_sprint_down(void) {
     AcquireSRWLockShared(&pad_bind_lock);
     const uint64_t raw = (uint64_t)(uint32_t)pad_raw_now & ~(pad_after_menu | hud_pad_mask());
     for (int k = 0; k < 2; k++) {
-        const int p = pad_bind[HOS_KEY_SPRINT][k];
+        const int p = sampled_pad(HOS_KEY_SPRINT, k);
         down |= p >= 0 && p < HOS_PAD_N && (raw >> p & 1);
     }
     ReleaseSRWLockShared(&pad_bind_lock);
@@ -1134,14 +1138,14 @@ static void oc_notes(void) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         int held = bound_down(row, 0);
         for (int k = 0; k < 2 && !held; k++)
-            if (pad_bind[row][k] >= 0 && (raw >> pad_bind[row][k] & 1)) held = 1;
+            if (sampled_pad(row, k) >= 0 && (raw >> sampled_pad(row, k) & 1)) held = 1;
         if (held) bits |= 1ULL << i;
     }
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         for (int k = 0; k < 2; k++) {
-            if (pad_bind[row][k] >= 0) oc_consumed_pads |= 1ULL << pad_bind[row][k];
-            const int vk = (int)key_bind[row][k];
+            if (sampled_pad(row, k) >= 0) oc_consumed_pads |= 1ULL << sampled_pad(row, k);
+            const int vk = sampled_key(row, k);
             if (vk > 0 && mouse_vk_slot(vk) < 0) oc_consumed_keys[vk] = 1;
         }
     }
@@ -1161,7 +1165,7 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     AcquireSRWLockShared(&pad_bind_lock);
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
-        if (pad_bind[row][0] < 0 && pad_bind[row][1] < 0 && !key_bind[row][0] && !key_bind[row][1])
+        if (sampled_pad(row, 0) < 0 && sampled_pad(row, 1) < 0 && !sampled_key(row, 0) && !sampled_key(row, 1))
             continue;   /* (unset: that button plays on) */
         /* (kind 2, the song lesson, teaches the game's own note buttons: the remap adds to them, never replaces) */
         if (hos_oc_last_kind != 2) w &= ~note_to[i];
@@ -1214,6 +1218,10 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     binds_load();
     AcquireSRWLockShared(&input_bind_lock);
     sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < HOS_KEY_N; i++)
+        for (int k = 0; k < 2; k++) input_keys[i][k] = (int)key_bind[i][k], input_pads[i][k] = pad_bind[i][k];
+    input_snapshot_active = 1;
+    ReleaseSRWLockShared(&input_bind_lock);
     void hos_mouse_native_stick(int held);
     void hos_oot_autoload_input(void);   /* (host/oot_autoload.c: the Skip title screen row's presses) */
     hos_oot_autoload_input();
@@ -1351,7 +1359,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
        the native mouse's new start, so the two do not undo each other */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
 done:
-    ReleaseSRWLockShared(&input_bind_lock);
+    input_snapshot_active = 0;
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);

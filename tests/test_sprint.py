@@ -13,6 +13,11 @@ sprint_step is compiled alone: A only while steered and the key or the gamepad i
 hos_sprint_press_mask A's bit while it is Sprint's A (not the player's own), the
 player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too). nx2/oot_patches.py patch_sprint_press runs on synthetic matcher input: the mask goes
 between the pair that makes "pressed" and its store, in the two controllers' updates only, once.
+
+Physical review: compare ae8e78b0910d with the updated head using an Xbox controller and keyboard on Windows and a
+controller on Linux or Steam Deck. With Sprint Off and On, release Sprint while steering and press A during Sprint;
+capture menu screenshots before and after. Report the Linux build, applicable Tier 1 coverage, lint and CI, and name
+any suite failures also present on the baseline. This fixture does not exercise physical L3 or either platform's input.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
 import os
@@ -183,6 +188,9 @@ int main(int argc, char **argv) {
         hos_bind(HOS_BIND_KEY, HOS_SW_X, 1, VK_SHIFT);
         sprint_layout(0);
         CHECK(KEY(S) == 'G' && KEY(HOS_SW_B) == 'V' && KEY2(HOS_SW_X) == VK_SHIFT);
+    } else if (!strcmp(which, "saved-positive") || !strcmp(which, "saved-negative")) {
+        CHECK(hos_binding(HOS_BIND_SPRINT_ON, 0, 0) == !strcmp(which, "saved-positive"));
+        CHECK(KEY(S) == 'G');
     } else if (!strcmp(which, "own-defaults")) {
         sprint_layout(1);
         sprint_layout(0);
@@ -221,6 +229,8 @@ extern "C" void sprint_layout(int on) { apply_sprint_layout(on != 0); }
 CASES = {
     "own-defaults": "key_sprint=16,0\npad_sprint=7\n",
     "new": None,
+    "saved-positive": "sprint=2\nkey_sprint=71,0\n",
+    "saved-negative": "sprint=-1\nkey_sprint=71,0\n",
     "ls-two": "pad_ls=7,17\n",
     "rebind-source": "pad_ls=7,17\n",
     "rebound": "key_b=66,0\nkey_x=16,0\npad_ls=8\npad_rs=7\n",
@@ -250,7 +260,8 @@ class SprintTests(unittest.TestCase):
         self.assertLess(read.index("binds_load();"), read.index("AcquireSRWLockShared(&input_bind_lock);"))
         self.assertLess(read.index("AcquireSRWLockShared(&input_bind_lock);"), read.index(enabled))
         self.assertLess(read.index(enabled), read.index("bound_down(HOS_KEY_SPRINT, captured)"))
-        self.assertIn("ReleaseSRWLockShared(&input_bind_lock);", read)
+        self.assertLess(read.index("ReleaseSRWLockShared(&input_bind_lock);"), read.index("hos_oot_autoload_input();"))
+        self.assertLess(read.index("input_pads[i][k] = pad_bind[i][k]"), read.index("ReleaseSRWLockShared(&input_bind_lock);"))
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
         self.assertIn("const int sprint_held = sprint_enabled ? sprint_now : 0;", npad,
                       "Sprint runs without the Controls tab's Sprint row on")
@@ -303,7 +314,7 @@ class SprintTests(unittest.TestCase):
         if not cc or not cxx or not cc[0] or not cxx[0]:
             self.skipTest("no C and C++ compiler")
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-        code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "\nvoid hos_bind(")
+        code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "void hos_bind(int set, int button, int slot, int code) {")
         code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         layout = test_bound_keys.block(module, "void apply_sprint_layout(")

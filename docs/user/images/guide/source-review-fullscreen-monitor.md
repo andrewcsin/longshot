@@ -238,3 +238,13 @@ Retained by comparison, not by recapture. After the rebase onto main `068fb8ebe2
 What was compared. The maintained helper rendered the Graphics view of this tree with the toolchain the recapture records (clang 23.1.3, SDL2 2.32.74, libpng 1.6.59). The render differs from the published picture in 308 of 921,600 pixels, all inside x 1207 to 1261, y 25 to 38: the banner's version text, which is the build's own `git describe`. Every other pixel, the six tabs, the rows, the help sentence, the button prompts and the scrollbar, is identical, so the modules' rows draw as the picture shows them. The helper's compiler pass lists 121 inputs: the 77 of the record, less none, plus the 44 above.
 
 The reviewed-source hashes, the fixture hashes and the review revision (the SHA-256 of the sorted file/hash lines) advance to the inspected content; the capture revision and the PNG remain unchanged. No new image capture, game build, runtime check or performance measurement is claimed.
+
+## Recapture on main f1f2dc5b
+
+The game-free fixture rendered the first Graphics view at 1280×720 from main `f1f2dc5b` (nightly 680). Compared with the previous proposed rc.8 image, 61,552 of 921,600 pixels differ. The visible setting labels, values, Quality preset help and keyboard commands still match. The banner version, scrollbar and layout pixels changed, so the guide uses the new capture and its matching caption.
+
+The manifest records the compiler-discovered source files and fixture hashes for this capture. This review uses the SDL2 software renderer and bundled fonts. The in-game Graphics comparison remains pending.
+
+The Settings guide was checked in a local website preview that combined the capture with the HUD visibility and website fixes in this update. Microsoft Edge rendered the image and caption at 1440×1000 and 390×844 in light and dark mode. The image stayed within the content area, had descriptive alternative text, and linked to the unchanged 1280×720 PNG. At the smaller size the full-size link makes the menu labels readable. The site build generated 20 pages, the published-site audit passed, and all 90 website tests passed under Linux.
+
+The Longshot screenshot source check passed. Launcher source checks were skipped because a Launcher checkout is only needed for review of those separate images.

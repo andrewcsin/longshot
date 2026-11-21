@@ -241,6 +241,10 @@ struct State {
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
     SceneDepth reshade_depth; // The upscale consumes the camera before the post-processing pass can use its depth.
+    // (longshot) the frame's scene camera for the mods' world layer (temporal_world_scene), the largest of the frame as cam:
+    // the world layer draws on the picture after the upscale wrote it, and every upscaler takes cam as it draws (valid
+    // false), so it reads this one, which none of them takes
+    Camera world_cam;
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
@@ -980,6 +984,9 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     const uint64_t now = texture_frame_no();
     if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
+    // (and the world layer's: the largest of the frame too, a smaller one after the upscale took cam left out)
+    const bool world = !(s.world_cam.valid && s.world_cam.frame == now &&
+                         (uint64_t)width * height <= (uint64_t)s.world_cam.width * s.world_cam.height);
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
     // (the target's size at 0x120; the projection at 0x70, its w row (0, 0, -1, 0) at 0xa0)
@@ -1002,6 +1009,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.scene_format = color0->format;
     k.color = color0;
     k.valid = true;
+    if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
     // (longshot) DLAA before the bloom: the scene at the output's size (as last seen: a frame that changed it runs DLAA at the
@@ -1841,7 +1849,7 @@ bool temporal_world_scene(TemporalScene& out) {
     if (!world_layer_any()) return false;
     State& s = st();
     std::lock_guard lk(s.mu);
-    const Camera& c = s.cam;
+    const Camera& c = s.world_cam;   // (not cam: the upscaler that drew this frame's upscale took it, before the world layer)
     if (!c.valid || texture_frame_no() - c.frame > 1 || !c.depth || c.depth_gen != texture_destroy_generation() || !c.width ||
         !c.height)
         return false;

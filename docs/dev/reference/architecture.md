@@ -669,8 +669,9 @@ of `occlude="depth"` (rule 7).
    picture, before the screen effects after the upscale (so a grade applies to it) and frame generation's HUD-less copy
    (so made frames carry it), at the output's size (lines and letters stay sharp, and nothing is fed to a temporal
    upscaler without motion vectors). The camera is the scene's own (`temporal_world_scene`: the view-projection and
-   projection `temporal_note_scene_draw` took this frame), its jitter taken out in the vertex stage; the viewport is upside
-   down as the game's own draws are.
+   projection `temporal_note_scene_draw` took this frame, kept in a copy of its own, `world_cam`: every upscaler takes the
+   chain's camera as it draws, before the world layer runs), its jitter taken out in the vertex stage; the viewport is
+   upside down as the game's own draws are.
 4. **Each fragment is tested against the scene's depth, never waited for.** The fragment stage fetches the scene's depth
    texel under its pixel (the scene fills the picture) and turns it into a view distance through the scene's projection
    (`world_depth.h`'s model), compared with the fragment's own (its clip w) less a bias (`world_layer.h bias`: 5 cm and

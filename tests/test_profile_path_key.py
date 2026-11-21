@@ -31,13 +31,15 @@ class ProfilePathTests(unittest.TestCase):
 
     def test_every_profile_flag_carries_its_contents_beside_it(self):
         # (each "-fprofile-instr-use=" + <path> in build.py is followed, in the same list, by a -D..._PROFILE_SHA1 of the file's
-        # bytes: without it the key would no longer change when the profile does)
+        # bytes: without it the key would no longer change when the profile does. The runtime's is the hash of the bytes it
+        # read once and copied (sha, rt_profile_flags), which tests/test_rt_profile_build.py checks by running the plan)
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
         uses = [m.end() for m in re.finditer(r'"-fprofile-instr-use=" \+', src)]
         self.assertGreaterEqual(len(uses), 3, "the hot pieces' RX_PGO, the renderer's RX_VK_PGO and the runtime's RX_PGO_RT")
         for at in uses:
             rest = src[at:src.index("]", at)]
-            self.assertRegex(rest, r'"-DLONGSHOT_(VK_|RT_)?PROFILE_SHA1=" \+ hashlib\.sha1\(f\.read\(\)', src[at - 60:at + 120])
+            self.assertRegex(rest, r'"-DLONGSHOT_(VK_)?PROFILE_SHA1=" \+ hashlib\.sha1\(f\.read\(\)'
+                                   r'|"-DLONGSHOT_RT_PROFILE_SHA1=" \+ sha\b', src[at - 60:at + 120])
 
 
 if __name__ == "__main__":

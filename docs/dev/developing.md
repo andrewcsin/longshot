@@ -496,18 +496,28 @@ A profile holds function names, shape hashes and branch counts of Longshot's own
 
 ## Record the runtime's play profile
 
-The runtime's own files (`host/*.c`) build at `-O2` with no profile unless `RX_PGO_RT` names one (an experiment: no
-profile is shipped, and no gain is measured yet):
+The runtime's own files (`host/*.c`, and on Linux the executable's `host/posix` files; the renderer's own copy of
+`win32_posix.c` keeps its flags) build at `-O2` with no profile unless `RX_PGO_RT` names one (an experiment: no profile
+is shipped, and no gain is measured yet). The commands are bash's; in PowerShell set a variable first
+(`$env:RX_PGO_RT = "gen"`) and remove it after (`Remove-Item Env:RX_PGO_RT`). Keep the files under the checkout's ignored
+`work/`, by absolute path:
 
-1. Build a counting game: `RX_PGO_RT=gen python -I scripts/dev.py packs pack <base> rt-count` (`host/pgo_rt.c` writes the
-   counters, as for `RX_PGO=gen`). It is slower: never measure it.
-2. Record: run the game with `HOS_PGO=<file>`; create `<file>.reset` once the place has loaded and `<file>.dump` when
-   done. `<file>.dump` is gone once `<file>` is written.
-3. Merge with the same compiler's `llvm-profdata merge -o <rt.profdata> <file>`.
-4. Build with it: `RX_PGO_RT=<rt.profdata> python -I scripts/dev.py packs pack <base> rt-prof`, and measure that pack
-   against `main`. A function changed since the recording compiles without its counts.
+1. Build a counting game, through the queue: `RX_PGO_RT=gen python -I scripts/dev.py queue run rt-count --mode build --
+   python -I scripts/dev.py packs pack <base> rt-count` (`host/pgo_rt.c` writes the counters, as for `RX_PGO=gen`). Leave
+   `RX_PGO=gen` unset: with it the dump holds the lifted game's counters too, which are the game's and stay on your PC.
+   A counting build needs clang 19 or newer. It is slower: never measure it.
+2. Make a runtime of it: `python -I scripts/dev.py packs rt <base> <runtime> rt-count`.
+3. Record: make `work/rt-profile/`, and run that runtime's `longshot.exe` (`longshot` on Linux) with
+   `HOS_PGO="$PWD/work/rt-profile/rt.profraw"` through the queue (`--mode profile`); create `rt.profraw.reset` beside it
+   once the place has loaded, and `rt.profraw.dump` when done. The `.dump` file is deleted once `rt.profraw` is in place
+   whole; a write that fails is said on the game's console and tried again while the `.dump` file stays.
+4. Merge with the same compiler's `llvm-profdata merge -o work/rt-profile/rt.profdata work/rt-profile/rt.profraw`.
+5. Build with it: `RX_PGO_RT="$PWD/work/rt-profile/rt.profdata"` and `packs pack <base> rt-prof` as in step 1, and
+   measure that pack against `main`. The build says how many runtime files found their counts in the profile and names
+   the ones clang noted (a function changed since the recording compiles without its counts); it stops if none did.
 
-Like the renderer's, it holds function names, shape hashes and branch counts of Longshot's own code, nothing of the game.
+Recorded with `RX_PGO_RT=gen` alone, it holds function names, shape hashes and branch counts of Longshot's own code,
+nothing of the game.
 
 ## From claim to merge
 

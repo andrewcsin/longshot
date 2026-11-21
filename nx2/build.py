@@ -1289,19 +1289,27 @@ def a64_rt_flags(fl):
     return [("-O2" if rt_o2 else "-" + OPT) if f == "-" + OPT else f for f in fl], rt_o2
 
 
-# (longshot) RX_PGO_RT: a play profile for the runtime's own files (host/*.c), which were built at plain -O2 while the hot
-# lifted pieces (RX_PGO) and the renderer (RX_VK_PGO) have one. They are the OS layer under every game thread, the frame's
-# serial path on the CPU beside the lifted code. RX_PGO_RT=gen: they count their branches (as RX_PGO=gen's and RX_VK_PGO=gen's
-# objects do, no value profiling), and host/pgo_rt.c in the executable writes the counters (HOS_PGO=<file>, as for RX_PGO=gen:
-# the hot pieces' counters too when both are set). RX_PGO_RT=<file>: built with that profile (llvm-profdata merge of such a
-# run's counters); its contents' hash is in the flags as the other two profiles' are, so a new profile compiles these files
-# again and the same one does not. Off unless set: every other object, and these without it, as before. The renderer keeps
-# its own profile (RX_VK_PGO); host/pgo_rt.c itself counts nothing
-RT_GEN = ["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]
+# (longshot) RX_PGO_RT: a play profile for the runtime's own files (host/*.c, and on Linux the executable's host/posix files),
+# which were built at plain -O2 while the hot lifted pieces (RX_PGO) and the renderer (RX_VK_PGO) have one. They are the OS
+# layer under every game thread, the frame's serial path on the CPU beside the lifted code. RX_PGO_RT=gen: they count their
+# branches (no value profiling, as RX_PGO=gen's and RX_VK_PGO=gen's objects), with atomic adds since every game thread runs
+# them (-fprofile-update=atomic: a plain add loses counts when two threads run one at once), and host/pgo_rt.c in the
+# executable writes the counters (HOS_PGO=<file>, as for RX_PGO=gen: the hot pieces' counters too when both are set).
+# RX_PGO_RT=<file>: built with that profile (llvm-profdata merge of such a run's counters); its contents' hash is in the flags
+# as the other two profiles' are, so a new profile compiles these files again and the same one does not. Read only where
+# these files are compiled (main: not for the renderer alone or the release's third-party objects). Off unless set: every
+# other object, and these without it, as before. The renderer keeps its own profile (RX_VK_PGO); host/pgo_rt.c counts nothing
+RT_GEN = ["-fprofile-instr-generate", "-fprofile-update=atomic", "-mllvm", "-disable-vp=true"]
+# (RX_PGO_RT=<file>: clang's notes on the profile, which the host files' -Wno-everything would hide: a file it has no counts
+# for, functions whose counts no longer fit their code, functions with none. rt_profile_report reads them after the compile)
+RT_USE_NOTES = ["-Wprofile-instr-unprofiled", "-Wprofile-instr-out-of-date", "-Wprofile-instr-missing"]
+RT_NOTES = {}   # (a runtime file compiled with the profile -> clang's notes on it: compile_one, rt_profile_report)
 
 
-def rt_profile_flags():
-    """What RX_PGO_RT adds to the flags of host/*.c: RT_GEN, the profile to use with its hash, or nothing"""
+def rt_profile_flags(out):
+    """What RX_PGO_RT adds to the flags of host/*.c: RT_GEN, the profile to use with its hash and RT_USE_NOTES, or nothing.
+    The profile is read once, and its bytes are copied to out/rt_profile/<hash>.profdata, the file every compile reads: a
+    profile merged again at the same path during the build cannot reach an object named by the old one's hash"""
     prof = os.environ.get("RX_PGO_RT", "")
     if not prof:
         return []
@@ -1311,14 +1319,72 @@ def rt_profile_flags():
         return list(RT_GEN)
     try:
         with open(prof, "rb") as f:
-            # (the profile's contents beside its path, as the hot pieces' and the renderer's have them: the object key follows
-            # the contents, tests/test_profile_path_key.py)
-            flags = ["-fprofile-instr-use=" + prof,
-                     "-DLONGSHOT_RT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
+            data = f.read()
     except OSError as e:
         raise SystemExit("RX_PGO_RT=%s: the profile cannot be read (%s). It is gen, or a file llvm-profdata merge wrote" % (prof, e))
-    print("build: the runtime's own files are built with the profile %s (RX_PGO_RT)" % prof, flush=True)
-    return flags
+    # (the profile's contents beside its path, as the hot pieces' and the renderer's have them: the object key follows the
+    # contents, not the path, tests/test_profile_path_key.py)
+    sha = hashlib.sha1(data, usedforsecurity=False).hexdigest()[:16]
+    snap = os.path.join(out, "rt_profile", sha + ".profdata")
+    try:
+        with open(snap, "rb") as f:
+            same = f.read() == data
+    except OSError:
+        same = False
+    if not same:
+        os.makedirs(os.path.dirname(snap), exist_ok=True)
+        part = "%s.%d.part" % (snap, os.getpid())
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, snap)
+    print("build: the runtime's own files are built with the profile %s (RX_PGO_RT; read from its copy %s)" % (prof, snap),
+          flush=True)
+    return ["-fprofile-instr-use=" + snap, "-DLONGSHOT_RT_PROFILE_SHA1=" + sha] + RT_USE_NOTES
+
+
+def rt_profile_report(prof, jobs):
+    """RX_PGO_RT=<file>, after the compile: of the runtime's files compiled now (RT_NOTES), how many found their counts in the
+    profile, and the ones clang noted (no counts for the file; functions out of date or without counts, which compile without
+    them). None found: the profile is not this runtime's (another build's, the renderer's, or one from before most of it
+    changed), so the build stops, and those objects are dropped, so the next build compiles them again. All from the object
+    cache: they were built with this profile's contents before, and that build said how they matched"""
+    if not RT_NOTES:
+        print("build: RX_PGO_RT: the runtime's files are from the object cache, built with this profile before", flush=True)
+        return
+    none = sorted(s for s, notes in RT_NOTES.items() if any("[-Wprofile-instr-unprofiled]" in n for n in notes))
+    found = len(RT_NOTES) - len(none)
+    print("build: RX_PGO_RT: %d of the %d runtime files compiled now found their counts in the profile" % (found, len(RT_NOTES)),
+          flush=True)
+    for s in sorted(set(RT_NOTES) - set(none)):
+        if RT_NOTES[s]:
+            print("    %s: %s" % (os.path.basename(s), "; ".join(n.split("warning: ", 1)[-1] for n in RT_NOTES[s])), flush=True)
+    if none:
+        print("    no counts for: %s" % " ".join(os.path.basename(s) for s in none), flush=True)
+    if not found:
+        for _, src, obj, fl, deps in jobs:
+            if src in RT_NOTES:
+                for f in (obj + ".sha1", os.path.join(OBJ_CACHE, PLANNED.get((src, obj), "-") + ".o")):
+                    if os.path.exists(f):
+                        os.remove(f)
+        raise SystemExit("RX_PGO_RT=%s: none of the runtime's files found its counts in this profile: it is not a profile of "
+                         "this runtime (merge the counters of an RX_PGO_RT=gen run of it)" % prof)
+
+
+# (host/pgo_rt.c writes LLVM's raw profile format 10, which clang 19 to 22 read, or 11 after; an older clang's llvm-profdata
+# reads neither, so its counting build would write counters nothing can merge)
+PGO_WRITER_MIN_CLANG = 19
+
+
+def pgo_writer_supported(cc):
+    """A counting build (RX_PGO=gen, RX_PGO_RT=gen) stops here when cc is older than the clang host/pgo_rt.c writes for"""
+    try:
+        said = subprocess.run([cc, "-dumpversion"], capture_output=True, text=True, timeout=60).stdout.strip()
+        major = int(said.split(".")[0])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise SystemExit("build: a counting build (RX_PGO=gen or RX_PGO_RT=gen): %s does not say its version (-dumpversion)" % cc)
+    if major < PGO_WRITER_MIN_CLANG:
+        raise SystemExit("build: a counting build (RX_PGO=gen or RX_PGO_RT=gen) needs clang %d or newer: host/pgo_rt.c writes "
+                         "the raw profile format its llvm-profdata reads, and %s is clang %s" % (PGO_WRITER_MIN_CLANG, cc, said))
 
 
 def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
@@ -1724,6 +1790,8 @@ def compile_one(job):
     if r.returncode:
         failure = r.stderr or r.stdout or "Compiler exited with status %d without diagnostics." % r.returncode
         return src, time.time() - t, failure[-4000:]
+    if RT_USE_NOTES[0] in fl:   # (RX_PGO_RT=<file>: what clang said of the profile, for rt_profile_report)
+        RT_NOTES[src] = [line for line in (r.stderr or "").splitlines() if "[-Wprofile-instr-" in line]
     if deps.startswith(DEPFILE_DEPS):
         # (keyed by the last compile's depfile: this source may read headers that one did not, so the key does not vouch for the
         # object. rekey_depfiles stamps and caches it by the key its own new depfile gives; a build that stops before that leaves
@@ -1811,10 +1879,14 @@ def main():
     host_srcs = []
     srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
             [os.path.join(rt64, "a64_rt.c")]
-    # (RX_PGO_RT: the runtime's own files' profile flags; a counting build of them or of the hot pieces has host/pgo_rt.c, the
-    # counters' writer, in the executable)
-    rt_fl = rt_profile_flags() if a.standalone else []
+    # (RX_PGO_RT: the runtime's own files' profile flags, read only when they are compiled: not for the renderer alone
+    # (RX_VK_ONLY) or the release's third-party objects. A counting build of them or of the hot pieces has host/pgo_rt.c, the
+    # counters' writer, in the executable, and needs a clang whose llvm-profdata reads what it writes)
+    host_built = a.standalone and not kit.env_on("RX_VK_ONLY") and not a.third_party_objects
+    rt_fl = rt_profile_flags(out) if host_built else []
     counting = PGO == "gen" or rt_fl == RT_GEN
+    if counting and host_built:
+        pgo_writer_supported(cc)
     if a.standalone:
         srcs += [os.path.join(gen, f) for f in ("a64_stubs.c", "hos_image.c", "nvn2_exports.c")]
         # (EvilOOT) host/rx_nowgpu.c stands in for the WebGPU renderer, which is built no more (the Vulkan back end is the
@@ -2279,6 +2351,8 @@ def main():
           (compile_seconds["host and game"], compile_seconds["renderer"]), flush=True)
     if still:
         return 1
+    if RT_USE_NOTES[0] in rt_fl:
+        rt_profile_report(os.environ["RX_PGO_RT"], jobs)
     if a.third_party_objects:   # (the release's set: these objects and their keys, nothing linked)
         made = third_party_objects.write(a.third_party_objects, [(PLANNED[(j[1], j[2])], j[2], j[1]) for j in jobs], tp_stamp)
         print("the third-party objects: %d in %s (%d MB), stamp %s" % (

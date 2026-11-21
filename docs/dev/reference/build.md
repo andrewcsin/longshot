@@ -66,8 +66,8 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `RX_VK_ONLY=1` | The renderer alone |
 | `RX_GAME_ONLY=1` | The game alone, the renderer neither compiled nor linked (`dev.py pack` sets it when a change can't reach the renderer; compile only: not in the lift key) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title (`make_game.py` sets it) |
-| `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer |
-| `RX_PGO_RT=gen` or `<file>` | The same for the runtime's own files (`host/*.c`), which otherwise build at plain `-O2` with no profile; a run with `HOS_PGO=<file>` writes the counters. Off unless set; an experiment, no gain measured yet ([recording one](../developing.md#record-the-runtimes-play-profile)). Compile only: not in the lift key |
+| `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer. `RX_PGO=gen` (the executable's counters' writer, `host/pgo_rt.c`) needs clang 19 or newer |
+| `RX_PGO_RT=gen` or `<file>` | The same for the runtime's own files (`host/*.c`, and on Linux the executable's `host/posix` files), which otherwise build at plain `-O2` with no profile: `gen` counts with atomic adds (clang 19 or newer) and a run with `HOS_PGO=<file>` writes the counters; a profile is read once, from a copy the build keeps, and the build says how many files found their counts. Read only when those files are compiled (not for `RX_VK_ONLY` or the third-party objects). Off unless set; an experiment, no gain measured yet ([recording one](../developing.md#record-the-runtimes-play-profile)). Compile only: not in the lift key |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=0` or `<dir>` | The prebuilt third-party objects a release ships (`0`: compile them) |
 | `LONGSHOT_TRACY=1` | A Tracy build ([profiling](profiling.md#tracy)) |
 | `LONGSHOT_NGX_SDK=<dir>`, `LONGSHOT_FSR=1` | Build with NVIDIA DLSS, AMD FSR 4 ([setup](../setup.md#upscaler-sdks-optional)) |

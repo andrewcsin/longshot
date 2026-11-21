@@ -18,6 +18,7 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
 python -I -B tests/test_mods_sizes.py [--cc gcc]
 """
 import argparse
+import hashlib
 import json
 import os
 import struct
@@ -254,14 +255,13 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
                                                 "lower in the list (main+19A0-19A2)\n01-first\tnew.ips\t%08x\tother\t\n"
                                                 % (fnv32(b"@nsobid-00\n"), fnv32(b"PATCHEOF")), encoding="utf-8")
         # (01-first changes the game's code: the player accepted it, as it is now; else it is off when found, host/mods.c
-        # check_code. Its hash as host/mods.c code_hash makes it: FNV-1a 64 over each code file by name, as its name, a 0 byte,
+        # check_code. Its hash as host/mods.c code_hash makes it: SHA-256 over each code file by name, as its name, a 0 byte,
         # its size in 8 bytes, its bytes)
-        accepted = 0xcbf29ce484222325
+        accepted = hashlib.sha256()
         for name in ("built.pchtxt", "new.ips"):
             raw = (m / "01-first/exefs" / name).read_bytes()
-            for b in name.encode() + b"\0" + len(raw).to_bytes(8, "little") + raw:
-                accepted = ((accepted ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-        accepted = "fnv1a64:%016x" % accepted
+            accepted.update(name.encode() + b"\0" + len(raw).to_bytes(8, "little") + raw)
+        accepted = "sha256:" + accepted.hexdigest()
         (game / "mods.json").write_text(json.dumps({"mods": [{"id": "local/01-first", "enabled": True, "accepted": accepted}]}),
                                         encoding="utf-8")
 

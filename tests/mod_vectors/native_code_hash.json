@@ -7,14 +7,14 @@
    "files": {
     "native/hello.c": "#include \"longshot_native.h\"\nLSN_MOD_MAIN(api, self) { return 0; }\n"
    },
-   "hash": "fnv1a64:0b151dc4641d427e"
+   "hash": "sha256:6bc7b799c0cabd12502a911cda204a36bcca910e24bc7cfa1d0cc25b8931e40f"
   },
   {
    "name": "its own hook sites alone",
    "files": {
     "sites.toml": "# fake sites, not a real table\n"
    },
-   "hash": "fnv1a64:5a8a084bbbe1b2ac"
+   "hash": "sha256:2b0b600d1a4a1154af891e68d215f90c2c99c97863f36075ec945bcf05ba7562"
   },
   {
    "name": "sources, a header, a folder of vendored code and sites.toml, by their names' bytes",
@@ -27,7 +27,7 @@
     "native/vendor/lib/z.cxx": "z",
     "sites.toml": "s"
    },
-   "hash": "fnv1a64:5cd9ac336109afbb"
+   "hash": "sha256:60b58ccd7486149fbec9a244e9f7c4fe7f4b764fd9592d66db99b80b4ba7af6d"
   },
   {
    "name": "every file of native/ is code, whatever it is",
@@ -36,7 +36,7 @@
     "native/data.bin": "x",
     "native/main.c": "m"
    },
-   "hash": "fnv1a64:8ddd888f78781d40"
+   "hash": "sha256:52f801009474b886f421685e9bdf346f82667da483503a8db5e62e9d85693c8e"
   },
   {
    "name": "names starting with '.' are left out at every depth",
@@ -47,7 +47,7 @@
     "native/sub/.hidden": "x",
     "native/sub/s.c": "s"
    },
-   "hash": "fnv1a64:f0b18fc6712c7ba0"
+   "hash": "sha256:2b811d68609f16aa98806b480794d6cdaf026ff4b888a07deeddf651f80a6b0f"
   },
   {
    "name": "a name outside ASCII",
@@ -55,7 +55,7 @@
     "native/café.c": "café",
     "native/z.c": "z"
    },
-   "hash": "fnv1a64:43029ecac505dbd1"
+   "hash": "sha256:d36a7ab8c136d2bf837a315d872522f5f2c3c042023bd2ad751fd63c7dfdabc4"
   },
   {
    "name": "an empty file",
@@ -63,14 +63,14 @@
     "native/empty.h": "",
     "native/main.c": "m"
    },
-   "hash": "fnv1a64:cde0062cbc31f1c0"
+   "hash": "sha256:9472d0ffa662651b53c5a020acf6b480c8763a0b71d9e794894fb2087a357459"
   },
   {
    "name": "binary bytes",
    "files": {
     "native/bin.c": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
    },
-   "hash": "fnv1a64:106d7eeeb02f6112"
+   "hash": "sha256:049ca29d25406bf1749ab83a62f707d996e461abbbff1e1a7b352746ca0756d9"
   },
   {
    "name": "its exefs folder, cheats and romfs are not code",
@@ -82,14 +82,14 @@
     "romfs/a.txt": "file",
     "main.js": "// script"
    },
-   "hash": "fnv1a64:fef0d7166b13cdb5"
+   "hash": "sha256:f5ee577576caefb2440d460a0dcf8d77008bd734a60eb382f24985756af31bea"
   },
   {
    "name": "seven folders deep",
    "files": {
     "native/1/2/3/4/5/6/7/x.c": "deep"
    },
-   "hash": "fnv1a64:edf04a40a4f09d05"
+   "hash": "sha256:c2ac67162745eddf180f11028d3c904b7ba81d03d40e4aa6f992facf0902ba12"
   },
   {
    "name": "eight folders deep: no hash",

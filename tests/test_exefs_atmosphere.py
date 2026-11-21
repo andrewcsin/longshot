@@ -83,7 +83,7 @@ class Atmosphere(unittest.TestCase):
         try:
             unasked = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)
             self.assertEqual({f["kind"] for f in unasked if f["mod"] == SET}, {"unaccepted"})
-            self.assertTrue(ep.code_hash(str(self.mods / SET)).startswith("fnv1a64:"))
+            self.assertTrue(ep.code_hash(str(self.mods / SET)).startswith("sha256:"))
             listed = [{"id": "local/" + n, "enabled": True, "accepted": ep.code_hash(p)} for n, p in ep.find_mods(str(self.mods))]
             (self.game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
             files = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)

@@ -40,7 +40,7 @@ HARNESS = r'''#include <stdint.h>
 #include <windows.h>
 #include "mods_list.h"
 #include "mod_archive.h"
-typedef struct { char path[MAX_PATH]; int native, sites; char code[32]; } Mod;
+typedef struct { char path[MAX_PATH]; int native, sites; char code[80]; } Mod;
 #define CODE_FILE_MAX (64ll << 20)
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 %s
@@ -128,7 +128,7 @@ class NativeCodeHash(unittest.TestCase):
         # (with sites.toml beside it: that file is the code, as with no native/ folder)
         alone = self.mod(man, {"sites.toml": "s"})
         game, build = self.both(self.mod(man, {"native": None, "sites.toml": "s"}))
-        self.assertTrue(game.startswith("fnv1a64:"))
+        self.assertTrue(game.startswith("sha256:"))
         self.assertEqual((game, build), self.both(alone))
         self.assertEqual(native_mods.sources(str(self.mod(man, {"native": None}))), [])
 
@@ -146,7 +146,7 @@ class NativeCodeHash(unittest.TestCase):
         # (a name with a leading '.' is not looked at)
         d = self.mod(man, {"native/.a\tb.swp": "x", "native/main.c": "m"})
         game, build = self.both(d)
-        self.assertTrue(game.startswith("fnv1a64:"))
+        self.assertTrue(game.startswith("sha256:"))
         self.assertEqual(game, build)
 
     def test_native_mods_leaves_an_unnamed_mod_with_its_reason(self):

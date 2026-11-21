@@ -248,7 +248,7 @@ class Build(unittest.TestCase):
 #include <string.h>
 #include <windows.h>
 #include "mod_archive.h"
-typedef struct { char path[MAX_PATH]; int native, sites, package; char code[32]; } Mod;
+typedef struct { char path[MAX_PATH]; int native, sites, package; char code[80]; } Mod;
 #define CODE_FILE_MAX (64ll << 20)
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static int listable(const char *name) { return !strpbrk(name, "\\t\\r\\n"); }
@@ -292,7 +292,7 @@ int main(int argc, char **argv) {
                                   check=True).stdout.strip()
 
         want = mod_sites.code_hash(str(mod))
-        self.assertTrue(want.startswith("fnv1a64:"))
+        self.assertTrue(want.startswith("sha256:"))
         self.assertEqual(game(1, 1), want)
         self.assertEqual(mod_sites.code_files(str(mod)), ["native/hello.c", "native/sub/util.h", "sites.toml"])
         (mod / "native" / ".hello.c.swp").write_text("changed", encoding="utf-8")

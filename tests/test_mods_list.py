@@ -73,6 +73,7 @@ list before and after. Checked:
 python -I -B tests/test_mods_list.py [--cc gcc]
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -690,16 +691,16 @@ def fnv32(raw):
 
 def code_hash(folder):
     """A mod's code as mods.json's "accepted" keeps it, worked out here on its own (host/mods.c code_hash, nx2/exefs_patches.py
-    code_hash): FNV-1a 64 over each .ips, .pchtxt and subsdk* file of the exefs folder by its name's bytes, each as its name, a
-    0 byte, its size (8 bytes, little-endian) and its bytes"""
-    h = 0xcbf29ce484222325
+    code_hash): SHA-256 over each .ips, .pchtxt and subsdk* file of the exefs folder by its name's bytes, each as its name, a
+    0 byte, its size (8 bytes, little-endian) and its bytes: "sha256:<64 hex>" (a hash an update cannot be made to collide
+    with, as it could with FNV-1a)"""
+    h = hashlib.sha256()
     names = sorted((n for n in os.listdir(folder) if n.lower().endswith((".ips", ".pchtxt")) or n.lower().startswith("subsdk")),
                    key=lambda n: n.encode("utf-8"))
     for n in names:
         raw = (Path(folder) / n).read_bytes()
-        for b in n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
-            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return "fnv1a64:%016x" % h
+        h.update(n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw)
+    return "sha256:" + h.hexdigest()
 
 
 def code_mods(built, tmp):
@@ -996,12 +997,11 @@ def patch_set_modules(built, tmp):
 
 def code_hash_of(folder, names):
     """code_hash over these files of folder only"""
-    h = 0xcbf29ce484222325
+    h = hashlib.sha256()
     for n in sorted(names, key=lambda n: n.encode("utf-8")):
         raw = (Path(folder) / n).read_bytes()
-        for b in n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
-            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return "fnv1a64:%016x" % h
+        h.update(n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw)
+    return "sha256:" + h.hexdigest()
 
 
 def unread_files(built, tmp):

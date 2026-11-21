@@ -19,6 +19,7 @@
 
 python -I -B tests/test_mod_sites.py [--cc gcc]
 """
+import hashlib
 import json
 import os
 import shutil
@@ -268,10 +269,7 @@ class Collect(unittest.TestCase):
     def test_the_hash_is_host_mods_c_s(self):
         d = self.mod("a/h", "a/h", ["hooks.unsafe"], sites="format = 1\n")
         raw = b"format = 1\n"
-        h = 0xcbf29ce484222325
-        for b in b"sites.toml\0" + struct.pack("<Q", len(raw)) + raw:
-            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-        self.assertEqual(mod_sites.code_hash(d), "fnv1a64:%016x" % h)
+        self.assertEqual(mod_sites.code_hash(d), "sha256:" + hashlib.sha256(b"sites.toml\0" + struct.pack("<Q", len(raw)) + raw).hexdigest())
         mods_c = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
         # (host/mods.c hashes a manifest mod's code files, sites.toml and native/, in manifest_code_hash: compiled and run
         #  against code_hash in tests/test_native_mods.py, test_code_hash_is_the_games, a mod with sites.toml alone included)

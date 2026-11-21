@@ -6,9 +6,10 @@ import type { FakeGame, Tests } from "@longshot/mod-tools";
 
 // (the mod's own flags in the game's list, content.ts: the game has no flag of a name its list lacks)
 const ASK = "Mc2887b0a.Ask", BONE = "Mc2887b0a.Bone", DETACH = "Mc2887b0a.Detach", ANSWER = "Mc2887b0a.Answer",
-  FOUND = "Mc2887b0a.Found";
-// (main.ts's BONES: the flag Mc2887b0a.Bone's values 1 to 4)
+  FOUND = "Mc2887b0a.Found", CHILD = "Mc2887b0a.Child";
+// (main.ts's BONES: the flag Mc2887b0a.Bone's values 1 to 4; its CHILDREN's files: Mc2887b0a.Child's 1 and 2)
 const BONES = ["", "Weapon_R", "Head", "Spine_2", "Root"];
+const CHILDREN = ["", "Weapon_DekuStick", "Obj_Pot_A_01"];
 const said = (game: FakeGame, prefix: string) => game.logs.filter((l) => l.text.startsWith(prefix)).map((l) => l.text);
 
 export default {
@@ -46,6 +47,23 @@ export default {
     assert.deepEqual(game.attached.ended.map((a) => [a.child, a.why]), [["pot2", "gone"]]);
   } },
 
+  "each child bound as its row says: the Deku stick at the bone, the pot clear of it": { fake: true, run: async (game, assert) => {
+    game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
+      .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
+      .setActor("stick", { type: "Weapon_DekuStick", file: "Weapon_DekuStick", position: { x: 1, y: 0, z: 0 } })
+      .setActor("pot", { type: "Pot", file: "Obj_Pot_A_01", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(2);
+    game.setFlag(CHILD, 1);
+    game.setFlag(BONE, 2);
+    game.setFlag(ASK, 1);
+    await game.frames(3);
+    game.setFlag(CHILD, 2);
+    game.setFlag(ASK, 2);
+    await game.frames(3);
+    assert.deepEqual(game.attached.live.map((a) => [a.child, a.bone, a.mode, a.offset.y]),
+      [["stick", "Head", "rotTrans", 0], ["pot", "Head", "trans", 0.6]]);
+  } },
+
   "answer gives the near Octoroks' trees its isDead answer": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("near", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 3, y: 0, z: 0 } })
@@ -59,58 +77,84 @@ export default {
     assert.deepEqual(game.answers("isDead"), {});
   } },
 
-  // (UNCONFIRMED in the game: no game run has attached an actor for a mod yet. The bind is the game's own (f_808b01e0, as
-  // its action asks it), made at the pot's update. The bone's name is the game's data: Link's child model has bones named
-  // Weapon_R, Head, Spine_2 and Root, and which one the bind follows is not known without a run, so this tries each in
-  // turn: the pot (the nearest within 10 m, or one spawned 2 m ahead) attached to it, Link moved 3 m, the pot at his bone
-  // after; the first that holds is the answer, told to the mod (Mc2887b0a.Found: "the pot followed Link's <bone>" in the
-  // log). Then it is detached and Link moved again: the pot stays. A failure names what each bone did; the host's
-  // "actors.attach of ...: false (...)" and "attached ...: the bone ..." lines say why)
-  "a pot attached to Link follows him, and stays once detached": { game: true, timeout: 7200, run: async (game, assert) => {
+  // (The bind is the game's own (f_808b01e0, as its action asks it), made at the child's update: the first game run that
+  // made one, 2026-11-20, logged "attached Pot to Player's Weapon_R: the game's bind made", and then the pot died at once
+  // (1,000,000,000 damage, not Link's: a green rupee dropped, the game removed it): the bind put the breakable pot into
+  // Link's hand, inside his body. So this binds two children, each tried on each bone in turn (Link's child model has
+  // bones named Weapon_R, Head, Spine_2 and Root; which one a bind follows is not known without a run): a Deku stick
+  // (Weapon_DekuStick, the equipment actor the game binds in his hand itself, which does not break) at the bone, and a
+  // pot 0.6 m from it (in the bone's own axes), clear of his body. Each is found within 10 m or spawned 1 m ahead,
+  // attached, Link moved 3 m, and the child at his bone after; the first bone that holds is told to the mod
+  // (Mc2887b0a.Found: "the <file> followed Link's <bone>" in the log), then it is detached and Link moved again: it stays.
+  // It passes when one child held and every one that held stayed. A failure names what each child did on each bone
+  // (how far from Link, how high above his feet, or that it died); the host's "actors.attach of ...: false (...)",
+  // "attached ...: the bone ..." and "an attachment ended (...)" lines say why)
+  "a child attached to Link follows his bone, and stays once detached": { game: true, timeout: 14400, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
     const asks = () => game.logs.filter((l) => /^attach( |:)/.test(l.text)).map((l) => l.text);
-    const key = () => said(game, "pot ").slice(-1).map((l) => l.slice(4))[0] ?? "";
+    const key = () => said(game, "child ").slice(-1).map((l) => l.split(" ")[1])[0] ?? "";
     const link = () => game.player()!.position!;
-    const apart = () => {   // (the pot's distance from Link on the ground, or null when it is not listed)
+    const where = () => {   // (the child's place, or null when it is not listed)
       const [p] = key() ? game.actors({ key: key() }) : [];
-      return p?.position ? Math.hypot(p.position.x - link().x, p.position.z - link().z) : null;
+      return p?.position ?? null;
     };
-    const tried: string[] = [];
-    let bone = 0;
-    for (let i = 1; i < BONES.length && !bone; i++) {
-      const n = asks().length;
-      game.setFlag(BONE, i);
-      game.setFlag(ASK, i);
-      await game.waitFor(() => asks().length > n, 1200);
-      const line = asks()[asks().length - 1];
-      if (!line.endsWith(": true")) {
-        tried.push(line);
-        if (line.startsWith("attach:"))
-          break;   // (no pot, or no Link: no bone would do)
-        continue;
+    const apart = () => {   // (its distance from Link on the ground)
+      const p = where();
+      return p ? Math.hypot(p.x - link().x, p.z - link().z) : null;
+    };
+    const m = (v: number | null) => v?.toFixed(1) ?? "-";
+    const tried: string[] = [], held: string[] = [], moved: string[] = [];
+    let ask = 0;
+    for (let k = 1; k < CHILDREN.length; k++) {
+      const file = CHILDREN[k];
+      game.setFlag(CHILD, k);
+      await game.frames(2);
+      let bone = 0;
+      for (let i = 1; i < BONES.length && !bone; i++) {
+        const n = asks().length, deaths = said(game, `died ${file}`).length;
+        game.setFlag(BONE, i);
+        game.setFlag(ASK, ++ask);
+        await game.waitFor(() => asks().length > n, 1200);
+        const line = asks()[asks().length - 1];
+        if (!line.endsWith(": true")) {
+          tried.push(`${file}: ${line}`);
+          if (line.startsWith("attach:"))
+            break;   // (none found nor made, or no Link: no bone would do)
+          continue;
+        }
+        await game.frames(30);
+        const at = apart(), up = where() && where()!.y - link().y;
+        const from = link();
+        await game.setPosition({ x: from.x + 3, y: from.y, z: from.z });
+        await game.frames(30);
+        const after = apart();
+        const died = said(game, `died ${file}`).length > deaths;
+        if (!died && at !== null && at < 1.5 && after !== null && after < 1.5)
+          bone = i;
+        else
+          tried.push(`${file} on ${BONES[i]}: ${died ? "it died" : `${m(at)} m from Link and ${m(up)} m above his feet, `
+            + `${m(after)} m after he moved`}`);
+        await game.setPosition(from);
+        await game.frames(10);
       }
-      await game.frames(30);
-      const at = apart();
+      if (!bone)
+        continue;
+      held.push(`${file} on ${BONES[bone]}`);
+      game.setFlag(FOUND, 10 * k + bone);
+      const ends = said(game, "attached: false").length;
+      game.setFlag(DETACH, k);
+      await game.waitFor(() => said(game, "attached: false").length > ends, 300);
       const from = link();
       await game.setPosition({ x: from.x + 3, y: from.y, z: from.z });
       await game.frames(30);
-      const after = apart();
-      if (at !== null && at < 1.5 && after !== null && after < 1.5)
-        bone = i;
-      else
-        tried.push(`${BONES[i]}: the pot ${at?.toFixed(1) ?? "-"} m from Link, ${after?.toFixed(1) ?? "-"} m after he moved`);
+      const left = apart();
+      if (left !== null && left < 1.5)
+        moved.push(`${file}: ${m(left)} m from Link once detached`);
       await game.setPosition(from);
       await game.frames(10);
     }
-    assert.ok(bone, `no bone of Link's took the pot along: ${tried.join("; ")}`);
-    game.setFlag(FOUND, bone);
-    game.setFlag(DETACH, 1);
-    await game.waitFor(() => said(game, "attached: false").length > 0, 300);
-    const from = link();
-    await game.setPosition({ x: from.x + 3, y: from.y, z: from.z });
-    await game.frames(30);
-    const left = apart();
-    assert.ok(left === null || left >= 1.5, `once detached it stays where it was (${left?.toFixed(1)} m from Link)`);
+    assert.ok(held.length, `no bone of Link's took a child along: ${tried.join("; ")}`);
+    assert.deepEqual(moved, [], `once detached it stays where it was (held: ${held.join(", ")}; tried: ${tried.join("; ")})`);
   } },
 
   // (What an answer does, and all it does: the query's output, in the trees that ask it. The first game run, on

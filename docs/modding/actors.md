@@ -269,7 +269,7 @@ import { attach, attached, detach, list } from "longshot/actors";
 
 const [link] = list({ type: "Player", limit: 1 });
 const [pot] = list({ file: "Obj_Pot_A_01", limit: 1 });   // (its file, what spawn takes; its type is "Pot", every pot's)
-if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0, y: 0.15, z: 0 } })) {
+if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0, y: 0.5, z: 0 } })) {
   // ... later
   if (attached(pot.actor))
     detach(pot.actor);
@@ -288,6 +288,15 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
   either actor **dies** or **goes** (a map change takes both), when the **game binds the child** itself (its bind stands;
   `attached()` turns false), and when the mod **stops or reloads**. `attached(child)` is true while this mod's
   attachment stands (it needs only `actors.read`).
+- **A breakable child bound into its parent's body may break.** The game places the child at the bone and nothing
+  more: its own collision and its own behaviour go on. The first game run that made a bind (2026-11-20) bound a pot to
+  Link's hand bone, `Weapon_R`: the game made the bind, and in the same frame the pot died (damage not Link's), dropped
+  a green rupee and was removed by the game. Give a breakable child an `offset` that keeps it clear of the parent's
+  body, or attach one that does not break (an equipment actor such as `Weapon_DekuStick`, which the game binds in
+  Link's hand itself). The attachment ends then: `attached()` turns false, the `died` event fires for the child, and
+  the host's log says `an attachment ended (the child died: ...)`. When the game carries a pot it does more than bind
+  it (its lifting sets the pot's own state too); that is not done here
+  ([the reference](../dev/reference/actors.md#attaching) says what is known of it).
 - **When**: in play only. Outside play, or for an actor that is gone or has no model bind, nothing is done and
   `attach` returns false.
 - **Limits**: a mod has at most **16** actors attached at once, all mods together **64** (LimitError past either). In a
@@ -295,8 +304,10 @@ if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0,
 - **Not offered**: the game's multi-bone bind, and a **physics joint** between two bodies (how the game carries a pot
   with weight): [docs/dev/reference/actors.md](../dev/reference/actors.md#attaching) says what is missing.
 
-The [pot-hat](../../modapi/examples/pot-hat) example puts the nearest pot on Link's head. None of it has been run in the
-game yet: what a run must show is in [docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
+The [pot-hat](../../modapi/examples/pot-hat) example puts the nearest pot half a metre from Link's head bone. One game run
+has made a bind (the pot in his hand, above, which broke); which bones follow as expected, and a child that lasts, are
+still to confirm: what a run must show is in
+[docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 ## Answers
 

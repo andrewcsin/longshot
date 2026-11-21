@@ -397,6 +397,22 @@ offset, given to the caller as the child's transform.
 - **What is offered**: the bind types by the enum's names (in order in the image at `0x83f19f80`, and the calc's
   branches fit them): `RotTrans` 0, `RotYOnlyTrans` 1, `ScaleRotTrans` 2, `Trans` 3, `TransModelRot` 4, `ScaleTrans` 6.
   `MultiBone` (5: sub-binds at `+0x1a8`/`+0x1b0`, run by `f_83b3de10`) is not.
+- **The first bind made** (a game run, 2026-11-20): a spawned pot (`Obj_Pot_A_01`) bound to Link's `Weapon_R`,
+  "trans", 0.2 m: the host logged the game's bind made, and in the same frame the actor service saw the pot die
+  (1,000,000,000 damage, its source not Link: `other`), a green rupee spawn, and the game remove the pot. So the bind
+  moves the child (the calc's transform is taken), and the pot, breakable, did not survive being put inside Link's
+  body. Why it broke was not traced: its own reaction to contact with Link's body, or the jump of 2 m in one frame (the
+  calc places the child; its body is not carried there gently) are the two candidates. The game's own carry does more
+  than bind: the Liftable's pick-up (`f_82e6acb0`), after it adds its joint (`f_8019fb50`), sets bits of its own
+  `+0x270` and, from `0x82e6afac`, walks a table of the lifted actor's (components `+0x268` -> `+0x20`: 0x90-byte
+  entries, count `+0x40`, array `+0x48`, each looked up by its first word with `f_80d11060`), setting each one's state
+  (`+0x04`) to 3 and a float from the body's inverse mass (`+0x13c`) and, in a second pass, three floats raised to
+  at least 1000. Those may be what keep a carried pot whole (thresholds); the component was not identified and its undo
+  at the put-down not read, so the attacher writes none of it: a mod is told (`an attachment ended (the child died:
+  ...)` in the log, `attached()` false, `died`), and the docs say to bind a breakable actor clear of the parent's body
+  or to bind one that does not break. The game test now binds a Deku stick (`Weapon_DekuStick`: equipment, whose pack
+  has the `ModelBind` settings `EquipmentCommon`, the ones the game binds in Link's hand) at the bone, and a pot 0.6 m
+  from it.
 - **Unconfirmed in the code**: what bit 0 of `+0x1a4` does (the action sets it from its own parameter; `host/game/attach.c`
   sets it to 1, read as "enabled": the clear sets it from the settings' `+0x9e`); whether the calc's caller is reached
   for an actor that has no `ModelBind` settings of its own (a pot or an enemy may set its component up empty); what the
@@ -616,17 +632,21 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     off in the Mods tab, and a dev-mode reload, take theirs; a spawn asked during the pause menu or a cutscene is made
     only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
-20. **Attaching** (UNCONFIRMED: the first game run, on 2026-11-20, refused a spawned pot for every bone because the
-    ModelBind's class was misread, `0x84c81388` for `0x84c81350`; no run has made a bind yet): the pot-hat example in
-    Kokiri Forest, and `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
-    runs, jumps and turns (`Weapon_R`, `Head`, `Spine_2` and `Root` are real bones of Link's child model; which one
-    a bind follows as expected is still to confirm in the game: a pot that stays where it was means the bind did not
-    take, say which bone); `mode` `trans` keeps the pot's own turn and
-    `rotTrans` turns it with him; it falls off when he is hurt (detach) and then stays, under its own physics; Link
-    lifting the hat pot takes it (the game's bind replaces the mod's: `attached()` false, no crash); attaching a pot
-    Link carries is refused; an Octorok attached to Link: what its own behaviour does while bound; a map change, a
-    defeated parent and a mod turned off each end it with no crash and nothing left bound; and with nothing attached,
-    parity gate 5 (the site's one load at each actor's update).
+20. **Attaching** (the bind CONFIRMED made on 2026-11-20, nothing more: a spawned pot bound to Link's `Weapon_R` with
+    0.2 m: "attached Pot to Player's Weapon_R: the game's bind made", then at once the pot died, 1,000,000,000 damage
+    not Link's, a green rupee dropped and the game removed it, [above](#attaching); the first run before it refused every
+    pot, the ModelBind's class misread): the pot-hat example in Kokiri Forest, and `tests/game-features/attach`, which
+    now binds a Deku stick (`Weapon_DekuStick`, at the bone, `rotTrans`) and a pot 0.6 m from the bone (`trans`), each on
+    `Weapon_R`, `Head`, `Spine_2` and `Root` in turn (real bones of Link's child model). Which bone each child follows
+    (the mod logs "the <file> followed Link's <bone>"), and how far and how high above his feet it is when it does not
+    (the test's failure says), are what to confirm; a child that dies says so ("it died", and the host's "an attachment
+    ended (the child died: ...)"). A pot half a metre from `Head` goes on his head 2 s after the map is entered (pot-hat)
+    and follows him as he runs, jumps and turns, and lasts (say whether it broke, and which way `y` is from his head);
+    `mode` `trans` keeps the pot's own turn and `rotTrans` turns it with him; it falls off when he is hurt (detach) and
+    then stays, under its own physics; Link lifting the hat pot takes it (the game's bind replaces the mod's:
+    `attached()` false, no crash); attaching a pot Link carries is refused; an Octorok attached to Link: what its own
+    behaviour does while bound; a map change, a defeated parent and a mod turned off each end it with no crash and
+    nothing left bound; and with nothing attached, parity gate 5 (the site's one load at each actor's update).
 21. **Answers** (the site CONFIRMED for an Octorok's `isDead` on 2026-11-20: reached, and the mod's answer taken in
     place of the game's; the Octorok did not die of it, as answering promises nothing more): the keese-ko example near
     Keese, and `tests/game-features/attach`'s Octorok. The mod's log says its trees took an answer not the game's (a

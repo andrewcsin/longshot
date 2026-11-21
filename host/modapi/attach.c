@@ -215,13 +215,29 @@ lsapi_status lsapi_impl_actors_attached(lsapi_ctx *ctx, lsapi_handle child, bool
 
 int modrt_attach_listing(void) { return natt > 0; }
 
+/* An attachment the actors' poll ended, in the log ("an attachment ended", as the frame's for the others): the child
+   that died is the one a mod is most likely to meet, since a breakable actor bound into its parent's body is broken there
+   (the first game run that made a bind, 2026-11-20: a pot bound to Link's Weapon_R died at once, docs/modding/actors.md) */
+static void ended_by_poll(const Attachment *a, const char *why) {
+    if (!a->mod || a->ending || told >= TOLD_MAX) return;
+    told++;
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: an attachment ended (%s): %s", a->mod->id, why, a->what);
+}
+
 void modrt_attach_actor_gone(uint32_t id, uint32_t generation, int died) {
     for (int i = 0; i < natt; i++) {
         Attachment *a = &att[i];
         if (a->child_id == id && a->child_gen == generation) {
-            if (died) undo(a);
-            else game_attach_forget(a->slot), a->ending = 1;   /* (gone: nothing of it to clear) */
+            if (died) {
+                ended_by_poll(a, "the child died: a breakable actor bound into its parent's body may break there; bind it "
+                                 "with an offset that keeps it clear, or bind one that does not break");
+                undo(a);
+            } else {
+                ended_by_poll(a, "the child went");
+                game_attach_forget(a->slot), a->ending = 1;   /* (gone: nothing of it to clear) */
+            }
         } else if (a->parent_id == id && a->parent_gen == generation) {
+            ended_by_poll(a, died ? "the parent died" : "the parent went");
             undo(a);
         }
     }

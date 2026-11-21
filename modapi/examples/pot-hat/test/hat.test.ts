@@ -17,7 +17,7 @@ export default {
     game.enterMap("KokiriForest_Child");
     await game.frames(2 * 60 + 5);
     assert.deepEqual(game.attached.live.map((a) => [a.child, a.parent, a.bone, a.mode, a.offset.y]),
-      [["near", "link", "Head", "rotTrans", 0.15]]);
+      [["near", "link", "Head", "rotTrans", 0.5]]);
     assert.deepEqual(said(game), ["a pot hat"]);
   },
 

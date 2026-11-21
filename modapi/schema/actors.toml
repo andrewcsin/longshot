@@ -179,7 +179,9 @@ the parent's bone each frame, moved by `offset` and turned by `rotation` in the 
 The child must be one the mod may write (`actors.write`): never Link, and not one the game holds already (carried, \
 equipped, bound by its own behaviour: false) or another mod attached (ArgumentError). The parent may be any actor, Link \
 too. The attachment ends with `detach`, when either actor dies or goes (a map change takes both), when the game binds \
-the child itself, and when the mod stops or reloads. In play only: outside play, or for an actor that is gone or has \
+the child itself, and when the mod stops or reloads. Only the place is bound: the child's own collision and behaviour \
+go on, so a breakable child bound into the parent's body may break there (a pot bound to Link's hand did, in a game \
+run): give it an offset that keeps it clear, or attach one that does not break. In play only: outside play, or for an actor that is gone or has \
 no model bind, nothing is done and the call returns false. Attaching one this mod attached already moves it to the new \
 parent and bone. A mod has at most 16 actors attached at once, all mods together 64 (LimitError past either). In a \
 co-op room it is NotAvailableError for now, as spawning is. Only bone binds are offered: a physics joint between two \

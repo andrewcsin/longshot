@@ -46,7 +46,9 @@ from . import common, jobqueue, packs, vcs
 
 ROOT = common.ROOT
 WHO = "dev.py"
-COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2", "RX_GAME_ONLY")   # (make_game.py's: left out of the lift key)
+# (make_game.py's: left out of the lift key)
+COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2", "RX_GAME_ONLY",
+                    "RX_MARK_DIRECT")
 PY_PACKAGES = ("capstone", "unicorn", "zstandard", "numpy")
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: compile-only, never in the lift key)
 # (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's third-party)

@@ -75,6 +75,19 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
 #endif"""
 
+# (docs/dev/reference/page-marks.md) write(mark_direct=True), nx2/build.py RX_MARK_DIRECT=1: the marks' table declared hidden
+# (clang), as it is the executable's own (rt/a64_rt.c), so code reaches it directly instead of through MinGW's .refptr slot,
+# which it loaded again after guest stores (a store may alias the slot). The index keeps its mask. Without it the header is
+# the one above, byte for byte, so the lifted objects' keys stay those of a build without the switch
+MARK_DIRECT = ("extern uint8_t a64_dirty[A64_DIRTY_PAGES];\n", """/* (nx2/rtgen.py, nx2/build.py RX_MARK_DIRECT=1) the table is
+   the executable's own (rt/a64_rt.c): hidden, code reaches it directly, not through a .refptr slot */
+#if defined(__clang__)
+extern __attribute__((visibility("hidden"))) uint8_t a64_dirty[A64_DIRTY_PAGES];
+#else
+extern uint8_t a64_dirty[A64_DIRTY_PAGES];
+#endif
+""")
+
 SUBST = {
     "a64.h": [
         (THREAD, THREAD.replace("\n} GuestContext;", "\n    uint32_t poll;              "
@@ -91,9 +104,10 @@ SUBST = {
 }
 
 
-def write(out_dir):
+def write(out_dir, mark_direct=False):
     os.makedirs(out_dir, exist_ok=True)
     for name, subs in SUBST.items():
+        subs = subs + [MARK_DIRECT] if mark_direct and name == "a64.h" else subs
         text = open(os.path.join(kit.KIT, "rt", name), encoding="utf-8").read()
         for old, new in subs:
             n = text.count(old)

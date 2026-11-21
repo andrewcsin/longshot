@@ -1202,6 +1202,19 @@ THIRD_PARTY_CPU = ["-march=x86-64-v3", "-ffp-contract=off"] if not os.environ.ge
 OPT = "O1"   # (the lifted code's level; code_hot.c's is RX_HOT_OPT)
 
 
+# (docs/dev/reference/page-marks.md) RX_MARK_DIRECT=1: the generated a64.h declares the page marks' table hidden
+# (rtgen.py write(mark_direct=True)), so the lifted code and the host's files, which include that header, reach it directly
+# instead of loading its address from MinGW's .refptr slot again after guest stores. The index keeps its mask. Off by
+# default: the header main has, byte for byte. Compile only: not in the lift key (make_game.py COMPILE_ONLY_ENV)
+def mark_direct():
+    return kit.env_on("RX_MARK_DIRECT")
+
+
+def rt_header(out):
+    """The guest model's generated headers (rtgen.py) in <out>/rt64, the marks' table declared as RX_MARK_DIRECT says"""
+    return rtgen.write(os.path.join(out, "rt64"), mark_direct=mark_direct())
+
+
 def flags(gen, rt64, opt, polls):
     return target() + CPU + [
         "-I" + rt64, "-I" + gen, "-I" + os.path.join(kit.KIT, "rt"), "-I" + NX2_RT, "-Wno-everything",
@@ -1738,7 +1751,9 @@ def main():
     load_hashes(out)
     if kit.env_on("RX_VK_ONLY") or a.dry_run or a.third_party_objects:   # (the Vulkan back end needs no game: built so with no lift)
         os.makedirs(gen, exist_ok=True)
-    rt64 = rtgen.write(os.path.join(out, "rt64"))
+    rt64 = rt_header(out)
+    if mark_direct():   # (the compiled mode in the build's log: which executable an A/B run took)
+        print("build: RX_MARK_DIRECT=1: the page marks reach their table directly (docs/dev/reference/page-marks.md)", flush=True)
     cc = toolchain.need(toolchain.find("clang"))
     # (the third-party objects' keys hold the compiler and the headers outside the tree as well: nx2/third_party_objects.py stamp)
     tp_stamp = third_party_objects.stamp(cc, toolchain.find("clang++"), target(), THIRD_PARTY_CPU, vulkan_headers())

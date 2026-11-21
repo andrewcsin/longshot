@@ -1,6 +1,7 @@
 """HOS_NATIVE_CLOTH's step 10: a batch kernel's last record with its exit state (host/cloth_lastrec.cpp and its tables,
-cloth_lastrec_tables.h, for the capsule f_81b8c000 and the sphere f_81c1a240, mode 0), and the hooks in host/oot_cloth.c
-that use it.
+for the capsule f_81b8c000 and the sphere f_81c1a240, mode 0), and the hooks in host/oot_cloth.c that use it. The tables
+are made from the game's image (nx2/cloth_gen.py, as a build makes them: tests/cloth_tables.py says where the image is
+looked for); without an image the test says SKIP.
 
 - The evaluator, vector (SSE4.1 where the compiler targets it) and lane by lane, on random records of both routines (odd
   values anywhere, FZ on and off, contacts by geometry): the same answer, the same stores, frame words and registers.
@@ -26,8 +27,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -503,7 +508,7 @@ def evaluator(cxx, tmp, trials):
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
         srcs = [str(ROOT / "host" / "cloth_lastrec.cpp"), str(tmp / "kfix.cpp"), str(tmp / "ksimd.cpp")]
         subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host")] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -519,7 +524,7 @@ def evaluator(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + \
+    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + \
             [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
@@ -561,6 +566,10 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step10-") as tmp:
+        made, why = cloth_tables.make(tmp)
+        if not made:   # (the last record's evaluator runs on tables made from the game's image, and no test carries them)
+            print("SKIP: %s" % why)
+            return
         evaluator(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

@@ -1,5 +1,7 @@
 """HOS_NATIVE_CLOTH's step 8: Prepare Matrices (f_81cdff40, host/cloth_matrices.cpp), _integrateTask's Verlet loop
-(f_81c66a60, host/cloth_verlet.cpp), their hooks in host/oot_cloth.c, and HOS_CLOTH_COUNTS.
+(f_81c66a60, host/cloth_verlet.cpp), their hooks in host/oot_cloth.c, and HOS_CLOTH_COUNTS. Prepare Matrices' exit
+tables are made from the game's image (nx2/cloth_gen.py, as a build makes them: tests/cloth_tables.py says where the image
+is looked for); without an image the test says SKIP.
 
 - The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of cloth_wlane.hpp), on
   random calls (lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values anywhere: NaNs
@@ -35,8 +37,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -657,7 +663,7 @@ def kernels(cxx, tmp, trials):
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
         srcs = [str(ROOT / "host" / "cloth_matrices.cpp"), str(ROOT / "host" / "cloth_verlet.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host")] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -674,7 +680,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
@@ -716,6 +722,10 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step8-") as tmp:
+        made, why = cloth_tables.make(tmp)
+        if not made:   # (Prepare Matrices' exit state runs on tables made from the game's image, and no test carries them)
+            print("SKIP: %s" % why)
+            return
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

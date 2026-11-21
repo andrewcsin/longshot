@@ -27,8 +27,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -642,7 +646,7 @@ def kernels(cxx, tmp, trials):
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
         srcs = [str(ROOT / "host" / "cloth_capsule.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(ROOT / "host")] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
@@ -658,7 +662,7 @@ def kernels(cxx, tmp, trials):
 
 
 def hooks(cc, cxx, tmp):
-    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+    for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
     native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
@@ -699,6 +703,9 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step9-") as tmp:
+        made, why = cloth_tables.make(tmp)   # (linked: the last record's evaluator and Prepare Matrices)
+        print("PASS: " if made else "NOTE: ", "the cloth tables made from the game's image" if made else
+              "no cloth tables (%s): the last record and Prepare Matrices are linked declining" % why, sep="")
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

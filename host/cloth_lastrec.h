@@ -1,12 +1,13 @@
 /* (longshot) A batch kernel's LAST record of 16 particles on host code, its whole exit state included: the capsule
    collidable's f_81b8c000 and the sphere collidable's f_81c1a240 of the game's Havok cloth, mode 0, for host/oot_cloth.c's
-   HOS_NATIVE_CLOTH. C interface; cloth_lastrec.cpp is the evaluator, cloth_lastrec_tables.h its tables.
+   HOS_NATIVE_CLOTH. C interface; cloth_lastrec.cpp is the evaluator, cloth/cloth_lastrec_tables.h its tables (made by
+   the build from the game's image: nx2/cloth_gen.py).
 
-   A record (read from the routine's instructions: OoT-Modding's longshot-dev/cloth-rewrite-tools/step10_gen.py, on step 9's
-   symbolic reader step9_sym.py) is a header (the 16 particles' contact tests, their values spilled to the frame), then,
-   when a particle is in contact, four groups of four, each a check and, when the group has a contact, one of 15 cases by a
-   jump table, then the next-record block. Every record leaves values in about 50 registers and 124 frame words; the next
-   record's header writes all of them again, so only the last record's state is the routine's (step 9). The tables give
+   A record (read from the routine's instructions: nx2/cloth_gen.py, on its symbolic reader nx2/cloth_sym.py) is a header
+   (the 16 particles' contact tests, their values spilled to the frame), then, when a particle is in contact, four groups
+   of four, each a check and, when the group has a contact, one of 15 cases by a jump table, then the next-record block.
+   Every record leaves values in about 50 registers and 124 frame words; the next record's header writes all of them
+   again, so only the last record's state is the routine's (step 9). The tables give
    every value the record leaves and stores as a node of its inputs, operand order as the instructions have it:
      PF   per-particle nodes: a lane value of one particle (its position P, previous position Q, radius R, friction F, its
           place's lanes of the vector constants at sp+0x70 and sp+0x80) and of the call's shared words, one DAG for all
@@ -23,10 +24,10 @@
      CTRL the record's own branches as RL values: the header's "any contact" (cbz), and per group its check (cbz) and its
           case's address (br, one of the group's 15 targets).
    The exit state is the header's table, then (when the header's branch finds a contact) each group's table for the set its
-   own branches select, in order (step10_gen.py `prove`: every set with one or two groups in contact and random others,
-   node for node against the routine's full paths). Loads of a slot read the value before the record unless the record
-   stored that very slot first: the record's 16 indices must be distinct and the slots written must meet nothing read
-   (the evaluator checks the first, the hook the second).
+   own branches select, in order (nx2/cloth_gen.py's composition proof: every set with one or two groups in contact and
+   random others, node for node against the routine's full paths). Loads of a slot read the value before the record
+   unless the record stored that very slot first: the record's 16 indices must be distinct and the slots written must
+   meet nothing read (the evaluator checks the first, the hook the second).
 
    Exact when (as cloth_capsule.h): the hook's gate (FPCR round to nearest without DN, AH or traps, FZ either way; FPSR
    already holding IOC, DZC, OFC, UFC, IXC, IDC) and, for every float node evaluated (PF and RL; inputs read as floats

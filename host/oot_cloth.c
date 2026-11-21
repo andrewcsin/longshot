@@ -66,6 +66,7 @@
 #include "cloth_bend_link.h"
 #include "cloth_capsule.h"
 #include "cloth_lastrec.h"
+#include "cloth/cloth_gen.h"   /* (what the build made from the game's image: nx2/cloth_gen.py) */
 #include "cloth_cull.h"
 #include "cloth_link.h"
 #include "cloth_matrices.h"
@@ -93,8 +94,10 @@ static int cloth_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_CLOTH") ? CLOTH_OFF : (v && (v[0] | 0x20) == 'c') ? CLOTH_CHECK : CLOTH_ON;
         if (__atomic_compare_exchange_n(&cloth_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("oot: cloth: ten pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)",
-                    m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
+            hos_log("oot: cloth: ten pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)%s%s",
+                    m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1",
+                    CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : "; the build made no tables for these, which run lifted: ",
+                    CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : CLOTH_GEN_WHY);
         m = __atomic_load_n(&cloth_mode_now, __ATOMIC_RELAXED);
     }
     return m;
@@ -1480,6 +1483,7 @@ static int pm_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     const uint64_t n = 16ull * blocks + rest, x0 = c->x[0], x1 = c->x[1], x2 = c->x[2], x3 = c->x[3], x5 = c->x[5];
     const uint64_t sp = c->x[31], frame = sp - 0x50 - CLOTH_PM_FRAME, frame_n = 0x50 + CLOTH_PM_FRAME;
     *count = n;
+    if (!CLOTH_GEN_PM) return decline("no tables: the build made none (nx2/cloth_gen.py)");
     if (n && !RECOMP_FPX_OPEN(c)) return cloth_count(K_PM, S_GATE, 1), decline("gate: FPCR/FPSR");
     uint8_t *stk = (uint8_t *)hos_guest_range(frame, frame_n);
     if (!stk) return decline("memory: the frame below sp");
@@ -1695,7 +1699,7 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
     uint64_t xr[32];   /* (the registers the last record starts with: the loop's invariants, x8 / x9 at that record) */
     memcpy(xr, c->x, sizeof xr);
     xr[8] = x8 + 32 * (n - 1), xr[9] = 64 * (n - 1);
-    if (done == n - 1) {   /* the last record by the tables */
+    if (done == n - 1) {   /* the last record by the tables (a build that made none: it declines) */
         L.p = &cloth_lr_81b8c000, L.fz = k.fz, L.x = xr, L.frame = fh, L.idx = r.recs + 32 * (n - 1);
         L.rad = r.rad + 64 * (n - 1), L.fric = r.fric + 64 * (n - 1), L.pos = hp, L.prev = hq;
         L.gpos = pos, L.gprev = prev, L.span = span, L.mem = cap_mem, L.regs = 1;
@@ -1749,8 +1753,9 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
     if (r.done < n - 1)
         decline(r.why == CLOTH_CAP_INDEX ? "a record's indices repeat" : "values: a record outside the class");
     else
-        decline(L.why == CLOTH_LR_INDEX ? "the last record's indices repeat" : L.why == CLOTH_LR_VALUES ?
-                "values: the last record outside the class" : "the last record: memory or its branches");
+        decline(!CLOTH_GEN_LASTREC ? "the last record: no tables (the build made none)" : L.why == CLOTH_LR_INDEX ?
+                "the last record's indices repeat" : L.why == CLOTH_LR_VALUES ? "values: the last record outside the class" :
+                "the last record: memory or its branches");
     return r.done ? 2 : 0;
 }
 
@@ -1918,6 +1923,7 @@ static int sphrec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
     const uint64_t n = c->x[12] >> 6, x8 = c->x[8], sp = c->x[31];
     *count = n, *native = 0;
     if (!n) return 4;
+    if (!CLOTH_GEN_LASTREC) return decline("no tables: the build made none (nx2/cloth_gen.py)");
     if (c->x[12] & 63) return decline("the record loop's bound is not a whole record");
     if (!cap_gate(c)) return cloth_count(K_SPHREC, S_GATE, 1), decline("gate: FPCR/FPSR");
     uint8_t *fh = (uint8_t *)hos_guest_range(sp, SPH_FRAME);

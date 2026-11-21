@@ -39,6 +39,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
+
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -656,11 +659,14 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="oot-cloth-") as tmp:
         tmp = Path(tmp)
+        made, why = cloth_tables.make(tmp)   # (linked: the last record's evaluator and Prepare Matrices)
+        print("PASS: " if made else "NOTE: ", "the cloth tables made from the game's image" if made else
+              "no cloth tables (%s): the last record and Prepare Matrices are linked declining" % why, sep="")
         (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE.replace("static int lifted_calls", "static int mode_is_check;\nstatic int lifted_calls")
                                        + FIXTURE_MAIN, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
+        for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []

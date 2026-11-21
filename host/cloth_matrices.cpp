@@ -16,7 +16,7 @@
       cloth_wlane.hpp's fast way for every lane; the computed nodes' NaNs made the default NaN.
    A  otherwise the entry lane by lane by the Arm's operations (cloth_wlane.hpp), with their flags.
 
-   The exit state (the tables below, read by step8_pm_sym.py from the routine's instructions): the block spills every value
+   The exit state (the tables below, read from the routine's instructions by nx2/cloth_gen.py): the block spills every value
    it computes and leaves its 0xbe0-byte frame and v0-v7, v16-v31 holding nodes of its last 16 entries (or M's columns);
    the rest loop leaves v0-v7, v16-v21 holding its last entry's nodes. */
 #include "cloth_matrices.h"

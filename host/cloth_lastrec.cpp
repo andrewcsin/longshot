@@ -1,8 +1,10 @@
 /* (longshot) The batch kernels' last record of 16 particles with its whole exit state (see cloth_lastrec.h): the tables
-   step10_gen.py read from the routine's instructions (cloth_lastrec_tables.h), run as the straight-line code it writes
-   from them (cloth_lastrec_code.inc: a statement a node, no dispatch; this file has the operations, the checks and the
+   the build reads from the routine's instructions in the game's image (nx2/cloth_gen.py: cloth/cloth_lastrec_tables.h in
+   the lifted code's folder, not in the source tree), run as the straight-line code it writes from them
+   (cloth/cloth_lastrec_code.inc: a statement a node, no dispatch; this file has the operations, the checks and the
    order: phase 0, the header's values and branches, phase 1 and the taken cases, the class check, the stores, the
-   locations). Built with -ffp-contract=off (the pragmas below hold it).
+   locations). A build that made no tables (cloth/cloth_gen.h: CLOTH_GEN_LASTREC 0) declines every record: they run
+   lifted. Built with -ffp-contract=off (the pragmas below hold it).
 
    Two ways to run one algorithm: an SSE4.1 vector (a node's value for a group of four particles in one register) and a
    plain lane-by-lane vector (the reference, and what a build without SSE4.1 runs). Both take the same records and give the
@@ -22,7 +24,20 @@
 #pragma GCC optimize("fp-contract=off")
 #endif
 
-#include "cloth_lastrec_tables.h"
+#include "cloth/cloth_gen.h"
+#if CLOTH_GEN_LASTREC
+#include "cloth/cloth_lastrec_tables.h"
+#else
+const ClothLrProg cloth_lr_81b8c000 = {}, cloth_lr_81c1a240 = {};   /* (no tables: run() declines) */
+#if defined(__clang__)   /* (and the evaluator's parts go unused) */
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunneeded-internal-declaration"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
+#endif
 
 namespace {
 
@@ -218,7 +233,7 @@ struct OpsV {
 alignas(16) thread_local uint32_t cloth_lr_val[MAX_PF][4][4];   /* PF node, group, lane */
 thread_local uint64_t cloth_lr_rl[MAX_RL];
 
-/* what the generated code (cloth_lastrec_code.inc) reads and writes */
+/* what the generated code (cloth/cloth_lastrec_code.inc) reads and writes */
 struct LrX {
     const uint32_t *idx;              /* the 16 indices */
     const uint32_t *sh;               /* the shared words */
@@ -269,7 +284,9 @@ struct LrStores {
     }
 };
 
-#include "cloth_lastrec_code.inc"
+#if CLOTH_GEN_LASTREC
+#include "cloth/cloth_lastrec_code.inc"
+#endif
 
 template <class O, class G> int eval(ClothLr *r) {
     const ClothLrProg *p = r->p;
@@ -342,8 +359,10 @@ template <class O, class G> int eval(ClothLr *r) {
 }
 
 template <class O> int run(ClothLr *r) {
+#if CLOTH_GEN_LASTREC
     if (r->p == &cloth_lr_81b8c000) return eval<O, LrGen_81b8c000<O>>(r);
     if (r->p == &cloth_lr_81c1a240) return eval<O, LrGen_81c1a240<O>>(r);
+#endif
     r->why = CLOTH_LR_MEMORY;
     return 0;
 }

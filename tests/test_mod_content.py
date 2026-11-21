@@ -247,13 +247,14 @@ int main(int argc, char **argv) {
         mod_read_texts_free(t);
         return 0;
     }
-    if (!strcmp(argv[1], "placements") && argc >= 4) {   /* placements <map file> <layer> [param]: content.read's placements */
+    if (!strcmp(argv[1], "placements") && argc >= 4) {   /* placements <map file> <layer> [param ("" none)] [actor]: content.read's placements */
         size_t n = 0, len = 0;
         const char *why = NULL;
         char *json = NULL;
         int count = 0;
         uint8_t *d = (uint8_t *)load(argv[2], &n);
-        const int r = mod_read_placements_json(d, n, argv[3], NULL, argc > 4 ? argv[4] : NULL, &json, &len, &count, &why);
+        const int r = mod_read_placements_json(d, n, argv[3], NULL, argc > 4 && argv[4][0] ? argv[4] : NULL, argc > 5 ? argv[5] : NULL,
+                                               &json, &len, &count, &why);
         if (r < 0) printf("refused %s\n", why);
         else printf("count %d\nplacements [%s]\n", count, json ? json : "");
         free(json), free(d);
@@ -776,6 +777,9 @@ def read_checks(h):
         got = json.loads(out.split("placements ", 1)[1])
         check([p["actor"] for p in got] == ["Obj_TreasureBox"] and got[0]["layer"] == "static",
               "read: the filter by Drop__DropActor keeps the chest alone: %s" % got)
+        out = h.run("placements", d / "map.byml", "dynamic", "", "Enemy_Octorok")
+        got = json.loads(out.split("placements ", 1)[1])
+        check([p["actor"] for p in got] == ["Enemy_Octorok"], "read: the filter by actor keeps the Octorok alone: %s" % got)
     (d / "noactors.byml").write_bytes(mp.byml({"Other": mp.I(1)}))
     check("refused" in h.run("placements", d / "noactors.byml", "dynamic"), "read: a file without Actors is not refused")
     check("refused" in h.run("placements", d / "bad.byml", "dynamic"), "read: a file that is no BYML is not refused")

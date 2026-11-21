@@ -587,8 +587,11 @@ since = "0.1"
 [[permission]]
 name = "memory.write"
 risk = "unsafe"
-told = "Can change the running game's memory directly. Full access to the running game: only for mods you trust"
+told = "Can change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
 since = "0.1"
+# (Worded as native's is, audit M6: it amounts to native code. The lifted game follows guest pointers into host memory
+# unchecked (host/hos.h: "GP alone wraps around to any host address"), so a pointer a mod writes, which the game then
+# uses, makes the game's own code read and write anywhere in the process. memory.c checks only the write itself.)
 
 [[permission]]
 name = "hooks.unsafe"

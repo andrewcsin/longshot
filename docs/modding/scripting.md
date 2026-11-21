@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `575e98d1028b0af7`).
+This guide describes API **0.1** (schema sha256 `e18dbe67c06b3688`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -602,7 +602,7 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `mods.control` | Can restart your other mods and switch them on and off | high, [system mods only](system-mods.md#system-only-permissions) |
 | `romfs.read` | Can read the game's own files on this PC (never with the network) | high |
 | `memory.read` | Can read all of the running game's memory. Full access to the running game: only for mods you trust | unsafe |
-| `memory.write` | Can change the running game's memory directly. Full access to the running game: only for mods you trust | unsafe |
+| `memory.write` | Can change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust | unsafe |
 | `hooks.unsafe` | Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust | unsafe |
 | `native` | Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust | unsafe |
 | `ipc` | Can talk to other programs on this PC through the local sockets or pipes it names | unsafe, [system mods only](system-mods.md#system-only-permissions) |

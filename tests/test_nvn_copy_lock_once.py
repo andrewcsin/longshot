@@ -26,8 +26,8 @@ The switch is the real one (gpu/vk/compat/longshot_env.h's env_on_or), set in ea
 answer at its first read, then sets the variable the other way and checks copy_lock_once still answers the same (read
 once). HOS_NVN_REC_SHIFT is removed from each run's environment: the buckets' default layout.
 
-python -I -B tests/test_nvn_copy_lock_once.py [--cc <C compiler>]   (default: tests/cccmd.py: $CC, else on Windows
-LONGSHOT_MINGW's clang, else clang, gcc or cc)
+python -I -B tests/test_nvn_copy_lock_once.py [--cc <C compiler>]   (default: tests/compiler_command.py's
+fixture_compiler: $CC, else on Windows LONGSHOT_MINGW's clang, else clang, gcc or cc)
 """
 import argparse
 import os
@@ -37,7 +37,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from cccmd import c_compiler   # noqa: E402
+from compiler_command import fixture_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
 SWITCH = "HOS_NVN_COPY_LOCK_ONCE"
@@ -298,7 +298,7 @@ def main():
     parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
                                      "gcc or cc)")
     args = parser.parse_args()
-    cc = c_compiler(args.cc, "test_nvn_copy_lock_once")
+    cc = fixture_compiler(args.cc, "test_nvn_copy_lock_once")
     with tempfile.TemporaryDirectory(prefix="nvn-once-") as tmp:
         src, exe = Path(tmp) / "once.c", Path(tmp) / "once.exe"
         src.write_text(fixture(), encoding="utf-8")

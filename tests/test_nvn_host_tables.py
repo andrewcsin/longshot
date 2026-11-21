@@ -16,8 +16,8 @@ layouts of gpu/render/rx_nvn.h. Checks:
 
 No game or GPU is involved.
 
-python -I -B tests/test_nvn_host_tables.py [--cc <C compiler>]   (default: tests/cccmd.py: $CC, else on Windows
-LONGSHOT_MINGW's clang, else clang, gcc or cc)
+python -I -B tests/test_nvn_host_tables.py [--cc <C compiler>]   (default: tests/compiler_command.py's
+fixture_compiler: $CC, else on Windows LONGSHOT_MINGW's clang, else clang, gcc or cc)
 """
 import argparse
 import importlib.util
@@ -26,8 +26,8 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/cccmd.py: python -I leaves this folder off the path)
-from cccmd import c_compiler   # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/compiler_command.py: python -I leaves this folder off the path)
+from compiler_command import fixture_compiler   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -192,7 +192,7 @@ int main(void) {
     return 0;
 }
 '''
-    cc = c_compiler(args.cc, "test_nvn_host_tables")
+    cc = fixture_compiler(args.cc, "test_nvn_host_tables")
     with tempfile.TemporaryDirectory(prefix="nvn-host-tables-") as temporary:
         path = Path(temporary)
         authored = path / "fixture.c"

@@ -2780,6 +2780,23 @@ def check_dev_shift_f8(exe, tmp, c):
                "\n".join(lines))
 
 
+def check_key_held_through(exe, tmp, c):
+    """An action's key held while a mod's window or the menu had the input is no press when the game has it back: the
+    mod inspector's F8 that closed its window (gpu/vk/vk_modui.cpp: a mod's own key closes its window) is still down a
+    frame later, and pressed its action again, which opened the window again. Let go, the next press is one"""
+    mods, cache = tmp / "mods", tmp / "game" / "modcache"
+    cache.parent.mkdir(parents=True)
+    f8 = write_mod(mods / "local" / "f8", F8_MAIN, {"id": "local/f8", "permissions": ["input.read"], "settings": [
+        {"id": "open", "type": "keybind", "label": "Open", "default": "F8"}]}, imports=False)
+    boot = ["found %s local/f8 0" % f8, 'listed local/f8 1 - ["input.read"]', "resolve %s" % cache, "start", "frames 2"]
+    keys = ["keys F8", "frames 1", "keys", "frames 1",           # (pressed: the window opens, with the input)
+            "inputtaken 1", "frames 2", "keys F8", "frames 1",   # (F8 again while the window has the input: it closes)
+            "inputtaken 0", "frames 3",                         # (the input back to the game, F8 still held)
+            "keys", "frames 1", "keys F8", "frames 1", "keys", "frames 2"]   # (let go, then pressed: one press)
+    presses = [l for l in mod_lines(drive(exe, boot + keys), "local/f8") if l.startswith("pressed")]
+    c.eq("a key held from while the input was taken is no press; the next one is", len(presses), 2)
+
+
 # ---- dev mode (host/modapi/dev.c): the game's --mod-dev or a test run, which dev.enabled() says; log.debug lines either way ----
 
 DEV_MAIN = r"""
@@ -4121,7 +4138,7 @@ def main():
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
-                      check_log_lines_whole, check_content_read, check_test_grants, check_dev_shift_f8, check_dev_mode, check_void_null, check_source_maps,
+                      check_log_lines_whole, check_content_read, check_test_grants, check_dev_shift_f8, check_key_held_through, check_dev_mode, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:
                 continue

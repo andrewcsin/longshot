@@ -133,7 +133,8 @@ export default {
     game.ui.change({ type: "Toggle" }, true);
     await game.frames(2);
     assert.match(table(), /Keese 60\.0 2\/2 no/);
-    assert.equal(game.ui.closeDebugPage(), "mods", "Back comes back to the mod's page in the Mods tab");
+    assert.equal(game.ui.back(), "debug", "Back closes the debug page");
+    assert.equal(game.ui.debugBackTo, "mods", "Back comes back to the mod's page in the Mods tab");
     await game.frames(2);
     assert.equal(table(), "", "closed again: its table is gone");
     const idle = game.ui.commits;
@@ -173,6 +174,12 @@ export default {
     await game.frames(1);
     assert.equal(game.ui.debugPage()?.open, false);
     assert.equal(game.ui.debugBackTo, "game", "opened by its key, it closes back to the game");
+    game.input.releaseKey("F9");
+    game.input.holdKey("F9");
+    await game.frames(2);
+    assert.equal(game.ui.debugPage()?.open, true, "and opens again");
+    assert.equal(game.ui.back(), "debug", "Back closes it too");
+    assert.equal(game.ui.debugBackTo, "game");
   },
 
   "the log says the enemies listed, near Link and labelled when that changes, checked once a second": async (game, assert) => {

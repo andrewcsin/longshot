@@ -101,13 +101,34 @@ export default {
     assert.ok(text.includes("All 2 mods"), text);
     assert.ok(text.includes("Its last frames") && text.includes("mooki/heart-hud"), "the first mod not itself, beside: " + text);
     assert.equal(game.ui.findAll({ type: "Canvas" }).length, 1, "only the tab shown has its content: the mod's graph");
-    await pressKey(game);
-    assert.equal(game.ui.windows().length, 1, "its key does not reach it while it has the input");
     await close(game);
     assert.equal(game.ui.windows().length, 0);
     assert.equal(game.ui.focused(), null);
     await pressKey(game);
     assert.equal(game.ui.focused(), "inspector", "opened again, with the input again");
+  },
+
+  "its key toggles it: F8 with the window open closes it, and the press that closed it opens nothing": async (game, assert) => {
+    await open(game);
+    assert.equal(game.ui.focused(), "inspector");
+    game.input.holdKey("F8");
+    await game.frames(3);
+    assert.equal(game.ui.windows().length, 0, "closed by its key, as by Esc");
+    assert.equal(game.ui.focused(), null, "the game has the input back");
+    game.input.releaseKey("F8");
+    await game.frames(2);
+    assert.equal(game.ui.windows().length, 0, "the key held through the close did not open it again");
+    await pressKey(game);
+    assert.equal(game.ui.focused(), "inspector", "pressed again: open");
+  },
+
+  "Back (Esc, B, a right click) closes it, once: it unmounts, and the game has the input": async (game, assert) => {
+    await open(game);
+    assert.equal(game.ui.back(), "inspector", "Back closed the window with the input");
+    await game.frames(2);
+    assert.equal(game.ui.windows().length, 0);
+    assert.equal(game.ui.mounts().filter((m) => m.surface === "window").length, 0, "its onClose unmounted it");
+    assert.equal(game.ui.back(), null, "Back with no window open is the game's (or the menu's), not a mod's");
   },
 
   "a fullscreen window: never dragged nor resized; its graphs take the room of a wider screen": async (game, assert) => {

@@ -444,6 +444,7 @@ static uint64_t pad_watched_at, camera_watched_at;   /* (the frame watching bega
 static int camera_watching;
 static char keys_down[8][24];
 static int nkeys_down;
+static int input_taken;   /* (the Insert menu or a mod's window has the player's input: "inputtaken 1") */
 static double pointer_dx, pointer_dy;
 static int camera_live;
 static double camera_eye[3], camera_target[3], camera_fov;
@@ -508,8 +509,11 @@ void modrt_game_camera_watch(int on) {
 void modrt_game_pad_press(int button, int64_t until_ns) {
     printf("PRESS %s %lld\n", lsapi_pad_button_names[button], (long long)((until_ns - hos_now_ns() + 5000000) / 10000000) * 10);
 }
+/* (the game's keys are no one's while the menu or a mod's window has the input: host/nn_hid.c hos_hid_key reads 0) */
+int modrt_game_input_taken(void) { return input_taken; }
 int modrt_game_key_down(const char *name) {
     if (!strcmp(name, "Bogus")) return -1;
+    if (input_taken) return 0;
     for (int i = 0; i < nkeys_down; i++)
         if (!strcmp(keys_down[i], name)) return 1;
     return 0;
@@ -1353,6 +1357,8 @@ int main(void) {
         } else if (!strcmp(c, "keys")) {   /* keys [name...]: the keys down now */
             nkeys_down = 0;
             for (int i = 1; i < argc && nkeys_down < 8; i++) snprintf(keys_down[nkeys_down++], sizeof keys_down[0], "%s", argv[i]);
+        } else if (!strcmp(c, "inputtaken") && argc == 2) {   /* inputtaken 0|1: a window or the menu has the input */
+            input_taken = atoi(argv[1]) != 0;
         } else if (!strcmp(c, "pointer") && argc == 3) {
             pointer_dx += atof(argv[1]), pointer_dy += atof(argv[2]);
         } else if (!strcmp(c, "camera") && argc == 8) {   /* camera ex ey ez tx ty tz fov; "nocamera" */

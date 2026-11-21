@@ -126,6 +126,11 @@ int hos_mods_dir_extras(const char *r, const char *b, void (*f)(void *, const ch
 }
 int hos_blank_cached_icon(const char *g, const char *h) { (void)g; (void)h; return 0; }
 int hos_ultrawide_redirect(const char *g, char *o, size_t n) { (void)g; (void)o; (void)n; return 0; }
+void hos_fs_sizes_opened(const char *g, const char *h, HANDLE f) { (void)g; (void)h; (void)f; }
+void hos_fs_sizes_missing(const char *g) { (void)g; }
+void hos_fs_sizes_read(const char *g, uint8_t *h, uint32_t *m, int64_t o, const void *b, size_t n) {
+    (void)g; (void)h; (void)m; (void)o; (void)b; (void)n;
+}
 #ifndef _WIN32
 BOOL __real_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags);
 /* (failure injection at the boundary; successful calls always use the real POSIX implementation) */

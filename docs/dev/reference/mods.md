@@ -84,6 +84,21 @@ build read, and a table that isn't the game's own makes it drop files it needs a
 table and its own icons. The prompts' copies of the textures and layouts are left out the same way when they are not the
 size of the RomFS's files.
 
+The game drops a file bigger than its entry, and a missing one, and aborts when an actor needs it (#1499, #1761).
+`host/fs_sizes.c` checks the files the game opens against the table it was served (whichever of the above: the host file
+`OpenFile` opened for the table, read once). It logs `fs: <path> is N bytes, its size-table entry M: the game drops it`
+once per file, using the size a `.zs` file's frame states or another file's own size. The frame's size comes from the
+game's own reads of the file's start (`nn_fs.c` `read_at` keeps the first 18 bytes the game read on the handle, in
+whatever parts it read them; no read is added), and is checked once those bytes are held from the first one on. It also
+logs `fs: <path> not found, and the size table lists it` for the first 20 listed `.zs` files not found, then
+`fs: more files the size table lists are not found: ...` once when there are more. A file that is there but can't be
+opened (another program holds it, or it can't be read) isn't called missing. Normal play asks for many files that aren't
+there (textures, settings); on a good dump none of them is a listed `.zs` file. Files opened before the table, `.mc`
+files, and `.zs` files whose header the game never reads in full aren't checked. The builder does the same over every
+file on each build (`nup.size_table_check`, `make_game.check_size_tables`). It names comparisons that exceed an entry,
+reports tables it cannot read, and warns when the RomFS has more than one `ResourceSizeTable.*`. These comparisons are
+inconclusive unless the game uses that table; mods can also change the table it receives.
+
 `host/texts.c` rewords one of the game's texts for PC; a mod with its own copy of that file wins.
 
 ## Log lines
@@ -92,7 +107,9 @@ size of the RomFS's files.
 (with `, ExeFS patches` and `, cheats` when it has them), `mods: <path> <- <file>` (the first 200 files read from mods),
 `mods: none in <root>`, `mods: ... is off`, `mods: <mod>: off (the Mods tab)`, `mods: the list (the order and the
 switches) is <file>`, `mods: <mod>: ExeFS <file>: <state>`, `mods: resource size table: ...`,
-`mods: <path> is a link to a folder: left out`.
+`mods: <path> is a link to a folder: left out`. From `host/fs_sizes.c` (warnings): `fs: <path> is N bytes, its size-table
+entry M: ...`, `fs: <path> not found, and the size table lists it: ...`, `fs: more files the size table lists
+are not found: ...`, `fs: <table> cannot be read as a resource size table: ...`.
 
 ## The checked example
 

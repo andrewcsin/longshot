@@ -66,6 +66,9 @@ typedef struct { DWORD Offset, OffsetHigh; } OVERLAPPED;
 #define FILE_SHARE_WRITE 2
 #define OPEN_EXISTING 3
 #define FILE_ATTRIBUTE_NORMAL 0x80
+#define ERROR_FILE_NOT_FOUND 2
+#define ERROR_PATH_NOT_FOUND 3
+static DWORD GetLastError(void) { return ERROR_FILE_NOT_FOUND; }   /* (CreateFileA below fails only for a file not there) */
 #endif
 typedef struct { uint64_t x[32]; } Ctx;
 #define HLE(sym) void imp_##sym(Ctx *c)
@@ -75,6 +78,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define G64(a) (*(uint64_t *)GP(a))
 #define HOS_FS_PATH 1024
 #define R_PATH_NOT_FOUND 0x202
+#define R_OUT_OF_MEMORY 0xCA01
 enum { HOS_LOG_ERROR, HOS_LOG_WARN, HOS_LOG_INFO, HOS_LOG_DEBUG, HOS_LOG_TRACE };
 static int hos_trace;
 static int fs_trace(void) { return 0; }
@@ -104,6 +108,11 @@ static int host_path(const char *g, char *out, size_t cap, int *writable) {
 }
 int hos_ultrawide_redirect(const char *guest, char *out, size_t cap) { (void)guest, (void)out, (void)cap; return 0; }
 static int hos_blank_cached_icon(const char *guest, const char *host) { (void)guest, (void)host; return 0; }
+void hos_fs_sizes_opened(const char *guest, const char *host, HANDLE h) { (void)guest, (void)host, (void)h; }   /* (fs_sizes.c) */
+void hos_fs_sizes_missing(const char *guest) { (void)guest; }
+void hos_fs_sizes_read(const char *guest, uint8_t held[18], uint32_t *mask, int64_t off, const void *bytes, size_t n) {
+    (void)guest, (void)held, (void)mask, (void)off, (void)bytes, (void)n;
+}
 #ifdef _WIN32
 @WIDE@
 static thread_local wchar_t fs_wbuf[HOS_FS_PATH + 8];
@@ -133,7 +142,19 @@ static BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, OVERLAPPED *ov) {
 }
 static BOOL CloseHandle(HANDLE h) { return fclose((FILE *)h) == 0; }
 #endif
-typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; } Handle;
+typedef struct { int writers; } SaveNote;
+typedef struct { int handles, writers; char work[HOS_FS_PATH]; } Save;
+static Save *save_for_path(const char *p, char *r) { (void)p; (void)r; return NULL; }
+static int save_relative(const char *p) { (void)p; return 1; }
+static int save_path(char *o, const char *r, const char *p) { (void)o; (void)r; (void)p; return 1; }
+static SaveNote *save_note(Save *s, const char *p, char k) { (void)s; (void)p; (void)k; return NULL; }
+#ifndef _WIN32
+typedef int SRWLOCK;
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+#endif
+static SRWLOCK save_lock;
+typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
 static Handle *opened;
 static uint64_t new_handle(Handle *h) { opened = h; return 7; }
 static int writes_open;

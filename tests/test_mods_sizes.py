@@ -202,7 +202,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
                         str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
-                       ["-o", str(exe)],
+                       ["-o", str(exe), "-lpthread"],
                        check=True)
 
         def put(path, data):

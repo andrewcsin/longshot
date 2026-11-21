@@ -72,6 +72,11 @@ download is genuine.
    undo it).
 4. **Read the end of the log.** `longshot_log.txt` in the game folder's `logs` folder has the last run; its last lines
    usually say what failed.
+5. **Look in the log for `its size-table entry` or `the size table lists it`.** The game leaves out a game file that
+   is missing, or bigger than the size its resource size table allows, and stops when it needs that file. Each such
+   line names the file. Lines like these come from a damaged dump, or from game files of two versions mixed (a base dump
+   with an update copied over it). The builder also compares files with the tables it finds, but a warning there can
+   concern a table the game does not use. For a warning in the game log, dump the game again and build from the new dump.
 
 [Search crash reports](https://longshot.magicbean.dev/progress/#problem-search?q=crash) · [Search black-screen reports](https://longshot.magicbean.dev/progress/#problem-search?q=black+screen)
 

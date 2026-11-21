@@ -50,6 +50,9 @@ typedef unsigned long DWORD;
 #define FILE_SHARE_WRITE 2
 #define OPEN_EXISTING 3
 #define FILE_ATTRIBUTE_NORMAL 0x80
+#define ERROR_FILE_NOT_FOUND 2
+#define ERROR_PATH_NOT_FOUND 3
+static DWORD GetLastError(void) { return ERROR_FILE_NOT_FOUND; }   /* (CreateFileA's only failure here: not found) */
 typedef struct { uint64_t x[32]; } Ctx;
 #define HLE(sym) void imp_##sym(Ctx *c)
 #define ARG(n) (c->x[n])
@@ -81,6 +84,11 @@ static int host_path(const char *g, char *out, size_t cap, int *writable) {
 }
 int hos_ultrawide_redirect(const char *guest, char *out, size_t cap) { (void)guest, (void)out, (void)cap; return 0; }
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap) { (void)guest, (void)path, (void)cap; return 0; }
+void hos_fs_sizes_opened(const char *guest, const char *host, HANDLE h) { (void)guest, (void)host, (void)h; }
+void hos_fs_sizes_missing(const char *guest) { (void)guest; }
+void hos_fs_sizes_read(const char *guest, uint8_t held[18], uint32_t *mask, int64_t off, const void *bytes, size_t n) {
+    (void)guest, (void)held, (void)mask, (void)off, (void)bytes, (void)n;
+}
 static void fs_overlay_path(const char *guest, char *path, size_t cap) { (void)guest, (void)path, (void)cap; }
 static int hos_blank_cached_icon(const char *guest, const char *host) { (void)guest, (void)host; return blank; }
 static DWORD GetFileAttributesA(const char *p) { (void)p; return INVALID_FILE_ATTRIBUTES; }

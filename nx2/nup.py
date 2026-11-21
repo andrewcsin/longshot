@@ -40,14 +40,16 @@ WINDOWS_DEVICES = {"CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL"} | {p + n for
 
 
 def frame_content_size(head):
-    """The content size a zstd frame header states, None when it states none"""
-    if head[:4] != ZSTD or len(head) < 18:
+    """The content size a zstd frame header states, None when it states none. head: the frame's first bytes, up to 18 (a
+    header's most); fewer will do when they hold the header's fields (a whole file shorter than 18 bytes), and None when
+    they stop before the size"""
+    if head[:4] != ZSTD or len(head) < 5:
         return None
     fhd = head[4]
     single = (fhd >> 5) & 1
     at = 5 + (0 if single else 1) + (0, 1, 2, 4)[fhd & 3]
     n = (1 if single else 0, 2, 4, 8)[fhd >> 6]
-    if not n:
+    if not n or at + n > len(head):
         return None
     size = int.from_bytes(head[at:at + n], "little")
     return size + 256 if n == 2 else size
@@ -762,6 +764,127 @@ def damaged_game_files(romfs, progress=None):
         if progress:
             progress(i + 1, len(paths))
     return found
+
+
+SIZE_TABLES = ("System", "Resource")   # (the folder of the game's resource size tables, ResourceSizeTable.*.rsizetable.zs)
+
+
+def size_tables(romfs):
+    """The romfs's resource size tables (their names, sorted): the game opens its own version's; an update unpacked over a base
+    dump leaves the base's beside it"""
+    try:
+        names = os.listdir(long_path(os.path.join(romfs, *SIZE_TABLES)))
+    except OSError:
+        return []
+    return sorted(n for n in names if n.startswith("ResourceSizeTable.") and n.endswith(".rsizetable.zs"))
+
+
+def zs_dictionaries(romfs):
+    """{dictionary id: zstandard dictionary} of Pack/ZsDic.pack.zs's members (a SARC in a zstd frame of its own: host/zs.c's
+    read_dicts); {} when there is none"""
+    import zstandard
+    try:
+        with open(long_path(os.path.join(romfs, "Pack", "ZsDic.pack.zs")), "rb") as f:
+            p = zstandard.ZstdDecompressor().stream_reader(f).read()
+    except (OSError, zstandard.ZstdError):
+        return {}
+    if len(p) < 0x14 or p[:4] != b"SARC" or struct.unpack_from("<H", p, 6)[0] != 0xFEFF:
+        return {}
+    head, = struct.unpack_from("<H", p, 4)
+    length, = struct.unpack_from("<I", p, 8)
+    data, = struct.unpack_from("<I", p, 12)
+    if head < 0x14 or head + 12 > len(p) or length != len(p) or p[head:head + 4] != b"SFAT":
+        return {}
+    size, count = struct.unpack_from("<HH", p, head + 4)
+    nodes_end = head + size + 16 * count
+    if size < 12 or nodes_end > data or data > len(p):
+        return {}
+    found = {}
+    for i in range(count):
+        lo, hi = struct.unpack_from("<II", p, head + size + 16 * i + 8)
+        if lo > hi or hi > len(p) - data:
+            return {}
+        try:
+            d = zstandard.ZstdCompressionDict(p[data + lo:data + hi])
+            if d.dict_id():
+                found[d.dict_id()] = d
+        except zstandard.ZstdError:
+            return {}
+    return found
+
+
+def read_size_table(path, dictionaries):
+    """A resource size table's entries: ({CRC-32 of a key: entry}, {key: entry}), the key a path without .zs (host/restbl.c);
+    None when the file is not one (RESTBL: u32 version, u32 name length, u32 hashed, u32 named, then the hashed entries'
+    u32 CRC and u32 size, then the named entries' name (NUL padded) and u32 size)"""
+    import zstandard
+    with open(long_path(path), "rb") as f:
+        z = f.read()
+    try:
+        used = zstandard.get_frame_parameters(z).dict_id
+        d = zstandard.ZstdDecompressor(dict_data=dictionaries[used]) if used else zstandard.ZstdDecompressor()
+        b = d.stream_reader(z).read()
+    except (KeyError, zstandard.ZstdError):
+        return None
+    if len(b) < 22 or b[:6] != b"RESTBL":
+        return None
+    _, name_len, hashed, named = struct.unpack_from("<IIII", b, 6)
+    if not name_len or 22 + 8 * hashed + (name_len + 4) * named != len(b):
+        return None
+    crcs = dict(struct.iter_unpack("<II", b[22:22 + 8 * hashed]))
+    names, at = {}, 22 + 8 * hashed
+    for _ in range(named):
+        key = b[at:at + name_len].split(b"\0")[0].decode("utf-8", "replace")
+        names[key], = struct.unpack_from("<I", b, at + name_len)
+        at += name_len + 4
+    return crcs, names
+
+
+def size_table_check(romfs, progress=None, failed=None):
+    """Each romfs file bigger than its entry in a resource size table: the game sizes the buffer it loads a file into from its
+    entry, drops a file bigger than that, and stops when an actor needs it (#1499). (tables, bigger): the tables' names
+    (size_tables) and (table, path under romfs with "/", size, entry) each, in path order. The size is what a .zs file's
+    zstd frame states (its first 18 bytes, or the whole file when shorter, read only for a file a table lists), another file's own; a .mc file (another
+    compression, whose start states no size) and a table that cannot be read are left out. failed, if given, receives
+    the names of unreadable tables. progress(done, total) as
+    damaged_game_files'. The cost: one header read for each listed .zs file, a size for each other listed file"""
+    import zlib
+    tables = size_tables(romfs)
+    if not tables:
+        return [], []
+    dictionaries = zs_dictionaries(romfs)
+    read = []
+    for name in tables:
+        try:
+            table = read_size_table(os.path.join(romfs, *SIZE_TABLES, name), dictionaries)
+        except OSError:
+            table = None
+        if table is None and failed is not None:
+            failed.append(name)
+        read.append((name, table))
+    read = [(name, t) for name, t in read if t]
+    root = long_path(romfs)
+    files = []
+    for folder, dirs, names in os.walk(root):
+        dirs.sort()
+        rel = os.path.relpath(folder, root).replace(os.sep, "/")
+        files += [("" if rel == "." else rel + "/") + name for name in sorted(names) if not name.endswith(".mc")]
+    bigger = []
+    for i, rel in enumerate(files):
+        key = rel[:-3] if rel.endswith(".zs") else rel
+        crc = zlib.crc32(key.encode("utf-8"))
+        listed = [(name, names[key] if key in names else crcs[crc]) for name, (crcs, names) in read if key in names or crc in crcs]
+        if listed:
+            path = os.path.join(root, *rel.split("/"))
+            if rel.endswith(".zs"):
+                with open(path, "rb") as f:
+                    size = frame_content_size(f.read(18))
+            else:
+                size = os.path.getsize(path)
+            bigger += [(name, rel, size, entry) for name, entry in listed if size is not None and size > entry]
+        if progress:
+            progress(i + 1, len(files))
+    return tables, bigger
 
 
 def folder_listing(folder):

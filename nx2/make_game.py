@@ -765,6 +765,43 @@ def stand_in_damaged_files(out, romfs):
         os.remove(heads)
 
 
+SIZES_CHECKED = ".longshot_sizes_checked"   # (obsolete marker, removed on the next check)
+SHOWN_BIGGER = 50   # (files bigger than their entries named in the log)
+
+
+def check_size_tables(out, romfs):
+    """The romfs's files held to its resource size tables (nup.size_table_check), and said: the game drops a file bigger than
+    its entry, and stops when an actor needs one (#1499, #1761). A warning, not a stop: a mod can raise an entry. Also a
+    warning when the romfs has more than one table (a base dump with an update unpacked over it): the game opens its own
+    version's only. Mutable files are scanned on every build; an older clean marker cannot establish they are unchanged.
+    Its cost: one 18-byte header read for each listed .zs file (about 186,000)."""
+    import nup
+    if not os.path.isdir(romfs):
+        return
+    tables = nup.size_tables(romfs)
+    if not tables:   # (nothing to hold the files to: check_unpacked_romfs and the game's start say a romfs without its files)
+        return
+    marker = os.path.join(out, SIZES_CHECKED)
+    check_cache_paths(out, (marker,))
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(marker)   # Old markers did not track changes to the files.
+    if len(tables) > 1:
+        print("Your game files have %d resource size tables (%s): the game reads only its own version's. Game files of another "
+              "version unpacked over these (a base dump and an update) can be bigger than the game allows, and the game then stops "
+              "when it needs one." % (len(tables), ", ".join(tables)), flush=True)
+    failed = []
+    _, bigger = nup.size_table_check(romfs, file_progress("checked"), failed)
+    for name in failed:
+        print("Cannot read resource size table %s; game files could not be checked against it." % name, flush=True)
+    if bigger:
+        print("%d file comparisons exceed a resource size table entry. These are inconclusive unless the game uses that "
+              "table; the game may also use a modified table:" % len(bigger), flush=True)
+        for table, rel, size, entry in bigger[:SHOWN_BIGGER]:
+            print("  %s: %d bytes, its entry %d%s" % (rel, size, entry, " (in %s)" % table if len(tables) > 1 else ""), flush=True)
+        if len(bigger) > SHOWN_BIGGER:
+            print("  ... and %d more" % (len(bigger) - SHOWN_BIGGER), flush=True)
+
+
 def check_cache_paths(out, paths):
     """Resolve generated paths and reject symbolic links/reparse points before replacement."""
     root = os.path.realpath(out)
@@ -3086,6 +3123,7 @@ def main(a=None):
         shutil.copytree(kept, exefs)
         check_modules(exefs)
         stand_in_damaged_files(out, romfs)   # (a folder unpacked by an earlier builder from a 23.3 GB dump)
+        check_size_tables(out, romfs)
     elif a.nup:
         # (what an earlier build left is not kept without a reason to trust it: builders before the compressed .nup fix wrote those files as
         # they lay, so a folder they left held broken game data, and the game crashed at start over its empty dictionaries)
@@ -3155,6 +3193,7 @@ def main(a=None):
         check_modules(exefs)
         if not remaining_assets:
             stand_in_damaged_files(out, romfs)
+            check_size_tables(out, romfs)
     else:
         # (--romfs-in-place: the romfs is read where it is, never linked or copied into the game folder, which so has none; the
         # game is started with --romfs naming it. scripts/dev_packs.py's packs and bases: where a hard link is refused (a
@@ -3171,6 +3210,7 @@ def main(a=None):
             link_or_copy(a.romfs, romfs)
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(exefs, kept)
+        check_size_tables(out, romfs)   # (the player's romfs, as chosen: its damaged files are stood in by the game itself)
     check_supported_build(exefs)
     game_name(out, work, None if a.update else a.nup)
 
@@ -3305,6 +3345,7 @@ def main(a=None):
             finally:
                 assets.result()
         stand_in_damaged_files(out, romfs)
+        check_size_tables(out, romfs)
     else:
         translate()
 

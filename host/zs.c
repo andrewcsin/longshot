@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #define ZSTD_STATIC_LINKING_ONLY
@@ -18,10 +19,38 @@ extern const char *hos_romfs_dir;   /* nn_fs.c */
 
 typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;
 static Dict dicts[8];
-static int ndicts, dicts_read;
+static int ndicts;
+static SRWLOCK dict_lock = SRWLOCK_INIT;
+static int dicts_read;
 
 static uint8_t *read_file(const char *path, size_t *n) {
+#ifdef _WIN32
+    wchar_t wide[1032] = {0};
+    const size_t len = strlen(path);
+    int already = len >= 3 && path[0] == '\\' && path[1] == '\\' && path[2] == '?';
+    int unc = !already && len >= 2 && path[0] == '\\' && path[1] == '\\';
+    int drive = len >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    int extended = !already && len >= 240 && (drive || unc);
+    size_t at = 0;
+    if (extended) {
+        wcscpy(wide, unc ? L"\\\\?\\UNC" : L"\\\\?\\");
+        at = wcslen(wide);
+        if (unc) path++;
+    }
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide + at, (int)(1032 - at))) return NULL;
+    if (extended) {
+        wchar_t *d = wide + at;
+        for (const wchar_t *p = d; *p; p++) {
+            wchar_t c = *p == L'/' ? L'\\' : *p;
+            if (c == L'\\' && d > wide + at && d[-1] == L'\\') continue;
+            *d++ = c;
+        }
+        *d = 0;
+    }
+    FILE *f = _wfopen(wide, L"rb");
+#else
     FILE *f = fopen(path, "rb");
+#endif
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     const long long size = _ftelli64(f);
@@ -57,18 +86,22 @@ static uint8_t *decode(const uint8_t *z, size_t zn, size_t *n, size_t limit, con
    after the header: "SFAT", u16 header size, u16 node count, u32 hash key, nodes of {u32 hash, u32 attributes, u32 start,
    u32 end}; then SFNT and the names) */
 static void read_dicts(void) {
-    dicts_read = 1;
-    char path[MAX_PATH];
     if (!hos_romfs_dir) return;
-    snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
+    size_t len = strlen(hos_romfs_dir) + sizeof "/Pack/ZsDic.pack.zs";
+    char *path = (char *)malloc(len);
+    if (!path) return;
+    snprintf(path, len, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
     size_t zn = 0, n = 0;
-    uint8_t *z = read_file(path, &zn), *p = z ? decode(z, zn, &n, 64u << 20, NULL) : NULL;
+    uint8_t *z = read_file(path, &zn);
+    uint8_t *p = z ? decode(z, zn, &n, 64u << 20, NULL) : NULL;
     free(z);
     if (!p || n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) {
         hos_log("zs: no dictionaries (%s)", path);
+        free(path);
         free(p);
         return;
     }
+    free(path);
     const size_t head = rd16(p + 4), data = rd32(p + 12);
     if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) {
         free(p);
@@ -90,8 +123,9 @@ static void read_dicts(void) {
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
     const unsigned id = ZSTD_getDictID_fromFrame(z, zn);
     if (!id) return decode(z, zn, n, limit, NULL);
-    static volatile LONG once;
-    if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
+    AcquireSRWLockExclusive(&dict_lock);
+    if (!dicts_read) { read_dicts(); dicts_read = 1; }
+    ReleaseSRWLockExclusive(&dict_lock);
     for (int i = 0; i < ndicts; i++)
         if (dicts[i].id == id) return decode(z, zn, n, limit, dicts[i].dict);
     return NULL;

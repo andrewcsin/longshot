@@ -240,6 +240,7 @@ typedef struct {
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
+    uint8_t size_head[18]; uint32_t size_head_mask;   /* (a .zs file's first bytes the game read, for fs_sizes.c) */
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
@@ -1167,10 +1168,23 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     }
     HANDLE h = CreateFileA(path, GENERIC_READ | (want_write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* (not there, or there and refused: a file another program holds, or one that may not be read; host/posix maps ENOENT
+       and ENOTDIR to the first two. The game is told R_PATH_NOT_FOUND either way) */
+    const DWORD open_error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    const int not_there = open_error == ERROR_FILE_NOT_FOUND || open_error == ERROR_PATH_NOT_FOUND;
+    /* (longshot, #1499) a game file bigger than its size-table entry, or one the table lists that is not there, named in
+       the log (fs_sizes.c): the game drops it. The compressed-file check uses the game's reads of its start (read_at). */
+    { void hos_fs_sizes_opened(const char *guest, const char *host, HANDLE h);   /* fs_sizes.c */
+      void hos_fs_sizes_missing(const char *guest);
+      if (!want_write && h != INVALID_HANDLE_VALUE) hos_fs_sizes_opened(g, path, h);
+      else if (!want_write && not_there) hos_fs_sizes_missing(g); }
     if (!save && away) hos_vcore_back();
     if (h == INVALID_HANDLE_VALUE) {
         if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
-        if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
+        if (hos_trace || fs_trace()) {
+            if (not_there) hos_log("fs: OpenFile(%s): not found", g);
+            else hos_log("fs: OpenFile(%s): could not be opened (error %lu)", g, (unsigned long)open_error);
+        }
         RET(R_PATH_NOT_FOUND);
         return;
     }
@@ -1268,6 +1282,10 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         DWORD chunk = (DWORD)(size - done > 0x40000000 ? 0x40000000 : size - done), got = 0;
         if (!ReadFile(fh->h, GP(buf + done), chunk, &got, &ov) || !got) break;
         done += got;
+    }
+    if (!fh->writable && done) {   /* (#1499: a .zs file's stated size, from the game's reads of its start: fs_sizes.c) */
+        void hos_fs_sizes_read(const char *guest, uint8_t held[18], uint32_t *mask, int64_t off, const void *bytes, size_t n);
+        hos_fs_sizes_read(fh->path, fh->size_head, &fh->size_head_mask, off, GP(buf), (size_t)done);
     }
     if (fh->save) ReleaseSRWLockShared(&save_lock);
     HOS_WRITTEN(GP(buf), (size_t)done);   /* (into guest memory: the GPU may read it) */

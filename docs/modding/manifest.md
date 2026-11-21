@@ -88,7 +88,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | Field | Type | Required | Default | What it is |
 |---|---|---|---|---|
 | `id` | string | yes | | The mod's id, `owner/name` ([Ids](#ids)) |
-| `name` | string | yes | | The name players see: 1 to 128 bytes, no control characters |
+| `name` | string | yes | | The name players see: 1 to 128 bytes, no control characters. The Mods tab, its restart question, the permission prompt, your windows' title bars, the dev overlay and the mod inspector show it; the id only where two mods have the same name, and beside the name on your mod's page |
 | `author` | string | no | none | Who made it, as the Mods tab shows it: 1 to 128 bytes, no control characters |
 | `version` | string | yes | | This release's version, `major.minor.patch` ([Versions](#versions)) |
 | `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |

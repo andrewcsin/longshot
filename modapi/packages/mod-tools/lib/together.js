@@ -200,7 +200,7 @@ export class FakeModStandIn {
   constructor(together, id, spec = {}) {
     this._t = together;
     this.manifest = {
-      id, version: spec.version ?? "1.0.0", api: "0.1", runtime: "js", entry: "(stand-in)",
+      id, ...(spec.name === undefined ? {} : { name: spec.name }), version: spec.version ?? "1.0.0", api: "0.1", runtime: "js", entry: "(stand-in)",
       exports: Object.keys(spec.exports ?? {}), permissions: [...(spec.permissions ?? [])], claims: [...(spec.claims ?? [])],
       net: spec.net, dependencies: [],
     };

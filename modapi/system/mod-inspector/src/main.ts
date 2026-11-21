@@ -140,6 +140,15 @@ const COLUMN: Record<string, ColumnDef> = Object.fromEntries(COLUMNS.map((c) => 
 const col = (key: string): ColumnDef => COLUMN[key] as ColumnDef;
 
 /** The mods in the table's order: by a column (desc: the most first), ties in load order; "order" is the load order */
+/** Each mod by its id as the player reads it: its name (its manifest's, the id when it names none), followed by its id,
+ *  "Twins (owner/name)", where another mod has the same name, so the two can be told apart */
+export function shownNames(mods: readonly InspectedMod[]): Map<string, string> {
+  const count = new Map<string, number>();
+  for (const m of mods)
+    count.set(m.name, (count.get(m.name) ?? 0) + 1);
+  return new Map(mods.map((m) => [m.id, (count.get(m.name) ?? 0) > 1 && m.name !== m.id ? `${m.name} (${m.id})` : m.name]));
+}
+
 export function sortMods(mods: readonly InspectedMod[], key: string, desc: boolean): InspectedMod[] {
   const c = COLUMN[key];
   const rows = mods.map((m, i) => ({ m, i }));
@@ -274,7 +283,9 @@ export interface Series {
 export function stackSeries(mods: readonly InspectedMod[]): Series[] {
   const by = mods.filter((m) => m.history.length).sort((a, b) => b.averageMs - a.averageMs);
   const named = by.slice(0, by.length > STACKED + 1 ? STACKED : STACKED + 1);
-  const out: Series[] = named.map((m, i) => ({ id: m.id, name: m.name, color: PALETTE[i] as `#${string}`, history: m.history }));
+  const shown = shownNames(mods);
+  const out: Series[] = named.map((m, i) => ({ id: m.id, name: shown.get(m.id) ?? m.name, color: PALETTE[i] as `#${string}`,
+    history: m.history }));
   const rest = by.slice(named.length);
   if (rest.length) {
     const sum = new Array<number>(FRAMES).fill(0);
@@ -358,12 +369,13 @@ export interface LogRow {
 /** Every mod's last lines in one list, oldest first, the newest LOG_LINES. modId "": every mod's; minLevel: LEVEL_RANK's */
 export function mergeLogs(snap: ModsSnapshot, modId: string, minLevel: number): LogRow[] {
   const out: LogRow[] = [];
+  const shown = shownNames(snap.mods);
   for (const m of snap.mods) {
     if (modId && m.id !== modId)
       continue;
     for (const l of logs(m.id))
       if (LEVEL_RANK[l.level] >= minLevel)
-        out.push({ mod: m.id, name: m.name, frame: l.frame, level: l.level, text: l.text });
+        out.push({ mod: m.id, name: shown.get(m.id) ?? m.name, frame: l.frame, level: l.level, text: l.text });
   }
   out.sort((a, b) => a.frame - b.frame);   // (stable: one mod's lines keep their order)
   return out.length > LOG_LINES ? out.slice(out.length - LOG_LINES) : out;
@@ -504,11 +516,12 @@ function HeaderCell({ c, view, set }: { c: ColumnDef; view: View; set: SetView }
   h(Text, { size: "small", weight: on ? "bold" : "regular" }, label));
 }
 
-function ModRow({ mod, budget, selected }: { mod: InspectedMod; budget: Budget; selected: boolean }): UiNode {
+function ModRow({ mod, name, budget, selected }:
+  { mod: InspectedMod; name: string; budget: Budget; selected: boolean }): UiNode {
   const own = modMs(mod);
   return h(Row, { gap: 8, align: "center", height: 40 },
     h(Text, { grow: true, size: "small", wrap: false, weight: selected || mod.system ? "bold" : "regular",
-      color: selected ? "accent" : "ink" }, mod.name),
+      color: selected ? "accent" : "ink" }, name),
     h(Row, { width: col("state").width }, h(Badge, { color: stateColor(mod) }, STATE_WORDS[mod.state] ?? mod.state)),
     h(Text, { width: col("frameMs").width, size: "small", color: timeColor(own, budget) },
       mod.state === "running" || mod.native ? ms(own) : "-"),
@@ -526,6 +539,7 @@ function ModRow({ mod, budget, selected }: { mod: InspectedMod; budget: Budget; 
 function Table({ snap, view, set, chosen, size }:
   { snap: ModsSnapshot; view: View; set: SetView; chosen: string; size: Metrics }): UiNode {
   const rows = useMemo(() => sortMods(snap.mods, view.sort, view.desc), [snap, view.sort, view.desc]);
+  const shown = useMemo(() => shownNames(snap.mods), [snap]);
   const at = Math.max(0, rows.findIndex((m) => m.id === chosen));
   let faults = 0, warnings = 0, heap = 0, most = 0;
   for (const m of snap.mods)
@@ -538,7 +552,7 @@ function Table({ snap, view, set, chosen, size }:
     rows.length ? h(List<InspectedMod>, { items: rows, keyOf: (m) => m.id, selected: at, height: list, focusKey: "mods",
       help: "The mod shown beside the table",
       onChange: (_i, m) => set({ mod: m.id }), onPress: (m) => set({ mod: m.id }),
-      render: (m) => h(ModRow, { mod: m, budget, selected: m.id === chosen }) })
+      render: (m) => h(ModRow, { mod: m, name: shown.get(m.id) ?? m.name, budget, selected: m.id === chosen }) })
       : h(Text, { color: "muted", height: list }, "No mods."),
     h(Divider, {}),
     h(Row, { gap: 8, align: "center", height: 40 },
@@ -686,12 +700,13 @@ function ModsPage({ snap, view, set, tick, size }:
 function LogPage({ snap, view, set, tick, size }:
   { snap: ModsSnapshot; view: View; set: SetView; tick: number; size: Metrics }): UiNode {
   const mods = snap.mods.slice(0, CHOICES);
+  const shown = useMemo(() => shownNames(snap.mods), [snap]);
   const k = mods.findIndex((m) => m.id === view.logMod);
   const modId = k < 0 ? "" : view.logMod;
   const lines = useMemo(() => mergeLogs(snap, modId, view.logLevel), [tick, modId, view.logLevel]);
   return h(Column, { gap: 8, height: size.page },
     h(Row, { gap: 12 },
-      h(Choice, { label: "Mod", grow: true, options: ["All mods", ...mods.map((m) => m.name.slice(0, OPTION))], value: k + 1,
+      h(Choice, { label: "Mod", grow: true, options: ["All mods", ...mods.map((m) => (shown.get(m.id) ?? m.name).slice(0, OPTION))], value: k + 1,
         onChange: (i) => set({ logMod: i ? mods[i - 1]?.id ?? "" : "" }) }),
       h(Choice, { label: "Show", grow: true, options: LEVELS, value: view.logLevel, onChange: (i) => set({ logLevel: i }) })),
     h(Text, { size: "small", color: "muted", wrap: false }, `${plural(lines.length, "line")}, the newest last (each mod keeps `

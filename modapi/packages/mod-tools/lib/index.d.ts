@@ -81,6 +81,8 @@ export interface FakeModStandIn {
 }
 
 export interface FakeModSpec {
+  /** Its manifest's name, what the player reads (inspect()'s name); none: its id. */
+  name?: string;
   /** Its exports: each gets the arguments copied, `this.caller` the calling mod; what it returns is copied back. */
   exports?: { [name: string]: (this: { caller: string }, ...args: any[]) => Value | void | Promise<Value | void> };
   permissions?: string[];

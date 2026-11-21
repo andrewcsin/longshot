@@ -100,7 +100,8 @@ The tab lists your mods in two groups: **Built in**, the mods that come with Lon
 first, then **Your mods**, the ones you installed, in the order the game loads them. Up and Down choose a mod; Enter, A
 or a click opens its page; Back closes the menu.
 
-Each line is the mod's name and its status:
+Each line is the mod's name (from its `mod.json`; two mods with the same name each have their id after it,
+`Twins (local/a)`) and its status:
 
 | Status | Means |
 |---|---|
@@ -119,7 +120,7 @@ without mods ([Safe start](#safe-start)), and **Restart the game now** at the bo
 
 ### A mod's page
 
-Its name, then these rows, in this order:
+Its name (its id beside it, in small type: `local/enemy-names`), then these rows, in this order:
 
 1. **Enabled**: Off or On. Left and Right, Enter, or a click on a half switch it. A code mod shows its warning first:
    Enter accepts it, Esc or Left keeps the mod off. Turning off a library that other mods need asks first: press Off
@@ -303,7 +304,7 @@ keyboard and the controller while it is open, so the game waits: the arrows or t
 running, their faults and their memory, in green, amber or red against their budgets; **Pause** holds the numbers still
 so you can read a spike. It has three tabs:
 
-- **Mods**: every mod in a table, with what it is doing (running, starting, waiting for permissions, stopped by
+- **Mods**: every mod in a table, by its name (two mods with the same name each with its id after it), with what it is doing (running, starting, waiting for permissions, stopped by
   faults, did not start, off, not loaded), how much of each frame its script takes against its budget, its faults and
   its memory, and a totals row. Click a column's header to sort by it. Beside the table is the mod you choose in it:
   **Restart** for a mod that stopped, **Turn off** or **Turn on**, its numbers, a graph of its last 120 frames (point at

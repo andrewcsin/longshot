@@ -2933,7 +2933,9 @@ void mods_open_debug(int i) {
     if (!host->mod_page(i, &pg) || !pg.id || !modui_open_debug(pg.id, true)) return;
     open_now = false, page = 0, listening = 0, tune_mode = false, quick_debug = false;
 }
+} // namespace   // (vk_modui.cpp calls it, when a debug page opened from the Mods tab closes: vk_menu.h)
 void menu_mods_debug_closed(const char* mod_id) { mods_debug_return = mod_id ? mod_id : ""; }
+namespace {
 void mods_debug_reopen() {
     const std::string id = mods_debug_return;
     mods_debug_return.clear();

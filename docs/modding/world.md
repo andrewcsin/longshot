@@ -85,8 +85,10 @@ To look like part of the game, a thing has to be a game actor.
 - Tested against the scene's depth pixel by pixel. A line lying on the ground or a billboard standing on it is not hidden
   by the ground under it: a small bias, more far away.
 - With `<World>` of `longshot/ui`, a mod's UI can stand in the world too: a whole layout (a name and a health bar) over
-  an actor, faded as a whole behind walls ([ui.md, World](ui.md#world-labels-over-the-world)). A billboard of the world
-  layer is a single picture or line of text, cut by a wall's edge.
+  an actor, faded as a whole behind walls ([ui.md, World](ui.md#world-labels-over-the-world)), or, with
+  `occlude="depth"`, drawn by this layer in the same pass, after the shapes, as a billboard cut by a wall's edge
+  ([ui.md, In the scene](ui.md#in-the-scene-occludedepth)). A billboard of the world layer is a single picture or line of
+  text.
 
 ## Limits
 
@@ -115,7 +117,9 @@ renderer this frame (a box as its 12 lines, a shape that follows an actor at the
 
 The host's half is `host/modapi/gfx_world.c` (the shapes, their checks and caps, the frame's list, MkwVkHost version 37's
 `world_take` and `world_give`), the list's layout `gpu/vk/mod_world.h`, the renderer's `gpu/vk/vk_world_layer.cpp` with
-its math in `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`; the rules are
+its math in `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
+World roots of `occlude="depth"` from the atlas the overlays draw them into (`world_labels_*` in
+`gpu/vk/vk_world_layer.h`; `gpu/vk/vk_modui.cpp`, `gpu/vk/vk_imgui.h` `offscreen`). The rules are
 [architecture: the world layer](../dev/reference/architecture.md#the-world-layer). Checked by `tests/test_gfx_world.py`.
 `RX_VK_WORLD=0` draws no mod's shapes, for an A/B.
 
@@ -132,3 +136,6 @@ on the game's own upscale and on DLSS or FSR:
    hidden by the ground it lies on (the bias), and the depth's model (`world_depth.h`) is the scene's.
 4. **The HUD**: hearts and buttons over the shapes; with FSR 3.1 frame interpolation, the shapes in the made frames.
 5. **The cost**: the frame time with 32 boxes against none, inside the 2% band; with no shape, nothing (gate 5).
+
+A `<World occlude="depth">` is drawn by this layer too: what a run must confirm of it is in
+[ui.md](ui.md#what-a-game-run-must-confirm).

@@ -42,6 +42,8 @@ export default {
     [w] = game.ui.worlds();
     assert.ok(w.visible && w.x > 1100, `moved right with the enemy (x ${w.x})`);
     assert.equal(game.ui.commits, commits, "the mod sent nothing: the host followed the actor");
+    assert.equal(w.occlude, "depth", "drawn in the scene, cut by what is in front of it");
+    assert.deepEqual(w.point, { x: 2, y: 1, z: -5 }, "standing 1.5 m over the enemy's feet, where it is now");
   },
 
   "a label goes when its enemy leaves the range, is defeated or is removed": async (game, assert) => {

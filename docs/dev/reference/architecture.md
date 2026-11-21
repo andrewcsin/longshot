@@ -514,7 +514,8 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    frame goes untested: no fence or timeline wait is added anywhere. Each tap's depth goes back to a distance through the
    scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the result reaches the host as
    `MKWVK_UI_EVENT_OCCLUDED` for its `mods: world:` line. With no World root that asks, each place that would test is one
-   relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this.
+   relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this. A root of `occlude="depth"` drawn in the
+   scene is not tested here: the world layer tests each of its pixels ([the world layer](#the-world-layer), rule 7).
 6. **A mod's pictures and drawing are data the snapshot holds, never work of the render thread's.** A mod's PNG is read and
    decoded by the host on a thread of its own and capped (`host/modapi/ui_images.c`); a Canvas's draw list is checked and
    made one block by the host (`host/modapi/ui.c` `op_draw`). Both are held by each snapshot that lists them, so the
@@ -648,7 +649,8 @@ renderer asks `gfx_recipe` (MkwVkHost version 37).
 What script mods draw inside the 3D scene (`gfx.world` of `longshot/gfx`, the Modding API spec's 10.1; an author reads
 [docs/modding/world.md](../../modding/world.md)). The host keeps the shapes (`host/modapi/gfx_world.c`), the list's layout is
 `gpu/vk/mod_world.h`, the renderer's pass `gpu/vk/vk_world_layer.cpp` with its math in `gpu/vk/world_layer.h` and its
-shaders `shaders/world.vert`, `world.frag`; `tests/test_gfx_world.py` checks them.
+shaders `shaders/world.vert`, `world.frag`; `tests/test_gfx_world.py` checks them. The same pass draws the UI's World roots
+of `occlude="depth"` (rule 7).
 
 1. **The renderer reads one immutable list, never shapes being changed.** At the end of the acquire phase, after the UI's
    (`modrt_world_frame_end` after `modui_frame_end`: the images' states settled), the host makes one block of every
@@ -682,6 +684,22 @@ shaders `shaders/world.vert`, `world.frag`; `tests/test_gfx_world.py` checks the
    one per picture format, blended where the format can be (`COLOR_ATTACHMENT_BLEND`, else not drawn, said once).
 6. **Caps.** 2,000 shapes and 16,384 primitives a mod (the host's `LimitError`), 65,536 quads a frame for every mod
    together (the host's list and the renderer's build stop there), a text 128 bytes.
+7. **World roots drawn in the scene (`occlude="depth"`) are the UI's drawing in the world layer's pass, never a wait.** The
+   thread that presents lays such a root out as any World root and draws it with Dear ImGui into its cell of one atlas
+   (`world_layer.h` `Atlas`: 2,048 x 1,024 texels of the overlays' own format, 64 cells, each kept while its root's size
+   fits; `vk_world_layer.cpp` `world_labels_atlas` makes it at the first such root). Its list is drawn on the present's
+   own command buffer, after the frame's textures are up and before the window's pass (`vk_imgui.cpp` `offscreen`: the
+   atlas cleared whole, then the labels; the backend's vertex buffers doubled, as a frame draws twice), and the present
+   publishes the labels with their points and sizes (`world_labels_publish`, under the layer's lock). The world layer
+   draws each as a quad (`label_quad`: on its point, in pixels as high as the root is over the picture, or in metres),
+   after the shapes, the nearest last, its texels unmultiplied, tested as rule 4 says with `hide`. The atlas is written and
+   read on one queue only, each side after a full barrier: a recording after a present's submit reads that present's
+   labels; a cell let go is taken again only `Atlas::kReuse` (8) presents later, so a recording that named it on its way
+   to the queue reads nothing there rather than another label; labels are published only once the atlas has been drawn
+   into once (its layout is never `UNDEFINED` when sampled). Nothing is read back. Without such a root no atlas exists,
+   the labels' bit of `world_layer_any()` is clear (one relaxed load for both), and publishing none is one relaxed load;
+   the atlas is let go 600 presents after the last root, destroyed in the poll past the timeline's value then. A root with
+   no cell, an HDR window, a format without 8 bits a channel or `RX_VK_WORLD=0` draws it over the picture as `hide`.
 
 ## The process sandbox
 

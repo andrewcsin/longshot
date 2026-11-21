@@ -168,7 +168,7 @@ along its parent's axis) and `onLayout`.
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen under its title bar; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
-| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
+| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"`, `"none"` or `"depth"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
 "The input props": `disabled`, `help` (shown in the help box while it has the focus, 1 KiB), `focusKey`, `autoFocus`,
 `onFocus`, `onBlur` (and `onChange` where it has a value).
@@ -292,6 +292,16 @@ root starts at 0 until its first copy is read. When a root goes behind the scene
 out, the renderer posts `MKWVK_UI_EVENT_OCCLUDED` for its root (bool). The host keeps that for the `mods: world:` line's
 `occluded` count and never passes it to the mod.
 
+`MKWVK_UI_OCCLUDE_DEPTH` (snapshot version 7, with `point` and `metres`) draws the root in the scene instead. `point` is
+its `at` plus its `offset` this frame (metres, 0 while hidden) and `metres` its prop (0 none). The renderer lays the root
+out and draws it as it would over the picture, but into a cell of its own in one atlas (`gpu/vk/world_layer.h` `Atlas`:
+2048 x 1024 texels, 64 cells at most), on the present's command buffer before the window's pass (`gpu/vk/vk_imgui.h`
+`offscreen`). The world layer draws each cell as a quad standing on `point` and facing the camera, in its pass on the
+gameplay upscale's picture: as high as the root is drawn over the picture, or `metres` high in the world, each pixel tested
+against the scene's depth at the point's ([architecture](../dev/reference/architecture.md#the-world-layer), rule 7). Such a
+root is not copied for the point test above and posts no `OCCLUDED`. One that finds no cell, or a renderer that cannot
+draw it in the scene (an HDR window, `RX_VK_WORLD=0`), draws it over the picture as `hide`.
+
 The surface carries `billboard` and `metres_px` too (snapshot version 5). `metres_px` is, for a root with `metres`, that
 height in virtual px at its point this frame (the host's `modrt_camera_project`: the picture's lines over the height in
 metres its view spans at the point's depth), 0 without; the renderer lays the root out at its own size and scales what it
@@ -366,7 +376,7 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
 - A Canvas draws in its own box only.
 - `d.measure` is an estimate in JavaScript (the renderer's fonts are not the mod's to read); a text's `align` places it
   exactly.
-- `World` is depth-tested at its point only (`occlude`), not drawn inside the scene: it is UI over the picture, scaled
-  to its `metres` when it has them. A fixed orientation (not `billboard`) is not built. Drawing cut by a wall's edge is
-  the world layer's ([World drawing](world.md)).
+- `World` is UI over the picture, depth-tested at its point (`occlude`), scaled to its `metres` when it has them; with
+  `occlude="depth"` it is drawn in the scene by the world layer, cut by a wall's edge ([World drawing](world.md)). A
+  fixed orientation (not `billboard`) is not built.
 - `<SettingRow>` (spec 11.5): a settings page lays out its own rows from the input elements.

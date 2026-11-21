@@ -46,7 +46,9 @@ function Label({ enemy }: { enemy: ActorInfo }) {
     ? <Progress value={enemy.life} max={enemy.maxLife} width={120} color={enemy.life * 4 <= enemy.maxLife ? "danger" : "accent"} />
     : null;
   return (
-    <World at={enemy.actor} offset={HEAD} maxDistance={40} fade={8}>
+    // (occlude "depth": drawn in the scene, so a tree or a pillar in front of the enemy cuts its label at the edge, and a
+    // label over an enemy behind a low wall shows above the wall)
+    <World at={enemy.actor} offset={HEAD} maxDistance={40} fade={8} occlude="depth">
       <Column gap={4} align="center">
         <Text size="small" weight="bold" outline>{nameOf(enemy.type)}</Text>
         {life}

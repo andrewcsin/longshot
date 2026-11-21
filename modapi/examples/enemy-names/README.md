@@ -35,6 +35,8 @@ It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-st
 [src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
 compiles it as it loads it: there is nothing to build.
 
-In the game a label is hidden while the point above its enemy is behind a wall or a hill (`occlude`, "hide" by
-default; docs/modding/ui.md, World). An enemy's position is where it stands; the label
-sits 1.5 m above it, which suits most enemies of Link's size.
+In the game each label is drawn in the scene (`occlude="depth"`; docs/modding/ui.md, In the scene): a tree or a pillar
+in front of the enemy cuts the label at its edge, pixel by pixel, and a label over an enemy behind a low wall shows
+above the wall. That is what a name over an enemy should do, so the example uses it rather than the default "hide",
+which hides the whole label while the point above the enemy is behind something. An enemy's position is where it
+stands; the label sits 1.5 m above it, which suits most enemies of Link's size.

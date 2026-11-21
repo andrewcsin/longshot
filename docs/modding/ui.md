@@ -339,14 +339,15 @@ It is hidden while its point is behind the camera or off the picture, while it i
 `maxDistance` (30 m by default, at most 1,000), while its actor is gone, and while there is no gameplay camera (the title
 screen, a load); it fades out over its last `fade` metres (a fifth of `maxDistance` by default; 0 none).
 
-**Behind walls.** The game tests each World root's point against the scene's own depth, the same picture the game drew,
-and `occlude` says what happens when something of the scene is in front of it:
+**Behind walls.** The game tests each World root against the scene's own depth, the same picture the game drew, and
+`occlude` says what happens when something of the scene is in front of it:
 
 | `occlude` | Behind a wall, a hill, a pillar |
 |---|---|
-| `"hide"` (the default, or `occlude` / `true`) | hidden |
-| `"fade"` | dimmed to under a third, still readable: a waypoint you want through walls but not over them |
+| `"hide"` (the default, or `occlude` / `true`) | hidden as a whole, tested at its point |
+| `"fade"` | dimmed as a whole to under a third, still readable: a waypoint you want through walls but not over them |
 | `"none"` (or `false`) | drawn as if nothing were there |
+| `"depth"` | drawn in the scene: each of its pixels hidden where the scene is nearer than its point, so a pillar in front cuts it at the pillar's edge ([below](#in-the-scene-occludedepth)) |
 
 ```tsx
 <World at={chest.position} offset={{ x: 0, y: 1, z: 0 }} occlude="fade">
@@ -354,8 +355,8 @@ and `occlude` says what happens when something of the scene is in front of it:
 </World>
 ```
 
-The test is the point itself and four around it, so a label half behind a corner is half faded; it comes a frame or two
-late and eases over about a tenth of a second, so a label passing a pillar does not blink. A root that just appeared
+For `"hide"` and `"fade"` the test is the point itself and four around it, so a label half behind a corner is half
+faded; it comes a frame or two late and eases over about a tenth of a second, so a label passing a pillar does not blink. A root that just appeared
 fades in once the first test of it is in. The point is where the label stands, not the label itself: a label above an
 enemy behind a low wall still shows when the enemy's head clears the wall. A frame with no 3D scene to test against (a
 menu over the game, a movie) leaves the roots as they were.
@@ -376,8 +377,8 @@ none. A label that never shows is then one line away from its cause.
   [World drawing](world.md); a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
   handle comes from `longshot/actors`.
 - **Display only**: a World never takes input or the focus, as the HUD. 64 roots a mod.
-- **Depth-tested at its point, not drawn in the scene**: it is hidden or dimmed behind the scene as a whole, never cut by
-  a wall's edge across the label, and it is always drawn over the game's own picture, under the HUD.
+- **Depth-tested at its point, over the picture** (but with `occlude="depth"`): it is hidden or dimmed behind the scene as
+  a whole, never cut by a wall's edge across the label, and it is drawn over the game's own picture, under the mods' HUD.
 - Where it is comes from the game's own view and projection of that frame, read by the game at the frame's start
   (`docs/dev/reference/camera.md`), so a label is never more than the frame's own camera behind.
 
@@ -395,8 +396,59 @@ sign on a wall, seen at an angle) is not built yet, so `billboard` changes nothi
 ```
 
 The text is drawn at its own size and scaled, so a root a great deal larger than its own size is softer than one drawn at
-it. For a single picture or a line of text cut by a wall's edge pixel by pixel, the world layer's billboards
-([World drawing](world.md)) are drawn inside the scene; a World root is UI over it, tested at its point.
+it. The world layer's billboards ([World drawing](world.md)) are a single picture or line of text drawn inside the scene;
+a World root with `occlude="depth"` is a whole layout drawn there.
+
+### In the scene: occlude="depth"
+
+```tsx
+<World at={enemy.actor} offset={{ x: 0, y: 1.5, z: 0 }} occlude="depth">
+  <Text weight="bold" outline>Octorok</Text>
+</World>
+```
+
+The root is laid out and drawn as over the picture, but into a picture of its own, and the game draws that picture inside
+the 3D scene as the world layer's billboards are drawn: standing on its point and facing the camera, its bottom edge's
+middle on the point, as large on the screen as it would be over the picture (the same at any distance), or `metres` high
+in the world. Each of its pixels is tested against the scene's depth at the depth of its point (with the world layer's
+small bias, so the ground under it or the surface it stands on does not cut it): a pillar in front of the point cuts the
+label at the pillar's edge, in the same frame, with no easing. A label over an enemy behind a low wall shows above the
+wall and is cut where the wall is.
+
+Being part of the scene, it is drawn where the world layer draws ([World drawing](world.md#where-they-are-drawn)): after
+the upscaler and under the game's own HUD, under the mods' screen effects after the upscale (a colour grade applies to
+it), in frame generation's made frames, and not at all on a frame with no 3D scene (a menu over the game, a movie).
+`maxDistance` and `fade` work as for the others. With `metres` it is exactly that high in the world (no 5% to 8 times
+limit), drawn from its picture at its own size, so a label seen near is softer.
+
+**What it costs.** Nothing while no mod has such a root. From the first one: one picture of 2048 x 1024 texels (8 MB of
+video memory) that every such root of every mod shares, a cell each, let go about 600 frames after the last one goes;
+each frame the game clears it and draws the labels into it (one small render pass), and the world layer draws one quad a
+label. Nothing is read back, so it is not a frame late as `"hide"` is.
+
+**When to pick it.** For a label that should look like part of the world: a name over an enemy, a sign by a door, a tag on
+a chest. Keep `"hide"` or `"fade"` for a marker that must stay whole and readable, and for a great many labels: at most
+64 roots are drawn in the scene at once (and fewer when they are large); a root that finds no room, or a game that cannot
+draw it in the scene (an HDR window, or the world layer turned off with `RX_VK_WORLD=0`), is drawn over the picture as
+`"hide"`, said once in the log.
+
+### What a game run must confirm
+
+`occlude="depth"` is built and tested without the game (the host's prop and snapshot, the renderer's placement math and
+its atlas, the fake game), not yet drawn in a game run. One run with [enemy-names](../../modapi/examples/enemy-names) in
+Kokiri Forest and at the Deku Tree, on the game's own upscale and on DLSS or FSR:
+
+1. **The cut**: a label behind a tree trunk or a pillar is cut at its edge, in the frame the camera moves, and is whole
+   when nothing is in front of its point (the bias: neither the ground nor the enemy's own head cuts it).
+2. **The place and size**: with `occlude` switched between `"hide"` and `"depth"`, the label is in the same place and
+   the same size (its bottom edge's middle on the point; the picture's scale on the window and its bars).
+3. **The colours**: its text, outline and bar the colours they are over the picture, with no dark fringe at their edges
+   (the atlas's colour unmultiplied, sRGB made linear), on an sRGB window image and on a UNORM one.
+4. **Appearing and changing**: a label that appears, changes size (its health) or goes shows no stray picture, at most
+   a frame missing; the same with frame generation on.
+5. **The cost**: the frame time with 32 labels in the scene against 32 with `"hide"`, inside the 2% band; with none,
+   nothing (the log has no `their atlas made` line); the atlas let go after the last one (`their atlas let go`).
+6. **An HDR window**: the labels drawn over the picture as `"hide"`, said once.
 
 `project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible,
 behind }` in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high
@@ -525,7 +577,7 @@ export default {
 | `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
-| `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
+| `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, point, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without; `point`: its `at` plus its `offset`, where an `occlude="depth"` root stands in the scene, null while hidden), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's, 1920 x 1026); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
 | `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame; a `fullscreen` window throws, as the player cannot |

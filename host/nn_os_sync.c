@@ -886,10 +886,12 @@ static int event_peek(Obj *e) {
     return __atomic_compare_exchange_n(&e->signaled, &ready, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
+struct EventSleeper { struct EventSleeper *next; int64_t deadline; };   /* (a hand-off sleeper's, on its stack; 0: none) */
 struct EventHandoff {   /* (an event's, under its lk) the signals handed to its sleepers and not yet taken, oldest first */
     int grants;
     unsigned wseq;   /* (its sleepers' numbers: the last one) */
-    struct { unsigned seq; int64_t ns; } grant[8];   /* (the last sleeper's number at the signal; its time: HOS_WAKE_LAT) */
+    struct EventSleeper *sleepers;   /* (those in, with their deadlines) */
+    struct { unsigned seq; int64_t ns; } grant[8];   /* (the last sleeper's number at the signal; its time) */
 };
 /* (HOS_EVENT_HANDOFF=1, experiment, off) A signal of an auto-clear event that finds more sleepers than signals already
    handed to them hands the event to them (e->ho) and leaves it clear, as Horizon's kernel releases one waiter and
@@ -899,12 +901,17 @@ struct EventHandoff {   /* (an event's, under its lk) the signals handed to its 
    not poked: nothing it can take changed). Only a sleeper that was in before the signal takes it: sleepers are
    numbered as they come in under e->lk, a hand-off records the last number, and a sleeper takes the oldest hand-off
    whose number is its own or later, so a wait that began after the signal (a timed one that timed out, say) cannot
-   take it from the sleeper it was handed to. Each sleeper looks for one, before anything else, every time it is back
-   under e->lk, and before its deadline is resolved there: a hand-off made before that is its outcome. No hand-off is
-   lost: one is made only while there are more sleepers in (e->mwait, under e->lk) than hand-offs, each sleeper in then
-   may take it, and every sleeper looks before it leaves. The wake is the one event_signal makes otherwise: one sleeper,
-   or all of them when several sleep, so one on a free virtual core is not left asleep behind one whose core is busy
-   (the first back takes it, the others sleep again). With 8 hand-offs waiting, a signal sets the event as before.
+   take it from the sleeper it was handed to. Nor does a sleeper whose deadline came before the signal: each sleeper's
+   deadline is on the block's list (e->ho->sleepers), a signal counts only the sleepers in whose deadline has not
+   passed, and a sleeper takes only a hand-off made before its deadline. So a timed sleeper whose wait has ended but
+   which is not yet back under e->lk (its virtual core busy) is not handed a signal made after its deadline: the event is
+   set as without the switch, for a TryWait, WaitAny (poked) or that sleeper itself, as on main. Each sleeper looks for
+   one, before anything else, every time it is back under e->lk, and before its deadline is resolved there: a hand-off
+   made before that is its outcome. No hand-off is lost: one is made only while there are more sleepers in that may
+   take it (counted under e->lk) than hand-offs, each of them may take it, and every sleeper looks before it leaves.
+   The wake is the one event_signal makes otherwise: one sleeper, or all of them when several sleep, so one on a free
+   virtual core is not left asleep behind one whose core is busy (the first back takes it, the others sleep again).
+   With 8 hand-offs waiting, a signal sets the event as before.
    The hand-offs are an event's side block (e->ho, in the union with a queue's entries: no room in other objects),
    made by its first sleeper with the switch on and freed with the object's queue entries; one that cannot be made
    leaves that event's signals as before. Off: no block, nothing handed, the event's mode is not read here.
@@ -921,13 +928,19 @@ static void event_signal(Obj *e) {
     HT_GUEST_TEXT(tz, e->key);
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, e->key);
-    const int64_t now = wake_lat_on() ? hos_now_ns() : 0;
+    int64_t now = wake_lat_on() ? hos_now_ns() : 0;
     if (now) __atomic_store_n(&e->sig_ns, now, __ATOMIC_RELAXED);
     if (event_handoff() && __atomic_load_n(&e->autoclear, __ATOMIC_RELAXED) &&
         __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         AcquireSRWLockExclusive(&e->lk);
         struct EventHandoff *h = e->ho;   /* (none: no sleeper has come in with the switch on, or none could be made) */
-        const int hand = h && e->mwait > h->grants && h->grants < (int)(sizeof h->grant / sizeof h->grant[0]);
+        int hand = 0;
+        if (h && h->grants < (int)(sizeof h->grant / sizeof h->grant[0])) {
+            if (!now) now = hos_now_ns();
+            int can = 0;   /* (sleepers in whose deadline has not passed: they may take a hand-off made now) */
+            for (const struct EventSleeper *s = h->sleepers; s; s = s->next) can += !s->deadline || s->deadline > now;
+            hand = can > h->grants;
+        }
         if (hand) {
             h->grant[h->grants].seq = h->wseq;
             h->grant[h->grants].ns = now;
@@ -1012,14 +1025,20 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
     if (!got) {
         AcquireSRWLockExclusive(&e->lk);
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
-        /* (HOS_EVENT_HANDOFF: numbered, a signal from now on may hand it the event; the event's first sleeper makes
-           its hand-offs, under e->lk) */
+        /* (HOS_EVENT_HANDOFF: numbered and listed with its deadline, a signal from now on may hand it the event; the
+           event's first sleeper makes its hand-offs, under e->lk) */
         if (event_handoff() && !e->ho) e->ho = (struct EventHandoff *)calloc(1, sizeof *e->ho);
         const unsigned me = e->ho ? ++e->ho->wseq : 0;
+        struct EventSleeper mine = {NULL, timeout_ns > 0 ? deadline : 0};
+        const int listed = e->ho != NULL;
+        if (listed) {
+            mine.next = e->ho->sleepers;
+            e->ho->sleepers = &mine;
+        }
         for (;;) {
             struct EventHandoff *h = e->ho;
-            int g = 0;   /* (HOS_EVENT_HANDOFF: the oldest hand-off made while this sleeper was in) */
-            while (h && g < h->grants && (int)(h->grant[g].seq - me) < 0) g++;
+            int g = 0;   /* (HOS_EVENT_HANDOFF: the oldest hand-off made while this sleeper was in, before its deadline) */
+            while (h && g < h->grants && ((int)(h->grant[g].seq - me) < 0 || (mine.deadline && h->grant[g].ns >= mine.deadline))) g++;
             if (h && g < h->grants) {
                 signaled_at = h->grant[g].ns;
                 h->grants--;
@@ -1037,6 +1056,11 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
         }
         /* (a hand-off's own time; otherwise the event's last signal) */
         if (got && slept && !handed && wake_lat_on()) signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);
+        if (listed) {   /* (off the list) */
+            struct EventSleeper **p = &e->ho->sleepers;
+            while (*p != &mine) p = &(*p)->next;
+            *p = mine.next;
+        }
         __atomic_sub_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
         ReleaseSRWLockExclusive(&e->lk);
     }

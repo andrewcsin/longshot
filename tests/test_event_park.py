@@ -75,7 +75,7 @@ SYNC = {"@SPINBEGIN@": "static int spin_begin(Obj *o, int *misses",
         "@SPIN@": "static int spin_until_set(Obj *o, volatile int *flag) {",
         "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline, int park) {",
         "@PEEK@": "static int event_peek(Obj *e) {", "@HANDOFF@": "static int event_handoff(void) {",
-        "@EVHO@": "struct EventHandoff {",
+        "@EVSL@": "struct EventSleeper {", "@EVHO@": "struct EventHandoff {",
         "@SIGNAL@": "static void event_signal(Obj *e) {",
         "@WAIT@": "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {",
         "@SACQ@": "static void sema_acquire(Obj *s) {", "@SREL@": "static void sema_release(Obj *s, int n) {",
@@ -91,7 +91,8 @@ DONE = "if (state == PARK_DONE) break;"
 GIVE_UP = "if (hos_now_ns() >= give_up) {"
 SETTLE = "int hos_park_settle(void) { return !park_owed || park_take(); }"
 MUTE = "if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {"
-GRANT = "while (h && g < h->grants && (int)(h->grant[g].seq - me) < 0) g++;"
+GRANT = ("while (h && g < h->grants && ((int)(h->grant[g].seq - me) < 0 || (mine.deadline && h->grant[g].ns >= "
+         "mine.deadline))) g++;")
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -182,6 +183,7 @@ static void nvn_detached_present_received(SRWLOCK *queue_lock, unsigned instance
 @SPINEND@
 @SPIN@
 @UNTIL@
+@EVSL@;
 @EVHO@;
 @PEEK@
 @HANDOFF@

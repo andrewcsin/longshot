@@ -255,7 +255,7 @@ def main():
     args = parser.parse_args()
     source = (ROOT / "host/nn_os_sync.c").read_text()
     functions = "\n".join(block(source, name) + (";" if name.startswith("struct ") else "") for name in
-                          ("struct EventHandoff {", "static int event_peek(", "static void event_clear(", "static void event_signal(",
+                          ("struct EventSleeper {", "struct EventHandoff {", "static int event_peek(", "static void event_clear(", "static void event_signal(",
                            "static int event_wait("))
     failed = []
     text = HARNESS + functions + CASES

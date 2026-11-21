@@ -219,6 +219,7 @@ def fixture(source):
         parts.append(block(source, marker.group(0)))
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
+    parts.append(block(source, "struct EventSleeper {") + ";")
     parts.append(block(source, "struct EventHandoff {") + ";")
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
     parts += [block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]

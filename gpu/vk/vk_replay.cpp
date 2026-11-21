@@ -4932,7 +4932,9 @@ void status_tick() {
         if (f) fprintf(f, "frame,ms,pipe_waits,pipe_wait_ms,left_out,translate_ms,uploads,upload_mb,textures,memsync_ms,pipelines_ms,"
                           "uploads_ms,programs_ms,slot_wait_ms,gpu_behind_ms,draw_ms,desc_ms,cmds_ms,tex_lookup_ms,textures_gone,"
                           "late_wait_ms,readback_wait_ms,tex_frame_ms,game_ms,render_ms,gpu_wait_ms,pace_ms,wait_render_ms,"
-                          "wait_gpu_ms,wait_main_ms,main_cpu_ms,main_blocked_ms,main_vcore_ms,shown_ms,shown_at_ns,at_ns,ab_side\n");
+                          "wait_gpu_ms,wait_main_ms,main_cpu_ms,main_blocked_ms,main_vcore_ms,shown_ms,shown_at_ns,at_ns,ab_side,"
+                          "create_ms,reuse_ms,astc_stage_ms,astc_record_ms,astc_view_ms,astc_flush_ms,astc_flushes,create_n,"
+                          "pool_reused,pool_new,pool_put,pool_idle,pool_destroyed,pool_holds,dead_waiting,compact_pass\n");
         return f;
     }();
 #ifdef TRACY_ENABLE
@@ -4971,16 +4973,28 @@ void status_tick() {
         static int64_t l_at;
         const int64_t at = host->now_ns ? host->now_ns() : 0;
         const int ab_side = host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1;
+        static int64_t l_sp[8];   // (TEST, local: the texture steps' times, vk_texture.cpp step_ns)
+        int64_t sp[8];
+        texture_step_times(sp);
+        static int64_t l_pc[8];   // (TEST, local: the render target pool's counts, vk_texture.cpp)
+        int64_t pc[8];
+        texture_pool_counts(pc);
         l_at = at;
         fprintf(trace, "%llu,%.2f,%lld,%.2f,%lld,%.1f,%lld,%.2f,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.2f,%.2f,%.2f,"
-                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d\n",
+                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n",
                 (unsigned long long)frames, (now_ns - last_ns) / 1e6, (long long)(pw - l_pw), pwms - l_pwms, (long long)(ps - l_ps),
                 tr - l_tr, (long long)(up - l_up), (upb - l_upb) / 1048576.0, texture_count(), dp(PROF_MEMSYNC), dp(PROF_PIPE),
                 dp(PROF_UPLOAD), dp(PROF_PROGRAM), dp(PROF_SLOTWAIT), (st_wait_ns - l_wait) / 1e6, dp(PROF_DRAW), dp(PROF_DESC),
                 dp(PROF_CMDS), dp(PROF_TEXGET), (unsigned long long)(gone - l_gone), (late - l_late) / 1e6, (rb - l_rb) / 1e6,
                 (tf - l_tf) / 1e6, ff.part[fps_stats::kGame], ff.part[fps_stats::kRender], ff.part[fps_stats::kGpuWait],
                 ff.part[fps_stats::kPace], ff.part[fps_stats::kWaitRender], ff.part[fps_stats::kWaitGpu], ff.part[fps_stats::kWaitMain],
-                (mt[2] - l_mt[2]) / 1e6, (mt[1] - l_mt[1]) / 1e6, (mt[0] - l_mt[0]) / 1e6, shown_ms, shown_at, (long long)at, ab_side);
+                (mt[2] - l_mt[2]) / 1e6, (mt[1] - l_mt[1]) / 1e6, (mt[0] - l_mt[0]) / 1e6, shown_ms, shown_at, (long long)at, ab_side,
+                (sp[0] - l_sp[0]) / 1e6, (sp[1] - l_sp[1]) / 1e6, (sp[2] - l_sp[2]) / 1e6, (sp[3] - l_sp[3]) / 1e6, (sp[4] - l_sp[4]) / 1e6,
+                (sp[5] - l_sp[5]) / 1e6, (long long)(sp[6] - l_sp[6]), (long long)(sp[7] - l_sp[7]),
+                (long long)(pc[0] - l_pc[0]), (long long)(pc[1] - l_pc[1]), (long long)(pc[2] - l_pc[2]), (long long)(pc[3] - l_pc[3]),
+                (long long)(pc[4] - l_pc[4]), (long long)pc[5], (long long)pc[6], (long long)pc[7]);
+        memcpy(l_sp, sp, sizeof l_sp);
+        memcpy(l_pc, pc, sizeof l_pc);
 #ifdef TRACY_ENABLE
         // (LONGSHOT_TRACY: the trace's main values as plots, beside the zones)
         HT_PLOT("game_ms", ff.part[fps_stats::kGame]);
@@ -5485,7 +5499,31 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         interpolated = !preview && framegen_on() && tex && fg_inline &&
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
                                        sh, crop, present_native_pq.load(std::memory_order_relaxed));
-        texture_frame(completed());
+        {   // (TEST, local, exp/tex-clock-60) RX_VK_TEX_CLOCK_HZ=<hz>: the texture system's clock (texture_frame: its frame number every
+            // age and floor counts in, the upload budget's reset, the eviction pass, the render-target pool's idle count) ticks at
+            // most <hz> times a second on average, however many frames are drawn: above <hz> fps several presents share a
+            // texture frame. An accumulator, so 75 fps still gives 60 ticks, not 37. 0 or unset: every present, as before
+            static const int clock_hz = getenv("RX_VK_TEX_CLOCK_HZ") ? atoi(getenv("RX_VK_TEX_CLOCK_HZ")) : 0;
+            static int64_t clock_last = 0, clock_debt = 0;
+            static uint64_t clock_ticks = 0, clock_presents = 0;
+            bool tick = true;
+            if (clock_hz > 0) {
+                const int64_t now = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                const int64_t period = 1000000000LL / clock_hz;
+                clock_debt += clock_last ? now - clock_last : period;
+                clock_last = now;
+                if (clock_debt > 2 * period) clock_debt = 2 * period;   // (after a long frame: one tick, not a burst)
+                tick = clock_debt >= period;
+                if (tick) clock_debt -= period;
+                clock_presents++;
+                if (tick) clock_ticks++;
+                if (clock_presents % 3000 == 0)
+                    logf("vk: (TEST) texture clock %d Hz: %llu ticks in %llu presents", clock_hz, (unsigned long long)clock_ticks,
+                         (unsigned long long)clock_presents);
+            }
+            if (tick) texture_frame(completed());
+        }
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;

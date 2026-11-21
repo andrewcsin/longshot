@@ -70,6 +70,9 @@ export default {
   },
   spawnDetached: (file, args, o = {}) => N.spawnDetached(file, args, o.cwd, o.env, o.log ?? null),
   pidAlive: (pid) => N.pidAlive(pid),
+  isTTY: (fd) => N.isatty(fd),
+  /** A line the person types (the standard input), without its end; null at the input's end */
+  readLine: () => N.readLine(0),
   sleep: async (ms) => N.sleep(ms),
   manifest: (text) => H.manifest(text),
   compiler,

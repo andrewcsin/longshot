@@ -88,6 +88,27 @@ export default {
       return e.code === "EPERM";
     }
   },
+  isTTY: (fd) => require("node:tty").isatty(fd),
+  /** A line the person types (the standard input), without its end, read a byte at a time; null at the input's end */
+  readLine() {
+    const one = Buffer.alloc(1), bytes = [];
+    let any = false;
+    for (;;) {
+      let n;
+      try {
+        n = fs.readSync(0, one, 0, 1, null);
+      } catch (e) {
+        if (e.code === "EAGAIN") continue;
+        if (e.code === "EOF") break;
+        throw e;
+      }
+      if (n <= 0) break;
+      any = true;
+      if (one[0] === 10) break;
+      bytes.push(one[0]);
+    }
+    return any ? Buffer.from(bytes).toString("utf8").replace(/\r+$/, "") : null;
+  },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   manifest(text) {
     try {

@@ -1176,6 +1176,7 @@ static int start_pending(void) {
 }
 
 static void on_gone(const ModRt *m) {
+    modrt_tests_live_gone(m);   /* (a live test run's runner: testing.c) */
     for (int i = 0; i < nrows; i++)
         if (rows[i].rt == m) {
             rows[i].rt = NULL;
@@ -1959,6 +1960,27 @@ int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version
         out->faults = r->kept_faults, out->last_fault = r->kept_fault, out->last_cost = r->kept_cost;
         out->slow = &r->kept_slow;
     }
+    return 1;
+}
+
+int modrt_control_row(const char *id, ModRtControlRow *out) {
+    const Row *r = id ? row_of(id) : NULL;
+    memset(out, 0, sizeof *out);
+    if (!r) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    out->id = r->id;
+    out->root = r->root[0] ? r->root : r->chosen ? r->chosen->path : "";
+    out->chosen = r->chosen != NULL;
+    out->folder = r->chosen && !r->chosen->package && !r->chosen->system;
+    out->system = r->system || r->required || (r->chosen && r->chosen->system) || !strncmp(r->id, "system/", 7);
+    out->live = r->live;
+    out->running = s == ROW_RUNNING && r->rt && !r->rt->stopped;
+    out->stopped = s == ROW_STOPPED || s == ROW_FAILED;
+    out->waiting = s == ROW_WAITS;
+    out->off = s == ROW_OFF || s == ROW_NOT_LOADED || s == ROW_BROKEN || s == ROW_CANNOT;
+    out->switch_on = __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE);
+    out->granted = r->granted | r->start_grants | (r->rt ? r->rt->granted : 0);
+    out->rt = out->running ? r->rt : NULL;
     return 1;
 }
 

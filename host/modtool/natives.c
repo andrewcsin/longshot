@@ -645,6 +645,33 @@ static JSValue f_isatty(JSContext *cx, JSValueConst this_val, int argc, JSValueC
 #endif
 }
 
+/* readLine(fd): a line of the input (fd 0: what the person types at the terminal) without its end, read a byte at a time
+   so nothing after it is taken; null at the end of the input. `longshot mod allow`'s question */
+static JSValue f_read_line(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t fd = 0;
+    if (argc > 0) JS_ToInt32(cx, &fd, argv[0]);
+    char buf[4096];
+    size_t n = 0;
+    int any = 0;
+    for (;;) {
+        char c;
+#ifdef _WIN32
+        const int r = _read(fd, &c, 1);
+#else
+        const ssize_t r = read(fd, &c, 1);
+        if (r < 0 && errno == EINTR) continue;
+#endif
+        if (r <= 0) break;
+        any = 1;
+        if (c == '\n') break;
+        if (n + 1 < sizeof buf) buf[n++] = c;
+    }
+    if (!any) return JS_NULL;
+    while (n && buf[n - 1] == '\r') n--;
+    return JS_NewStringLen(cx, buf, n);
+}
+
 static JSValue f_exit(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     int32_t code = 0;
@@ -1275,6 +1302,7 @@ static const JSCFunctionListEntry native_fns[] = {
     JS_CFUNC_DEF("randomBytes", 1, f_random_bytes),
     JS_CFUNC_DEF("write", 2, f_write),
     JS_CFUNC_DEF("isatty", 1, f_isatty),
+    JS_CFUNC_DEF("readLine", 1, f_read_line),
     JS_CFUNC_DEF("exit", 1, f_exit),
     JS_CFUNC_DEF("env", 0, f_env),
     JS_CFUNC_DEF("system", 0, f_system),

@@ -8,6 +8,7 @@
 //                           readLine gives null when nothing came in ms, undefined at the end
 //   spawnDetached(file, args, {cwd, env, log})   a process of its own, its output into log: its pid
 //   pidAlive(pid)  sleep(ms)  manifest(text)
+//   isTTY(fd)  readLine()     whether fd is a terminal; a line typed at the standard input (null at its end)
 //
 // Both are imported, and neither imports what the other host lacks at its top (no top-level await: QuickJS-ng does not
 // settle a module imported later that depends on an async one): host-game.js reads the game's natives from the global

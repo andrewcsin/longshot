@@ -309,6 +309,15 @@ void modrt_control_frame(void *user, uint64_t frame);
 char *modrt_control_mods(void);
 int modrt_control_reload(const char *id, char *why, size_t why_cap);
 char *modrt_control_logs(const char *id, int max);
+/* (longshot) The bridge's mod_restart, mod_test and mod_eval (control_mods.c's header says what each does): a job asked
+   for (a ticket, or 0 with code and why: a refusal names its gate), its reply once done (0 running, 1 with its fields as
+   JSON, malloc'd; -1 with code and why), let go; and whether eval's switches are on (dev mode, HOS_CONTROL_EVAL=1). Any
+   thread; the jobs are done at modrt_control_frame */
+int modrt_control_ask(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap, char *why,
+                      size_t why_cap);
+int modrt_control_job(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap);
+void modrt_control_drop(int ticket);
+int modrt_control_eval_on(void);
 
 #ifdef __cplusplus
 }

@@ -17,8 +17,9 @@
    bridge: the controller's read and the memory phase take one short lock that the bridge never holds over I/O.
 
    Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
-   the mods (mods, mod_reload, mod_logs, and subscribe's mod_log: the "mods" capability, host/modapi/control_mods.c; never
-   an answer to the permission prompt or the code's acceptance, which are the player's), subscribe,
+   the mods (mods, mod_reload, mod_logs, mod_restart, mod_test, mod_eval, and subscribe's mod_log: the "mods" capability,
+   host/modapi/control_mods.c; never an answer to the permission prompt or the code's acceptance, which are the player's),
+   subscribe,
    unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
    play) is a guess from the draws a frame, as test scripts made it from the log: ~2 draws at the intro, 15-70 in menus,
@@ -321,7 +322,7 @@ typedef struct Conn {
     unsigned mod_log_seen;   /* (the mods' log ring's) */
 } Conn;
 
-enum { P_INPUT = 1, P_WAIT, P_SHOT, P_MEM, P_TELEPORT, P_STATUS };
+enum { P_INPUT = 1, P_WAIT, P_SHOT, P_MEM, P_TELEPORT, P_STATUS, P_MOD };
 enum { W_FRAME = 1, W_STATE, W_LOADING_START, W_LOADING_END, W_CHANGE, W_MAP };
 typedef struct {
     int used, conn, gen, kind;
@@ -329,7 +330,7 @@ typedef struct {
     int64_t deadline, issued_frame;
     int group;       /* P_INPUT: its inputs */
     int wait, from_changes; int64_t target; char state[16], map[80];
-    int token; char path[1100];   /* P_SHOT (its result: G.shots), P_MEM */
+    int token; char path[1100];   /* P_SHOT (its result: G.shots), P_MEM, P_MOD (the game's ticket) */
     int mem_slot;   /* P_MEM */
     int dest;       /* P_TELEPORT: the destination (token: the game's ticket); -1 the age switch's */
     int adult_to;   /* P_TELEPORT for the age switch: 1 to the adult, 0 to the child */
@@ -901,6 +902,17 @@ static void cmd_release(int ci, const JDoc *d, int req, const char *id) {
     reply_end(&G.conns[ci], &b);
 }
 
+/* the mods capability, as status and the discovery file say it: the capabilities, the mod commands, whether eval's
+   switches are on */
+static void caps_json(Buf *b) {
+    buf_printf(b, ",\"dev\":%s,\"capabilities\":[%s]", G.game->dev && G.game->dev() ? "true" : "false",
+               G.game->mods ? "\"mods\"" : "");
+    if (!G.game->mods) return;
+    buf_printf(b, ",\"modCommands\":[\"mods\",\"mod_reload\",\"mod_logs\"%s],\"eval\":%s",
+               G.game->mod_ask ? ",\"mod_restart\",\"mod_test\",\"mod_eval\"" : "",
+               G.game->mod_eval_on && G.game->mod_eval_on() ? "true" : "false");
+}
+
 /* ---- status ---- */
 static int exclusive_now(int *active) {
     int ex = 0, n = 0;
@@ -988,8 +1000,8 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     buf_str(&b, G.game->version ? G.game->version : "unknown");
     /* (additive: the process, whether the game is in dev mode (`longshot mod run`'s --mod-dev, or a test run), and what this
        bridge can do beyond protocol 1's commands) */
-    buf_printf(&b, ",\"pid\":%ld,\"dev\":%s,\"capabilities\":[%s]", (long)ctl_pid(), G.game->dev && G.game->dev() ? "true" : "false",
-               G.game->mods ? "\"mods\"" : "");
+    buf_printf(&b, ",\"pid\":%ld", (long)ctl_pid());
+    caps_json(&b);
     const char *r = G.game->renderer ? G.game->renderer() : NULL;
     buf_puts(&b, ",\"renderer\":");
     if (r) buf_str(&b, r);
@@ -2018,6 +2030,67 @@ static void cmd_mod_logs(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
+/* mod_restart, mod_test and mod_eval: a job of the game's main thread (host/modapi/control_mods.c), the reply when it is
+   done (timeout: seconds, 30 by default, 600 for mod_test). mod_restart with "manifest": true starts the game again instead
+   (as relaunch), since the game reads mod.json at its start alone */
+static void cmd_mod_job(int ci, const JDoc *d, int req, const char *id, const char *cmd) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->mod_ask || !G.game->mod_job) return reply_error(c, id, "unavailable", "this game has no %s", cmd);
+    const char *mod = str_arg(d, req, "mod");
+    if (!mod || !*mod) return reply_error(c, id, "bad_request", "mod: the id of the mod");
+    const int test = !strcmp(cmd, "mod_test"), eval = !strcmp(cmd, "mod_eval");
+    const char *arg = test ? str_arg(d, req, "filter") : eval ? str_arg(d, req, "code") : NULL;
+    if (eval && !arg) return reply_error(c, id, "bad_request", "mod_eval: code, the module to run (its default export is the reply's value)");
+    if (test && j_get(d, req, "filter") && !arg && j_get(d, req, "filter")->type != J_NULL)
+        return reply_error(c, id, "bad_request", "filter: text a test's name holds");
+    int bad = 0;
+    const int64_t deadline = deadline_arg(d, req, test ? 600 : 30, &bad);
+    if (bad) return reply_error(c, id, "bad_request", "timeout: seconds");
+    if (!strcmp(cmd, "mod_restart") && bool_arg(d, req, "manifest", 0)) {
+        if (!G.game->relaunch) return reply_error(c, id, "unavailable", "this game cannot start again from the bridge");
+        Buf b = {0};
+        reply_start(&b, id, 1);
+        buf_puts(&b, ",\"mod\":");
+        buf_str(&b, mod);
+        buf_puts(&b, ",\"relaunching\":true,\"why\":\"the game reads mod.json at its start: it starts again\"");
+        reply_end(c, &b);
+        conn_flush_now(c);
+        ctl_log("control: %s: mod.json changed: the game starts again (mod_restart)", mod);
+        transport_cleanup();
+        G.game->relaunch();
+        return;
+    }
+    Pending *p = pending_new(ci, id, P_MOD);
+    if (!p) return reply_error(c, id, "busy", "too many requests waiting");
+    char code[24] = "refused", why[400] = "";
+    const int ticket = G.game->mod_ask(cmd, mod, arg, arg ? strlen(arg) : 0, code, sizeof code, why, sizeof why);
+    if (!ticket) {
+        p->used = 0;
+        return reply_error(c, id, code, "%s", why);
+    }
+    p->token = ticket, p->deadline = deadline;
+    snprintf(p->state, sizeof p->state, "%s", cmd + 4);
+}
+/* (pending_tick) the job done, or its time ran out */
+static int mod_job_finished(Pending *p, Conn *c, int64_t now) {
+    char *json = NULL, code[24] = "failed", why[400] = "";
+    const int r = G.game->mod_job(p->token, &json, code, sizeof code, why, sizeof why);
+    if (!r && now < p->deadline) return 0;
+    if (!r) {
+        G.game->mod_drop(p->token);
+        reply_error(c, p->id, "timeout", "the game did not finish mod_%s in time", p->state);
+    } else if (r < 0) {
+        reply_error(c, p->id, code, "%s", why);
+    } else {
+        Buf b = {0};
+        reply_start(&b, p->id, 1);
+        if (json && *json) buf_puts(&b, ","), buf_puts(&b, json);
+        reply_end(c, &b);
+    }
+    free(json);
+    return 1;
+}
+
 static void cmd_saves(int ci, const char *id) {
     Conn *c = &G.conns[ci];
     char root[1100];
@@ -2093,6 +2166,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "mods")) cmd_mods(ci, id);
     else if (!strcmp(cmd, "mod_reload")) cmd_mod_reload(ci, &d, req, id);
     else if (!strcmp(cmd, "mod_logs")) cmd_mod_logs(ci, &d, req, id);
+    else if (!strcmp(cmd, "mod_restart") || !strcmp(cmd, "mod_test") || !strcmp(cmd, "mod_eval")) cmd_mod_job(ci, &d, req, id, cmd);
     else if (!strcmp(cmd, "teleport")) cmd_teleport(ci, &d, req, id);
     else if (!strcmp(cmd, "age")) cmd_age(ci, &d, req, id);
     else if (!strcmp(cmd, "shot")) cmd_shot(ci, &d, req, id);
@@ -2161,6 +2235,7 @@ static void pending_drop(Pending *p) {
         ctl_unlock(&G.mu);
     } else if (p->kind == P_TELEPORT && G.game->teleport_cancel) G.game->teleport_cancel(p->token);
     else if (p->kind == P_STATUS) G.game->oot_sample_cancel(p->sample_ticket);
+    else if (p->kind == P_MOD && G.game->mod_drop) G.game->mod_drop(p->token);
     p->used = 0;
 }
 /* a client gone: what it waited for is dropped, its inputs let go */
@@ -2186,7 +2261,8 @@ static void pending_tick(int64_t now) {
         }
         const int done = p->kind == P_INPUT ? input_done(p, c, now) : p->kind == P_WAIT ? wait_done(p, c, now)
                        : p->kind == P_MEM ? mem_finished(p, c, now) : p->kind == P_TELEPORT ? teleport_done(p, c, now)
-                       : p->kind == P_STATUS ? status_done(p, now) : shot_finished(p, c, now);
+                       : p->kind == P_STATUS ? status_done(p, now) : p->kind == P_MOD ? mod_job_finished(p, c, now)
+                       : shot_finished(p, c, now);
         if (done) p->used = 0;
     }
 }
@@ -2629,8 +2705,8 @@ static void discovery_write(void) {
     buf_str(&b, G.path);
     buf_puts(&b, ",\"version\":");
     buf_str(&b, G.game->version ? G.game->version : "unknown");
-    buf_printf(&b, ",\"dev\":%s,\"capabilities\":[%s]}\n", G.game->dev && G.game->dev() ? "true" : "false",
-               G.game->mods ? "\"mods\"" : "");
+    caps_json(&b);
+    buf_puts(&b, "}\n");
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.new", at);
     FILE *f = b.failed ? NULL : fopen(tmp, "wb");
@@ -2797,6 +2873,11 @@ void modrt_control_frame(void *user, uint64_t frame);
 char *modrt_control_mods(void);
 int modrt_control_reload(const char *id, char *why, size_t why_cap);
 char *modrt_control_logs(const char *id, int max);
+int modrt_control_ask(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap, char *why,
+                      size_t why_cap);
+int modrt_control_job(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap);
+void modrt_control_drop(int ticket);
+int modrt_control_eval_on(void);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
@@ -2809,7 +2890,9 @@ static HosControlGame game = {
     .relaunch = game_relaunch, .picture = rx_control_picture,
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
     .play_stop = hos_input_play_stop, .recorder = game_recorder,
-    .dev = modrt_dev_mode, .mods = modrt_control_mods, .mod_reload = modrt_control_reload, .mod_logs = modrt_control_logs};
+    .dev = modrt_dev_mode, .mods = modrt_control_mods, .mod_reload = modrt_control_reload, .mod_logs = modrt_control_logs,
+    .mod_ask = modrt_control_ask, .mod_job = modrt_control_job, .mod_drop = modrt_control_drop,
+    .mod_eval_on = modrt_control_eval_on};
 
 void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");
@@ -2826,7 +2909,7 @@ void hos_control_start(const char *version) {
     }
     /* (the mods' list and reloads on the main thread, between frames; their log lines from now on) */
     const int mods_phase = game_phase_add(GAME_PHASE_ACQUIRE, 40, modrt_control_frame, NULL);
-    if (!mods_phase) game.mods = NULL, game.mod_reload = NULL, game.mod_logs = NULL;
+    if (!mods_phase) game.mods = NULL, game.mod_reload = NULL, game.mod_logs = NULL, game.mod_ask = NULL, game.mod_job = NULL;
     else modrt_control_start(hos_control_mod_log);
     /* (the discovery file: <game>/logs/control.json, beside the log) */
     static char discovery[MAX_PATH + 32];

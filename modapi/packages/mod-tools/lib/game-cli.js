@@ -13,14 +13,19 @@
 //   attach               the game `run` started: is it there, which socket (--json)
 //   status [--json]      the running game and its mods, and a permission prompt that waits
 //   reload [id]          a folder mod loaded again (default: the mod of the folder here)
+//   restart [id]         a folder mod started again from its entry (--manifest: the game itself, to read mod.json)
 //   log [id] [--follow] [--lines N]   a mod's last lines, then the new ones
+//   eval <code|-f file>  code run in the mod's own runtime (the bridge's mod_eval, behind its gates)
+//   shot, press, stick, sequence, teleport, wait, raw   the control bridge's own commands
+//   allow <id>           the mod on in the Dev profile's list, granted its safe permissions (a person, at a terminal)
 //   stop                 the running game closed
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import host from "./host.js";
-import { connectBridge } from "./control-client.js";
+import { connectBridge, needCommand } from "./control-client.js";
 import { MOD_COMMANDS, USAGE as MOD_USAGE, UsageError } from "./mod-commands.js";
+import { schema } from "./manifest.js";
 import { controlOf, devProfile, devSocket, exeOf, findGame, isGameFolder, launcherBuilds, launcherHome, onPath, playerUser,
   readJson, readStamp, sdkOf } from "./game-find.js";
 
@@ -32,17 +37,44 @@ const USAGE = `usage: longshot mod <command> [options]
                                     A new mod in the game's mods/<owner>/<name>/ (owner: local unless given):
                                     mod.json, src/main.ts, a test, tsconfig.json with the SDK's types in .longshot/,
                                     AGENTS.md (and CLAUDE.md) for a coding agent, a README.
-  run [--no-seed] [--wait SECONDS] [--json]
+  run [--no-seed] [--eval] [--wait SECONDS] [--json]
                                     Start the game in its Dev profile: its own mods list and trust file (dev/), a
                                     user folder of its own (dev/user/) seeded with a copy of the player's newest save,
                                     dev mode, the sandbox on and the control bridge on a private socket. The player's
-                                    own list and saves are left as they are. Waits until the game answers.
+                                    own list and saves are left as they are. Waits until the game answers. --eval:
+                                    HOS_CONTROL_EVAL=1 too, which longshot mod eval needs.
   attach [--json]                   Whether the game run started is there, and its socket.
   status [--json]                   The running game and its mods (state, faults), and a permission prompt that waits.
   reload [id] [--mod DIR]           Load a folder mod again (the game does it by itself when a file changes).
+  restart [id] [--mod DIR] [--manifest] [--json]
+                                    Start a folder mod again from its entry, in a new runtime (a reload keeps its
+                                    dev.keep values; this does not). --manifest: start the game itself again, which
+                                    reads mod.json (it is read at the game's start alone).
   log [id] [--mod DIR] [--lines N] [--follow]
                                     A mod's last lines (its log, its faults), then with --follow the new ones as they
                                     come, until the game closes.
+  eval <code> | -f FILE [--id ID] [--mod DIR] [--timeout S] [--json]
+                                    Run code in the mod's own runtime, with its grants and budgets: a module whose
+                                    imports are the mod's (import * as main from "./src/main.ts"); its default export
+                                    is printed as JSON, then its log lines and its error. Only in dev mode with
+                                    HOS_CONTROL_EVAL=1 (longshot mod run --eval), for a folder mod in mods/ that is no
+                                    system mod and holds no unsafe permission.
+  shot [PATH] [--json]              A screenshot (PNG) of the next frame: PATH, else the bridge's shots/ folder.
+  press <BUTTONS> [--frames N] [--exclusive]
+                                    Hold buttons ("A", "A+B", "ZL+LUP") for N frames (8).
+  stick <L|R> <X> <Y> [--frames N]  Hold a stick at X, Y (-1 to 1) for N frames (8).
+  sequence <FILE> [--units frames|hos]
+                                    Presses from a file: JSON steps ([{"buttons": "A", "at": 0, "frames": 8}, ...]) or
+                                    HOS_INPUT_SCRIPT's text ("0:A,30:B/12").
+  teleport [DESTINATION]            Teleport (OoT) to a destination's index or map; with none, the destinations.
+  wait <STATE|EVENT> [ARG] [--timeout S]
+                                    Until the game is in a state (boot, intro, menu, loading, play), or an event
+                                    (in_play, loading_start, loading_end, change, map [NAME], frames N).
+  raw <JSON> [--timeout S]          One request of the bridge's protocol ({"cmd": "status"}); the reply printed.
+  allow <id> [--mod DIR]            For a person at a terminal, with the game closed: the mod on in the Dev profile's
+                                    list (dev/mods.json), granted the permissions its mod.json lists that are not of
+                                    the unsafe tier, after they type its id back. Never the trust file: an unsafe
+                                    permission and a code mod's acceptance stay the game's own questions.
   stop                              Close the running game.
 ${MOD_USAGE}
 
@@ -257,7 +289,7 @@ async function bridgeOf(g, quiet) {
 }
 
 async function cmdRun(rest) {
-  const o = parse(rest, ["--no-seed", "--json"], ["--game", "--wait", "--mod"]);
+  const o = parse(rest, ["--no-seed", "--eval", "--json"], ["--game", "--wait", "--mod"]);
   const g = needGame(o), exe = exeOf(g.folder);
   if (!fs.existsSync(exe)) {
     warn(`longshot mod run: no game at ${exe}: build it with the Longshot Launcher`);
@@ -279,7 +311,8 @@ async function cmdRun(rest) {
   const launch = readJson(path.join(g.folder, "launch.json"));
   const env = { ...process.env, ...(launch?.env && typeof launch.env === "object" ? launch.env : {}) };
   for (const k of Object.keys(env)) if (k.startsWith("HOS_CONTROL")) delete env[k];
-  Object.assign(env, { HOS_CONTROL: sock.path, HOS_SANDBOX: "1", HOS_MODS_LIST: dev.list });
+  Object.assign(env, { HOS_CONTROL: sock.path, HOS_SANDBOX: "1", HOS_MODS_LIST: dev.list },
+    o["--eval"] ? { HOS_CONTROL_EVAL: "1" } : {});
   const args = ["--user", dev.user, "--mod-dev"];
   fs.mkdirSync(path.join(g.folder, "logs"), { recursive: true });
   const stale = path.join(g.folder, "logs", "control.json");
@@ -306,11 +339,13 @@ async function cmdRun(rest) {
       break;
     }
   }
-  const result = { pid: status?.pid ?? pid, socket: sock.path, dev: status?.dev ?? null, list: dev.list, trust: dev.trust,
+  const result = { pid: status?.pid ?? pid, socket: sock.path, dev: status?.dev ?? null, eval: status?.eval ?? null,
+    list: dev.list, trust: dev.trust,
     user: dev.user, seeded, output: out, answering: !!status };
   if (o["--json"]) json(result);
   else if (status) {
-    say(`the game runs: pid ${result.pid}, control bridge ${sock.path}, ${status.dev ? "dev mode" : "not dev mode (an older game?)"}`);
+    say(`the game runs: pid ${result.pid}, control bridge ${sock.path}, ${status.dev ? "dev mode" : "not dev mode (an older game?)"}`
+      + `${status.eval ? ", eval on" : ""}`);
     say(`  Dev profile: ${dev.dir} (user folder: ${seeded})`);
     say("  a new or changed mod's code, and a new permission, wait for the player's yes in the game: they answer it "
       + "with their own keys or controller");
@@ -404,6 +439,241 @@ function cmdLog(rest) {
   });
 }
 
+/** A number option, whole and at least lo, or the default */
+function numberOpt(o, key, dflt, lo = 0) {
+  if (o[key] === undefined) return dflt;
+  const n = Number(o[key]);
+  if (!Number.isFinite(n) || n < lo) throw new UsageError(`${key}: a number, at least ${lo}`);
+  return n;
+}
+
+function cmdRestart(rest) {
+  const o = parse(rest, ["--manifest", "--json"], ["--game", "--mod", "--timeout"]);
+  const id = modId(o), timeout = numberOpt(o, "--timeout", 30, 1);
+  return withBridge(o, async (b) => {
+    await needCommand(b, "mod_restart");
+    const r = await b.request("mod_restart", { mod: id, timeout, ...(o["--manifest"] ? { manifest: true } : {}) },
+      (timeout + 5) * 1000);
+    if (o["--json"]) return json(r), 0;
+    if (r.relaunching) say(`${id}: the game starts again, to read mod.json (longshot mod status shows it once it answers)`);
+    else if (r.state === "waiting") say(`${id}: started again; it waits for the player's answer to its permissions, in the game`);
+    else say(`${id}: started again from its entry: it runs`);
+    return 0;
+  });
+}
+
+function cmdEval(rest) {
+  const o = parse(rest, ["--json"], ["--game", "--mod", "--id", "-f", "--timeout"]);
+  const timeout = numberOpt(o, "--timeout", 30, 1);
+  const code = o["-f"] !== undefined ? fs.readFileSync(o["-f"], "utf8") : o._.join(" ");
+  if (!code.trim()) throw new UsageError('eval: the code (export default 1 + 1), or -f FILE');
+  if (o["-f"] !== undefined && o._.length) throw new UsageError("eval: the code or -f FILE, not both");
+  const id = o["--id"] ?? modId({ _: [], "--mod": o["--mod"] });
+  return withBridge(o, async (b) => {
+    await needCommand(b, "mod_eval");
+    const r = await b.request("mod_eval", { mod: id, code, timeout }, (timeout + 5) * 1000);
+    if (o["--json"]) return json(r), r.error ? 1 : 0;
+    for (const l of r.lines ?? []) warn(`log ${String(l.level).padEnd(5)} ${l.text}`);
+    if (r.linesCut) warn(`log (${r.linesCut} more lines not kept)`);
+    if (r.error) {
+      warn(`error: ${r.error.message}`);
+      if (r.error.stack) warn(r.error.stack.replace(/^/gm, "  "));
+      return 1;
+    }
+    say(JSON.stringify(r.value, null, 2));
+    return 0;
+  });
+}
+
+function cmdShot(rest) {
+  const o = parse(rest, ["--json"], ["--game", "--mod", "--timeout"]);
+  if (o._.length > 1) throw new UsageError("shot: one path at most");
+  const timeout = numberOpt(o, "--timeout", 30, 1);
+  const file = o._[0] ? path.resolve(o._[0]) : undefined;
+  return withBridge(o, async (b) => {
+    const r = await b.request("shot", { ...(file ? { path: file } : {}), timeout }, (timeout + 5) * 1000);
+    if (o["--json"]) return json(r), 0;
+    say(`${r.path}${r.width ? ` (${r.width}x${r.height})` : ""}, present ${r.present}`);
+    return 0;
+  });
+}
+
+/** press, stick and sequence: queued inputs, the reply once they are over */
+async function inputs(o, cmd, args, frames) {
+  return withBridge(o, async (b) => {
+    const r = await b.request(cmd, args, (30 + frames / 10 + 5) * 1000);
+    if (o["--json"]) return json(r), 0;
+    say(`${cmd}: frames ${r.start} to ${r.end}`);
+    return 0;
+  });
+}
+
+function cmdPress(rest) {
+  const o = parse(rest, ["--exclusive", "--json"], ["--game", "--mod", "--frames"]);
+  if (o._.length !== 1) throw new UsageError('press: the buttons, as "A" or "A+B" (A B X Y L R ZL ZR PLUS MINUS LS RS UP '
+    + "DOWN LEFT RIGHT, LUP LDOWN LLEFT LRIGHT, RUP ...)");
+  const frames = numberOpt(o, "--frames", 8, 1);
+  return inputs(o, "press", { buttons: o._[0], frames, ...(o["--exclusive"] ? { exclusive: true } : {}) }, frames);
+}
+
+function cmdStick(rest) {
+  const o = parse(rest, ["--exclusive", "--json"], ["--game", "--mod", "--frames"]);
+  const [which, x, y] = o._;
+  if (o._.length !== 3 || !/^[LRlr]$/.test(which) || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y)))
+    throw new UsageError("stick: L or R, then x and y from -1 to 1 (stick L 0 1: forward)");
+  const frames = numberOpt(o, "--frames", 8, 1);
+  return inputs(o, "stick", { stick: which.toUpperCase(), x: Number(x), y: Number(y), frames,
+    ...(o["--exclusive"] ? { exclusive: true } : {}) }, frames);
+}
+
+function cmdSequence(rest) {
+  const o = parse(rest, ["--exclusive", "--json"], ["--game", "--mod", "--units"]);
+  if (o._.length !== 1) throw new UsageError("sequence: a file of steps (JSON) or of HOS_INPUT_SCRIPT's text");
+  const text = fs.readFileSync(o._[0], "utf8");
+  let args;
+  try {
+    const v = JSON.parse(text);
+    args = { steps: Array.isArray(v) ? v : v?.steps };
+    if (!Array.isArray(args.steps)) throw new UsageError('sequence: JSON is a list of steps, or {"steps": [...]}');
+  } catch (e) {
+    if (e instanceof UsageError) throw e;
+    args = { script: text.trim() };
+  }
+  if (o["--units"] !== undefined) args.units = o["--units"];
+  if (o["--exclusive"]) args.exclusive = true;
+  const frames = (args.steps ?? []).reduce((n, st) => Math.max(n, (st.at ?? 0) + (st.frames ?? 8)), 600);
+  return inputs(o, "sequence", args, frames);
+}
+
+function cmdTeleport(rest) {
+  const o = parse(rest, ["--json"], ["--game", "--mod", "--timeout"]);
+  if (o._.length > 1) throw new UsageError("teleport: one destination (its index or a map), or none to list them");
+  const timeout = numberOpt(o, "--timeout", 10, 1);
+  const to = o._[0];
+  return withBridge(o, async (b) => {
+    const args = to === undefined ? {} : { to: /^\d+$/.test(to) ? Number(to) : to, timeout };
+    const r = await b.request("teleport", args, (timeout + 5) * 1000);
+    if (o["--json"]) return json(r), 0;
+    if (r.destinations) {
+      for (const d of r.destinations) say(`${String(d.index).padStart(3)}  ${d.child ?? "-"}  ${d.adult ?? "-"}`);
+      return 0;
+    }
+    say(`teleport: ${r.sent === false ? "not sent" : "sent"}${r.map ? ` to ${r.map}` : ""}`);
+    return 0;
+  });
+}
+
+const STATES = ["boot", "intro", "menu", "loading", "play"];
+function cmdWait(rest) {
+  const o = parse(rest, ["--json"], ["--game", "--mod", "--timeout"]);
+  const [what, arg] = o._;
+  const timeout = numberOpt(o, "--timeout", 60, 0);
+  let args;
+  if (STATES.includes(what)) args = { event: "state", state: what };
+  else if (["in_play", "loading_start", "loading_end", "change"].includes(what)) args = { event: what };
+  else if (what === "map") args = { event: "map", ...(arg ? { map: arg } : {}) };
+  else if (what === "frames" && Number.isInteger(Number(arg))) args = { event: "present", frames: Number(arg) };
+  else throw new UsageError(`wait: a state (${STATES.join(", ")}) or an event (in_play, loading_start, loading_end, `
+    + "change, map [NAME], frames N)");
+  return withBridge(o, async (b) => {
+    const r = await b.request("wait", { ...args, timeout }, (timeout + 5) * 1000);
+    if (o["--json"]) return json(r), 0;
+    say(`${what}: at frame ${r.frame}`);
+    return 0;
+  });
+}
+
+function cmdRaw(rest) {
+  const o = parse(rest, [], ["--game", "--mod", "--timeout"]);
+  if (o._.length !== 1) throw new UsageError("raw: one request, as JSON ('{\"cmd\": \"status\"}')");
+  let req;
+  try {
+    req = JSON.parse(o._[0]);
+  } catch (e) {
+    throw new UsageError(`raw: not JSON: ${e.message}`);
+  }
+  if (!req || typeof req !== "object" || typeof req.cmd !== "string") throw new UsageError('raw: an object with "cmd"');
+  const { cmd, id: _id, ...args } = req;
+  const timeout = numberOpt(o, "--timeout", typeof args.timeout === "number" ? args.timeout + 5 : 60, 1);
+  const g = needGame(o);
+  return (async () => {
+    const b = await bridgeOf(g, false);
+    if (!b) return 1;
+    try {
+      json(await b.request(cmd, args, timeout * 1000));
+      return 0;
+    } catch (e) {
+      json({ ok: false, error: e.code ?? "client", message: e.message });
+      return 1;
+    } finally {
+      b.close();
+    }
+  })();
+}
+
+const RISK = new Map(schema.permissions.map((p) => [p.name, p]));
+/** A permission allow may grant: the schema's, not of the unsafe tier and not a system mod's (net:<origin> is) */
+function safePermission(p) {
+  const info = RISK.get(p) ?? (p.startsWith("net:") && p !== "net:*" ? RISK.get("net:<origin>") : null);
+  return !!info && info.risk !== "unsafe" && !info.system;
+}
+
+async function cmdAllow(rest) {
+  const o = parse(rest, [], ["--game", "--mod"]);
+  if (o._.length > 1) throw new UsageError("allow: one mod's id");
+  const id = modId(o);
+  const g = needGame(o), dev = devProfile(g.folder);
+  if (!host.isTTY(0) || !host.isTTY(1)) {
+    warn("longshot mod allow: refused: it asks a person at a terminal to type the mod's id back, and this is no terminal "
+      + "(a coding agent's tool, a pipe). Nothing was written. Run it yourself in a terminal, or answer the game's own "
+      + "question when it starts the mod");
+    return 1;
+  }
+  const running = controlOf(g.folder, host.pidAlive);
+  const answers = running?.alive ? true : await bridgeOf(g, true).then((b) => (b ? (b.close(), true) : false));
+  if (answers) {
+    warn("longshot mod allow: refused: the game runs (it writes its mods list itself): close it first (longshot mod stop). "
+      + "Nothing was written");
+    return 1;
+  }
+  const here = path.resolve(o["--mod"] ?? ".");
+  const dir = readJson(path.join(here, "mod.json"))?.id === id ? here : path.join(g.folder, "mods", ...id.split("/"));
+  const m = readJson(path.join(dir, "mod.json"));
+  if (!m || m.id !== id) {
+    warn(`longshot mod allow: no mod ${id} in ${path.join(g.folder, "mods")} (no mod.json with that id in ${dir}): nothing was written`);
+    return 1;
+  }
+  const asked = [...(Array.isArray(m.permissions) ? m.permissions : []), ...(Array.isArray(m.optionalPermissions) ? m.optionalPermissions : [])]
+    .filter((p) => typeof p === "string");
+  const safe = [...new Set(asked.filter(safePermission))], left = [...new Set(asked.filter((p) => !safePermission(p)))];
+  say(`allow ${id} in the Dev profile's list (${dev.list}): on, granted ${safe.length ? safe.join(", ") : "nothing (it asks for none)"}.`);
+  if (left.length)
+    say(`Not granted here: ${left.join(", ")} (of the unsafe tier, a system mod's or unknown): the game asks for those itself, `
+      + "and the player's answer is kept in the trust file, which this never writes.");
+  say("This lets the mod's code run in the Dev profile's games without the game's question. Type its id to allow it:");
+  process.stdout.write("> ");
+  const typed = host.readLine();
+  if (typed === null || typed.trim() !== id) {
+    warn("longshot mod allow: that is not the mod's id: nothing was written");
+    return 1;
+  }
+  const list = fs.existsSync(dev.list) ? readJson(dev.list) : { mods: [] };
+  if (!list || typeof list !== "object" || !Array.isArray(list.mods)) {
+    warn(`longshot mod allow: ${dev.list} is not a mods list: nothing was written`);
+    return 1;
+  }
+  let entry = list.mods.find((e) => e && e.id === id);
+  if (!entry) list.mods.push(entry = { id });
+  entry.enabled = true;
+  const had = Array.isArray(entry.granted) ? entry.granted.filter((p) => typeof p === "string" && safePermission(p)) : [];
+  entry.granted = [...new Set([...had, ...safe])];
+  delete entry.accepted;   // (a code mod's acceptance is the trust file's alone; one here counts for nothing anyway)
+  fs.mkdirSync(dev.dir, { recursive: true });
+  fs.writeFileSync(dev.list, JSON.stringify(list, null, 2) + "\n");
+  say(`${id}: on in ${dev.list}, granted ${entry.granted.join(", ") || "nothing"}; the trust file is untouched`);
+  return 0;
+}
+
 function cmdStop(rest) {
   const o = parse(rest, [], ["--game", "--mod"]);
   return withBridge(o, async (b) => {
@@ -414,7 +684,8 @@ function cmdStop(rest) {
 }
 
 const OWN = { where: cmdWhere, doctor: cmdDoctor, new: cmdNew, run: cmdRun, attach: cmdAttach, status: cmdStatus,
-  reload: cmdReload, log: cmdLog, stop: cmdStop };
+  reload: cmdReload, restart: cmdRestart, log: cmdLog, eval: cmdEval, shot: cmdShot, press: cmdPress, stick: cmdStick,
+  sequence: cmdSequence, teleport: cmdTeleport, wait: cmdWait, raw: cmdRaw, allow: cmdAllow, stop: cmdStop };
 /** The commands that need the game (where, doctor, new, run...) */
 export const GAME_COMMANDS = Object.keys(OWN);
 const COMMANDS = { ...OWN, ...MOD_COMMANDS };

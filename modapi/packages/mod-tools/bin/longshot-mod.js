@@ -26,10 +26,13 @@ const USAGE = `usage: longshot-mod <command> [options]
   launcher's default build), so they run as the game runs them, with no Node needed there. In a Longshot checkout, or
   with LONGSHOT_MOD_NODE=1, or with no game found, they run here in Node:
 
-  where, doctor, new <name>, run, attach, status, reload [id], log [id] [--follow], stop
+  where, doctor, new <name>, run, attach, status, reload [id], restart [id], log [id] [--follow], stop
       Where everything is, a new mod in the game's mods folder, the game in its Dev profile with the control bridge,
-      its mods' state, a reload, a mod's log.
-  check, lint, pack, types, dev, test --game, add, publish, anim, skeleton
+      its mods' state, a reload, a restart, a mod's log.
+  eval, shot, press, stick, sequence, teleport, wait, raw, allow
+      Code in a running mod's own runtime, the bridge's picture and inputs, a raw request, and allow (for a person at
+      a terminal).
+  check, lint, pack, types, dev, test --game, test --live, add, publish, anim, skeleton
       A mod's checks, its package, its types, the loop with the running game, its tests in the game, its dependencies,
       its release, animations. longshot mod help (or longshot-mod help-game) has their options.
 
@@ -76,10 +79,11 @@ function parse(command, rest, flags, valued = []) {
 
 class UsageError extends Error {}
 
-// Every command of the game's own (lib/game-cli.js: where... stop, and check, lint, pack, types, dev, test --game, add,
+// Every command of the game's own (lib/game-cli.js: where... stop, and check, lint, pack, types, dev, test --game/--live, add,
 // publish, anim, skeleton) is forwarded to the game this mod belongs to, its exe's `mod <command>`, unless this runs in
 // a Longshot checkout or LONGSHOT_MOD_NODE=1 says Node: then, or when no game has them, game-cli.js runs here in Node.
-const GAME_COMMANDS = new Set(["where", "doctor", "new", "run", "attach", "status", "reload", "log", "stop"]);
+const GAME_COMMANDS = new Set(["where", "doctor", "new", "run", "attach", "status", "reload", "restart", "log", "eval",
+  "shot", "press", "stick", "sequence", "teleport", "wait", "raw", "allow", "stop"]);
 const MOVED = new Set(["check", "lint", "pack", "types", "dev", "add", "publish", "anim", "skeleton"]);
 // (the commands whose --game is the game to run in; types' and skeleton's is a folder of the game's files to read)
 const GAME_IS_TARGET = new Set([...GAME_COMMANDS, "dev", "test"]);
@@ -160,7 +164,8 @@ async function main(argv) {
     const { main: gameMain } = await import("../lib/game-cli.js");
     return gameMain(["help"]);
   }
-  if (GAME_COMMANDS.has(command) || MOVED.has(command) || (command === "test" && rest.includes("--game")))
+  if (GAME_COMMANDS.has(command) || MOVED.has(command) || (command === "test" && (rest.includes("--game") ||
+      rest.includes("--live"))))
     return forward(command, rest);
   try {
     if (command === "test") {

@@ -302,7 +302,27 @@ struct ModRt {
     /* ---- (longshot) the game's test mode (host/modapi/testing.c, docs/modding/testing.md) ---- */
     int tests;              /* a mod's test runner: it imports "longshot/testing", and reads the mod's log (mods.logs) */
     char *tests_entry;      /* its entry's source, made by testing.c (compiled in place of a file: runtime.c), or NULL */
+    /* ---- (longshot) the control bridge's mod_eval (host/modapi/control_mods.c, runtime.c modrt_eval_start) ---- */
+    int eval_serial;        /* the last eval's (0 none): its module is /longshot-eval-<serial>.ts (.js) in the mod's folder */
+    char eval_name[48];     /* that name, while it compiles */
+    char *eval_src;         /* its source, while it compiles (in place of a file), or NULL */
+    JSValue eval_promise;   /* its evaluation (a module's: a promise), JS_UNDEFINED none */
+    JSModuleDef *eval_def;  /* its module, for its namespace's default */
 };
+
+/* (longshot) The control bridge's mod_eval (host/modapi/control_mods.c; docs/dev/reference/control-bridge.md#mod_eval), the
+   main thread, outside the mod's callbacks. modrt_eval_start: code compiled as a module of the mod's own folder
+   (/longshot-eval-<n>.ts, by the game's TypeScript compiler when it has one, else as JavaScript), so its imports resolve as
+   the mod's (its entry's module is the one that runs: import * as main from "./src/main.ts"), and evaluated in the mod's
+   own context as one of its callbacks: its grants, the callback's budget and what is left of the frame's (a loop past it is
+   a fault of the mod's, as any callback's). Its promise is handled, so a throw is the eval's error, never a fault: the
+   serial (> 0), or 0 with why (it did not compile or link, or the mod faulted). modrt_eval_poll: 0 while it has not
+   settled, 1 settled with its default export as JSON (malloc'd, at most max bytes: undefined is null), -1 with err (its
+   name, message and first frame) and stack (the whole); the mod's context keeps the module. modrt_eval_drop: let go of it */
+int modrt_eval_start(ModRt *m, const char *code, size_t len, char *why, size_t why_cap);
+int modrt_eval_poll(ModRt *m, int serial, size_t max, char **json, size_t *len, char *err, size_t err_cap, char *stack,
+                    size_t stack_cap);
+void modrt_eval_drop(ModRt *m);
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
 ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap);
@@ -615,6 +635,17 @@ typedef struct {
 } ModRtInspectRow;
 /* Row k (the rows' order: the system mods first, then mods.json's): 1, 0 past the end */
 int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version_cap, char *note, size_t note_cap);
+/* (loader.c) What the control bridge's mod commands (control_mods.c) look at of a mod's row, on the main thread: its folder
+   (root), whether it is a folder mod of the mods folder (no package, no system mod), a system mod, live (switched while the
+   game runs), running (with its runtime), stopped or failed, waiting for the player's answer, off, its switch, and every
+   permission it holds (mods.json's and the trust file's grants, its start's, its runtime's). 1, 0 no such mod */
+typedef struct {
+    const char *id, *root;
+    int chosen, folder, system, live, running, stopped, waiting, off, switch_on;
+    uint32_t granted;
+    ModRt *rt;
+} ModRtControlRow;
+int modrt_control_row(const char *id, ModRtControlRow *out);
 /* (loader.c) the switch host/mods.c gave modrt_control_hook: 1 when switched, 0 not (-1: no hook) */
 int modrt_control_set(const char *id, int on);
 /* (inspect.c) native.inspect, native.logs, native.restart, native.setEnabled and native.reload of the together source
@@ -640,6 +671,15 @@ int modrt_prompt_waiting(char *id, size_t cap, int *kind);
 /* At the acquire phase before the mods' frame (loader.c on_frame): the next mod's runner started once the mods did, a
    runner that reported ended, the results written and the game quit at the end. Nothing without HOS_MOD_TESTS */
 void modrt_tests_frame(void);
+/* (testing.c) A live run of one mod's tests (the control bridge's mod_test, control_mods.c; main thread): its runner
+   started now (filter: the text a test's name holds to run, NULL every test): 1, or 0 with why. _frame: a runner that
+   reported, stopped. _poll: 0 running, 1 done with the results in results.json's shape (malloc'd), -1 with why. _gone: the
+   reap's (loader.c on_gone). _cancel: the runner stopped, its results not wanted */
+int modrt_tests_live_start(const char *id, const char *root, const char *filter, char *why, size_t cap);
+void modrt_tests_live_frame(void);
+int modrt_tests_live_poll(char **json, char *why, size_t cap);
+void modrt_tests_live_gone(const ModRt *m);
+void modrt_tests_live_cancel(void);
 /* (loader.c) The k-th row that is no system mod: its id and folder, and 1 running, 0 still starting, -1 never started (why:
    its state's words), -2 past the last row */
 int modrt_tests_row(int k, const char **id, const char **root, const char **why);

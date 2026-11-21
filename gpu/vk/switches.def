@@ -27,6 +27,7 @@ SW(HOS_COLLECT_VECTOR, kill, bool, "on: the written-page walk tests 256 marks at
 SW(HOS_COLLECT_WIDE, kill, bool, "on: the word walk of the written pages tests 256 marks at once", "=0: the word walk steps over at most 32 clear write marks at a time, as before; the vector walk does not read it; HOS_AB may flip it.")
 SW(HOS_COND_RECORD, attempt, enum, "0: conditional-render conditions read at replay", "1-4: conditions (and for 3, 4 the reports) are read at record time instead of at replay.")
 SW(HOS_CONTROL, diag, string, "off: no control bridge", "Starts the control bridge on the given socket path, so a local tool or test can drive the game.")
+SW(HOS_CONTROL_EVAL, diag, bool, "off: the control bridge's mod_eval is refused", "=1 (with dev mode, --mod-dev: longshot mod run --eval sets both) lets the control bridge's mod_eval run code in a folder mod's own runtime, with its grants and budgets: not a system mod's, nor one granted a permission of the unsafe tier (host/modapi/control_mods.c, docs/dev/reference/control-bridge.md). Environment only: longshot_env.txt cannot set it.")
 SW(HOS_CONTROL_MEM, diag, enum, "off: the control bridge cannot read or write guest memory", "ro or rw lets control bridge clients read (or read and write) the game's memory.")
 SW(HOS_CONTROL_PEER_SID, diag, string, "unset: the control pipe is this user's alone", "Lets one more Windows account (by SID) connect to the control bridge's pipe.")
 SW(HOS_CORES, tune, int, "6 (or the game's own count where it is set up for more)", "Sets how many cores the game sees, 1 to 8.")

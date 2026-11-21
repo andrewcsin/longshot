@@ -444,6 +444,9 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
     if (m->tests_entry && !strcmp(name, "/longshot-tests-entry.js")) {
         len = strlen(m->tests_entry);
         if ((src = (char *)malloc(len + 1))) memcpy(src, m->tests_entry, len + 1);
+    } else if (m->eval_src && !strcmp(name, m->eval_name)) {   /* (the control bridge's mod_eval: modrt_eval_start) */
+        len = strlen(m->eval_src);
+        if ((src = (char *)malloc(len + 1))) memcpy(src, m->eval_src, len + 1);
     } else {
         src = modrt_read_file(m->root, name + 1, MODRT_MODULE_MAX, &len, why, sizeof why);
     }
@@ -626,6 +629,7 @@ static ModRt *create(const char *id, const char *root, uint32_t granted, size_t 
     for (int i = 0; i <= LSAPI_HANDLE_COUNT; i++) m->handle_proto[i] = JS_UNDEFINED;
     m->js_modules = JS_UNDEFINED;
     m->call_promise = JS_UNDEFINED;
+    m->eval_promise = JS_UNDEFINED;
     m->inspect_value = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
     if (!m->rt) {
@@ -789,6 +793,8 @@ void modrt_free_values(ModRt *m) {
     m->npromises = 0;
     JS_FreeValue(m->cx, m->call_promise);
     m->call_promise = JS_UNDEFINED;
+    JS_FreeValue(m->cx, m->eval_promise);   /* (the control bridge's last eval: modrt_eval_start) */
+    m->eval_promise = JS_UNDEFINED, m->eval_def = NULL;
     JS_FreeValue(m->cx, m->inspect_value);   /* (its last inspect() snapshot: inspect.c) */
     m->inspect_value = JS_UNDEFINED;
     for (int i = 0; i < m->nkept; i++) JS_FreeValue(m->cx, m->kept[i].value), free(m->kept[i].key);
@@ -837,6 +843,7 @@ void modrt_destroy(ModRt *m) {
     free(m->id);
     free(m->root);
     free(m->tests_entry);
+    free(m->eval_src);
     free(m);
 }
 
@@ -1013,6 +1020,148 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
         return 0;
     }
     return !own_throw;
+}
+
+/* ---- (longshot) the control bridge's mod_eval (modrt_internal.h; host/modapi/control_mods.c) ---- */
+
+static JSValue eval_module = {0};   /* (the module modrt_eval_start compiled, for eval_go: main thread) */
+static int eval_had;
+static JSValue eval_noop(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)cx, (void)this_val, (void)argc, (void)argv;
+    return JS_UNDEFINED;
+}
+/* (called as the mod's callback, under its budgets) the module evaluated, and its promise handled at once: a throw of the
+   code is the eval's to say, not an unhandled rejection that faults the mod */
+static JSValue eval_go(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    if (!eval_had) return JS_ThrowInternalError(cx, "no module to evaluate");
+    eval_had = 0;
+    JSValue promise = JS_EvalFunction(cx, eval_module);
+    if (JS_IsException(promise)) return promise;
+    if (JS_IsPromise(promise)) {
+        JSValue then = JS_GetPropertyStr(cx, promise, "then");
+        JSValue fns[2] = {JS_NewCFunction(cx, eval_noop, "settled", 1), JS_NewCFunction(cx, eval_noop, "settled", 1)};
+        JSValue r = JS_IsFunction(cx, then) ? JS_Call(cx, then, promise, 2, (JSValueConst *)fns) : JS_UNDEFINED;
+        JS_FreeValue(cx, fns[0]), JS_FreeValue(cx, fns[1]), JS_FreeValue(cx, then);
+        if (JS_IsException(r)) {
+            JS_FreeValue(cx, promise);
+            return r;
+        }
+        JS_FreeValue(cx, r);
+    }
+    return promise;
+}
+
+int modrt_eval_start(ModRt *m, const char *code, size_t len, char *why, size_t why_cap) {
+    if (why_cap) why[0] = 0;
+    if (m->stopped || m->parent) return say(why, why_cap, "the mod is not running");
+    if (!modrt_utf8(code, len) || memchr(code, 0, len)) return say(why, why_cap, "the code is not UTF-8 text");
+    modrt_eval_drop(m);
+    const int serial = ++m->eval_serial;
+    snprintf(m->eval_name, sizeof m->eval_name, "/longshot-eval-%d.%s", serial, modrt_ts_version() ? "ts" : "js");
+    free(m->eval_src);
+    if (!(m->eval_src = (char *)malloc(len + 1))) return say(why, why_cap, "out of memory");
+    memcpy(m->eval_src, code, len), m->eval_src[len] = 0;
+    JS_UpdateStackTop(m->rt);
+    JSValue mod = compile_module(m->cx, m, m->eval_name);
+    free(m->eval_src), m->eval_src = NULL;
+    if (JS_IsException(mod)) {
+        JSValue exc = JS_GetException(m->cx);
+        modrt_describe(m, exc, why, why_cap);
+        JS_FreeValue(m->cx, exc);
+        return 0;
+    }
+    JSModuleDef *def = (JSModuleDef *)JS_VALUE_GET_PTR(mod);
+    eval_module = mod, eval_had = 1;
+    JSValue go = JS_NewCFunction(m->cx, eval_go, "eval", 0);
+    JSValue promise = JS_UNDEFINED, thrown = JS_UNDEFINED;
+    const int faults = m->faults_total;
+    const int ok = !JS_IsException(go) && modrt_call_ex(m, go, JS_UNDEFINED, 0, NULL, "eval", MODRT_CALLBACK_NS, &promise,
+                                                       &thrown);
+    JS_FreeValue(m->cx, go);
+    if (eval_had) eval_had = 0, JS_FreeValue(m->cx, eval_module);   /* (not run: the frame's budget was spent) */
+    if (!ok) {
+        if (!JS_IsUndefined(thrown)) modrt_describe(m, thrown, why, why_cap), JS_FreeValue(m->cx, thrown);
+        else if (m->faults_total != faults) say(why, why_cap, "a fault of the mod's: %s", m->last_error);
+        else say(why, why_cap, "it did not run: the mod's frame budget is spent, or it stopped");
+        JS_FreeValue(m->cx, promise);
+        return 0;
+    }
+    m->eval_promise = promise, m->eval_def = def;
+    return serial;
+}
+
+/* (under a short deadline of its own: what reads a value can run the mod's code, a getter or a toJSON) */
+static void eval_deadline(ModRt *m, int64_t saved[2], int on) {
+    if (on) {
+        JS_UpdateStackTop(m->rt);
+        modrt_deadline_in(m, MODRT_CALLBACK_NS, saved);
+        m->depth++;
+    } else {
+        m->depth--;
+        modrt_deadline_restore(m, saved);
+        m->interrupted = 0;
+    }
+}
+
+int modrt_eval_poll(ModRt *m, int serial, size_t max, char **json, size_t *len, char *err, size_t err_cap, char *stack,
+                    size_t stack_cap) {
+    *json = NULL, *len = 0;
+    if (err_cap) err[0] = 0;
+    if (stack_cap) stack[0] = 0;
+    if (serial != m->eval_serial || !m->eval_def) return say(err, err_cap, "the eval was let go"), -1;
+    const int st = JS_IsPromise(m->eval_promise) ? JS_PromiseState(m->cx, m->eval_promise) : JS_PROMISE_FULFILLED;
+    if (st == JS_PROMISE_PENDING) return 0;
+    int64_t saved[2];
+    int r = 1;
+    if (st == JS_PROMISE_REJECTED) {
+        JSValue reason = JS_PromiseResult(m->cx, m->eval_promise);
+        modrt_describe(m, reason, err, err_cap);
+        eval_deadline(m, saved, 1);
+        JSValue s = JS_IsError(reason) ? JS_GetPropertyStr(m->cx, reason, "stack") : JS_UNDEFINED;
+        const char *t = JS_IsString(s) ? JS_ToCString(m->cx, s) : NULL;
+        if (t && stack_cap) snprintf(stack, stack_cap, "%s", t);
+        JS_FreeCString(m->cx, t);
+        JS_FreeValue(m->cx, s);
+        if (JS_HasException(m->cx)) JS_FreeValue(m->cx, JS_GetException(m->cx));
+        eval_deadline(m, saved, 0);
+        JS_FreeValue(m->cx, reason);
+        r = -1;
+    } else {
+        eval_deadline(m, saved, 1);
+        JSValue ns = JS_GetModuleNamespace(m->cx, m->eval_def);
+        JSValue v = JS_IsException(ns) ? JS_EXCEPTION : JS_GetPropertyStr(m->cx, ns, "default");
+        JSValue text = JS_IsException(v) ? JS_EXCEPTION : JS_JSONStringify(m->cx, v, JS_UNDEFINED, JS_UNDEFINED);
+        size_t n = 0;
+        const char *t = JS_IsString(text) ? JS_ToCStringLen(m->cx, &n, text) : NULL;
+        if (JS_IsException(text)) {
+            JSValue exc = JS_GetException(m->cx);
+            eval_deadline(m, saved, 0);
+            char what[400];
+            modrt_describe(m, exc, what, sizeof what);
+            JS_FreeValue(m->cx, exc);
+            say(err, err_cap, "its default export is not JSON: %s", what);
+            r = -1;
+        } else {
+            eval_deadline(m, saved, 0);
+            /* (undefined, a function, a symbol: no JSON, said as null) */
+            const char *out = t ? t : "null";
+            const size_t ol = t ? n : 4;
+            if (ol > max) say(err, err_cap, "its default export is %zu bytes of JSON, over the %zu a reply may hold", ol, max), r = -1;
+            else if (!(*json = (char *)malloc(ol + 1))) say(err, err_cap, "out of memory"), r = -1;
+            else memcpy(*json, out, ol), (*json)[ol] = 0, *len = ol;
+        }
+        JS_FreeCString(m->cx, t);
+        JS_FreeValue(m->cx, text), JS_FreeValue(m->cx, v), JS_FreeValue(m->cx, ns);
+    }
+    modrt_eval_drop(m);
+    return r;
+}
+
+void modrt_eval_drop(ModRt *m) {
+    if (!m->cx) return;
+    JS_FreeValue(m->cx, m->eval_promise);
+    m->eval_promise = JS_UNDEFINED, m->eval_def = NULL;
 }
 
 void modrt_fault(ModRt *m, const char *where, const char *what) {

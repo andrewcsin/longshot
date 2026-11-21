@@ -21,7 +21,9 @@
                     log, and the game quits: 0 every test passed, 1 one failed, 2 the run did not finish (no test found,
                     HOS_MOD_TESTS_TIMEOUT seconds passed, 3600 when unset)
 
-   Nothing of it runs without HOS_MOD_TESTS (gate 5). */
+   Nothing of it runs without HOS_MOD_TESTS (gate 5), but a live run: the control bridge's mod_test (host/modapi/control_mods.c,
+   dev mode) runs one mod's tests with the same runner in the game as it runs, without quitting, and hands its results back
+   in the shape of results.json (modrt_tests_live_*), writing nothing. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -356,36 +358,114 @@ static char *entry_of(char **files, int n) {
     return b.s;
 }
 
-static int start_runner(const char *id, const char *root, char *why, size_t cap) {
+/* A runner for the mod's tests, running (its entry run, among the running mods): NULL with why. n: its test files */
+static ModRt *make_runner(const char *id, const char *root, int *nfiles, char *why, size_t cap) {
     char *files[TEST_FILES];
     int n = find_tests(root, "test", files, 0, 0);
-    const char *where = "test/";
     if (!n) {
         snprintf(why, cap, "no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself");
-        return 0;
+        return NULL;
     }
     qsort(files, (size_t)n, sizeof *files, by_name);
     char *src = entry_of(files, n);
     for (int i = 0; i < n; i++) free(files[i]);
-    if (!src) return snprintf(why, cap, "out of memory"), 0;
+    if (!src) return snprintf(why, cap, "out of memory"), NULL;
     char rid[200];
     snprintf(rid, sizeof rid, "tests:%s", id);
     ModRt *m = modrt_create(rid, root, RUNNER_GRANTS, MODRT_HEAP_LIMIT, why, cap);
     if (!m) {
         free(src);
-        return 0;
+        return NULL;
     }
     m->tests = 1;
     m->tests_entry = src;   /* (freed with the runtime) */
     if (!modrt_run_entry(m, ENTRY_NAME, why, cap) || m->stopped || !modrt_run_add(m)) {
         if (m->stopped && !why[0]) snprintf(why, cap, "%s", m->stop_why);
         modrt_destroy(m);
-        return 0;
+        return NULL;
     }
+    *nfiles = n;
+    return m;
+}
+
+static int start_runner(const char *id, const char *root, char *why, size_t cap) {
+    int n = 0;
+    ModRt *m = make_runner(id, root, &n, why, cap);
+    if (!m) return 0;
     T.rt = m, T.reported = 0;
     snprintf(T.id, sizeof T.id, "%s", id);
-    hos_log_at(MODRT_LOG_INFO, "mod tests: %s: %d test file%s of %s run", id, n, n == 1 ? "" : "s", where);
+    hos_log_at(MODRT_LOG_INFO, "mod tests: %s: %d test file%s of test/ run", id, n, n == 1 ? "" : "s");
     return 1;
+}
+
+/* ---- (longshot) a live run: the control bridge's mod_test (host/modapi/control_mods.c), in the game as it runs ---- */
+
+static struct {
+    ModRt *rt;              /* the runner running, NULL none */
+    char id[160];
+    char *filter;           /* the text a test's name holds to run, NULL every test */
+    char *json;             /* its mod's results, once it reported */
+    int passed, failed, skipped, reported, done;
+    int making;             /* (its runner's entry runs now) */
+    char why[400];          /* (done, no results) why */
+} L;
+
+int modrt_tests_live_start(const char *id, const char *root, const char *filter, char *why, size_t cap) {
+    if (modrt_tests_on()) return snprintf(why, cap, "the game runs its test mode (--mod-tests): its own runs only"), 0;
+    if (L.rt) return snprintf(why, cap, "the tests of %s run now: one live run at a time", L.id), 0;
+    free(L.filter), free(L.json);
+    memset(&L, 0, sizeof L);
+    if (filter && filter[0] && !(L.filter = strdup(filter))) return snprintf(why, cap, "out of memory"), 0;
+    int n = 0;
+    snprintf(L.id, sizeof L.id, "%s", id);
+    L.making = 1;   /* (its entry runs in make_runner: native.filter() is asked then) */
+    L.rt = make_runner(id, root, &n, why, cap);
+    L.making = 0;
+    if (!L.rt) return 0;
+    hos_log_at(MODRT_LOG_INFO, "mod tests: %s: %d test file%s of test/ run live (the control bridge's mod_test)%s%s", id, n,
+               n == 1 ? "" : "s", L.filter ? ", the tests named with " : "", L.filter ? L.filter : "");
+    return 1;
+}
+
+void modrt_tests_live_frame(void) {
+    if (!L.rt) return;
+    if (L.reported) {   /* (done: it stops, and the reap at this frame's end takes it) */
+        modrt_stop(L.rt, "its tests are done");
+        L.rt = NULL, L.done = 1;
+    } else if (L.rt->stopped) {   /* (stopped by its faults before it reported) */
+        snprintf(L.why, sizeof L.why, "the test runner stopped before its tests ended: %s", L.rt->stop_why);
+        L.rt = NULL, L.done = 1;
+    }
+}
+
+void modrt_tests_live_gone(const ModRt *m) {
+    if (m && L.rt == m) {
+        snprintf(L.why, sizeof L.why, "the test runner went before its tests ended: %s", m->stop_why);
+        L.rt = NULL, L.done = 1;
+    }
+}
+
+int modrt_tests_live_poll(char **json, char *why, size_t cap) {
+    *json = NULL;
+    if (!L.done) return L.rt ? 0 : (snprintf(why, cap, "no live run"), -1);
+    L.done = 0;
+    if (!L.json) return snprintf(why, cap, "%s", L.why[0] ? L.why : "no results"), -1;
+    /* (the test mode's results.json, of this one mod) */
+    Buf b = {0};
+    const int code = L.failed ? 1 : L.passed + L.skipped ? 0 : 2;
+    put(&b, "{\"where\":\"game\",\"live\":true,\"passed\":%d,\"failed\":%d,\"skipped\":%d,\"exit\":%d,", L.passed, L.failed,
+        L.skipped, code);
+    if (L.filter) put(&b, "\"filter\":"), put_json(&b, L.filter), put(&b, ",");
+    put(&b, "\"mods\":[%s]}", L.json);
+    free(L.json), L.json = NULL;
+    if (!b.s) return snprintf(why, cap, "out of memory"), -1;
+    *json = b.s;
+    return 1;
+}
+
+void modrt_tests_live_cancel(void) {
+    if (L.rt) modrt_stop(L.rt, "its live run was let go"), L.rt = NULL;
+    L.done = 0;
 }
 
 /* ---- the frame (loader.c on_frame, before anything of the mods' runs) ---- */
@@ -490,6 +570,11 @@ static JSValue n_result(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     JS_SetPropertyUint32(cx, a, 2, JS_NewString(cx, map));
     return a;
 }
+static JSValue n_filter(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    const ModRt *m = mod_of(cx);
+    return L.filter && m->tests && (L.making || L.rt == m) ? JS_NewString(cx, L.filter) : JS_NULL;
+}
 static JSValue n_faults(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val, (void)argc, (void)argv;
     const ModRt *m = mod_of(cx);
@@ -507,7 +592,8 @@ static JSValue n_say(JSContext *cx, JSValueConst this_val, int argc, JSValueCons
 static JSValue n_report(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     ModRt *m = mod_of(cx);
-    if (argc < 2 || T.rt != m || T.reported) return JS_UNDEFINED;   /* (once, by the runner running) */
+    const int live = m->tests && ((L.rt && L.rt == m) || L.making);   /* (L.making: it reported in its entry's own jobs) */
+    if (argc < 2 || (live ? L.reported : T.rt != m || T.reported)) return JS_UNDEFINED;   /* (once, by the runner running) */
     size_t jn = 0, xn = 0;
     const char *j = JS_ToCStringLen(cx, &jn, argv[0]), *x = JS_ToCStringLen(cx, &xn, argv[1]);
     char *json = j ? (char *)malloc(jn + 1) : NULL, *junit = x ? (char *)malloc(xn + 1) : NULL;
@@ -519,6 +605,13 @@ static JSValue n_report(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     if (argc > 2) JS_ToInt32(cx, &passed, argv[2]);
     if (argc > 3) JS_ToInt32(cx, &failed, argv[3]);
     if (argc > 4) JS_ToInt32(cx, &skipped, argv[4]);
+    if (live) {   /* (a live run's: its results kept for mod_test's reply, nothing written) */
+        free(junit);
+        L.json = json, L.passed = passed, L.failed = failed, L.skipped = skipped, L.reported = 1;
+        hos_log_at(failed ? MODRT_LOG_WARN : MODRT_LOG_INFO, "mod tests: %s: %d passed, %d failed, %d skipped (live)", L.id,
+                   passed, failed, skipped);
+        return JS_UNDEFINED;
+    }
     keep(json, junit, passed, failed, skipped);
     T.reported = 1;
     hos_log_at(failed ? MODRT_LOG_WARN : MODRT_LOG_INFO, "mod tests: %s: %d passed, %d failed, %d skipped", T.id, passed,
@@ -541,6 +634,7 @@ JSModuleDef *modrt_tests_module(JSContext *cx, ModRt *m) {
     static const struct { const char *name; JSCFunction *fn; int length; } fns[] = {
         {"mod", n_mod, 0}, {"save", n_save, 0}, {"destinations", n_destinations, 0}, {"teleport", n_teleport, 1},
         {"age", n_age, 1}, {"result", n_result, 1}, {"faults", n_faults, 0}, {"say", n_say, 1}, {"report", n_report, 5},
+        {"filter", n_filter, 0},
     };
     JSValue native = JS_NewObjectProto(cx, JS_NULL);
     int ok = !JS_IsException(native);

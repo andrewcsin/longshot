@@ -6,7 +6,9 @@
 //   2. when the mod's folder is not the game's mods/<owner>/<name>/ (the mod lives elsewhere), copies what a package of
 //      it holds there (lib/dev.js syncMod: only the files that differ);
 //   3. asks the running game to load it again: the control bridge's mod_reload (host/modapi/control_mods.c), never a
-//      touch of a file's time. With no game answering it says so: `longshot mod run` starts one.
+//      touch of a file's time; when mod.json changed in what a reload does not take (lib/dev.js restartFields), its
+//      mod_restart with manifest: the game starts again, as it was started, and reads it. With no game answering it says
+//      so: `longshot mod run` starts one.
 // The mod's log lines come from the bridge too (subscribe mod_log), as the game writes them: its log.info lines, its
 // faults and its reloads. A mod made by `longshot mod new` lives in the game's mods/ already, so nothing is copied.
 import fs from "node:fs";
@@ -168,10 +170,25 @@ export async function devLoop({ modDir = ".", game, once = false, types = true, 
         print(`${m.id}: copied to ${dest}: ${[...copied.written, ...copied.removed.map((n) => `-${n}`)].join(", ")}`);
     }
     const fields = restartFields(last.manifest, m);
-    if (fields.length)
-      print(`  mod.json's ${fields.join(", ")} changed: the game reads mod.json at its start only, so this takes a `
-        + "restart of the game (a reload keeps the old)");
     last.manifest = m;
+    if (fields.length && (changed || reload)) {
+      print(`  mod.json's ${fields.join(", ")} changed: the game reads mod.json at its start only, so the game starts `
+        + "again (mod_restart)");
+      const b = await connect();
+      if (!b)
+        return true;
+      try {
+        const r = await b.request("mod_restart", { mod: m.id, manifest: true });
+        print(r.relaunching ? `ok - ${m.id}: checked, and the game starts again to read its mod.json`
+          : `ok - ${m.id}: checked, and started again`);
+      } catch (err) {
+        print(`${m.id}: the game did not start again: ${err.message} (longshot mod stop, then longshot mod run)`);
+      }
+      bridge?.close();   // (the game goes: its new bridge is attached at the next round)
+      bridge = null;
+      triedAt = 0;
+      return true;
+    }
     const wanted = changed || reload || (copied && (copied.written.length || copied.removed.length));
     if (!wanted) {
       print(`ok - ${m.id}: checked`);

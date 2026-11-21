@@ -177,7 +177,41 @@ async function cmdDev(rest) {
     log: !o["--no-log"], reload: !!o["--reload"] });
 }
 
+/** test --live: the mod's tests in the running game (the control bridge's mod_test), which goes on running */
+async function liveTest(args) {
+  const o = parse(args, ["--live"], ["--game", "--filter", "--timeout"]);
+  oneFolder(o, "test");
+  const timeout = o["--timeout"] === undefined ? 600 : Number(o["--timeout"]);
+  if (!Number.isFinite(timeout) || timeout < 1) throw new UsageError("test --timeout: seconds");
+  const game = o["--game"] ? path.resolve(o["--game"]) : thisGame(o.modDir);
+  if (!game) throw new UsageError("test --live: no game found here: --game <the game folder>");
+  const { manifest } = readManifest(o.modDir);
+  const { bridgeForGame, needCommand } = await import("./control-client.js");
+  const { printResults } = await import("./game-run.js");
+  let b;
+  try {
+    b = await bridgeForGame(game);
+  } catch (err) {
+    warn(`longshot mod test --live: no running game answers (${err.message}): longshot mod run starts one`);
+    return 2;
+  }
+  try {
+    await needCommand(b, "mod_test");
+    say(`${manifest.id}: tests in the running game${o["--filter"] ? `, those named with "${o["--filter"]}"` : ""}`);
+    const r = await b.request("mod_test", { mod: manifest.id, timeout, ...(o["--filter"] ? { filter: o["--filter"] } : {}) },
+      (timeout + 5) * 1000);
+    printResults(r.results, say);
+    return r.results.exit ?? (r.results.failed ? 1 : 0);
+  } catch (err) {
+    warn(`longshot mod test --live: ${err.message}`);
+    return 2;
+  } finally {
+    b.close();
+  }
+}
+
 async function cmdTest(rest) {
+  if (rest.includes("--live")) return liveTest(rest);
   // (--game takes a game folder, or nothing: this game)
   const args = [...rest];
   let game;
@@ -246,6 +280,9 @@ export const USAGE = `
   test [folder] --game [DIR] [--save NAME] [--window]
                                     The mod's tests in the game (this one by default): the game in its test mode
                                     (--mod-tests), with no window unless --window.
+  test [folder] --live [--filter TEXT] [--game DIR] [--timeout S]
+                                    The mod's tests in the running game (dev mode: longshot mod run), which goes on
+                                    running: the control bridge's mod_test. --filter: the tests whose name holds TEXT.
   add "<owner/name>[ <op> <version>]" [folder] [--registry DIR|FILE] [--optional | --hidden]
   publish [folder] --dry-run [--registry DIR|FILE] [--out DIR]
                                     Lint, pack and the release record; the upload is refused (no portal yet).

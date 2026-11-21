@@ -1,6 +1,7 @@
 // A client of the game's control bridge (host/control.c; docs/dev/reference/control-bridge.md): one JSON request a line,
 // its reply by id, events between them. Over host.js's connect, so it runs under the game exe and in Node alike.
 import host from "./host.js";
+import { controlOf, devSocket } from "./game-find.js";
 
 export class BridgeError extends Error {}
 
@@ -64,4 +65,19 @@ export async function connectBridge(socket) {
     close: () => conn.close(),
   };
   return client;
+}
+
+/** That the bridge has a mod command (status's modCommands): a BridgeError saying so when it has not (an older game) */
+export async function needCommand(bridge, cmd) {
+  const s = await bridge.request("status");
+  if (!(s.modCommands ?? []).includes(cmd))
+    throw new BridgeError(`this game's control bridge has no ${cmd} (a game older than it: build it again)`);
+  return s;
+}
+
+/** The running game of a game folder: its bridge (logs/control.json's socket while its process runs, else `run`'s
+    private one), or a BridgeError */
+export async function bridgeForGame(gameFolder) {
+  const c = controlOf(gameFolder, host.pidAlive);
+  return connectBridge(c?.alive ? c.socket : devSocket(gameFolder, process.env).path);
 }

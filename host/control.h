@@ -133,6 +133,16 @@ typedef struct HosControlGame {
     char *(*mods)(void);
     int (*mod_reload)(const char *id, char *why, size_t why_cap);
     char *(*mod_logs)(const char *id, int max);
+    /* (the mods capability's jobs: mod_restart, mod_test, mod_eval; NULL: none) mod_ask: cmd asked of the game's main
+       thread for mod id (arg: mod_test's filter, mod_eval's code, or NULL): a ticket (> 0), or 0 with code ("refused",
+       "busy", "bad_request") and why, a refusal naming the gate that refused. mod_job: 0 while the job runs, 1 done with its
+       reply's fields as JSON text (malloc'd), -1 with code and why. mod_drop: its client went. mod_eval_on: eval's switches
+       are on (dev mode, HOS_CONTROL_EVAL=1), as status says. Any thread */
+    int (*mod_ask)(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap, char *why,
+                   size_t why_cap);
+    int (*mod_job)(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap);
+    void (*mod_drop)(int ticket);
+    int (*mod_eval_on)(void);
     /* where the discovery file is written once the bridge listens (NULL: none): {"protocol", "pid", "socket", "version",
        "dev", "capabilities"}, for a tool that looks for the running game (`longshot mod status`); the game's is
        <game>/logs/control.json */

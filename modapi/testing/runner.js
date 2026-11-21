@@ -17,7 +17,8 @@
 //           destinations ([[child map, adult map], ...]), teleport(index) and age(adult) a ticket, result(ticket)
 //           [state, why, map] (1 sent, -1 refused, 2 already that age, 0 not yet, -2 dropped), faults() [the runner's
 //           faults so far, its last], say(line) a line in the game's log, report(json, junit, passed, failed,
-//           skipped) the mod's results (the run goes on with the next mod, or ends)
+//           skipped) the mod's results (the run goes on with the next mod, or ends), and filter() the text a test's name
+//           must hold to run, or null (a live run's, the control bridge's mod_test: the others are left out)
 //
 // and returns { run(files, api), parseReplay, options, junit, AssertionError, assert }. run() takes the test files'
 // modules ([[name, module namespace], ...], their default exports the tests) and the API's modules, as the runner's
@@ -372,6 +373,7 @@
     let current = null;          // (the test running: { timeoutAt, fail, faults })
 
     const say = (line) => native.say(line);
+    const only = typeof native.filter === "function" ? native.filter() : null;   // (null: every test)
     const state = () => api.game.state();
     const playerState = () => api.player.state();
 
@@ -740,6 +742,8 @@
           continue;
         }
         for (const [name, entry] of Object.entries(tests)) {
+          if (only !== null && !name.includes(only))
+            continue;
           if (!ready) {
             result.tests.push({ file, name, status: "error", message: result.error, stack: "", frames: 0, ms: 0 });
             continue;

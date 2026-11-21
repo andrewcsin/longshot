@@ -25,6 +25,8 @@ spec = importlib.util.spec_from_file_location("make_game_damaged_fail_fast", ROO
 make_game = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_game)
 
+os.environ.pop("LONGSHOT_STAND_INS", None)   # (these are the default mode's: a switch exported where they run is not theirs)
+
 ZSTD = b"\x28\xb5\x2f\xfd"
 MANY = 150     # (a dump damaged far past an incomplete dump's three textures)
 WHOLE = 400    # (whole files of the same kind beside them)

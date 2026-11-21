@@ -700,10 +700,13 @@ def link_problem(src_romfs, probe):
 def stand_in_damaged_files(out, romfs):
     """An incomplete dump's damaged textures replaced by whole ones of the same kind, and said: without them the game
     leaves out the walls and floors that use them (the Water Temple). Only in a romfs this builder unpacked (its
-    .longshot_romfs stamp), and once per unpack: .longshot_romfs_checked holds the stamp it was checked under.
-    LONGSHOT_STAND_INS=pairs (off unless set): only the two texture pairs known to be damaged are repaired, each from its
-    pair with its sizes and embedded names checked (nup.repair_texture_pairs); any other damaged file stops the build, and a
-    similar file an earlier check copied in (its paths in DAMAGED_NOTE) is looked at again"""
+    .longshot_romfs stamp), and once per unpack: .longshot_romfs_checked holds the stamp it was checked under. HEADS, the
+    unpack's list of its damaged files under its stamp, stays after the check: it is the unpack's damage record, so a
+    check of the same unpack again (a change of mode) takes the same files, whatever an earlier check put in them, without
+    opening every file. LONGSHOT_STAND_INS=pairs (off unless set): only the two texture pairs known to be damaged are
+    repaired, each from its pair with its sizes, layout and embedded names checked (nup.repair_texture_pairs), all or
+    nothing: any other damaged file stops the build with no file replaced. In that mode the record is written before
+    anything is replaced, with the files a default-mode check of this unpack replaced added (their paths in DAMAGED_NOTE)"""
     good = os.path.join(out, ".longshot_romfs")
     checked = os.path.join(out, ".longshot_romfs_checked")
     if not os.path.isfile(good) or not os.path.isdir(romfs):
@@ -711,7 +714,7 @@ def stand_in_damaged_files(out, romfs):
     pairs = os.environ.get("LONGSHOT_STAND_INS", "").strip().lower() == "pairs"
     heads = os.path.join(out, HEADS)
     note = os.path.join(out, DAMAGED_NOTE)
-    check_cache_paths(out, (good, checked, romfs) + ((heads, note) if pairs else ()))
+    check_cache_paths(out, (good, checked, romfs) + ((heads, heads + ".part", note) if pairs else ()))
     stamp = read_stamp(good)
     # (v2: also files still in the .nup's zstd frame; pairs-v1: LONGSHOT_STAND_INS=pairs, so a change of mode checks again)
     checked_stamp = ("resolved-pairs-v1\n" if pairs else "resolved-v2\n") + stamp
@@ -721,35 +724,60 @@ def stand_in_damaged_files(out, romfs):
     if os.path.isfile(checked):
         os.remove(checked)   # Earlier checks also marked files with no replacement as checked.
     import nup
-    previous = []
-    version, separator, prior_stamp = prior.partition("\n")
-    if pairs and (not prior or prior == stamp or (separator and version.removesuffix("\r") in ("resolved-v1", "resolved-v2")
-                                                  and prior_stamp == stamp)):
-        # (the similar files an earlier check put in start as zstd: only its note still names them)
-        try:
-            with open(note, encoding="utf-8") as f:
-                previous = [os.path.normpath(os.path.join(romfs, line[2:].partition(": ")[0]))
-                            for line in f.read().splitlines() if line.startswith("  ") and ": " in line]
-        except (OSError, UnicodeError):
-            pass
-    stand_in = (lambda *a, **k: nup.repair_texture_pairs(*a, previous=previous, **k)) if pairs else nup.stand_in_damaged
     known = None
     try:
         with open(heads, encoding="utf-8") as f:
             first, _, rest = f.read().partition("\n")
-        if first == stamp.strip():   # (made by this unpack's extraction: nup.py HEADS_NAME)
+        if first == stamp.strip():   # (made by this unpack's extraction, nup.py HEADS_NAME, or by an earlier check of it)
             known = nup.read_heads_text(rest)
     except OSError:
         pass
-    if known is None:
-        print("checking your game files for damaged textures (once after an unpack): every .zs file is opened, which can take "
-              "minutes", flush=True)
-        done = stand_in(romfs, file_progress("checked"))
-    else:   # (found while the .nup was extracted: no file opened again)
-        if known:   # (said before the stand-ins are looked for, so the log does not end at the extraction's last line)
+    scan = ("checking your game files for damaged textures (once after an unpack): every .zs file is opened, which can take "
+            "minutes")
+    why = {}   # (pairs: why each unresolved file has no replacement)
+    if known is None and not pairs:
+        print(scan, flush=True)
+        done = nup.stand_in_damaged(romfs, file_progress("checked"))
+    else:
+        listed = known
+        if pairs:
+            if known is None:
+                print(scan, flush=True)
+                listed = [os.path.relpath(path, romfs).replace(os.sep, "/")
+                          for path in nup.damaged_game_files(romfs, file_progress("checked"))]
+            version, separator, prior_stamp = prior.partition("\n")
+            if prior == stamp or (separator and version.removesuffix("\r") in ("resolved-v1", "resolved-v2")
+                                  and prior_stamp == stamp):
+                # (a default-mode check of this unpack: the similar files it put in start as zstd, and its note names them)
+                try:
+                    with open(note, encoding="utf-8") as f:
+                        listed = list(dict.fromkeys(listed + [
+                            line[2:].partition(": ")[0].replace(os.sep, "/")
+                            for line in f.read().splitlines() if line.startswith("  ") and ": " in line]))
+                except FileNotFoundError:
+                    pass
+                except (OSError, UnicodeError) as e:
+                    fail("The list of the files an earlier check replaced (%s) could not be read (%s), so the textures it put in "
+                         "can't be told from the game's own. Build without LONGSHOT_STAND_INS=pairs, or build into a new game "
+                         "folder." % (note, getattr(e, "strerror", None) or e))
+            if listed != known:   # (the record first: a replacement that stops part-way is checked again next time)
+                with open(heads + ".part", "w", encoding="utf-8", newline="\n") as f:
+                    f.write(stamp.strip() + "\n" + "".join(rel + "\n" for rel in listed))
+                os.replace(heads + ".part", heads)
+        if listed:   # (said before the stand-ins are looked for, so the log does not end at the extraction's last line)
             print("%d damaged game file%s found while reading your game files: looking for stand-ins" %
-                  (len(known), "" if len(known) == 1 else "s"), flush=True)
-        done = stand_in(romfs, damaged=[os.path.normpath(os.path.join(romfs, rel)) for rel in known])
+                  (len(listed), "" if len(listed) == 1 else "s"), flush=True)
+        damaged = [os.path.normpath(os.path.join(romfs, rel)) for rel in listed]
+        if not pairs:   # (found while the .nup was extracted: no file opened again)
+            done = nup.stand_in_damaged(romfs, damaged=damaged)
+        else:
+            try:
+                done = nup.repair_texture_pairs(romfs, damaged=damaged, why=why)
+            except OSError as e:
+                fail("Replacing the damaged textures stopped (%s). Some of them may already be replaced; the next build "
+                     "checks them all again and completes or redoes them. Build again, or build without LONGSHOT_STAND_INS=pairs." %
+                     (e.strerror or e))
+    unresolved = sum(other is None for _, other in done)
     if not done:
         with contextlib.suppress(FileNotFoundError):   # (a whole dump unpacked over a damaged one)
             os.remove(note)
@@ -763,8 +791,13 @@ def stand_in_damaged_files(out, romfs):
                   "name, with different textures in those places." if pairs else
                   "Similar files are used where available, with different textures in those places.")]
         for path, other in done:
-            lines.append("  %s: %s" % (os.path.relpath(path, romfs),
-                                       "in its place " + os.path.basename(other) if other else "no replacement found; build cannot continue"))
+            if other is None:
+                said = "no replacement found%s; build cannot continue" % (" (%s)" % why[path] if path in why else "")
+            elif pairs and unresolved:
+                said = "its pair %s fits, but nothing was replaced: the build stops" % os.path.basename(other)
+            else:
+                said = "in its place " + os.path.basename(other)
+            lines.append("  %s: %s" % (os.path.relpath(path, romfs), said))
         shown = 1 + SHOWN_DAMAGED   # (the first line, then the files: the note keeps them all)
         for line in lines[:shown]:
             print(line, flush=True)
@@ -773,14 +806,16 @@ def stand_in_damaged_files(out, romfs):
         # (keep the list even when an unresolved file stops this build, before marking a successful check)
         with open(note, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
-        unresolved = sum(other is None for _, other in done)
+        if unresolved and pairs:
+            fail("The game dump has %d damaged file%s LONGSHOT_STAND_INS=pairs cannot repair (listed above, each with why), "
+                 "and no file was replaced. This mode covers exactly the two known damaged textures. Build without "
+                 "LONGSHOT_STAND_INS=pairs to put similar files in their place, or dump the game again and select the "
+                 "complete dump in Longshot Builder." % (unresolved, "" if unresolved == 1 else "s"))
         if unresolved:
             fail("The game dump still has %d damaged file%s with no replacement. The build stopped before compiling. "
                  "Dump the game again and select the complete dump in Longshot Builder. The affected files are listed above." %
                  (unresolved, "" if unresolved == 1 else "s"))
     write_stamp(checked, checked_stamp)
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(heads)
 
 
 def check_cache_paths(out, paths):
@@ -3124,8 +3159,9 @@ def main(a=None):
             shutil.rmtree(game, ignore_errors=True)
         else:
             shutil.rmtree(game, ignore_errors=True)
-            with contextlib.suppress(FileNotFoundError):   # (a new unpack is checked again)
-                os.remove(os.path.join(out, ".longshot_romfs_checked"))
+            for name in (".longshot_romfs_checked", DAMAGED_NOTE):   # (a new unpack is checked again; the old one's note goes)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(out, name))
             # Keep the last usable cache until the new package has been read and validated.
             staged_exefs = os.path.join(game, "exefs")
             overlap = overlap_package_read(a.jobs, st, out, work, kept, romfs)

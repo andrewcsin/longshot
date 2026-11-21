@@ -85,6 +85,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "third_party", "a64-ki
 mg_spec = importlib.util.spec_from_file_location("tested_make_game", os.path.join(HERE, "make_game.py"))
 make_game = importlib.util.module_from_spec(mg_spec)
 mg_spec.loader.exec_module(make_game)
+os.environ.pop("LONGSHOT_STAND_INS", None)   # (the default mode's check: a switch exported where this runs is not its)
 calls = []
 reported = []   # (whether each call was given a progress(done, total): the check says how far it is, #1764)
 sys.modules["nup"] = type(sys)("nup")

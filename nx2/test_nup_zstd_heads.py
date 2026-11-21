@@ -18,6 +18,7 @@ SOURCE = Path(__file__).resolve().parent / "make_game.py"
 spec = importlib.util.spec_from_file_location("make_game_heads_under_test", SOURCE)
 make_game = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_game)
+os.environ.pop("LONGSHOT_STAND_INS", None)   # (these are the default mode's: a switch exported where they run is not theirs)
 
 WHOLE = nup.ZSTD + b"authored whole member"
 DAMAGED = b"\x00\x00\x00\x00authored damaged member"
@@ -76,7 +77,8 @@ class Heads(unittest.TestCase):
                 make_game.stand_in_damaged_files(out, romfs)
             # (the damaged file now holds its stand-in: a whole one of the same kind)
             self.assertEqual(Path(romfs, "Model", "damaged.bntx.zs").read_bytes(), WHOLE)
-            self.assertFalse(os.path.exists(os.path.join(out, make_game.HEADS)))
+            # (the list stays, under this unpack's stamp: its damage record, for a later check of it in another mode)
+            self.assertEqual(Path(out, make_game.HEADS).read_text(encoding="utf-8"), stamp + "\nModel/damaged.bntx.zs\n")
             self.assertEqual(Path(out, ".longshot_romfs_checked").read_text(), "resolved-v2\n" + stamp + "\n")
             # (#2237: the list is kept in the game folder, where the build's output is not)
             note = Path(out, make_game.DAMAGED_NOTE)

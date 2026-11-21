@@ -13,11 +13,33 @@ import zlib
 import zstandard
 
 
+# (the damaged texture: its pair. Two of the 23.3 GB dump's three damaged textures; the third, in Ganon's stage, has no
+# known pair, so a build in this mode stops at it, saying so)
 PAIRS = {
     "CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm": "CmnTex_Map_Rock_FairyFountain_Floor_C_Nrm",
     "Rock_WaterTemple_Gate_M_01_Nrm": "Rock_WaterTemple_Gate_P_01_Nrm",
 }
 MAX_TEXTURE = 256 << 20
+ALLOCATION_OVERHEAD = 280   # (a texture's RESTBL size: its decoded BNTX and this much more, ProjectReLink's figure)
+
+# Block width, height and bytes of the BNTX texture formats (the format word's high byte) a normal map is stored in: the
+# least each mip level takes, whatever its tiling. Any other format is refused.
+BLOCKS = {0x0b: (1, 1, 4), 0x0c: (1, 1, 4),   # (R8G8B8A8, B8G8R8A8)
+          0x1a: (4, 4, 8), 0x1b: (4, 4, 16), 0x1c: (4, 4, 16), 0x1d: (4, 4, 8), 0x1e: (4, 4, 16), 0x1f: (4, 4, 16),
+          0x20: (4, 4, 16),   # (BC1 to BC7)
+          0x2d: (4, 4, 16), 0x2e: (5, 4, 16), 0x2f: (5, 5, 16), 0x30: (6, 5, 16), 0x31: (6, 6, 16), 0x32: (8, 5, 16),
+          0x33: (8, 6, 16), 0x34: (8, 8, 16), 0x35: (10, 5, 16), 0x36: (10, 6, 16), 0x37: (10, 8, 16),
+          0x38: (10, 10, 16), 0x39: (12, 10, 16), 0x3a: (12, 12, 16)}   # (ASTC 4x4 to 12x12)
+BRTI_SIZE = 0x78   # (the part of a BRTI read here)
+
+
+def frame_dictionary(raw, dictionary):
+    """The dictionary a frame is decoded with: the game's (zs.zsdic, its id checked) when the frame names one, else the one
+    given (a frame made without a dictionary decodes with or without it). A frame naming another dictionary is refused"""
+    wanted = zstandard.get_frame_parameters(raw).dict_id
+    if wanted and (dictionary is None or dictionary.dict_id() != wanted):
+        raise ValueError("the frame needs a zstd dictionary other than the game's zs.zsdic")
+    return dictionary
 
 
 def decode_frame(raw, limit, dictionary=None):
@@ -25,7 +47,7 @@ def decode_frame(raw, limit, dictionary=None):
     size = zstandard.frame_content_size(raw)
     if size not in (zstandard.CONTENTSIZE_UNKNOWN, zstandard.CONTENTSIZE_ERROR) and size > limit:
         raise ValueError("zstd content exceeds the resource limit")
-    return zstandard.ZstdDecompressor(dict_data=dictionary).decompress(
+    return zstandard.ZstdDecompressor(dict_data=frame_dictionary(raw, dictionary)).decompress(
         raw, max_output_size=limit, allow_extra_data=False)
 
 
@@ -40,8 +62,8 @@ def read_frame(path, limit, dictionary=None):
     return decode_frame(raw, limit, dictionary)
 
 
-def size_table(romfs, path_for):
-    """Validate the dictionary SARC and RESTBL before trusting any allocation size."""
+def game_dictionary(path_for):
+    """The game's zs.zsdic, out of the dictionary SARC, its header and nodes checked first."""
     pack = read_frame(path_for("Pack/ZsDic.pack.zs"), 64 << 20)
     if len(pack) < 0x28 or pack[:4] != b"SARC":
         raise ValueError("not a dictionary SARC")
@@ -69,7 +91,12 @@ def size_table(romfs, path_for):
             dictionaries.append(pack[data + start:data + end])
     if len(dictionaries) != 1:
         raise ValueError("missing or ambiguous zs.zsdic")
-    dictionary = zstandard.ZstdCompressionDict(dictionaries[0])
+    return zstandard.ZstdCompressionDict(dictionaries[0])
+
+
+def allocations(path_for, dictionary, names):
+    """The RESTBL allocation of each texture in names that has one ({name: size}), the whole table validated. Only those
+    entries are kept: a table can hold millions of entries"""
     folder = path_for("System/Resource")
     tables = [n for n in os.listdir(folder)
               if n.startswith("ResourceSizeTable.") and n.endswith(".rsizetable.zs")]
@@ -81,35 +108,51 @@ def size_table(romfs, path_for):
     version, name_size, hashed, named = struct.unpack_from("<IIII", table, 6)
     if version != 1 or not 0 < name_size <= 4096 or len(table) != 22 + 8 * hashed + (name_size + 4) * named:
         raise ValueError("invalid RESTBL bounds")
+    paths = {"Tex/%s.bntx" % name: name for name in names}
+    wanted = {zlib.crc32(path.encode()) & 0xffffffff: name for path, name in paths.items()}
     sizes = {}
     last = -1
-    for i in range(hashed):
-        crc, size = struct.unpack_from("<II", table, 22 + 8 * i)
+    for crc, size in struct.iter_unpack("<II", memoryview(table)[22:22 + 8 * hashed]):
         if crc <= last:
             raise ValueError("duplicate or unordered resource checksum")
-        sizes[crc] = size
         last = crc
-    named_sizes = {}
+        if crc in wanted:
+            sizes[wanted[crc]] = size
     last = b""
-    for i in range(named):
-        at = 22 + 8 * hashed + (name_size + 4) * i
+    for at in range(22 + 8 * hashed, len(table), name_size + 4):
         name = table[at:at + name_size]
         stop = name.find(b"\0")
         if stop <= 0 or name[:stop] <= last or any(name[stop:]):
             raise ValueError("invalid named resource entry")
         last = name[:stop]
-        named_sizes[last.decode("utf-8")] = struct.unpack_from("<I", table, at + name_size)[0]
-    return sizes, named_sizes
+        path = last.decode("utf-8")
+        if path in paths:   # (a named entry is the size of a path whose checksum another path shares)
+            sizes[paths[path]] = struct.unpack_from("<I", table, at + name_size)[0]
+    return sizes
 
 
-def allocation(table, name):
-    path = "Tex/%s.bntx" % name
-    hashed, named = table
-    return named[path] if path in named else hashed[zlib.crc32(path.encode()) & 0xffffffff]
+def disjoint(start, end, regions):
+    return all(end <= a or start >= b for a, b in regions)
 
 
-def texture_name(data):
-    """The single texture's length-prefixed BRTI name, using the game's BNTX layout."""
+def string_record(data, at, regions):
+    """The length-prefixed, NUL-terminated string whose text starts at at, as (text, end); it must not overlap regions"""
+    if not 0x42 <= at <= len(data) - 1:
+        raise ValueError("invalid texture name pointer")
+    length = struct.unpack_from("<H", data, at - 2)[0]
+    end = at + length
+    if not length or end >= len(data) or data[end] != 0:
+        raise ValueError("invalid texture name bounds")
+    if not disjoint(at - 2, end + 1, regions):
+        raise ValueError("texture name overlaps metadata or image data")
+    return data[at:end], end
+
+
+def layout(data):
+    """A single-texture BNTX in the game's layout, checked: (BRTI texture name, where its text starts, the container's
+    file name, where that starts). The format must be one in BLOCKS, each mip level must hold at least its blocks inside
+    the image data, the image data must not overlap the header, the BRTI or the mip table, and both names must be
+    bounded records outside all of them"""
     if (len(data) < 0x40 or data[:8] != b"BNTX\0\0\0\0" or
             struct.unpack_from("<I", data, 0x1c)[0] != len(data) or
             data[0x20:0x24] not in (b"Ounc", b"NX  ")):
@@ -118,81 +161,80 @@ def texture_name(data):
     if count != 1 or not 0x40 <= info <= len(data) - 8:
         raise ValueError("not a single-texture BNTX")
     brti = struct.unpack_from("<Q", data, info)[0]
-    if not 0x40 <= brti <= len(data) - 0x78 or data[brti:brti + 4] != b"BRTI":
+    if not 0x40 <= brti <= len(data) - BRTI_SIZE or data[brti:brti + 4] != b"BRTI":
         raise ValueError("invalid BRTI pointer")
     mip_count = struct.unpack_from("<H", data, brti + 0x16)[0]
-    dimensions = struct.unpack_from("<IIII", data, brti + 0x24)
+    form = struct.unpack_from("<I", data, brti + 0x1c)[0] >> 8
+    width, height, depth, layers = struct.unpack_from("<IIII", data, brti + 0x24)
     image_size = struct.unpack_from("<I", data, brti + 0x50)[0]
     mip_table = struct.unpack_from("<Q", data, brti + 0x70)[0]
-    if not mip_count or not all(dimensions) or not image_size or not 0x40 <= mip_table <= len(data) - 8 * mip_count:
+    if form not in BLOCKS:
+        raise ValueError("unsupported texture format")
+    if (not 0 < mip_count <= 32 or not all((width, height, depth, layers)) or not image_size or
+            not 0x40 <= mip_table <= len(data) - 8 * mip_count):
         raise ValueError("invalid texture payload metadata")
+    metadata = [(0, 0x40), (info, info + 8), (brti, brti + BRTI_SIZE), (mip_table, mip_table + 8 * mip_count)]
     mips = struct.unpack_from("<%dQ" % mip_count, data, mip_table)
-    if (not 0x40 <= mips[0] <= len(data) - image_size or
-            any(not mips[0] <= offset < mips[0] + image_size for offset in mips) or
-            any(a >= b for a, b in zip(mips, mips[1:]))):
+    image = mips[0]
+    if not 0x40 <= image <= len(data) - image_size or not disjoint(image, image + image_size, metadata):
         raise ValueError("texture payload is outside the BNTX")
-    name = struct.unpack_from("<Q", data, brti + 0x60)[0]
-    if not 0x40 <= name <= len(data) - 3:
-        raise ValueError("invalid texture name pointer")
-    length = struct.unpack_from("<H", data, name)[0]
-    end = name + 2 + length
-    if not length or end >= len(data) or data[end] != 0:
-        raise ValueError("invalid texture name bounds")
-    if not (end < brti or name >= brti + 0x78) or not (end < info or name >= info + 8):
-        raise ValueError("texture name overlaps metadata")
-    if not (end < mips[0] or name >= mips[0] + image_size):
-        raise ValueError("texture name overlaps image data")
-    return data[name + 2:end], name + 2, (info, brti)
+    block_width, block_height, block_bytes = BLOCKS[form]
+    total = 0
+    for level, offset in enumerate(mips):
+        need = (-(-max(1, width >> level) // block_width) * -(-max(1, height >> level) // block_height) *
+                max(1, depth >> level) * block_bytes)
+        total += need
+        stop = mips[level + 1] if level + 1 < mip_count else image + image_size
+        if not image <= offset or offset + need > stop:
+            raise ValueError("a mip level is outside the texture's image data")
+    if total * layers > image_size:
+        raise ValueError("the texture's image data is smaller than its mip levels")
+    regions = metadata + [(image, image + image_size)]
+    name_at = struct.unpack_from("<Q", data, brti + 0x60)[0] + 2   # (the BRTI points at the length, the header at the text)
+    name, name_end = string_record(data, name_at, regions)
+    file_at = struct.unpack_from("<I", data, 0x10)[0]
+    file_name, _ = string_record(data, file_at, regions + [(name_at - 2, name_end + 1)])
+    return name, name_at, file_name, file_at
 
 
 def rename_texture(data, good, bad):
-    """Change only complete, bounded name strings; never a substring of texture data."""
+    """The donor's two name records, its BRTI texture name and its file name (the name or the name and ".bntx"), changed
+    from good to bad; no other byte. Refused unless both records hold good and good occurs nowhere else"""
     good, bad = good.encode("ascii"), bad.encode("ascii")
-    name, at, (info, brti) = texture_name(data)
-    if len(good) != len(bad) or name != good or bad in data:
+    if len(good) != len(bad):
         raise ValueError("texture names do not match the replacement pair")
-    # BRTI's texture name and the container's filename are the only supported name records. Even an apparent
-    # length-prefixed match elsewhere (for example in pixel data) must not be silently mutated.
-    allowed = {at, struct.unpack_from("<I", data, 0x10)[0]}
-    spans = []
-    start = 0
-    while True:
-        start = data.find(good, start)
-        if start < 0:
-            break
-        if start < 0x42 or start not in allowed:
-            raise ValueError("name outside the string data")
-        length = struct.unpack_from("<H", data, start - 2)[0]
-        end = start + length
-        if (length not in (len(good), len(good) + 5) or end >= len(data) or data[end] != 0 or
-                data[start + len(good):end] not in (b"", b".bntx") or
-                not (end < brti or start - 2 >= brti + 0x78) or
-                not (end < info or start - 2 >= info + 8)):
-            raise ValueError("unbounded or ambiguous embedded texture name")
-        spans.append(start)
-        start += len(good)
-    if at not in spans:
-        raise ValueError("missing embedded texture name")
+    name, name_at, file_name, file_at = layout(data)
+    if name != good or file_name not in (good, good + b".bntx") or bad in data:
+        raise ValueError("texture names do not match the replacement pair")
+    found = []
+    start = data.find(good)
+    while start >= 0:
+        found.append(start)
+        start = data.find(good, start + 1)
+    if sorted(found) != sorted({name_at, file_at}):
+        raise ValueError("the texture's name is also outside its two name records")
     fixed = bytearray(data)
-    for start in spans:
+    for start in (name_at, file_at):
         fixed[start:start + len(good)] = bad
     fixed = bytes(fixed)
-    if len(fixed) != len(data) or texture_name(fixed)[0] != bad or good in fixed:
+    if layout(fixed) != (bad, name_at, bad + file_name[len(good):], file_at) or good in fixed:
         raise ValueError("texture name replacement failed")
     return fixed
 
 
-def replacement(romfs, bad, table, path_for):
+def replacement(bad, sizes, dictionary, path_for):
+    """The damaged texture bad made from its pair: (the compressed file, the pair's decoded size, the allocation both have)"""
     good = PAIRS[bad]
-    size = allocation(table, bad)
-    if size != allocation(table, good) or not 280 < size <= MAX_TEXTURE + 280:
-        raise ValueError("replacement resource allocations differ")
-    donor = path_for("Tex/%s.bntx.zs" % good)
-    data = read_frame(donor, size - 280)
-    if len(data) + 280 != size:
-        raise ValueError("texture payload does not fit its resource allocation")
+    size = sizes.get(bad)
+    if size is None or sizes.get(good) is None:
+        raise ValueError("the pair has no resource size table entry")
+    if size != sizes[good] or not ALLOCATION_OVERHEAD < size <= MAX_TEXTURE + ALLOCATION_OVERHEAD:
+        raise ValueError("the pair's resource allocations differ")
+    data = read_frame(path_for("Tex/%s.bntx.zs" % good), size - ALLOCATION_OVERHEAD, dictionary)
+    if len(data) + ALLOCATION_OVERHEAD != size:
+        raise ValueError("the pair's texture does not fill its resource allocation")
     fixed = rename_texture(data, good, bad)
     compressed = zstandard.ZstdCompressor(level=19, write_content_size=True, write_checksum=False).compress(fixed)
     if decode_frame(compressed, len(fixed)) != fixed:
         raise ValueError("replacement compression failed")
-    return donor, compressed
+    return compressed, len(data), size

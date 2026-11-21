@@ -28,6 +28,7 @@ import shutil
 import stat
 import struct
 import sys
+import tempfile
 from time import monotonic
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:   # (python -I leaves the script folder off)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -823,64 +824,114 @@ def stand_in_damaged(romfs, progress=None, damaged=None):
     return done
 
 
-def repair_texture_pairs(romfs, progress=None, damaged=None, previous=()):
+def repair_texture_pairs(romfs, progress=None, damaged=None, why=None):
     """stand_in_damaged's other mode (LONGSHOT_STAND_INS=pairs, make_game.py): only the two texture pairs known to be damaged
     in incomplete dumps are repaired, each from its pair's own file (nx2/texture_repair.py: the pair's sizes checked in the
-    game's resource size table, the texture's embedded names changed to the damaged one's); any other damaged file stays
-    unresolved (None), so the build stops rather than load a similar file. Same arguments and answer as stand_in_damaged.
+    game's resource size table, its layout and both its name records checked, the names changed to the damaged one's); any
+    other damaged file stays unresolved (None), so the build stops rather than load a similar file. Same arguments and
+    answer as stand_in_damaged, but all or nothing: every replacement is made and checked in memory first, and when any
+    file stays unresolved none is written (a pair that would have been used is still named in the answer). why, a dict
+    when given, gets a short reason for each unresolved path.
 
-    Only the builder's extracted romfs may be passed here. previous is the old damage note's paths: a similar file copied in
-    by stand_in_damaged already starts as zstd but still carries the donor's embedded name. The two known names are probed
-    too, so this does not depend on an old note surviving. Correctly named originals are never replaced. More than
-    MOST_STAND_INS damaged: none is repaired (each is None) and nothing is opened or written."""
+    Only the builder's extracted romfs may be passed here. damaged is the unpack's own verdict, with any paths an earlier
+    check put a similar file in (make_game.py's record): each is replaced whatever its bytes now (a similar file starts as
+    zstd); a replacement equal to the file there is not written again. The two known names are also probed, with the game's
+    dictionary: one that decodes to a valid texture under another texture's name (an earlier similar file whose note is
+    gone) is replaced; one that cannot be read or decoded is no evidence and stays as it is. More than MOST_STAND_INS
+    damaged: none is repaired (each is None) and nothing is opened or written."""
     import texture_repair
     import zstandard
     if damaged is None:
         damaged = damaged_game_files(romfs, progress)
     if len(damaged) > MOST_STAND_INS:
         return [(path, None) for path in damaged]
+    started = monotonic()
+    why = {} if why is None else why
     root = os.path.abspath(romfs)
-
-    def path_for(rel):
-        return extraction_path(os.path.dirname(root), os.path.basename(root), rel)
-    candidates = list(dict.fromkeys([*damaged, *previous]))
-    for name in texture_repair.PAIRS:
-        path = os.path.normpath(os.path.join(romfs, "Tex", name + ".bntx.zs"))
-        if os.path.isfile(path_for("Tex/" + name + ".bntx.zs")) and path not in candidates:
-            candidates.append(path)
-    excluded = {os.path.normcase(os.path.relpath(path, romfs)) for path in candidates}
     errors = (OSError, ValueError, KeyError, struct.error, UnicodeError, zstandard.ZstdError)
-    table = None
-    table_read = False
+
+    def path_for(rel):   # (no links, reparse points or paths outside this extracted tree)
+        return extraction_path(os.path.dirname(root), os.path.basename(root), rel)
+
+    def given(rel):   # (a path as the answer gives it: under romfs as passed)
+        return os.path.normpath(os.path.join(romfs, *rel.split("/")))
+    read = {}   # (the game's dictionary and the pairs' allocations, or the error reading each: read once)
+
+    def once(key, make):
+        if key not in read:
+            try:
+                read[key] = make()
+            except errors as e:
+                read[key] = e
+        if isinstance(read[key], BaseException):
+            raise read[key]
+        return read[key]
+
+    def dictionary():
+        return once("dictionary", lambda: texture_repair.game_dictionary(path_for))
+
+    def sizes():
+        return once("sizes", lambda: texture_repair.allocations(
+            path_for, dictionary(), [name for pair in texture_repair.PAIRS.items() for name in pair]))
+    candidates = list(dict.fromkeys(damaged))
+    for name in texture_repair.PAIRS:
+        rel = "Tex/" + name + ".bntx.zs"
+        if given(rel) in candidates or not os.path.isfile(path_for(rel)):
+            continue
+        try:
+            data = texture_repair.read_frame(path_for(rel), texture_repair.MAX_TEXTURE, dictionary())
+            if texture_repair.layout(data)[0] != name.encode("utf-8"):
+                candidates.append(given(rel))   # (a whole texture under another's name: an earlier check's similar file)
+        except errors:
+            pass
+    listed = {os.path.normcase(path) for path in candidates}
     done = []
+    staged = []   # ((the target, the replacement) of each resolved path)
     for path in candidates:
         rel = os.path.relpath(path, romfs).replace(os.sep, "/")
-        target = path_for(rel)   # (no links, reparse points or paths outside this extracted tree, its .part included)
-        name = os.path.basename(path).removesuffix(".bntx.zs")
-        if rel.endswith(".bntx.zs"):
-            try:
-                data = texture_repair.read_frame(target, texture_repair.MAX_TEXTURE)
-                if texture_repair.texture_name(data)[0] == name.encode("utf-8"):
-                    continue   # (whole and its own: an original, or a repair done before while another file stays unresolved)
-            except errors:
-                pass
+        name = rel.rpartition("/")[2].removesuffix(".bntx.zs")
         other = None
-        if rel == "Tex/" + name + ".bntx.zs" and name in texture_repair.PAIRS:
-            if os.path.normcase(os.path.join("Tex", texture_repair.PAIRS[name] + ".bntx.zs")) not in excluded:
-                try:
-                    if not table_read:
-                        table_read = True
-                        table = texture_repair.size_table(romfs, path_for)
-                    if table is not None:
-                        other, data = texture_repair.replacement(romfs, name, table, path_for)
-                except errors:
-                    other = None
-                if other:
-                    with open(target + ".part", "wb") as f:
-                        f.write(data)
-                    os.replace(target + ".part", target)
-                    other = os.path.normpath(os.path.join(romfs, os.path.relpath(other, long_path(root))))
+        if rel != "Tex/" + name + ".bntx.zs" or name not in texture_repair.PAIRS:
+            why[path] = ("no known pair: this mode repairs only the two known textures; build without "
+                         "LONGSHOT_STAND_INS=pairs for a similar file in its place")
+        elif os.path.normcase(given("Tex/" + texture_repair.PAIRS[name] + ".bntx.zs")) in listed:
+            why[path] = "its pair is damaged too"
+        else:
+            pair = "Tex/" + texture_repair.PAIRS[name] + ".bntx.zs"
+            begun = monotonic()
+            try:
+                data, size, allocation = texture_repair.replacement(name, sizes(), dictionary(), path_for)
+                staged.append((path_for(rel), data))
+                other = given(pair)
+                print("  %s: its pair %s fits: %d bytes decoded, allocation %d (%.2f s)" %
+                      (rel, pair, size, allocation, monotonic() - begun), flush=True)
+            except OSError as e:
+                why[path] = "its pair %s could not be read (%s)" % (pair, e.strerror or e)
+            except errors as e:
+                why[path] = "its pair %s does not fit: %s" % (pair, e)
         done.append((path, other))
+    if any(other is None for _, other in done):
+        return done   # (nothing written: the build stops, and the game folder keeps the files it had)
+    for target, data in staged:
+        with open(target, "rb") as f:
+            if f.read(len(data) + 1) == data:
+                continue   # (an earlier repair: the same bytes)
+        # (a staged file of its own beside the target, then a rename: never written through a hard link, and never shared
+        # with another builder; gone again if the write or the rename fails)
+        fd, temporary = tempfile.mkstemp(prefix="." + os.path.basename(target) + ".", suffix=".part",
+                                         dir=os.path.dirname(target))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(temporary, target)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(temporary)
+            raise
+    if done:
+        print("  %d damaged texture%s checked against %d pair%s in %.2f s" % (
+            len(done), "" if len(done) == 1 else "s", len(staged), "" if len(staged) == 1 else "s",
+            monotonic() - started), flush=True)
     return done
 
 

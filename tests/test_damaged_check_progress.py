@@ -72,9 +72,10 @@ class DamagedFilesProgressTests(unittest.TestCase):
         body = source[source.index("def stand_in_damaged_files("):]
         body = body[:body.index("\ndef ")]
         self.assertIn("checking your game files for damaged textures", body)
-        # (the scan reports its progress in either mode: nup.stand_in_damaged unless LONGSHOT_STAND_INS=pairs)
-        self.assertIn('done = stand_in(romfs, file_progress("checked"))', body)
-        self.assertIn("if pairs else nup.stand_in_damaged", body)
+        # (the scan reports its progress in either mode: nup.stand_in_damaged's own, or, with LONGSHOT_STAND_INS=pairs, the
+        # scan made before the damage record is written)
+        self.assertIn('done = nup.stand_in_damaged(romfs, file_progress("checked"))', body)
+        self.assertIn('nup.damaged_game_files(romfs, file_progress("checked"))', body)
 
 
 if __name__ == "__main__":

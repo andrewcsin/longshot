@@ -4,8 +4,8 @@ Two ways to give actors a behaviour of your own:
 
 - a **scripted component** (`longshot/behaviour`): TypeScript callbacks for each actor of a type, with a state of its
   own, fed by the actors' events and the frame's snapshot, and writing through [`actors.write`](actors.md#writes);
-- a **behaviour tree** of your own (`content.tree`): a copy of one of the game's trees with its values and links changed,
-  for one of your [new actors](content.md#components).
+- a **behaviour tree** of your own (`content.tree`): a copy of one of the game's trees with its values and links changed
+  and [new nodes](#new-nodes) added, for one of your [new actors](content.md#components).
 
 For contributors, how both are built and what is known of the game's side: [actor-components.md](../dev/reference/actor-components.md)
 and [behaviour-trees.md](../dev/reference/behaviour-trees.md). The examples: [custom-enemy](../../modapi/examples/custom-enemy)
@@ -113,10 +113,61 @@ actor({ id: "Brave", from: "Enemy_Octorok", components: { BSA: { ActionSlotMainA
 - **What a change can do**: a value (int, bool, float, string, `[x, y, z]`) where the tree has a constant; a link to
   another node. **Refused** (and the actor not added; the log says why): a parameter bound to the blackboard or an
   expression, an input another node feeds, a link past the node's children, a value of another type.
-- **What it cannot**: add nodes, links or parameters, rewire data, or make new kinds of nodes: a tree is the game's own
-  nodes, each a class of the game's code. A tree node cannot call a mod's script either: the game has no node that calls
+- **`root`**: `{ op: "root", command: 0, to: <node> }` makes a command (its index or name) start at another node.
+- **What it cannot**: rewire data (an input fed by another node, a blackboard binding), or make new kinds of nodes: a
+  tree is the game's own nodes, each a class of the game's code; [new ones](#new-nodes) are of those classes. A tree
+  node cannot call a mod's script either: the game has no node that calls
   something by name ([what would be needed](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)),
   so the two ways meet in the actor (a component's writes, a tree's values), not in the tree.
 
 At most 256 changes a tree. The fake game makes the tree's files (`game.content.outputs["trees/<name>.json"]`) but has
 no tree to apply them to: the game applies them on the player's PC.
+
+### New nodes
+
+`add` puts nodes in the copy, after the tree's own (no node of it moves, so every index you read stays right). A node
+runs only when something leads to it: a `link` or `root` change, or another new node's child.
+
+```ts
+const brave = tree({
+  id: "BraveAction",
+  from: "AI/Enemy_Octorok.action.root.ainb",
+  add: [
+    { id: "Start", kind: "sequence", children: ["Hop", { command: 0 }] },        // the hop, then what command 0 ran
+    { id: "Hop", class: "OneShotPhysicsRigidBodySetVelocityMps", inputs: { LinearVelocity: [0, 3, 0] } },
+    { id: "Pick", kind: "selector.bool", inputs: { Input: true }, children: { true: "Hop", false: 2 } },
+  ],
+  patch: [{ op: "root", command: 0, to: "Start" }, { op: "link", node: 0, link: 1, to: "Pick" }],
+});
+```
+
+- **A node** is a built-in (`kind`): `sequence` and `simultaneous` (`children: [...]`), `selector.bool` (`children:
+  { true, false }`), `selector.int` (`cases: [{ is: 2, child }]`, `default`), `selector.random` (`children`, `weights`);
+  or a class of the game's code (`class`) that the game's own trees use in that tree's category, so the game has it
+  there: a `OneShot`, or an `Execute` tagged `Generic` or `Blackboard`. Queries, event and flowchart nodes, nodes with
+  pointer inputs or attachments, and module calls are refused (a query needs data links: [not yet](#what-new-nodes-cannot-do)).
+- **Its children**: an existing node (its index, or its name), another new node (its `id`), or `{ command: n }`: the node
+  that command started at in the tree you copied. `patch` can name new nodes by their `id` too.
+- **`params` and `inputs`** by name, each its class's and of its type. One you leave out is written with its class's
+  default (its NodeDefinition's, else the value the game's own trees give it most). An input whose class has none
+  must be given.
+- **Checked against your own game** when the game makes the actor's pack: the content stage reads the game's node
+  classes (its `NodeDefinition` files and every tree of your RomFS, once, into `modcache/ainb-schema.txt`, only when a
+  mod adds nodes), and the new tree is read back and compared with the copy: every node you did not name the same, no
+  cycle, every new node reached from a command. **Refused** (the actor is not added; the log says why, naming
+  `add[1] (Hop)` or `patch[0]` and the valid alternatives: the classes near a misspelt name, a class's parameters): a
+  class the category's trees do not use or of a refused kind, an unknown or mistyped parameter or input, a node nothing
+  reaches, a cycle, a tree with a child-replacement table.
+- **In the fake game**: `longshot-mod types --game <your dump>` writes `longshot-ainb-schema.txt` beside mod.json (your
+  game's, so never commit or ship it: `.gitignore` it), and the fake game checks `add` against it as the game does
+  (`game.content.problems`). Without it, it checks the shape only.
+
+#### What new nodes cannot do
+
+- Take data from another node or the blackboard (an input `{ from }` or `{ blackboard }`), or be a query under a
+  selector: the game's data links follow rules not yet read from every tree ([where that stands](../dev/reference/behaviour-trees.md#adding-nodes)).
+- Be a float or string selector, have attachments, or call a module of the mod's own.
+
+> **Not yet played.** No game run has loaded a tree with new nodes: whether the game makes each class's node, runs a new
+> sequence in order and keeps it over a map change is what the first run confirms
+> ([the list](../dev/reference/behaviour-trees.md#what-a-game-run-has-to-confirm)).

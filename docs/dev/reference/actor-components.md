@@ -69,7 +69,9 @@ save in a map with Octoroks, the log open:
    `place()` of it, or a placement's `Gyaml` swapped with a typed patch, would do too) appears, takes three times an
    Octorok's hits, and drops three blue rupees (the drop table's item: whether `DropCreateCount` is the count).
 3. Its tree: the copy under a new file name in `Work/AI/Root/` is found (it behaves; a tree not found would leave it
-   still or crash): this decides the "file name alone" row above.
+   still or crash): this decides the "file name alone" row above. Its two new nodes (a sequence its first command
+   starts at, a OneShot hop before the Octorok's own behaviour): it hops, then behaves as an Octorok, and stays over a
+   map change ([behaviour-trees.md](behaviour-trees.md#what-a-game-run-has-to-confirm)).
 4. `remove` of a component the actor's code uses: a copy with `remove: ["ShooterRef"]` (no tree node names it, if so)
    spawns and does not crash, or crashes: this decides whether removals need more refusals than the trees' nodes.
 5. `add: [{ ref: "LiftableRef", from: "Obj_Pot_A_01" }]` on a copy of an actor without one: it can be lifted.

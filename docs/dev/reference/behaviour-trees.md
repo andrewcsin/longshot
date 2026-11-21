@@ -40,11 +40,87 @@ Little-endian; every structural rule below held on every file (high), unless it 
   a scratch check: nothing of it kept).
 - **Refuses** what a value cannot change: a parameter bound to the blackboard or an expression (its source is used),
   an input fed by a node, a pointer, a link past the node's children, a value of another type, a node or name not there.
-- **Does not** add nodes, links or parameters, rewire data links or change expressions: those move the file's layout.
-  The re-layout writer exists (the scratch reader's), so this is possible later; no new kinds of nodes ever (a node is a
-  class of the game's code).
+- **Re-lays out a whole file** (`host/mod_ainb_model.c`): read strictly into its sections (every byte belongs to one
+  part, every section where the order above puts it, the counts the header gives the ones the file has) and written back
+  with every absolute offset computed (the header's, the bodies' and their link entries', the immediate and io tables',
+  the attachments' bodies', the resident pointers). On this PC all **11,707 of 11,707** AINB files of the RomFS (every
+  copy, loose and in the packs) come back byte-identical (`tests/test_mod_ainb.py --romfs DIR`, local only: it reads
+  the files where they are and keeps nothing; game-free: two made-up files, one with every section).
+- **Adds nodes** (`host/mod_ainb_add.c`): [below](#adding-nodes).
+- **Does not** rewire data links, add parameters to existing nodes or change expressions; no new kinds of nodes ever (a
+  node is a class of the game's code).
 - **A content stage's tree** (`mod_ainb_tree`): a member of the copied actor's pack, its file name set to the tree's
-  (`<word>_<id>.<kind>`), the changes made, put in the new pack as `AI/<word>_<id>.<kind>.ainb`.
+  (`<word>_<id>.<kind>`), its new nodes added, the changes made, put in the new pack as `AI/<word>_<id>.<kind>.ainb`.
+
+## Adding nodes
+
+`content.tree`'s `add` ([for authors](../../modding/behaviour.md#new-nodes)). The nodes go after the tree's own, so no
+index of the tree moves and nothing that names a node (links, inputs, multi-inputs, preconditions, entry strings,
+commands) changes; the file goes through the model above, then the tree's changes are made in place over it.
+
+**The schema** (`host/mod_ainb_add.h` has its lines). Made the first time a mod's tree adds nodes, at the content stage
+(`host/modapi/content.c`), into `modcache/ainb-schema.txt`, keyed by the path, size and last write of every pack, loose
+tree and NodeDefinition file of the RomFS; with no such mod nothing is read (gate 5). From two sources of the player's
+own game:
+
+- each category's NodeDefinition file (`AI/`, `Logic/`, `Sequence/NodeDefinition/Node.Product.<n>.aidefn.byml.zs`): a
+  class's inputs (name, type, default) and tags. Its input names equal the trees' for every class the trees use;
+- every tree of the RomFS: a class's immediate parameters, inputs and outputs by name and type (each class the trees
+  use has one shape in all of them), its flags, its child slots, and the values its uses have. A parameter's default is
+  the value its unbound uses have most; an input's is its NodeDefinition's when that is of the input's type, else the
+  value its unconnected uses at their default (flag `0x01000000`) have most, else none: the mod must give it.
+
+A class a new node may be: the built-ins sequence (2), simultaneous (3) and the bool (7), int (1) and random (6)
+selectors; and a class of the game's code its category's trees use (the engine finds a class by murmur3 of its name and
+a salt per category, and an unknown one makes a NULL node: so only names the category's trees already use), with one
+shape, no attachments, flags 0, no pointer parameter or input, its NodeDefinition the trees' inputs, tagged `OneShot`,
+or `Execute` with `Generic` or `Blackboard`, and none of the `Event...` tags, `Flowchart`, `Debug` or `Query`. On this
+PC: 1,175 classes allowed over the three categories (911 of AI with every input defaulted), 6,914 refused with why.
+`longshot-mod types --game` makes the same file of the same files (`modapi/packages/mod-tools/lib/ainb.js`): byte for
+byte on this PC (`--romfs`).
+
+**A new node** as the format writes one: its record (type, its index, no attachments, flags 0, its name and its
+murmur3, its first attachment the index's count, no preconditions, a GUID of its own), its body (every parameter of its
+class, in the class's order: the mod's value or the default; inputs unconnected, flags `0x00800000` with a value given,
+`0x01800000` at the default; outputs unlinked), its children as link group 2 by its kind: 8 bytes (node, name) for a
+sequence, a simultaneous and a class's named slots, `True` then `False` for a bool selector, 16 (node, "", 0, s32 case)
+for an int selector's cases with its default last as (node, "", 0, 0), 16 (node, "", 0, float weight) for a random one.
+
+**The checks**, so nothing reaches the game that fails one: per node, against the schema (the class, each parameter's
+name and type, every parameter written, an input with no default given, the children by the kind's rules); then the
+tree made is read again with the strict reader (counts exact, every link, input source and command root a node of it,
+no cycle through child links, every new node reached from a command), and every node the mod did not name is compared
+with the copy's byte for byte, as is every section that holds no node (`mod_ainb_add_check`). A tree with a
+child-replacement table is refused (115 distinct files: its override node count is not traced). The pack's cache key
+holds the schema's bytes. On this PC, a sequence wrapping command 0's root, with a node of an allowed class before it
+(the next class each tree), was added to every tree of the packs: **8,728 of 8,728** with a command and no replacement
+table made and passed the checks (256 copies have a replacement table, 781 no command). Game-free: a made-up game's
+schema (its exact lines) and a made-up tree given six nodes, read back byte by byte, and every refusal.
+
+### Data links: the next step
+
+A new node's input fed by another node (`{ from, output }`), bound to the blackboard, or a query as a selector's
+condition needs the file's data links and preconditions written as the game writes them. The rule read so far (on the
+consumer: bool and float inputs as link type 0, string 4, int 5; on the producer: vec3 and pointer outputs as type 0)
+gives each connection of the 5,036 distinct files its links exactly for **76.9%** (81,062 of 105,350): float 100%,
+string 99.8%, bool 87.9%, vec3 59.0%, pointer 51.1%, int 39.8% (some connections have no link at all, some ints are
+on the producer or on both); by node, 92.8% of nodes (195,258 of 210,381). Preconditions match for about 98% of nodes.
+Not 100%, so not built: the next step is to find the rest of the rule (likely the producer's class or flags), until it
+derives every file's links and preconditions exactly.
+
+### What a game run has to confirm
+
+Nothing of this has run in the game. `tests/game-features/trees` (UNCONFIRMED) spawns an Octorok copy whose first command
+starts at a new sequence of a OneShot hop and the command's old root; it confirms:
+
+1. The content stage makes the schema and the pack (the log's "the game's tree schema made", no "is not added").
+2. The new nodes are made: the class is found in its category (not a NULL node), and the copy spawns and stays.
+3. They run in order: the sequence runs the hop, then the Octorok's own behaviour (it rose, it still fights); a
+   selector picks the child its input says.
+4. Their parameters and input values are the ones written.
+5. No crash on load, on a dev-mode reload of the mod, or on a map change and back with the actor in the map (the node
+   and query arrays sized by the new counts, not clamped to slot 0).
+6. The tree's other nodes behave as before, and the file hash at +0x70 (kept from the copied tree) does not matter.
 
 ## Calling a mod's code from a tree
 

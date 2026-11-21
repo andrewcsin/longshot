@@ -116,7 +116,7 @@ change is its parameters, its table rows and its model:
 - **`model`**: a model of yours (below), in place of the copied one.
 
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
-or a changed copy of its [behaviour tree](behaviour.md#trees).
+or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
 
 ## Components
 
@@ -174,7 +174,9 @@ reads the actor components of **your own copy of the game** and writes `longshot
 game checks your content module's components against them too (`game.content.problems`). They are made of the game's
 files: **never commit or ship them** (the examples' `.gitignore` lists them, and `longshot-mod pack` leaves them out).
 Each mod author makes their own, from their own game, and again after a game update. It needs Node 22.15 or later, or
-the `zstd` command.
+the `zstd` command. It writes `longshot-ainb-schema.txt` too: the node classes of your game's behaviour trees, which
+the fake game checks a tree's [new nodes](behaviour.md#new-nodes) against (the same file the game makes in
+`modcache/`; never commit or ship it either).
 
 ## Items
 
@@ -406,8 +408,8 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 ## What is not yet
 
 - A slot in the pause menu for a new item, and new item icons in it.
-- New kinds of behaviour tree nodes: a [tree](behaviour.md#trees) is made of the game's own nodes, and a tree node
-  cannot call a mod's script ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
+- New kinds of behaviour tree nodes: a [tree](behaviour.md#trees) is made of the game's own nodes (its [new
+  nodes](behaviour.md#new-nodes) too: each a class of the game's code), and a tree node cannot call a mod's script ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
 - The game's control tags in texts.
 - Flags the game saves (`save.flags`): a new item the game would remember by a flag of its own (`IsGet.<actor>`), a chest

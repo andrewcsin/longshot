@@ -26,7 +26,8 @@
    the bone-box path, every float operation of the call within the lift's FPX1 keep rule (then Arm raises no flag but
    IXC, already set), and no read overlapping the output box or the routine's frame. It writes the six words at x1 once
    (the game writes them after every mesh: nothing reads them in between, as no read overlaps them) and marks their
-   page (HOS_WRITTEN). The routine leaves NZCV as its last CMP (equal) when the model has a mesh; the host does the same.
+   page as the lifted stores do (A64_MARK, the watch bitmap tested). The routine leaves NZCV as its last CMP (equal)
+   when the model has a mesh; the host does the same.
    x0 is left as the routine leaves it (the last mesh's shape, or its frame address SP - 0x180 after a box): of the 46
    sites that call a slot 0x2f0, the 13 that read a scratch register after the call use it as a return value (a bool or
    an int) and pass no output box, so they call other classes' slot 0x2f0 (inferred: the routine returns nothing). The

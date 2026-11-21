@@ -13,7 +13,11 @@ the game folder (`bin\longshot.exe` in a folder that has a `bin`). `longshot mod
 |---|---|---|
 | `where [--json]`, `doctor` | Where the game, its mods, saves, logs, SDK, Dev profile and the running game are; what is missing | the game |
 | `new <name>` | A new mod in the game's `mods/<owner>/<name>/` | the game |
-| `run`, `attach`, `status`, `reload`, `log`, `stop` | The game in its Dev profile with the control bridge, and its mods while it runs | the game |
+| `run`, `attach`, `status`, `reload`, [`restart`](#restart), `log`, `stop` | The game in its Dev profile with the control bridge, and its mods while it runs | the game |
+| [`eval`](#eval) | Code run in a running mod's own runtime, its value printed | the game, run with `run --eval` |
+| `test --live` | The mod's tests in the running game, which goes on running ([testing](testing.md#in-the-running-game-test---live)) | the game, run with `run` |
+| [`shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`](#seeing-and-driving-the-game) | A screenshot, presses, a wait, any request of the control bridge | the game, run with `run` |
+| [`allow`](#allow) | A mod on in the Dev profile's list with its safe permissions, for a person at a terminal | the game, closed |
 | `check` | mod.json, the modules compiled with the game's compiler and linked as the game links them, the mod's images and glTF files, and the types | the game; `tsc` 7 for the types (optional) |
 | `lint`, `pack` | [lint](#lint): what the game, the launcher and the portal would say; [pack](scripting.md#the-dev-loop): the `.lsmod` | the game |
 | [`dev`](#dev) | Each change checked, and the running game asked to reload it; its log lines | the game |
@@ -24,7 +28,7 @@ the game folder (`bin\longshot.exe` in a folder that has a `bin`). `longshot mod
 | [`sites port`](#sites-port) | An unsafe mod's hook sites found in another build | **Node**, a checkout's Python |
 
 The three Node ones say so when the game is asked for them, and where to get Node: they run with `longshot-mod`, the
-same tools from a Longshot checkout ([below](#from-a-checkout-longshot-mod-on-node)).
+npm package's wrapper of the same tools, from a Longshot checkout ([below](#from-a-checkout-longshot-mod-on-node)).
 
 **`tsc`** (TypeScript 7) is the type checker only, and optional: `check` and `dev` take the mod's own (its
 `node_modules/typescript`: `npm i -D typescript@7.0.2` in the mod's folder), else `LONGSHOT_TSC`, else a `tsc` on the
@@ -42,16 +46,22 @@ compiler (...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
 - `new <name> [--owner NAME] [--title TEXT]`: a mod in `mods/<owner>/<name>/` (owner `local` unless given): `mod.json`,
   `src/main.ts`, a test, `tsconfig.json` with the SDK's types copied into `.longshot/types/`, `.longshot-mod.json`
   naming the game, `.gitignore`, a README, and `AGENTS.md` (with `CLAUDE.md`) for [a coding agent](agents.md).
-- `run [--no-seed] [--wait SECONDS]`: the game in its Dev profile: its own list and trust file (`dev/mods.json`,
-  `dev/mods-trust.json`), its own user folder (`dev/user/`, seeded once with a copy of the player's newest save and
-  settings), dev mode (`--mod-dev`), `HOS_SANDBOX=1`, the control bridge on a private socket, and the switches of the
-  launcher's start from the game folder's `launch.json`. It waits until the game answers.
+- `run [--no-seed] [--eval] [--wait SECONDS]`: the game in its Dev profile: its own list and trust file
+  (`dev/mods.json`, `dev/mods-trust.json`), its own user folder (`dev/user/`, seeded once with a copy of the player's
+  newest save and settings), dev mode (`--mod-dev`), `HOS_SANDBOX=1`, the control bridge on a private socket, and the
+  switches of the launcher's start from the game folder's `launch.json` (never a `HOS_CONTROL` one: `run` sets those
+  itself). `--eval` sets `HOS_CONTROL_EVAL=1` too, which [`eval`](#eval) needs. It waits until the game answers.
 - `attach`, `status [--json]`: the game `run` started, its mods' state and faults, a question that waits for the player.
-- `reload [id]`, `log [id] [--follow] [--lines N]`, `stop`: a folder mod loaded again, its last lines and then the new
-  ones, the game closed. `id` defaults to the `mod.json` of the folder here.
+- `reload [id]`, [`restart [id] [--manifest]`](#restart), `log [id] [--follow] [--lines N]`, `stop`: a folder mod loaded
+  again, started again from its entry, its last lines and then the new ones, the game closed. `id` defaults to the
+  `mod.json` of the folder here (or of `--mod DIR`).
+- [`eval <code> | -f FILE`](#eval): code run in a running mod's own runtime, behind five gates.
+- [`shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`](#seeing-and-driving-the-game): the control bridge's
+  own commands.
+- [`allow <id>`](#allow): for a person at a terminal, with the game closed.
 - `check`, `lint`, `pack [--out FILE]`, `types [--game DIR]`, `dev`, `test --game [DIR] [--save NAME] [--window]`,
-  `add`, `publish [--dry-run]`, `anim`, `skeleton --model NAME [--game DIR]`: below; each takes the mod's folder
-  (default: here). `skeleton`'s and `test`'s game is this one unless given.
+  `test --live [--filter TEXT] [--timeout S]`, `add`, `publish [--dry-run]`, `anim`, `skeleton --model NAME [--game
+  DIR]`: below; each takes the mod's folder (default: here). `skeleton`'s and `test`'s game is this one unless given.
 
 `longshot --version [--json]` and `longshot --help` answer too, before anything of the game starts. What `longshot mod`
 runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/modtool.md).
@@ -105,14 +115,93 @@ differ, each through a dot file renamed over the old one, so the game never read
 
 What to know:
 
-- **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports, dependencies or
-  other fields a start reads change, `dev` says that the change takes a restart of the game (`longshot mod stop`, then
-  `run`); a reload runs the new code with the old manifest.
+- **`mod.json` is read at the game's start only.** When a field a start reads changes (`id`, `entry`, `runtime`,
+  `permissions`, `optionalPermissions`, `settings`, `net`, `exports`, `dependencies`, `claims`, `multiplayer`,
+  `requires`, `api`) and the mod checks, `dev` asks the game to start again rather than reload (the bridge's
+  `mod_restart` with `manifest`, as [`restart --manifest`](#restart)): the game starts with the command and environment
+  it was started with, and `dev` attaches to it once it answers. Nothing is to be done by hand.
 - **A mod new to the game** is found while the game runs (or at its next start), and is off until you turn it on in the
   Mods tab and grant what it asks for, like any mod found for the first time
   ([Changes while you play](../user/using-mods.md#changes-while-you-play)).
 - The game also reloads a folder mod by itself when its files change ([hot reload](dev.md)); `dev`'s reload comes
   only after the checks pass.
+
+## restart
+
+```sh
+longshot mod restart              # the mod of the folder here
+longshot mod restart --manifest   # the game itself, to read mod.json again
+```
+
+Starts a folder mod again from its entry, in a new runtime (the bridge's `mod_restart`). A reload keeps the values the
+mod gave `dev.keep`; a restart does not, so the mod starts as it does at the game's start. A running mod is stopped and
+started as the Mods tab's switch off and on does it (`lifecycle.stopping` first), which needs a mod whose switch takes
+effect at once: one with files the start serves or a texture pack, or one a mod that has them needs, is refused
+(restart the game). A stopped or failed one starts as its page's Start again does. It answers once the mod runs, or once
+it waits for the player's answer to its permissions in the game. A package and a system mod are refused.
+
+`--manifest` starts the game itself again instead, with the command and environment it was started with, as the
+bridge's `relaunch` does: the game reads `mod.json` at its start alone. `dev` asks for it by itself when `mod.json`
+changes in a way a reload does not take ([dev](#dev)).
+
+## eval
+
+```sh
+longshot mod eval 'export default 1 + 1'
+longshot mod eval 'import * as main from "./src/main.ts"; export default main.counts()'
+longshot mod eval -f probe.ts --id local/my-mod --json
+```
+
+Runs code in a running mod's own runtime and prints what it gives (the bridge's `mod_eval`). The code is a module,
+compiled by the game's compiler (oxc) as a module of the mod's own folder, so its imports resolve as the mod's:
+`import * as main from "./src/main.ts"` gets the module the running entry has, with its state. It runs with the mod's
+grants and budgets: a call needing a permission the mod lacks throws `PermissionError`, and code that runs past the
+time a callback may have is a fault of the mod's, as any of its callbacks would be. A top-level `await` is waited for.
+
+The reply is its default export as JSON (at most 64 KB), the mod's log lines while it ran (printed to the standard
+error), and its error with the stack when it threw (exit 1). `--json` prints the whole reply. `--id` names the mod
+(default: the `mod.json` of `--mod DIR`, else of the folder here); `--timeout` is in seconds (30).
+
+Eval is refused unless every gate holds, and the refusal names the gate:
+
+1. **Dev mode**: the game was started with `--mod-dev` (`longshot mod run` does).
+2. **`HOS_CONTROL_EVAL=1`** in the game's real environment: `longshot mod run --eval` sets it. `longshot_env.txt` can
+   never set a `HOS_CONTROL` name, and `run` never takes one from `launch.json`.
+3. **A folder mod** of the game's `mods` folder: a package (`.lsmod`, `.zip`) is refused.
+4. **Not a system mod.**
+5. **No permission of the unsafe tier** (`native`, `memory.read`, `memory.write`, `hooks.unsafe`) granted to the mod.
+   Those grants live in the trust file.
+
+The mod must also be running. `longshot mod status --json` says whether the game has eval on (`"eval": true`).
+
+## Seeing and driving the game
+
+The control bridge's own commands, on the game `run` started:
+
+| Command | What it does |
+|---|---|
+| `shot [PATH] [--json]` | A screenshot (PNG) of the next frame: to PATH, else the bridge's `shots/` folder; prints its path and size |
+| `press <BUTTONS> [--frames N] [--exclusive]` | Holds buttons (`A`, `A+B`, `ZL+LUP`) for N frames (8) |
+| `stick <L\|R> <X> <Y> [--frames N]` | Holds a stick at X, Y (-1 to 1; `stick L 0 1` is forward) for N frames (8) |
+| `sequence <FILE> [--units frames\|hos]` | Presses from a file: JSON steps (`[{"buttons": "A", "at": 0, "frames": 8}, ...]`) or `HOS_INPUT_SCRIPT`'s text (`0:A,30:B/12`) |
+| `teleport [DESTINATION]` | (OoT) To a destination's index or map; with none, the list of destinations |
+| `wait <STATE\|EVENT> [ARG] [--timeout S]` | Until a state (`boot`, `intro`, `menu`, `loading`, `play`) or an event (`in_play`, `loading_start`, `loading_end`, `change`, `map [NAME]`, `frames N`) |
+| `raw <JSON> [--timeout S]` | One request of the [bridge's protocol](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/control-bridge.md) (`'{"cmd": "status"}'`), its reply printed |
+
+None of them can answer the game's permission prompt or accept a mod's code: presses reach the game's controller read,
+never its menu, where those are asked. They take the player's own keys, mouse and controller.
+
+## allow
+
+```sh
+longshot mod allow local/my-mod
+```
+
+For a person at a terminal, with the game closed: turns the mod on in the Dev profile's list (`dev/mods.json` in the
+game folder) and grants it the permissions its `mod.json` lists that are neither of the unsafe tier nor a system mod's,
+once they type the mod's id back. It refuses with no terminal (a coding agent's tool, a pipe) and while the game runs,
+and writes nothing then. It never writes the trust file, never grants an unsafe permission and never accepts a code
+mod's code: those stay the game's own questions. A coding agent does not run it; it may tell you that you can.
 
 ## lint
 
@@ -303,11 +392,14 @@ the mod's folder), as `longshot-mod`, the `bin` of `@longshot/mod-tools` in a Lo
 That is where `test` against the fake game, `shaders` and `sites port` run, and how a CI job with no game runs the
 rest.
 
-`longshot-mod` hands every command of the game's to the game the mod belongs to (`--game` of `dev`, `test` and the
-game's own commands, `LONGSHOT_GAME`, the mods folder the mod is in, `.longshot-mod.json`, the launcher's default
-build), so they run as that game runs them, and warns when that game's mods API is not the mod's `api`. In a checkout,
-or with `LONGSHOT_MOD_NODE=1`, or with no game found, it runs them in Node instead. The fake game compiles with
-`oxc-transform`, the npm build of the game's compiler at the game's version, which `@longshot/mod-tools` depends on;
+`longshot-mod` is a thin wrapper: it hands the game's commands to the game the mod belongs to, that game's own
+`longshot mod` (found by `--game` of `dev`, `test` and the game's own commands, `LONGSHOT_GAME`, the mods folder the mod
+is in, `.longshot-mod.json`, the launcher's default build), so they run as that game runs them, and warns when that
+game's mods API is not the mod's `api`. `where`, `doctor`, `new`, `run`, `attach`, `status`, `reload`, `restart`,
+`log`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `allow` and `stop` go to the game
+whenever one is found. `check`, `lint`, `pack`, `types`, `dev`, `test --game`, `test --live`, `add`, `publish`, `anim`
+and `skeleton` run in Node instead in a checkout, with `LONGSHOT_MOD_NODE=1`, or with no game found. The fake game
+compiles with `oxc-transform`, the npm build of the game's compiler at the game's version, which `@longshot/mod-tools` depends on;
 else the mod's own `node_modules/oxc-transform`, else `LONGSHOT_OXC_TRANSFORM` (a folder that holds
 `node_modules/oxc-transform`, or the package's folder itself). The two hosts give the same output, exit codes, files
 and package bytes for every example (`tests/test_modtool_parity.py`); only the line naming the compiler differs.
@@ -315,7 +407,8 @@ and package bytes for every example (`tests/test_modtool_parity.py`); only the l
 ## What a run in the game must still confirm
 
 These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`,
-`tests/test_modtool_cli.py`, `tests/test_modtool_parity.py`). In the game, one run should confirm that `longshot mod dev`
-in a mod's folder makes the game `longshot mod run` started reload it at each change (and not at a change that does not
-link), that its log lines reach the terminal, and that `longshot mod test --game` runs the mod's tests in the game's
-test mode and prints its results.
+`tests/test_modtool_cli.py`, `tests/test_modtool_parity.py`, `tests/test_control_mods.py`). In the game, one run should
+confirm that `longshot mod dev` in a mod's folder makes the game `longshot mod run` started reload it at each change
+(and not at a change that does not link), and start again at a change of `mod.json`'s permissions; that its log lines
+reach the terminal; that `longshot mod test --game` runs the mod's tests in the game's test mode and prints its results;
+and that `restart`, `test --live` and, in a game `run --eval` started, `eval` answer as above.

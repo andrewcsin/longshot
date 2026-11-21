@@ -15,6 +15,7 @@ the `busy` sent to a client over the limit).
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
 | [`scripts/pipeline_tour.py`](../../../scripts/pipeline_tour.py) | The pipeline tour, another client (its parts in `scripts/tours/`); see [pipeline states](pipeline-states.md#the-pipeline-tour) |
 | `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
+| `tests/test_control_mods.py` | The mod jobs (`mod_restart`, `mod_test`, `mod_eval` and each of eval's gates) in the mod runtime, game-free |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
@@ -26,12 +27,14 @@ the `busy` sent to a client over the limit).
 | `HOS_CONTROL` | The socket path (Linux) or pipe name (Windows: `\\.\pipe\<name>`; a bare name gets the prefix). Off when unset |
 | `HOS_CONTROL_MEM` | Guest memory access: `ro` (aliases `r`, `read`) or `rw` (alias `readwrite`), any case. Unset or any other value: off |
 | `HOS_CONTROL_PEER_SID` | Windows only: one more user account allowed into the pipe. Environment only, never from `longshot_env.txt` |
+| `HOS_CONTROL_EVAL` | `1` (with dev mode) lets `mod_eval` run code in a folder mod's own runtime ([mods](#mods)). Unset or any other value: refused. `longshot mod run --eval` sets it |
 
 Every `HOS_CONTROL` switch is the real environment's only: `longshot_env.txt`, a file players pass around, sets none of
 them (`host/hos_main.c` `env_line_allowed` refuses any name that starts with `HOS_CONTROL`).
 
 Once it listens, the game writes `logs/control.json` in its folder, the discovery file a tool reads to find the running
-game, and takes it away as it quits: `{"protocol": 1, "pid", "socket", "version", "dev", "capabilities"}`. One left by a
+game, and takes it away as it quits: `{"protocol": 1, "pid", "socket", "version", "dev", "capabilities"}`, with
+`modCommands` and `eval` as [status](#status) has them when `capabilities` has `"mods"`. One left by a
 game that was killed names a pid that does not run. `longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands))
 starts the game with the bridge on a private socket of its own.
 
@@ -59,7 +62,9 @@ See [switches](switches.md) for how switches are set.
   socket a live game answers on; a stale socket is removed.
 - **What a client can do:** anything the player can do with a controller and the Insert menu's settings, plus the
   teleport and age switch, writing a PNG anywhere you can write, listing the save folder, reading every GameDataMgr
-  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), and quitting or relaunching the game.
+  flag through `subscribe` (no `HOS_CONTROL_MEM` needed), and quitting or relaunching the game. With dev mode and
+  `HOS_CONTROL_EVAL=1`, running code in a folder mod's own runtime with that mod's grants (never a system mod's, nor
+  one granted an unsafe permission: [mods](#mods)).
 - **Guest memory is a second opt-in** (`HOS_CONTROL_MEM`). `ro` exposes all game and runtime memory; `rw` can corrupt
   or crash the game, and the corruption can be saved. Use a throwaway save. Any same-user process could already reach
   this memory: the opt-in limits what the bridge does, not who connects.
@@ -111,8 +116,9 @@ JSON value, `null` when absent), `ok`, and `frame` (the game's presents so far):
 | `too_long` | A line over 64 KB |
 | `bad_request` | Not an object, no `cmd`, `id` too long, or a bad argument |
 | `unknown_cmd` | No such command |
-| `timeout` | A `wait`, `shot`, input, teleport, age switch or memory request did not finish in time |
-| `busy` | Too many requests waiting, inputs queued, memory requests or clients |
+| `timeout` | A `wait`, `shot`, input, teleport, age switch, memory request or mod job (`mod_restart`, `mod_test`, `mod_eval`) did not finish in time |
+| `busy` | Too many requests waiting, inputs queued, memory requests, mod jobs (8; one live test run, one eval a mod) or clients |
+| `refused` | A mod command the game refuses, with its reason (`mod_eval`'s names the gate that refused) |
 | `unavailable` | The renderer is not up or not Vulkan (shots, settings); the game lacks the feature; `symbols` or an unknown `mem_*`; memory not served by this build |
 | `forbidden` | A memory command `HOS_CONTROL_MEM` does not allow |
 | `out_of_range` | A memory range outside mapped guest memory |
@@ -176,6 +182,9 @@ listed.
 | `mods` | none | `dev`, `mods`, `prompt` (the `mods` capability: [mods](#mods)) |
 | `mod_reload` | `mod` (its id) | `mod`, `queued` |
 | `mod_logs` | `mod`, `lines` (0: all it keeps) | `mod`, `lines` |
+| `mod_restart` | `mod`, `manifest` (`false`), `timeout` (30) | `mod`, `state`, `prompt`; or `mod`, `relaunching`, `why` with `manifest` |
+| `mod_test` | `mod`, `filter`, `timeout` (600) | `mod`, `results` |
+| `mod_eval` | `mod`, `code`, `timeout` (30) | `mod`, `value`, `error`, `lines`, `linesCut`, `ms` |
 
 `symbols` and any other `mem_*` name reply `unavailable`.
 
@@ -200,6 +209,8 @@ listed.
 | `pid` | The game's process |
 | `dev` | Dev mode: the game was started with `--mod-dev` (`longshot mod run`), or it is a test run |
 | `capabilities` | What this bridge has beyond protocol 1's commands: `"mods"` (the commands below) |
+| `modCommands` | With `"mods"`: the mod commands this game answers (`mods`, `mod_reload`, `mod_logs`, and `mod_restart`, `mod_test`, `mod_eval` in a game that has them) |
+| `eval` | With `"mods"`: whether `mod_eval`'s switches are on (dev mode and `HOS_CONTROL_EVAL=1`); its other gates are the mod's ([mods](#mods)) |
 | `recorder` | The [input recording](input.md#input-recordings) now: `mode` (`off`, `recording`, `playing`), `started`, `waiting` (a replay waiting for a load), `frame` and `end`, `link_apart` of `link_checked` updates, `syncs` and the `largest` correction in metres, `diverged`, `anchors` met of `anchors_wanted`, and `path` (with `off`, the last recording made) |
 
 `game_picture` records the last native game's present texture dimensions and its crop dimensions. With no crop, both
@@ -352,8 +363,8 @@ mounted in place. Other programs reading the save folder can observe intermediat
 
 ### Mods
 
-The `mods` capability (`status`'s `capabilities` lists it), additive to protocol 1: the script mods of the running game,
-for `longshot mod status`, `reload` and `log`. The game's side is `host/modapi/control_mods.c`: the list is made on the
+The `mods` capability (`status`'s `capabilities` lists it, and `modCommands` its commands), additive to protocol 1: the
+script mods of the running game, for `longshot mod status`, `reload`, `restart`, `log`, `test --live` and `eval`. The game's side is `host/modapi/control_mods.c`: the list is made on the
 game's main thread a few times a second, a reload is made at the next frame, and a mod's last lines are the ones the
 mod inspector keeps (50 a mod; a test run keeps them all).
 
@@ -376,10 +387,60 @@ reason) for a mod the list does not name, a package or a system mod; `canReload`
 `{"event":"mod_log","sub":<id>,"frame":...,"mod":"local/my-mod","level":"warn","text":"..."}`, with `mod_log_dropped`
 when a client read too slowly.
 
+`mod_restart`, `mod_test` and `mod_eval` are jobs of the game's main thread, done over the frames: the reply comes once
+the job is done, or `timeout` when its time ran out (the job is let go). A client that goes lets its jobs go too.
+
+```
+> {"id":4,"cmd":"mod_restart","mod":"local/my-mod"}
+< {"id":4,"ok":true,"frame":960,"mod":"local/my-mod","state":"running"}
+> {"id":5,"cmd":"mod_restart","mod":"local/my-mod","manifest":true}
+< {"id":5,"ok":true,"frame":961,"mod":"local/my-mod","relaunching":true,"why":"the game reads mod.json at its start: it starts again"}
+> {"id":6,"cmd":"mod_test","mod":"local/my-mod","filter":"hearts"}
+< {"id":6,"ok":true,"frame":2210,"mod":"local/my-mod","results":{"passed":1,"failed":0,"skipped":0,"exit":0,"mods":[...]}}
+> {"id":7,"cmd":"mod_eval","mod":"local/my-mod","code":"import log from \"longshot/log\"; log.info(\"hi\"); export default 1 + 1"}
+< {"id":7,"ok":true,"frame":2300,"mod":"local/my-mod","value":2,"error":null,"lines":[{"level":"info","text":"hi"}],
+   "linesCut":0,"ms":0.4}
+> {"id":8,"cmd":"mod_eval","mod":"local/my-mod","code":"export default 1"}
+< {"id":8,"ok":false,"frame":2400,"error":"refused","message":"eval refused by the gate \"HOS_CONTROL_EVAL\": ..."}
+```
+
+- **`mod_restart`** starts a folder mod again from its entry in a new runtime, its `dev.keep` values not carried: a
+  running one is stopped and started as the Mods tab's switch off and on does it (`lifecycle.stopping` first; its switch
+  must take effect at once: a script mod with nothing a start makes), a stopped or failed one (the list's
+  `canRestart`) as its page's Start again. The reply's `state` is `running`, or `waiting` (with `prompt`) when it waits
+  for the player's answer to a permission. A package and a system mod are refused. With `"manifest": true` the game replies, lets the socket go and starts again with its command and
+  environment, as `relaunch` does: the game reads `mod.json` at its start alone. `longshot mod dev` sends this when
+  `mod.json` changes in a field a reload does not take.
+- **`mod_test`** runs the mod's `test/` with the test mode's runner (`host/modapi/testing.c`) in the game as it runs,
+  without quitting and writing nothing; `filter` keeps the tests whose name holds it. `results` has the shape of the
+  test mode's `results.json` ([testing](../../modding/testing.md#what-a-result-says)). Only in dev mode, for a running
+  folder mod that is no system mod; one live run at a time.
+- **`mod_eval`** compiles `code` with the game's TypeScript compiler as a module at the root of the mod's own folder
+  (its imports resolve as the mod's: `import * as main from "./src/main.ts"` is the running entry's module) and runs it
+  in the mod's runtime (`host/modapi/runtime.c` `modrt_eval_start`), as one of its callbacks: its grants (a call it
+  was not granted throws `PermissionError`) and its budgets (running too long is the mod's fault). A top-level `await`
+  is waited for. `value` is the default export as JSON, at most 64 KB; `error` is `null` or `{message, stack}` (a
+  throw, code that does not compile); `lines` the mod's log lines while it ran (at most 200 and 32 KB, `linesCut` the
+  rest). One eval a mod at a time.
+
+`mod_eval` runs only when every gate holds; each refusal (`refused`) names its gate:
+
+1. **dev mode**: the game was started with `--mod-dev` (`longshot mod run`), or it is a test run;
+2. **`HOS_CONTROL_EVAL`**: `HOS_CONTROL_EVAL=1` in the game's real environment. `longshot_env.txt` sets no
+   `HOS_CONTROL` name ([turning it on](#turning-it-on)), and `longshot mod run` takes none from `launch.json`: it sets
+   it with `--eval` alone;
+3. **a folder mod**: a folder of the game's mods folder, never a package (`.lsmod`, `.zip`);
+4. **not a system mod**;
+5. **no unsafe grant**: no permission of the unsafe tier (`native`, `memory.read`, `memory.write`, `hooks.unsafe`)
+   granted it, from the trust file.
+
+The mod must also be running (`refused`, with its state, otherwise). `status`'s `eval` says whether the first two
+hold.
+
 **Nothing the bridge does answers the game's questions.** The permission prompt and the code's acceptance are the
 player's, in the game's menu, by their own keys, mouse and controller: `press`, `stick` and `sequence` reach the game's
-controller read alone (`host/nn_hid.c` `read_input`), never the menu's input, and no command answers, grants or accepts
-(`tests/test_control_prompts.py` holds the sources to it).
+controller read alone (`host/nn_hid.c` `read_input`), never the menu's input, and no command answers, grants or accepts,
+the mod jobs included (`tests/test_control_prompts.py` holds the sources to it).
 
 ### quit and relaunch
 

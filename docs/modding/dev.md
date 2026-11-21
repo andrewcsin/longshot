@@ -23,9 +23,11 @@ instead of asking the system.
 
 `longshot mod run` ([the game's commands](tools.md#the-games-own-commands)) starts the game in dev mode
 (`--mod-dev`), in a Dev profile of its own (`dev/` in the game folder: a mods list, a trust file and a user folder
-seeded with a copy of the player's newest save) and with the control bridge on, so `longshot mod reload`, `log` and
-`status` reach it. The player's own list and saves are left as they are. A mod made with `longshot mod new` is in the
-game's `mods/` already: nothing is copied, and the game reloads it when a file changes.
+seeded with a copy of the player's newest save) and with the control bridge on, so `longshot mod reload`, `restart`,
+`log`, `status` and `test --live` reach it. The player's own list and saves are left as they are. A mod made with
+`longshot mod new` is in the game's `mods/` already: nothing is copied, and the game reloads it when a file changes.
+`longshot mod run --eval` also lets [`longshot mod eval`](tools.md#eval) run code in a running folder mod's own
+runtime, behind its gates.
 
 ## What a reload does
 
@@ -46,7 +48,8 @@ checked against what the mod started with (by name, size and time; dot files and
 
 The game's state, the mod's [storage](storage.md) and its [settings](settings.md) stay as they are: a reload is the
 same mod starting again in the same game. Its `mod.json` is not read again: a change of its permissions, settings or
-entry takes a restart of the game. It starts with the permissions granted *now*: one the player took back in the Mods
+entry takes a start of the game again (`longshot mod restart --manifest`, which `longshot mod dev` asks for by itself
+when such a field changes: [restart](tools.md#restart)). It starts with the permissions granted *now*: one the player took back in the Mods
 tab since is not there, and one they granted is.
 
 A mod whose entry failed, or that stopped (its faults, or a reload's new code that throws), stays watched: its next
@@ -137,7 +140,12 @@ a function, a `Map` or a class instance is not kept (the log says so, and the ne
 
 The mod inspector's **Reload** reloads the folder mod chosen in its table, as a change of its files would (`reason:
 "request"`), and starts again one that failed or stopped. A packaged mod and a built-in one have no Reload. It works with
-`HOS_MODS_WATCH=0` too, where nothing reloads by itself.
+`HOS_MODS_WATCH=0` too, where nothing reloads by itself. `longshot mod reload` asks the game for the same over the
+control bridge.
+
+`longshot mod restart` is the other way to start a folder mod again: from its entry in a new runtime, as the Mods tab's
+switch off and on does it (`lifecycle.stopping` first), with no `dev.keep` values carried
+([restart](tools.md#restart)).
 
 ## Timers
 

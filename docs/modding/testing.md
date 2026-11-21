@@ -4,7 +4,7 @@ A mod's tests are one file format, run in two places:
 
 | | The fake game | The real game |
 |---|---|---|
-| Command | `longshot-mod test` | `longshot mod test --game` (or `longshot-mod test --game <game folder>`) |
+| Command | `longshot-mod test` | `longshot mod test --game`, or `longshot mod test --live` in the running game (`longshot-mod test --game <game folder>` forwards to that game) |
 | What runs it | Node, with the fake game (`@longshot/mod-tools`) | Longshot itself, in its test mode |
 | Needs | Node (22 or later) and a Longshot checkout's tools, no game, no dump | the game, a save, a few minutes; no Node |
 | `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
@@ -101,7 +101,7 @@ What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `
 
 ```sh
 longshot mod test --game                                       # in the mod's folder: this game
-longshot-mod test --game ~/Games/Longshot                      # on Node, a game folder named
+longshot-mod test --game ~/Games/Longshot                      # the npm wrapper: that game's own longshot mod runs it
 longshot-mod test --game "C:\Games\Longshot" --save kokiri-start
 ```
 
@@ -126,10 +126,27 @@ The tests share one playthrough, in file and name order: each test reaches its o
 than counting on the one before. They play the game for real: use a save you can lose, and keep a test's changes small
 (a test that gives items or sets flags changes that save only if the game saves it).
 
-`--save <name>` names the save the run starts from, for `game.loadSave(name)`: with `longshot-mod test --game` outside
+`--save <name>` names the save the run starts from, for `game.loadSave(name)`: with `test --game` on a mod outside
 a Longshot checkout it only tells the game which save you loaded (`HOS_MOD_TESTS_SAVE`); load that save yourself, so
 it is the newest. Inside a Longshot checkout, the run goes through `dev.py game-tests` instead, which starts the game
 from a copy of the repository's save ([the repository suite](../dev/game-tests.md)).
+
+### In the running game: test --live
+
+```sh
+longshot mod test --live                   # in the mod's folder, beside the game longshot mod run started
+longshot mod test --live --filter hearts
+```
+
+Runs the mod's tests in the game that is running, through the control bridge's `mod_test`, and the game goes on
+running: no new start, no save loaded, the mod as it is now. The game must be in [dev mode](dev.md) (`longshot mod run`
+starts it so) and the mod a folder mod that runs; a package or a system mod is refused. The runner is the test mode's,
+with the same setup API, and the results print as `test --game` prints them; nothing is written to `logs/mod-tests/`.
+`--filter TEXT` runs the tests whose name holds TEXT; `--timeout` is in seconds (600). One live run at a time.
+
+The tests play the game you are in, from where you are: a test that teleports or gives items does it to that game.
+`game.loadSave(name)` skips its test, since a live run did not start from a named save (unless the game's environment
+has `HOS_MOD_TESTS_SAVE` naming it).
 
 ### What a test run grants
 

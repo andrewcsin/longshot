@@ -18,12 +18,17 @@ from this folder it is three folders up (`../../../longshot mod check`). `longsh
    newest save), in dev mode, with the control bridge on. Once. The player turns the mod on and accepts its code in the
    game.
 3. `longshot mod dev` (in this folder) watches it: each change checked, and the running game asked to reload it; the
-   mod's log lines and faults as they come. Without it: `longshot mod reload`, `longshot mod log --follow`,
-   `longshot mod status`.
-4. `longshot mod test --game` runs `test/` in the game (its test mode, the newest save, no window). Add a test for each
-   thing the mod does; what only the fake game can set up is `{ fake: true }` (the fake game, `longshot-mod test`, needs
-   Node: optional).
-5. `longshot mod pack` when the person wants the `.lsmod`; `longshot mod stop` closes the game.
+   mod's log lines and faults as they come. A change of `mod.json` a reload does not take (permissions, settings, the
+   entry) starts the game again by itself. Without it: `longshot mod reload`, `longshot mod log --follow`,
+   `longshot mod status`; `longshot mod restart` starts the mod from its entry with nothing kept.
+4. See what the change does: `longshot mod shot` writes a screenshot (PNG) to look at; `longshot mod press A`,
+   `stick L 0 1`, `sequence FILE`, `teleport` and `wait play` drive the game there. When eval is on (below),
+   `longshot mod eval 'import player from "longshot/player"; export default player.state()'` runs code in this mod's
+   own runtime and prints its default export, its log lines and its error.
+5. `longshot mod test --live` runs `test/` in the running game, which goes on; `longshot mod test --game` runs it in
+   the game's test mode (the newest save, no window). Add a test for each thing the mod does; what only the fake game
+   can set up is `{ fake: true }` (the fake game, `longshot-mod test`, needs Node: optional).
+6. `longshot mod pack` when the person wants the `.lsmod`; `longshot mod stop` closes the game.
 
 ## The rules
 
@@ -36,7 +41,13 @@ from this folder it is three folders up (`../../../longshot mod check`). `longsh
   `hooks.unsafe`) unless the person asks for it by name.
 - **Say when a prompt will come.** A new mod's code, a changed mod's code and a new permission each show a question in
   the game that the player answers with their own keys or controller. Tell the person before you reload so they can
-  answer it; the control bridge cannot.
+  answer it; the control bridge cannot, and `longshot mod press` does not reach the menu that asks.
+- **Never run `longshot mod allow`.** It is the person's, at their own terminal (it refuses an agent's tool). You may
+  tell them they can run it.
+- **Eval only when the person started the game with `longshot mod run --eval`.** Without it `eval` is refused: read
+  the log, `status` and screenshots instead. Never ask the person to grant an unsafe permission, or to take one away,
+  to get eval: a mod granted one never takes eval, by design. Eval runs with this mod's grants alone, in the game the
+  person plays: read what you need, change nothing they did not ask for.
 - **Dev runs use throwaway saves.** `run` copies the player's newest save into the Dev profile; the mod's writes go
   there, never to the player's own saves.
 - **Keep this folder under version control** (`git init` here). The launcher renames a build's folder when it updates

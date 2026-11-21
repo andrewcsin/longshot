@@ -28,15 +28,23 @@ of the game starts.
   reads instead of importing them, so Node loads that file too. `host.js` imports both sides and picks one: no
   top-level await anywhere in the tools, since QuickJS-ng 0.18 never settles a module imported after an async module
   (one with a top-level await, or importing one) was evaluated. `import.meta.url` is the module's `file:` URL, as Node's.
-- The JavaScript is mod-tools' (`modapi/packages/mod-tools/lib/`): `game-cli.js` (the game's commands),
-  `mod-commands.js` (those on a mod's folder: check, lint, pack, types, dev, test --game, add, publish, anim,
-  skeleton), `dev-loop.js` (dev over the bridge: polling, `mod_reload`, `mod_log`), `game-run.js` (the test mode's run),
-  `game-find.js` (finding the game and its paths), `control-client.js` (the control bridge's client) and `host.js`
-  (`host-game.js` under the game, `host-node.js` in Node). The commands' own code is the same lib/ the Node tools run:
+- The JavaScript is mod-tools' (`modapi/packages/mod-tools/lib/`): `game-cli.js` (the game's commands: where,
+  doctor, new, run, attach, status, reload, restart, log, eval, shot, press, stick, sequence, teleport, wait, raw,
+  allow, stop), `mod-commands.js` (those on a mod's folder: check, lint, pack, types, dev, test --game, test --live,
+  add, publish, anim, skeleton), `dev-loop.js` (dev over the bridge: polling, `mod_reload`, `mod_log`, and
+  `mod_restart` with `manifest` when `mod.json` changes in a field of `dev.js`'s `RESTART_FIELDS`), `game-run.js` (the
+  test mode's run, and the results' printing `test --live` shares), `game-find.js` (finding the game and its paths),
+  `control-client.js` (the control bridge's client; `needCommand` checks `status`'s `modCommands` first, so an older
+  game says it lacks a command) and `host.js` (`host-game.js` under the game, `host-node.js` in Node). `host.js`'s
+  `isTTY(fd)` and `readLine()` (a line typed at the standard input, `null` at its end: `natives.c`'s `isatty` and
+  `readLine` under the game) are what `allow` asks with. The commands' own code is the same lib/ the Node tools run:
   `manifest.js` reads `mod.json` and `json-module.js` holds the fake game's one node:vm part, so nothing a command
   imports needs node:vm. `pack` deflates with `deflate.js`, the same bytes from either host. The npm `longshot-mod`
-  forwards every one of these commands to the game, and runs them in Node in a checkout, with `LONGSHOT_MOD_NODE=1`, or
-  when there is no game; the fake game's `test`, `shaders` and `sites port` are Node's alone.
+  (`bin/longshot-mod.js`) is a thin wrapper: it forwards where, doctor, new, run, attach, status, reload, restart, log,
+  eval, shot, press, stick, sequence, teleport, wait, raw, allow and stop to the game's exe whenever it finds a game,
+  and check, lint, pack, types, dev, test --game, test --live, add, publish, anim and skeleton unless it runs in a
+  checkout or with `LONGSHOT_MOD_NODE=1` (then, or with no game, `game-cli.js` runs in Node); the fake game's `test`,
+  `shaders` and `sites port` are Node's alone.
 - Windows: the release game is GUI-subsystem. For these commands its standard handles are kept when the caller gave
   some (a pipe, a file); else it attaches to the parent's console, else makes one. A console shell does not wait for a
   GUI program: run it with its output piped or redirected (as an agent's tool does), or `start /wait`.
@@ -77,11 +85,20 @@ AppImage carry what it is made of, and a pull request built in the launcher take
 ## Tests
 
 - `tests/test_modtool_cli.py`: the commands against a fake game folder with the SDK installed and a stand-in for the
-  running game's bridge (`tests/fake_bridge_game.py`): `dev`'s reloads and log, `test --game`'s run, and the npm
-  package's forwarding.
-- `tests/test_modtool_shim.py`: the node:* subset against Node.
+  running game's bridge (`tests/fake_bridge_game.py`): `run` (and `run --eval`'s `HOS_CONTROL_EVAL=1`), `dev`'s
+  reloads, log and `mod_restart` at a `mod.json` change, `test --game`'s run, the npm package's forwarding; `eval`
+  (code, `-f FILE`, an error), `restart` (and `--manifest`), `test --live`, `shot`, `press`, `stick`, `sequence`,
+  `teleport`, `wait` and `raw` sending the bridge's requests and printing its replies and refusals; `allow` refusing
+  with no terminal and with the game running, and at a terminal (a pty) writing the Dev list's entry with the mod's
+  safe-tier permissions alone once the id is typed back.
+- `tests/test_modtool_shim.py`: the node:* subset against Node, and `host.js`'s `readLine` and `isTTY` the same from a
+  pipe under the game and in Node.
 - `tests/test_modtool_parity.py`: `lint`, `pack` (the bytes), `types` (and `--game` over a made-up RomFS) and `check`
   of every example, and `check` of broken mods, the same from Node and from the game's QuickJS host. The one line
   meant to differ is the compiler's (`using oxc-transform ...` / `using oxc ... from the game's own compiler`) and
   tsc's (its path: the game runs TypeScript 7's native program).
-- `tests/test_control.py` (its `mods` case) and `tests/test_control_prompts.py`: the bridge's side.
+- `tests/test_control.py` (its `mods` case: `status`'s `modCommands` and `eval`, and the jobs `mod_restart`,
+  `mod_test` and `mod_eval` asked, refused with the game's gate, answered once done, let go past their timeout),
+  `tests/test_control_mods.py` (the jobs in the mod runtime: `mod_eval` refused by each gate alone, run in the mod's
+  own runtime with its grants; `mod_test` live; `mod_restart`) and `tests/test_control_prompts.py` (no command or job
+  answers a prompt, grants or accepts): the bridge's side.

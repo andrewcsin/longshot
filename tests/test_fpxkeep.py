@@ -7,13 +7,13 @@ installs them), and tests/fpxkeep_test.c compiled against the real rt/a64.h at t
 -march=x86-64-v3 (a host FMA) and x86-64-v2 (none: Z for binary64 must keep nothing). In each build every scalar wrapper
 fpxkeep changes (FADD, FSUB, FMUL, FMADD family; S and D) and the kit's lane routes (2- and 4-lane FADD / FSUB, 4-lane FMUL
 and FMUL by element) are compared with the exact bodies:
-  - random: 2M cases of each op (16M scalar checks): operand classes weighted to NaNs (quiet, signalling, the cloth's
-    0x7fc00000), infinities, zeros, subnormals and the range edges, multiply-adds with (near) cancelling addends and
+  - random: 2M cases of each op (16M scalar checks): operand classes weighted to NaNs (quiet, signalling, and a quiet
+    NaN with payload), infinities, zeros, subnormals and the range edges, multiply-adds with (near) cancelling addends and
     products at Z's exponent edge, random FPCR (FZ, DN, RMode, other bits, the kill switch) and FPSR states;
   - sweep: every pair and triple of 30 binary32 / 26 binary64 special values under FPCR 0 and FZ and four FPSR states
     (~1.4M checks), and Z's edge (products whose exponents sum to the edge - 2 .. + 2, addends that leave 0, +-2^-1075 /
     2^-150, +-2^-1074 / 2^-149);
-  - lanes: 1M random vector ops of each form, lanes weighted to the w lane's NaN.
+  - lanes: 1M random vector ops of each form, lanes weighted to a quiet NaN with payload.
 The rules' results are counted inside the generated code: each rule must keep cases (Z for binary64 only at v3), none
 under a closed gate. Then the generated header is checked for its edits (a rescue in each of the eight wrappers, the
 lane routes' hooks) and for A64_FPXKEEP=0 (a64_fpx.h as without fpxkeep, to the byte); and deliberately broken rules,
@@ -169,17 +169,21 @@ def main():
     t0 = time.time()
     failed, ran = [], []
     with tempfile.TemporaryDirectory(prefix="longshot-fpxkeep-") as tmp:
+        probe = os.path.join(tmp, "fpxkeep_cpu.exe")
+        fs.build([cc] + fs.target_flags(cc, tmp) + ["-march=x86-64", os.path.join(ROOT, "tests", "fpxkeep_cpu.c"), "-o", probe],
+                 "the CPU feature probe")
+        supported = {march: fs.run([probe, str(fma)]).returncode == 0 for march, fma in BUILDS}
         header = generate(cxx, tmp, fs.target_flags(cxx, tmp))
         runs = (["random", str(a.random), str(SEED)], ["sweep"], ["zero", str(a.zero), str(SEED)],
                 ["lanes", str(a.lanes), str(SEED)])
         for march, fma in BUILDS:
+            if not supported[march]:
+                print("%-10s skipped (this CPU or OS does not support %s)" % (march, march))
+                continue
             exe = compile_driver(cc, tmp, march, fma, tmp, march)
             for args in runs:
                 r = fs.run([exe] + args, timeout=3600)
                 print("%-10s %s" % (march, r.stdout.rstrip()))
-                if r.returncode == 3:
-                    print("%-10s skipped (this CPU is not %s)" % (march, march))
-                    break
                 ran.append(march)
                 if r.returncode:
                     failed.append("%s %s (exit %d)" % (march, args[0], r.returncode))

@@ -11,7 +11,7 @@ vector ops that end in them another 2.3 %; the cases measured there are the firs
      the first quiet NaN; a multiply-add takes the addend first, and a quiet-NaN addend with an inf * 0 product gives the
      default NaN. Flags: IOC for a signalling NaN (or that inf * 0), IDC when FZ flushes a subnormal operand; nothing else
      (no rounding happens). Computed here with integer operations, the flags or-ed into FPSR. The Havok cloth's particle
-     positions carry 0x7fc00000 in their unused w lane: every vector op on them went to the lanes and the bodies.
+     positions carry a quiet NaN in their unused w lane: vector ops on them went to the lanes and the bodies.
   I  an infinite operand and no NaN: the result is an exact infinity of the IEEE sign, with no flag, unless the
      operation is invalid (inf - inf; inf * 0, where under FZ a flushed subnormal is a zero), which is left to the body.
      Under FZ a subnormal operand raises IDC (it is flushed; beside an infinity that changes nothing else).

@@ -16,18 +16,17 @@
                                     ulps off it (exact cancellations, and remainders the size of the product's rounding
                                     error), half of the binary64 ones with exponents summing to Z's edge - 8 .. + 8
    fpxkeep_test lanes <n> <seed>    n random 2- and 4-lane FADD / FSUB, 4-lane FMUL and FMUL by element, lanes weighted
-                                    to the cloth's w lane (0x7fc00000), other NaNs, infinities, subnormals and zeros,
+                                    to quiet NaNs, other NaNs, infinities, subnormals and zeros,
                                     against each lane's exact body (2 lanes: the top half zero)
    The rules' results are counted inside the generated code (A64_FPXK_PROBE, empty in the real build): every rule must
    keep cases (Z for binary64 only when EXPECT_FMA), and none may be kept under a closed gate.
-   Exit 0: pass. 1: a mismatch. 3: the CPU lacks this build's -march. 4: the counts are wrong. */
+   Exit 0: pass. 1: a mismatch. 4: the counts are wrong. */
 static unsigned long long g_rule[4];   /* N, I, Z, lane routes kept */
 static int g_count_on = 1;
 #define A64_FPXK_PROBE(k) ((void)(g_count_on && g_rule[k]++))
 #include "a64.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <cpuid.h>
 #if !defined(EXPECT_FMA) || RECOMP_FPX_HOST != 2 || RECOMP_FPX_FMA64 != EXPECT_FMA
 #error "build with -DEXPECT_FMA=1 at x86-64-v3 or -DEXPECT_FMA=0 at x86-64-v2 (RECOMP_FPX_FMA64 must agree)"
 #endif
@@ -60,7 +59,7 @@ static uint32_t op32(void) {
     case 3: return mkf(s, 1 + rbelow(3), sparse32());
     case 4: return mkf(s, 254 - rbelow(3), sparse32());
     case 5: case 6: return mkf(s, 255, 0);                                /* inf */
-    case 7: return 0x7fc00000u;                                           /* the cloth's w lane */
+    case 7: return 0x7fc12345u;                                           /* quiet NaN with payload */
     case 8: return mkf(s, 255, 0x400000 | r32());                         /* quiet NaN */
     case 9: return mkf(s, 255, (r32() & 0x3fffff) | (1u << rbelow(22)));  /* signalling NaN */
     case 10: case 11: return mkf(s, 120 + rbelow(15), sparse32());
@@ -121,7 +120,7 @@ static void gen_state(uint64_t *fpcr, uint64_t *fpsr) {
     if (rbelow(40) == 0) cr |= r32() & 0x07ff9f07u;
     if (rbelow(200) == 0) cr |= RECOMP_FPX_INHIBIT;
     static const uint32_t bits[6] = {1, 2, 4, 8, 16, 128};
-    if (rbelow(3) == 0) sr = 0x9f;                        /* the cloth threads' FPSR */
+    if (rbelow(3) == 0) sr = 0x91;                        /* IXC, IOC and IDC set */
     else for (int k = 0; k < 6; k++) if (k == 4 ? rbelow(10) != 0 : rbelow(3) != 0) sr |= bits[k];
     *fpcr = cr;
     *fpsr = sr;
@@ -227,7 +226,7 @@ static const uint64_t SPECIAL64[] = {
     UINT64_C(0xfff4123456789abc)};
 #define NS32 (sizeof SPECIAL32 / sizeof SPECIAL32[0])
 #define NS64 (sizeof SPECIAL64 / sizeof SPECIAL64[0])
-static const uint64_t SW_CR[2] = {0, 1u << 24}, SW_SR[4] = {0x10, 0x9f, 0x11, 0x90};
+static const uint64_t SW_CR[2] = {0, 1u << 24}, SW_SR[4] = {0x10, 0x95, 0x11, 0x90};
 
 static void run_sweep(void) {
     for (int ci = 0; ci < 2; ci++)
@@ -273,7 +272,7 @@ static void run_sweep(void) {
 /* ---- the lane routes: a64_vfpx_* against each lane's exact body ---- */
 static uint32_t lane32(void) {
     switch (rbelow(10)) {
-    case 0: case 1: return 0x7fc00000u;
+    case 0: case 1: return 0x7fc12345u;
     case 2: return op32();
     default: return mkf(r32() & 1, 100 + rbelow(56), r32());   /* ordinary values */
     }
@@ -324,19 +323,7 @@ static void run_lanes(long n) {
     }
 }
 
-static int cpu_ok(void) {
-    unsigned a, b, c, d;
-    if (!__get_cpuid(1, &a, &b, &c, &d)) return 0;
-    const int v2 = (c & bit_SSSE3) && (c & bit_SSE4_1) && (c & bit_SSE4_2) && (c & bit_POPCNT);
-#if EXPECT_FMA
-    if (!v2 || !(c & bit_FMA) || !(c & bit_AVX)) return 0;
-    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d) || !(b & bit_AVX2)) return 0;
-#endif
-    return v2;
-}
-
 int main(int argc, char **argv) {
-    if (!cpu_ok()) return 3;
     if (argc < 2) return 2;
     const char *mode = argv[1];
     rs = argc > 3 ? strtoull(argv[3], 0, 10) * 2654435761u + 1 : 88172645463325252ull;

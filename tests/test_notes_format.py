@@ -30,12 +30,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (kNotesFormat -> the fingerprint of the layouts it was raised for)
 RECORDED = {
-    1: "d0da59b95b4f3b90",
+    1: "1fa8151376aa98bd",
 }
 
 # (the typedef'd NVN structs a note holds, in NvnState and in the structs it holds)
 NVN_TYPES = (("gpu/render/rx_nvn.h", ("nvn_view", "nvn_stage_data", "nvn_prog", "nvn_p_bind_buf", "nvn_blend_st", "nvn_color_st",
-                                       "nvn_chmask_st", "nvn_ms_st", "nvn_poly_st", "nvn_ds_st", "nvn_vs_st", "nvn_p_set_rt")),
+                                       "nvn_chmask_st", "nvn_ms_st", "nvn_poly_st", "nvn_ds_st", "nvn_vs_st", "nvn_va_st", "nvn_p_set_rt")),
              ("gpu/render/nvn_api.h", ("NVNbufferRange",)))
 # (the plain typedefs those structs hold)
 NVN_PLAIN = (("gpu/render/nvn_api.h", "NVNbufferAddress"),)
@@ -43,7 +43,7 @@ NVN_PLAIN = (("gpu/render/nvn_api.h", "NVNbufferAddress"),)
 # (the places that keep a pipeline built from a note under the note's key: each checks the key holds first)
 KEY_SITES = (("gpu/vk/vk_draw.cpp", "void precompile_run(void (*progress)(size_t done, size_t total))", "if (p && note_key_holds(*p, n)) {"),
              ("gpu/vk/vk_draw.cpp", "void precompile_at_create(void (*progress)(size_t done, size_t total))", "!note_key_holds(p, *note)) continue;"),
-             ("gpu/vk/vk_programs.cpp", None, "|| !note_key_holds(*p, *note)) { left++; continue; }"))
+             ("gpu/vk/vk_programs.cpp", None, "if (!note_key_holds(*p, *note)) continue;"))
 
 
 def normal(text):

@@ -42,7 +42,7 @@ static bool there(const std::string& path) {
 int main(int, char** argv) {
     const std::string dir = std::string(argv[1]) + "/", own = argv[2];
     write(dir, 0x1111);   // (the old translator's stamp, as an update finds it)
-    write_base(dir, Base{1, 0x1111});   // (a main file past what another translator carries: its files dropped)
+    write_base(dir, Base{1, 0x1111, 0, 0});   // (a main file past what another translator carries: its files dropped)
     put(dir + kMainFile);
     put(dir + std::string(kPlayPrefix) + "3.bin");
     put(dir + own);

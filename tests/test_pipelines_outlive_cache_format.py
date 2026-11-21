@@ -168,6 +168,44 @@ def check_readers(draw_src):
     return bad
 
 
+KEY_CHECK = r"""
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+typedef int VkPrimitiveTopology;
+struct Program {};
+struct NvnState {};
+struct Targets {};
+struct PipeNote {
+    uint64_t key = 0;
+    NvnState s;
+    uint32_t topo = 0;
+};
+static uint64_t g_key;
+static Targets note_targets(const PipeNote&) { return {}; }
+static uint64_t pipeline_key(const Program&, const NvnState&, const Targets&, VkPrimitiveTopology) { return g_key; }
+static std::atomic<size_t> notes_key_moved{0};
+CHECK_FN
+int main() {
+    Program p;
+    PipeNote n;
+    n.key = g_key = 7;
+    if (!note_key_check(p, n) || notes_key_moved != 0) return 1;   // (the key this build makes: it holds)
+    g_key = 8;
+    if (note_key_check(p, n) || notes_key_moved != 1) return 2;    // (another key: passed over, and counted)
+    return 0;
+}
+"""
+
+
+def check_note_key(cxx, tmp, draw_src):
+    """the real note_key_check: a note whose state now makes another key is not built under the old one"""
+    src, exe = Path(tmp) / "note_key.cpp", Path(tmp) / "note_key.exe"
+    src.write_text(KEY_CHECK.replace("CHECK_FN", block(draw_src, "bool note_key_check(const Program& p, const PipeNote& n)")), encoding="utf-8")
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+    return subprocess.run([str(exe)]).returncode == 0
+
+
 def build(cxx, tmp, name, translator, fmt, progcache, draw):
     src = Path(tmp) / (name + ".cpp")
     exe = Path(tmp) / (name + ".exe")
@@ -201,6 +239,9 @@ def main():
     for r in failed:
         print("FAIL " + r)
     with tempfile.TemporaryDirectory(prefix="pipelines-format-") as tmp:
+        if not check_note_key(args.cxx, tmp, draw_src):
+            print("FAIL a note whose key moved is not passed over")
+            failed.append("note_key_check")
         old = build(args.cxx, tmp, "old", 0x1111, 1, progcache, draw)
         older = build(args.cxx, tmp, "older", 0x1111, now - 1, progcache, draw)
         new = build(args.cxx, tmp, "new", 0x1111, now, progcache, draw)
@@ -229,7 +270,7 @@ def main():
             subprocess.run([str(writer), str(folder), how], check=True, stdout=subprocess.DEVNULL)
             if base:
                 stamp = (folder / "longshot_vk_pipelines.stamp").read_bytes()
-                (folder / "longshot_vk_pipelines.base").write_bytes(struct.pack("<Q", base) + stamp)
+                (folder / "longshot_vk_pipelines.base").write_bytes(struct.pack("<Q", base) + stamp + bytes(16))
             lines, ok = [], True
             for reader, want in readers:
                 ran = subprocess.run([str(reader), str(folder), want], capture_output=True, text=True)

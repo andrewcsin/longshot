@@ -29,7 +29,13 @@ SAVES = os.path.join(common.ROOT, "assets", "saves")
 FORMAT = "ls-input-recording/1"
 # (what a route's lines may hold, field by field: host/input_movie.h's lines with HOS_INPUT_ROUTE; nothing else)
 HEADER = {"format", "fps", "start", "source", "from", "build", "fixed_time", "step", "camera_before", "link_before",
-          "clock", "map", "profile", "save"}
+          "clock", "map", "age", "profile", "save"}
+# (the header's texts, each to what the game writes there: no room for anything else)
+HEADER_TEXT = {"format": re.compile(r"^ls-input-recording/1$"), "source": re.compile(r"^longshot$"),
+               "from": re.compile(r"^(play|boot)$"), "build": re.compile(r"^[A-Za-z0-9 ._+()/-]{0,80}$"),   # (nx2/version.py describe's)
+               "fixed_time": re.compile(r"^[0-9]{0,12}$"), "step": re.compile(r"^(per frame|wall clock)$"),
+               "map": re.compile(r"^[0-9A-Za-z_-]{0,48}$"), "age": re.compile(r"^(child|adult|)$"),
+               "profile": re.compile(r"^(route|full)$"), "save": re.compile(r"^[a-z0-9-]*$")}
 LINES = {
     "pad": {"f", "cmd", "frames", "bits", "buttons", "lx", "ly", "rx", "ry", "fl", "fc", "fh"},
     "cam": {"f", "cmd", "n", "i", "native", "free", "held", "dyaw", "dpitch"},
@@ -53,7 +59,21 @@ def die(text):
 
 
 def number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def strict_json(text):
+    """A line as JSON, refused (ValueError) when a key is there twice (the first one's value would ride along unseen) or
+    a number is NaN or an infinity"""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("a key twice")
+        return dict(items)
+
+    def constant(name):
+        raise ValueError("%s is no number" % name)
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
 
 
 def check_lines(lines, saves=SAVES):
@@ -63,9 +83,9 @@ def check_lines(lines, saves=SAVES):
     if not lines:
         return ["empty"]
     try:
-        head = json.loads(lines[0])
-    except ValueError:
-        return ["line 1: not JSON"]
+        head = strict_json(lines[0])
+    except ValueError as e:
+        return ["line 1: not JSON as a route's: %s" % e]
     if not isinstance(head, dict) or head.get("format") != FORMAT:
         return ["line 1: not an %s header" % FORMAT]
     extra = set(head) - HEADER
@@ -80,15 +100,18 @@ def check_lines(lines, saves=SAVES):
     if head.get("from") != "play":
         problems.append("the header: from %r: a route starts at Link's first update after the save's load" % head.get("from"))
     for k, v in head.items():
-        if isinstance(v, str) and len(v) > 80:
-            problems.append("the header: %s is too long for what it holds" % k)
+        if k in HEADER_TEXT:
+            if not isinstance(v, str) or not HEADER_TEXT[k].match(v):
+                problems.append("the header: %s is not what the game writes there" % k)
+        elif k in HEADER and not number(v):
+            problems.append("the header: %s is not a number" % k)
     for n, text in enumerate(lines[1:], 2):
         if not text.strip():
             continue
         try:
-            e = json.loads(text)
-        except ValueError:
-            problems.append("line %d: not JSON" % n)
+            e = strict_json(text)
+        except ValueError as err:
+            problems.append("line %d: not JSON as a route's: %s" % (n, err))
             continue
         cmd = e.get("cmd") if isinstance(e, dict) else None
         if cmd not in LINES:

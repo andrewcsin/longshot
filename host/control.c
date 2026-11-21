@@ -1515,7 +1515,17 @@ static void cmd_record(int ci, const JDoc *d, int req, const char *id) {
     } else if (!strcmp(action, "stop")) {
         G.game->recorder(&rec);
         if (rec.mode != 1) return reply_error(c, id, "not_recording", "nothing is being recorded");
+        HosControlRecorder after;
+        memset(&after, 0, sizeof after);
         G.game->record_stop();
+        G.game->recorder(&after);   /* (written: the last recording made is this one; else it had not started, or failed) */
+        Buf b = {0};
+        reply_start(&b, id, 1);
+        buf_puts(&b, ",\"path\":");
+        buf_str(&b, rec.path);
+        buf_printf(&b, ",\"written\":%s", strcmp(after.path, rec.path) || !rec.started ? "false" : "true");
+        reply_end(c, &b);
+        return;
     } else return reply_error(c, id, "bad_request", "record: action, start or stop");
     G.game->recorder(&rec);
     Buf b = {0};

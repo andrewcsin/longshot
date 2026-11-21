@@ -330,17 +330,58 @@ int rx_option(int id, int otherwise) {
     return 0;
 }
 const char *hos_version(void) { return "test-1"; }
-/* (the map Link is in: FAKEMAP, unknown without it) */
+/* (the map Link is in: FAKEMAP at the start, unknown without it; the Debug tab's teleports: destination 0 Field (the
+   adult's Field_A), 1 Market; one asked is taken at the frame after, and its load keeps Link from his updates 15 frames) */
+static char cur_map[64];
+static int tp_pending = -1, tp_until = -1, child_now = 1;
 int hos_oot_current_map(char *out, size_t cap) {
-    const char *m = getenv("FAKEMAP");
-    if (!m) return 0;
-    snprintf(out, cap, "%s", m);
+    if (!cur_map[0]) return 0;
+    snprintf(out, cap, "%s", cur_map);
     return 1;
 }
+int hos_oot_state(int *event, int *loading, int *child) {
+    if (!cur_map[0]) return 0;
+    *event = 0, *loading = tp_until > game_fr, *child = child_now;
+    return 1;
+}
+int hos_oot_destination(int index, const char **child, const char **adult) {
+    static const char *const c[] = {"Field", "Market"}, *const a[] = {"Field_A", "Market_A"};
+    if (index < 0 || index > 1) return 0;
+    *child = c[index], *adult = a[index];
+    return 1;
+}
+int hos_oot_teleport_ask(int index) { tp_pending = index; return 1; }
+int hos_oot_age_ask(int adult) { child_now = !adult; return 1; }
+int64_t hos_now_ns(void) { return (int64_t)game_fr * 16666667; }
 const char *hos_user_dir = ".";
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <dirent.h>
+#include <fnmatch.h>
 static int CreateDirectoryA(const char *path, void *attr) { (void)attr; return mkdir(path, 0700) == 0; }
+/* (the folder's listing as host/posix's windows.h gives it: a pattern, the folder and then a name with a star) */
+typedef struct { char cFileName[260]; } WIN32_FIND_DATAA;
+typedef struct { DIR *d; char pat[64]; } FakeFind;
+typedef FakeFind *HANDLE;
+#define INVALID_HANDLE_VALUE NULL
+static int fake_next(FakeFind *f, WIN32_FIND_DATAA *fd) {
+    struct dirent *e;
+    while ((e = readdir(f->d)))
+        if (!fnmatch(f->pat, e->d_name, 0)) return snprintf(fd->cFileName, sizeof fd->cFileName, "%s", e->d_name), 1;
+    return 0;
+}
+static HANDLE FindFirstFileA(const char *pattern, WIN32_FIND_DATAA *fd) {
+    static FakeFind f;
+    char dir[900];
+    const char *slash = strrchr(pattern, '/');
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - pattern), pattern);
+    snprintf(f.pat, sizeof f.pat, "%s", slash + 1);
+    if (!(f.d = opendir(dir))) return NULL;
+    if (!fake_next(&f, fd)) return closedir(f.d), NULL;
+    return &f;
+}
+static int FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) { return fake_next(h, fd); }
+static void FindClose(HANDLE h) { closedir(h->d); }
 #endif
 """
 
@@ -403,9 +444,17 @@ int main(int argc, char **argv) {
     float x = 0;
     /* (CLOCKSTEP=<x>: the game clock goes on by x a frame, as above 60 fps: 0.5 at 120) */
     const double clock_step = getenv("CLOCKSTEP") ? atof(getenv("CLOCKSTEP")) : 1.0;
+    if (getenv("FAKEMAP")) snprintf(cur_map, sizeof cur_map, "%s", getenv("FAKEMAP"));
     for (int fr = 0; fr < frames; fr++) {
         game_fr = fr;
         game_clock((double)fr * clock_step);
+        if (tp_pending >= 0) {   /* (a teleport asked at the update before: its map, and its load) */
+            const char *child, *adult;
+            hos_oot_destination(tp_pending, &child, &adult);
+            snprintf(cur_map, sizeof cur_map, "%s", child_now ? child : adult);
+            tp_until = fr + 15, tp_pending = -1;
+            printf("TELEPORT %d %s\n", fr, cur_map);
+        }
         if (fr == 25 && getenv("RUNREC")) printf("RECSTART %d %d\n", fr, hos_input_record_start(getenv("RUNREC"), getenv("RUNROUTE") != NULL));
         if (fr == 25 && getenv("RUNPLAY")) printf("PLAYSTART %d %d\n", fr, hos_input_play_start(getenv("RUNPLAY"), 1, 1.0f));
         if (fr == 100 && getenv("RUNREC")) hos_input_record_stop();
@@ -486,7 +535,7 @@ int main(int argc, char **argv) {
             }
         }
         hos_present_count++;
-        if (fr >= 20 && !(fr >= load_at && fr < load_at + load_len)) {
+        if (fr >= 20 && !(fr >= load_at && fr < load_at + load_len) && fr >= tp_until) {
             if (fr >= 40) x += 0.25f;
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
             const float pos[3] = {x, 2.0f, -3.0f};
@@ -629,7 +678,7 @@ def run(exe, env_extra, frames=150):
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
     out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}, "OPT": {},
-           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}}
+           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -654,7 +703,10 @@ def glue(cc, tmp):
     for decl in ("extern volatile LONG64 hos_present_count;", "extern volatile uint32_t hos_frame_seconds_bits;",
                  "extern volatile uint64_t hos_step_probe;",
                  "int rx_option(int id, int otherwise);", "const char *hos_version(void);",
-                 "int hos_oot_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;"):
+                 "int hos_oot_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;",
+                 "int hos_oot_state(int *event, int *loading, int *child);",
+                 "int hos_oot_destination(int index, const char **child, const char **adult);",
+                 "int hos_oot_teleport_ask(int index);", "int hos_oot_age_ask(int adult);"):
         body = body.replace(decl, "")
     (tmp / "glue.c").write_text(GLUE_HEAD + body + GLUE_MAIN, encoding="utf-8")
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")
@@ -840,6 +892,11 @@ def glue(cc, tmp):
     check(any("1 of 1 actions given (0 not); 1 live actions not taken" in ln for ln in logs), "actions' end: %s" % logs[-3:])
     check(got["OPT"][59] == ["0"] and all(got["OPT"][fr] == ["1"] for fr in range(60, 150)) and got["OPT"][160] == ["0"],
           "the replay's flight row: %s" % [(fr, got["OPT"][fr]) for fr in (59, 60, 149, 150, 160)])
+    again2 = tmp / "acts-again.jsonl"   # (a replay recorded too writes the recording's rows, not the player's)
+    run(exe, {"HOS_INPUT_PLAY": str(acts), "HOS_INPUT_RECORD": str(again2), "SCRAMBLE": "1", "FAKEOPT": "33:7@0"}, 170)
+    mine = [json.loads(ln) for ln in again2.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check([(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"] == opts,
+          "a recorded replay's rows: %s" % [(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"])
     print("PASS: Debug tools actions given at their frame, the player's not taken; the rows the recording's while it plays")
 
     # a load (a teleport): Link not updated on frames 60-79 of the recording. A replay whose load takes 30 frames waits at
@@ -880,10 +937,36 @@ def glue(cc, tmp):
           all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr < 40 else ["0", "32767" if fr >= 40 else "0"])
               for fr in range(26, 100)),
           "run-time playback: %s" % [(fr, reads[fr]) for fr in range(24, 42)])
-    got, logs = run(exe, {"RUNPLAY": str(runtime), "FAKEMAP": "Market"}, 60)
+    # Link in another map: the Debug tab's teleport to the recording's first (asked at his update, taken at the frame
+    # after, a load of 15 frames), then the start after his next update there, and Link put at the recording's start
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Market"}, 150)
+    reads = got["READ"]
+    check(got["PLAYSTART"] == {25: ["1"]} and got["TELEPORT"] == {26: ["Field"]} and
+          any("Link is in Market and the recording starts in Field: the teleport there first" in ln for ln in logs) and
+          all(reads[fr][0] == "0" for fr in range(43)) and all(reads[fr][0] == "1" for fr in range(43, 117)) and
+          all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr - 17 < 40 else ["0", "32767" if fr - 17 >= 40 else "0"])
+              for fr in range(43, 117)) and 43 in got["SNAP"],
+          "another map: %s %s %s" % (got["TELEPORT"], logs[-4:], [(fr, reads[fr]) for fr in range(40, 46)]))
+    norec = tmp / "nowhere.jsonl"
+    run(exe, {"RUNREC": str(norec), "FAKEMAP": "Nowhere"}, 110)
+    got, logs = run(exe, {"RUNPLAY": str(norec), "FAKEMAP": "Market"}, 60)
     check(got["PLAYSTART"] == {25: ["-2"]} and all(v[0] == "0" for v in got["READ"].values()) and
-          any("starts in Field and Link is in Market" in ln for ln in logs), "another map: %s" % logs)
-    print("PASS: recorded and played from the run's middle (the menu, the bridge); another map's recording not played")
+          any("starts in Nowhere, which no teleport goes to" in ln for ln in logs), "a map no teleport goes to: %s" % logs)
+    print("PASS: recorded and played from the run's middle (the menu, the bridge); from another map, the teleport there "
+          "first; a map no teleport goes to, not played")
+
+    # a recording made above 60 fps (several of the game's frames to one of its own) plays: its frames lines in order
+    half = tmp / "half.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(half), "CLOCKSTEP": "0.5", "FAKE_REALTIME": "1"}, 300)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(half), "SCRAMBLE": "1", "CLOCKSTEP": "0.5", "FAKE_REALTIME": "1"}, 320)
+    check(not any("is not ls-input-recording" in ln for ln in logs) and any("playback over" in ln for ln in logs),
+          "a recording made above 60 fps: %s" % logs[:4])
+    print("PASS: a recording made above 60 fps plays back")
+
+    # a load the recording does not have: said, and not counted, so the recording's later anchors still match
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "SCRAMBLE": "1", "LOAD": "60:20", "HOS_INPUT_SYNC": "0"}, 170)
+    check(sum("the recording does not have there" in ln for ln in logs) == 1, "an unmatched load: %s" % logs[-4:])
+    print("PASS: a load the recording does not have: a divergence, not an anchor")
 
     # a route (HOS_INPUT_ROUTE=1): no guest words or addresses (the camera's angles alone, no menu mouse), its save named
     route = tmp / "route.jsonl"

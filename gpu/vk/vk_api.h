@@ -376,12 +376,14 @@ typedef struct MkwVkHost {
     int (*output_preview_request)(uint32_t width, uint32_t height);
     /* (version 42, longshot) input recordings (host/input_movie.c), for the Insert menu's Debug tab (gpu/vk/menu/
        input_recording.cpp). input_record: start 1 a recording to the player's recordings folder from Link's next update, 0 its
-       stop; 1 done, 0 something is recorded or played already. input_play: start 1 the last recording, put back at every
-       sync-th update (HOS_INPUT_SYNC's; 0 never), 0 its stop; 1 started, 0 busy, -1 none recorded, -2 it starts on another
-       map. input_status: what is recorded or played now */
+       stop; 1 done, 0 something is recorded or played already. input_play: start 1 the recording at path (NULL: the last
+       made, or the folder's newest), put back at every sync-th update (HOS_INPUT_SYNC's; 0 never), 0 its stop; 1 started,
+       0 busy, -1 none, -2 it starts on a map no teleport goes to. input_status: what is recorded or played now.
+       input_recording: the i-th newest of the recordings folder (its path), 0 past the last */
     int (*input_record)(int start);
-    int (*input_play)(int start, int sync);
+    int (*input_play)(int start, int sync, const char *path);
     void (*input_status)(MkwVkInputStatus *out);
+    int (*input_recording)(int i, char *out, size_t cap);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

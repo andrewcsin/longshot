@@ -1,10 +1,12 @@
 // The Insert menu's input recordings (issue 1113, host/input_movie.c), on the Debug tab's Developer rows after Save my
 // pipeline list (the tab draws its rows itself: vk_menu.cpp debug_rows, the tools' group and then the Developer's): Record
 // input starts a recording of everything the player's input does to the game (the controller, the gyroscope, the mouse
-// camera, the Debug tools' actions and rows) from Link's next update, and stops it; Play last recording gives the game that
-// recording, from where Link stands on its map, with Drift correction's choice (HOS_INPUT_SYNC's, the switch's for a
-// playback from the switches). Recordings go to the player's folder, recordings/. The rows work with the Debug tools on or
-// off. Fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
+// camera, the Debug tools' actions and rows) from Link's next update, and stops it; Play recording opens the Play recording
+// page: Stop while one plays, the last recording, then the recordings folder's, newest first (an empty state when there is
+// none). A recording plays from where it started: Link is taken to its age and map first (the Debug tab's age switch and
+// teleport) and put at its start, with Drift correction's choice (HOS_INPUT_SYNC's, the switch's for a playback from the
+// switches). Recordings go to the player's folder, recordings/. The rows work with the Debug tools on or off. Fenced from a
+// layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
 #include <string>
@@ -12,6 +14,8 @@
 namespace mkwvk {
 
 namespace {
+constexpr int kListed = 16;   // (the recordings the page lists, newest first)
+
 const char* tx_input_sync(int v) {
     static const char* const names[] = {"Off", "Every update", "Every second", "Every 5 s"};
     return names[v >= 0 && v < 4 ? v : 1];
@@ -23,10 +27,30 @@ MODULE_HINTS(hn_input_sync, 0,
              "Link and the camera are put back on the recording every 5 seconds while Link is within 1 m of it.")
 
 #ifndef MENU_LAYOUT_ONLY
-std::string clock_text(int frames) {
+std::string clock_text(unsigned frames) {
     char b[32];
-    snprintf(b, sizeof b, "%d:%02d", frames / 3600, frames / 60 % 60);
+    snprintf(b, sizeof b, "%u:%02u", frames / 3600, frames / 60 % 60);
     return b;
+}
+/// A recording's file as the page names it: "21 Nov 13:13 · HyruleField Child" from 20261121-131333-HyruleField_Child.jsonl
+std::string recording_text(const char* path) {
+    if (!path || !*path) return "";
+    const char* name = path;
+    for (const char* p = path; *p; p++)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int y, mo, d, h, mi, s;
+    char where[128] = "";
+    if (sscanf(name, "%4d%2d%2d-%2d%2d%2d-%127[^.]", &y, &mo, &d, &h, &mi, &s, where) >= 6 && mo >= 1 && mo <= 12) {
+        for (char* p = where; *p; p++)
+            if (*p == '_') *p = ' ';
+        char b[192];
+        snprintf(b, sizeof b, "%d %s %02d:%02d%s%s", d, months[mo - 1], h, mi, where[0] ? " \xc2\xb7 " : "", where);
+        return b;
+    }
+    std::string t = name;   // (a file named otherwise: its name, without .jsonl)
+    if (t.size() > 6 && t.compare(t.size() - 6, 6, ".jsonl") == 0) t.resize(t.size() - 6);
+    return t;
 }
 /// Record input's value cell: what A or Enter does, or the recording's length so far
 std::string record_cell() {
@@ -35,42 +59,60 @@ std::string record_cell() {
     if (s.mode == 2) return "Playing";
     return "Start";
 }
-/// Play last recording's value cell: where the playback is, or what A or Enter does
-std::string play_cell() {
-    const MenuInputStatus s = menu_input_status();
-    if (s.mode == 2) {
-        if (!s.started) return "Starting...";
-        if (s.held) return "Waiting for the load";
-        return (s.diverged ? "Diverged " : "Playing ") + clock_text(s.frame) + " / " + clock_text(s.end);
-    }
-    if (s.mode == 1) return "Recording";
-    return s.has_last ? "Play" : "None recorded";
-}
-/// Under their help: the file and how the last playback went
+/// Under its help: the file
 const char* hn_record(int, int variant) {
     if (variant > 0) return nullptr;
     static std::string text;
-    const MenuInputStatus s = menu_input_status();
     if (variant == 0) return "Recording to user/recordings/20261231-235959-a_map_name_of_some_length.jsonl";
-    if (!s.path[0]) return nullptr;
-    text = std::string(s.mode == 1 ? "Recording to " : "Last recording: ") + s.path;
+    const MenuInputStatus s = menu_input_status();
+    if (s.mode != 1 || !s.path[0]) return s.refused;
+    text = std::string("Recording to ") + s.path;
     return text.c_str();
 }
-const char* hn_play(int, int variant) {
+/// Play recording's cell on the Debug tab: what plays, or how many there are
+std::string play_cell() {
+    const MenuInputStatus s = menu_input_status();
+    if (s.mode == 2) return s.started ? "Playing " + clock_text(s.frame) : "Starting...";
+    if (s.mode == 1) return "Recording";
+    int n = 0;
+    while (n < kListed && menu_input_recording(n)) n++;
+    if (!n) return "None yet";
+    return std::to_string(n) + (n == kListed ? "+" : "") + (n == 1 ? " recording" : " recordings");
+}
+/// The page's Stop row (shown while one plays): where it is and how it goes
+std::string stop_cell() {
+    const MenuInputStatus s = menu_input_status();
+    if (!s.started) return "Starting...";
+    if (s.held) return "Waiting for the load";
+    return (s.diverged ? "Diverged " : "") + clock_text(s.frame) + " / " + clock_text(s.end);
+}
+const char* hn_stop(int, int variant) {
     if (variant > 0) return nullptr;
     static std::string text;
+    if (variant == 0) return "Diverged: nothing put back since. 123 corrections, the largest 0.123 m";
     const MenuInputStatus s = menu_input_status();
-    if (variant == 0) return "Diverged at 12:34: Link 1.234 m from the recording; 123 corrections, the largest 0.123 m";
-    if (s.mode != 2) return s.refused ? s.refused : nullptr;
+    if (s.mode != 2) return nullptr;
     char b[160];
     snprintf(b, sizeof b, "%s%u corrections, the largest %.3f m", s.diverged ? "Diverged: nothing put back since. " : "",
              s.syncs, (double)s.largest);
     text = b;
     return text.c_str();
 }
+/// A recording row's line: why the last press did not play it, if it did not
+const char* hn_refused(int, int variant) {
+    if (variant == 0) return "That recording could not be played (made from the game's start, or not a recording).";
+    return variant < 0 ? menu_input_status().refused : nullptr;
+}
+bool playing() { return menu_input_status().mode == 2; }
+bool listed(int i) { return !playing() && menu_input_recording(i) != nullptr; }
 void record_press() { menu_input_record(menu_input_status().mode != 1); }
-void play_press() { menu_input_play(menu_input_status().mode != 2); }
 #endif
+
+// (the page's rows for the folder's recordings: a key each, the same label, the file in the value cell)
+const char* const kRecordingKeys[kListed] = {"@recording_1",  "@recording_2",  "@recording_3",  "@recording_4",
+                                             "@recording_5",  "@recording_6",  "@recording_7",  "@recording_8",
+                                             "@recording_9",  "@recording_10", "@recording_11", "@recording_12",
+                                             "@recording_13", "@recording_14", "@recording_15", "@recording_16"};
 } // namespace
 
 MENU_MODULE(input_recording) {
@@ -79,21 +121,19 @@ MENU_MODULE(input_recording) {
               .label = "Record input",
               .help = "Records everything your input does to the game from Link's next update until you stop it: the "
                       "controller, motion, the mouse camera and the Debug tools' teleports and switches. For tests and bug "
-                      "reports: Play last recording gives it back. The file goes in your folder, recordings.",
+                      "reports: Play recording gives it back. The file goes in your folder, recordings.",
               .kind = menu::Kind::Action,
               .text = MENU_HOOK([](int) { return record_cell(); }),
               .hint = MENU_HOOK(hn_record),
               .on_activate = MENU_HOOK(record_press),
-              .verb = "Record"}, menu::after("save_pipeline_list").order(10))
-        .row({.key = "play_last_recording",
-              .label = "Play last recording",
-              .help = "Gives the game the last recording, from where it started: Link is put there first, on the same map. "
-                      "Your controller does nothing until it ends or you stop it here.",
-              .kind = menu::Kind::Action,
-              .text = MENU_HOOK([](int) { return play_cell(); }),
-              .hint = MENU_HOOK(hn_play),
-              .on_activate = MENU_HOOK(play_press),
-              .verb = "Play"}, menu::after("save_pipeline_list").order(20))
+              .verb = "Record"}, menu::after("save_pipeline_list").order(110))
+        .row({.key = "@Play recording",
+              .label = "Play recording",
+              .help = "The last recording and the ones in your folder, to play back from where they started: Link is taken "
+                      "to that map and age and put there first. Your controller does nothing until it ends or you stop it.",
+              .kind = menu::Kind::Page,
+              .opens = "recordings",
+              .text = MENU_HOOK([](int) { return play_cell(); })}, menu::after("save_pipeline_list").order(120))
         .row({.key = "drift_correction",
               .label = "Drift correction",
               .help = "How often a replay puts Link and the camera back on the recording while they are close to it. The "
@@ -102,7 +142,43 @@ MENU_MODULE(input_recording) {
               .lo = 0, .hi = 3,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_input_sync(v)); },
-              .hint = hn_input_sync}, menu::after("save_pipeline_list").order(30));
+              .hint = hn_input_sync}, menu::after("save_pipeline_list").order(130));
+    auto page = menu::page("recordings");
+    page.row({.key = "@Stop playback",
+              .label = "Stop playback",
+              .help = "Stops the recording playing now: the game is yours again from the next frame.",
+              .kind = menu::Kind::Action,
+              .shown = MENU_HOOK(playing),
+              .text = MENU_HOOK([](int) { return stop_cell(); }),
+              .hint = MENU_HOOK(hn_stop),
+              .on_activate = MENU_HOOK([] { menu_input_play(0); }),
+              .verb = "Stop"}, menu::order(5))
+        .row({.key = "@Last recording",
+              .label = "Last recording",
+              .help = "The recording made last (this run's, or after a restart your folder's newest), from where it started.",
+              .kind = menu::Kind::Action,
+              .shown = MENU_HOOK([] { return listed(0); }),
+              .text = MENU_HOOK([](int) { return recording_text(menu_input_recording(0)); }),
+              .hint = MENU_HOOK(hn_refused),
+              .on_activate = MENU_HOOK([] { menu_input_play(1); }),
+              .verb = "Play"}, menu::order(10))
+        .row({.key = "@No recordings yet",
+              .label = "No recordings yet",
+              .help = "Record input, on the Debug tab, records what you do from Link's next update until you press it again; "
+                      "the recordings are listed here, newest first, and kept in your folder, recordings.",
+              .kind = menu::Kind::Action,
+              .shown = MENU_HOOK([] { return !playing() && !menu_input_recording(0); })}, menu::order(11));
+    for (int i = 0; i < kListed; i++)
+        page.row({.key = kRecordingKeys[i],
+                  .label = "Recording",
+                  .help = "A recording in your folder, recordings, by when it was made and the map it starts in: Link is taken "
+                          "there and put where it started first.",
+                  .kind = menu::Kind::Action,
+                  .shown = MENU_HOOK([i] { return listed(i); }),
+                  .text = MENU_HOOK([i](int) { return recording_text(menu_input_recording(i)); }),
+                  .hint = MENU_HOOK(hn_refused),
+                  .on_activate = MENU_HOOK([i] { menu_input_play_file(i); }),
+                  .verb = "Play"}, menu::order(20 + i));
 }
 
 } // namespace mkwvk

@@ -27,9 +27,9 @@ def line(**kw):
     return json.dumps(kw)
 
 
-HEAD = dict(format="ls-input-recording/1", fps=60, start=120, source="longshot", **{"from": "play"}, build="test",
+HEAD = dict(format="ls-input-recording/1", fps=60, start=120, source="longshot", **{"from": "play"}, build="v1.2 (source 1a2b3c4d)",
             fixed_time="1767225600", step="per frame", camera_before=3, link_before=1, clock=2183.0,
-            map="KokiriForest_Child", profile="route", save="kokiri-start")
+            map="KokiriForest_Child", age="child", profile="route", save="kokiri-start")
 GOOD = [line(**HEAD),
         line(f=0, cmd="option", id=33, v=-1),
         line(f=0, cmd="pad", frames=9, bits="0x0", buttons="", lx=0, ly=0, rx=0, ry=0),
@@ -60,6 +60,10 @@ def main():
         "a save not in the repository": [line(**dict(HEAD, save="my-own-adventure"))] + GOOD[1:],
         "a header field more": [line(**dict(HEAD, player="someone"))] + GOOD[1:],
         "from the boot": [line(**dict(HEAD, **{"from": "boot"}))] + GOOD[1:],
+        "a text in the header's map": [line(**dict(HEAD, map="my notes, here"))] + GOOD[1:],
+        "a key twice": GOOD + ['{"f":1,"cmd":"view","n":1,"i":0,"yaw":"c2aa0000c2aa0000","yaw":1,"pitch":0}'],
+        "a NaN": GOOD + ['{"f":1,"cmd":"view","n":1,"i":0,"yaw":NaN,"pitch":0}'],
+        "an infinity": GOOD + ['{"f":1,"cmd":"mark","n":1,"i":0,"pos":[Infinity,0,0]}'],
     }
     for what, lines in bad.items():
         check(routes.check_lines(lines, str(saves)), "a route with %s passed" % what)

@@ -471,8 +471,9 @@ static int host_input_record(int start) {
     hos_input_record_stop();
     return 1;
 }
-static int host_input_play(int start, int sync) {
-    if (start) return hos_input_play_start(NULL, sync, 1.0f);
+int hos_input_recording_at(int i, char *out, size_t cap);
+static int host_input_play(int start, int sync, const char *path) {
+    if (start) return hos_input_play_start(path, sync, 1.0f);
     hos_input_play_stop();
     return 1;
 }
@@ -503,6 +504,7 @@ static const MkwVkHost vk_host = {
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
     host_input_record, host_input_play, host_input_status,   /* (version 42, longshot: input recordings, host/input_movie.c) */
+    hos_input_recording_at,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -74,6 +74,10 @@ extern volatile uint64_t hos_step_probe;           /* (host/nn_vi.c: the game's 
 int rx_option(int id, int otherwise);              /* (host/rx_backend.c: 0, the Game speed row: 1 Real time) */
 const char *hos_version(void);                     /* (host/hos_main.c) */
 int hos_oot_current_map(char *out, size_t cap);    /* (host/hos_main.c: the map Link was last seen in) */
+int hos_oot_state(int *event, int *loading, int *child);   /* (host/hos_main.c: an event playing, a load, Link the child) */
+int hos_oot_destination(int index, const char **child, const char **adult);   /* (the Debug tab's teleports' maps) */
+int hos_oot_teleport_ask(int index);               /* (host/hos_main.c: the bridge's teleport, taken at Link's update) */
+int hos_oot_age_ask(int adult);                    /* (likewise the age switch) */
 extern const char *hos_user_dir;                   /* (host/nn_fs.c: the player's folder) */
 
 enum { MOVIE_OFF, MOVIE_RECORD, MOVIE_PLAY };
@@ -125,9 +129,14 @@ typedef struct {
     uint32_t anchors_met;
     int held;                           /* (a replay waiting at an anchor's frame for its own load to end) */
     uint32_t held_frames;
+    double held_clock;                  /* (the game clock when the wait began) */
     int32_t opt_rec[MOVIE_OPTIONS];     /* (recording: the options last written) */
     uint32_t opt_rec_have;
     uint32_t actions_given, actions_dropped;
+    /* (a playback started at run time, before its start: Link taken to the recording's age and map first, through the
+       Debug tab's age switch and teleport (movie_prep_step); prep 1 while that goes on) */
+    int prep, want_child, want_dest, prep_tries;
+    int64_t prep_at;
     char path[1024], rec_path[1024], map[64];
 } MovieState;
 static MovieState S;
@@ -437,6 +446,8 @@ static void movie_start(double clock) {
                 "Game speed Real time", movie_mode == MOVIE_RECORD ? "replay of this recording" : "replay");
     const long long present = (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
     if (!hos_oot_current_map(S.map, sizeof S.map)) S.map[0] = 0;
+    int event, loading, child;
+    const char *age = hos_oot_state(&event, &loading, &child) ? (child ? "child" : "adult") : "";
     if (S.rec) {
         S.file = fopen(S.rec_path, "wb");
         if (!S.file) hos_log("input: recording: cannot write %s: no recording", S.rec_path);
@@ -448,17 +459,17 @@ static void movie_start(double clock) {
         movie_clean(save ? save : "", saved, sizeof saved);
         const int n = snprintf(line, sizeof line, "{\"format\":\"%s\",\"fps\":60,\"start\":%lld,\"source\":\"longshot\","
                                "\"from\":\"%s\",\"build\":\"%s\",\"fixed_time\":\"%s\",\"step\":\"%s\",\"camera_before\":%u,"
-                               "\"link_before\":%u,\"clock\":%.1f,\"map\":\"%s\",\"profile\":\"%s\",\"save\":\"%s\"}\n",
-                               MOVIE_FORMAT, present, S.from_play ? "play" : "boot", hos_version(), fixed ? fixed : "",
-                               realtime || timed ? "wall clock" : "per frame", S.cams_before, S.updates, clock, map,
-                               S.route ? "route" : "full", saved);
+                               "\"link_before\":%u,\"clock\":%.1f,\"map\":\"%s\",\"age\":\"%s\",\"profile\":\"%s\","
+                               "\"save\":\"%s\"}\n", MOVIE_FORMAT, present, S.from_play ? "play" : "boot", hos_version(),
+                               fixed ? fixed : "", realtime || timed ? "wall clock" : "per frame", S.cams_before, S.updates,
+                               clock, map, age, S.route ? "route" : "full", saved);
         movie_write(line, n > 0 && (size_t)n < sizeof line ? n : 0);
-        movie_options_record(0, 1);
     }
-    if (movie_mode == MOVIE_PLAY) {
+    if (movie_mode == MOVIE_PLAY) {   /* (first: a replay that is recorded too writes the recording's rows, as rx_option answers) */
         movie_options_play(0);
         __atomic_store_n(&movie_opt_on, 1, __ATOMIC_RELEASE);
     }
+    if (S.file) movie_options_record(0, 1);
     hos_log("input: %s from frame 0 at present %lld, game clock %.1f (%.1f after Link's first update), after %u camera updates and "
             "%u of Link's", movie_mode == MOVIE_RECORD ? "recording" : "playback", present, clock, clock_from, S.cams_before,
             S.updates);
@@ -466,10 +477,11 @@ static void movie_start(double clock) {
 
 /* (under movie_lock, playing: the next frame's number, held at the recording's next anchor when the replay passed it
    without its own (a longer load), and given up when the wait passes MOVIE_ANCHOR_WAIT) */
-static uint32_t movie_play_next(uint32_t next) {
+static uint32_t movie_play_next(uint32_t next, double clock) {
     uint32_t at;
-    if (S.held) {
-        if (++S.held_frames > MOVIE_ANCHOR_WAIT) {
+    if (S.held) {   /* (the wait by the game clock's time, as the frames are: 15 s at any frame rate) */
+        S.held_frames++;
+        if (clock - S.held_clock > MOVIE_ANCHOR_WAIT || (clock < 0 && S.held_frames > MOVIE_ANCHOR_WAIT)) {
             char why[96];
             snprintf(why, sizeof why, "its load did not end within %d frames of the recording's (anchor %u)", MOVIE_ANCHOR_WAIT,
                      S.anchors);
@@ -481,7 +493,7 @@ static uint32_t movie_play_next(uint32_t next) {
         return S.frame;
     }
     if (movie_anchor_hold(S.tape.anchor, S.tape.nanchor, S.anchors, next, &at)) {
-        S.held = 1, S.held_frames = 0;
+        S.held = 1, S.held_frames = 0, S.held_clock = clock;
         hos_log("input: playback waits at frame %u for its load to end (the recording's anchor %u)", at, S.anchors);
         return at;
     }
@@ -506,28 +518,33 @@ int hos_input_movie_begin(MoviePad *given) {
             S.frame = S.frame_first = 0;
         }
     } else if (movie_on() && new_frame) {
-        if (S.rec && !S.held) {   /* (the frame before ended: its reads) */
-            MovieFrames done;
-            char line[128];
-            if (movie_frames_step(&S.frames_rec, S.frame, S.frame_first, S.reads - S.frame_first, &done))
-                movie_write(line, movie_frames_line(line, sizeof line, &done));
-        }
-        uint32_t had;
-        if (movie_mode == MOVIE_PLAY && !S.held && movie_tape_frame_reads(&S.tape, S.frame, &had) &&
-            had != S.reads - S.frame_first) {
-            if (!S.resyncs)
-                hos_log("input: frame %u had %u reads in the recording, %u here (each given the frame's pad)", S.frame, had,
-                        S.reads - S.frame_first);
-            S.resyncs++;
-        }
+        /* (the game's frame that begins is in which of the recording's: above 60 fps several of the game's share one, and
+           the frame before ends only when the recording's changes) */
+        const int was_held = S.held;
         const double d = clock - S.clock0;
         uint32_t next = S.by_clock ? (d > 0 ? (uint32_t)(d + 0.5) : 0) : S.frame + 1;   /* (a frame with no read is still counted) */
-        if (movie_mode == MOVIE_PLAY) next = movie_play_next(next);
-        S.frame = next;
-        S.frame_first = S.reads;
-        if (!S.over) {
-            if (movie_mode == MOVIE_PLAY) movie_options_play(S.frame);
-            else if (S.rec) movie_options_record(S.frame, 0);
+        if (movie_mode == MOVIE_PLAY) next = movie_play_next(next, clock);
+        if (next != S.frame || was_held) {
+            if (S.rec && !was_held) {   /* (the frame before ended: its reads) */
+                MovieFrames done;
+                char line[128];
+                if (movie_frames_step(&S.frames_rec, S.frame, S.frame_first, S.reads - S.frame_first, &done))
+                    movie_write(line, movie_frames_line(line, sizeof line, &done));
+            }
+            uint32_t had;
+            if (movie_mode == MOVIE_PLAY && !was_held && movie_tape_frame_reads(&S.tape, S.frame, &had) &&
+                had != S.reads - S.frame_first) {
+                if (!S.resyncs)
+                    hos_log("input: frame %u had %u reads in the recording, %u here (each given the frame's pad)", S.frame, had,
+                            S.reads - S.frame_first);
+                S.resyncs++;
+            }
+            S.frame = next;
+            S.frame_first = S.reads;
+            if (!S.over) {
+                if (movie_mode == MOVIE_PLAY) movie_options_play(S.frame);
+                if (S.rec) movie_options_record(S.frame, 0);   /* (a replay's: the recording's rows, rx_option answering) */
+            }
         }
     }
     int r = 0;
@@ -774,10 +791,13 @@ static void movie_anchor(int gap) {
             S.frame_first = S.reads;
             fr = to;
         } else {
+            /* (a load the recording does not have here (a pause it had not, a stall): said, and the recording's anchor kept
+               for the replay's next, so one more load does not misnumber every one after it) */
             char why[96];
-            snprintf(why, sizeof why, "a load (anchor %u, at frame %u) the recording does not have there", n, fr);
+            snprintf(why, sizeof why, "a load (at frame %u) the recording does not have there", fr);
             movie_diverge(fr, why);
-            if (S.held) S.held = 0;
+            S.anchors--;
+            return;
         }
     }
     if (S.rec) {
@@ -787,12 +807,53 @@ static void movie_anchor(int gap) {
     }
 }
 
+/* (under movie_lock, at Link's update: a playback started at run time takes Link to the recording's age and map before it
+   starts, the Debug tab's age switch and then its teleport, each asked again after 12 s and given up after the third; once
+   he is there and nothing loads or plays, the start is the frame after his next update, as from a save's load) */
+static void movie_prep_step(void) {
+    int event = 0, loading = 0, child = 0;
+    char map[64] = "";
+    if (!hos_oot_state(&event, &loading, &child) || event || loading) return;   /* (a load or an event: wait for its end) */
+    const int have_map = hos_oot_current_map(map, sizeof map);
+    const int64_t now = hos_now_ns();
+    const int asking = S.prep_tries && now - S.prep_at < 12000000000LL;
+    if (S.want_child >= 0 && child != S.want_child) {
+        if (asking) return;
+        if (S.prep_tries++ < 3) {
+            hos_log("input: playback: Link is the %s and the recording starts with the %s: the age switch first",
+                    child ? "child" : "adult", S.want_child ? "child" : "adult");
+            hos_oot_age_ask(!S.want_child), S.prep_at = now;
+            return;
+        }
+    } else if (have_map && strcmp(map, S.tape.map)) {
+        if (asking) return;
+        if (S.want_dest >= 0 && S.prep_tries++ < 3) {
+            hos_log("input: playback: Link is in %s and the recording starts in %s: the teleport there first", map, S.tape.map);
+            hos_oot_teleport_ask(S.want_dest), S.prep_at = now;
+            return;
+        }
+    } else {
+        S.prep = 0, S.updates = 0;   /* (there: the start after his next update) */
+        if (S.prep_tries) hos_log("input: playback: Link is in %s, the recording's start: from his next update", map);
+        return;
+    }
+    hos_log("input: playback: Link could not be taken to the recording's start (%s, %s): not played", S.tape.map,
+            S.tape.age[0] ? S.tape.age : "either age");
+    __atomic_store_n(&movie_mode, MOVIE_OFF, __ATOMIC_RELEASE);
+    movie_reset();
+}
+
 /* Link's update, his position after it: recorded as a mark, or held to the recording's; 1 (and *to) when HOS_INPUT_SYNC asks
    for him to be put back there */
 int hos_input_movie_link(const float pos[3], float to[3]) {
     if (movie_mode_now() == MOVIE_OFF) return 0;
     int put = 0;
     AcquireSRWLockExclusive(&movie_lock);
+    if (S.prep && movie_mode == MOVIE_PLAY && !S.started) {   /* (to the recording's start first: no update counted yet) */
+        movie_prep_step();
+        ReleaseSRWLockExclusive(&movie_lock);
+        return 0;
+    }
     const double now = movie_clock();
     if (!S.updates) S.link_clock = now;   /* (the frame he was first updated in: the start is the next) */
     const int gap = S.last_update_clock >= 0 && now >= 0 ? (int)(now - S.last_update_clock + 0.5) : 0;
@@ -827,15 +888,17 @@ int hos_input_movie_link(const float pos[3], float to[3]) {
                             (double)m->pos[0], (double)m->pos[1], (double)m->pos[2], (double)d);
                 }
                 S.drifts++;
-                /* (a playback started at run time puts Link at the recording's start first, wherever he stands on its map) */
+                /* (a playback started at run time puts Link at the recording's start first, wherever he stands on its map,
+                   with or without drift correction; past HOS_INPUT_SYNC_MAX the replay has diverged, said with or without
+                   it too, so an exact test (HOS_INPUT_SYNC=0) fails on it as well) */
                 const int first = S.runtime && S.checked == 1;
-                if (S.sync && !S.diverged) {
+                if (!S.diverged) {
                     if (d > S.sync_max && !first) {
                         char why[96];
                         snprintf(why, sizeof why, "Link %.3f m from the recording, past HOS_INPUT_SYNC_MAX (%.2f m)", (double)d,
                                  (double)S.sync_max);
                         movie_diverge(fr, why);
-                    } else if (first || k % (uint32_t)S.sync == 0) {
+                    } else if (first || (S.sync && k % (uint32_t)S.sync == 0)) {
                         memcpy(to, m->pos, sizeof m->pos);
                         put = 1, S.syncs_link++;
                         if (!first) {   /* (the start's put is no drift: not in the largest or the mean) */
@@ -877,6 +940,51 @@ static void movie_default_path(char *out, size_t cap) {
              tm.tm_min, tm.tm_sec, clean);
 }
 
+/* (the newest recording in the player's recordings folder, for Play last recording after a restart: their names begin
+   with the date and time, so the greatest name is the newest; 0 none) */
+static int movie_newest_recording(char *out, size_t cap) {
+    char dir[900], pattern[920];
+    snprintf(dir, sizeof dir, "%s/recordings", hos_user_dir ? hos_user_dir : "user");
+    snprintf(pattern, sizeof pattern, "%s/*.jsonl", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    char best[260] = "";
+    do {
+        const size_t n = strlen(fd.cFileName);
+        if (n > 6 && !strcmp(fd.cFileName + n - 6, ".jsonl") && strcmp(fd.cFileName, best) > 0)
+            snprintf(best, sizeof best, "%s", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    if (!best[0]) return 0;
+    snprintf(out, cap, "%s/%s", dir, best);
+    return 1;
+}
+
+static int movie_name_desc(const void *a, const void *b) { return strcmp((const char *)b, (const char *)a); }
+
+/* The i-th newest recording of the player's recordings folder (its path, 1), 0 past the last: the Insert menu's Play
+   recording page lists them */
+int hos_input_recording_at(int i, char *out, size_t cap) {
+    char dir[900], pattern[920];
+    snprintf(dir, sizeof dir, "%s/recordings", hos_user_dir ? hos_user_dir : "user");
+    snprintf(pattern, sizeof pattern, "%s/*.jsonl", dir);
+    static char names[64][260];
+    int n = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        const size_t len = strlen(fd.cFileName);
+        if (len > 6 && !strcmp(fd.cFileName + len - 6, ".jsonl") && n < 64) snprintf(names[n++], sizeof names[0], "%s", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    qsort(names, (size_t)n, sizeof names[0], movie_name_desc);
+    if (i < 0 || i >= n) return 0;
+    snprintf(out, cap, "%s/%s", dir, names[i]);
+    return 1;
+}
+
 /* A recording from the next frame (after Link's next update), to path (NULL: movie_default_path); route: no guest words.
    0 when something is recorded or played already */
 int hos_input_record_start(const char *path, int route) {
@@ -915,15 +1023,35 @@ int hos_input_play_start(const char *path, int sync, float sync_max) {
     movie_reset();
     char file[1024];
     snprintf(file, sizeof file, "%s", path && *path ? path : movie_last_path);
+    if (!file[0] && !movie_newest_recording(file, sizeof file)) file[0] = 0;   /* (after a restart: the folder's newest) */
     int r = 1;
     if (!file[0] || !movie_play_setup(file, sync < 0 ? 0 : sync, isfinite(sync_max) && sync_max > 0 ? sync_max : 1.0f)) {
         if (!file[0]) hos_log("input: playback: no recording made yet to play");
         r = -1;
+    } else if (strcmp(S.tape.from, "play")) {
+        hos_log("input: playback: %s starts at the game's first read (HOS_INPUT_FROM=boot): only from the switches", file);
+        r = -1;
     } else {
+        /* (Link taken to the recording's age and map first, when they are not his: the map's destination of the Debug tab's
+           teleports, for the recording's age (either when not known)) */
+        S.want_child = !strcmp(S.tape.age, "child") ? 1 : !strcmp(S.tape.age, "adult") ? 0 : -1;
+        S.want_dest = -1;
+        const char *child, *adult;
+        for (int i = 0; S.tape.map[0] && hos_oot_destination(i, &child, &adult); i++)
+            if ((S.want_child != 0 && child && !strcmp(child, S.tape.map)) || (S.want_child != 1 && adult && !strcmp(adult, S.tape.map))) {
+                S.want_dest = i;
+                break;
+            }
         char here[64];
-        if (S.tape.map[0] && hos_oot_current_map(here, sizeof here) && strcmp(here, S.tape.map)) {
-            hos_log("input: playback: %s starts in %s and Link is in %s: not played", file, S.tape.map, here);
+        int event, loading, now_child;
+        const int other_map = S.tape.map[0] && hos_oot_current_map(here, sizeof here) && strcmp(here, S.tape.map);
+        const int other_age = S.want_child >= 0 && hos_oot_state(&event, &loading, &now_child) && now_child != S.want_child;
+        if (other_map && S.want_dest < 0) {
+            hos_log("input: playback: %s starts in %s, which no teleport goes to, and Link is in %s: not played", file,
+                    S.tape.map, here);
             r = -2;
+        } else if (other_map || other_age) {
+            S.prep = 1;
         }
     }
     if (r == 1) {
@@ -966,5 +1094,9 @@ void hos_input_movie_status(HosInputMovieStatus *out) {
     out->largest = S.sync_largest;
     out->anchors = S.anchors_met, out->anchors_wanted = (uint32_t)S.tape.nanchor;
     snprintf(out->path, sizeof out->path, "%s", mode == MOVIE_PLAY ? S.path : mode == MOVIE_RECORD ? S.rec_path : movie_last_path);
+    if (mode == MOVIE_OFF && !out->path[0]) {   /* (none made this run: the folder's newest, as Play last recording takes) */
+        char newest[1024];
+        if (movie_newest_recording(newest, sizeof newest)) snprintf(out->path, sizeof out->path, "%s", newest);
+    }
     ReleaseSRWLockExclusive(&movie_lock);
 }

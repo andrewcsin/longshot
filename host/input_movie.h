@@ -460,11 +460,12 @@ static inline int movie_option_slot(int id) {
 }
 
 /* Where a replay's frame goes at its own anchor: the recording's anchor frame, when the two are within MOVIE_ANCHOR_SHIFT
-   of each other (1, *to); 0 when the recording has no such anchor, or one too far to be this load */
+   of each other and the replay is not past it (1, *to); 0 when the recording has no such anchor, or one too far to be
+   this load */
 static inline int movie_anchor_rebase(const MovieAnchor *a, size_t na, uint32_t n, uint32_t here, uint32_t *to) {
     if (n >= na) return 0;
     const int64_t shift = (int64_t)a[n].f - (int64_t)here;
-    if (shift > MOVIE_ANCHOR_SHIFT || shift < -MOVIE_ANCHOR_SHIFT) return 0;
+    if (shift > MOVIE_ANCHOR_SHIFT || shift < 0) return 0;   /* (never back: a replay at or past the anchor's frame waits there) */
     *to = a[n].f;
     return 1;
 }
@@ -518,6 +519,7 @@ typedef struct {
     int header;          /* (the first line was the format's header) */
     char from[16];       /* (the header's "from": where frame 0 is, "boot" or "play") */
     char map[64];        /* (the header's "map": where Link was at the start, "" when not known) */
+    char age[16];        /* (the header's "age": "child" or "adult" at the start, "" when not known) */
     uint32_t skipped;    /* (lines of other commands: press, stick, sequence, live, note) */
 } MovieTape;
 
@@ -619,6 +621,7 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         t->header = 1;
         if (!movie_json_text(line, "from", t->from, sizeof t->from)) snprintf(t->from, sizeof t->from, "boot");
         if (!movie_json_text(line, "map", t->map, sizeof t->map)) t->map[0] = 0;
+        if (!movie_json_text(line, "age", t->age, sizeof t->age)) t->age[0] = 0;
         return 1;
     }
     long long f;

@@ -8,7 +8,9 @@ order (stable). The ranges, the scratch list and the result lie between faulting
 fails. hos_gpu_guest_ranges' merge, cut out of host/nvdrv.c, makes the same ranges from qsort's order and the kernel's.
 The whole hos_gpu_guest_ranges, cut out of host/nvdrv.c, is compiled twice, its `defined(__x86_64__)` taken as true
 (the kernel) and as false (qsort with cmp_range): both give the same ranges for every case, and the first sorts with the
-kernel, the second with qsort, once each call.
+kernel, the second with qsort, once each call. With the kernel's scratch list refused (the commit limit), the call does
+not wait for it in hos_xrealloc's tries with the mapping lock held: qsort sorts in place that once, the same ranges, and
+the next call grows the scratch and sorts with the kernel.
 
 python -I -B tests/test_asm_ranges.py [--cxx <C++ compiler>] [--clang <clang>]   (default: $CXX, else g++)
 """
@@ -33,22 +35,34 @@ static int nmaps;
 static Tracked *tracked;
 static int ntracked;
 static long maps_changed;
-#define LOCK()
-#define UNLOCK()
+static int locked;   /* (the mapping lock, held from LOCK to UNLOCK) */
+#define LOCK() (locked = 1)
+#define UNLOCK() (locked = 0)
+/* (refuse_scratch: the commit limit for the kernel's scratch list. hos_xrealloc's own refusal is 5 s of tries and then
+   the out-of-memory stop: with the mapping lock held, every mapping change and lookup waits for them) */
+static int refuse_scratch;
 static void *hos_xrealloc(void *old, size_t size, const char *what) {
+    if (refuse_scratch && std::strstr(what, "sort")) {
+        std::fprintf(stderr, "FAIL: the sort's scratch refused: hos_xrealloc's tries (5 s, then the stop)%s\n",
+                     locked ? " with the mapping lock held" : "");
+        std::exit(1);
+    }
     void *p = std::realloc(old, size);
     if (!p) { std::fprintf(stderr, "%s: out of memory\n", what); std::exit(2); }
     return p;
 }
+static void *refusing_realloc(void *old, size_t size) { return refuse_scratch ? nullptr : std::realloc(old, size); }
 static int kernel_sorts, qsorts;
 static void counted_kernel(uint64_t (*r)[2], uint64_t (*t)[2], size_t n) { kernel_sorts++; lsasm_sort_ranges(r, t, n); }
 static void counted_qsort(void *b, size_t n, size_t s, int (*f)(const void *, const void *)) { qsorts++; std::qsort(b, n, s, f); }
 #define lsasm_sort_ranges counted_kernel
 #define qsort counted_qsort
+#define realloc refusing_realloc
 @WITH_KERNEL@
 @WITH_QSORT@
 #undef lsasm_sort_ranges
 #undef qsort
+#undef realloc
 """
 
 FIXTURE = r"""
@@ -156,11 +170,35 @@ static void sort_case(size_t n, int kind) {
     unguard((uint8_t *)a, bytes), unguard((uint8_t *)b, bytes), unguard((uint8_t *)tmp, bytes);
 }
 
+/* (the kernel's scratch list refused at the commit limit, on a call whose ranges outgrow it: no wait for it with the
+   mapping lock held; qsort sorts in place that once, the same ranges; the next call grows it and the kernel sorts) */
+static void scratch_refused() {
+    const int n = 12000;   /* (past every list sort_case grew: 10000 pairs and 64 more) */
+    tracked = (Tracked *)std::realloc(tracked, n * sizeof *tracked);
+    for (int i = 0; i < n; i++) {
+        const uint64_t lo = (rnd() % (1ull << 36)) & ~0xFFFull;
+        tracked[i].lo = lo, tracked[i].hi = lo + ((rnd() % 64) << 12), tracked[i].n = 1;
+    }
+    nmaps = 0, ntracked = n;
+    static uint64_t ra[20000][2], rb[20000][2];
+    const int k0 = kernel_sorts, q0 = qsorts;
+    refuse_scratch = 1, maps_changed = 1;
+    const int na = ranges_with_kernel(ra, 20000);
+    refuse_scratch = 0;
+    CHECK(kernel_sorts == k0 && qsorts == q0 + 1 && !locked);
+    maps_changed = 1;
+    const int nb = ranges_with_kernel(rb, 20000);
+    CHECK(kernel_sorts == k0 + 1 && qsorts == q0 + 1);
+    CHECK(na > 0 && na == nb && !std::memcmp(ra, rb, (size_t)na * 16));
+}
+
 int main() {
     int cases = 0;
     for (size_t n : {0, 1, 2, 3, 15, 16, 17, 31, 32, 33, 47, 48, 255, 256, 257, 511, 512, 513, 1000, 4000, 4097, 10000})
         for (int kind = 0; kind < 8; kind++) sort_case(n, kind), cases++;
     std::printf("sort: %d cases (22 sizes x 8 key patterns), the same as qsort, stable, the same merged ranges\n", cases);
+    scratch_refused();
+    std::printf("scratch refused: qsort in place, no wait with the lock held, the same ranges; the next call the kernel\n");
     return 0;
 }
 """

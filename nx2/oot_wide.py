@@ -40,6 +40,15 @@ def _ratio(vreg, base=None):
             % (vreg, vreg, store))
 
 
+def _clearance(vreg):
+    """The camera's near-plane clearance sphere keeps the game's ratio, not the picture's (issue 1703)."""
+    return ("{ extern volatile float hos_wide_ratio; const float _w = hos_wide_ratio; "
+            "if (_w > 0.0f && _w != (16.0f / 9.0f)) { float _r; memcpy(&_r, c->vreg[%d], 4); "
+            "const float _d = _r - _w; if (_d <= 0.01f && _d >= -0.01f) { "
+            "const float _normal = 16.0f / 9.0f; uint32_t _u; memcpy(&_u, &_normal, 4); "
+            "a64_vset64(c->vreg[%d], _u); } } }   /* (nx2/oot_wide.py: camera clearance) */" % (vreg, vreg))
+
+
 def _size(name):
     return ("{ extern volatile uint64_t %s; const uint64_t _s = %s; if (_s) c->x[8] = _s; }   /* (nx2/oot_wide.py: %s) */"
             % (name, name, name))
@@ -129,6 +138,9 @@ SITES = (
     (0x4f1e8, 0x2d558ea0, _ratio(3, 21)),
     (0x23b9a8, 0x2d558c00, _ratio(3, 0)),
     (0x33b82c, 0x2d558440, _ratio(1, 2)),
+    # the near-plane clearance sphere and its follow-up branch: ldr s10/s14, [x19, #0x51c]
+    (0x71a844, 0xbd451e6a, _clearance(10)),
+    (0x71b624, 0xbd451e6e, _clearance(14)),
     # the 2D canvas setup: the layout's projection rows (ldp q1, q4, [x2]); the canvas is x0, its screen 0x1b8 before it
     (0x774368, 0xad401041, HUD),
     # the speech bubble's anchor: after fmul s1, s2, s1 (y * 1080; x * 1920 already in s0)

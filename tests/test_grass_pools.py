@@ -87,6 +87,8 @@ def wiring():
         fails.append("RX_VK_GRASS_POOLS not in switches.def as a kill switch")
     if "bool grass_adaptive()" not in draw or 'env_on_or("RX_VK_GRASS_ADAPTIVE", 1)' not in draw:
         fails.append("RX_VK_GRASS_ADAPTIVE does not default demand sampling on")
+    if "maximum, 0u" not in draw or "RX_VK_GRASS_SUBSTOCK" in draw or "RX_VK_GRASS_SUBSTOCK" in switches:
+        fails.append("adaptive buffers do not default to their measured minimum floor")
     begin = block(draw, "void draw_begin_recording(")
     if "if (grass_adaptive())" not in begin:
         fails.append("RX_VK_GRASS_ADAPTIVE=0 does not skip demand readback and observation")

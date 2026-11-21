@@ -29,8 +29,8 @@ int main() {
     blades.install_failed();
     CHECK(blades.capacity() == 143360);
 
-    // An opt-in sub-stock floor still starts safely at stock. Sustained demand shrinks to its aligned target with
-    // headroom; zero demand can release every record, and the next reservation grows it again.
+    // The adaptive floor still starts safely at stock. Sustained demand shrinks to its aligned target with headroom;
+    // zero demand can release every record, and the next reservation grows it again.
     Policy lean{143360, 64, 1048576, 0};
     CHECK(lean.capacity() == 143360);
     CHECK(!lean.observe(20000, 1));

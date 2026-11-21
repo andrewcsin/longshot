@@ -466,7 +466,6 @@ SW(RX_VK_GP_TEST, diag, int, "3: all of the global-pointer path (addressing mode
 SW(RX_VK_GRASS_ADAPTIVE, kill, bool, "on: private grass buffers sample demand and resize with headroom", "=0 keeps each private grass buffer at its initial stock capacity and skips demand sampling, for an A/B.")
 SW(RX_VK_GRASS_DISTANCE, player, int, "unset: the menu's Grass distance row decides", "1 to 8: the short grass blades' reach as that many times the game's, over the row, for one run.")
 SW(RX_VK_GRASS_POOLS, kill, bool, "on: the grass's blade list and both record pools use renderer-owned buffers that adapt to measured demand", "=0 leaves the grass programs' lists at the game's size, as before.")
-SW(RX_VK_GRASS_SUBSTOCK, attempt, bool, "off: adaptive grass buffers do not shrink below the game's stock capacities", "=1 lets sustained lower demand shrink private grass buffers below stock, including to zero when grass demand is zero.")
 SW(RX_VK_HALF_RATE_SHADING, attempt, bool, "off: RADV_FORCE_VRS_CONFIG_FILE is dropped from the environment when it names an existing file", "=1 keeps RADV's forced-VRS variable so Steam's Half Rate Shading reaches the game.")
 SW(RX_VK_HANDLE_TABLES, kill, bool, "on where the GPU has non-uniform indexing and the descriptor limits (256 per stage, 512 per set), else off", "=0 turns off handle tables translated as descriptor arrays.")
 SW(RX_VK_HANG_DUMP, diag, string, "no watchdog", "Writes every thread's stack to this file once no frame was shown for RX_VK_HANG_SEC seconds.")

@@ -200,6 +200,14 @@ class MenuI18nTests(unittest.TestCase):
             with self.subTest(table=table):
                 self.assertTrue(set(texts) <= translated.keys())
 
+    def test_french_sprint_help(self):
+        translated = dict(self.tables["kfr"])
+        for prefix in ("By default, Link runs while you move", "Toggle for Sprint: On,", "With Sprint On, by default"):
+            texts = [text for text in self.menu if text.startswith(prefix)]
+            self.assertEqual(len(texts), 1)
+            self.assertIn(texts[0], translated)
+            self.assertNotEqual(translated[texts[0]], texts[0])
+
     def test_conversions_and_spaces(self):
         for table, pairs in self.tables.items():
             keys = [en for en, _ in pairs]

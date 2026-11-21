@@ -107,12 +107,14 @@ static bool take_key_press(int key) {
     return true;
 }
 static struct {
+    int version;
+    void (*bind)(int, int, int, int);
     bool (*take_key_press)(int);
     float (*aspect_ratio)();
     int64_t (*now_ns)();
     void (*audio_output_select)(const char*);
     void (*monitor_select)(const char*);
-} queue_host{take_key_press, nullptr, nullptr, nullptr, nullptr}, *host;
+} queue_host{0, nullptr, take_key_press, nullptr, nullptr, nullptr, nullptr}, *host;
 
 static bool keyboard_toggle(int mode, int key, bool queued, bool has_focus = true) {
     opts.menu_shortcut = mode;
@@ -242,6 +244,7 @@ struct Row { int tab; const char* name; int* value; int lo, hi; // MODEL_MEMBER
 };
 // INI_KEY
 // BIND_NAMES
+// TOGGLE_HELPERS
 static Row rows[] = {{0, "Menu shortcut", &opts.menu_shortcut, 0, 2}};
 
 // The Menu shortcut after menu_init reads a file with menu_shortcut=<shortcut> and options_version=<version> (-1: no line)
@@ -269,6 +272,7 @@ static int input_option(int id) {
 
 static void test_saved() {
     CHECK(Options{}.hold_toggle == 0);
+    CHECK(!has_toggle(HOS_SW_PLUS) && !has_toggle(HOS_SW_MINUS));
     loaded_as(2, SAVED_VERSION, "toggle_r=1\ntoggle_zl=0\ntoggle_a=9\ntoggle_move_up=1\ntoggle_plus=1\ntoggle_minus=1\ntoggle_walk=1\n");
     CHECK(opts.hold_toggle == (1 << HOS_SW_R));
     CHECK(input_option(HOS_OPT_HOLD_TOGGLE) == opts.hold_toggle);
@@ -276,6 +280,12 @@ static void test_saved() {
     CHECK(opts.walk_mode == 0 && opts.walk_speed == 45);   // toggle_walk is not a Walk mode setting
     loaded_as(2, SAVED_VERSION, "toggle_r=1\ntoggle_r=0\n");
     CHECK(opts.hold_toggle == 0);
+    loaded_as(2, SAVED_VERSION, "toggle_sprint=4294967297\n");
+    CHECK(opts.sprint_toggle == 0);
+    loaded_as(2, SAVED_VERSION, "toggle_sprint=1\n");
+    CHECK(opts.sprint_toggle == 1);
+    loaded_as(2, SAVED_VERSION, "toggle_sprint=1junk\n");
+    CHECK(opts.sprint_toggle == 0);
     // (from before the version Esc came with, ESC_FROM (-1, no line: before 2): Insert or F1 was the default, written
     // whether chosen or not, and moves to Insert, F1 or Esc; F1 only was chosen and stays; no line: the default)
     for (int old = -1; old < ESC_FROM; old++) {
@@ -308,7 +318,7 @@ def main():
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # The public header pulls in C-only NVN assertions; use its real enums as test_pad_layout does.
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S).group(0)
-             for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_OPT_HOLD_TOGGLE")]
+             for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_OPT_HOLD_TOGGLE", "HOS_BIND_PAD")]
     tick = menu[menu.index("void menu_tick() {"):]
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")
@@ -340,7 +350,9 @@ def main():
     toggle_option = re.search(r"if \(id == HOS_OPT_HOLD_TOGGLE\) return opts.hold_toggle;", replay).group(0)
     keyboard = (KEYBOARD.replace("// OPTIONS", options.group(0)).replace("// TX_MENU_SHORTCUT", tx)
                 .replace("    // KEY_POLL", key_poll).replace("    // ESC_BLOCK", esc_block)
-                .replace("// INI_KEY", ini_key).replace("// BIND_NAMES", bind_names).replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
+                .replace("// INI_KEY", ini_key).replace("// BIND_NAMES", bind_names)
+                .replace("// TOGGLE_HELPERS", menu[menu.index("bool has_toggle(int button) {"):menu.index("// a pad input's name")])
+                .replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
                 .replace("SAVED_VERSION", saved_version.group(1)).replace("ESC_FROM", esc_from.group(1)))
     fixture = FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
@@ -353,9 +365,9 @@ def main():
 
     need(menu, r'\{TAB_CONTROLS, "Menu shortcut", &opts\.menu_shortcut, 0, 2, 1, tx_menu_shortcut,[^}]*nullptr, false, true\}',
          "the shortcut choice must be saved in Controls and exempt from presets")
-    need(menu, r"const bool disabled = .*ctl.button == HOS_SW_PLUS.*ctl.button == HOS_SW_MINUS",
+    need(menu, r"const bool disabled = .*toggle && !has_toggle\(ctl.button\)",
          "Plus and Minus must have disabled Toggle cells")
-    need(tick, r"const int columns = .*?controls\[i\].button != HOS_SW_PLUS && controls\[i\].button != HOS_SW_MINUS",
+    need(tick, r"const int columns = .*?has_toggle\(controls\[i\].button\)",
          "keyboard navigation must skip Plus and Minus Toggle cells")
     # (Insert, F1 or Esc: Esc on a closed menu opens it, and that press does not also go back a page)
     need(tick, r"const bool esc_opens = opts\.menu_shortcut == 2 && press\[5\] && !open_now\.load\(\);\s*"

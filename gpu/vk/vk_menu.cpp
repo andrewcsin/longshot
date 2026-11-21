@@ -1393,13 +1393,16 @@ bool keys_only(int i) {
                              controls[i].button == HOS_KEY_WALK);
 }
 // (the controls with a Toggle column: the Switch's buttons but Plus and Minus (opts.hold_toggle, a bit each), and Sprint
-// (opts.sprint_toggle: its index is past an int's bits))
+// (opts.sprint_toggle keeps Sprint out of the Switch-button mask and avoids its sign bit))
 bool has_toggle(int button) {
     return (button < HOS_SW_N && button != HOS_SW_PLUS && button != HOS_SW_MINUS) || button == HOS_KEY_SPRINT;
 }
 bool toggle_on(int button) { return button == HOS_KEY_SPRINT ? opts.sprint_toggle != 0 : ((opts.hold_toggle >> button) & 1) != 0; }
 void toggle_set(int button, bool on) {
-    if (button == HOS_KEY_SPRINT) opts.sprint_toggle = on;
+    if (button == HOS_KEY_SPRINT) {
+        opts.sprint_toggle = on;
+        if (host && host->version >= 40 && host->bind) host->bind(HOS_BIND_SPRINT_TOGGLE, 0, 0, on);
+    }
     else opts.hold_toggle = on ? opts.hold_toggle | (1 << button) : opts.hold_toggle & ~(1 << button);
 }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
@@ -2560,10 +2563,10 @@ void draw_controls(ui::Ctx& c) {
                              "sprints only while you hold it. Opening Insert, pressing Plus or Minus or focus loss ends it. Off by "
                              "default."
                        : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT
-                           ? "Link runs while you move and hold the key or the gamepad button, without rolling, talking or "
+                           ? "By default, Link runs while you move and hold the key or the gamepad button, without rolling, talking or "
                              "picking things up. Only with the Controls tab's Sprint row on, "
                              "which gives it Shift and the "
-                             "left stick's press. Enter binds; Delete clears it."
+                             "left stick's press. The Toggle cell changes this to a press to start and stop. Enter binds; Delete clears it."
                        : sel_i < kControls && controls[sel_i].button < HOS_SW_N && controls[sel_i].button != HOS_SW_PLUS &&
                          controls[sel_i].button != HOS_SW_MINUS && ccol == kCtlToggle
                            ? "Hold-to-toggle: press once to hold this Switch button, again to release it. Either gamepad input or a "
@@ -3706,7 +3709,12 @@ void menu_init() {
             }
             if (!strncmp(line, "toggle_", 7))
                 for (int i = 0; i < HOS_KEY_N; i++)
-                    if (has_toggle(i) && !strcmp(line + 7, bind_names[i])) toggle_set(i, atoi(eq + 1) == 1);
+                    if (has_toggle(i) && !strcmp(line + 7, bind_names[i])) {
+                        char* end;
+                        const long value = strtol(eq + 1, &end, 10);
+                        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+                        toggle_set(i, end != eq + 1 && !*end && value == 1);
+                    }
             has_resolution |= !strcmp(line, "resolution");
             has_vibration |= !strcmp(line, "vibration");   // (longshot)
             has_output |= !strcmp(line, "output_res");
@@ -4255,6 +4263,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
         if (!walk_to([&] { return std::pair(native() ? -1 : *r.value, opts.dlss); }, [&] { return *r.value == want && !native(); },
                      [&](int dir) { set_row(r, *r.value + dir * r.step, dir, false); }, 64)) {
             opts = opts_was;
+            toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);
             std::copy(std::begin(env_was), std::end(env_was), env_overrides);
             restart_state = restart_was;
             samplers_changed();
@@ -4786,7 +4795,7 @@ void menu_tick() {
                         host->bind(HOS_BIND_PAD, -1, 0, 0);
                         opts.pad_layout = 0;
                         opts.hold_toggle = 0;
-                        opts.sprint_toggle = 0;
+                        toggle_set(HOS_KEY_SPRINT, false);
                         if (opts.sprint) apply_sprint_layout(true);   // (the defaults give Sprint nothing)
                         save();
                     }

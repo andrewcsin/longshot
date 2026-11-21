@@ -552,17 +552,17 @@ static const unsigned char key_default[HOS_KEY_N][2] = {
     {VK_TAB, VK_RETURN}, {'M'}, {'1'}, {'2'}, {'3'}, {'4'}, {'W'}, {'S'}, {'A'}, {'D'}, {VK_UP, 'I'}, {VK_DOWN, 'K'},
     {VK_LEFT, 'J'}, {VK_RIGHT, 'L'}, {0}, {0}, {0}, {0}, {0}, {VK_CAPITAL}};   /* (the five note rows start unset: oc_pad_word; the HUD's
                                                                                   and Sprint too) */
-static volatile LONG toggle_reset, hud_bind_generation;
+static volatile LONG toggle_reset, sprint_reset_pending, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_layout_update;
-static _Thread_local int sprint_frame;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
 /* Sprint and its bindings are read together under input_bind_lock. */
-static volatile LONG sprint_on;
+static volatile LONG sprint_on, sprint_toggle_mode;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
 static _Thread_local int input_snapshot_active;
 static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
@@ -688,6 +688,7 @@ int hos_binding(int set, int button, int slot) {
     binds_load();
     if (set == HOS_BIND_SPRINT_AUTO) return sprint_auto_valid((int)sprint_auto);
     if (set == HOS_BIND_SPRINT_ON) return (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    if (set == HOS_BIND_SPRINT_TOGGLE) return (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
     if (button < 0 || button >= HOS_KEY_N || slot < 0 || slot > 1)
         return set == HOS_BIND_PAD ? -1 : 0;
     if (set != HOS_BIND_PAD) return (int)key_bind[button][slot];
@@ -708,6 +709,11 @@ static void bind_one(int set, int button, int slot, int code) {
     }
     if (set == HOS_BIND_SPRINT_ON) {
         InterlockedExchange(&sprint_on, code != 0);
+        if (!code) InterlockedExchange(&sprint_reset_pending, 1);
+        return;
+    }
+    if (set == HOS_BIND_SPRINT_TOGGLE) {
+        InterlockedExchange(&sprint_toggle_mode, code != 0);
         return;
     }
     if (button < 0) {
@@ -1004,13 +1010,16 @@ static int pad_sprint_down(void) {
 /* Sprint's Toggle (the Controls page's Toggle column for Sprint, HOS_OPT_SPRINT_TOGGLE): toggle on, a press of its key or
    button (held going from 0 to not 0) starts Sprint and the next ends it; reset ends it, and a press still held across the
    reset does not start it again. Toggle off: held as it is. The result is sprint_step's held */
-static int sprint_toggle_step(int held, int toggle, int reset) {
-    static int latched, was;
+static int sprint_toggle_step(int held, int toggle, int reset, int suppressed) {
+    static int latched, was, blocked;
     const int down = held != 0;
-    if (!toggle || reset) latched = 0;
-    else if (down && !was) latched = !latched;
+    if (!toggle) latched = 0;
+    if (reset) latched = 0, blocked = 1;
+    if (suppressed) blocked = 1;
+    else if (!down) blocked = 0;
+    if (toggle && !reset && !suppressed && !blocked && down && !was) latched = !latched;
     was = down;
-    return toggle ? (latched ? SPRINT_KEY : 0) : held;
+    return suppressed ? 0 : toggle ? (latched ? SPRINT_KEY : 0) : held;
 }
 
 volatile uint32_t hos_sprint_press_mask;
@@ -1226,10 +1235,12 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
     memset(stick, 0, 4 * sizeof *stick);
     sprint_now = 0;
+    sprint_excluded = 0;
     scripted_input(buttons, taps, stick);
     binds_load();
     AcquireSRWLockShared(&input_bind_lock);
     sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    sprint_toggle_frame = (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
     for (int i = 0; i < HOS_KEY_N; i++)
         for (int k = 0; k < 2; k++) input_keys[i][k] = (int)key_bind[i][k], input_pads[i][k] = pad_bind[i][k];
     input_snapshot_active = 1;
@@ -1240,6 +1251,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
     if (hos_control_input(buttons, stick)) {
+        sprint_excluded = 1;
         hud_shortcut(0, 0);
         goto done;
     }
@@ -1253,6 +1265,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     static int exclusive = -1;
     if (exclusive < 0) exclusive = env_on("HOS_INPUT_EXCLUSIVE");
     if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000) {
+        sprint_excluded = 1;
         hud_shortcut(0, 0);
         goto done;
     }
@@ -1428,7 +1441,7 @@ static void npad_states(Ctx *c) {
     if (connected) {
         read_input(&buttons, &taps, stick);
         const int sprint_enabled = sprint_frame;
-        if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;   /* (a script's or the bridge's SPRINT: Sprint's key, held) */
+        const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
         uint64_t axes = 0;
@@ -1465,11 +1478,13 @@ static void npad_states(Ctx *c) {
            pick up), started without the roll (sprint_step). The row off (the default): its key and button do nothing */
         /* Sprint's Toggle (the Controls page): a press starts it and the next ends it, ended as the buttons' toggles are
            (opening Insert, Plus or Minus, the focus lost) */
-        const int sprint_toggle = sprint_enabled && rx_option(HOS_OPT_SPRINT_TOGGLE, 0) == 1;
-        const int sprint_reset = reset || pause != 0 ||
-                                 (sprint_toggle && !game_in_front() &&
-                                  !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)));
-        const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset);
+        const int sprint_toggle = sprint_enabled && sprint_toggle_frame;
+        const int sprint_reset = InterlockedExchange(&sprint_reset_pending, 0) || reset || pause != 0 ||
+                                 (sprint_toggle && !game_in_front());
+        const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset,
+                                                   menu_open || hos_oc_wait == 1 || sprint_excluded ||
+                                                   (sprint_toggle && !game_in_front())) |
+                                (sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0);
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
         sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);

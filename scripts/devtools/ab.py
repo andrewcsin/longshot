@@ -480,6 +480,14 @@ def table(plan, results):
     return "\n".join(rows)
 
 
+def window_text(plan, ran):
+    """The window a run had; "headless" with HOS_HEADLESS=1, though the game's status still reports a window size"""
+    w = ran.get("window")
+    if not w or plan["common_env"].get("HOS_HEADLESS") == "1":
+        return "headless"
+    return "window %sx%s" % (w.get("width"), w.get("height"))
+
+
 def setup_line(plan, results, system=None):
     ran = results.get("ran") or {}
     opts = ran.get("options", {})
@@ -487,7 +495,7 @@ def setup_line(plan, results, system=None):
     return ("**Setup:** %s, %s; %s (%s); %s; uncapped (HOS_FPS_MAX=1000)%s; the frame trace, %d s each after a warm-up "
             "until no frame waited for a pipeline, %s; `dev.py ab`" % (
                 system or results.get("system", "?"), results.get("gpu") or "?", plan["scene"]["about"],
-                ran.get("window") and "window %sx%s" % (ran["window"].get("width"), ran["window"].get("height")) or "headless",
+                window_text(plan, ran),
                 settings or "the options file's settings", ", frame generation off" if "frame_generation" not in opts else "",
                 plan["seconds"], "%d runs, the switch flipped every %d s within each (HOS_AB)" % (plan["runs"], AB_PERIOD_S)
                 if plan["how"] == "in-run" else "%d interleaved pairs, the median" % plan["runs"]))

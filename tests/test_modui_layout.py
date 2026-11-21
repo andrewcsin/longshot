@@ -698,7 +698,7 @@ static void measure(void*, const char* t, size_t n, float px, bool, float wrap, 
 static const TextMeasure tm{nullptr, measure};
 static const char* const kNames[] = {"-", "Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab",
     "Section", "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas", "Button", "Toggle", "Choice", "Slider",
-    "TextInput", "Keybind", "List", "Hud", "Window", "SettingsPage", "World"};
+    "TextInput", "Keybind", "List", "Hud", "Window", "SettingsPage", "World", "DebugPage"};
 static_assert(sizeof kNames / sizeof *kNames == MKWVK_UI_TYPE_COUNT, "a name for each element");
 
 static const MkwVkUiSnapshot* S;

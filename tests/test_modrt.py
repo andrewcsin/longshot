@@ -2695,9 +2695,11 @@ def check_watch(exe, tmp, c):
     lines = drive(exe, off + ["confined 1"] + later)
     c.true("confine: confined, both start live", mod_lines(lines, "local/w") == ["start"] and "added 2" in lines and
            mod_lines(lines, "local/n2") == ["start"], "\n".join(lines))
+    # (a script mod on at the start is no proof the game is confined: the sandbox may not have seen it, a package, so what
+    #  the hook says decides alone)
     lines = drive(exe, boot + ["confined 0", "found %s local/n2 0" % n, "listed local/n2 1 - -", "added local/n2", "frames 3"])
-    c.true("confine: a script mod on at the start (the sandbox was asked for it): one added starts live",
-           "added 2" in lines and mod_lines(lines, "local/n2") == ["start"], "\n".join(lines))
+    c.true("confine: a script mod on at the start, the game not confined: one added does not start live",
+           "added 0" in lines and not mod_lines(lines, "local/n2"), "\n".join(lines))
 
 
 # ---- a function with no result gives null (host/modapi/bindings.c from_value), as the fake game's does (lib/prelude.js) ----

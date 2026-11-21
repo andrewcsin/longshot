@@ -9,7 +9,9 @@ send anything anywhere. Why, and what it is for: the Modding API spec, section 1
 
 **When it is on** (decided for now, pending the owner, so that a game with no mods starts nothing new, spec gate 16.5):
 only while a **script mod** is on, a mod in the mods folder whose `mod.json` names a `runtime` (`script_mod_on` in
-`host/sandbox_linux.c` and `host/sandbox_windows.c`, which read `mods.json` for its switch). A game with no mods, or with
+`host/sandbox_linux.c` and `host/sandbox_windows.c`, which read `mods.json` for its switch). The loader does not trust that
+decision: it starts a player's script only when the process is confined, or `HOS_SANDBOX=0` turned the sandbox off, and
+otherwise leaves it unstarted and says why in the Mods tab and the log ([mods](mods.md#hot-reload)). A game with no mods, or with
 mods made of files alone (textures, ExeFS patches, cheats), runs as before: unconfined, and with no broker process. The
 system mods in the game folder's `system_mods/` do not count: the Discord status runs in every game
 ([system mods](../../modding/system-mods.md)) and does not confine one by itself.
@@ -22,7 +24,7 @@ able to turn the next run's sandbox off by writing a file.
 
 | Value | What the game does |
 |---|---|
-| unset | Confines itself as far as the kernel allows **while a script mod is on**, and starts anyway when it cannot (the log says what was not confined). |
+| unset | Confines itself as far as the kernel allows **while a script mod is on**, and starts anyway when it cannot (the log says what was not confined). A kernel with no Landlock confines no files, so the player's script mods are not started there. |
 | `1` | The same for every run, with or without mods. |
 | `0` | Never confines itself. For debugging: a tool that must reach the game's process, a `LONGSHOT_TRACY` build's profiler (which also leaves the network open on its own). |
 | `strict` | Confines every run, and refuses to start unless both files and the network could be confined. |

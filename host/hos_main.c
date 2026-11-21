@@ -645,12 +645,18 @@ static void load_longshot_env(void) {
    one log line each, naming what took its place, so a bug report shows the switch did nothing. Only the names of
    another family are left here: a removed RX_ or HOS_ switch is a GONE row of gpu/vk/switches.def, said by the
    renderer's start (switches.h) */
-/* (longshot, hot reload) a script mod may start here while the game runs: the process is confined (host/sandbox.h), or
-   the sandbox was turned off by HOS_SANDBOX=0, which runs every script mod unconfined from the start too */
+/* (longshot) a player's script mod may start (host/modapi/loader.c live_start_ok, at the start and while the game runs): the
+   process is confined (host/sandbox.h), or the sandbox was turned off on purpose by HOS_SANDBOX=0 (or off, false, no: its
+   reader's words, host/sandbox_plan.h sbx_mode_of), which runs every script mod unconfined */
 int hos_sandbox_confined(void);
 static int sandbox_lets_scripts(void) {
     const char *v = getenv("HOS_SANDBOX");
-    return hos_sandbox_confined() || (v && !strcmp(v, "0"));
+    char low[8];
+    size_t n = 0;
+    for (; v && v[n] && n + 1 < sizeof low; n++) low[n] = (char)(v[n] >= 'A' && v[n] <= 'Z' ? v[n] + 32 : v[n]);
+    low[n] = 0;
+    const int off = v && !v[n] && (!strcmp(low, "0") || !strcmp(low, "off") || !strcmp(low, "false") || !strcmp(low, "no"));
+    return hos_sandbox_confined() || off;
 }
 
 static void removed_switch_notes(void) {

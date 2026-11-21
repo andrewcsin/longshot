@@ -303,13 +303,15 @@ mods' `log.debug` lines.
   `romfs`; a manifest mod with no script, content module or texture pack: `modrt_added` 1) gets a layer at the end of the
   list (`start_index`, `start_enabled`) and the layers are rebuilt, anything else (code, cheats, a content module, a
   texture pack, native code, sites) is `hot_later_added`: "Found while the game runs: it loads at the next start".
-- **A script mod starts live only in a confined game** (`live_start_ok`, `host/modapi/loader.c`): the sandbox confines the
-  game at its start only while a script mod of the player's is on (`host/sandbox.h`), so a script mod turned on (the Mods
-  tab, `mods.json`, `longshot/mods`) or added while the game runs starts at once only when a script mod of the player's was
-  on at the start (`script_at_start`; a system mod's script, `system/discord`'s in every game, never counts), or the host's
-  hook (`modrt_confined_hook`, `host/hos_main.c`) says the process is confined or `HOS_SANDBOX=0` turned the sandbox off.
-  Else its row is "Not started: restart the game to start it (it runs confined)" (`confine_wait`, counted by
-  `hos_mods_changed` through `modrt_needs_restart`), until it is switched off. Files alone are not scripts: they load. A mod
+- **A player's script mod starts only in a confined game** (`live_start_ok`, `host/modapi/loader.c`), at the start as
+  while the game runs: the host's hook (`modrt_confined_hook`, `host/hos_main.c`) says the process is confined, or
+  `HOS_SANDBOX=0` (`off`, `false`, `no`) turned the sandbox off on purpose. It fails closed: at the start, a script the
+  sandbox did not confine the game for is not started, and its row says "Not started: the game is not confined ...", as
+  the log does (a system mod's script, Longshot's own, is not asked about). The sandbox confines the game at its start only
+  while a script mod of the player's is on (`host/sandbox.h`), so a script mod turned on (the Mods tab, `mods.json`,
+  `longshot/mods`) or added while a game started without one runs has its row say "Not started: restart the game to start
+  it (it runs confined)" (`confine_wait`, counted by `hos_mods_changed` through `modrt_needs_restart`), until it is
+  switched off. Files alone are not scripts: they load. A mod
   applied, or off, carries `start_key` on with it, so the menu asks no restart for it.
 - **`mods.json`** (`hot_list`): read again unless its bytes are those this run last read or wrote (`list_hash`: the game's
   own write is a notice too); each switch it changed is applied as the tab's (`hot_list_apply`: `modrt_switch` for a live

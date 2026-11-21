@@ -860,17 +860,20 @@ static int resolve_with(const ModListEntry *list, int nlist, ModResolveResult *o
 
 static void decide_live(void);
 
-/* (longshot) Whether a script mod may start while the game runs that was not on at its start (the Mods tab's switch,
-   mods.json's, one added by the launcher). The process sandbox confines the game at its start only while a script mod is
-   on (host/sandbox.h): a game started with none runs unconfined, and a script started in it then would run unconfined
-   too. So: yes when a script mod of the player's was on at the start (the sandbox was asked for it: a system mod's script,
-   an "always" one's too, never asks it), or when the host says the process is confined or the sandbox was turned off
-   (HOS_SANDBOX=0: every script mod unconfined, the start's too); no hook (the tests' builds): yes */
+/* (longshot) Whether a player's script may start: only in a confined process (host/sandbox.h), the host's hook says, or
+   one whose sandbox was turned off on purpose (HOS_SANDBOX=0: every script mod unconfined); no hook (the tests' builds):
+   yes. Asked before every start of a player's script, at the start too, never trusted from what was found: the sandbox
+   decides from the mods folder before the loader reads it (a package it did not look into, a mods.json entry it read
+   another way), and a script that starts unconfined runs every bug of the interpreter and its bindings as the player.
+   A system mod's script is Longshot's own (its files checked against the build's table) and is not asked about. Turned on
+   while the game runs in a game started with no script mod on (so not confined): it waits for the next start, which the
+   sandbox confines */
 static int (*confined_fn)(void);
-static int script_at_start;   /* (modrt_resolve) a player's mod with a "runtime" was on at the start */
 void modrt_confined_hook(int (*confined)(void)) { confined_fn = confined; }
-static int live_start_ok(void) { return !confined_fn || script_at_start || confined_fn(); }
+static int live_start_ok(void) { return !confined_fn || confined_fn(); }
 #define CONFINE_WHY "restart the game to start it (it runs confined)"
+#define UNCONFINED_WHY "the game is not confined (its sandbox could not confine it, or was not asked to: the log's sandbox " \
+                       "lines say which), and a mod's script runs only in a confined game, or with HOS_SANDBOX=0"
 
 void modrt_cache_root(const char *cache_dir) {
     if (!cache_root[0] && cache_dir) snprintf(cache_root, sizeof cache_root, "%s", cache_dir);
@@ -903,8 +906,6 @@ void modrt_resolve(const char *cache_dir) {
             set_state(r, ROW_OFF, NULL);
             continue;
         }
-        /* (as host/sandbox_*.c script_mod_on decide: a mod.json of the mods folder with a runtime, on; never a system mod's) */
-        if (any && any->man.runtime && !r->system) script_at_start = 1;
         if (r->held[0]) {   /* (the unsafe tier: its sites are not the game's build of them; host/mods.c) */
             set_state(r, ROW_HELD, "%s", r->held);
             hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->held);
@@ -1033,6 +1034,11 @@ static int start_pending(void) {
         uint32_t lacks = 0;
         r->start_grants = grants_now(r, &lacks);
         if (!r->system) r->start_grants &= ~(uint32_t)LSAPI_PERM_SYSTEM_MASK;   /* (never a player's mod's, whatever is granted) */
+        if (!r->system && !live_start_ok()) {   /* (fail closed: never a player's script in a process that is not confined) */
+            set_state(r, ROW_CANNOT, "%s", UNCONFINED_WHY);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: its script is not started: %s", r->id, UNCONFINED_WHY);
+            return 1;
+        }
         if (r->system && !modrt_system_verify(r->chosen->path, r->id + 7, why, sizeof why)) {
             /* (its files checked again at each start: one changed since the game started is not run as Longshot's own) */
             set_state(r, ROW_FAILED, "%s", why);

@@ -3590,7 +3590,7 @@ struct HandleHit {
     bool sampling;    // (its use reads the texture's contents)
 };
 TLS_OBJECT(handle_hits, FlatMap<uint64_t, HandleHit>)
-// ---- (longshot) The resolved handles in a table of their own (RX_VK_TEX_HIT_FLAT=0: the map above, handle_hits) ----
+// ---- (longshot) RX_VK_TEX_HIT_FLAT=1: the resolved handles in a table of their own (unset or 0: the map above, handle_hits) ----
 // Every texture and every storage image of every descriptor build is looked up here. The map above is a FlatMap (#231)
 // whose entries keep their destroy generation each. The table is one array of 40-byte places found by the key's hash,
 // the next place taken on a collision: a lookup reads the place, one line most of the time, the one after it the rest of
@@ -3601,9 +3601,10 @@ TLS_OBJECT(handle_hits, FlatMap<uint64_t, HandleHit>)
 //     "resolved before the generation moved", which is the map's "its generation is not the one now";
 //   - a texture is touched once a submission (the texture epoch), as there;
 //   - whether the use reads the texture's contents is the use itself, which is in the key: not kept.
-// Nothing is taken out of it but all at once: at 65536 keys it starts over (the map's bound, which it checks at a submission's
-// first recording: draw_begin_recording), and a place that went stale is its key's again when that key is resolved again.
-// A miss is the same resolution as ever, so starting over costs lookups and changes nothing.
+// Nothing is taken out of it but all at once, at a submission's first recording (draw_begin_recording, as the map's bound is
+// checked): at 65536 keys it starts over and gives its places back. Until then, a new key past that bound is resolved and not
+// kept, the keys kept serving on (a recording is never left without them halfway). A place that went stale is its key's again
+// when that key is resolved again. A miss is the same resolution as ever, so starting over costs lookups and changes nothing.
 // Not per texture: a destroyed texture still makes every place stale, as in the map. What a place holds of a texture is a
 // pointer and a view, and vk_texture.cpp lets a texture go without a word when it was last handed out in an older
 // generation (destroy_later, RX_VK_RETIRE_LAZY): whoever kept it through a generation's move would never hear of its end,
@@ -3619,18 +3620,29 @@ struct HitSlot {
     uint32_t level;     // (the image level the view starts at)
 };
 struct HitTable {
-    std::vector<HitSlot> slots;   // (a power of two of them, at most half taken; none before the first resolution)
+    std::vector<HitSlot> slots;   // (a power of two of them, at most half taken; none before the first resolution, nor after
+                                  // it started over at its bound)
     uint32_t used = 0;            // (the places taken, stale ones too)
     uint32_t era = 1;             // (what is resolved now is of this era)
-    uint32_t most = 65536;        // (the keys at which it starts over)
+    uint32_t most = 65536;        // (the keys it keeps: past them a new key is not kept until the next submission's start)
     uint64_t gen = 0;             // (the destroy generation the era stands for)
+    uint64_t stamp = 0;           // (moves with every place taken, every growth and start-over: while it holds, a place seek
+                                  // gave is still the key's, or the empty place its search ends at)
     uint64_t wipes = 0;           // (the times it started over)
     static size_t home(uint64_t key, size_t mask) {
         return (size_t)((key * 0x9E3779B97F4A7C15ull) >> 32) & mask;
     }
+    /// Every place emptied, the array kept (the era's wrap)
     void wipe() {
         std::fill(slots.begin(), slots.end(), HitSlot{});
-        used = 0, wipes++;
+        used = 0, wipes++, stamp++;
+    }
+    /// At a submission's first recording (resolved_handles_new_submission): at its bound, it starts over with its places
+    /// given back, so a light scene after a heavy one does not keep the heavy one's array; below it, nothing
+    void new_submission() {
+        if (used < most) return;
+        std::vector<HitSlot>().swap(slots);
+        used = 0, wipes++, stamp++;
     }
     /// The destroy generation as it is now. When it is not the one of the last call, a new era begins and every place taken
     /// before is stale. True when that left stale places behind
@@ -3640,21 +3652,27 @@ struct HitTable {
         if (++era == 0) wipe(), era = 1;   // (2^32 moves later: no place of the first era 1 may be met as one of this)
         return used != 0;
     }
-    /// The key's place, stale or not (the caller checks its version and its era), or null: never resolved since the table
-    /// started over. An empty place ends the search: a key is put in the first empty place from its home, and no place is
-    /// emptied but by a wipe
-    HitSlot* find(uint64_t key) {
+    /// The key's place, stale or not (the caller checks its version and its era), or the empty place (era 0) its search ends
+    /// at: never resolved since the table started over; null: no places yet. An empty place ends the search: a key is put in
+    /// the first empty place from its home, and no place is emptied but all at once
+    HitSlot* seek(uint64_t key) {
         if (slots.empty()) return nullptr;
         const size_t mask = slots.size() - 1;
         for (size_t i = home(key, mask);; i = (i + 1) & mask) {
             HitSlot& s = slots[i];
-            if (!s.era) return nullptr;
-            if (s.key == key) return &s;
+            if (!s.era || s.key == key) return &s;
         }
     }
-    void grow() {
-        std::vector<HitSlot> old(slots.empty() ? (size_t)256 : slots.size() * 2);
+    /// Twice the places (the first 256); false, the table as it was, when the memory could not be had
+    bool grow() noexcept {
+        std::vector<HitSlot> old;
+        try {
+            old.resize(slots.empty() ? (size_t)256 : slots.size() * 2);
+        } catch (const std::exception&) {
+            return false;
+        }
         old.swap(slots);
+        stamp++;
         const size_t mask = slots.size() - 1;
         for (const HitSlot& s : old) {
             if (!s.era) continue;
@@ -3662,46 +3680,66 @@ struct HitTable {
             while (slots[i].era) i = (i + 1) & mask;
             slots[i] = s;
         }
+        return true;
     }
-    /// The key's place for a resolution just made: the one it had, or a new one, taken (its key and this era set; the caller
-    /// fills in the rest). At `most` keys the table starts over first. Places are never more than half taken, so a search ends
-    HitSlot& put(uint64_t key) {
-        if (HitSlot* s = find(key)) return *s;
-        if (used >= most) wipe();
-        if (((size_t)used + 1) * 2 > slots.size()) grow();
-        const size_t mask = slots.size() - 1;
-        size_t i = home(key, mask);
-        while (slots[i].era) i = (i + 1) & mask;
-        used++;
-        slots[i].key = key, slots[i].era = era;
-        return slots[i];
+    /// The key's place for a resolution just made: `at` is what seek gave when the stamp was `seen`, searched again only if
+    /// the table changed since. The place it had, or a new one, taken (its key and this era set; the caller fills in the
+    /// rest). Null: not kept, the table holding `most` keys (until the next submission's start) or no memory for more places.
+    /// Places are never more than half taken, so a search ends
+    HitSlot* put(uint64_t key, HitSlot* at, uint64_t seen) noexcept {
+        if (seen != stamp) at = seek(key);
+        if (at && at->era) return at;
+        if (used >= most) return nullptr;
+        if (((size_t)used + 1) * 2 > slots.size()) {
+            if (!grow()) return nullptr;
+            at = seek(key);
+        }
+        used++, stamp++;
+        at->key = key, at->era = era;
+        return at;
     }
 };
 static_assert(sizeof(HitSlot) <= 40, "a resolved handle's place: two to a little over a cache line");
 TLS_OBJECT(flat_hits, HitTable)
-/// RX_VK_TEX_HIT_FLAT, read once: on unless it says off (0, off, false, no)
+/// RX_VK_TEX_HIT_FLAT, read once: off unless it says on (set to anything but "", 0, false, off or no)
 bool tex_hit_flat() {
     static const bool on = [] {
-        const bool flat = env_on_or("RX_VK_TEX_HIT_FLAT", 1);
-        logf(flat ? "vk: texture handles ready: resolved handles are kept in a flat table (RX_VK_TEX_HIT_FLAT=0: the map)"
-                  : "vk: RX_VK_TEX_HIT_FLAT=0: resolved texture handles are kept in the map, as before");
+        const bool flat = env_on("RX_VK_TEX_HIT_FLAT");
+        logf(flat ? "vk: RX_VK_TEX_HIT_FLAT: resolved texture handles are kept in a flat table"
+                  : "vk: texture handles ready: resolved handles are kept in the map (RX_VK_TEX_HIT_FLAT=1: a flat table)");
         return flat;
     }();
     return on;
 }
-// (the table's lookups, for the frame log: kept as resolved; resolved again, by why: a key never met, its slot registered
-// anew, the destroy generation moved; the moves of that generation that left stale places; and of the kept ones, those
-// touched for their submission, by texture_touch_quick alone or by the whole texture_touch). Atomics, as every replay thread
-// counts into them and the frame log reads them; st_bump adds without a locked add (a count two threads add at once may lose
-// one: a log line's count)
-std::atomic<int64_t> st_flat_hits{0}, st_flat_new{0}, st_flat_ver{0}, st_flat_gen{0}, st_flat_moves{0}, st_flat_touch{0},
-    st_flat_touch_full{0};
-inline void st_bump(std::atomic<int64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
-/// The frame log's line (every 120 presents, with the skips: draw_skip_report)
+/// At a submission's first recording (draw_begin_recording): the resolved handles of the way in use start over past their
+/// bound, the map past 65536 keys as before, the table at its own with its places given back
+void resolved_handles_new_submission() {
+    if (tex_hit_flat()) flat_hits().new_submission();
+    else if (handle_hits().size() > 65536) handle_hits().clear();
+}
+/// RX_VK_LOG_HITS, read once
+bool log_hits_on() {
+    static const bool on = env_on("RX_VK_LOG_HITS");
+    return on;
+}
+// (RX_VK_LOG_HITS=1 alone: the lookups, either way: kept as resolved; resolved again, by why: a key never met, its slot
+// registered anew, the destroy generation moved. With the table also: the times a thread's table, with places in it, found
+// the destroy generation moved (one count a table, however far it moved, so not the generation's own moves), and of the
+// kept ones those touched for their submission, by texture_touch_quick alone or by the whole texture_touch. Not counted
+// when it is off. Atomics, which a recording thread counts into and the frame log reads; st_bump adds without a locked add
+// (a count two threads add at once may lose one: a log line's count)
+std::atomic<int64_t> st_hit_n{0}, st_hit_kept{0}, st_hit_new{0}, st_hit_ver{0}, st_hit_gen{0}, st_flat_stale{0},
+    st_flat_touch{0}, st_flat_touch_full{0};
+inline int64_t st_bump(std::atomic<int64_t>& c) {
+    const int64_t v = c.load(std::memory_order_relaxed) + 1;
+    c.store(v, std::memory_order_relaxed);
+    return v;
+}
+/// The frame log's line with the table and RX_VK_LOG_HITS=1 (every 120 presents, with the skips: draw_skip_report)
 void tex_hits_report(double frames) {
-    if (!tex_hit_flat()) return;
+    if (!tex_hit_flat() || !log_hits_on()) return;
     static int64_t last[7];
-    const std::atomic<int64_t>* const counts[7] = {&st_flat_hits, &st_flat_new, &st_flat_ver, &st_flat_gen, &st_flat_moves,
+    const std::atomic<int64_t>* const counts[7] = {&st_hit_kept, &st_hit_new, &st_hit_ver, &st_hit_gen, &st_flat_stale,
                                                    &st_flat_touch, &st_flat_touch_full};
     int64_t now[7];
     for (int i = 0; i < 7; i++) now[i] = counts[i]->load(std::memory_order_relaxed);
@@ -3709,7 +3747,8 @@ void tex_hits_report(double frames) {
     for (int i = 0; i < 7; i++) a[i] = (now[i] - last[i]) / frames, last[i] = now[i];
     logf("vk: a frame: %.0f texture handles kept as resolved (%.0f of them touched for their submission, %.0f by the whole check), "
          "%.0f resolved again (%.0f first met, %.0f whose slot was registered anew, %.0f after the destroy generation moved); "
-         "that generation moved %.2f times a frame", a[0], a[5] + a[6], a[6], a[1] + a[2] + a[3], a[1], a[2], a[3], a[4]);
+         "a thread's table found its places stale %.2f times a frame", a[0], a[5] + a[6], a[6], a[1] + a[2] + a[3], a[1], a[2],
+         a[3], a[4]);
 }
 // (longshot) RX_VK_TRACE_TEX=<w>x<h>,...: each draw sampling a texture of that size is logged with its state, every 30th frame, 600 lines: a
 // model that does not show is found by its textures, and whether the game draws it, and how, read from the line
@@ -3753,44 +3792,45 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     const uint64_t dgen = texture_destroy_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool flat = tex_hit_flat();
-    uint32_t era = 0;   // (the flat table's era for dgen: what this call's resolution is kept under)
+    // (RX_VK_LOG_HITS=1: the lookups counted by what they found, either way, a line every 200000 bindings; with the table also
+    // the frame log's line. Off, nothing is counted: the counters were a second search of the map on every binding)
+    static const bool log_hits = log_hits_on();
+    if (log_hits && st_bump(st_hit_n) % 200000 == 0)
+        logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld",
+             (long long)st_hit_kept.load(std::memory_order_relaxed), (long long)st_hit_new.load(std::memory_order_relaxed),
+             (long long)st_hit_ver.load(std::memory_order_relaxed), (long long)st_hit_gen.load(std::memory_order_relaxed));
+    uint32_t era = 0;            // (the flat table's era for dgen: what this call's resolution is kept under)
+    HitSlot* place = nullptr;    // (the table's place seek gave: the key's, or the empty one where a new key goes)
+    uint64_t seen = 0;           // (the table's stamp then: put searches again only if it moved during the resolution)
     if (flat) {
         HitTable& hits = flat_hits();
-        if (hits.sync(dgen)) st_bump(st_flat_moves);
+        if (hits.sync(dgen) && log_hits) st_bump(st_flat_stale);
         era = hits.era;
-        HitSlot* const h = hits.find(key);
-        if (h && h->version == version && h->era == era) {
+        HitSlot* const h = place = hits.seek(key);
+        seen = hits.stamp;
+        const bool met = h && h->era;
+        if (met && h->version == version && h->era == era) {
             if (h->tex && h->epoch != texture_epoch()) {   // (once a submission: its age and contents)
                 // (whether the use reads the texture's contents: what the map keeps as `sampling`, the use this key is of)
                 const bool sampling = use == ViewUse::Sample || use == ViewUse::Storage;
-                if (texture_touch_quick(h->tex, sampling)) {
-                    st_bump(st_flat_touch);
-                } else {
-                    texture_touch(h->tex, sampling);
-                    st_bump(st_flat_touch_full);
-                }
+                const bool quick = texture_touch_quick(h->tex, sampling);
+                if (!quick) texture_touch(h->tex, sampling);
+                if (log_hits) st_bump(quick ? st_flat_touch : st_flat_touch_full);
                 h->epoch = texture_epoch();
             }
-            st_bump(st_flat_hits);
+            if (log_hits) st_bump(st_hit_kept);
             if (tex_out) *tex_out = h->tex;
             if (level_out) *level_out = h->level;
             return h->view;
         }
-        if (!h) st_bump(st_flat_new);
-        else if (h->version != version) st_bump(st_flat_ver);
-        else st_bump(st_flat_gen);
+        if (log_hits) st_bump(!met ? st_hit_new : h->version != version ? st_hit_ver : st_hit_gen);
     } else {
-        static const bool log_hits = env_on("RX_VK_LOG_HITS");
-        static int64_t st_hit, st_new, st_ver, st_gen, st_n;
         const auto it = handle_hits().find(key);
-        if (log_hits) {   // (the counters were a second search of this map on every binding, with the log off)
-            if (++st_n % 200000 == 0)
-                logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld", (long long)st_hit,
-                     (long long)st_new, (long long)st_ver, (long long)st_gen);
-            if (it == handle_hits().end()) st_new++;
-            else if (it->second.version != version) st_ver++;
-            else if (it->second.destroy_gen != dgen) st_gen++;
-            else st_hit++;
+        if (log_hits) {
+            if (it == handle_hits().end()) st_bump(st_hit_new);
+            else if (it->second.version != version) st_bump(st_hit_ver);
+            else if (it->second.destroy_gen != dgen) st_bump(st_hit_gen);
+            else st_bump(st_hit_kept);
         }
         if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen) {
             if (it->second.tex && it->second.tex_epoch != texture_epoch()) {   // (once a submission: its age and contents)
@@ -3827,10 +3867,13 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    if (flat) {   // (its place asked for here, not kept from the search above: this is where the table grows or starts over)
-        HitSlot& h = flat_hits().put(key);
-        h.view = view, h.tex = tex, h.version = version, h.epoch = texture_epoch(), h.era = era, h.level = level;
-    } else {
+    // (a view not made for want of memory this frame (cached_image_view: the texture's view_failed_frame) is made again from
+    // the next frame on: not kept, either way, or the dummy would stand for it until its slot or the destroy generation moved)
+    const bool again = tex && !view && tex->view_failed_frame == texture_frame_no();
+    if (flat && !again) {   // (null: not kept, the table full until the next submission or no memory for more places)
+        if (HitSlot* const h = flat_hits().put(key, place, seen))
+            h->view = view, h->tex = tex, h->version = version, h->epoch = texture_epoch(), h->era = era, h->level = level;
+    } else if (!again) {
         handle_hits()[key] = {view, tex, dgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage};
     }
     if (tex_out) *tex_out = tex;
@@ -6223,7 +6266,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     if (value != hits_value) {            // collected between them; resolved handles last while their slot and
         hits_value = value;               // texture do, and are touched again once a submission)
         targets_serial = ~0ull;
-        if (handle_hits().size() > 65536) handle_hits().clear();
+        resolved_handles_new_submission();
     }
     for (auto& row : bank_cache())
         for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;

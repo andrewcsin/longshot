@@ -114,7 +114,7 @@ bool work_since_barrier = false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
-std::unordered_map<int, int>& handle_hits() { static thread_local std::unordered_map<int, int> h; return h; }
+void resolved_handles_new_submission() {}
 struct Program {};
 constexpr int kNvnStages = 8;
 int desc_reuse_level() { return 2; }   // (vk_draw.cpp: RX_VK_DESC_REUSE and the Descriptor reuse row; the banks are kept)

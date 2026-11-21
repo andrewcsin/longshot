@@ -1201,6 +1201,15 @@ if _native:
 THIRD_PARTY_CPU = ["-march=x86-64-v3", "-ffp-contract=off"] if not os.environ.get("RX_MARCH") and MARCH in ("native", "x86-64-v3") \
     else list(CPU)
 OPT = "O1"   # (the lifted code's level; code_hot.c's is RX_HOT_OPT)
+# host/libm (Arm optimized-routines 23.01 in or/, musl 1.2.5 in musl/): its own flags, the ones the offline compare used,
+# -march=x86-64-v3 even when the rest of the host is -march=native, and contraction on. tests/test_libm_pins.py builds
+# them with these names, so the pins check the flags the build uses
+LIBM_CPU = ["-O2", "-g0", "-march=x86-64-v3", "-ffp-contract=on", "-fno-builtin", "-Wno-everything"]
+LIBM_OR_FLAGS = ["-DHAVE_FAST_ROUND=1", "-DHAVE_FAST_LROUND=1", "-DUSE_GLIBC_ABI=0"]
+LIBM_MU_FLAGS = ["-std=c99", "-fno-strict-aliasing", "-frounding-math", "-fexcess-precision=standard"]
+LIBM_OR_SRC = ("sinf", "cosf", "sincosf", "sincosf_data", "powf", "powf_log2_data", "expf", "exp2f", "exp2f_data", "logf",
+               "logf_data", "log2f", "log2f_data", "math_errf")
+LIBM_MU_SRC = ("fmodf", "log10f", "acos", "acosf", "atan2f", "atanf")
 
 
 def flags(gen, rt64, opt, polls):
@@ -1966,8 +1975,7 @@ def main():
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
     # libm: Arm optimized-routines 23.01 and musl 1.2.5, the functions host/oot_libm.c answers (host/libm/PROVENANCE.md).
-    # Their own flags, the ones the offline compare used: -march=x86-64-v3 even when the rest of the host is
-    # -march=native, and contraction on. The header bytes are part of the object key, so an edit rebuilds them.
+    # Their own flags (LIBM_CPU and the rest, above). The header bytes are part of the object key, so an edit rebuilds them.
     if host_srcs:
         libm_dir = os.path.join(HOST, "libm")
         or_dir = os.path.join(libm_dir, "or")
@@ -1976,17 +1984,12 @@ def main():
             os.path.join(libm_dir, "prefix_or.h"), os.path.join(or_dir, "math_config.h"), os.path.join(or_dir, "sincosf.h")))
         mu_hdr = b"".join(open(p, "rb").read() for p in (
             os.path.join(libm_dir, "prefix_musl.h"), os.path.join(mu_dir, "libm.h")))
-        libm_cpu = ["-O2", "-g0", "-march=x86-64-v3", "-ffp-contract=on", "-fno-builtin", "-Wno-everything"]
-        or_fl = target() + libm_cpu + ["-DHAVE_FAST_ROUND=1", "-DHAVE_FAST_LROUND=1", "-DUSE_GLIBC_ABI=0",
-                                       "-I" + or_dir, "-include", os.path.join(libm_dir, "prefix_or.h")]
-        mu_fl = target() + libm_cpu + ["-std=c99", "-fno-strict-aliasing", "-frounding-math",
-                                      "-fexcess-precision=standard", "-I" + mu_dir,
-                                      "-include", os.path.join(libm_dir, "prefix_musl.h")]
-        for name in ("sinf", "cosf", "sincosf", "sincosf_data", "powf", "powf_log2_data", "expf", "exp2f",
-                     "exp2f_data", "logf", "logf_data", "log2f", "log2f_data", "math_errf"):
+        or_fl = target() + LIBM_CPU + LIBM_OR_FLAGS + ["-I" + or_dir, "-include", os.path.join(libm_dir, "prefix_or.h")]
+        mu_fl = target() + LIBM_CPU + LIBM_MU_FLAGS + ["-I" + mu_dir, "-include", os.path.join(libm_dir, "prefix_musl.h")]
+        for name in LIBM_OR_SRC:
             src = os.path.join(or_dir, name + ".c")
             jobs.append((cc, src, os.path.join(obj_dir, "libm_or_" + name + ".o"), or_fl, or_hdr))
-        for name in ("fmodf", "log10f", "acos", "acosf", "atan2f", "atanf"):
+        for name in LIBM_MU_SRC:
             src = os.path.join(mu_dir, name + ".c")
             jobs.append((cc, src, os.path.join(obj_dir, "libm_mu_" + name + ".o"), mu_fl, mu_hdr))
     # the Vulkan back end, a DLL of its own (the only renderer): CPM cache, LONGSHOT_*_HEADERS, or system includes

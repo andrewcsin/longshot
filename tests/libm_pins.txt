@@ -1,0 +1,4180 @@
+# Results of the vendored maths in host/libm (Arm optimized-routines 23.01, musl 1.2.5), as nx2/build.py
+# builds them, frozen once by: python -I -B tests/test_libm_pins.py --regen
+# Inputs: that file's generator, splitmix64 from seed 20261121 plus special values (zeros, ones, powers
+#   of two, each function's range edges), 320 a function: 256 nearest (rn), 64 flush-to-zero (fz).
+#   In the nearest set, after the special values: the witnesses, the first draws of each function's
+#   probe stream (of 131072) whose results the same sources built with -ffp-contract=off change (#@ lines:
+#   the draw numbers). None for a function whose results that flag did not change in those draws.
+# Results: written 2026-11-21, compiled by
+#   clang version 23.1.5 (https://github.com/llvm/llvm-project.git 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)
+#   with --target=x86_64-w64-mingw32 -fms-extensions -D_CRT_SECURE_NO_WARNINGS -O2 -g0 -march=x86-64-v3 -ffp-contract=on -fno-builtin -Wno-everything
+#   Arm: -DHAVE_FAST_ROUND=1 -DHAVE_FAST_LROUND=1 -DUSE_GLIBC_ABI=0 -I host/libm/or -include host/libm/prefix_or.h
+#   musl: -std=c99 -fno-strict-aliasing -frounding-math -fexcess-precision=standard -I host/libm/musl -include host/libm/prefix_musl.h
+#   run with MXCSR 0x1F80 (rn) or 0x9FC0 (fz). No game file was read to make this file.
+# A mismatch means the compiler or flags under test build these sources to other bits. A pass does not
+# show the results equal the game's; that compare is not in the repository.
+# Format: name mode input(s) result(s), hex bits (sincosf: sine, cosine; acos: binary64).
+#@ witness log10f 7662 7766 11352 13141 18558 24237 26025 28928
+#@ witness atan2f 2684 6325 11197 11960 13382 16149 16875 17093
+#@ witness acos 45 518 607 683 969 1426 1496 1757
+#@ witness acosf 761 1272 2162 2890 3173 3190 3598 4073
+powf rn 00000000 00000000 3f800000
+powf rn 00000000 80000000 3f800000
+powf rn 00000000 3f800000 00000000
+powf rn 00000000 bf800000 7f800000
+powf rn 00000000 40000000 00000000
+powf rn 00000000 c0000000 7f800000
+powf rn 00000000 3f000000 00000000
+powf rn 00000000 bf000000 7f800000
+powf rn 00000000 40400000 00000000
+powf rn 00000000 c0400000 7f800000
+powf rn 00000000 43000000 00000000
+powf rn 00000000 c3000000 7f800000
+powf rn 00000000 7f800000 00000000
+powf rn 00000000 ff800000 7f800000
+powf rn 80000000 00000000 3f800000
+powf rn 80000000 80000000 3f800000
+powf rn 80000000 3f800000 80000000
+powf rn 80000000 bf800000 ff800000
+powf rn 80000000 40000000 00000000
+powf rn 80000000 c0000000 7f800000
+powf rn 80000000 3f000000 00000000
+powf rn 80000000 bf000000 7f800000
+powf rn 80000000 40400000 80000000
+powf rn 80000000 c0400000 ff800000
+powf rn 80000000 43000000 00000000
+powf rn 80000000 c3000000 7f800000
+powf rn 80000000 7f800000 00000000
+powf rn 80000000 ff800000 7f800000
+powf rn 00000001 00000000 3f800000
+powf rn 00000001 80000000 3f800000
+powf rn 00000001 3f800000 00000001
+powf rn 00000001 bf800000 7f800000
+powf rn 00000001 40000000 00000000
+powf rn 00000001 c0000000 7f800000
+powf rn 00000001 3f000000 1a3504f3
+powf rn 00000001 bf000000 64b504f3
+powf rn 00000001 40400000 00000000
+powf rn 00000001 c0400000 7f800000
+powf rn 00000001 43000000 00000000
+powf rn 00000001 c3000000 7f800000
+powf rn 00000001 7f800000 00000000
+powf rn 00000001 ff800000 7f800000
+powf rn 80000001 00000000 3f800000
+powf rn 80000001 80000000 3f800000
+powf rn 80000001 3f800000 80000001
+powf rn 80000001 bf800000 ff800000
+powf rn 80000001 40000000 00000000
+powf rn 80000001 c0000000 7f800000
+powf rn 80000001 40400000 80000000
+powf rn 80000001 c0400000 ff800000
+powf rn 80000001 43000000 00000000
+powf rn 80000001 c3000000 7f800000
+powf rn 80000001 7f800000 00000000
+powf rn 80000001 ff800000 7f800000
+powf rn 3f800000 00000000 3f800000
+powf rn 3f800000 80000000 3f800000
+powf rn 3f800000 3f800000 3f800000
+powf rn 3f800000 bf800000 3f800000
+powf rn 3f800000 40000000 3f800000
+powf rn 3f800000 c0000000 3f800000
+powf rn 3f800000 3f000000 3f800000
+powf rn 3f800000 bf000000 3f800000
+powf rn 3f800000 40400000 3f800000
+powf rn 3f800000 c0400000 3f800000
+powf rn 3f800000 43000000 3f800000
+powf rn 3f800000 c3000000 3f800000
+powf rn 3f800000 7f800000 3f800000
+powf rn 3f800000 ff800000 3f800000
+powf rn bf800000 00000000 3f800000
+powf rn bf800000 80000000 3f800000
+powf rn bf800000 3f800000 bf800000
+powf rn bf800000 bf800000 bf800000
+powf rn bf800000 40000000 3f800000
+powf rn bf800000 c0000000 3f800000
+powf rn bf800000 40400000 bf800000
+powf rn bf800000 c0400000 bf800000
+powf rn bf800000 43000000 3f800000
+powf rn bf800000 c3000000 3f800000
+powf rn bf800000 7f800000 3f800000
+powf rn bf800000 ff800000 3f800000
+powf rn 40000000 00000000 3f800000
+powf rn 40000000 80000000 3f800000
+powf rn 40000000 3f800000 40000000
+powf rn 40000000 bf800000 3f000000
+powf rn 40000000 40000000 40800000
+powf rn 40000000 c0000000 3e800000
+powf rn 40000000 3f000000 3fb504f3
+powf rn 40000000 bf000000 3f3504f3
+powf rn 40000000 40400000 41000000
+powf rn 40000000 c0400000 3e000000
+powf rn 40000000 43000000 7f800000
+powf rn 40000000 c3000000 00200000
+powf rn 40000000 7f800000 7f800000
+powf rn 40000000 ff800000 00000000
+powf rn c0000000 00000000 3f800000
+powf rn c0000000 80000000 3f800000
+powf rn c0000000 3f800000 c0000000
+powf rn c0000000 bf800000 bf000000
+powf rn c0000000 40000000 40800000
+powf rn c0000000 c0000000 3e800000
+powf rn c0000000 40400000 c1000000
+powf rn c0000000 c0400000 be000000
+powf rn c0000000 43000000 7f800000
+powf rn c0000000 c3000000 00200000
+powf rn c0000000 7f800000 7f800000
+powf rn c0000000 ff800000 00000000
+powf rn 3f000000 00000000 3f800000
+powf rn 3f000000 80000000 3f800000
+powf rn 3f000000 3f800000 3f000000
+powf rn 3f000000 bf800000 40000000
+powf rn 3f000000 40000000 3e800000
+powf rn 3f000000 c0000000 40800000
+powf rn 3f000000 3f000000 3f3504f3
+powf rn 3f000000 bf000000 3fb504f3
+powf rn 3f000000 40400000 3e000000
+powf rn 3f000000 c0400000 41000000
+powf rn 3f000000 43000000 00200000
+powf rn 3f000000 c3000000 7f800000
+powf rn 3f000000 7f800000 00000000
+powf rn 3f000000 ff800000 7f800000
+powf rn bf000000 00000000 3f800000
+powf rn bf000000 80000000 3f800000
+powf rn bf000000 3f800000 bf000000
+powf rn bf000000 bf800000 c0000000
+powf rn bf000000 40000000 3e800000
+powf rn bf000000 c0000000 40800000
+powf rn bf000000 40400000 be000000
+powf rn bf000000 c0400000 c1000000
+powf rn bf000000 43000000 00200000
+powf rn bf000000 c3000000 7f800000
+powf rn bf000000 7f800000 00000000
+powf rn bf000000 ff800000 7f800000
+powf rn 41200000 00000000 3f800000
+powf rn 41200000 80000000 3f800000
+powf rn 41200000 3f800000 41200000
+powf rn 41200000 bf800000 3dcccccd
+powf rn 41200000 40000000 42c80000
+powf rn 41200000 c0000000 3c23d70a
+powf rn 41200000 3f000000 404a62c2
+powf rn 41200000 bf000000 3ea1e89b
+powf rn 41200000 40400000 447a0000
+powf rn 41200000 c0400000 3a83126f
+powf rn 41200000 43000000 7f800000
+powf rn 41200000 c3000000 00000000
+powf rn 41200000 7f800000 7f800000
+powf rn 41200000 ff800000 00000000
+powf rn c1200000 00000000 3f800000
+powf rn c1200000 80000000 3f800000
+powf rn c1200000 3f800000 c1200000
+powf rn c1200000 bf800000 bdcccccd
+powf rn c1200000 40000000 42c80000
+powf rn c1200000 c0000000 3c23d70a
+powf rn c1200000 40400000 c47a0000
+powf rn c1200000 c0400000 ba83126f
+powf rn c1200000 43000000 7f800000
+powf rn c1200000 c3000000 00000000
+powf rn c1200000 7f800000 7f800000
+powf rn c1200000 ff800000 00000000
+powf rn 7f7fffff 00000000 3f800000
+powf rn 7f7fffff 80000000 3f800000
+powf rn 7f7fffff 3f800000 7f7fffff
+powf rn 7f7fffff bf800000 00200000
+powf rn 7f7fffff 40000000 7f800000
+powf rn 7f7fffff c0000000 00000000
+powf rn 7f7fffff 3f000000 5f7fffff
+powf rn 7f7fffff bf000000 1f800000
+powf rn 7f7fffff 40400000 7f800000
+powf rn 7f7fffff c0400000 00000000
+powf rn 7f7fffff 43000000 7f800000
+powf rn 7f7fffff c3000000 00000000
+powf rn 7f7fffff 7f800000 7f800000
+powf rn 7f7fffff ff800000 00000000
+powf rn ff7fffff 00000000 3f800000
+powf rn ff7fffff 80000000 3f800000
+powf rn ff7fffff 3f800000 ff7fffff
+powf rn ff7fffff bf800000 80200000
+powf rn ff7fffff 40000000 7f800000
+powf rn ff7fffff c0000000 00000000
+powf rn ff7fffff 40400000 ff800000
+powf rn ff7fffff c0400000 80000000
+powf rn ff7fffff 43000000 7f800000
+powf rn ff7fffff c3000000 00000000
+powf rn ff7fffff 7f800000 7f800000
+powf rn ff7fffff ff800000 00000000
+powf rn 7f800000 00000000 3f800000
+powf rn 7f800000 80000000 3f800000
+powf rn 7f800000 3f800000 7f800000
+powf rn 7f800000 bf800000 00000000
+powf rn 7f800000 40000000 7f800000
+powf rn 7f800000 c0000000 00000000
+powf rn 7f800000 3f000000 7f800000
+powf rn 7f800000 bf000000 00000000
+powf rn 7f800000 40400000 7f800000
+powf rn 7f800000 c0400000 00000000
+powf rn 7f800000 43000000 7f800000
+powf rn 7f800000 c3000000 00000000
+powf rn 7f800000 7f800000 7f800000
+powf rn 7f800000 ff800000 00000000
+powf rn ff800000 00000000 3f800000
+powf rn ff800000 80000000 3f800000
+powf rn ff800000 3f800000 ff800000
+powf rn ff800000 bf800000 80000000
+powf rn ff800000 40000000 7f800000
+powf rn ff800000 c0000000 00000000
+powf rn ff800000 3f000000 7f800000
+powf rn ff800000 bf000000 00000000
+powf rn ff800000 40400000 ff800000
+powf rn ff800000 c0400000 80000000
+powf rn ff800000 43000000 7f800000
+powf rn ff800000 c3000000 00000000
+powf rn ff800000 7f800000 7f800000
+powf rn ff800000 ff800000 00000000
+powf rn 40667363 40adf884 448460d1
+powf rn 048fbc70 c2f361e5 7f800000
+powf rn 405fa777 3a91063e 3f802d65
+powf rn 3f82ba9e c1a00000 3f27e19d
+powf rn 3e7fc180 c27fce09 7f7e4f45
+powf rn 403518a1 c0d1c36a 3a8f57d4
+powf rn 40001d77 c2fba710 0080f07c
+powf rn 3dffde05 42469e0b 00000001
+powf rn 408006bc 427ff0aa 7f7e0ef5
+powf rn 3d0000d4 c1ccccfa 7f7fe930
+powf rn 71309b23 b59b03c7 3f7ffac8
+powf rn 4028a1c5 40cfbb41 4406b19f
+powf rn c11bae5e 40e00000 cafbfa41
+powf rn c197fab8 c1400000 2602701c
+powf rn 43000b7a c1aa4641 00000001
+powf rn c067a70b 41200000 48bc781f
+powf rn 419d1a88 41800000 61d42ed1
+powf rn 3ff3a7c3 40ad7372 42030a2d
+powf rn 42fff912 c1aa4a20 00000001
+powf rn c10af80e 40000000 4296e0bf
+powf rn 3d0002e8 c1ccc9fe 7f7e356e
+powf rn 414e6a40 bf800000 3d9ebf85
+powf rn 9ce52875 6a1b58f7 00000000
+powf rn 3f70a870 bf662f67 3f87506c
+powf rn 406de180 c05d6cb0 3c2e79ec
+powf rn 3e8007c0 42968654 00000000
+powf rn 3fc70f6d 41300000 4300aecc
+powf rn 3e00062f c22aaee7 7f800000
+powf rn 3f0007fa 42fc1640 0080123c
+powf rn 4101f58f 41300000 50174760
+powf rn 40801886 c27bd7e2 0080ed12
+powf rn dd3cb99d 59f971ea 7f800000
+powf rn c1910365 40e00000 ce194ecb
+powf rn 40864e29 41980000 531f92dc
+powf rn 402c40d5 bfbee73f 3e69e2a1
+powf rn 3fed08c5 c0a00000 3d3c15c4
+powf rn 4033340f c000497a 3e020173
+powf rn 3ea67ffe c0ff695f 45f4c07d
+powf rn 3df85f73 c09bd16d 46e209ca
+powf rn 40801710 c27bdf9c 007ff133
+powf rn 3d000037 41c99988 0080093a
+powf rn 28d68ae8 e2cf8dd0 7f800000
+powf rn 3bffcde6 41aa420b 00000001
+powf rn 7a6fdc9c 78ca0979 7f800000
+powf fz 00000000 00000000 3f800000
+powf fz 00000000 40000000 00000000
+powf fz 00000000 40400000 00000000
+powf fz 00000000 7f800000 00000000
+powf fz 80000000 3f800000 80000000
+powf fz 80000000 3f000000 00000000
+powf fz 80000000 43000000 00000000
+powf fz 00000001 00000000 3f800000
+powf fz 00000001 40000000 00000000
+powf fz 00000001 40400000 00000000
+powf fz 00000001 7f800000 00000000
+powf fz 80000001 3f800000 80000000
+powf fz 80000001 43000000 00000000
+powf fz 3f800000 00000000 3f800000
+powf fz 3f800000 40000000 3f800000
+powf fz 3f800000 40400000 3f800000
+powf fz 3f800000 7f800000 3f800000
+powf fz bf800000 3f800000 bf800000
+powf fz bf800000 43000000 3f800000
+powf fz 40000000 00000000 3f800000
+powf fz 40000000 40000000 40800000
+powf fz 40000000 40400000 41000000
+powf fz 40000000 7f800000 7f800000
+powf fz c0000000 3f800000 c0000000
+powf fz c0000000 43000000 7f800000
+powf fz 3f000000 00000000 3f800000
+powf fz 3f000000 40000000 3e800000
+powf fz 3f000000 40400000 3e000000
+powf fz 3f000000 7f800000 00000000
+powf fz bf000000 3f800000 bf000000
+powf fz bf000000 43000000 00000000
+powf fz 41200000 00000000 3f800000
+powf fz 41200000 40000000 42c80000
+powf fz 41200000 40400000 447a0000
+powf fz 41200000 7f800000 7f800000
+powf fz c1200000 3f800000 c1200000
+powf fz c1200000 43000000 7f800000
+powf fz 7f7fffff 00000000 3f800000
+powf fz 7f7fffff 40000000 7f800000
+powf fz 7f7fffff 40400000 7f800000
+powf fz 7f7fffff 7f800000 7f800000
+powf fz ff7fffff 3f800000 ff7fffff
+powf fz ff7fffff 43000000 7f800000
+powf fz 7f800000 00000000 3f800000
+powf fz 7f800000 40000000 7f800000
+powf fz 7f800000 40400000 7f800000
+powf fz 7f800000 7f800000 7f800000
+powf fz ff800000 3f800000 ff800000
+powf fz ff800000 3f000000 7f800000
+powf fz ff800000 43000000 7f800000
+powf fz 406a5ad5 bf825244 3e8891bf
+powf fz 40691bd7 41500000 4b977fef
+powf fz 42001b85 41ccbffc 7f7ff2c4
+powf fz 3efff985 c2fff1ab 7f7e4745
+powf fz 20827527 769298e1 00000000
+powf fz 24f02417 2ff8510a 3f800000
+powf fz 6335566a 5b882832 7f800000
+powf fz c01ae701 c1400000 37cf9087
+powf fz 3bffcc53 41aa424b 00000000
+powf fz 3bffc0b6 418ff8d8 00000000
+powf fz c18c5b4b c0a00000 b5217b84
+powf fz c18a5965 41000000 4fee6b9e
+powf fz 3bfffa88 41ab6cf2 00000000
+powf fz 3e7fc5c8 c27fd61b 7f800000
+expf rn 00000000 3f800000
+expf rn 80000000 3f800000
+expf rn 00000001 3f800000
+expf rn 80000001 3f800000
+expf rn 007fffff 3f800000
+expf rn 807fffff 3f800000
+expf rn 00800000 3f800000
+expf rn 80800000 3f800000
+expf rn 01000000 3f800000
+expf rn 81000000 3f800000
+expf rn 3f800000 402df854
+expf rn bf800000 3ebc5ab2
+expf rn 3f000000 3fd3094c
+expf rn bf000000 3f1b4598
+expf rn 40000000 40ec7326
+expf rn c0000000 3e0a9555
+expf rn 7f800000 7f800000
+expf rn ff800000 00000000
+expf rn 7f7fffff 7f800000
+expf rn ff7fffff 00000000
+expf rn 42b17217 7f7fff84
+expf rn 42b17218 7f800000
+expf rn 42b17219 7f800000
+expf rn c2aeac4f 00800026
+expf rn c2aeac50 007fffe6
+expf rn c2aeac51 007fffa6
+expf rn c2ce8ecf 00000001
+expf rn c2ce8ed0 00000001
+expf rn c2ce8ed1 00000001
+expf rn c2cff1b3 00000001
+expf rn c2cff1b4 00000001
+expf rn c2cff1b5 00000000
+expf rn 4281215c 6e0dcfb3
+expf rn 421e6d89 5c0d1ea9
+expf rn ead24c36 00000000
+expf rn 01433906 3f800000
+expf rn 570a2389 7f800000
+expf rn e6b08907 00000000
+expf rn 02975c84 3f800000
+expf rn 622ef7e4 7f800000
+expf rn c22a9db4 20b07836
+expf rn 41be30cf 509d6925
+expf rn a95ab9a1 3f800000
+expf rn 427c6dfa 6d0407e8
+expf rn 4292b6d0 7463d65c
+expf rn b6fa8dc3 3f7fff83
+expf rn 5160e9db 7f800000
+expf rn 7388777a 7f800000
+expf rn 202e820b 3f800000
+expf rn 8961f1fe 3f800000
+expf rn c17b0993 3424c647
+expf rn fa57b42b 00000000
+expf rn 05fdfba3 3f800000
+expf rn 2b4e8b43 3f800000
+expf rn 421d764f 5bddb321
+expf rn c25185c0 19ac88fd
+expf rn c2acf88c 0115e707
+expf rn 48818e68 7f800000
+expf rn 2a421654 3f800000
+expf rn 924a304d 3f800000
+expf rn f9537268 00000000
+expf rn c2c0c981 000003d2
+expf rn c2174d85 242c54fa
+expf rn 896da957 3f800000
+expf rn 529e7846 7f800000
+expf rn 4237addd 609808b9
+expf rn 4d40cba2 7f800000
+expf rn c28e5636 0c206c16
+expf rn 4172642b 4a67b04d
+expf rn 42132a99 5a0735c1
+expf rn 68ad7d6c 7f800000
+expf rn 42763501 6bdeed10
+expf rn 0ab1fae5 3f800000
+expf rn 8e68098d 3f800000
+expf rn 3eaa5ca8 3fb28838
+expf rn c286aa28 0ee85207
+expf rn 5d6ea05b 7f800000
+expf rn 1170221f 3f800000
+expf rn 326f10d3 3f800000
+expf rn 3439bf1d 3f800001
+expf rn 41a0c44a 4dfe9d7f
+expf rn f2fbf3e2 00000000
+expf rn 26410c4f 3f800000
+expf rn a813b289 3f800000
+expf rn 42a9bc85 7cad8464
+expf rn 41f061a2 55231a07
+expf rn c1829ee8 33ae28d6
+expf rn 8e6504dc 3f800000
+expf rn 6698b131 7f800000
+expf rn 4276283c 6bdc29d1
+expf rn c18d1b20 32bbd817
+expf rn c13aa3cf 37101acd
+expf rn 426aa2bc 69c5aaef
+expf rn 06c7247f 3f800000
+expf rn 3f4d27ee 400ea200
+expf rn c29333cc 0a61572e
+expf rn 427c6e2b 6d040e39
+expf rn 4264bcba 68b4f53d
+expf rn 5d44a337 7f800000
+expf rn c2997ac5 081c4508
+expf rn 2b7518c7 3f800000
+expf rn 9328c9fc 3f800000
+expf rn c097ff24 3c0dc3a6
+expf rn 429a35df 77171860
+expf rn f5a7a288 00000000
+expf rn b70b057a 3f7fff75
+expf rn 799a3428 7f800000
+expf rn c57667b5 00000000
+expf rn 41d60a6f 52c1efcd
+expf rn f7fff425 00000000
+expf rn c2c4ba8d 00000088
+expf rn c221506a 2261b1ec
+expf rn 420fb84e 59647e6a
+expf rn 41d58ea0 52b68f58
+expf rn e63f9504 00000000
+expf rn 17bd08dd 3f800000
+expf rn 91da099a 3f800000
+expf rn c290120a 0b86d794
+expf rn c22c433f 2069d6c5
+expf rn 56440784 7f800000
+expf rn f9940860 00000000
+expf rn c2b758b3 0001ac98
+expf rn c2542a6a 193234df
+expf rn fe7b5483 00000000
+expf rn c2baf44b 00004692
+expf rn 4291ea57 7418d255
+expf rn eabd9779 00000000
+expf rn 425e3dbf 678eac44
+expf rn 15201264 3f800000
+expf rn 95de2f0a 3f800000
+expf rn 42af29a5 7ea38066
+expf rn c2940c0e 0a13b522
+expf rn c23334b9 1f24dcba
+expf rn bce87c06 3f78d644
+expf rn bc7f8b40 3f7c09c1
+expf rn 429b75f9 778d2b65
+expf rn dab45446 00000000
+expf rn 423485c8 600a1e3d
+expf rn c2423da9 1c75fbd1
+expf rn 42524341 656487ca
+expf rn 519d0a78 7f800000
+expf rn 4247ddc8 6387e9c8
+expf rn c28c1d4e 0cf3ab07
+expf rn 57cb6338 7f800000
+expf rn 46dfc1f8 7f800000
+expf rn ede3c945 00000000
+expf rn 6eb6f235 7f800000
+expf rn ce1eabc5 00000000
+expf rn 30391630 3f800000
+expf rn 4237be8d 609a8830
+expf rn 42440e31 62d1ae4a
+expf rn 794d8ae3 7f800000
+expf rn 174adf87 3f800000
+expf rn 428a1568 7142db84
+expf rn 8e3460c7 3f800000
+expf rn 6007342a 7f800000
+expf rn 805fbaeb 3f800000
+expf rn c3a6379f 00000000
+expf rn 086779d0 3f800000
+expf rn c215fad0 246fe47e
+expf rn c289f302 0db3d9a0
+expf rn 3f571336 4014448d
+expf rn 22dbc111 3f800000
+expf rn 4296ee9c 75eaaad3
+expf rn b27df359 3f800000
+expf rn 0e9fa721 3f800000
+expf rn b6807da2 3f7fffc0
+expf rn df3a728a 00000000
+expf rn 423a1e1a 610bd96a
+expf rn 426cbc99 6a271e16
+expf rn b89e05ab 3f7ffb10
+expf rn bee3ec50 3f24063f
+expf rn 4158aa93 4939a71a
+expf rn e2691bdf 00000000
+expf rn 428bfa56 71fb3336
+expf rn 9b5097a2 3f800000
+expf rn 95ea5579 3f800000
+expf rn 42a6eb6b 7ba9b929
+expf rn 4285be73 6fb20409
+expf rn 42b0e93a 7f43f32c
+expf rn be931808 3f401324
+expf rn fa11b1ed 00000000
+expf rn 930eb6b1 3f800000
+expf rn 422aa460 5e3ae673
+expf rn 8c88b398 3f800000
+expf rn c22c22ae 20716531
+expf rn 326c969c 3f800000
+expf rn 1592f4aa 3f800000
+expf rn c218b3ee 23f2e0cd
+expf rn c26a7210 152dd7c2
+expf rn c40caa75 00000000
+expf rn e2035ae3 00000000
+expf rn f1e9476e 00000000
+expf rn 6f38063a 7f800000
+expf rn 273fa38c 3f800000
+expf rn 42a3ca21 7a8df226
+expf rn 423c0327 61609561
+expf rn c273ff65 137f5f30
+expf rn c29c59db 0714bc07
+expf rn 41e7872c 5457b93b
+expf rn 2ec69f9b 3f800000
+expf rn 420f46fd 594c8eb1
+expf rn 6cc2f4ac 7f800000
+expf rn 0401a6a0 3f800000
+expf rn 513a9aa1 7f800000
+expf rn 424512cd 6307399e
+expf rn f0b5dbd3 00000000
+expf rn c2b7616b 0001a55c
+expf rn c2869887 0ef07577
+expf rn 0ca202ad 3f800000
+expf rn 4295363f 7546967a
+expf rn c2089fbc 26d35347
+expf rn 42614f1a 681999c6
+expf rn c222dc78 22194d6a
+expf rn 4c2849b9 7f800000
+expf rn 7af65398 7f800000
+expf rn b17af03c 3f800000
+expf rn 51e9157b 7f800000
+expf rn 411613a4 46391a59
+expf rn c2af7229 0056f945
+expf rn 94383672 3f800000
+expf rn c1734be8 3485a6cf
+expf rn 427a8b31 6ca4cbfa
+expf rn c0d9a643 3a91c260
+expf rn 41cd0562 51fb3a51
+expf rn 429f57e7 78f5e718
+expf rn 428c1742 7204e62e
+expf rn 1be848a4 3f800000
+expf rn 3916f51d 3f8004b8
+expf rn 40ec52f8 44c97ab1
+expf rn c2957f59 098f0d02
+expf rn c221389c 226700ce
+expf rn 5e1107bf 7f800000
+expf rn 40f8240f 4511bd05
+expf rn 4296e8a4 75e7f28e
+expf rn 4b8306c8 7f800000
+expf rn a49bc4fe 3f800000
+expf rn c2c9f2b8 0000000a
+expf rn 76951de0 7f800000
+expf rn a6409d6d 3f800000
+expf rn d1577ecd 00000000
+expf rn 4226c371 5d8dbfd4
+expf rn 0d32a4cf 3f800000
+expf rn 8a03dbdd 3f800000
+expf rn 42996739 76c9d596
+expf rn 41f1bede 55416d39
+expf rn 2093b0a6 3f800000
+expf rn 42a21e17 79f618e2
+expf rn 8d0b5442 3f800000
+expf rn 427beee1 6ce93d37
+expf rn c1f865eb 2913824a
+expf rn a44cf705 3f800000
+expf rn a9bae8c2 3f800000
+expf rn 6dd2e584 7f800000
+expf rn 5452bfa9 7f800000
+expf rn bf52503b 3ee1279d
+expf fz 00000000 3f800000
+expf fz 007fffff 3f800000
+expf fz 01000000 3f800000
+expf fz 3f000000 3fd3094c
+expf fz 7f800000 7f800000
+expf fz 42b17217 7f7fff84
+expf fz c2aeac50 00000000
+expf fz c2ce8ed1 00000000
+expf fz 813ae6b7 3f800000
+expf fz c1cb69f5 2d1f738e
+expf fz 14d66857 3f800000
+expf fz 4297cdeb 76357c12
+expf fz a2a68e73 3f800000
+expf fz 96e3c9d4 3f800000
+expf fz c2a2d4f9 04ba507a
+expf fz 425f6cc7 67bfce4d
+expf fz 4281e829 6e5117df
+expf fz 24964509 3f800000
+expf fz c28755ca 0ea626aa
+expf fz 808da751 3f800000
+expf fz 2b7dfec9 3f800000
+expf fz 16fbf28a 3f800000
+expf fz 3f4b241d 400d83bd
+expf fz 425bc0d3 671931c6
+expf fz 4296f2d8 75ec9db8
+expf fz 57f0f5fe 7f800000
+expf fz c16fb037 34a775de
+expf fz 91a1bda4 3f800000
+expf fz 07ae6ac5 3f800000
+expf fz 43500664 7f800000
+expf fz ad30cf20 3f800000
+expf fz c2ab6558 01a4bc65
+expf fz 7a161e58 7f800000
+expf fz c2c12485 00000000
+expf fz 4291d232 7411c841
+expf fz c04ab284 3d2c89dc
+expf fz 42a9d863 7cb7391d
+expf fz 427a06b4 6c90cbee
+expf fz 4220c906 5c7e6956
+expf fz c2d101d9 00000000
+expf fz 42a07291 79558c95
+expf fz 73b82722 7f800000
+expf fz 02e3ee74 3f800000
+expf fz 424174de 625afc24
+expf fz 4246e1d5 635489a9
+expf fz 2d4489d8 3f800000
+expf fz 1755de70 3f800000
+expf fz 85905a58 3f800000
+expf fz c1685307 3504ab0a
+expf fz ad930cb4 3f800000
+expf fz 0a4894a4 3f800000
+expf fz c0ad5f53 3b91602e
+expf fz 49965e2b 7f800000
+expf fz 41b4cde2 4fc2c69b
+expf fz c2c4ca0e 00000000
+expf fz cd5f2340 00000000
+expf fz 412ea4ca 4756dfe1
+expf fz 4291d788 74134f3b
+expf fz c386707f 00000000
+expf fz 423182ea 5f821eb3
+expf fz 49e3e0ea 7f800000
+expf fz cde641b1 00000000
+expf fz 774f8f10 7f800000
+expf fz c216f353 243c3323
+exp2f rn 00000000 3f800000
+exp2f rn 80000000 3f800000
+exp2f rn 00000001 3f800000
+exp2f rn 80000001 3f800000
+exp2f rn 007fffff 3f800000
+exp2f rn 807fffff 3f800000
+exp2f rn 00800000 3f800000
+exp2f rn 80800000 3f800000
+exp2f rn 01000000 3f800000
+exp2f rn 81000000 3f800000
+exp2f rn 3f800000 40000000
+exp2f rn bf800000 3f000000
+exp2f rn 3f000000 3fb504f3
+exp2f rn bf000000 3f3504f3
+exp2f rn 40000000 40800000
+exp2f rn c0000000 3e800000
+exp2f rn 7f800000 7f800000
+exp2f rn ff800000 00000000
+exp2f rn 7f7fffff 7f800000
+exp2f rn ff7fffff 00000000
+exp2f rn 42ffffff 7f7fffa7
+exp2f rn 43000000 7f800000
+exp2f rn 43000001 7f800000
+exp2f rn c2fbffff 0080002c
+exp2f rn c2fc0000 00800000
+exp2f rn c2fc0001 007fffd4
+exp2f rn c314ffff 00000001
+exp2f rn c3150000 00000001
+exp2f rn c3150001 00000001
+exp2f rn c315ffff 00000001
+exp2f rn c3160000 00000000
+exp2f rn c3160001 00000000
+exp2f rn c28caaec 1c4b1dfd
+exp2f rn 8d5d6861 3f800000
+exp2f rn c2e5a78c 06104883
+exp2f rn c2ade646 14048960
+exp2f rn c30f6ee6 0000002f
+exp2f rn 9d3658ef 3f800000
+exp2f rn 0d1a8435 3f800000
+exp2f rn 5e49bdc3 7f800000
+exp2f rn f0eb3781 00000000
+exp2f rn b1a2eef8 3f800000
+exp2f rn c2c2cb0e 0ec2787e
+exp2f rn c190fc79 366b0891
+exp2f rn 6e30fae1 7f800000
+exp2f rn 42cd06e9 72b6b881
+exp2f rn 3db32eee 3f8800b3
+exp2f rn 104263b4 3f800000
+exp2f rn c22b6756 2a0def58
+exp2f rn 42f92e3d 7dc0b67f
+exp2f rn c31220a2 00000007
+exp2f rn 42a968ff 69d0ab31
+exp2f rn a4f94622 3f800000
+exp2f rn 9bd860f6 3f800000
+exp2f rn 3915f858 3f800340
+exp2f rn c1afc045 3482ca79
+exp2f rn 427247f3 5dbe0dbc
+exp2f rn c2d295df 0ad0fd2d
+exp2f rn c30b5e77 00000319
+exp2f rn c30b2041 000003aa
+exp2f rn c21fcfb7 2b8440b2
+exp2f rn 42ccc858 72a7e193
+exp2f rn 4300df0a 7f800000
+exp2f rn 520156e4 7f800000
+exp2f rn 42cb0a2d 723787c3
+exp2f rn 2d0fe5ef 3f800000
+exp2f rn 4288292b 6187561f
+exp2f rn 7200623b 7f800000
+exp2f rn c73cc4ce 00000000
+exp2f rn 26ecec6f 3f800000
+exp2f rn c0cf5652 3c37a312
+exp2f rn 1bb0e7cb 3f800000
+exp2f rn c2b5865a 1216ea4d
+exp2f rn 5aa437de 7f800000
+exp2f rn 23b1dc62 3f800000
+exp2f rn 408bf60a 41a5db0a
+exp2f rn 10438b18 3f800000
+exp2f rn 8821c919 3f800000
+exp2f rn ef47331d 00000000
+exp2f rn 42d2d65b 742b189a
+exp2f rn 0015be6f 3f800000
+exp2f rn 428171d1 5fd32ce4
+exp2f rn 4320cbab 7f800000
+exp2f rn c31408e5 00000002
+exp2f rn c25b6235 240e6db6
+exp2f rn c5a4e5c1 00000000
+exp2f rn c1d60a92 3217acc7
+exp2f rn 26386565 3f800000
+exp2f rn c2be987e 0fd03fab
+exp2f rn c28b009d 1cb4de7e
+exp2f rn dc938fe5 00000000
+exp2f rn 41150bb8 441f45fa
+exp2f rn 42d63319 75092b02
+exp2f rn 79c70e42 7f800000
+exp2f rn 0b29dfb4 3f800000
+exp2f rn b9f5bd53 3f7feab6
+exp2f rn c316fc03 00000000
+exp2f rn b6a4c7a9 3f7fffc7
+exp2f rn 428ea03f 631f02c2
+exp2f rn 42d2ea1e 742fbc3c
+exp2f rn ec4f5c85 00000000
+exp2f rn 413caf7f 455dc22e
+exp2f rn d7c17dcc 00000000
+exp2f rn c237087a 289758fd
+exp2f rn 854713c6 3f800000
+exp2f rn c3100c44 0000001f
+exp2f rn 93e09331 3f800000
+exp2f rn c02629c6 3e2954ad
+exp2f rn c2440cb4 26fdcee3
+exp2f rn e093600b 00000000
+exp2f rn 63cbd926 7f800000
+exp2f rn c2e6519d 05e538b9
+exp2f rn 40bab18f 426433ff
+exp2f rn 429faa68 6763fd5c
+exp2f rn cab28107 00000000
+exp2f rn 420aa3d0 50ca3f2f
+exp2f rn c279d345 203a9586
+exp2f rn 92140bf3 3f800000
+exp2f rn c19d2c10 35a389d1
+exp2f rn c0391e41 3e09e79e
+exp2f rn c2b93d90 11268b4c
+exp2f rn 1b9bf44e 3f800000
+exp2f rn b6e8b132 3f7fffaf
+exp2f rn cd9a1a96 00000000
+exp2f rn c2a0fe7c 17356422
+exp2f rn 42bc2a35 6e8786e4
+exp2f rn c2d6c12c 09c5170e
+exp2f rn c311c6aa 00000009
+exp2f rn 42839f7b 6060a469
+exp2f rn 123e9e9c 3f800000
+exp2f rn 496b792c 7f800000
+exp2f rn 42b993ad 6ddd14a9
+exp2f rn c21cea31 2bda788e
+exp2f rn e67e472f 00000000
+exp2f rn 429f3990 6743b0a9
+exp2f rn 165cf8fd 3f800000
+exp2f rn 5c335d9d 7f800000
+exp2f rn 41b89398 4b068e71
+exp2f rn d18f0751 00000000
+exp2f rn 51184f96 7f800000
+exp2f rn c22998f3 2a4218e2
+exp2f rn 511f633d 7f800000
+exp2f rn 5eee050c 7f800000
+exp2f rn 8675f647 3f800000
+exp2f rn 8bd214a0 3f800000
+exp2f rn 4279b682 5eac3c08
+exp2f rn c23623e4 28b0acb0
+exp2f rn c30fba3f 00000027
+exp2f rn 42fb8513 7e58c0dd
+exp2f rn 5c29c837 7f800000
+exp2f rn c2ea2e26 04f07edc
+exp2f rn 1bec5255 3f800000
+exp2f rn 9c5b878a 3f800000
+exp2f rn 597aa63a 7f800000
+exp2f rn c2b2b585 12c8394b
+exp2f rn 93843817 3f800000
+exp2f rn c2ceb26b 0bc910f8
+exp2f rn 4be7cda6 7f800000
+exp2f rn 4d9da842 7f800000
+exp2f rn a86e308e 3f800000
+exp2f rn e3255d7f 00000000
+exp2f rn 4220a348 538ef56c
+exp2f rn 151b6677 3f800000
+exp2f rn c30e97b2 00000055
+exp2f rn 42ee98c7 7b1d693c
+exp2f rn c3075383 0000330c
+exp2f rn 38da8176 3f80025e
+exp2f rn 41feb030 4f647f23
+exp2f rn 2a241abd 3f800000
+exp2f rn 94ea47fb 3f800000
+exp2f rn 720c4ba4 7f800000
+exp2f rn d77edfb0 00000000
+exp2f rn 42b13302 6bc1f614
+exp2f rn bef3809e 3f381bad
+exp2f rn c2e1890c 07165d95
+exp2f rn c29aa1f7 18cd985c
+exp2f rn 447992a6 7f800000
+exp2f rn c30a5f9e 0000062d
+exp2f rn c2c8f95b 0d36a7af
+exp2f rn c22f978b 298960cf
+exp2f rn b936d7ab 3f7ff814
+exp2f rn c231c31b 293ca305
+exp2f rn 42806f0d 5f94c3f7
+exp2f rn 06f8fc5a 3f800000
+exp2f rn c2cced77 0c399e7e
+exp2f rn 41d35b1b 4cab3191
+exp2f rn 42c12de6 6fc09fce
+exp2f rn c236592a 28aa6ac3
+exp2f rn e81446e9 00000000
+exp2f rn c091f098 3d2d9221
+exp2f rn 83e3bd23 3f800000
+exp2f rn c163df46 38587709
+exp2f rn b284b476 3f800000
+exp2f rn 5d909011 7f800000
+exp2f rn 42331037 55d9a530
+exp2f rn cba7a1ad 00000000
+exp2f rn c15106d4 38f4dd04
+exp2f rn 424050c3 57873139
+exp2f rn e40afbb4 00000000
+exp2f rn e9e2287a 00000000
+exp2f rn 42e122db 77bdc413
+exp2f rn 4259c647 5aae1535
+exp2f rn 80b5ce00 3f800000
+exp2f rn 832758e2 3f800000
+exp2f rn c2b6777e 11d9c366
+exp2f rn c294e4cc 1a3bcf65
+exp2f rn 42a7bf53 696a89d2
+exp2f rn c1d3b6f7 32398cb8
+exp2f rn c30dc6c2 00000095
+exp2f rn 4220fe6b 53980e3b
+exp2f rn 43b4441e 7f800000
+exp2f rn c3118dda 0000000b
+exp2f rn 4115d98d 4424eb3d
+exp2f rn c177a210 37b7eb80
+exp2f rn c25a7acf 2426946e
+exp2f rn dbb098a4 00000000
+exp2f rn 423e10e0 57371953
+exp2f rn 3a66f5db 3f801404
+exp2f rn c29511ba 1a30ba16
+exp2f rn f80835f4 00000000
+exp2f rn c2497479 2646f307
+exp2f rn 42b77b2a 6d55dd5f
+exp2f rn 426fe7b2 5d7bd2a1
+exp2f rn b3151071 3f800000
+exp2f rn 85269f2e 3f800000
+exp2f rn c3135d5c 00000003
+exp2f rn 1be7dda0 3f800000
+exp2f rn 40a0f33a 4202a95b
+exp2f rn 41e5f4d6 4dd67527
+exp2f rn 41ee5cc1 4e5e2272
+exp2f rn 41507919 4602a670
+exp2f rn b8761734 3f7ffd56
+exp2f rn 4169f82a 46c52432
+exp2f rn 76f9e192 7f800000
+exp2f rn 42c73f43 714534ae
+exp2f rn 2074597d 3f800000
+exp2f rn c2d9df5d 0905c846
+exp2f rn 2a4164d6 3f800000
+exp2f rn 0f84bb48 3f800000
+exp2f rn 42337588 55e9186b
+exp2f rn 341c37f8 3f800001
+exp2f rn 7a43216e 7f800000
+exp2f rn 6fba614a 7f800000
+exp2f rn 73549754 7f800000
+exp2f rn 418eddd5 48680dcf
+exp2f rn c15c59e6 3895eb9a
+exp2f rn dc63c155 00000000
+exp2f rn 40ad03d7 4229af77
+exp2f rn 28df3b46 3f800000
+exp2f rn c2054bfc 2ecc7a2d
+exp2f rn c30dbc9d 0000009a
+exp2f rn 13058f1e 3f800000
+exp2f rn bf25af35 3f2375ce
+exp2f rn b1f013e0 3f800000
+exp2f rn f75adb31 00000000
+exp2f rn c204da0d 2edcdef6
+exp2f fz 00000000 3f800000
+exp2f fz 007fffff 3f800000
+exp2f fz 01000000 3f800000
+exp2f fz 3f000000 3fb504f3
+exp2f fz 7f800000 7f800000
+exp2f fz 42ffffff 7f7fffa7
+exp2f fz c2fc0000 00800000
+exp2f fz c3150001 00000000
+exp2f fz 42c21d5f 70053132
+exp2f fz c2afad3e 138f2cd0
+exp2f fz c215ac4a 2cbf92a3
+exp2f fz 4148d231 45bb92f3
+exp2f fz 6cf3affa 7f800000
+exp2f fz 42ec47d6 7a8d12da
+exp2f fz 7787deab 7f800000
+exp2f fz c2df30b6 07a97794
+exp2f fz c06842bd 3da58707
+exp2f fz 4280a63f 5fa04ec2
+exp2f fz 42b63ac8 6d0a9a2f
+exp2f fz 96aee53f 3f800000
+exp2f fz 88c76ade 3f800000
+exp2f fz 41615f68 4687d7b7
+exp2f fz cc1e90a2 00000000
+exp2f fz 294c2443 3f800000
+exp2f fz 23f006b9 3f800000
+exp2f fz 8a9742a3 3f800000
+exp2f fz c119355a 3aabc967
+exp2f fz 57ef0138 7f800000
+exp2f fz 65744815 7f800000
+exp2f fz d173e99f 00000000
+exp2f fz 4125fd6e 44a5ec5c
+exp2f fz c2de45ac 07e8f516
+exp2f fz 52542dd6 7f800000
+exp2f fz 877976d0 3f800000
+exp2f fz c3017077 00000000
+exp2f fz a5d485ad 3f800000
+exp2f fz a39301ab 3f800000
+exp2f fz 42e31ced 783c3fa7
+exp2f fz 832763f3 3f800000
+exp2f fz af0e1303 3f800000
+exp2f fz 4e577bd5 7f800000
+exp2f fz bca61c33 3f7c6d55
+exp2f fz 42814097 5fc58f89
+exp2f fz 6e28e8e7 7f800000
+exp2f fz c18bfa93 36b55a20
+exp2f fz c2d15bf6 0b1fd452
+exp2f fz c311f026 00000000
+exp2f fz 52f74cad 7f800000
+exp2f fz c2cf34c6 0ba889a2
+exp2f fz c2ed9ffc 0411c49e
+exp2f fz f0bc6584 00000000
+exp2f fz a7a145a4 3f800000
+exp2f fz 3fbb16f4 403044f5
+exp2f fz c1fcf143 2fa6d357
+exp2f fz 418a5845 481cd5aa
+exp2f fz 4d35fbd6 7f800000
+exp2f fz bdf1ed2e 3f6bdfb6
+exp2f fz 6b5f5d6f 7f800000
+exp2f fz c2b0276c 1372b213
+exp2f fz c2254112 2acdfe54
+exp2f fz c7c8cd5b 00000000
+exp2f fz 4247d689 5878ea23
+exp2f fz c314ffb5 00000000
+exp2f fz c317d7c9 00000000
+sinf rn 00000000 00000000
+sinf rn 80000000 80000000
+sinf rn 00000001 00000001
+sinf rn 80000001 80000001
+sinf rn 007fffff 007fffff
+sinf rn 807fffff 807fffff
+sinf rn 00800000 00800000
+sinf rn 80800000 80800000
+sinf rn 01000000 01000000
+sinf rn 81000000 81000000
+sinf rn 32800000 32800000
+sinf rn b2800000 b2800000
+sinf rn 39800000 39800000
+sinf rn b9800000 b9800000
+sinf rn 3f800000 3f576aa4
+sinf rn bf800000 bf576aa4
+sinf rn 4b000000 3edd4fa3
+sinf rn cb000000 bedd4fa3
+sinf rn 4e800000 bf1e091b
+sinf rn ce800000 3f1e091b
+sinf rn 7b800000 3ec171a3
+sinf rn fb800000 bec171a3
+sinf rn 7f7fffff bf0599b3
+sinf rn ff7fffff 3f0599b3
+sinf rn 3f490fda 3f3504f3
+sinf rn bf490fda bf3504f3
+sinf rn 3f490fdb 3f3504f3
+sinf rn bf490fdb bf3504f3
+sinf rn 3f490fdc 3f3504f4
+sinf rn bf490fdc bf3504f4
+sinf rn 3fc90fda 3f800000
+sinf rn bfc90fda bf800000
+sinf rn 3fc90fdb 3f800000
+sinf rn bfc90fdb bf800000
+sinf rn 3fc90fdc 3f800000
+sinf rn bfc90fdc bf800000
+sinf rn 4016cbe3 3f3504f6
+sinf rn c016cbe3 bf3504f6
+sinf rn 4016cbe4 3f3504f3
+sinf rn c016cbe4 bf3504f3
+sinf rn 4016cbe5 3f3504f0
+sinf rn c016cbe5 bf3504f0
+sinf rn 40490fda 34222169
+sinf rn c0490fda b4222169
+sinf rn 40490fdb b3bbbd2e
+sinf rn c0490fdb 33bbbd2e
+sinf rn 40490fdc b4aeef4c
+sinf rn c0490fdc 34aeef4c
+sinf rn 407b53d0 bf3504f0
+sinf rn c07b53d0 3f3504f0
+sinf rn 407b53d1 bf3504f2
+sinf rn c07b53d1 3f3504f2
+sinf rn 407b53d2 bf3504f5
+sinf rn c07b53d2 3f3504f5
+sinf rn 4096cbe3 bf800000
+sinf rn c096cbe3 3f800000
+sinf rn 4096cbe4 bf800000
+sinf rn c096cbe4 3f800000
+sinf rn 4096cbe5 bf800000
+sinf rn c096cbe5 3f800000
+sinf rn 40afedde bf3504fb
+sinf rn c0afedde 3f3504fb
+sinf rn 40afeddf bf3504f5
+sinf rn c0afeddf 3f3504f5
+sinf rn 40afede0 bf3504ef
+sinf rn c0afede0 3f3504ef
+sinf rn 40c90fda b4a22169
+sinf rn c0c90fda 34a22169
+sinf rn 40c90fdb 343bbd2e
+sinf rn c0c90fdb b43bbd2e
+sinf rn 40c90fdc 352eef4c
+sinf rn c0c90fdc b52eef4c
+sinf rn 62d771fe bf059ff8
+sinf rn be1905d1 be18742e
+sinf rn 40a82f51 bf5b205a
+sinf rn c03edfce be2250c9
+sinf rn ea9b1596 bf1f1de1
+sinf rn fd4bcc0f bf4a04f4
+sinf rn c451cca3 3ec3b3e1
+sinf rn 1e3821c3 1e3821c3
+sinf rn 3171ec92 3171ec92
+sinf rn 2c2626cc 2c2626cc
+sinf rn f9146b72 bf70f5bc
+sinf rn 540937e2 bf2570d0
+sinf rn 3e430adb 3e41dd7e
+sinf rn 7e2a62e5 3e94b784
+sinf rn 3f894e86 3f60e53c
+sinf rn 68c92476 3f1137e5
+sinf rn c0b960ad 3ef10561
+sinf rn 303d757d 303d757d
+sinf rn f6566fb2 bf7b109d
+sinf rn 40d07252 3e6a3769
+sinf rn 40ebc302 3f624e66
+sinf rn c0939f4c 3f7ebdd9
+sinf rn 40ba4151 bee48b7b
+sinf rn 8dea2daa 8dea2daa
+sinf rn 42c45334 bf32c924
+sinf rn 40cff8fe 3e5b6d65
+sinf rn 3eb1a825 3eae1cfe
+sinf rn be443d3b be430a4b
+sinf rn 40be868a bea58d74
+sinf rn a034887d a034887d
+sinf rn 8baab5f8 8baab5f8
+sinf rn c0d964c5 befa1c31
+sinf rn c0c55188 3def08dd
+sinf rn c0e2bb2f bf38075b
+sinf rn 28ef6994 28ef6994
+sinf rn bee2118a bedacb4e
+sinf rn 85feb874 85feb874
+sinf rn 5c3861d9 3f4df863
+sinf rn 413157b5 bf7f0074
+sinf rn c05b4f81 3e9004d6
+sinf rn 25f727d1 25f727d1
+sinf rn bf2ae553 bf1e7b91
+sinf rn c0427583 bdd2eb0c
+sinf rn c067ce8a 3eec9b7b
+sinf rn 78d54d77 bf6409cd
+sinf rn f72d07d2 bf5cbd49
+sinf rn c0758743 3f23e5a2
+sinf rn b6e1a28a b6e1a28a
+sinf rn bfcde8a5 bf7fd106
+sinf rn c00631e0 bf5d6511
+sinf rn 402e1422 3ed1870e
+sinf rn bffb8663 bf6c5c98
+sinf rn 3ee1b8e5 3eda7b26
+sinf rn c08271fb 3f4df33d
+sinf rn d1c0b66f 3f51ce3d
+sinf rn 4037f72e 3e872675
+sinf rn 4046b6e5 3d1634c9
+sinf rn 3ce3b1aa 3ce3aa29
+sinf rn c0ba2233 3ee64895
+sinf rn 40c2e6bf be43ec49
+sinf rn 37675290 37675290
+sinf rn 764c5f2d 3c3ac027
+sinf rn 3e0c3c14 3e0bcbf8
+sinf rn 3f5ec7cd 3f43b50b
+sinf rn 406df82a bf0b950d
+sinf rn 40a9f4c8 bf5377b8
+sinf rn 1c772a76 1c772a76
+sinf rn 379f5436 379f5436
+sinf rn 92bd7d9d 92bd7d9d
+sinf rn c0ab5816 3f4d034e
+sinf rn 4075f827 bf253f85
+sinf rn 1d7352e2 1d7352e2
+sinf rn 0b33affa 0b33affa
+sinf rn c0b0d26b 3f2fe63c
+sinf rn 8cf54366 8cf54366
+sinf rn c088c0a1 3f67bd2e
+sinf rn 40b8095f bf01ddfe
+sinf rn c0b07f85 3f31c5c4
+sinf rn c0e17424 bf30c78b
+sinf rn 80ec59fe 80ec59fe
+sinf rn c0e5061e bf444bc4
+sinf rn c08c4a67 3f7253b4
+sinf rn 40c0e294 be816921
+sinf rn 50b2add4 3f78eaf5
+sinf rn cccefa21 3f3b5662
+sinf rn 12e64341 12e64341
+sinf rn c0bc94a5 3ec2acef
+sinf rn c0549b22 3e37b479
+sinf rn fd41ebb7 3dfabc22
+sinf rn f8bd1e79 bd22d09b
+sinf rn 16582992 16582992
+sinf rn 758f0d41 3ea87bb8
+sinf rn 313c96b0 313c96b0
+sinf rn cd9ca161 bf1f2cf7
+sinf rn bfa234e0 bf744ba2
+sinf rn 4a6e43c9 be5a72a4
+sinf rn 40c00208 be8ef057
+sinf rn b6910a06 b6910a06
+sinf rn cd6cd1b0 3f4e100a
+sinf rn 40d4beff 3eb6d1ee
+sinf rn c044f85c bd82d900
+sinf rn 407a1db5 bf318f94
+sinf rn 407fdb7a bf415e31
+sinf rn 3e89be19 3e881647
+sinf rn 408d2b92 bf748106
+sinf rn b5fa307f b5fa307f
+sinf rn 4084641f bf56cf59
+sinf rn 4074146e bf1f6781
+sinf rn f166210b 3ef79676
+sinf rn bff32808 bf7247f1
+sinf rn 40ba5af7 bee31bf9
+sinf rn 40262747 3f04d001
+sinf rn 1c12f40c 1c12f40c
+sinf rn c08b80f7 3f703963
+sinf rn 8fce0e46 8fce0e46
+sinf rn 9a721712 9a721712
+sinf rn 40bd36b8 beb944ea
+sinf rn 40fad9f4 3f7ff8c0
+sinf rn 40ff47ca 3f7e0c98
+sinf rn b6cd1535 b6cd1535
+sinf rn c1a5ba50 bf74e526
+sinf rn c03191f6 beb7be0c
+sinf rn 40044d5d 3f611931
+sinf rn bf175a15 bf0eaffe
+sinf rn 6e2795bb 3ea19511
+sinf rn c0c3f3f4 3e22cb40
+sinf rn c0bbb81e 3ecf59e9
+sinf rn c09656e8 3f7ff951
+sinf rn 40528fed be177266
+sinf rn 9b6a9aae 9b6a9aae
+sinf rn bc025c1f bc025bc5
+sinf rn c00a532a bf54a536
+sinf rn 40d2b4f7 3e97fe55
+sinf rn 3fc797cd 3f7ffbaf
+sinf rn c080e587 3f465a6b
+sinf rn bfbf9e87 bf7f4dc1
+sinf rn 50a519ab 3f71125d
+sinf rn f121c4c2 bf2bb1aa
+sinf rn 1ef1fc61 1ef1fc61
+sinf rn 0d51144e 0d51144e
+sinf rn 4ca3610e 3f7bd63c
+sinf rn 40b6294f bf0e90ac
+sinf rn 8daaea74 8daaea74
+sinf rn b5d27fd9 b5d27fd9
+sinf rn 1b6e9025 1b6e9025
+sinf rn c0f2eb61 bf7736c8
+sinf rn 40b45401 bf1a8177
+sinf rn bf209aee bf164678
+sinf rn 40c4c437 be090ae0
+sinf rn e17d34b8 3f0f81be
+sinf rn ab5c11b5 ab5c11b5
+sinf rn c032b1f7 beaf5056
+sinf rn 3fee0966 3f7564b1
+sinf rn 3f6d6675 3f4ccebe
+sinf rn 4086c60f bf6092de
+sinf rn 9a48802a 9a48802a
+sinf rn c0006720 bf681ae0
+sinf rn d9dd257c bf35c048
+sinf rn 7ed6ef03 3f7e876d
+sinf rn 40e45b55 3f40d3e1
+sinf rn 6d568a33 3efefb3b
+sinf rn 7689339c 3f409f88
+sinf rn d95317ca 3f7f6cda
+sinf rn ed7b1ce7 3f7fff94
+sinf rn bfdf8e9b bf7c0e8b
+sinf rn ee791f97 3f390fe1
+sinf rn 4d574063 3f45b64b
+sinf rn c0e01fdd bf28f01f
+sinf rn c0c0f7a1 3e802324
+sinf rn 3e861a31 3e849305
+sinf rn 40702f20 bf12ec5d
+sinf rn 2054f00e 2054f00e
+sinf rn 40a2ed6b bf6dd2ff
+sinf rn 284498e3 284498e3
+sinf rn 391175e4 391175e4
+sinf rn 40cd30db 3e03c246
+sinf rn 40509ffe bdf17452
+sinf rn 57b7ca64 bf7fc62f
+sinf rn a2648e99 a2648e99
+sinf rn c0f494b4 bf7a54e2
+sinf rn 3f9e8873 3f71ffbd
+sinf rn 40714bfe bf168bc1
+sinf rn 4056fca4 be5d0ba2
+sinf rn 3f41796c 3f2f934a
+sinf fz 00000000 00000000
+sinf fz 007fffff 007fffff
+sinf fz 01000000 01000000
+sinf fz 39800000 39800000
+sinf fz 4b000000 3edd4fa3
+sinf fz 7b800000 3ec171a3
+sinf fz 3f490fda 3f3504f3
+sinf fz 3f490fdc 3f3504f4
+sinf fz 3fc90fdb 3f800000
+sinf fz 4016cbe3 3f3504f6
+sinf fz 4016cbe5 3f3504f0
+sinf fz 40490fdb b3bbbd2e
+sinf fz 407b53d0 bf3504f0
+sinf fz 407b53d2 bf3504f5
+sinf fz 4096cbe4 bf800000
+sinf fz 40afedde bf3504fb
+sinf fz 40afede0 bf3504ef
+sinf fz 40c90fdb 343bbd2e
+sinf fz 47cd8d97 be317ce1
+sinf fz a9d7f43e a9d7f43e
+sinf fz c0afba99 3f362618
+sinf fz c0870323 3f617bd5
+sinf fz 8278f18d 8278f18d
+sinf fz 40985356 bf7fb532
+sinf fz cbb78964 bede9d0c
+sinf fz 72740241 bf5ce701
+sinf fz bd61b092 bd619357
+sinf fz 0cd906d3 0cd906d3
+sinf fz c0ecd59b bf663098
+sinf fz 4cbd02de bf3393cc
+sinf fz 10e352a6 10e352a6
+sinf fz 8ddab08a 8ddab08a
+sinf fz 62e6aa1b befcaa86
+sinf fz 79896fba 3f7d34fb
+sinf fz 2bfb0f62 2bfb0f62
+sinf fz c08dd8f8 3f760e00
+sinf fz 3faecb90 3f7aa0f3
+sinf fz beedff4d bee584be
+sinf fz 3ea33a9e 3ea07a5b
+sinf fz 512fed7b bf4983b8
+sinf fz 40fc32df 3f7fe7b5
+sinf fz 3f625105 3f45f7ca
+sinf fz c0b7338c 3f0794a5
+sinf fz 3f227022 3f17c156
+sinf fz bf80eab5 bf5866da
+sinf fz bf933536 bf69ac8a
+sinf fz d4408d08 3ebf78ff
+sinf fz 3d2c3bfd 3d2c2eff
+sinf fz 8e493476 8e493476
+sinf fz 88cec73b 88cec73b
+sinf fz 40b4e2dc bf16ec44
+sinf fz 41f63bad bf1838c1
+sinf fz bfec6bff bf764b37
+sinf fz c05fc168 3eb1c498
+sinf fz 35354236 35354236
+sinf fz 40cdd70c 3e1854e3
+sinf fz c00fd480 bf479ced
+sinf fz c8e492b3 bf7dc5fd
+sinf fz 4fbf075f 3f7fb81e
+sinf fz 6b1453ce 3f2097db
+sinf fz 407e164e bf3ca781
+sinf fz 3fc85090 3f7ffee2
+sinf fz 405f50d0 beae76d0
+sinf fz 8fe1af7d 8fe1af7d
+cosf rn 00000000 3f800000
+cosf rn 80000000 3f800000
+cosf rn 00000001 3f800000
+cosf rn 80000001 3f800000
+cosf rn 007fffff 3f800000
+cosf rn 807fffff 3f800000
+cosf rn 00800000 3f800000
+cosf rn 80800000 3f800000
+cosf rn 01000000 3f800000
+cosf rn 81000000 3f800000
+cosf rn 32800000 3f800000
+cosf rn b2800000 3f800000
+cosf rn 39800000 3f800000
+cosf rn b9800000 3f800000
+cosf rn 3f800000 3f0a5140
+cosf rn bf800000 3f0a5140
+cosf rn 4b000000 bf66d965
+cosf rn cb000000 bf66d965
+cosf rn 4e800000 3f4965a3
+cosf rn ce800000 3f4965a3
+cosf rn 7b800000 bf6d0668
+cosf rn fb800000 bf6d0668
+cosf rn 7f7fffff 3f5a5f96
+cosf rn ff7fffff 3f5a5f96
+cosf rn 3f490fda 3f3504f4
+cosf rn bf490fda 3f3504f4
+cosf rn 3f490fdb 3f3504f3
+cosf rn bf490fdb 3f3504f3
+cosf rn 3f490fdc 3f3504f2
+cosf rn bf490fdc 3f3504f2
+cosf rn 3fc90fda 33a22169
+cosf rn bfc90fda 33a22169
+cosf rn 3fc90fdb b33bbd2e
+cosf rn bfc90fdb b33bbd2e
+cosf rn 3fc90fdc b42eef4c
+cosf rn bfc90fdc b42eef4c
+cosf rn 4016cbe3 bf3504f0
+cosf rn c016cbe3 bf3504f0
+cosf rn 4016cbe4 bf3504f3
+cosf rn c016cbe4 bf3504f3
+cosf rn 4016cbe5 bf3504f6
+cosf rn c016cbe5 bf3504f6
+cosf rn 40490fda bf800000
+cosf rn c0490fda bf800000
+cosf rn 40490fdb bf800000
+cosf rn c0490fdb bf800000
+cosf rn 40490fdc bf800000
+cosf rn c0490fdc bf800000
+cosf rn 407b53d0 bf3504f7
+cosf rn c07b53d0 bf3504f7
+cosf rn 407b53d1 bf3504f4
+cosf rn c07b53d1 bf3504f4
+cosf rn 407b53d2 bf3504f1
+cosf rn c07b53d2 bf3504f1
+cosf rn 4096cbe3 b4f9990f
+cosf rn c096cbe3 b4f9990f
+cosf rn 4096cbe4 324cde2e
+cosf rn c096cbe4 324cde2e
+cosf rn 4096cbe5 35033379
+cosf rn c096cbe5 35033379
+cosf rn 40afedde 3f3504ec
+cosf rn c0afedde 3f3504ec
+cosf rn 40afeddf 3f3504f1
+cosf rn c0afeddf 3f3504f1
+cosf rn 40afede0 3f3504f7
+cosf rn c0afede0 3f3504f7
+cosf rn 40c90fda 3f800000
+cosf rn c0c90fda 3f800000
+cosf rn 40c90fdb 3f800000
+cosf rn c0c90fdb 3f800000
+cosf rn 40c90fdc 3f800000
+cosf rn c0c90fdc 3f800000
+cosf rn a5470bd3 3f800000
+cosf rn ce74805a 3f084f4b
+cosf rn 4034812e bf72e824
+cosf rn 2bda028b 3f800000
+cosf rn bfa994cc 3e795074
+cosf rn 40a2a0a7 3eb903ac
+cosf rn ed2585c8 3f14b5b3
+cosf rn b122a558 3f800000
+cosf rn d0d189d7 3f4044f4
+cosf rn 0491c77a 3f800000
+cosf rn da9c39fb 3f4fe9cf
+cosf rn f715584c bf5144f1
+cosf rn c01e8be7 bf498f86
+cosf rn 29918f70 3f800000
+cosf rn 3fa69649 3e883d02
+cosf rn c068d64f bf611740
+cosf rn 39fe57fd 3f7ffffe
+cosf rn 401b8464 bf41de00
+cosf rn 243c2c07 3f800000
+cosf rn b9f28203 3f7ffffe
+cosf rn 6f4f33e4 3f6301f1
+cosf rn c0cf28f2 3f7b5da7
+cosf rn a5f47de8 3f800000
+cosf rn 868426fc 3f800000
+cosf rn 496113ca bf59dd83
+cosf rn 3f912644 3ed89ae1
+cosf rn a4f4dbc1 3f800000
+cosf rn bf7e551e 3f0bb7b5
+cosf rn 74e697b5 bf7c6531
+cosf rn c0e8a81d 3f0d08c1
+cosf rn 7e966a39 bf73061c
+cosf rn 350dc252 3f800000
+cosf rn d51f1a80 3f3f9238
+cosf rn 8f117739 3f800000
+cosf rn 40446b62 bf7f53a8
+cosf rn bfa36bf6 3e946678
+cosf rn 8aaa0c29 3f800000
+cosf rn 3cd193ab 3f7fea8e
+cosf rn 40e8d132 3f0bf604
+cosf rn c0300cc1 bf6cb288
+cosf rn 05b693bd 3f800000
+cosf rn 10aaf444 3f800000
+cosf rn c0b82e7b 3f5d3332
+cosf rn b5012e4a 3f800000
+cosf rn c029b74e bf61e75d
+cosf rn c0d23990 3f75939d
+cosf rn ec7c8940 bf778776
+cosf rn eb0e69f6 3e7476fc
+cosf rn a99348f5 3f800000
+cosf rn 402141c0 bf500fcf
+cosf rn 61674fd7 bf3994db
+cosf rn a368e6f9 3f800000
+cosf rn bfaab75c 3e707f6c
+cosf rn 041809d9 3f800000
+cosf rn 9f2b5415 3f800000
+cosf rn 3f8095a0 3f095513
+cosf rn c0ee4a43 3ecadfc9
+cosf rn 4398f5a8 bec0ce30
+cosf rn 6386d49d 3f2c48c3
+cosf rn c0fa21c3 3d18fe08
+cosf rn c01b3d93 bf41248b
+cosf rn 4002f488 beea5466
+cosf rn caca99c0 bf3d89a4
+cosf rn 40fa3bb9 3d0c0529
+cosf rn c08aa367 bebde247
+cosf rn bed03f4b 3f6b1d75
+cosf rn 8bd3527f 3f800000
+cosf rn bf33778f 3f43a0a2
+cosf rn 48676a64 3f378ae4
+cosf rn bfccd93f bcf2500b
+cosf rn 3c4781eb 3f7ffb24
+cosf rn 786a18dc bd231f1b
+cosf rn e1a1b228 3f6aeeff
+cosf rn c8abe1b2 bea2c6da
+cosf rn 5c5bbd83 bf5fe997
+cosf rn 40b92285 3f60f0b1
+cosf rn 40ad21dd 3f2486da
+cosf rn 408dd3ae be8da42c
+cosf rn 9b359547 3f800000
+cosf rn 0eae13d4 3f800000
+cosf rn c8b8b112 3f3110cc
+cosf rn a671060f 3f800000
+cosf rn c07ca754 bf313aca
+cosf rn c04a0bc2 bf7ff841
+cosf rn 64c7a559 3f1f79f1
+cosf rn 405b1a50 bf75e56b
+cosf rn c0f179fc 3e9b230d
+cosf rn 9598989f 3f800000
+cosf rn 40f7445c 3e01957a
+cosf rn 3ee4ddbf 3f66d8d5
+cosf rn 3ff15396 be9e6a4d
+cosf rn c008fdca bf0a146d
+cosf rn 48468c81 bf68092f
+cosf rn 8c512c41 3f800000
+cosf rn 408dd5cb be8d83ae
+cosf rn 7cd4ace7 3f07ef88
+cosf rn 70deeca4 bf7c2213
+cosf rn f84d0182 3f594a24
+cosf rn d44176c8 bf7b951f
+cosf rn 62798530 bf6af5ea
+cosf rn 8f7f55c2 3f800000
+cosf rn 40aba3d9 3f1b3484
+cosf rn bfae0672 3e56b073
+cosf rn f84928c9 bef27f84
+cosf rn 40ad3c1e 3f25278c
+cosf rn 4e0265ec 3eaf04d9
+cosf rn 3eb200f3 3f70af12
+cosf rn 9152cbec 3f800000
+cosf rn c0c2cb81 3f7b1b35
+cosf rn f3cb3001 3f63a496
+cosf rn 3ee81531 3f6625b1
+cosf rn 5bc97881 3f7ed36f
+cosf rn 019b42d4 3f800000
+cosf rn 56c72cda 3f788e14
+cosf rn 408cc186 be9e0663
+cosf rn 40defd70 3f4635e2
+cosf rn 1716f9f3 3f800000
+cosf rn b56c23b1 3f800000
+cosf rn 06d94f5a 3f800000
+cosf rn 3ba44a1d 3f7fff2d
+cosf rn d04efb22 3db40cce
+cosf rn 3e89c8b5 3f76c93c
+cosf rn 867eadf9 3f800000
+cosf rn 4bf71c28 be517e5f
+cosf rn 62233547 3f709f4a
+cosf rn c0db5738 3f575bf0
+cosf rn bfe0f6ca be3e1b7d
+cosf rn 1081b2d7 3f800000
+cosf rn c0621fcf bf6c9eed
+cosf rn d705dc89 bf01bc23
+cosf rn c01482a3 bf2e7064
+cosf rn 730bff5b bf369508
+cosf rn 40d9af83 3f5e3a04
+cosf rn bf516138 3f2f0b11
+cosf rn 8c03e46f 3f800000
+cosf rn 0a2d0945 3f800000
+cosf rn ed895a21 bf012f30
+cosf rn cbfc9a1e be6b3571
+cosf rn f714b671 bf212948
+cosf rn c02f97d4 bf6bfed3
+cosf rn 4f2ee2e5 3f737f4f
+cosf rn 99193c6d 3f800000
+cosf rn d7233b3f bf3e222c
+cosf rn b014e754 3f800000
+cosf rn cce338ad bf7e8a1b
+cosf rn c08a71af bec0c426
+cosf rn a658aec7 3f800000
+cosf rn 04f4fcd5 3f800000
+cosf rn bfd5836f bdc6e8e0
+cosf rn 18cc90e2 3f800000
+cosf rn 1cad6bd4 3f800000
+cosf rn bf348bba 3f42ee0e
+cosf rn be0658bf 3f7dccc7
+cosf rn 75903e88 bf773bb3
+cosf rn 9d5cc613 3f800000
+cosf rn 40a9fd1a 3f107f47
+cosf rn 49a29b11 3f56afe7
+cosf rn c07044b7 bf51729b
+cosf rn ca6cf538 3f4ec5c5
+cosf rn 445080bb bda698b8
+cosf rn 40d14a3b 3f77957e
+cosf rn 09c35c22 3f800000
+cosf rn 9dc1412f 3f800000
+cosf rn 40ee20fc 3ecd3d81
+cosf rn 3fbcc20f 3dc48f27
+cosf rn efa260fa 3f468e1a
+cosf rn 2ff47f4d 3f800000
+cosf rn 40cc95f0 3f7e730f
+cosf rn 3fd8178f bdefede6
+cosf rn e25cf5b7 3f6c5757
+cosf rn c01c9700 bf44a45b
+cosf rn a6834115 3f800000
+cosf rn c45f1abe 3f7a9c9f
+cosf rn 409a6839 3de697cf
+cosf rn 40f0e9e9 3ea3b19e
+cosf rn c0ba9a27 3f664e5a
+cosf rn 2663bb4b 3f800000
+cosf rn 482559e8 3f70b63e
+cosf rn 3f154015 3f55b619
+cosf rn bd256158 3f7fca97
+cosf rn 40ed4cbb 3ed952c9
+cosf rn c0cdb040 3f7d543c
+cosf rn dab1e772 3f401164
+cosf rn c0fb943a bc00d114
+cosf fz 00000000 3f800000
+cosf fz 007fffff 3f800000
+cosf fz 01000000 3f800000
+cosf fz 39800000 3f800000
+cosf fz 4b000000 bf66d965
+cosf fz 7b800000 bf6d0668
+cosf fz 3f490fda 3f3504f4
+cosf fz 3f490fdc 3f3504f2
+cosf fz 3fc90fdb b33bbd2e
+cosf fz 4016cbe3 bf3504f0
+cosf fz 4016cbe5 bf3504f6
+cosf fz 40490fdb bf800000
+cosf fz 407b53d0 bf3504f7
+cosf fz 407b53d2 bf3504f1
+cosf fz 4096cbe4 324cde2e
+cosf fz 40afedde 3f3504ec
+cosf fz 40afede0 3f3504f7
+cosf fz 40c90fdb 3f800000
+cosf fz 6f997cf3 3ed1bb85
+cosf fz c0beca04 3f72ebed
+cosf fz 3e27d1a9 3f7c91de
+cosf fz 539dbf75 3ed200f8
+cosf fz 93dff098 3f800000
+cosf fz 40953ee1 bd466d99
+cosf fz 4c3c160e 3f34c759
+cosf fz 4d993647 3f6f4d87
+cosf fz 407513cc bf45ce80
+cosf fz cc7613ac bec87dd7
+cosf fz bfcd78fb bd0d1ce5
+cosf fz c0c90842 3f7ffff9
+cosf fz 3fea32cf be831214
+cosf fz 23586833 3f800000
+cosf fz c0995f70 3da4b56b
+cosf fz 43425e72 3f6acd32
+cosf fz 4096033a bcc8a4d7
+cosf fz 3fec6f33 be8bb21d
+cosf fz c0b67192 3f55e0e6
+cosf fz c86581d0 3f077499
+cosf fz 3f21140f 3f4ef949
+cosf fz c067b2d5 bf633979
+cosf fz 40aceab6 3f2333de
+cosf fz 974e3d23 3f800000
+cosf fz c0c45870 3f7d3972
+cosf fz c0cebced 3f7bfbbc
+cosf fz 001904f6 3f800000
+cosf fz c0e5fb1f 3f1e62a0
+cosf fz d8461d23 bf4aa81e
+cosf fz 4e9e8e7d 3f4d4f3a
+cosf fz 10c3d69e 3f800000
+cosf fz 75889d2d bdfbbd6c
+cosf fz 40040653 bef1e769
+cosf fz c0add3bf 3f28bf17
+cosf fz 28ff53a2 3f800000
+cosf fz c0c37985 3f7c1b95
+cosf fz 0aabde6f 3f800000
+cosf fz b69370c7 3f800000
+cosf fz 40e98971 3f071ae2
+cosf fz 7e1cf500 bf46134e
+cosf fz 4064c776 bf685d83
+cosf fz bfad7796 3e5b0d66
+cosf fz 0b0fd33e 3f800000
+cosf fz 85852def 3f800000
+cosf fz 40aa1fcc 3f116410
+cosf fz 408358b5 bf1231bd
+sincosf rn 00000000 00000000 3f800000
+sincosf rn 80000000 80000000 3f800000
+sincosf rn 00000001 00000001 3f800000
+sincosf rn 80000001 80000001 3f800000
+sincosf rn 007fffff 007fffff 3f800000
+sincosf rn 807fffff 807fffff 3f800000
+sincosf rn 00800000 00800000 3f800000
+sincosf rn 80800000 80800000 3f800000
+sincosf rn 01000000 01000000 3f800000
+sincosf rn 81000000 81000000 3f800000
+sincosf rn 32800000 32800000 3f800000
+sincosf rn b2800000 b2800000 3f800000
+sincosf rn 39800000 39800000 3f800000
+sincosf rn b9800000 b9800000 3f800000
+sincosf rn 3f800000 3f576aa4 3f0a5140
+sincosf rn bf800000 bf576aa4 3f0a5140
+sincosf rn 4b000000 3edd4fa3 bf66d965
+sincosf rn cb000000 bedd4fa3 bf66d965
+sincosf rn 4e800000 bf1e091b 3f4965a3
+sincosf rn ce800000 3f1e091b 3f4965a3
+sincosf rn 7b800000 3ec171a3 bf6d0668
+sincosf rn fb800000 bec171a3 bf6d0668
+sincosf rn 7f7fffff bf0599b3 3f5a5f96
+sincosf rn ff7fffff 3f0599b3 3f5a5f96
+sincosf rn 3f490fda 3f3504f3 3f3504f4
+sincosf rn bf490fda bf3504f3 3f3504f4
+sincosf rn 3f490fdb 3f3504f3 3f3504f3
+sincosf rn bf490fdb bf3504f3 3f3504f3
+sincosf rn 3f490fdc 3f3504f4 3f3504f2
+sincosf rn bf490fdc bf3504f4 3f3504f2
+sincosf rn 3fc90fda 3f800000 33a22169
+sincosf rn bfc90fda bf800000 33a22169
+sincosf rn 3fc90fdb 3f800000 b33bbd2e
+sincosf rn bfc90fdb bf800000 b33bbd2e
+sincosf rn 3fc90fdc 3f800000 b42eef4c
+sincosf rn bfc90fdc bf800000 b42eef4c
+sincosf rn 4016cbe3 3f3504f6 bf3504f0
+sincosf rn c016cbe3 bf3504f6 bf3504f0
+sincosf rn 4016cbe4 3f3504f3 bf3504f3
+sincosf rn c016cbe4 bf3504f3 bf3504f3
+sincosf rn 4016cbe5 3f3504f0 bf3504f6
+sincosf rn c016cbe5 bf3504f0 bf3504f6
+sincosf rn 40490fda 34222169 bf800000
+sincosf rn c0490fda b4222169 bf800000
+sincosf rn 40490fdb b3bbbd2e bf800000
+sincosf rn c0490fdb 33bbbd2e bf800000
+sincosf rn 40490fdc b4aeef4c bf800000
+sincosf rn c0490fdc 34aeef4c bf800000
+sincosf rn 407b53d0 bf3504f0 bf3504f7
+sincosf rn c07b53d0 3f3504f0 bf3504f7
+sincosf rn 407b53d1 bf3504f2 bf3504f4
+sincosf rn c07b53d1 3f3504f2 bf3504f4
+sincosf rn 407b53d2 bf3504f5 bf3504f1
+sincosf rn c07b53d2 3f3504f5 bf3504f1
+sincosf rn 4096cbe3 bf800000 b4f9990f
+sincosf rn c096cbe3 3f800000 b4f9990f
+sincosf rn 4096cbe4 bf800000 324cde2e
+sincosf rn c096cbe4 3f800000 324cde2e
+sincosf rn 4096cbe5 bf800000 35033379
+sincosf rn c096cbe5 3f800000 35033379
+sincosf rn 40afedde bf3504fb 3f3504ec
+sincosf rn c0afedde 3f3504fb 3f3504ec
+sincosf rn 40afeddf bf3504f5 3f3504f1
+sincosf rn c0afeddf 3f3504f5 3f3504f1
+sincosf rn 40afede0 bf3504ef 3f3504f7
+sincosf rn c0afede0 3f3504ef 3f3504f7
+sincosf rn 40c90fda b4a22169 3f800000
+sincosf rn c0c90fda 34a22169 3f800000
+sincosf rn 40c90fdb 343bbd2e 3f800000
+sincosf rn c0c90fdb b43bbd2e 3f800000
+sincosf rn 40c90fdc 352eef4c 3f800000
+sincosf rn c0c90fdc b52eef4c 3f800000
+sincosf rn 53edcbe5 bf7ff876 bc787f2a
+sincosf rn c08bc2fc 3f70edee bead1408
+sincosf rn 536fe333 bf7ec6ed 3dc7f19f
+sincosf rn 40cef60e 3e3bb528 3f7ba986
+sincosf rn bf8ce838 bf643f05 3ee7dbfd
+sincosf rn 40815d9c bf48b441 bf1eea25
+sincosf rn 40bbfb4e becb813d 3f6ae8d1
+sincosf rn bb099f17 bb099f10 3f7fffdb
+sincosf rn c0b41352 3f1c1cd2 3f4ae429
+sincosf rn c0ea1e25 bf5bdcb9 3f0322c7
+sincosf rn 402713a1 3f01a445 bf5cbf1d
+sincosf rn 6165a029 bf7ff4a8 3c9866db
+sincosf rn 72fb0011 3e471535 3f7b1d82
+sincosf rn 01ba33fb 01ba33fb 3f800000
+sincosf rn bf73ba74 bf508a8f 3f147b16
+sincosf rn c0879700 3f63a280 beea4051
+sincosf rn 3f2c0efb 3f1f64e8 3f4852d0
+sincosf rn c3084908 3f6e4dac bebb0e58
+sincosf rn 405134de be01f63d bf7dee0b
+sincosf rn e97fa57c bf6c3ddd 3ec53d61
+sincosf rn 40e97d06 3f593d9c 3f076f3a
+sincosf rn 14edb002 14edb002 3f800000
+sincosf rn c00a7ca5 bf5448a7 bf0f1437
+sincosf rn 40c4fb53 be023675 3f7debfc
+sincosf rn c0954ea2 3f7fb90a bd3e8f5f
+sincosf rn fea0042b bdc020ff bf7edefa
+sincosf rn 40bb86b5 bed22bc6 3f696ffc
+sincosf rn 40b3bab2 bf1e4c63 3f4930c5
+sincosf rn 67b5a708 3f6e1e7f bebbfe0b
+sincosf rn c0a02bab 3f751813 3e93d9a1
+sincosf rn 62f06f80 be10af02 bf7d6e89
+sincosf rn bf915e12 bf682583 3ed7d08a
+sincosf rn c0bd45bb 3eb864ec 3f6ed24c
+sincosf rn 33ae61b5 33ae61b5 3f800000
+sincosf rn 5122276e 3f521cde 3f123f9e
+sincosf rn 1b74244a 1b74244a 3f800000
+sincosf rn c009e220 bf559fad bf0d1210
+sincosf rn c1eb7cb4 3f6adc44 becbbb26
+sincosf rn 54c94640 beb9d73a 3f6e8a7f
+sincosf rn 4e4370f0 3e30c12a 3f7c284d
+sincosf rn ac483227 ac483227 3f800000
+sincosf rn 84cda789 84cda789 3f800000
+sincosf rn 0e41896f 0e41896f 3f800000
+sincosf rn 1ece669c 1ece669c 3f800000
+sincosf rn c037299c be8d55ed bf760d8f
+sincosf rn 7e38b17f 3f65b577 bee201e9
+sincosf rn 409fbb79 bf76155f 3e8d1f7b
+sincosf rn 10268da0 10268da0 3f800000
+sincosf rn 407cd60e bf393c6b bf30b3bb
+sincosf rn 405e4b0a bea6c056 bf720ad8
+sincosf rn c026ac5b bf0307d0 bf5beccc
+sincosf rn 8f85887d 8f85887d 3f800000
+sincosf rn 4045ede0 3d486a2a bf7fb181
+sincosf rn c0222c0c bf122955 bf522c5f
+sincosf rn c55991d0 be6812ed 3f7956be
+sincosf rn b01b3d41 b01b3d41 3f800000
+sincosf rn e2944905 bf1c96a8 bf4a8630
+sincosf rn 14f18d94 14f18d94 3f800000
+sincosf rn c038959a be825e70 bf778fe5
+sincosf rn c0ad22b6 3f441ce6 3f248c0c
+sincosf rn 40a38b10 bf6bf507 3ec698ef
+sincosf rn 783693d6 bf1890b8 3f4d926b
+sincosf rn 3f91f2db 3f68a254 3ed5b449
+sincosf rn 295d0099 295d0099 3f800000
+sincosf rn bfc5ff23 bf7fed35 3cc4291c
+sincosf rn 401d4187 3f21dbdd bf46565f
+sincosf rn bf9bd748 bf70307d 3eb12503
+sincosf rn 8df48b32 8df48b32 3f800000
+sincosf rn ad023142 ad023142 3f800000
+sincosf rn 0be17b53 0be17b53 3f800000
+sincosf rn bf998b80 bf6e8fe4 3eb9bb85
+sincosf rn 40b56534 bf139d25 3f5127e3
+sincosf rn c0898753 3f6a4f1a bece4151
+sincosf rn aeebad49 aeebad49 3f800000
+sincosf rn bf6da40f bf4cf3ae 3f1965b6
+sincosf rn beb75e20 beb3790b 3f6fc1c5
+sincosf rn 15d355d3 15d355d3 3f800000
+sincosf rn 42cc2f3a 3f7ffd07 3c1c00fb
+sincosf rn c35bd94c 3d80438a 3f7f7f58
+sincosf rn dd672c91 3dd9b7fe bf7e8ca0
+sincosf rn b8ae1eab b8ae1eab 3f800000
+sincosf rn 3f9646e3 3f6c1d13 3ec5da30
+sincosf rn 5a07772f bee46e16 bf651be7
+sincosf rn c0640b01 3ed182e2 bf6995ed
+sincosf rn c061ac4f 3ec01286 bf6d4dc0
+sincosf rn af034f40 af034f40 3f800000
+sincosf rn fd8a4a20 3f7dc856 3e067c72
+sincosf rn c0caa45d bd4a2c25 3f7fb01f
+sincosf rn c00d314c bf4e0c0e bf17ec49
+sincosf rn 40888cdd bf670c07 bedc7be6
+sincosf rn c05da8e8 3ea1f3ec bf72db06
+sincosf rn 402f5e26 3ec81368 bf6ba50a
+sincosf rn 4f997bfb bf489394 3f1f1360
+sincosf rn f5ff4675 bf408116 bf28c12e
+sincosf rn 40700bab bf127821 bf51f57d
+sincosf rn 3fab9c98 3f794102 3e69875a
+sincosf rn c096e462 3f7fffb5 3b43f020
+sincosf rn be7d5c99 be7ac8d8 3f783435
+sincosf rn c03a6ea7 be680aba bf795738
+sincosf rn 3fd61c83 3f7eabb8 bdd06dfb
+sincosf rn 3f456343 3f32671a 3f379941
+sincosf rn 40b1c474 bf2a53f8 3f3f1d0e
+sincosf rn 466c1e2f 3eeece12 3f6272e3
+sincosf rn 401c9e20 3f23d42e bf44b69a
+sincosf rn 40e7866b 3f50871d 3f147fed
+sincosf rn e65147e4 3f51cb4b bf12b48b
+sincosf rn c0fc14fc bf7fedc8 bcc12620
+sincosf rn 07b40e01 07b40e01 3f800000
+sincosf rn c0e6f644 bf4de1ed 3f18255c
+sincosf rn 8790942e 8790942e 3f800000
+sincosf rn bdca5ba5 bdca0765 3f7ec059
+sincosf rn c0498b1b 3bf68023 bf7ffe25
+sincosf rn 3a017acb 3a017acb 3f7ffffe
+sincosf rn d5bc47ef bf66045a 3ee0c017
+sincosf rn f3c78550 3ed00e10 bf69e92e
+sincosf rn 8e893c3b 8e893c3b 3f800000
+sincosf rn 408ef40e bf785960 be787964
+sincosf rn 3e971396 3e94e4cc 3f74efa0
+sincosf rn 40d6c58e 3ed4b501 3f68dccb
+sincosf rn 8c7e5632 8c7e5632 3f800000
+sincosf rn 3fa903ca 3f7804ac 3e7db4fb
+sincosf rn 3eb5faf6 3eb22c3f 3f6fffcb
+sincosf rn ac1e02f3 ac1e02f3 3f800000
+sincosf rn 40747b37 bf20a869 bf474fbb
+sincosf rn 40d48c27 3eb3d92a 3f6fafc3
+sincosf rn d17fa0fb 3f421826 bf26ec5e
+sincosf rn aa52cff1 aa52cff1 3f800000
+sincosf rn 40e4db91 3f437094 3f255894
+sincosf rn c0cb437d bd8ccc23 3f7f64f1
+sincosf rn c07ded35 3f3c383a bf2d8540
+sincosf rn bedc1cf3 bed5652c 3f68b47c
+sincosf rn b383f289 b383f289 3f800000
+sincosf rn be2307e7 be2257cf 3f7cc328
+sincosf rn c0be1ab3 3eabea7c 3f71232a
+sincosf rn 40dbb059 3f0cbddf 3f55d72e
+sincosf rn d20cd873 3f3b1273 3f2ec1d1
+sincosf rn 6876b656 3f64db71 3ee56ffb
+sincosf rn 1bbced5f 1bbced5f 3f800000
+sincosf rn aef9198b aef9198b 3f800000
+sincosf rn bf661fb5 bf485c24 3f1f592f
+sincosf rn c0e35c06 bf3b7caf 3f2e4fd2
+sincosf rn c0f71fbc bf7dcb68 3e061fb8
+sincosf rn 92b5a883 92b5a883 3f800000
+sincosf rn 4000f307 3f672ca3 bedbf301
+sincosf rn 3fef3a99 3f74b416 be966a65
+sincosf rn 84db4a24 84db4a24 3f800000
+sincosf rn bc16324e bc1631c4 3f7ffd3f
+sincosf rn 2e73ef36 2e73ef36 3f800000
+sincosf rn 9ff323f6 9ff323f6 3f800000
+sincosf rn c0c2d0d3 3e469ca5 3f7b2379
+sincosf rn 0718b71e 0718b71e 3f800000
+sincosf rn 3e366a9e 3e357405 3f7bf2e1
+sincosf rn c0132ce3 bf3ef75c bf2a7e3b
+sincosf rn 3fe33d6e 3f7aaa31 be4ff7a5
+sincosf rn 3f463fa1 3f3304e3 3f36ff6b
+sincosf rn 408386d2 bf52f858 bf110250
+sincosf rn c0e0468c bf29d828 3f3f8b20
+sincosf rn 61f20f9f bf7ac584 be4de5f6
+sincosf rn 687a81fc bf6cfd3b 3ec19e99
+sincosf rn c057b563 3e684e38 bf79534b
+sincosf rn 40eeb7fd 3f6c6222 3ec48f41
+sincosf rn c0b3f3bf 3f1ce4b7 3f4a49bd
+sincosf rn 4a062d54 3f2b6b8d bf3e2271
+sincosf rn 6a28f959 bf79ca39 3e602d95
+sincosf rn 406ba5cd bf03b503 bf5b853f
+sincosf rn 836c67d7 836c67d7 3f800000
+sincosf rn c0647302 3ed478fb bf68ea7d
+sincosf rn 901103d1 901103d1 3f800000
+sincosf rn cefa9714 bf7a9298 3e51bcb4
+sincosf rn f0d81582 3f600b7f bef7b562
+sincosf rn bf63337d bf468713 3f21a01c
+sincosf rn 408c1aee bf71d834 bea7e537
+sincosf rn ab53390a ab53390a 3f800000
+sincosf rn 6531f476 3e99fb65 bf7425f6
+sincosf rn fd6f6913 3f44b9c9 bf23d05b
+sincosf rn 4005756a 3f5edbcc befbf3ec
+sincosf rn c0a3712a 3f6c4517 3ec51ac0
+sincosf rn b41f0fe6 b41f0fe6 3f800000
+sincosf rn c0e462d1 bf40fb3e 3f28356e
+sincosf rn 46c9f30b 3ef42cf4 3f61032b
+sincosf rn bd83ddf7 bd83c6a5 3f7f7832
+sincosf rn bf0bfa89 bf051b66 3f5aaca9
+sincosf rn bdf0b4d5 bdf0270f 3f7e3bde
+sincosf rn c0c2ef6b 3e42dbe2 3f7b527f
+sincosf fz 00000000 00000000 3f800000
+sincosf fz 007fffff 007fffff 3f800000
+sincosf fz 01000000 01000000 3f800000
+sincosf fz 39800000 39800000 3f800000
+sincosf fz 4b000000 3edd4fa3 bf66d965
+sincosf fz 7b800000 3ec171a3 bf6d0668
+sincosf fz 3f490fda 3f3504f3 3f3504f4
+sincosf fz 3f490fdc 3f3504f4 3f3504f2
+sincosf fz 3fc90fdb 3f800000 b33bbd2e
+sincosf fz 4016cbe3 3f3504f6 bf3504f0
+sincosf fz 4016cbe5 3f3504f0 bf3504f6
+sincosf fz 40490fdb b3bbbd2e bf800000
+sincosf fz 407b53d0 bf3504f0 bf3504f7
+sincosf fz 407b53d2 bf3504f5 bf3504f1
+sincosf fz 4096cbe4 bf800000 324cde2e
+sincosf fz 40afedde bf3504fb 3f3504ec
+sincosf fz 40afede0 bf3504ef 3f3504f7
+sincosf fz 40c90fdb 343bbd2e 3f800000
+sincosf fz 4ba6c524 3eea6cbe 3f639711
+sincosf fz 40747a42 bf20a56e bf475222
+sincosf fz ef6e2b06 be524c77 bf7a8b10
+sincosf fz 40b18696 bf2bc436 3f3dd25c
+sincosf fz bfabe050 bf795fc2 3e6777c0
+sincosf fz c0ecafc4 bf65ab80 3ee22a68
+sincosf fz e65f3407 bf1990a1 3f4cd387
+sincosf fz 3f0d7043 3f065a14 3f59e96f
+sincosf fz c04ebeed 3db5a51d bf7efdb8
+sincosf fz 0dd2fc4f 0dd2fc4f 3f800000
+sincosf fz 5f37a62b 3e88a5d6 3f76b6cf
+sincosf fz 40219fc9 3f13f492 bf50ea14
+sincosf fz c08a9eba 3f6db07c bebe27bf
+sincosf fz be273058 be267271 3f7c986f
+sincosf fz 52e96398 bf3ee0ba 3f2a9791
+sincosf fz d461f3d2 bf6fb4c8 beb3be65
+sincosf fz 4b4cdd84 be859409 bf77224e
+sincosf fz fa87876d 3f51d23b bf12aaa0
+sincosf fz 9a20c733 9a20c733 3f800000
+sincosf fz 3f2a225b 3f1de245 3f498416
+sincosf fz d9f941d1 bf67d277 3ed93479
+sincosf fz c0327855 beb10140 bf703714
+sincosf fz 331bdbf7 331bdbf7 3f800000
+sincosf fz 40b08e62 bf317021 3f3887fb
+sincosf fz a47143a7 a47143a7 3f800000
+sincosf fz c0eeb294 bf6c5181 3ec4df2c
+sincosf fz 409ce423 bf7b5eef 3e41da92
+sincosf fz 6a9b9ac7 bf1e72b9 bf491296
+sincosf fz 3f085551 3f01fad1 3f5c8c32
+sincosf fz 3fe1910b 3f7b52b5 be42d785
+sincosf fz 4089c2b9 bf6b0cf3 becada16
+sincosf fz 1bf56350 1bf56350 3f800000
+sincosf fz 40dfbb48 3f26904e 3f42672d
+sincosf fz 40b8edbe bef755b1 3f6025eb
+sincosf fz 40aaa043 bf5066be 3f14ad57
+sincosf fz f20f9f95 3f0d4122 bf558090
+sincosf fz 409fddfa bf75c8ba 3e8f31d6
+sincosf fz c09da660 3f7a26b4 3e59a347
+sincosf fz 405a4a75 be882c30 bf76c79f
+sincosf fz c0aab0a5 3f501a84 3f1517f6
+sincosf fz 71293ac7 3f58d2de bf0819dc
+sincosf fz bf5e52c3 bf436983 3f2560ed
+sincosf fz bff0e574 bf73b3fa be9cc728
+sincosf fz 406d911f bf0a3ad5 bf577908
+sincosf fz 40df3588 3f235e1d 3f4518b2
+sincosf fz 7209a0f1 beda574e bf678e20
+logf rn 00000000 ff800000
+logf rn 00000001 c2ce8ed0
+logf rn 007fffff c2aeac50
+logf rn 00800000 c2aeac50
+logf rn 01000000 c2ad496b
+logf rn 3f7fffff b3800000
+logf rn 3f800000 00000000
+logf rn 3f800001 33ffffff
+logf rn 3f000000 bf317218
+logf rn 40000000 3f317218
+logf rn 402df854 3f7fffff
+logf rn 41200000 40135d8e
+logf rn 7f7fffff 42b17218
+logf rn 7f800000 7f800000
+logf rn 42c4080b 4092b95e
+logf rn 40e76a55 3ffd3ec7
+logf rn 42be0d75 4091bba0
+logf rn 4284f5e7 40864d0c
+logf rn 170700fc c2605dd9
+logf rn 4220e7f2 406c731e
+logf rn 41398c8e 401cd8c5
+logf rn 17dad68f c25ba972
+logf rn 42a76847 408dac4d
+logf rn 424f63dd 407cb110
+logf rn 4295fe42 408a287e
+logf rn 67d25c6a 425fcb56
+logf rn 41197470 4010b13c
+logf rn 2f74711f c1b1d0b6
+logf rn 66c8086c 425a0c38
+logf rn 41387411 401c77bc
+logf rn 423e9a45 40774a14
+logf rn 5afd126f 42187245
+logf rn 00457e32 c2afe50b
+logf rn 78439abc 429d7fd8
+logf rn 42119d1b 40660ef5
+logf rn 364b6f5c c14b4dbe
+logf rn 42bbb72b 40915644
+logf rn 00faa0dd c2ad5447
+logf rn 4272553f 4083541e
+logf rn 42957dd0 408a0d0b
+logf rn 421324df 4066ba3f
+logf rn 6df797b5 4280dbcd
+logf rn 491cc07c 4155f57a
+logf rn 7ae300cd 42a4ba86
+logf rn 424e9a98 407c72d6
+logf rn 63de7691 4249d65a
+logf rn 426589f4 408197c8
+logf rn 1705ea35 c2606624
+logf rn 41eea4f9 4059506a
+logf rn 1f97998c c230c4d2
+logf rn 42334051 40735c10
+logf rn 3d5cf3e6 c03ade4a
+logf rn 41205637 40138001
+logf rn 4cfe7350 4195abd5
+logf rn 412c9632 4018363f
+logf rn 42621a8e 40811c42
+logf rn 426aa4b9 40824bf6
+logf rn 41a85573 4042f9fa
+logf rn 4171dbd2 402dcf17
+logf rn 42949581 4089db2a
+logf rn 42c226f4 40926a74
+logf rn 424a24d8 407b0d48
+logf rn 41a35757 40410cb1
+logf rn 4241de62 40786073
+logf rn 480d8ba3 413e253e
+logf rn 4131f34e 401a2baf
+logf rn 150ceccd c26b4906
+logf rn 425a52d5 407ffad2
+logf rn 429a4895 408b0f86
+logf rn 4119057d 401082e6
+logf rn 1765fb3a c25e3c5e
+logf rn 404eff52 3f963fd4
+logf rn 35f39c67 c15382ab
+logf rn 4275d741 4083c9da
+logf rn 428990cb 408763f9
+logf rn 4285a7e1 408677c5
+logf rn 081e6fef c29973b7
+logf rn 292cad0e c1f7234d
+logf rn 423432ee 4073b275
+logf rn 420ac9a2 4062fc53
+logf rn 456bbb79 4103c3bb
+logf rn 589a1232 420b5ef8
+logf rn 42c084fa 40922546
+logf rn 566f689c 41fe8ac8
+logf rn 0578204a c2a0df64
+logf rn 41a7689b 40429fae
+logf rn 428ef835 40889f9e
+logf rn 2e2d5097 c1bfa815
+logf rn 40c7f8bc 3fea8d61
+logf rn 401ae941 3f624bc5
+logf rn 57e73eee 42077337
+logf rn 429aa165 408b21ec
+logf rn 42117e0e 4066014d
+logf rn 6da3122b 428005fd
+logf rn 266fee90 c20ae384
+logf rn 4d4836e1 41994c75
+logf rn 6a6c5e7e 426e1f9e
+logf rn 7b8894a7 42a67c2f
+logf rn 35a0ee70 c15a24d9
+logf rn 46c45dd6 41221cba
+logf rn 42bb1922 40913b48
+logf rn 3e1e424d bfef01b0
+logf rn 417820a5 402f7258
+logf rn 4183f6c8 403365c9
+logf rn 42605aad 4080dca0
+logf rn 413bc44e 401d9b70
+logf rn 423b3b1d 407625a8
+logf rn 612cc9a7 423af6ad
+logf rn 4290121a 4088de78
+logf rn 42a5c405 408d5b92
+logf rn 35876d21 c15ce79d
+logf rn 793ec8a8 42a038da
+logf rn 42b82595 4090b907
+logf rn 41dc2d79 405428d9
+logf rn 3d9dc632 c0240fa2
+logf rn 15e14742 c266a2e0
+logf rn 02800c5d c2a9208d
+logf rn 42343052 4073b188
+logf rn 4069ebcd 3fa5e6a1
+logf rn 70d5571b 4288e0ea
+logf rn 6e1d0673 42815589
+logf rn 37791313 c131e26e
+logf rn 41af2c98 40458695
+logf rn 3405ce8e c17e5e48
+logf rn 6beb1902 42766b71
+logf rn 36e36f57 c13e6dd6
+logf rn 6f7e6250 42851254
+logf rn 378de13b c12fcc69
+logf rn 4279ef0b 4084511d
+logf rn 423eead4 4077651b
+logf rn 5bd9335a 421d6150
+logf rn 42763e5a 4083d742
+logf rn 27a12891 c20429af
+logf rn 42757f54 4083be66
+logf rn 427d5a76 4084c070
+logf rn 4252c03f 407db873
+logf rn 428abe8d 4087a9de
+logf rn 42ab5ae9 408e6b3e
+logf rn 424902f6 407ab13e
+logf rn 4037974d 3f86e3d2
+logf rn 392d8627 c10b4e59
+logf rn 4213c6b7 4067007d
+logf rn 11175e43 c280970b
+logf rn 7e9f101e 42af1b8e
+logf rn 42b47486 40901321
+logf rn 3522350d c1651ba2
+logf rn 7cea1515 42aa55d0
+logf rn 42bbc0c0 409157e6
+logf rn 1d2ef8f2 c23e0ee8
+logf rn 3aaaa94f c0d49a2e
+logf rn 42bf9feb 4091ff1c
+logf rn 30c8d14a c1a2c09d
+logf rn 4272c9cd 4083637f
+logf rn 09d8cbce c294aa7b
+logf rn 43033afd 409c1003
+logf rn 2303948c c21ded5e
+logf rn 53536206 41dc466a
+logf rn 424a92af 407b3005
+logf rn 0810826a c299a2d4
+logf rn 42704b18 40830ee1
+logf rn 666ce22f 4257f395
+logf rn 4160ad3b 402917bc
+logf rn 40a99b36 3fd578a2
+logf rn 51235d08 41c40865
+logf rn 3f76801d bd1ae27e
+logf rn 72ef1a56 428ea6d9
+logf rn 4871cc65 4146b696
+logf rn 42ad4f33 408ec824
+logf rn 3d623981 c0395bf6
+logf rn 42422ebc 40787af4
+logf rn 2c1609e6 c1d6fdb3
+logf rn 42908105 4088f712
+logf rn 416d5bf3 402c9b6a
+logf rn 404677cf 3f90dd04
+logf rn 41c529ae 404d17fa
+logf rn 67cf826b 425fbd5c
+logf rn 020173e8 c2aa7ddc
+logf rn 425b325c 40801e1b
+logf rn 1546cedf c269e8a7
+logf rn 42abd6cf 408e8259
+logf rn 42c5ba08 4092ffe8
+logf rn 4138d428 401c990b
+logf rn 42861301 40869161
+logf rn 3fc79f54 3ee38807
+logf rn 4287a809 4086f17c
+logf rn 418cf139 40379c34
+logf rn 5853d585 4209df37
+logf rn 51eba223 41cc8224
+logf rn 39d76476 c0f983c4
+logf rn 42aab837 408e4ccd
+logf rn 02d326d3 c2a82077
+logf rn 42ba4b3d 409117fd
+logf rn 4282a497 4085bcff
+logf rn 42bdfc2f 4091b8b7
+logf rn 415b91f6 40279f0f
+logf rn 42aefdbf 408f1741
+logf rn 4045a84d 3f9056e9
+logf rn 41dc8219 4054416d
+logf rn 1c2b866d c243aed9
+logf rn 4239c29d 4075a473
+logf rn 0b3c47a0 c290ca03
+logf rn 41c6636f 404d7d81
+logf rn 406f84bc 3fa8ed7d
+logf rn 3a0c9ee3 c0f0fa8a
+logf rn 00a8e7b5 c2ae1e54
+logf rn 159dcd95 c2680f68
+logf rn 4271fdf7 40834896
+logf rn 41bf6758 404b3245
+logf rn 21f5c29d c223befb
+logf rn 414e6617 4023a984
+logf rn 4218bfae 40691eb9
+logf rn 0d0be50e c28bd688
+logf rn 058a46ca c2a0a7dc
+logf rn 42af67fb 408f2aa8
+logf rn 422fd789 40722171
+logf rn 4f7578e1 41b11c17
+logf rn 779ac738 429ba518
+logf rn 5494d603 41ea1a9e
+logf rn 42500fc4 407ce607
+logf rn 7229196b 428c9299
+logf rn 4294803c 4089d695
+logf rn 415b34e6 402783e9
+logf rn 785dfa36 429dc09a
+logf rn 418d8603 4037dfa1
+logf rn 65acd47d 4253eaf9
+logf rn 42940d4e 4089bdc7
+logf rn 42b3dd00 408ff837
+logf rn 429b13c5 408b398f
+logf rn 4149be9a 402233d5
+logf rn 4236932d 40748912
+logf rn 4a75bfda 4173557f
+logf rn 428bc54f 4087e63f
+logf rn 429b8307 408b507c
+logf rn 420bff1c 40638a6a
+logf rn 41b5ffba 4047f8c7
+logf rn 26a6d34e c20991dc
+logf rn 23d1b61c c2194a48
+logf rn 007b16a7 c2aec058
+logf rn 420b411e 40633354
+logf rn 42c55d4c 4092f0e2
+logf rn 405e3327 3f9f5222
+logf rn 6e1e62fd 428159f5
+logf rn 3bda163c c0a064e1
+logf rn 41d4a253 4051edab
+logf rn 1564568c c2695ad8
+logf rn 2b833f72 c1dd9b4d
+logf rn 15c00eed c267463e
+logf rn 0e42a377 c28867a8
+logf rn 4259270c 407fa2b4
+logf rn 40867801 3fb7c19c
+logf rn 7dc5c52d 42acc549
+logf rn 2426f02b c2176e15
+logf rn 429e5621 408be3f1
+logf rn 7c52bc14 42a8bd1f
+logf rn 4265e073 4081a3d5
+logf rn 42973f5e 408a6cb6
+logf fz 00000000 ff800000
+logf fz 01000000 c2ad496b
+logf fz 3f000000 bf317218
+logf fz 7f7fffff 42b17218
+logf fz 5a1a0220 4213afe6
+logf fz 71bbdef6 428b659a
+logf fz 06146d4e c29f20b3
+logf fz 59acfa1a 4211610e
+logf fz 4e8172ed 41a67204
+logf fz 4299b5c2 408af103
+logf fz 4183a0a1 40333bf3
+logf fz 1e277cb1 c238b01d
+logf fz 422fb6cb 40721585
+logf fz 42b621d2 40905ee8
+logf fz 5fde5979 4233a791
+logf fz 42b95ea0 4090ef3f
+logf fz 42877859 4086e63a
+logf fz 42b1fc92 408fa24b
+logf fz 4ac00f5d 417a7af2
+logf fz 05fde333 c29f70c0
+logf fz 41353668 401b554f
+logf fz 423d2ddd 4076cf42
+logf fz 6a7ed6a4 426e6ca8
+logf fz 16791721 c2637633
+logf fz 4fa1ac86 41b35068
+logf fz 421f868f 406be5f4
+logf fz 4239ae06 40759d5b
+logf fz 40186fc5 3f5e2c72
+logf fz 41e558f1 4056c55f
+logf fz 3fc6e3a4 3ee1a5c1
+logf fz 4186450d 40348195
+logf fz 4282df11 4085cb4e
+logf fz 3f21d331 beead5c4
+logf fz 4093e811 3fc3f2b6
+logf fz 0112f58b c2ad02b3
+logf fz 41e73106 40574894
+logf fz 20486816 c22ce13c
+logf fz 424985c5 407adad7
+logf fz 4291a026 40893668
+logf fz 085b2015 c298cdaf
+logf fz 42894a44 4087538d
+logf fz 413d15c1 401e0e0e
+logf fz 426eaec7 4082d7c9
+logf fz 40c4c360 3fe87b5f
+logf fz 1d92d6c5 c23bfc9f
+logf fz 2aa4c958 c1e6e062
+logf fz 5a2fc34a 42143733
+logf fz 40b50bad 3fddd35f
+logf fz 42345613 4073beef
+logf fz 42c59c92 4092fb23
+logf fz 20b9c55a c22a691b
+logf fz 318ea168 c19a662f
+logf fz 428a0a84 4087803d
+logf fz 422ce38f 40710bf5
+logf fz 68b5a56b 4264c09d
+logf fz 61380288 423b371d
+logf fz 4269715d 408221f0
+logf fz 249a5fc5 c214f86c
+logf fz 422c56b3 4070d7bb
+logf fz 41ae6eba 40454111
+logf fz 38189274 c1238bad
+logf fz 41f297f3 405a5d52
+logf fz 41562554 40260538
+logf fz 7162c4da 428a630f
+log2f rn 00000000 ff800000
+log2f rn 00000001 c3150000
+log2f rn 007fffff c2fc0000
+log2f rn 00800000 c2fc0000
+log2f rn 01000000 c2fa0000
+log2f rn 3f7fffff b3b8aa3b
+log2f rn 3f800000 00000000
+log2f rn 3f800001 3438aa3a
+log2f rn 3f000000 bf800000
+log2f rn 40000000 3f800000
+log2f rn 402df854 3fb8aa3b
+log2f rn 41200000 40549a78
+log2f rn 7f7fffff 43000000
+log2f rn 7f800000 7f800000
+log2f rn 3a39588a c127746d
+log2f rn 6840b6b3 42a32e3e
+log2f rn 006f2878 c2fc6835
+log2f rn 706abe2d 42c3bff8
+log2f rn 426c52de 40bc4ed0
+log2f rn 4267d14e 40bb6b49
+log2f rn 427ea5e2 40bfc16b
+log2f rn 64ff62a4 4295fe39
+log2f rn 42382a44 40b0cb9f
+log2f rn 02d431ae c2f28aa1
+log2f rn 42c63fd8 40d43291
+log2f rn 424080e6 40b2d6f7
+log2f rn 42a341b1 40cb3b5f
+log2f rn 429fd777 40ca4188
+log2f rn 421628ad 40a75eff
+log2f rn 1c86749a c28bdba8
+log2f rn 41b679ac 40905ead
+log2f rn 424f2f8a 40b63ba5
+log2f rn 7b044b0b 42ee185e
+log2f rn 072e36a5 c2e11c4f
+log2f rn 71144ec7 42c66cc6
+log2f rn 7e1080b1 42fa5993
+log2f rn 3b0e3c80 c10d90cf
+log2f rn 1058d4b0 c2bc7aa9
+log2f rn 415e2d74 4072ea9b
+log2f rn 42a45af7 40cb8aa5
+log2f rn 4e1c61e7 41ea4fbd
+log2f rn 42a73a81 40cc5778
+log2f rn 42b56b92 40d01a25
+log2f rn 46fa86ee 416f804c
+log2f rn 422adb24 40ad5518
+log2f rn 44d377fc 412b96bc
+log2f rn 5be08145 42633e0f
+log2f rn 42bdcc74 40d22fba
+log2f rn 6a7a2afb 42abeefa
+log2f rn 4177f1df 407d0c4b
+log2f rn 41eef9d9 409cd2b6
+log2f rn 411e7545 4053b593
+log2f rn 425257d7 40b6ee65
+log2f rn 761e8990 42da9e0b
+log2f rn 614239ce 42873404
+log2f rn 429e4a4b 40c9ce42
+log2f rn 0725b3ae c2e1414f
+log2f rn 5bbbec21 4262374a
+log2f rn 13fe43a2 c2ae0507
+log2f rn 42a75c31 40cc60c4
+log2f rn 41c19d91 40931b0a
+log2f rn 56a681a5 4239848a
+log2f rn 7c3ac2b2 42f31710
+log2f rn 36329e43 c1942774
+log2f rn 5725b73f 423d7d82
+log2f rn 4288a033 40c302c0
+log2f rn 6932f30a 42a6f781
+log2f rn 42a80bef 40cc9125
+log2f rn 425036db 40b6762c
+log2f rn 4292eda9 40c65df4
+log2f rn 2ea72bf4 c2067592
+log2f rn 42a421e4 40cb7a9a
+log2f rn 2ea6ada5 c20679ef
+log2f rn 42bfa1e4 40d2a15d
+log2f rn 7aaaad04 42ecd48a
+log2f rn 41fa1e30 409eed47
+log2f rn 42b9c6d9 40d13298
+log2f rn 42336eb9 40af97f1
+log2f rn 3885c8c0 c15efad3
+log2f rn 4282ac13 40c0f430
+log2f rn 4280b488 40c040ef
+log2f rn 72ef4ef0 42cdce32
+log2f rn 426edb0e 40bcccc3
+log2f rn 082aea10 c2dd2a6e
+log2f rn 31fef3f5 c1d80c1c
+log2f rn 6ba9d83a 42b0d0ef
+log2f rn 4264461c 40bab539
+log2f rn 42af9e8f 40ce9a14
+log2f rn 6af9a6a7 42aded73
+log2f rn 30e0f8f5 c1e97dbd
+log2f rn 354bf4f0 c1a29f80
+log2f rn 108aa1cb c2bbc50f
+log2f rn 40cea770 402c3a8e
+log2f rn 428d8139 40c4a170
+log2f rn 1f61f09e c2805c44
+log2f rn 42937123 40c68732
+log2f rn 42b06780 40cecec8
+log2f rn 5ea9d497 4279a1be
+log2f rn 42719d4c 40bd547c
+log2f rn 42862280 40c22948
+log2f rn 3a95df59 c11c5bc9
+log2f rn 41b5de07 4090373c
+log2f rn 587a7ae1 4247dfcc
+log2f rn 4248c07b 40b4c6d1
+log2f rn 414289b9 4066a66e
+log2f rn 419e09e4 4089bb76
+log2f rn 429df9b7 40c9b6bc
+log2f rn 21a2c549 c26e9cfc
+log2f rn 34e256a4 c1a96bda
+log2f rn 41ce908a 40961829
+log2f rn 23ef30bb c25c6456
+log2f rn 39f62a89 c130e778
+log2f rn 30537381 c1f234e1
+log2f rn 4282bfd7 40c0fb2b
+log2f rn 5f71b2f7 427fab14
+log2f rn 429da9c9 40c99f5b
+log2f rn 0450620b c2ec9804
+log2f rn 42870b51 40c27925
+log2f rn 6bf17bbb 42b1d4e1
+log2f rn 36e52f09 c18946f1
+log2f rn 42606fd3 40b9ece0
+log2f rn 3b0fc49c c10d5184
+log2f rn 0b4db830 c2d0a185
+log2f rn 4297906a 40c7cd15
+log2f rn 42b7b132 40d0ad3b
+log2f rn 420e218d 40a4d5a2
+log2f rn 41bf6a0d 409293e7
+log2f rn 16fbe165 c2a20bfc
+log2f rn 42b11f51 40cefeca
+log2f rn 7303503c 42ce12e1
+log2f rn 3f4fdffc be99d1b2
+log2f rn 42b74cac 40d093f1
+log2f rn 42478583 40b47e29
+log2f rn 41fcf38f 409f726a
+log2f rn 744f2fbc 42d363bb
+log2f rn 428c76de 40c44a38
+log2f rn 424c4b39 40b59585
+log2f rn 428f3bfd 40c53104
+log2f rn 426611a2 40bb11cb
+log2f rn 63200b23 428ea507
+log2f rn 42179cee 40a7d0e5
+log2f rn 4257021b 40b7f1a6
+log2f rn 428e2056 40c4d53d
+log2f rn 42b449cb 40cfd02c
+log2f rn 423e86ce 40b25cf7
+log2f rn 67aa81f7 42a0d3d0
+log2f rn 5e1e90ab 42753c59
+log2f rn 42358ddf 40b022de
+log2f rn 1be709c7 c28e4bc8
+log2f rn 1cb3f49e c28b045b
+log2f rn 496ace13 419f00a7
+log2f rn 41bce673 4091f7a6
+log2f rn 4245a1b2 40b40dae
+log2f rn 4df868d3 41e7a712
+log2f rn 42ab97c8 40cd87f4
+log2f rn 191e0c57 c299643d
+log2f rn 42ae587e 40ce440d
+log2f rn 4299e9c6 40c882da
+log2f rn 42af1dd6 40ce7831
+log2f rn 727f6222 42cbfe38
+log2f rn 40767993 3ff8ff7d
+log2f rn 406985d2 3fef0798
+log2f rn 42b7c2b1 40d0b1a1
+log2f rn 5fe487cf 4281ac28
+log2f rn 409ca06c 4012a2ca
+log2f rn 42a112b3 40ca9c3b
+log2f rn 42989b58 40c81e1c
+log2f rn 5f41132e 427e5f40
+log2f rn 1361d21a c2b05ca8
+log2f rn 41920fc4 40861807
+log2f rn 203d4223 c279be3f
+log2f rn 721adee1 42ca8cc2
+log2f rn 25cf9a0e c24d3595
+log2f rn 179882e8 c29f7e95
+log2f rn 344aacdf c1b2b21f
+log2f rn 5dbcaf69 42723d46
+log2f rn 41f4fea7 409df8af
+log2f rn 0501dd42 c2e9f552
+log2f rn 26d552b8 c2450d6b
+log2f rn 42b556f0 40d014e4
+log2f rn 26ec2964 c2447729
+log2f rn 427a5e61 40bef91f
+log2f rn 42b7830f 40d0a1a1
+log2f rn 41dc1ede 40990760
+log2f rn 42b5e452 40d038d5
+log2f rn 4827a676 418b1d4f
+log2f rn 42347188 40afda58
+log2f rn 429a4dd9 40c8a0d4
+log2f rn 42b1fa6e 40cf37c3
+log2f rn 6e09c6cb 42ba365e
+log2f rn 429f5a9c 40ca1d6b
+log2f rn 3ecdd68c bfa845ed
+log2f rn 52a28bdd 421960fb
+log2f rn 7cd256af 42f56ee2
+log2f rn 26069955 c24bb5bc
+log2f rn 4280e55f 40c05271
+log2f rn 41af89ab 408e9495
+log2f rn 41fb019f 409f172f
+log2f rn 42866030 40c23e7f
+log2f rn 42a19fea 40cac4a3
+log2f rn 41faceee 409f0ddb
+log2f rn 429fe1a2 40ca4478
+log2f rn 09796787 c2d81348
+log2f rn 42811db6 40c0669a
+log2f rn 408f2726 400a5499
+log2f rn 475af04f 417c63e0
+log2f rn 420343d2 40a129ae
+log2f rn 533a503c 421e2a96
+log2f rn 3d00e698 c09fad1f
+log2f rn 428c11ef 40c42900
+log2f rn 420e1d87 40a4d453
+log2f rn 42907540 40c5958e
+log2f rn 4255be9e 40b7abfc
+log2f rn 4211636b 40a5e16d
+log2f rn 3c46eea3 c0cba4cd
+log2f rn 6258c874 428b852d
+log2f rn 43801262 41000350
+log2f rn 3e61e3be c00b8dbc
+log2f rn 4656b1a5 415bf02e
+log2f rn 3cee1563 c0a35981
+log2f rn 4162d9d7 4074d6a5
+log2f rn 49a9ebcf 41a34510
+log2f rn 42bd2383 40d20690
+log2f rn 03655d0d c2f05128
+log2f rn 40480c21 3fd27514
+log2f rn 42b99773 40d126cf
+log2f rn 412bca71 405b2b27
+log2f rn 414f44dd 406c80c9
+log2f rn 42a0a64c 40ca7d1f
+log2f rn 10e624c7 c2ba4ea6
+log2f rn 4343068a 40f370cc
+log2f rn 42920851 40c615ac
+log2f rn 422babc9 40ad8d56
+log2f rn 428e9f51 40c4fe69
+log2f rn 42840ae9 40c16f7e
+log2f rn 47e832f7 4186dfae
+log2f rn 016bd43d c2f83c9f
+log2f rn 428b712a 40c3f3e4
+log2f rn 05cf8382 c2e69b1b
+log2f rn 429c4a77 40c93808
+log2f rn 77956412 42e07226
+log2f rn 0e327bc5 c2c50a6c
+log2f rn 2795a195 c23f1954
+log2f rn 179ce46b c29f69a9
+log2f rn 42bcb650 40d1ebe0
+log2f rn 41cc9628 4095a671
+log2f rn 4220f4f7 40aa93b5
+log2f rn 41da708b 4098acc7
+log2f rn 42b815fa 40d0c688
+log2f rn 41c1815d 40931450
+log2f rn 41605c26 4073d1a8
+log2f rn 429b8d77 40c90012
+log2f rn 1d31ff18 c2890c70
+log2f rn 417b9ca5 407e6753
+log2f rn 7b18410a 42ee802c
+log2f rn 04c3fbd9 c2eac554
+log2f fz 00000000 ff800000
+log2f fz 01000000 c2fa0000
+log2f fz 3f000000 bf800000
+log2f fz 7f7fffff 43000000
+log2f fz 423128ad 40af013b
+log2f fz 78765105 42e3e384
+log2f fz 3789b1b0 c17e5099
+log2f fz 0176c44a c2f81b22
+log2f fz 589e9f97 42493ce4
+log2f fz 5b747da0 425fbc0b
+log2f fz 420537bd 40a1d835
+log2f fz 41e0c7d0 4099fef6
+log2f fz 4271d1de 40bd5e86
+log2f fz 212bb467 c2724e0b
+log2f fz 42b457fa 40cfd3ce
+log2f fz 0514d69f c2e99096
+log2f fz 4230c9bd 40aee877
+log2f fz 27289d97 c24268dd
+log2f fz 42103cd6 40a58383
+log2f fz 491d8619 419a653a
+log2f fz 25d03893 c24d312e
+log2f fz 420f0aec 40a52131
+log2f fz 42b39162 40cfa0db
+log2f fz 631296f6 428e642b
+log2f fz 45249ddd 4135ceb6
+log2f fz 41ffea96 409ffc23
+log2f fz 208b26c4 c2778499
+log2f fz 6e82beaf 42bc0fac
+log2f fz 7b9663f1 42f07713
+log2f fz 42a2a022 40cb0d99
+log2f fz 3f70e264 bdb3d22c
+log2f fz 42228cf2 40ab0826
+log2f fz 413c5297 4063a6e9
+log2f fz 53d9823e 42230f4a
+log2f fz 033f1b98 c2f0d7f1
+log2f fz 403c431b 3fc73ea3
+log2f fz 424604ed 40b424d6
+log2f fz 106f8d0e c2bc310e
+log2f fz 7df024fa 42f9d0c6
+log2f fz 42c46d7e 40d3c577
+log2f fz 42b24467 40cf4af0
+log2f fz 12cbc578 c2b2a88c
+log2f fz 4217c1b1 40a7dc15
+log2f fz 4224c6df 40aba8eb
+log2f fz 423b133a 40b184e8
+log2f fz 42b65b12 40d056ef
+log2f fz 74a2bd92 42d4b15f
+log2f fz 75840ba0 42d816fc
+log2f fz 389b4ea8 c15b894b
+log2f fz 0eb12de5 c2c30fd7
+log2f fz 422de0d0 40ae2451
+log2f fz 42948497 40c6dd21
+log2f fz 08079293 c2ddd58b
+log2f fz 4266ba27 40bb3390
+log2f fz 0048aa5c c3160000
+log2f fz 1e5c21cc c2846f80
+log2f fz 1b73db06 c29023e6
+log2f fz 4b2d7f26 41bb8297
+log2f fz 414548ee 4067f1db
+log2f fz 4282fc09 40c11067
+log2f fz 5c22760a 42656035
+log2f fz 408a2aab 40070e98
+log2f fz 421d17b8 40a97481
+log2f fz 4248d231 40b4cae4
+log10f rn 00000000 ff800000
+log10f rn 00000001 c23369f4
+log10f rn 007fffff c217b818
+log10f rn 00800000 c217b818
+log10f rn 01000000 c21683d7
+log10f rn 3f7fffff b2de5bd9
+log10f rn 3f800000 00000000
+log10f rn 3f800001 335e5bd8
+log10f rn 3f000000 be9a209b
+log10f rn 40000000 3e9a209b
+log10f rn 402df854 3ede5bd8
+log10f rn 41200000 3f800000
+log10f rn 7f7fffff 421a209b
+log10f rn 7f800000 7f800000
+log10f rn 3fa714a0 3decfc7e
+log10f rn 3fa20646 3dd1a7c0
+log10f rn 3f38db19 be10ccef
+log10f rn 3f63cc9c bd4f9dde
+log10f rn 3fd12023 3e5a5057
+log10f rn 42b1fb62 3ff9842c
+log10f rn 40242c4c 3ed1786b
+log10f rn 42523f61 3fdc3ef2
+log10f rn 1b2b9645 c1aec888
+log10f rn 42136dd6 3fc883d4
+log10f rn 7d9559a6 42159430
+log10f rn 7e390ae0 421727be
+log10f rn 42a0572b 3ff3b6b5
+log10f rn 42b8fe58 3ffbaa09
+log10f rn 4230bd3f 3fd2984e
+log10f rn 5d10e8da 418e846b
+log10f rn 66feca7c 41be3c09
+log10f rn 429cff9a 3ff28af3
+log10f rn 40777f24 3f165f26
+log10f rn 42339694 3fd37bdf
+log10f rn 42a6b814 3ff5e1dc
+log10f rn 348f01f0 c0d26265
+log10f rn 0d6b8e18 c1f11cf9
+log10f rn 42490034 3fd9bee2
+log10f rn 42a7f635 3ff64b8b
+log10f rn 4202169b 3fc18f0f
+log10f rn 422de801 3fd1b259
+log10f rn 6c588d61 41d82901
+log10f rn 0bfc204d c1f81a09
+log10f rn 62fb4661 41aaeb99
+log10f rn 49ded9bd 40c85d6b
+log10f rn 26584e31 c171fea8
+log10f rn 429db599 3ff2cb3e
+log10f rn 412a78d0 3f838633
+log10f rn 2688b388 c1705df3
+log10f rn 411d04df 3f7de8b9
+log10f rn 0894de9f c20430d9
+log10f rn 429894d1 3ff0f4d2
+log10f rn 7331cee8 41f930cf
+log10f rn 56412b8b 415b99ed
+log10f rn 429c34db 3ff242fa
+log10f rn 52d55933 413a9389
+log10f rn 1de2a604 c1a1c672
+log10f rn 439fe159 40204f0d
+log10f rn 42ada2bb 3ff82456
+log10f rn 426808aa 3fe1ba16
+log10f rn 4299815c 3ff14abe
+log10f rn 577649ba 4166ec1b
+log10f rn 42b0f596 3ff9322a
+log10f rn 429e39d5 3ff2f9c7
+log10f rn 41b6afa4 3fade71d
+log10f rn 0fa6d4a3 c1e64540
+log10f rn 42197d41 3fcac11a
+log10f rn 481b2a91 40a66f64
+log10f rn 42c63e22 3fff8268
+log10f rn 3688bc9b c0ac79c5
+log10f rn 42a2ddff 3ff49536
+log10f rn 1a44a806 c1b32042
+log10f rn 420fa819 3fc712f2
+log10f rn 428b7b23 3febf752
+log10f rn 41a52ff1 3fa84e34
+log10f rn 429f4e09 3ff35a7d
+log10f rn 42985f7f 3ff0e162
+log10f rn 3818bc64 c08e09fc
+log10f rn 2b01ec39 c1455f40
+log10f rn 0d809083 c1f0cf07
+log10f rn 400cb47e 3eaf2ba0
+log10f rn 41ff2ccb 3fc07ad1
+log10f rn 42a6a8e5 3ff5dccc
+log10f rn 413b956f 3f88d774
+log10f rn 4199f359 3fa463a9
+log10f rn 327a8c0a c0fac195
+log10f rn 4287ffc9 3fea8f90
+log10f rn 42239cd2 3fce4e0b
+log10f rn 7540bbb5 42018d44
+log10f rn 3b1a5444 c02831ad
+log10f rn 01593ec2 c2159896
+log10f rn 429d0b13 3ff28f02
+log10f rn 2e2316f5 c126e4b2
+log10f rn 513b16ac 412b36d5
+log10f rn 422d06e8 3fd16a36
+log10f rn 421e0866 3fcc6040
+log10f rn 425f7cdd 3fdfa40b
+log10f rn 41ad50d6 3faaf9cb
+log10f rn 42c5d6b4 3fff6560
+log10f rn 7b325801 420fddd1
+log10f rn 5b2adf9b 418574f8
+log10f rn 419f19eb 3fa637fd
+log10f rn 42744c68 3fe49716
+log10f rn 42c54a4d 3fff3dde
+log10f rn 36401e63 c0b161fa
+log10f rn 4158d882 3f90e663
+log10f rn 16d26ffd c1c3bf95
+log10f rn 23304e4f c1882840
+log10f rn 421abfbf 3fcb356d
+log10f rn 42a537c6 3ff56124
+log10f rn 583ecf0a 416ec81f
+log10f rn 2b3e5316 c142b818
+log10f rn 428e45bd 3fed114f
+log10f rn 30eb2dac c10c4474
+log10f rn 74b4cdde 42003c99
+log10f rn 42adb860 3ff82b44
+log10f rn 37d9c701 c092bdde
+log10f rn 4251f738 3fdc2bdb
+log10f rn 4b68a97c 40e5dcd2
+log10f rn 5185f170 412db56a
+log10f rn 49c718bb 40c6cc6c
+log10f rn 42c1771f 3ffe2743
+log10f rn 42bd17b9 3ffce1ed
+log10f rn 42934173 3feefb3c
+log10f rn 40c4ec40 3f4a057b
+log10f rn 3983c982 c066616f
+log10f rn 41769ceb 3f980cf9
+log10f rn 5a7d1c57 4182016a
+log10f rn 418b5ee4 3f9edbc1
+log10f rn 2ce784bc c132e881
+log10f rn 4255c818 3fdd2c2b
+log10f rn 41d40447 3fb62e0b
+log10f rn 6644de8e 41baee23
+log10f rn 42895728 3feb1b3b
+log10f rn 36038de8 c0b6a546
+log10f rn 61cd77a2 41a56793
+log10f rn 0801330d c205a420
+log10f rn 42347c53 3fd3c2d0
+log10f rn 42ad48af 3ff8077b
+log10f rn 42c02ce9 3ffdc810
+log10f rn 41ff7d86 3fc08c65
+log10f rn 63003f56 41aafde3
+log10f rn 5a557702 418169e5
+log10f rn 42ad3f8d 3ff8048d
+log10f rn 5b7b953c 4186cd0c
+log10f rn 010c7efe c2165a6a
+log10f rn 42b60cb6 3ffac5c0
+log10f rn 4599aa2f 406c4536
+log10f rn 429fa519 3ff378d6
+log10f rn 41ca6317 3fb3988b
+log10f rn 42573093 3fdd8998
+log10f rn 4218a5d9 3fca72e0
+log10f rn 429e3cc7 3ff2fad0
+log10f rn 2a2ccf83 c14d05db
+log10f rn 421d5128 3fcc1fa5
+log10f rn 41a1430e 3fa6f7f4
+log10f rn 4272fd6a 3fe44aa7
+log10f rn 428ae8e0 3febbce8
+log10f rn 42239eb9 3fce4eb1
+log10f rn 596d6f7d 4179ef11
+log10f rn 41bd4d70 3fafe168
+log10f rn 429d15af 3ff292c4
+log10f rn 42ae8e00 3ff86f76
+log10f rn 42c4cbc0 3fff1a2b
+log10f rn 426547c6 3fe11033
+log10f rn 428bddd2 3fec1e98
+log10f rn 42bbe78d 3ffc8839
+log10f rn 4262c022 3fe0724e
+log10f rn 58fa6a39 41757cb9
+log10f rn 5cc70e9b 418d3649
+log10f rn 4285e573 3fe9b1cd
+log10f rn 42b9207a 3ffbb44a
+log10f rn 35fbe7cc c0b74015
+log10f rn 41c94cd1 3fb34be8
+log10f rn 626c01c8 41a84b56
+log10f rn 3c65e8e8 bfed2a99
+log10f rn 6df6b55b 41dfd67f
+log10f rn 6c5feb73 41d846c3
+log10f rn 1cf6f242 c1a64b2d
+log10f rn 143cca6e c1d02aae
+log10f rn 42ad47dc 3ff80737
+log10f rn 42808a2f 3fe76ccb
+log10f rn 414fcf66 3f8e88b3
+log10f rn 06759970 c209577c
+log10f rn 4208dc68 3fc4614f
+log10f rn 429e54f5 3ff3034e
+log10f rn 3ddaa454 bf78ba8d
+log10f rn 3aa0be19 c03a5409
+log10f rn 70b5c09e 41ed39c6
+log10f rn 67fa9051 41c2fe2c
+log10f rn 728fd93f 41f60bc9
+log10f rn 42af6890 3ff8b4e5
+log10f rn 285f3bff c15e827e
+log10f rn 6d3245f6 41dc4d04
+log10f rn 428092d1 3fe77086
+log10f rn 68c71344 41c70298
+log10f rn 720eed35 41f39d8f
+log10f rn 427831c5 3fe5783e
+log10f rn 0a1c1650 c2007f08
+log10f rn 27828715 c1670e1f
+log10f rn 39bc0c64 c05c7fcd
+log10f rn 42b1569c 3ff9509d
+log10f rn 13a19358 c1d31da4
+log10f rn 41aef090 3fab7e83
+log10f rn 35f3f8e4 c0b7b1ed
+log10f rn 7e8569bf 4217ca84
+log10f rn 423d54cb 3fd66bb7
+log10f rn 7cd0ce7d 4213c0b6
+log10f rn 41d0b133 3fb54d20
+log10f rn 420347cc 3fc210e1
+log10f rn 3c96441a bfde4696
+log10f rn 2681005f c170c514
+log10f rn 421c0857 3fcbaafa
+log10f rn 41f5d9f0 3fbe691b
+log10f rn 3737309b c09ec738
+log10f rn 41db872c 3fb81d7d
+log10f rn 401ff2f6 3ecbacab
+log10f rn 690d9b62 41c83c23
+log10f rn 414f69c5 3f8e6d7d
+log10f rn 03b764ca c20fdea5
+log10f rn 402e4e3e 3edec98c
+log10f rn 3a035462 c053361b
+log10f rn 46846e61 4087559c
+log10f rn 2432c4c6 c1834ae4
+log10f rn 429e222e 3ff2f177
+log10f rn 425fca31 3fdfb744
+log10f rn 1beba112 c1ab45eb
+log10f rn 537b31ee 4140870d
+log10f rn 42056f12 3fc2f86b
+log10f rn 42bbc52a 3ffc7e0c
+log10f rn 40b70c98 3f41e623
+log10f rn 6fae021f 41e84207
+log10f rn 586d7ceb 41704d6c
+log10f rn 7e712710 42179d86
+log10f rn 425b1439 3fde8881
+log10f rn 169604c3 c1c4ec98
+log10f rn 42691c77 3fe1fc02
+log10f rn 41d5932f 3fb69640
+log10f rn 4299b928 3ff15eef
+log10f rn 422edc74 3fd20046
+log10f rn 315daa67 c107dcb3
+log10f rn 78d0ca4a 420a1ea3
+log10f rn 0eaa1b1d c1eb04fa
+log10f rn 1f18e826 c19beaf9
+log10f rn 42a43468 3ff5099b
+log10f rn 42ab3067 3ff75a64
+log10f rn 267cae48 c170ea28
+log10f rn 4229c0e3 3fd05a65
+log10f rn 4bdeb436 40eee33a
+log10f rn 4282c657 3fe8621b
+log10f rn 41fe7aa3 3fc053f4
+log10f rn 2a7db563 c14a5ac9
+log10f rn 41950316 3fa293ab
+log10f rn 313f34d3 c108e3a5
+log10f rn 08485b36 c204e103
+log10f rn 0350855d c210d9cb
+log10f fz 00000000 ff800000
+log10f fz 01000000 c21683d7
+log10f fz 3f000000 be9a209b
+log10f fz 7f7fffff 421a209b
+log10f fz 42932942 3feef219
+log10f fz 6ff86f71 41e97ebc
+log10f fz 6f6278ef 41e6c3e7
+log10f fz 387d7600 c086fffe
+log10f fz 415bf5b5 3f91b14d
+log10f fz 76701015 4204576f
+log10f fz 417340a5 3f9749b9
+log10f fz 2956a10e c1552662
+log10f fz 4261e58f 3fe03c9e
+log10f fz 42bd3b9c 3ffcec79
+log10f fz 427e59a7 3fe6d4e6
+log10f fz 7095db27 41ec8e24
+log10f fz 4259aed1 3fde2d86
+log10f fz 501b66d5 41204ab1
+log10f fz 6707f15a 41be75cb
+log10f fz 459b6446 406c94bb
+log10f fz 428f0c31 3fed5ea4
+log10f fz 408a9922 3f22f8b6
+log10f fz 422b1ae5 3fd0cb41
+log10f fz 414f0aad 3f8e53fb
+log10f fz 1f936a95 c199a2fd
+log10f fz 42931325 3feee9be
+log10f fz 4ef64fd1 41150af5
+log10f fz 42884425 3feaab7b
+log10f fz 7b043fff 420f58d6
+log10f fz 423fe2c1 3fd72a71
+log10f fz 420fa41d 3fc71167
+log10f fz 3ffab77d 3e957d89
+log10f fz 4116c6c8 3f796611
+log10f fz 359f1584 c0bda34b
+log10f fz 41d1c572 3fb59685
+log10f fz 410c1619 3f7138fc
+log10f fz 4294cde7 3fef901d
+log10f fz 4de28fd0 410ad43e
+log10f fz 5adddf8f 4183f4c4
+log10f fz 42895bab 3feb1d0e
+log10f fz 42097a1d 3fc4a139
+log10f fz 424205f3 3fd7c817
+log10f fz 42c5f59f 3fff6e0f
+log10f fz 42a69d4f 3ff5d8ef
+log10f fz 153d4ff8 c1cb5734
+log10f fz 63ece01b 41af8821
+log10f fz 42315d38 3fd2ca88
+log10f fz 40ddfe28 3f575828
+log10f fz 2f464639 c11be727
+log10f fz 42b89192 3ffb8950
+log10f fz 6fd1991e 41e8e78a
+log10f fz 01a56860 c214dd91
+log10f fz 1240677c c1d9bbda
+log10f fz 596b85b9 4179e0ac
+log10f fz 73f17ed9 41fca99d
+log10f fz 41ea623b 3fbbc154
+log10f fz 75889309 42022858
+log10f fz 429ddc85 3ff2d8f5
+log10f fz 0749a50e c20746ab
+log10f fz 7d4e2d36 4214ef54
+log10f fz 610edaf3 41a1bbcb
+log10f fz 29ba0383 c15153e8
+log10f fz 6297b8d7 41a92ae2
+log10f fz 2dce9022 c12a115b
+fmodf rn 00000000 00000001 00000000
+fmodf rn 00000000 80000001 00000000
+fmodf rn 00000000 00800000 00000000
+fmodf rn 00000000 80800000 00000000
+fmodf rn 00000000 3f800000 00000000
+fmodf rn 00000000 bf800000 00000000
+fmodf rn 00000000 40000000 00000000
+fmodf rn 00000000 c0000000 00000000
+fmodf rn 00000000 3f000000 00000000
+fmodf rn 00000000 bf000000 00000000
+fmodf rn 00000000 40400000 00000000
+fmodf rn 00000000 c0400000 00000000
+fmodf rn 00000000 7f7fffff 00000000
+fmodf rn 00000000 ff7fffff 00000000
+fmodf rn 00000000 7f800000 00000000
+fmodf rn 00000000 ff800000 00000000
+fmodf rn 80000000 00000001 80000000
+fmodf rn 80000000 80000001 80000000
+fmodf rn 80000000 00800000 80000000
+fmodf rn 80000000 80800000 80000000
+fmodf rn 80000000 3f800000 80000000
+fmodf rn 80000000 bf800000 80000000
+fmodf rn 80000000 40000000 80000000
+fmodf rn 80000000 c0000000 80000000
+fmodf rn 80000000 3f000000 80000000
+fmodf rn 80000000 bf000000 80000000
+fmodf rn 80000000 40400000 80000000
+fmodf rn 80000000 c0400000 80000000
+fmodf rn 80000000 7f7fffff 80000000
+fmodf rn 80000000 ff7fffff 80000000
+fmodf rn 80000000 7f800000 80000000
+fmodf rn 80000000 ff800000 80000000
+fmodf rn 00000001 00000001 00000000
+fmodf rn 00000001 80000001 00000000
+fmodf rn 00000001 00800000 00000001
+fmodf rn 00000001 80800000 00000001
+fmodf rn 00000001 3f800000 00000001
+fmodf rn 00000001 bf800000 00000001
+fmodf rn 00000001 40000000 00000001
+fmodf rn 00000001 c0000000 00000001
+fmodf rn 00000001 3f000000 00000001
+fmodf rn 00000001 bf000000 00000001
+fmodf rn 00000001 40400000 00000001
+fmodf rn 00000001 c0400000 00000001
+fmodf rn 00000001 7f7fffff 00000001
+fmodf rn 00000001 ff7fffff 00000001
+fmodf rn 00000001 7f800000 00000001
+fmodf rn 00000001 ff800000 00000001
+fmodf rn 80000001 00000001 80000000
+fmodf rn 80000001 80000001 80000000
+fmodf rn 80000001 00800000 80000001
+fmodf rn 80000001 80800000 80000001
+fmodf rn 80000001 3f800000 80000001
+fmodf rn 80000001 bf800000 80000001
+fmodf rn 80000001 40000000 80000001
+fmodf rn 80000001 c0000000 80000001
+fmodf rn 80000001 3f000000 80000001
+fmodf rn 80000001 bf000000 80000001
+fmodf rn 80000001 40400000 80000001
+fmodf rn 80000001 c0400000 80000001
+fmodf rn 80000001 7f7fffff 80000001
+fmodf rn 80000001 ff7fffff 80000001
+fmodf rn 80000001 7f800000 80000001
+fmodf rn 80000001 ff800000 80000001
+fmodf rn 3f800000 00000001 00000000
+fmodf rn 3f800000 80000001 00000000
+fmodf rn 3f800000 00800000 00000000
+fmodf rn 3f800000 80800000 00000000
+fmodf rn 3f800000 3f800000 00000000
+fmodf rn 3f800000 bf800000 00000000
+fmodf rn 3f800000 40000000 3f800000
+fmodf rn 3f800000 c0000000 3f800000
+fmodf rn 3f800000 3f000000 00000000
+fmodf rn 3f800000 bf000000 00000000
+fmodf rn 3f800000 40400000 3f800000
+fmodf rn 3f800000 c0400000 3f800000
+fmodf rn 3f800000 7f7fffff 3f800000
+fmodf rn 3f800000 ff7fffff 3f800000
+fmodf rn 3f800000 7f800000 3f800000
+fmodf rn 3f800000 ff800000 3f800000
+fmodf rn bf800000 00000001 80000000
+fmodf rn bf800000 80000001 80000000
+fmodf rn bf800000 00800000 80000000
+fmodf rn bf800000 80800000 80000000
+fmodf rn bf800000 3f800000 80000000
+fmodf rn bf800000 bf800000 80000000
+fmodf rn bf800000 40000000 bf800000
+fmodf rn bf800000 c0000000 bf800000
+fmodf rn bf800000 3f000000 80000000
+fmodf rn bf800000 bf000000 80000000
+fmodf rn bf800000 40400000 bf800000
+fmodf rn bf800000 c0400000 bf800000
+fmodf rn bf800000 7f7fffff bf800000
+fmodf rn bf800000 ff7fffff bf800000
+fmodf rn bf800000 7f800000 bf800000
+fmodf rn bf800000 ff800000 bf800000
+fmodf rn 40b00000 00000001 00000000
+fmodf rn 40b00000 80000001 00000000
+fmodf rn 40b00000 00800000 00000000
+fmodf rn 40b00000 80800000 00000000
+fmodf rn 40b00000 3f800000 3f000000
+fmodf rn 40b00000 bf800000 3f000000
+fmodf rn 40b00000 40000000 3fc00000
+fmodf rn 40b00000 c0000000 3fc00000
+fmodf rn 40b00000 3f000000 00000000
+fmodf rn 40b00000 bf000000 00000000
+fmodf rn 40b00000 40400000 40200000
+fmodf rn 40b00000 c0400000 40200000
+fmodf rn 40b00000 7f7fffff 40b00000
+fmodf rn 40b00000 ff7fffff 40b00000
+fmodf rn 40b00000 7f800000 40b00000
+fmodf rn 40b00000 ff800000 40b00000
+fmodf rn c0b00000 00000001 80000000
+fmodf rn c0b00000 80000001 80000000
+fmodf rn c0b00000 00800000 80000000
+fmodf rn c0b00000 80800000 80000000
+fmodf rn c0b00000 3f800000 bf000000
+fmodf rn c0b00000 bf800000 bf000000
+fmodf rn c0b00000 40000000 bfc00000
+fmodf rn c0b00000 c0000000 bfc00000
+fmodf rn c0b00000 3f000000 80000000
+fmodf rn c0b00000 bf000000 80000000
+fmodf rn c0b00000 40400000 c0200000
+fmodf rn c0b00000 c0400000 c0200000
+fmodf rn c0b00000 7f7fffff c0b00000
+fmodf rn c0b00000 ff7fffff c0b00000
+fmodf rn c0b00000 7f800000 c0b00000
+fmodf rn c0b00000 ff800000 c0b00000
+fmodf rn 49742400 00000001 00000000
+fmodf rn 49742400 80000001 00000000
+fmodf rn 49742400 00800000 00000000
+fmodf rn 49742400 80800000 00000000
+fmodf rn 49742400 3f800000 00000000
+fmodf rn 49742400 bf800000 00000000
+fmodf rn 49742400 40000000 00000000
+fmodf rn 49742400 c0000000 00000000
+fmodf rn 49742400 3f000000 00000000
+fmodf rn 49742400 bf000000 00000000
+fmodf rn 49742400 40400000 3f800000
+fmodf rn 49742400 c0400000 3f800000
+fmodf rn 49742400 7f7fffff 49742400
+fmodf rn 49742400 ff7fffff 49742400
+fmodf rn 49742400 7f800000 49742400
+fmodf rn 49742400 ff800000 49742400
+fmodf rn c9742400 00000001 80000000
+fmodf rn c9742400 80000001 80000000
+fmodf rn c9742400 00800000 80000000
+fmodf rn c9742400 80800000 80000000
+fmodf rn c9742400 3f800000 80000000
+fmodf rn c9742400 bf800000 80000000
+fmodf rn c9742400 40000000 80000000
+fmodf rn c9742400 c0000000 80000000
+fmodf rn c9742400 3f000000 80000000
+fmodf rn c9742400 bf000000 80000000
+fmodf rn c9742400 40400000 bf800000
+fmodf rn c9742400 c0400000 bf800000
+fmodf rn c9742400 7f7fffff c9742400
+fmodf rn c9742400 ff7fffff c9742400
+fmodf rn c9742400 7f800000 c9742400
+fmodf rn c9742400 ff800000 c9742400
+fmodf rn 7f7fffff 00000001 00000000
+fmodf rn 7f7fffff 80000001 00000000
+fmodf rn 7f7fffff 00800000 00000000
+fmodf rn 7f7fffff 80800000 00000000
+fmodf rn 7f7fffff 3f800000 00000000
+fmodf rn 7f7fffff bf800000 00000000
+fmodf rn 7f7fffff 40000000 00000000
+fmodf rn 7f7fffff c0000000 00000000
+fmodf rn 7f7fffff 3f000000 00000000
+fmodf rn 7f7fffff bf000000 00000000
+fmodf rn 7f7fffff 40400000 00000000
+fmodf rn 7f7fffff c0400000 00000000
+fmodf rn 7f7fffff 7f7fffff 00000000
+fmodf rn 7f7fffff ff7fffff 00000000
+fmodf rn 7f7fffff 7f800000 7f7fffff
+fmodf rn 7f7fffff ff800000 7f7fffff
+fmodf rn ff7fffff 00000001 80000000
+fmodf rn ff7fffff 80000001 80000000
+fmodf rn ff7fffff 00800000 80000000
+fmodf rn ff7fffff 80800000 80000000
+fmodf rn ff7fffff 3f800000 80000000
+fmodf rn ff7fffff bf800000 80000000
+fmodf rn ff7fffff 40000000 80000000
+fmodf rn ff7fffff c0000000 80000000
+fmodf rn ff7fffff 3f000000 80000000
+fmodf rn ff7fffff bf000000 80000000
+fmodf rn ff7fffff 40400000 80000000
+fmodf rn ff7fffff c0400000 80000000
+fmodf rn ff7fffff 7f7fffff 80000000
+fmodf rn ff7fffff ff7fffff 80000000
+fmodf rn ff7fffff 7f800000 ff7fffff
+fmodf rn ff7fffff ff800000 ff7fffff
+fmodf rn 437c6c07 42a2a979 4106dd18
+fmodf rn 84f68a42 807fb14e 80221d7c
+fmodf rn c40a3d27 c28ab734 c286e6cc
+fmodf rn 43019244 418a0d7f 410c674e
+fmodf rn 44257860 3ed5af1e 3ec1c742
+fmodf rn 4402e557 3fac13f8 3f20ac50
+fmodf rn c8650e41 001ec571 8011e7f6
+fmodf rn c41edd61 40122eaf bef577b0
+fmodf rn 43140f3b 42284227 41aeecee
+fmodf rn c0b59f9c bfcb0aa6 bf6abcfc
+fmodf rn 74ef6389 000a7184 00008458
+fmodf rn e5543af3 f82d6a2a e5543af3
+fmodf rn c3296da1 c1eb00b9 c1b4696b
+fmodf rn c2d5918d c26d962a c23d8cf0
+fmodf rn 43d8891e 42aebe4a 42a72b50
+fmodf rn 7f67ac96 800dc923 000496a0
+fmodf rn 435a22a8 428a7b87 412695d8
+fmodf rn c14f7ab4 10912359 8f8f5a78
+fmodf rn d5cf5e9f 805a0deb 803d3383
+fmodf rn 4244b512 41c99417 41bfd60d
+fmodf rn 43cce16d 42968daa 420582c4
+fmodf rn 425ed4b2 40f85a39 3fb0b804
+fmodf rn 756fba21 0044cb63 000715e4
+fmodf rn 42dbbd86 423893f9 418ca634
+fmodf rn 44178921 429aa343 4281d233
+fmodf rn 5e5a33e7 0055add0 000132d0
+fmodf rn 04058652 00087cf9 0004770b
+fmodf rn 2b6f5557 c5bee176 2b6f5557
+fmodf rn 46c92b8c 802c1462 00083622
+fmodf rn 43e2fce7 426850f6 423db07e
+fmodf rn 0e4111f5 006cb367 003155bf
+fmodf rn 42742b53 40f0b86e 3f5cb940
+fmodf rn 42bd7dec 4166447d 41065472
+fmodf rn c224f02e 40865efb c05c553a
+fmodf rn c00901ea 4116803a c00901ea
+fmodf rn 43b8b13c 40f50f41 3fe5cb40
+fmodf rn 358cbc94 00717139 003a0020
+fmodf rn 58c4d369 006190b2 00570b4a
+fmodf rn c3c424bc c2a6e66a c269f290
+fmodf rn 43522d0c 427da37f 419f9366
+fmodf rn 416e5372 40bcb636 404674f0
+fmodf rn 439825be 410079ae 40e64334
+fmodf rn c35d9b37 41077afb bfb9af90
+fmodf rn b4d0d51d 804aa6de 80295eb4
+fmodf rn f35970ad a4f6ddb5 a476e07a
+fmodf rn c425f407 c2b60c75 c1d52414
+fmodf rn c3bd77bb c2894611 c20f012e
+fmodf rn 4337faf7 59356b33 4337faf7
+fmodf rn 376f3c9a 79a85903 376f3c9a
+fmodf rn 43f72be8 40a103da 3f9e0230
+fmodf rn 440b84e5 42ba7ff1 42b7a773
+fmodf rn 46481e41 dc9b763c 46481e41
+fmodf rn 43ba099d 42c164dc 42a3f7e0
+fmodf rn 41dfd6eb 40f9933d 4092a1f5
+fmodf rn c35fe31d c26643f3 c24cc09b
+fmodf rn 97ffbfae da70741a 97ffbfae
+fmodf rn c37efd34 3e7f6c33 bd85b8cc
+fmodf rn 42973d00 4141a9e9 403fb228
+fmodf rn 43bb8636 405fcf9a 3f5d5688
+fmodf rn 43e60816 410f6151 40427e74
+fmodf rn 2fa7ecde 483843ff 2fa7ecde
+fmodf rn 017bd25c e585e797 017bd25c
+fmodf rn 426175af 42204dde 41824fa2
+fmodf rn c411003d 40be7bec c0265428
+fmodf fz 00000000 00000001 00000000
+fmodf fz 00000000 3f800000 00000000
+fmodf fz 00000000 3f000000 00000000
+fmodf fz 00000000 7f7fffff 00000000
+fmodf fz 80000000 00000001 80000000
+fmodf fz 80000000 3f800000 80000000
+fmodf fz 80000000 3f000000 80000000
+fmodf fz 80000000 7f7fffff 80000000
+fmodf fz 00000001 00000001 00000000
+fmodf fz 00000001 3f800000 00000001
+fmodf fz 00000001 3f000000 00000001
+fmodf fz 00000001 7f7fffff 00000001
+fmodf fz 80000001 00000001 80000000
+fmodf fz 80000001 3f800000 80000001
+fmodf fz 80000001 3f000000 80000001
+fmodf fz 80000001 7f7fffff 80000001
+fmodf fz 3f800000 00000001 00000000
+fmodf fz 3f800000 3f800000 00000000
+fmodf fz 3f800000 3f000000 00000000
+fmodf fz 3f800000 7f7fffff 3f800000
+fmodf fz bf800000 00000001 80000000
+fmodf fz bf800000 3f800000 80000000
+fmodf fz bf800000 3f000000 80000000
+fmodf fz bf800000 7f7fffff bf800000
+fmodf fz 40b00000 00000001 00000000
+fmodf fz 40b00000 3f800000 3f000000
+fmodf fz 40b00000 3f000000 00000000
+fmodf fz 40b00000 7f7fffff 40b00000
+fmodf fz c0b00000 00000001 80000000
+fmodf fz c0b00000 3f800000 bf000000
+fmodf fz c0b00000 3f000000 80000000
+fmodf fz c0b00000 7f7fffff c0b00000
+fmodf fz 49742400 00000001 00000000
+fmodf fz 49742400 3f800000 00000000
+fmodf fz 49742400 3f000000 00000000
+fmodf fz 49742400 7f7fffff 49742400
+fmodf fz c9742400 00000001 80000000
+fmodf fz c9742400 3f800000 80000000
+fmodf fz c9742400 3f000000 80000000
+fmodf fz c9742400 7f7fffff c9742400
+fmodf fz 7f7fffff 00000001 00000000
+fmodf fz 7f7fffff 3f800000 00000000
+fmodf fz 7f7fffff 3f000000 00000000
+fmodf fz 7f7fffff 7f7fffff 00000000
+fmodf fz ff7fffff 00000001 80000000
+fmodf fz ff7fffff 3f800000 80000000
+fmodf fz ff7fffff 3f000000 80000000
+fmodf fz ff7fffff 7f7fffff 80000000
+fmodf fz 432a83d1 425f13ad 404d43d0
+fmodf fz 42b333cc 402f5818 3ff6ed00
+fmodf fz 44120209 40ac5833 40179df8
+fmodf fz 601c897c 802a6979 000c4c37
+fmodf fz 40f6b866 40ade5b4 4011a564
+fmodf fz b736fa6e a52f767c a44a9c40
+fmodf fz c36cf231 c2382369 c0d8bdb8
+fmodf fz 441b4f7f 4104a3d2 40f90a18
+fmodf fz 42ebefee 426918a7 3fb5d1c0
+fmodf fz 43931259 40dbf2db 40aebe52
+fmodf fz 440c70ce 42b6cf8b 41554970
+fmodf fz c2f255b1 c2bc1f98 c1d8d864
+fmodf fz 4c6b0b6a 179326ce 1713d95c
+fmodf fz 8df56f17 b69401cf 8df56f17
+fmodf fz 01e1159d 807f8382 0007bde6
+fmodf fz 42e4177f 42b5e5d9 41b8c698
+atan2f rn 00000000 00000000 00000000
+atan2f rn 00000000 80000000 40490fdb
+atan2f rn 00000000 00000001 00000000
+atan2f rn 00000000 80000001 40490fdb
+atan2f rn 00000000 3f800000 00000000
+atan2f rn 00000000 bf800000 40490fdb
+atan2f rn 00000000 40000000 00000000
+atan2f rn 00000000 c0000000 40490fdb
+atan2f rn 00000000 7f7fffff 00000000
+atan2f rn 00000000 ff7fffff 40490fdb
+atan2f rn 00000000 7f800000 00000000
+atan2f rn 00000000 ff800000 40490fdb
+atan2f rn 80000000 00000000 80000000
+atan2f rn 80000000 80000000 c0490fdb
+atan2f rn 80000000 00000001 80000000
+atan2f rn 80000000 80000001 c0490fdb
+atan2f rn 80000000 3f800000 80000000
+atan2f rn 80000000 bf800000 c0490fdb
+atan2f rn 80000000 40000000 80000000
+atan2f rn 80000000 c0000000 c0490fdb
+atan2f rn 80000000 7f7fffff 80000000
+atan2f rn 80000000 ff7fffff c0490fdb
+atan2f rn 80000000 7f800000 80000000
+atan2f rn 80000000 ff800000 c0490fdb
+atan2f rn 00000001 00000000 3fc90fdb
+atan2f rn 00000001 80000000 3fc90fdb
+atan2f rn 00000001 00000001 3f490fdb
+atan2f rn 00000001 80000001 4016cbe4
+atan2f rn 00000001 3f800000 00000001
+atan2f rn 00000001 bf800000 40490fdb
+atan2f rn 00000001 40000000 00000000
+atan2f rn 00000001 c0000000 40490fdb
+atan2f rn 00000001 7f7fffff 00000000
+atan2f rn 00000001 ff7fffff 40490fdb
+atan2f rn 00000001 7f800000 00000000
+atan2f rn 00000001 ff800000 40490fdb
+atan2f rn 80000001 00000000 bfc90fdb
+atan2f rn 80000001 80000000 bfc90fdb
+atan2f rn 80000001 00000001 bf490fdb
+atan2f rn 80000001 80000001 c016cbe4
+atan2f rn 80000001 3f800000 80000001
+atan2f rn 80000001 bf800000 c0490fdb
+atan2f rn 80000001 40000000 80000000
+atan2f rn 80000001 c0000000 c0490fdb
+atan2f rn 80000001 7f7fffff 80000000
+atan2f rn 80000001 ff7fffff c0490fdb
+atan2f rn 80000001 7f800000 80000000
+atan2f rn 80000001 ff800000 c0490fdb
+atan2f rn 3f800000 00000000 3fc90fdb
+atan2f rn 3f800000 80000000 3fc90fdb
+atan2f rn 3f800000 00000001 3fc90fdb
+atan2f rn 3f800000 80000001 3fc90fdb
+atan2f rn 3f800000 3f800000 3f490fdb
+atan2f rn 3f800000 bf800000 4016cbe4
+atan2f rn 3f800000 40000000 3eed6338
+atan2f rn 3f800000 c0000000 402b6374
+atan2f rn 3f800000 7f7fffff 00200000
+atan2f rn 3f800000 ff7fffff 40490fdb
+atan2f rn 3f800000 7f800000 00000000
+atan2f rn 3f800000 ff800000 40490fdb
+atan2f rn bf800000 00000000 bfc90fdb
+atan2f rn bf800000 80000000 bfc90fdb
+atan2f rn bf800000 00000001 bfc90fdb
+atan2f rn bf800000 80000001 bfc90fdb
+atan2f rn bf800000 3f800000 bf490fdb
+atan2f rn bf800000 bf800000 c016cbe4
+atan2f rn bf800000 40000000 beed6338
+atan2f rn bf800000 c0000000 c02b6374
+atan2f rn bf800000 7f7fffff 80200000
+atan2f rn bf800000 ff7fffff c0490fdb
+atan2f rn bf800000 7f800000 80000000
+atan2f rn bf800000 ff800000 c0490fdb
+atan2f rn 40000000 00000000 3fc90fdb
+atan2f rn 40000000 80000000 3fc90fdb
+atan2f rn 40000000 00000001 3fc90fdb
+atan2f rn 40000000 80000001 3fc90fdb
+atan2f rn 40000000 3f800000 3f8db70d
+atan2f rn 40000000 bf800000 40023454
+atan2f rn 40000000 40000000 3f490fdb
+atan2f rn 40000000 c0000000 4016cbe4
+atan2f rn 40000000 7f7fffff 00400000
+atan2f rn 40000000 ff7fffff 40490fdb
+atan2f rn 40000000 7f800000 00000000
+atan2f rn 40000000 ff800000 40490fdb
+atan2f rn c0000000 00000000 bfc90fdb
+atan2f rn c0000000 80000000 bfc90fdb
+atan2f rn c0000000 00000001 bfc90fdb
+atan2f rn c0000000 80000001 bfc90fdb
+atan2f rn c0000000 3f800000 bf8db70d
+atan2f rn c0000000 bf800000 c0023454
+atan2f rn c0000000 40000000 bf490fdb
+atan2f rn c0000000 c0000000 c016cbe4
+atan2f rn c0000000 7f7fffff 80400000
+atan2f rn c0000000 ff7fffff c0490fdb
+atan2f rn c0000000 7f800000 80000000
+atan2f rn c0000000 ff800000 c0490fdb
+atan2f rn 7f7fffff 00000000 3fc90fdb
+atan2f rn 7f7fffff 80000000 3fc90fdb
+atan2f rn 7f7fffff 00000001 3fc90fdb
+atan2f rn 7f7fffff 80000001 3fc90fdb
+atan2f rn 7f7fffff 3f800000 3fc90fda
+atan2f rn 7f7fffff bf800000 3fc90fdb
+atan2f rn 7f7fffff 40000000 3fc90fdb
+atan2f rn 7f7fffff c0000000 3fc90fdb
+atan2f rn 7f7fffff 7f7fffff 3f490fdb
+atan2f rn 7f7fffff ff7fffff 4016cbe4
+atan2f rn 7f7fffff 7f800000 00000000
+atan2f rn 7f7fffff ff800000 40490fdb
+atan2f rn ff7fffff 00000000 bfc90fdb
+atan2f rn ff7fffff 80000000 bfc90fdb
+atan2f rn ff7fffff 00000001 bfc90fdb
+atan2f rn ff7fffff 80000001 bfc90fdb
+atan2f rn ff7fffff 3f800000 bfc90fda
+atan2f rn ff7fffff bf800000 bfc90fdb
+atan2f rn ff7fffff 40000000 bfc90fdb
+atan2f rn ff7fffff c0000000 bfc90fdb
+atan2f rn ff7fffff 7f7fffff bf490fdb
+atan2f rn ff7fffff ff7fffff c016cbe4
+atan2f rn ff7fffff 7f800000 80000000
+atan2f rn ff7fffff ff800000 c0490fdb
+atan2f rn 7f800000 00000000 3fc90fdb
+atan2f rn 7f800000 80000000 3fc90fdb
+atan2f rn 7f800000 00000001 3fc90fdb
+atan2f rn 7f800000 80000001 3fc90fdb
+atan2f rn 7f800000 3f800000 3fc90fda
+atan2f rn 7f800000 bf800000 3fc90fdb
+atan2f rn 7f800000 40000000 3fc90fdb
+atan2f rn 7f800000 c0000000 3fc90fdb
+atan2f rn 7f800000 7f7fffff 3fc90fdb
+atan2f rn 7f800000 ff7fffff 3fc90fdb
+atan2f rn 7f800000 7f800000 3f490fdb
+atan2f rn 7f800000 ff800000 4016cbe4
+atan2f rn ff800000 00000000 bfc90fdb
+atan2f rn ff800000 80000000 bfc90fdb
+atan2f rn ff800000 00000001 bfc90fdb
+atan2f rn ff800000 80000001 bfc90fdb
+atan2f rn ff800000 3f800000 bfc90fda
+atan2f rn ff800000 bf800000 bfc90fdb
+atan2f rn ff800000 40000000 bfc90fdb
+atan2f rn ff800000 c0000000 bfc90fdb
+atan2f rn ff800000 7f7fffff bfc90fdb
+atan2f rn ff800000 ff7fffff bfc90fdb
+atan2f rn ff800000 7f800000 bf490fdb
+atan2f rn ff800000 ff800000 c016cbe4
+atan2f rn 41f92e99 429766d0 3ec7db59
+atan2f rn 41e56fea 42ae0239 3ea307b1
+atan2f rn c1cd4370 4283ffe8 bebdd683
+atan2f rn 41ec7868 42bfe545 3e990243
+atan2f rn 4201ff08 c2a7d834 40316a7c
+atan2f rn 4202250a c1504c59 3ff9c7e9
+atan2f rn 41d29d15 42803008 3ec78c2f
+atan2f rn c17c5727 42530584 be94bba7
+atan2f rn 02c01137 c96a7785 40490fdb
+atan2f rn c512441f 8bb320c3 bfc90fdb
+atan2f rn 82d0470b 4943b1f8 80000110
+atan2f rn af126fc6 cc93e19c c0490fdb
+atan2f rn 0240bb1d 494949cb 0000007b
+atan2f rn c2904fe3 c26e5819 c010b55a
+atan2f rn c2bbfd3e 3d19021d bfc902d5
+atan2f rn 035ff881 c915fa02 40490fdb
+atan2f rn bee19684 bb57f055 bfca04e6
+atan2f rn 42157372 c2930355 402af722
+atan2f rn 0174a9e1 c90ac872 40490fdb
+atan2f rn d9504744 2c0d5242 bfc90fdb
+atan2f rn 82f2b000 c903e4d7 c0490fdb
+atan2f rn 425f6569 c1d661b2 400129c0
+atan2f rn 03691a09 c8ef2f7d 40490fdb
+atan2f rn 03082537 c8e441b3 40490fdb
+atan2f rn 021b09f9 0f8f2efa 320a9929
+atan2f rn c26be7cb c283e7d2 c01a5de0
+atan2f rn 189c33c6 289e42c6 2f7cab89
+atan2f rn 0230d3a9 4879e91c 0000016a
+atan2f rn 419b69b9 6517b6ec 1c031ece
+atan2f rn c297d389 428ce8ea bf529aa4
+atan2f rn c242504f 3fca91e2 bfc4e4b9
+atan2f rn 83463b6e 48b20ce7 80000474
+atan2f rn 02c21586 c954fb77 40490fdb
+atan2f rn 60adb3c6 8fc2d302 3fc90fdb
+atan2f rn 8310aa1a c8df8496 c0490fdb
+atan2f rn 3a73d69d d82f26f4 40490fdb
+atan2f rn 81f7aea0 484ce988 80000135
+atan2f rn 02123ba3 c911d5d6 40490fdb
+atan2f rn 0cfb4f50 13efd31b 38862142
+atan2f rn 41e42634 421fc9d2 3f1eb865
+atan2f rn 827d4d9e 49140091 800000db
+atan2f rn 832bce6f 47d1950a 80000d1e
+atan2f rn 82cc0607 4969d5b2 800000df
+atan2f rn 4ed517c3 69038b5d 254f59e5
+atan2f rn ee38102e 3acd85b7 bfc90fdb
+atan2f rn c22b9ed4 411dd7cc bfac2237
+atan2f rn 429e21c9 c1fc0f53 3ff999c8
+atan2f rn 034cb422 4867e0b9 00000710
+atan2f rn 03629e1f 4802ad8c 00000de0
+atan2f rn 74263047 281ab3b5 3fc90fdb
+atan2f rn 4a20e572 237bf5c8 3fc90fdb
+atan2f rn 028aa380 46dd8ddd 00001406
+atan2f rn 12f62118 379ee85b 1ac641c9
+atan2f rn 0317ab33 49539cd2 0000016f
+atan2f rn a20637f3 b70d17f1 c0490fdb
+atan2f rn 42b36e80 c289e5fc 400e779e
+atan2f rn 69f66ca1 7cf4543c 2c811902
+atan2f rn 42a9184d 6b818819 16a71872
+atan2f rn 029fd4cd c911fb29 40490fdb
+atan2f rn e5b74efa 506cb4eb bfc90fdb
+atan2f rn 82da276f 4739d106 800012c9
+atan2f rn c28be4af c232589a c008d9b8
+atan2f rn 03206bee c908180b 40490fdb
+atan2f rn 833a029b 488fe3ab 8000052c
+atan2f rn 827a5190 c6b5a07c c0490fdb
+atan2f rn 83265762 c94bfa79 c0490fdb
+atan2f rn 03505dbd c7f8ea1f 40490fdb
+atan2f rn c20e8f94 c132f0ee bfeffb83
+atan2f rn cd82d78e 2f08698b bfc90fdb
+atan2f rn be90335c bd65834f bfe2331c
+atan2f rn c28dee5c c28c5bd8 c01670a2
+atan2f rn c269a0a5 42ad294c bf17edbe
+atan2f rn 02f862a3 4891d801 00000368
+atan2f rn 582b0e1c 4e95b029 3fc90fcd
+atan2f rn bf128db0 3de81bfa bfb00b7b
+atan2f rn 6a738a2d 478be1a8 3fc90fdb
+atan2f rn 4228bed9 c289a8e3 4025df01
+atan2f rn 034e07c8 49623426 000001d2
+atan2f rn 8362ec07 48fb19a4 8000039d
+atan2f rn c1f8b4a0 4276ae67 beef10c0
+atan2f rn 61aef175 83ef7c3c 3fc90fdb
+atan2f rn 834cbaf0 c8e7425e c0490fdb
+atan2f rn 42aa9381 c2c4b75e 401b57f9
+atan2f rn 8300fa69 47e77148 800008eb
+atan2f rn c23a6f56 c29b6df4 c0267cbe
+atan2f rn 0e2923ca 0420f3a3 3fc90fd3
+atan2f rn 812b7afc c96f6ec2 c0490fdb
+atan2f rn 0c9bbe78 9bf7740e 40490fdb
+atan2f rn c2a15edd 4167c7dc bfb252af
+atan2f rn 7efed93e 67437b2f 3fc90fdb
+atan2f rn 019a85a0 496b5275 0000002a
+atan2f rn 41e55e97 42b887d9 3e9a4250
+atan2f rn 8283fa98 c8085a75 c0490fdb
+atan2f rn 0322e5f3 c833ff1f 40490fdb
+atan2f rn 82cd1655 c92c4776 c0490fdb
+atan2f rn 8355b2bc 495a827f 800001f5
+atan2f rn 03037875 c806663d 40490fdb
+atan2f rn 82b6eee9 c920fbe8 c0490fdb
+atan2f rn c2514344 3f53c62d bfc709c1
+atan2f rn aeabc9a7 4b9c3f6d a28cbb03
+atan2f rn 115da8ee e4e67c46 40490fdb
+atan2f rn bdba4490 269dd366 bfc90fdb
+atan2f rn c2763b07 42743641 bf4a1d99
+atan2f rn 4190b8e6 c2335607 40308457
+atan2f rn 033ecf12 49555090 000001ca
+atan2f rn 031a418b 495d9195 00000164
+atan2f rn 027c9054 c90b1481 40490fdb
+atan2f rn 406678d6 c2b6bd45 40468a73
+atan2f rn 79021a42 52ee2e74 3fc90fdb
+atan2f rn dc2e8a6a d91f45e6 bfcae309
+atan2f rn 81090182 49556a40 80000015
+atan2f rn 8298c266 c75ea7c9 c0490fdb
+atan2f fz 00000000 00000000 00000000
+atan2f fz 00000000 3f800000 00000000
+atan2f fz 00000000 7f7fffff 00000000
+atan2f fz 80000000 00000000 80000000
+atan2f fz 80000000 3f800000 80000000
+atan2f fz 80000000 7f7fffff 80000000
+atan2f fz 00000001 00000000 3fc90fdb
+atan2f fz 00000001 3f800000 00000001
+atan2f fz 00000001 7f7fffff 00000000
+atan2f fz 80000001 00000000 bfc90fdb
+atan2f fz 80000001 3f800000 80000001
+atan2f fz 80000001 7f7fffff 80000000
+atan2f fz 3f800000 00000000 3fc90fdb
+atan2f fz 3f800000 3f800000 3f490fdb
+atan2f fz 3f800000 7f7fffff 00000000
+atan2f fz bf800000 00000000 bfc90fdb
+atan2f fz bf800000 3f800000 bf490fdb
+atan2f fz bf800000 7f7fffff 80000000
+atan2f fz 40000000 00000000 3fc90fdb
+atan2f fz 40000000 3f800000 3f8db70d
+atan2f fz 40000000 7f7fffff 00000000
+atan2f fz c0000000 00000000 bfc90fdb
+atan2f fz c0000000 3f800000 bf8db70d
+atan2f fz c0000000 7f7fffff 80000000
+atan2f fz 7f7fffff 00000000 3fc90fdb
+atan2f fz 7f7fffff 3f800000 3fc90fda
+atan2f fz 7f7fffff 7f7fffff 3f490fdb
+atan2f fz ff7fffff 00000000 bfc90fdb
+atan2f fz ff7fffff 3f800000 bfc90fda
+atan2f fz ff7fffff 7f7fffff bf490fdb
+atan2f fz 7f800000 00000000 3fc90fdb
+atan2f fz 7f800000 3f800000 3fc90fda
+atan2f fz 7f800000 7f7fffff 3fc90fdb
+atan2f fz ff800000 00000000 bfc90fdb
+atan2f fz ff800000 3f800000 bfc90fda
+atan2f fz ff800000 7f7fffff bfc90fdb
+atan2f fz c1da4394 41c9e1b4 bf5309f1
+atan2f fz c21d2a8b c27ffe94 c025d2ac
+atan2f fz 02959cbb 488ee084 00000000
+atan2f fz 95a79b0f 535afd9b 81c3ee57
+atan2f fz 035494ce 48562143 00000000
+atan2f fz c2448f64 c2bf0e02 c02aa7b2
+atan2f fz de6d9e27 68430633 b59bf494
+atan2f fz e33738d4 abfe0e65 bfc90fdb
+atan2f fz 03533c0e 495085e3 00000000
+atan2f fz c2845dd6 410fa4c7 bfb7cddc
+atan2f fz 42b5b38c c23312f1 4001d54a
+atan2f fz 524e9892 6721553b 2aa3e949
+atan2f fz c2c0eca7 c2258aed bffcf02e
+atan2f fz c18889b7 42958d73 be65c923
+atan2f fz c5039bc5 1c1022fd bfc90fdb
+atan2f fz 42a1c7d9 c2c04161 401c4aba
+atan2f fz 42848809 428b0ae1 3f42ece6
+atan2f fz 036fb41b c74f1639 40490fdb
+atan2f fz 035b3029 c91dafed 40490fdb
+atan2f fz 80628563 295fb915 80000000
+atan2f fz 8f1c83cf 005ae785 bfc90fdb
+atan2f fz 66d28dba e3ca1454 3fcafb36
+atan2f fz 007f0dd6 470d516c 00000000
+atan2f fz c2500ab4 c27a9054 c01cb6b0
+atan2f fz 8308fe33 c92f836a c0490fdb
+atan2f fz 03212f27 c92ca096 40490fdb
+atan2f fz ff766205 ecae7753 bfc90fdb
+atan2f fz c2a00786 420eb473 bf936078
+acos rn 0000000000000000 3ff921fb54442d18
+acos rn 8000000000000000 3ff921fb54442d18
+acos rn 0000000000000001 3ff921fb54442d18
+acos rn 8000000000000001 3ff921fb54442d18
+acos rn 0010000000000000 3ff921fb54442d18
+acos rn 8010000000000000 3ff921fb54442d18
+acos rn 3c60000000000000 3ff921fb54442d18
+acos rn bc60000000000000 3ff921fb54442d18
+acos rn 3e40000000000000 3ff921fb52442d18
+acos rn be40000000000000 3ff921fb56442d18
+acos rn 3fe0000000000000 3ff0c152382d7366
+acos rn bfe0000000000000 4000c152382d7366
+acos rn 3fefffffffffffff 3e50000000000000
+acos rn bfefffffffffffff 400921fb52442d18
+acos rn 3ff0000000000000 0000000000000000
+acos rn bff0000000000000 400921fb54442d18
+acos rn 3fe2684538f053da 3feea73956c2ddf6
+acos rn bfdf033b34f99678 40009d055ed2364c
+acos rn 3fe75f146c84a59a 3fe80fff2baf8820
+acos rn bfe2d97f2d1cdfd6 40019afd8f0ee3e7
+acos rn 3fe1fc7ca9df22b0 3fef2a4223e1de4d
+acos rn 3fe5d30be72b0878 3fea3fc729e2873e
+acos rn 3fe7f23aba9ee760 3fe7356da16ca62d
+acos rn bfe288cb5df36bd2 400182220ca57d09
+acos rn bfe0bb0eb40016b4 4000f7be6dd9ca56
+acos rn 3fe43b544c78d414 3fec5cff8830af94
+acos rn bfdbcea64c7e6d50 4000298130e6aef9
+acos rn bfee6ded0d24a674 40069dabbb3207cc
+acos rn 97e43a0757c71195 3ff921fb54442d18
+acos rn 8f7ecfeaa2927311 3ff921fb54442d18
+acos rn 3fb40d2c315d88f0 3ff7e0d45b325f93
+acos rn a9a2a5697d2e3ac5 3ff921fb54442d18
+acos rn bfeddc5957a1d1d4 400630e233299fce
+acos rn 3fd2ea06f311b054 3ff4551f847b6a70
+acos rn 3fc8668783a48f30 3ff6105b83516889
+acos rn bfee4b79a29db88a 4006826520a8655e
+acos rn 3febb77422ffb0c2 3fe0bf5fa8976dc6
+acos rn 14ea5eebcc6c4627 3ff921fb54442d18
+acos rn 3fd46a287969a264 3ff3f034997e0d4a
+acos rn 802e0ec35b823756 3ff921fb54442d18
+acos rn 3fa95a7dd3e472e0 3ff85712273e457c
+acos rn bfe6fea8af9a1d34 4002fb02aa58c56c
+acos rn bfedca1c75b59c7c 4006244d01a7d72d
+acos rn 342f1ecadf3a547e 3ff921fb54442d18
+acos rn bfdddf8adb89b99c 400073919f5be82a
+acos rn 3fb6f00da31e0610 3ff7b27c4ed1e4ae
+acos rn bfee8646a652e30c 4006b1a49a6024f2
+acos rn 3fb7b4f227a59550 3ff7a620de83212b
+acos rn 36343b6fc4e3dd9c 3ff921fb54442d18
+acos rn bfc9851df6b67138 3ffc58217c3f48a0
+acos rn bf86e16dee48cc80 3ff94fbe6e84eef3
+acos rn 3fefd2883e09c4a0 3fbafc02cf4441bb
+acos rn 3fdf4c0e579849a4 3ff0f5143fee8b3e
+acos rn 34f58921fc520aa5 3ff921fb54442d18
+acos rn bfd1ea0573c91bb0 3ffdac031be3bef9
+acos rn a4545ea4a73e991e 3ff921fb54442d18
+acos rn 967911cc970ac1dc 3ff921fb54442d18
+acos rn 2c6249461b97e643 3ff921fb54442d18
+acos rn 17f7cbaca222adb4 3ff921fb54442d18
+acos rn bfd6b178ab5acf68 3ffeeea57fd2d5c4
+acos rn 97619e94d9d796da 3ff921fb54442d18
+acos rn 8a4d85dec05002fc 3ff921fb54442d18
+acos rn 1784d3c8e40c7e25 3ff921fb54442d18
+acos rn 3506a74ce9ba307f 3ff921fb54442d18
+acos rn bfc7a8754063ff60 3ffc1b6ac1fdfc7c
+acos rn 3fd7b06a8d884c54 3ff310ee9f1c695b
+acos rn bfd35ad988f080fc 3ffe0c65e8af792c
+acos rn b295f14c0d217e4f 3ff921fb54442d18
+acos rn bfc00559fd977510 3ffb23ffb07f3ce3
+acos rn 1590510307544c44 3ff921fb54442d18
+acos rn 945b34d9d406d9e1 3ff921fb54442d18
+acos rn 0e4853905aecddc5 3ff921fb54442d18
+acos rn 21b8a1f9f58e496c 3ff921fb54442d18
+acos rn 043dcf56897cc283 3ff921fb54442d18
+acos rn 3feb9d5b16f569b2 3fe0f34e516121d2
+acos rn 97819a2da190a48b 3ff921fb54442d18
+acos rn a190e6c164f1b6cf 3ff921fb54442d18
+acos rn 17e1b8334d11d69d 3ff921fb54442d18
+acos rn ab2df77090f62f88 3ff921fb54442d18
+acos rn 0f5493081e221387 3ff921fb54442d18
+acos rn b12086081286e767 3ff921fb54442d18
+acos rn 8e74cb34c7182258 3ff921fb54442d18
+acos rn b1bfea0a0fefce38 3ff921fb54442d18
+acos rn 3fdabb341b6ee61c 3ff23d1297e37067
+acos rn 83420d6932438a43 3ff921fb54442d18
+acos rn bfef49d6efd71748 400771489ae0ad1f
+acos rn bfe97e9b08893248 4003f0e27804f761
+acos rn 3fe1494df7b679e0 3ff0008195eb1533
+acos rn 3fe74f65d578f08c 3fe826ebb4aae4ac
+acos rn 3fdfaef361cd8660 3ff0d8ae04890e22
+acos rn 3fde8fdef5e04648 3ff12ad17558af08
+acos rn 3fdbcf2d71c9407c 3ff1f0cec384fb0c
+acos rn bb810ce363a4f94e 3ff921fb54442d18
+acos rn 9931a4c52fda2007 3ff921fb54442d18
+acos rn 3fd135b1b9b60f7c 3ff4c6d541775d7a
+acos rn 85eda3c867ceceea 3ff921fb54442d18
+acos rn bfeb6fa45b4cfcae 4004cebef550dee5
+acos rn 1fadfe1a92335ea2 3ff921fb54442d18
+acos rn bfecc95f87abb0da 40058450bb8cf6f0
+acos rn 3fd6320628ccef48 3ff37756f98a6932
+acos rn bfc5c8ced8b61110 3ffbde7e1cdcebdd
+acos rn a1aba08597c355bf 3ff921fb54442d18
+acos rn 3fe1c01235074a42 3fef7315f0bcfa9e
+acos rn 800e0c456632685f 3ff921fb54442d18
+acos rn bfe32d94b796ecb2 4001b520314169c8
+acos rn bfee102e3ac565cc 400655cb3f78f443
+acos rn 07d9f5dffcb14b25 3ff921fb54442d18
+acos rn 832103f2d6ca9e1b 3ff921fb54442d18
+acos rn a42320b3224cadcf 3ff921fb54442d18
+acos rn 31b37103b4672224 3ff921fb54442d18
+acos rn bfef80fa866d7790 4007b8dcb045ba9b
+acos rn abc50b197895c130 3ff921fb54442d18
+acos rn 3fefb17ef527970c 3fc1bc146c3f39d4
+acos rn bfed3b0fbd96a44e 4005c7af828209db
+acos rn 3fde91abf13bc0cc 3ff12a4e49651887
+acos rn 0a2d38da1aa79f42 3ff921fb54442d18
+acos rn bfddfc2cdafc23fc 4000779e337922ab
+acos rn bfeb83c5353512a0 4004d88fe7d145e6
+acos rn 21ee14d828988080 3ff921fb54442d18
+acos rn 3fb2738d7b884aa0 3ff7fa80e5b58031
+acos rn 05b24be646ab6b84 3ff921fb54442d18
+acos rn bfe13cef99fefc2a 40011e0e6d946b7a
+acos rn 3fe72283b5e98934 3fe8682873bbeb62
+acos rn bfde39da1dfeae00 4000805ac29ef614
+acos rn bfe5440e076eb526 400261af5e13b62c
+acos rn 3fcaa02d407beb00 3ff5c7b14233cc9c
+acos rn 3fa2b360a1d35f40 3ff88c57c9ec3a03
+acos rn bfc69ef4c3424480 3ffbf9ac5828bff8
+acos rn 3fcea81dae987800 3ff543566c0e2d5e
+acos rn ac4e11c856a78f14 3ff921fb54442d18
+acos rn bfc379183481b2e0 3ffb938c32e98aa4
+acos rn 3fc578e3bed7eb30 3ff66f9b3e3cf12e
+acos rn 9b8df5b03ff84d65 3ff921fb54442d18
+acos rn ac437521e8330ff9 3ff921fb54442d18
+acos rn 8b5fb3f14d253128 3ff921fb54442d18
+acos rn bfda0e603bdaf954 3fffd7766a634b2e
+acos rn bfd48a06a513343c 3ffe5c2ac2e431d8
+acos rn 8e6eb434719649e6 3ff921fb54442d18
+acos rn 1c68815da7e5a6b7 3ff921fb54442d18
+acos rn 3fc117c89d9e59b0 3ff6fd5eb600f35f
+acos rn bb26fc42d001b5bf 3ff921fb54442d18
+acos rn 3faf552c54220820 3ff82729d2cf38e6
+acos rn 9ec174008ccbb5a9 3ff921fb54442d18
+acos rn 864e345804b5f3e4 3ff921fb54442d18
+acos rn 021ea7f7d063a79c 3ff921fb54442d18
+acos rn b879e750e42e113f 3ff921fb54442d18
+acos rn 89d2976d3bb6c5df 3ff921fb54442d18
+acos rn 003037da0c567b1d 3ff921fb54442d18
+acos rn bfd39282f362f4dc 3ffe1b0163959122
+acos rn bfe30b23ec6773dc 4001aa6417c43284
+acos rn bfe563829164f064 40026c3bab00b8a8
+acos rn 9aab051bef3d0ccf 3ff921fb54442d18
+acos rn 92070fe3c5595bef 3ff921fb54442d18
+acos rn 817e6d0ff4eeef87 3ff921fb54442d18
+acos rn 900c86e51cef4647 3ff921fb54442d18
+acos rn bfcc9fce9b1dc650 3ffcbdc4ed3fc6e8
+acos rn 8d843e9e02cceb54 3ff921fb54442d18
+acos rn 352e43653ad1a4df 3ff921fb54442d18
+acos rn bfe5c6427ef2b414 40028dabac78a88a
+acos rn 872e36f698849311 3ff921fb54442d18
+acos rn 0a74a6bef565e4f5 3ff921fb54442d18
+acos rn 08eba72378b38d2d 3ff921fb54442d18
+acos rn b87a5f65dec0bed5 3ff921fb54442d18
+acos rn a5c7ed3e5c11d4d4 3ff921fb54442d18
+acos rn 3fd3363671bca388 3ff4412bcc389452
+acos rn aef94170c6551514 3ff921fb54442d18
+acos rn a9a6b7237caca38d 3ff921fb54442d18
+acos rn bfc8afb61578afe8 3ffc3ced3df1fcc7
+acos rn 2b84ef6d52f57a81 3ff921fb54442d18
+acos rn 210c69290d514ac8 3ff921fb54442d18
+acos rn 8f7baa497fc32f4a 3ff921fb54442d18
+acos rn bfe2f6f856a27146 4001a41f9afd077d
+acos rn b790ccc95fc00748 3ff921fb54442d18
+acos rn 921cc5831da45a41 3ff921fb54442d18
+acos rn 08ef99aad7c9728c 3ff921fb54442d18
+acos rn b456d18c40c054d7 3ff921fb54442d18
+acos rn 3fe1f70e72a02e78 3fef30d2897a866c
+acos rn 25d60cdf96f5bf4b 3ff921fb54442d18
+acos rn 3fdbcd9854ecc378 3ff1f13f359d0983
+acos rn bfd8f825dddcb14c 3fff8b9dfa036182
+acos rn 947cae64287303ac 3ff921fb54442d18
+acos rn 3a80f29d5a17b99e 3ff921fb54442d18
+acos rn 0a4188acc5c8f486 3ff921fb54442d18
+acos rn 0e9fe0fd7367264b 3ff921fb54442d18
+acos rn bfd259d1573931c8 3ffdc927cc9e3695
+acos rn bfefa5a25531d8ee 4007f1819d93a9f9
+acos rn 3fda599f9bbe709c 3ff257e1b2434a08
+acos rn 219ed26772949170 3ff921fb54442d18
+acos rn 3fcc146509a7bbc8 3ff59810918eec7a
+acos rn b2043bc6b6bb8073 3ff921fb54442d18
+acos rn 3fe8b7bcb37a565e 3fe6053d7df94748
+acos rn 3fc8379a92eeb200 3ff61654f719f18f
+acos rn 1f9489546ede73e1 3ff921fb54442d18
+acos rn 9188303d223afab2 3ff921fb54442d18
+acos rn 241182f46a636066 3ff921fb54442d18
+acos rn 810e6304632b726f 3ff921fb54442d18
+acos rn 3fefb946fb4d5fe4 3fc0d4dc355c1bd5
+acos rn 10cb7d61fc503c8a 3ff921fb54442d18
+acos rn bfc953e957b83be0 3ffc51dae5c0aa97
+acos rn 3fd855cddf69340c 3ff2e453869701e8
+acos rn bfdb616b0a72b65c 40001a5f324d290b
+acos rn bbb69d91e239c9f4 3ff921fb54442d18
+acos rn bfb54cb7a98ab1a0 3ffa772bc7e3892e
+acos rn 3fecab4f8eefeadc 3fdd75d32ddc4da6
+acos rn bf9f42d359779d40 3ff99f0b9b1ca950
+acos rn 99d9304070aa6746 3ff921fb54442d18
+acos rn bfb0019da99658ad 3ffa223ff9bf3d06
+acos rn bfbec754e51e6ff0 3ffb0fa259b6a135
+acos rn bfd318d58895c400 3ffdfb184ef4a6a0
+acos rn bfe60c34a084cbb0 4002a5aa16d8beab
+acos rn 308fb42322ff03b7 3ff921fb54442d18
+acos rn b2d0a719d82f8ce3 3ff921fb54442d18
+acos rn bfe073a12f8bcff2 4000e2dc51db1dc6
+acos rn bfd25fde6b1dd060 3ffdcabc10de5486
+acos rn bfe36d4ee7fcb49a 4001c919dab1c59b
+acos rn 1c2011c112152b56 3ff921fb54442d18
+acos rn 3fe9c4e1a083988e 3fe44efefb4871e2
+acos rn 0532201de2bf4003 3ff921fb54442d18
+acos rn 950f971c101550eb 3ff921fb54442d18
+acos rn bfe501a4720887dc 40024b924a48afd2
+acos rn 1e3701992fc256d2 3ff921fb54442d18
+acos rn af12b53e366b7580 3ff921fb54442d18
+acos rn 1908fd31e1a9d8a3 3ff921fb54442d18
+acos rn bfb0c7964e2b1d70 3ffa2ea608003eff
+acos rn bfd36cb4cd7b6868 3ffe111515cf8468
+acos rn acc73a1288d9ffcc 3ff921fb54442d18
+acos rn 3fe56a1a9a81714a 3feace201412a3ef
+acos rn 3fda5195053ac944 3ff25a165c53cbfd
+acos rn bfbad075a1180ec0 3ffacfcc823a9201
+acos rn 3fe6ce13d327f870 3fe8e170439632c7
+acos rn 3fccce4f6f9847e8 3ff5803ab4daa6a1
+acos rn 8caa36f5ba22603f 3ff921fb54442d18
+acos rn bfe3f7c245fd65be 4001f505b8722b45
+acos rn 3ec2ec7ff25818b5 3ff921f8f6b42ecd
+acos rn 2681461628d5fab7 3ff921fb54442d18
+acos rn 2bbe71eb40f1b0cf 3ff921fb54442d18
+acos rn 30528208b11d6bea 3ff921fb54442d18
+acos rn 3c67a8351dbec33d 3ff921fb54442d18
+acos rn b1ffdf259b9fb44a 3ff921fb54442d18
+acos rn bc870b950c3db03e 3ff921fb54442d18
+acos rn 199387455fbacf0f 3ff921fb54442d18
+acos rn 992f8a503490bdf6 3ff921fb54442d18
+acos rn 1863966c5ad56609 3ff921fb54442d18
+acos rn 3fa6a60af6b3e520 3ff86cbbd889e806
+acos rn 38024b087efb4884 3ff921fb54442d18
+acos rn 3fccb4e14da8e010 3ff5837dd20ddaa8
+acos rn 3fd447fff1ccd664 3ff3f936600029e2
+acos rn bfdc9745340a34ac 40004570c185e0b1
+acos rn bfd265e1f176c438 3ffdcc4de2bfad4d
+acos rn bfe9579a5b25f014 4003e0d57176580e
+acos rn bf1fd39a92ef8000 3ff9227aa2ae7e16
+acos rn 2db5e5fabe36bfc0 3ff921fb54442d18
+acos rn 961d43c71579654f 3ff921fb54442d18
+acos rn bfd0ab99b5eccf38 3ffd59547d5d9a16
+acos rn b7882463134d9cc4 3ff921fb54442d18
+acos rn 3fc49dabafa7eee0 3ff68b6309b4b117
+acos fz 0000000000000000 3ff921fb54442d18
+acos fz 0010000000000000 3ff921fb54442d18
+acos fz 3e40000000000000 3ff921fb52442d18
+acos fz 3fefffffffffffff 3e50000000000000
+acos fz bfe1bae7c690f3a8 400143a89abb5c0e
+acos fz 3fe186853303be50 3fefb80f6856222e
+acos fz bfe729b378957618 40030a8b623a92cc
+acos fz bfe1dbc4066068e0 40014d8af60c4126
+acos fz 3fc7cbc282a25b80 3ff6240e51f5f1af
+acos fz 921dd8b059b03001 3ff921fb54442d18
+acos fz bc60bc351dcf376b 3ff921fb54442d18
+acos fz 3fda2daa3e6dbc9c 3ff263eec9f14df1
+acos fz 84335e2351ae3d0e 3ff921fb54442d18
+acos fz bfc34ada22c98988 3ffb8db32d501882
+acos fz 878342f1067cd22e 3ff921fb54442d18
+acos fz 3feca96422c696a8 3fdd7e7676d74978
+acos fz 1f3d115368f81fa7 3ff921fb54442d18
+acos fz 1a3dfa84683a4c93 3ff921fb54442d18
+acos fz bfe2bef11209c5d4 400192c97f1172f2
+acos fz bfeed369f6abf8aa 4006f5794a27fbca
+acos fz 3fdbf91d85d0f1a0 3ff1e528a992e9ae
+acos fz bfeeabd6fec3b3be 4006d1bafaf9c805
+acos fz 3fe152bf90326632 3feff5c913426977
+acos fz 3fecf2f03e41181e 3fdc2ca7c19f011d
+acos fz 90173ec2317d200f 3ff921fb54442d18
+acos fz 97f4e34b222a3907 3ff921fb54442d18
+acos fz bfd81a63f9dd4e5c 3fff4f97277fb556
+acos fz 275dfd17bb9fa014 3ff921fb54442d18
+acos fz 0482928b81043fb5 3ff921fb54442d18
+acos fz 8b9d06510c0c8488 3ff921fb54442d18
+acos fz 958def47b505274f 3ff921fb54442d18
+acos fz a3925411a365f8da 3ff921fb54442d18
+acos fz 862bc3e0a1da3449 3ff921fb54442d18
+acos fz bfd896ca85e0dba8 3fff71380c8ef521
+acos fz 3feaddf41a2865a4 3fe26058b98677e2
+acos fz 16db4ae4ba54400e 3ff921fb54442d18
+acos fz a4fa49454fa8d8c9 3ff921fb54442d18
+acos fz bfe42c5de0c4dde6 400205e8a5757ff9
+acos fz bfebc736665db19e 4004fa0c2856a609
+acos fz bfd6bc4a94527508 3ffef18a324d4cf4
+acos fz bfba0fbc952b8d70 3ffac3b05da6fb96
+acos fz 3feeee8d182256ac 3fd09527a677aaa4
+acos fz bfe75882146684be 40031b9430a5a0b5
+acos fz 9be9ed6170460418 3ff921fb54442d18
+acos fz bf5aa1473f797c00 3ff928a3a645395f
+acos fz 3fe4314ac1dafa06 3fec69f1ea31ba00
+acos fz 348d11e460cfa344 3ff921fb54442d18
+acos fz 3fe68686fa327876 3fe946cc50131491
+acos fz bfeb005804044256 400499d1729b811a
+acos fz 152fad5199ad60b1 3ff921fb54442d18
+acos fz 3fb1b38d65016c70 3ff80688974d656f
+acos fz 2881dd261692031d 3ff921fb54442d18
+acos fz bfc8c63c46121be8 3ffc3fcbdb7010db
+acos fz bf5c830b223a6c00 3ff9291c174917cb
+acos fz 3febff0aa4015398 3fe02de4819f3f70
+acos fz 3fb565652e3bd310 3ff7cb3ea70deb26
+acos fz b8ea97c04f1b4534 3ff921fb54442d18
+acos fz 87ab1f6f6965a875 3ff921fb54442d18
+acos fz 178fb190a41131fb 3ff921fb54442d18
+acos fz 0e7bf4d38082cc17 3ff921fb54442d18
+acos fz 3fd172d0fe132188 3ff4b6f5a37895d2
+acos fz 9b1dd041d675ab1d 3ff921fb54442d18
+acos fz 3fc4e3512da278c0 3ff682907887419e
+acos fz bfe3c8570f84dc9a 4001e5e5724c5f8f
+acosf rn 00000000 3fc90fdb
+acosf rn 80000000 3fc90fdb
+acosf rn 00000001 3fc90fdb
+acosf rn 80000001 3fc90fdb
+acosf rn 00800000 3fc90fdb
+acosf rn 80800000 3fc90fdb
+acosf rn 327fffff 3fc90fdb
+acosf rn b27fffff 3fc90fdb
+acosf rn 32800000 3fc90fdb
+acosf rn b2800000 3fc90fdb
+acosf rn 39800000 3fc907db
+acosf rn b9800000 3fc917db
+acosf rn 3f000000 3f860a92
+acosf rn bf000000 40060a92
+acosf rn 3f7fffff 39b504f3
+acosf rn bf7fffff 40490a32
+acosf rn 3f800000 00000000
+acosf rn bf800000 40490fdb
+acosf rn 3f20bf4a 3f6454df
+acosf rn 3f44b9d7 3f31c1da
+acosf rn 3f26e12b 3f5c59bb
+acosf rn bf1eb56d 400f53af
+acosf rn 3f1ab357 3f6c0255
+acosf rn bf190add 400d8a7d
+acosf rn bf0a6d5c 40091834
+acosf rn 3f4fa2b8 3f1ff348
+acosf rn 0dfb595e 3fc90fdb
+acosf rn 18362a1e 3fc90fdb
+acosf rn 917c8e5b 3fc90fdb
+acosf rn 36251597 3fc90fc6
+acosf rn 970d055a 3fc90fdb
+acosf rn 8897d3a3 3fc90fdb
+acosf rn 33f53106 3fc90fda
+acosf rn befd80ac 4005ae70
+acosf rn 2aa63f0a 3fc90fdb
+acosf rn 3f5b6e9f 3f0a83bd
+acosf rn 3f26751a 3f5ce81b
+acosf rn bf3103e5 4015655f
+acosf rn 8f49934b 3fc90fdb
+acosf rn b6871072 3fc90ffc
+acosf rn becfa8ca 3ffe845f
+acosf rn be683d0b 3fe658b7
+acosf rn 3f2619c9 3f5d6035
+acosf rn 3c332348 3fc7a992
+acosf rn bf6caabc 403007a3
+acosf rn beed7867 400365c4
+acosf rn 9755b733 3fc90fdb
+acosf rn bf3bdd29 401943ba
+acosf rn 8108dc0b 3fc90fdb
+acosf rn 8712df8d 3fc90fdb
+acosf rn 04e2bb7b 3fc90fdb
+acosf rn be0925e8 3fda41d2
+acosf rn 30fe7b48 3fc90fdb
+acosf rn 3f5e2493 3f05286d
+acosf rn 3f658638 3eeae969
+acosf rn beaab20d 3ff49196
+acosf rn ab49848b 3fc90fdb
+acosf rn 89e5e40c 3fc90fdb
+acosf rn be0e92e0 3fdaf116
+acosf rn 82a0f484 3fc90fdb
+acosf rn 3e1605ef 3fb63dc5
+acosf rn be99ff1b 3ff02aa1
+acosf rn 15c17b81 3fc90fdb
+acosf rn 084d5969 3fc90fdb
+acosf rn bb0cabf7 3fc95631
+acosf rn bf452ebf 401ccd24
+acosf rn be8be5d2 3fec7ca3
+acosf rn bc89c5ec 3fcb36f9
+acosf rn 3e6716d2 3fabecc0
+acosf rn 884667cc 3fc90fdb
+acosf rn be8dcb32 3fecfada
+acosf rn bf68eb4c 402dad30
+acosf rn 840a1591 3fc90fdb
+acosf rn 3dd10c1c 3fbbf943
+acosf rn b39604c2 3fc90fdb
+acosf rn bf6fbc6f 40322049
+acosf rn ba83cc98 3fc930ce
+acosf rn 3f738e5f 3ea04b4e
+acosf rn 9dd421e1 3fc90fdb
+acosf rn b3c16e8e 3fc90fdb
+acosf rn 2126ce0e 3fc90fdb
+acosf rn 3f4c5ad0 3f257a1a
+acosf rn 22d828ff 3fc90fdb
+acosf rn 3b15a9c4 3fc8c506
+acosf rn 0cedac2c 3fc90fdb
+acosf rn 8a68171e 3fc90fdb
+acosf rn 0897bd96 3fc90fdb
+acosf rn 20dad6b0 3fc90fdb
+acosf rn beaf6811 3ff5d1f2
+acosf rn bd463d40 3fcf4263
+acosf rn bd316e7c 3fce9bc0
+acosf rn 9c88217d 3fc90fdb
+acosf rn bad8d7ec 3fc94611
+acosf rn 21bce81a 3fc90fdb
+acosf rn 964e98e8 3fc90fdb
+acosf rn a7395944 3fc90fdb
+acosf rn 3e9c9d74 3fa14535
+acosf rn 3ef044c6 3f8a89b2
+acosf rn bf7eac67 40428b34
+acosf rn be558f37 3fe3f44b
+acosf rn 3f53f64c 3f1865fa
+acosf rn 9f4351a9 3fc90fdb
+acosf rn bf62f39d 402a470c
+acosf rn bf0d52b7 4009f580
+acosf rn 3e0f36e0 3fb719ec
+acosf rn 1f83cd50 3fc90fdb
+acosf rn 3e65d32d 3fac1645
+acosf rn 87345fa5 3fc90fdb
+acosf rn 3f7a8e48 3e538f92
+acosf rn bf67e21f 402d0f19
+acosf rn bf44f8bb 401cb7fc
+acosf rn 3f4232c2 3f35abec
+acosf rn 95c9d37a 3fc90fdb
+acosf rn a285af43 3fc90fdb
+acosf rn beb9b6e6 3ff892f8
+acosf rn 9d99a285 3fc90fdb
+acosf rn a4847366 3fc90fdb
+acosf rn 3f068094 3f82411b
+acosf rn bdf9b834 3fd8b556
+acosf rn bf76913f 4037a26d
+acosf rn b790ac9e 3fc9106b
+acosf rn 0a64ccaf 3fc90fdb
+acosf rn 06a14e95 3fc90fdb
+acosf rn 3f01cdf0 3f84ff3d
+acosf rn acae057c 3fc90fdb
+acosf rn 90a4fcb3 3fc90fdb
+acosf rn be080f75 3fda1eb3
+acosf rn b3cec3dc 3fc90fdb
+acosf rn 3f3313a5 3f4bcb6e
+acosf rn be3c8507 3fe0c317
+acosf rn 3cdab035 3fc5a4ff
+acosf rn 87d16d92 3fc90fdb
+acosf rn bef2a467 40042124
+acosf rn b1bdde59 3fc90fdb
+acosf rn bf381716 4017e43e
+acosf rn 3ec7b4c0 3f95c626
+acosf rn 0b4dd214 3fc90fdb
+acosf rn 21bbb8e6 3fc90fdb
+acosf rn bf000b17 40060dc6
+acosf rn bb06a6c6 3fc9532e
+acosf rn ae32118c 3fc90fdb
+acosf rn 3ea695ec 3f9ea4b3
+acosf rn bf1629a8 400ca5c4
+acosf rn 2aefa618 3fc90fdb
+acosf rn 8cf7843d 3fc90fdb
+acosf rn 3f02be89 3f84737d
+acosf rn bf0afed6 4009437a
+acosf rn 2051be32 3fc90fdb
+acosf rn bda2c96c 3fd33f32
+acosf rn b1c1821b 3fc90fdb
+acosf rn bb7aecb6 3fc98d51
+acosf rn 890222cb 3fc90fdb
+acosf rn 34698a5f 3fc90fd9
+acosf rn bf4280e4 401bc2e2
+acosf rn 31fe8398 3fc90fdb
+acosf rn a55f0418 3fc90fdb
+acosf rn 3e5e641d 3fad0a2d
+acosf rn 3f050120 3f8321f7
+acosf rn bd6fc975 3fd08f3f
+acosf rn 3f78818c 3e786127
+acosf rn 2ac6dcf6 3fc90fdb
+acosf rn 02ce35ff 3fc90fdb
+acosf rn 0e1f45d4 3fc90fdb
+acosf rn 1bf5eab9 3fc90fdb
+acosf rn a39834d0 3fc90fdb
+acosf rn bf3f9559 401aa652
+acosf rn 818d030a 3fc90fdb
+acosf rn 00fde899 3fc90fdb
+acosf rn bf218f80 40103da1
+acosf rn 85180622 3fc90fdb
+acosf rn 8f50d60b 3fc90fdb
+acosf rn 3eba2611 3f996ee9
+acosf rn bf6dd19e 4030cbde
+acosf rn 3f505aa2 3f1eb7d0
+acosf rn 12c37b79 3fc90fdb
+acosf rn bc92cc33 3fcb5b13
+acosf rn 3f28ea78 3f59a728
+acosf rn 86433fd6 3fc90fdb
+acosf rn 3f26c8bd 3f5c79f1
+acosf rn bf3ef456 401a69c2
+acosf rn b59fd752 3fc90fe5
+acosf rn 12f32edd 3fc90fdb
+acosf rn 3e5a3fdf 3fad91e2
+acosf rn bf63803b 402a935e
+acosf rn 3b77d5f2 3fc893f0
+acosf rn 3ce51f5c 3fc57b3f
+acosf rn 3f2cde49 3f545824
+acosf rn 3e02c624 3fb8aba0
+acosf rn 3e4a7688 3faf9611
+acosf rn 0e220009 3fc90fdb
+acosf rn 3e0678b0 3fb8344e
+acosf rn 01697468 3fc90fdb
+acosf rn be3540a5 3fdfd6a8
+acosf rn 3f615d57 3efd0cbe
+acosf rn 0ca3190e 3fc90fdb
+acosf rn be767662 3fe82cdb
+acosf rn bf5b7a9c 402674be
+acosf rn 3e1732e0 3fb617bd
+acosf rn 0cb77d20 3fc90fdb
+acosf rn ba2b0d15 3fc9253c
+acosf rn 034e852c 3fc90fdb
+acosf rn 3f2f49ba 3f510b4c
+acosf rn be9b4bd5 3ff081e2
+acosf rn 1bfd2144 3fc90fdb
+acosf rn 804e6354 3fc90fdb
+acosf rn be5ff68d 3fe54914
+acosf rn bf298736 4012da4a
+acosf rn 3f42873a 3f352a22
+acosf rn 85b912ab 3fc90fdb
+acosf rn 8eecf97a 3fc90fdb
+acosf rn bf0d05c7 4009de72
+acosf rn 004240d4 3fc90fdb
+acosf rn b9f399e2 3fc91f14
+acosf rn 3f1f5b2d 3f661d29
+acosf rn 3f3e8d6e 3f3b32ae
+acosf rn bf2391b1 4010e409
+acosf rn 8e61e30d 3fc90fdb
+acosf rn 3e965c6c 3fa2e8c4
+acosf rn 80b315f4 3fc90fdb
+acosf rn 3f3389c9 3f4b25e7
+acosf rn becb940e 3ffd672e
+acosf rn 9b63853a 3fc90fdb
+acosf rn 034bf8a7 3fc90fdb
+acosf rn 090e9a93 3fc90fdb
+acosf rn bc0f837a 3fca2ee3
+acosf rn 3f3fd609 3f394486
+acosf rn 3a8381e1 3fc8eefa
+acosf rn 3e99db6f 3fa1fe6e
+acosf rn 86711596 3fc90fdb
+acosf rn 3f21c540 3f630395
+acosf rn 188eca8a 3fc90fdb
+acosf rn 3e6bb0c9 3fab5586
+acosf rn 8b37ec12 3fc90fdb
+acosf rn 3e880c21 3fa6a2f6
+acosf rn 3f194ef8 3f6dc075
+acosf rn 3dd6cdb0 3fbb9caa
+acosf rn 3f576a24 3f1220a3
+acosf rn 2cc676f5 3fc90fdb
+acosf rn bf04d48b 400771d5
+acosf rn bf19f781 400dd46a
+acosf rn 03895295 3fc90fdb
+acosf rn 802f8e85 3fc90fdb
+acosf rn 2bf0d054 3fc90fdb
+acosf rn 3e506346 3faed48a
+acosf rn 0d5030a1 3fc90fdb
+acosf rn 28606de7 3fc90fdb
+acosf rn 3f3242c3 3f4cef19
+acosf rn bd8448c2 3fd155e0
+acosf rn 1da3c019 3fc90fdb
+acosf rn bf29d10c 4012f2f0
+acosf rn 27b6b5f3 3fc90fdb
+acosf rn be28da0c 3fde43e6
+acosf rn beb2ad42 3ff6b101
+acosf rn a3144063 3fc90fdb
+acosf rn 1320f8c2 3fc90fdb
+acosf rn 3e1acc57 3fb5a340
+acosf fz 00000000 3fc90fdb
+acosf fz 00800000 3fc90fdb
+acosf fz 32800000 3fc90fdb
+acosf fz 3f000000 3f860a92
+acosf fz 3f800000 00000000
+acosf fz 1e94908f 3fc90fdb
+acosf fz 8d6e2293 3fc90fdb
+acosf fz 81d79895 3fc90fdb
+acosf fz 3f5abc83 3f0bdc0a
+acosf fz 3e5bf6db 3fad59b6
+acosf fz 949b4f5c 3fc90fdb
+acosf fz 3ebe9dd9 3f983b64
+acosf fz 9f2e98b7 3fc90fdb
+acosf fz addb874d 3fc90fdb
+acosf fz 3e1731b7 3fb617e3
+acosf fz bf5b9537 402681ac
+acosf fz bebab8cd 3ff8d82f
+acosf fz 3eb735c6 3f9a388f
+acosf fz 9f45b938 3fc90fdb
+acosf fz bf35f526 40172109
+acosf fz 3f272d0b 3f5bf59c
+acosf fz becb04d8 3ffd402b
+acosf fz b3278fc0 3fc90fdb
+acosf fz 0375334e 3fc90fdb
+acosf fz bf208e59 400feaec
+acosf fz be8d66e4 3fece0c2
+acosf fz 3f431e83 3f3440ed
+acosf fz bf251625 401162b0
+acosf fz 3f527a8c 3f1b061a
+acosf fz 0d2fcb42 3fc90fdb
+acosf fz bbe7a590 3fc9f781
+acosf fz bf7b0ffe 403c78c8
+acosf fz 1e8adeaa 3fc90fdb
+acosf fz 39de0ae5 3fc901fa
+acosf fz 22357181 3fc90fdb
+acosf fz bf3ba063 40192d61
+acosf fz 9e221355 3fc90fdb
+acosf fz b94cae13 3fc91640
+acosf fz 2f015923 3fc90fdb
+acosf fz b09b7241 3fc90fdb
+acosf fz 8cb23396 3fc90fdb
+acosf fz bebf2c17 3ffa0aa4
+acosf fz a467f9d0 3fc90fdb
+acosf fz 8e427289 3fc90fdb
+acosf fz be8a9683 3fec2587
+acosf fz 0e771597 3fc90fdb
+acosf fz bf7bfafa 403db4a3
+acosf fz beb4d6e6 3ff744d3
+acosf fz 2036edcd 3fc90fdb
+acosf fz 3f453a29 3f30f8f3
+acosf fz 3ec582ca 3f965e92
+acosf fz bea4531f 3ff2e21b
+acosf fz b1b55af7 3fc90fdb
+acosf fz 8a4b1d7f 3fc90fdb
+acosf fz 9c99966d 3fc90fdb
+acosf fz 3e5b7dca 3fad6934
+acosf fz 8dd6cd07 3fc90fdb
+acosf fz bf163685 400ca9bc
+acosf fz 3d26aa2d 3fc3da2b
+acosf fz bf78ad45 4039b78d
+acosf fz b75b6c49 3fc91048
+acosf fz 3f199b86 3f6d60d1
+acosf fz be87c4a5 3feb6a36
+acosf fz bd896d10 3fd1a853

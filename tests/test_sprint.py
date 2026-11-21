@@ -11,11 +11,13 @@ module's row is on the Controls tab and lays the controls out as it changes, the
 its pad_ line and lays them out again as it resets.
 sprint_step is compiled alone: A only while steered and the key or the gamepad input held (let go, the plain run again),
 hos_sprint_press_mask A's bit while it is Sprint's A (not the player's own), the
-player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too). nx2/oot_patches.py patch_sprint_press runs on lifted text: the mask goes
+player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too). nx2/oot_patches.py patch_sprint_press runs on synthetic matcher input: the mask goes
 between the pair that makes "pressed" and its store, in the two controllers' updates only, once.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
+
+
+def compiler_command(variable, *fallbacks):
+    configured = os.environ.get(variable)
+    if configured:
+        if os.path.isfile(configured) or shutil.which(configured):
+            return [configured]
+        return [part.strip('"') for part in shlex.split(configured, posix=sys.platform != "win32")]
+    return [next((path for name in fallbacks if (path := shutil.which(name))), None)]
+
 
 MAIN = r"""
 void sprint_layout(int on);   /* (the Sprint module's apply_sprint_layout, layout.cpp) */
@@ -38,8 +50,7 @@ static int fails;
 #define S HOS_KEY_SPRINT
 int main(int argc, char **argv) {
     (void)argc;
-    ini_dir = argv[1];
-    const char *which = argv[2];
+    const char *which = argv[1];
     binds_load();
     if (!strcmp(which, "new")) {
         /* the defaults are those from before Sprint: it has nothing */
@@ -95,9 +106,7 @@ int main(int argc, char **argv) {
             hos_bind(HOS_BIND_KEY, S, 0, VK_SHIFT);
             hos_bind(HOS_BIND_PAD, S, 0, HOS_PAD_LSTICK);
         }
-        char path[1024];
-        snprintf(path, sizeof path, "%s/longshot_options.ini", ini_dir);
-        FILE *out = fopen(path, "w");
+        FILE *out = fopen("longshot_options.ini", "w");
         CHECK(out != NULL);
         if (!out) return 1;
         fprintf(out, "sprint_auto_bind=%d\nkey_b=%d,0\nkey_sprint=%d,0\npad_ls=%d,%d\npad_sprint=%d\n",
@@ -223,9 +232,9 @@ class SprintTests(unittest.TestCase):
                       "Sprint is not the control after the HUD shortcut")
 
     def test_bindings(self):
-        cc = shutil.which("gcc") or shutil.which("clang")
-        cxx = shutil.which("g++") or shutil.which("clang++")
-        if not cc or not cxx:
+        cc = compiler_command("CC", "gcc", "clang")
+        cxx = compiler_command("CXX", "g++", "clang++")
+        if not cc or not cxx or not cc[0] or not cxx[0]:
             self.skipTest("no C and C++ compiler")
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         code = test_bound_keys.between(hid, "static const char *const bind_names[HOS_KEY_N]", "\nvoid hos_bind(")
@@ -235,14 +244,18 @@ class SprintTests(unittest.TestCase):
         include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu")]
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-") as tmp:
             tmp = Path(tmp)
-            (tmp / "t.c").write_text(test_bound_keys.PRELUDE + code + MAIN, encoding="utf-8")
+            prelude = test_bound_keys.PRELUDE
+            start = prelude.index("static const char *hos_options_file(void)")
+            end = prelude.index("static int held[256];", start)
+            prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' + prelude[end:]
+            (tmp / "t.c").write_text(prelude + code + MAIN, encoding="utf-8")
             (tmp / "layout.cpp").write_text(LAYOUT % layout, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
-            for command in ([cc, "-std=gnu11", "-Wall", "-Wno-unused-function", *include, "-c", str(tmp / "t.c"),
+            for command in ([*cc, "-std=gnu11", "-Wall", "-Wno-unused-function", *include, "-c", str(tmp / "t.c"),
                              "-o", str(tmp / "t.o")],
-                            [cxx, "-std=c++17", "-Wall", "-Wextra", *include, "-c", str(tmp / "layout.cpp"),
+                            [*cxx, "-std=c++17", "-Wall", "-Wextra", *include, "-c", str(tmp / "layout.cpp"),
                              "-o", str(tmp / "layout.o")],
-                            [cxx, str(tmp / "t.o"), str(tmp / "layout.o"), "-o", str(binary)]):
+                            [*cxx, str(tmp / "t.o"), str(tmp / "layout.o"), "-o", str(binary)]):
                 build = subprocess.run(command, text=True, capture_output=True)
                 self.assertEqual(build.returncode, 0, build.stderr)
             for name, ini in CASES.items():
@@ -251,7 +264,7 @@ class SprintTests(unittest.TestCase):
                     folder.mkdir()
                     if ini is not None:
                         (folder / "longshot_options.ini").write_text(ini, encoding="utf-8")
-                    run = subprocess.run([str(binary), str(folder), name], text=True, capture_output=True, timeout=30)
+                    run = subprocess.run([str(binary), name], cwd=folder, text=True, capture_output=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             for case in ("auto", "user"):
                 with self.subTest(restart=case):
@@ -259,7 +272,7 @@ class SprintTests(unittest.TestCase):
                     folder.mkdir()
                     (folder / "longshot_options.ini").write_text(CASES["ls-two"], encoding="utf-8")
                     for action in ("save", "restore"):
-                        run = subprocess.run([str(binary), str(folder), f"{action}-{case}"],
+                        run = subprocess.run([str(binary), f"{action}-{case}"], cwd=folder,
                                              text=True, capture_output=True, timeout=30)
                         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -297,12 +310,18 @@ int main(void) {
     step(SPRINT_KEY, 1, 0, 1320);        CHECK(!RUNS);
     step(SPRINT_KEY, 1, 0, 1360);        CHECK(RUNS && MASK == 0);
     step(SPRINT_KEY, 1, 0, 1420);        CHECK(RUNS && MASK == 1);
+
     step(0, 1, 0, 1450);             CHECK(!RUNS && !MASK);   /* let go: walks */
     /* their A down before Sprint starts: theirs, no gap */
     step_a(0, 1, 0, 1460, 1);        CHECK(RUNS && !MASK);    /* (the player's own A: not Sprint's) */
     step_a(SPRINT_KEY, 1, 0, 1470, 1);   CHECK(RUNS && MASK == 0);
     step(0, 1, 0, 1480);
     step(SPRINT_KEY, 1, 1, 1500);    CHECK(!RUNS && !MASK);   /* not with the menu open */
+    /* Releasing Sprint and tapping A in the same sample still creates the gap and delivers the tap. */
+    step(SPRINT_PAD, 1, 0, 1510);         CHECK(RUNS && MASK == 1);
+    step_a(0, 1, 0, 1520, 1);           CHECK(!RUNS && !MASK);
+    step(0, 1, 0, 1530);                 CHECK(!RUNS && !MASK);
+    step(0, 1, 0, 1571);                 CHECK(RUNS && !MASK);
     step(0, 1, 0, 1600);
     /* a tap remains owed when Sprint is released or movement stops during the gap */
     step(SPRINT_KEY, 1, 0, 1650);
@@ -329,6 +348,15 @@ int main(void) {
     step(SPRINT_PAD, 0, 0, 2600);    CHECK(!RUNS && !MASK);    /* held standing: nothing */
     step(SPRINT_PAD, 1, 0, 2700);    CHECK(RUNS && MASK == 1);   /* still held, moving again: runs, no new press needed */
     step(0, 0, 0, 2800);             CHECK(!RUNS && !MASK);    /* stopped and let go: off */
+    /* A second tap during the first tap's owed interval needs its own gap. */
+    step(SPRINT_KEY, 1, 0, 2900);        CHECK(RUNS && MASK == 1);
+    step_a(SPRINT_KEY, 1, 0, 2910, 1);  CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 2920);      CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 2961);      CHECK(RUNS && !MASK);
+    step_a(SPRINT_KEY, 1, 0, 2970, 1); CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 2980);      CHECK(!RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 3021);      CHECK(RUNS && !MASK);
+    step(SPRINT_KEY, 1, 0, 3072);      CHECK(RUNS && MASK == 1);
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -337,8 +365,8 @@ int main(void) {
 
 class SprintStepTests(unittest.TestCase):
     def test_step(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
+        compiler = compiler_command("CC", "gcc", "clang")
+        if not compiler or not compiler[0]:
             self.skipTest("no C compiler")
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         gap = re.search(r"^#define SPRINT_ROLL_GAP_MS [^\n]*", hid, re.M).group(0)
@@ -349,51 +377,39 @@ class SprintStepTests(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "t.c").write_text(head + code + "\nstatic int fails;" + body, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Werror", str(tmp / "t.c"), "-o", str(binary)],
+            build = subprocess.run([*compiler, "-std=gnu11", "-Wall", "-Werror", str(tmp / "t.c"), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
-# (the controllers' update as the lifter writes it, cut down: the pair that makes "pressed" and "released", then the store)
-LIFTED = '''#include "a64.h"
-void f_8038a220(Ctx *__restrict A64_NOESC c) {
-    c->x[8]=recomp_load32(c,c->x[19] + 276);
-    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[28])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }
-    { uint64_t _r = (c->x[28] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }
-    { uint64_t _b=c->x[19]; int64_t _o=8; recomp_stp32(c,(_b+_o),c->x[9],c->x[8]); }
-}
-void f_834a3680(Ctx *__restrict A64_NOESC c) {
-    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[21])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }
-    { uint64_t _r = (c->x[21] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }
-    { uint64_t _b=c->x[19]; int64_t _o=8; recomp_stp32(c,(_b+_o),c->x[9],c->x[8]); }
-}
-void f_80000000(Ctx *__restrict A64_NOESC c) {
-    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[28])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }
-    { uint64_t _r = (c->x[28] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }
-}
-'''
-
-
 class SprintPressPatchTests(unittest.TestCase):
-    """nx2/oot_patches.py patch_sprint_press on lifted text: the mask after the pair in the two functions, nowhere else"""
+    """Exercise the matcher with independently authored synthetic functions."""
 
     def setUp(self):
         sys.path.insert(0, str(ROOT / "nx2"))
         import oot_patches
         self.p = oot_patches
+        pair = lambda reg: (
+            '    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[%d])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }\n'
+            '    { uint64_t _r = (c->x[%d] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }\n' % (reg, reg))
+        self.heads = ('void f_8038a220(Ctx *__restrict A64_NOESC c) {',
+                      'void f_834a3680(Ctx *__restrict A64_NOESC c) {')
+        self.sample = ('#include "a64.h"\n' + self.heads[0] + '\n    synthetic_before();\n' + pair(28) +
+                       '    synthetic_store();\n}\n' + self.heads[1] + '\n' + pair(21) +
+                       '    synthetic_store();\n}\nvoid f_80000000(Ctx *c) {\n' + pair(28) + '}\n')
 
     def test_patch(self):
-        out, n = self.p.patch_sprint_press(LIFTED)
+        out, n = self.p.patch_sprint_press(self.sample)
         self.assertEqual(n, 2)
         self.assertEqual(out.count(self.p.SPRINT_MASK), 2, "the mask is not in both controllers' update")
         self.assertEqual(out.count(self.p.SPRINT_DECL), 1)
-        for head in self.p.SPRINT_HEADS:
+        for head in self.heads:
             body = out[out.index(head):]
             body = body[:body.index("\n}\n")]
             self.assertLess(body.index("c->x[9] = _r; }"), body.index(self.p.SPRINT_MASK), "the mask before pressed is made")
-            self.assertLess(body.index(self.p.SPRINT_MASK), body.index("recomp_stp32"), "the mask after the store")
+            self.assertLess(body.index(self.p.SPRINT_MASK), body.index("synthetic_store"), "the mask after the store")
         other = out[out.index("void f_80000000"):]
         self.assertNotIn("hos_sprint_press_mask", other, "a function that is not the controllers' update was patched")
         again, n2 = self.p.patch_sprint_press(out)
@@ -401,17 +417,16 @@ class SprintPressPatchTests(unittest.TestCase):
 
     def test_drifted(self):
         """an anchor that is not there leaves the code as it was, and the count says so (report() warns)"""
-        drifted = LIFTED.replace("c->x[28]", "c->x[27]")
+        drifted = self.sample.replace("c->x[28]", "c->x[27]")
         out, n = self.p.patch_sprint_press(drifted)
         self.assertEqual(n, 1)
-        self.assertNotIn("f_8038a220(Ctx *__restrict A64_NOESC c) {\n    c->x[8]=recomp_load32(c,c->x[19] + 276);\n" +
-                         self.p.SPRINT_MASK, out)
+        self.assertNotIn(self.p.SPRINT_MASK, out[out.index(self.heads[0]):out.index(self.heads[1])])
         self.assertEqual(self.p.patch_sprint_press("#include \"a64.h\"\n"), ("#include \"a64.h\"\n", 0))
 
     def test_body_ends_at_its_brace(self):
         """f_8038a220 without its pair, followed by a function that is not a `void f_` with one: that pair is not
         counted as f_8038a220's (the body ends at its own closing brace), and is left alone"""
-        lines = LIFTED.split("\n")
+        lines = self.sample.split("\n")
         start = lines.index("void f_8038a220(Ctx *__restrict A64_NOESC c) {")
         pair, store = lines[start + 2:start + 4], lines[start + 4]
         helper = ["static void helper(Ctx *__restrict A64_NOESC c) {"] + pair + [store, "}"]

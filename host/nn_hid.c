@@ -983,12 +983,11 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }
-    if (!want) running = 0;
-    else if (!running) running = 1;
-    else if (own_down) {   /* (theirs going down while Sprint holds A: a gap, then A again as their press) */
+    if (running && own_down) {   /* (theirs going down while Sprint held A, even if Sprint is released now) */
         gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
         pending = 1;
     }
+    running = 0;
     if (pending && now < gap_until) {
         *buttons &= ~(1ULL << B_A);
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
@@ -1004,6 +1003,7 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
     }
     __atomic_store_n(&hos_sprint_press_mask, own || now < owed_until ? 0u : 1u, __ATOMIC_RELAXED);
     *buttons |= 1ULL << B_A;
+    running = !own;   /* A was supplied here, even while a previous tap is owed */
 }
 
 uint64_t hos_flight_input(void) {

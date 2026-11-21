@@ -7,10 +7,6 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>   // (VirtualProtect: test_patch calls the IsSupported code the image holds)
-#endif
-
 #include "fsr4_models.h"
 
 using namespace mkwvk::fsr4_models;
@@ -30,18 +26,6 @@ constexpr uint32_t kWriteFlags = 0xC0000040;   // INITIALIZED_DATA | READ | WRIT
 
 struct Image {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(kSize);
-#ifdef _WIN32
-    // (test_patch calls the providers' IsSupported, which the image holds as code: Windows does not execute heap pages by
-    // default, so the image's pages are made executable here)
-    Image() {
-        DWORD old = 0;
-        if (!VirtualProtect(bytes.data(), bytes.size(), PAGE_EXECUTE_READWRITE, &old)) {
-            std::fprintf(stderr, "FAIL: the synthetic image's pages are not executable\n");
-            std::abort();
-        }
-    }
-#endif
-
     uintptr_t base() const { return reinterpret_cast<uintptr_t>(bytes.data()); }
     uint64_t va(uint32_t rva) const { return base() + rva; }
     void u16(uint32_t at, uint16_t v) { std::memcpy(bytes.data() + at, &v, 2); }
@@ -305,32 +289,18 @@ void test_not_pe() {
 bool yes(void*, void*) { return true; }
 bool no(void*, void*) { return false; }
 
-#ifdef _WIN32
 void test_patch() {
-    std::printf("case: provider vtable patch (Windows)\n");
+    std::printf("case: unverified provider layout\n");
+    check(scan_loaded_modules().empty(), "live discovery is disabled without a verified ABI");
     const Built b = build(Fixture{});
     const ScanResult r = scan_image(b.image.bytes.data(), b.image.bytes.size());
     check(r.providers.size() == 4 && r.shape_ok && r.lite_present, "patch fixture scans");
-    check(install(b.image.base(), r), "install patches the provider vtables");
-    check(hook_installed(), "hook_installed");
-    check(has_model(MODEL_LITE), "has_model(Lite)");
-    using IsSupported = bool (*)(void*, void*);
-    const auto answer = [&](int i) {
-        return reinterpret_cast<IsSupported>(r.providers[i].vtable[2])(r.providers[i].instance, (void*)1);
-    };
-    set_model(SELECT_AUTO);
-    check(!answer(0) && !answer(1) && answer(2) && !answer(3), "Auto delegates to AMD (Navi 2 yes)");
-    check(native_model() == MODEL_INT8_NAVI2, "Auto records the native model");
-    set_model(SELECT_LITE);
-    check(!answer(0) && !answer(1) && !answer(2) && answer(3), "Lite answers only for the Lite provider");
-    set_model(SELECT_AUTO);
-    check(!answer(0) && !answer(1) && answer(2) && !answer(3), "Auto again after Lite");
-    check(install(b.image.base(), r), "install twice is a no-op");
-    const ScanResult again = scan_image(b.image.bytes.data(), b.image.bytes.size());
-    check(install(b.image.base(), again), "a second scan of the same module is a no-op");
-    check(answer(2) && !answer(3), "the hook still delegates after the second scan");
+    check(!install(b.image.base(), r), "shared shape alone is not a verified ABI");
+    check(!hook_installed() && !has_model(MODEL_LITE), "unverified layout leaves Lite unavailable");
+    for (int i = 0; i < b.count; i++)
+        check((uintptr_t)r.providers[i].vtable[2] == b.image.va(kText + 0x200 + (uint32_t)i * 0x10),
+              "rejected layout leaves every slot unchanged");
 }
-#endif
 
 void test_selection() {
     std::printf("case: selection and env\n");
@@ -368,13 +338,28 @@ void test_native_model() {
     p.instance = (void*)1;
     r.providers.push_back(p);
     bool supported[MODEL_COUNT] = {};
-    check(native_model(r, nullptr, supported) == MODEL_INT8, "the first provider that says yes is the native model");
-    check(supported[MODEL_INT8] && !supported[MODEL_FP8] && !supported[MODEL_INT8_NAVI2], "each provider's answer is kept");
+    check(native_model(r, nullptr, supported) == MODEL_UNKNOWN, "unverified instances are not called");
+    check(!supported[MODEL_INT8] && !supported[MODEL_FP8] && !supported[MODEL_INT8_NAVI2], "no private answers are inferred");
     p.model = MODEL_LITE;
     p.is_supported = yes;
     p.instance = nullptr;
     r.providers.push_back(p);
-    check(native_model(r, nullptr) == MODEL_INT8, "a provider without an instance is not asked");
+    check(native_model(r, nullptr) == MODEL_UNKNOWN, "unverified providers are not asked");
+}
+
+void test_failed_create() {
+    void* handle = nullptr;
+    int creates = 0, destroys = 0;
+    const auto create = [&](void** out) {
+        *out = (void*)1;
+        return creates++ == 0 ? 1 : 0;
+    };
+    const auto destroy = [&](void** out) { destroys++; *out = nullptr; };
+    check(create_attempt(handle, 0, create, destroy) == 1 && !handle && destroys == 1,
+          "failed creation destroys its returned handle");
+    check(create_attempt(handle, 0, create, destroy) == 0 && handle && destroys == 1,
+          "retry retains the successful handle");
+    destroy(&handle);
 }
 
 }  // namespace
@@ -386,11 +371,10 @@ int main() {
     test_bad_shape();
     test_unknown();
     test_not_pe();
-#ifdef _WIN32
     test_patch();
-#endif
     test_selection();
     test_native_model();
+    test_failed_create();
     check(std::strcmp(model_name(MODEL_LITE), "INT8 Lite") == 0, "model_name(Lite)");
     check(std::strcmp(model_class_name(MODEL_FP8), ".?AVffxProvider_FSR4@@") == 0, "model_class_name(FP8)");
     std::printf("fsr4_models_test: %d failure(s)\n", failures);

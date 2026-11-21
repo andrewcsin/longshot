@@ -169,7 +169,7 @@ const char* hn_fsr4_model(int v, int variant) {
     static const char* const t[] = {
         "AMD's own choice for this GPU: FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Halo, the Navi 2 INT8 model on RX 6000, "
         "Lite on Strix Point and Van Gogh.",
-        "AMD's smaller FSR 4 network: less GPU time and memory with better quality than FSR 3. On a GPU AMD already runs Lite "
+        "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite "
         "on, this setting does nothing.",
     };
     static const char* const unused = "Used by AMD FSR 4: choose it in the Upscaler row.";

@@ -10,6 +10,18 @@
 namespace mkwvk {
 namespace fsr4_models {
 
+/// Dispose of a handle returned by an unsuccessful creation before another attempt.
+template <typename Handle, typename Result, typename Create, typename Destroy>
+Result create_attempt(Handle& handle, Result ok, Create create, Destroy destroy) {
+    handle = nullptr;
+    const Result result = create(&handle);
+    if (result != ok && handle) {
+        destroy(&handle);
+        handle = nullptr;
+    }
+    return result;
+}
+
 enum Model : int {
     MODEL_FP8 = 0,
     MODEL_INT8,
@@ -55,14 +67,13 @@ struct ModuleScan {
     ScanResult result;
 };
 
-/// Every module loaded in this process (Windows; empty elsewhere).
+/// Live module scanning is disabled until the loader's provider and its private ABI can be verified.
 std::vector<ModuleScan> scan_loaded_modules();
 
 /// -1: unset or not one of auto|lite/0|1; SELECT_AUTO/SELECT_LITE otherwise
 int parse_model_env(const char* value);
 
-/// Installs the delegating IsSupported hook on the providers in `result` (Windows). `module_base` identifies the
-/// module so a second call is a no-op. false: nothing was patched (shape not understood, no Lite, or no capacity).
+/// Refuses to install without a verified private ABI; no slots are patched.
 bool install(uintptr_t module_base, const ScanResult& result);
 
 /// Whether at least one provider vtable has the hook.
@@ -79,9 +90,7 @@ Selection selected_model();
 Model native_model();
 void record_native_model(Model model);
 
-/// The first provider whose own IsSupported says yes for device, in registry order; MODEL_UNKNOWN if none or no
-/// provider instance was found. supported (when given) receives each provider's answer. This asks the providers; it
-/// does not record the answer (record_native_model does).
+/// Returns MODEL_UNKNOWN without calling inferred provider instances. Clears supported when given.
 Model native_model(const ScanResult& result, void* device, bool* supported = nullptr);
 
 }  // namespace fsr4_models

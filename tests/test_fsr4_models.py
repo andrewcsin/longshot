@@ -1,10 +1,8 @@
-"""The FSR 4 model scanner and the hook that selects a model (gpu/vk/fsr4_models.h/.cpp) on synthetic PE images: the
+"""The FSR 4 model scanner (gpu/vk/fsr4_models.h/.cpp) on synthetic PE images: the
 four provider classes, their Complete Object Locators, vtables and static registry, laid out as AMD's 4.1.2 Vulkan DLL
 has them. Checks the four providers and their order, the registry instances, the 4.1.2 shape (entries 0, 1, 3..7
 shared, entry 2 distinct), a missing Lite, a single provider, a shifted shared entry, an unknown provider, a non-PE
-image and the native model helper; on Windows it also exercises install and the Auto/Lite answers. Also checks that
-fsr4_models.cpp carries the hook and that vk_fsr4.cpp runs the scan, the install and the native model. No AMD DLL, no
-GPU, no game.
+image, the fail-closed install and the selection helpers. No AMD DLL, GPU or game.
 
 python -I -B tests/test_fsr4_models.py [--cxx g++]
 """
@@ -30,6 +28,8 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         exe = Path(td) / ("fsr4_models_test.exe" if os.name == "nt" else "fsr4_models_test")
         cmd = [args.cxx, "-std=c++20", "-O2", "-I", str(VK), str(VK / "fsr4_models.cpp"), str(HARNESS), "-o", str(exe)]
+        if os.name == "nt":
+            cmd.append("-static")
         built = subprocess.run(cmd, capture_output=True, text=True)
         if built.returncode != 0:
             print(built.stdout, end="")
@@ -43,17 +43,6 @@ def main():
             print("FAIL: the scanner test failed")
             return 1
 
-    # The hook in fsr4_models.cpp, and vk_fsr4.cpp's scan, install and native model.
-    source = (VK / "fsr4_models.cpp").read_text(encoding="utf-8")
-    for needed in ("is_supported_hook", "VirtualProtect", "g_hooked", "bool install("):
-        if needed not in source:
-            print(f"FAIL: fsr4_models.cpp lacks {needed}")
-            return 1
-    vk = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
-    for call in ("fsr4_models::scan_loaded_modules", "fsr4_models::install", "fsr4_models::native_model"):
-        if call not in vk:
-            print(f"FAIL: vk_fsr4.cpp does not run {call}")
-            return 1
     print("OK")
     return 0
 

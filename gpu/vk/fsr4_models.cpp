@@ -7,18 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <tlhelp32.h>
-#endif
 
 namespace mkwvk {
 namespace fsr4_models {
@@ -208,7 +200,8 @@ std::vector<Provider> find_providers(const Image& im, const std::vector<TypeDesc
                 if (read_u64(s.begin + i) != col_va) continue;
                 const uintptr_t vtable = s.begin + i + 8;
                 const Section* vt_section = im.section_at(vtable);
-                if (!vt_section || vt_section->code || !im.in_image(vtable, kVtableEntries * 8)) continue;
+                if (!vt_section || vt_section->code || vtable - vt_section->begin > vt_section->size ||
+                    kVtableEntries * 8 > vt_section->size - (vtable - vt_section->begin)) continue;
                 uint64_t entries[kVtableEntries] = {};
                 bool ok = true;
                 for (size_t e = 0; e < kVtableEntries; e++) {
@@ -322,33 +315,6 @@ std::atomic<int> g_hooked_count{0};
 std::atomic<int> g_model{SELECT_AUTO};
 std::atomic<int> g_native_model{MODEL_UNKNOWN};
 
-#ifdef _WIN32
-std::mutex g_install_mu;
-std::vector<uintptr_t> g_hooked_modules;
-
-HookedProvider* find_hooked(void** vtable) {
-    const int n = g_hooked_count.load(std::memory_order_acquire);
-    for (int i = 0; i < n; i++)
-        if (g_hooked[i].vtable == vtable) return &g_hooked[i];
-    return nullptr;
-}
-
-/// The provider's own answer in Auto; true only for Lite when Lite is selected. The original is AMD's IsSupported.
-bool is_supported_hook(void* self, void* device) {
-    if (!self || !device) return false;
-    void** vtable = *reinterpret_cast<void***>(self);
-    HookedProvider* p = find_hooked(vtable);
-    if (!p || !p->original) return false;
-    if (g_model.load(std::memory_order_relaxed) == SELECT_LITE) return p->model == MODEL_LITE;
-    const bool yes = p->original(self, device);
-    if (yes) {
-        int expected = MODEL_UNKNOWN;
-        g_native_model.compare_exchange_strong(expected, (int)p->model, std::memory_order_relaxed);
-    }
-    return yes;
-}
-#endif
-
 }  // namespace
 
 const char* model_name(Model model) {
@@ -442,45 +408,17 @@ ScanResult scan_image(const void* image_base, size_t image_size) {
 
 std::vector<ModuleScan> scan_loaded_modules() {
     std::vector<ModuleScan> out;
-#ifdef _WIN32
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
-    if (snap == INVALID_HANDLE_VALUE) return out;
-    // (mingw-w64 names these MODULEENTRY32/Module32First, not the SDK's A-suffixed ones; GetModuleFileNameA gives the
-    // name whether UNICODE is defined or not)
-    MODULEENTRY32 me{};
-    me.dwSize = sizeof me;
-    if (Module32First(snap, &me)) {
-        do {
-            ModuleScan m;
-            char path[MAX_PATH] = {};
-            if (GetModuleFileNameA(me.hModule, path, MAX_PATH)) m.name = path;
-            else m.name = "?";
-            m.base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
-            m.size = me.modBaseSize;
-            m.result = scan_image(me.modBaseAddr, me.modBaseSize);
-            out.push_back(std::move(m));
-        } while (Module32Next(snap, &me));
-    }
-    CloseHandle(snap);
-#endif
+    // A module snapshot neither pins its images nor identifies the loader's provider. Until that
+    // relationship and the private ABI are verified, do not inspect live modules.
     return out;
 }
 
 Model native_model(const ScanResult& result, void* device, bool* supported) {
+    (void)result;
+    (void)device;
     if (supported)
         for (int i = 0; i < MODEL_COUNT; i++) supported[i] = false;
-    Model native = MODEL_UNKNOWN;
-    bool found = false;
-    for (const Provider& p : result.providers) {
-        if (!p.is_supported || !p.instance) continue;
-        const bool yes = p.is_supported(p.instance, device);
-        if (supported && p.model >= 0 && p.model < MODEL_COUNT) supported[p.model] = yes;
-        if (yes && !found) {
-            native = p.model;
-            found = true;
-        }
-    }
-    return native;
+    return MODEL_UNKNOWN;
 }
 
 int parse_model_env(const char* value) {
@@ -490,65 +428,12 @@ int parse_model_env(const char* value) {
     return -1;
 }
 
-/// Patches only each provider's IsSupported entry (vtable[2]), after the 4.1.2 shape check, and only in this process's
-/// copy: a module whose layout is not understood, or whose vtable changed under the scan, is left alone (Auto).
+/// Decline to patch an unverified private ABI.
 bool install(uintptr_t module_base, const ScanResult& result) {
-#ifdef _WIN32
-    std::lock_guard<std::mutex> lk(g_install_mu);
-    for (uintptr_t base : g_hooked_modules)
-        if (base == module_base) return true;   // (a second scan sees our hook in vtable[2]: nothing to do)
-    if (!result.shape_ok || !result.lite_present || result.providers.size() < 2) return false;
-    const int start = g_hooked_count.load(std::memory_order_relaxed);
-    if (start + (int)result.providers.size() > (int)kMaxHooked) return false;
-
-    struct Patch {
-        void** slot = nullptr;
-        void* original = nullptr;
-        DWORD old = 0;
-    };
-    std::vector<Patch> patched;
-    const auto rollback = [&] {
-        for (auto it = patched.rbegin(); it != patched.rend(); ++it) {
-            DWORD back = 0;
-            VirtualProtect(it->slot, sizeof(void*), PAGE_READWRITE, &back);
-            *it->slot = it->original;
-            VirtualProtect(it->slot, sizeof(void*), it->old, &back);
-        }
-    };
-    int added = 0;
-    for (const Provider& p : result.providers) {
-        if (!p.vtable || !p.is_supported) {
-            rollback();
-            return false;
-        }
-        if (p.vtable[2] == (void*)&is_supported_hook) continue;   // (already hooked)
-        if (p.vtable[2] != (void*)p.is_supported) {               // (someone else changed it: fail closed)
-            rollback();
-            return false;
-        }
-        DWORD old = 0;
-        if (!VirtualProtect(&p.vtable[2], sizeof(void*), PAGE_READWRITE, &old)) {
-            rollback();
-            return false;
-        }
-        HookedProvider& h = g_hooked[start + added];
-        h.vtable = p.vtable;
-        h.original = p.is_supported;
-        h.model = p.model;
-        p.vtable[2] = (void*)&is_supported_hook;
-        DWORD back = 0;
-        VirtualProtect(&p.vtable[2], sizeof(void*), old, &back);
-        patched.push_back({&p.vtable[2], (void*)p.is_supported, old});
-        added++;
-    }
-    if (added) g_hooked_count.store(start + added, std::memory_order_release);
-    g_hooked_modules.push_back(module_base);
-    return true;
-#else
     (void)module_base;
     (void)result;
+    // The shared vtable shape is not a fingerprint of the private ABI.
     return false;
-#endif
 }
 
 bool hook_installed() {

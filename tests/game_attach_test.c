@@ -178,6 +178,10 @@ static void attach_cases(void) {
     CHECK(game_attach_why_not(bare.actor, why_buf, sizeof why_buf) && strstr(why_buf, "no ModelBind component"));
     w64(rock.components + GAME_MODELBIND_AT, rock.components + 0x100);   /* (another class there) */
     CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "not a ModelBind"));
+    /* (a subclass of the ModelBind, 0x84b6f1d8: its own set-up and calc at +0x68/+0xf8, read nowhere, so not taken) */
+    w64(rock.components + 0x100, 0x84b6f1d8ULL);
+    CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "(class 0x84b6f1d8)") &&
+          !game_attach_free(rock.actor));
     w64(rock.components + GAME_MODELBIND_AT, rock.mb);
     w32(rock.mb + GAME_MODELBIND_ID_AT, 9);
     CHECK(game_attach_why_not(rock.actor, why_buf, sizeof why_buf) && strstr(why_buf, "bound already"));

@@ -55,6 +55,8 @@ def test_route():
     check("a renderer file and a host file build the game (both modules)", r(["gpu/vk/vk_draw.cpp", "host/nvn_native.c"]) == "game")
     check("gpu/render (the op stream host/ includes) builds the game", r(["gpu/render/x.h"]) == "game")
     check("a build script builds the game", r(["nx2/build.py"]) == "game")
+    check("a renderer kernel builds the renderer alone", r(["gpu/vk/asm/k.S"]) == "renderer")
+    check("a game kernel and a kernel of both modules build the game", r(["host/asm/k.S"]) == r(["gpu/asm/k.S"]) == "game")
     check("docs and tests build nothing", r(["docs/dev/setup.md", "tests/test_a.py", "README.md"]) is None)
     check("a renderer shader and its generated header build the renderer alone (only the renderer is kept)",
           r(["gpu/vk/shaders/fg_copy.comp", "gpu/vk/shaders/fg_copy_comp_spv.h"]) == "renderer")
@@ -248,6 +250,8 @@ def test_renderer_untouched():
     check("the renderer's own copy of the POSIX layer", not ru(["host/posix/win32_posix.c"]))
     check("the renderer's counters' writer", not ru(["host/pgo_rt.c"]))
     check("a renderer file", not ru(["host/hos_thread.c", "gpu/vk/vk_draw.cpp"]))
+    check("a game kernel (host/asm: the game's alone)", ru(["host/asm/kernel.S", "host/hos_thread.c"]))
+    check("a header beside a game kernel may reach the renderer", not ru(["host/asm/kernel.h"]))
     check("a renderer kernel", not ru(["gpu/vk/asm/kernel.S"]))
     check("a kernel of both modules", not ru(["gpu/asm/kernel.S"]))
     check("the op stream", not ru(["gpu/render/x.h"]))

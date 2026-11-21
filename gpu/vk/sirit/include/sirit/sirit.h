@@ -1300,6 +1300,9 @@ public:
     // the resulting value is undefined.
     Id OpGroupNonUniformBallotFindLSB(Id result_type, Id scope, Id value);
 
+    // True for one active invocation in the subgroup.
+    Id OpGroupNonUniformElect(Id result_type, Id scope);
+
     // Result is the Value of the invocation identified by the id Id to all active invocations in
     // the group.
     Id OpGroupNonUniformBroadcast(Id result_type, Id scope, Id value, Id id);
@@ -1307,13 +1310,6 @@ public:
     // Result is the Value of the invocation from the active invocation with the lowest id
     // in the group to all active invocations in the group.
     Id OpGroupNonUniformBroadcastFirst(Id result_type, Id scope, Id value);
-
-    /// (longshot) Result is true only in the active invocation with the lowest id in the group, otherwise false.
-    Id OpGroupNonUniformElect(Id result_type, Id scope);
-
-    /// (longshot) A floating point add group operation of all Value operands contributed by active invocations in
-    /// the group (Reduce: the sum of them all; InclusiveScan and ExclusiveScan: of the lower ids).
-    Id OpGroupNonUniformFAdd(Id result_type, Id scope, spv::GroupOperation operation, Id value);
 
     // Result is the Value of the invocation identified by the id Id.
     Id OpGroupNonUniformShuffle(Id result_type, Id scope, Id value, Id id);

@@ -1,40 +1,27 @@
-"""A float add to a storage buffer whose result is unused (the game's RED.ADD.F32) is summed per subgroup before its
-compare-exchange loop, where the GPU has no float atomic add of its own (Longshot issue 343).
+"""Verify subgroup admission reduces CAS contention without combining operands.
 
-OoT's compute program 499dbfd0721d2858 adds the sky's light into a few words of a storage buffer from every invocation.
-Without the GPU's own float add (VK_EXT_shader_atomic_float, vk_main.cpp native_fadd_wanted) each add was its own
-compare-exchange loop (CasLoop), and each attempt that fails does so because another adder's succeeded: the attempts grow
-with the square of the adders. On an Arc B580 with Intel's driver 101.9150 the dispatch outlasted the driver's timeout,
-and the GPU was lost right after the opening movie, every time; adders past CAS_LOOP_MAX_TRIES lost their adds (the
-exposure's white haze on Panther Lake and Lunar Lake). Now the invocations of a subgroup that add to one word sum their
-values (OpGroupNonUniformFAdd Reduce) and the lowest of them (OpGroupNonUniformElect) runs the loop once with the sum
-(SubgroupCasLoop), so a word sees one adder per subgroup.
-
-The back end's CAS helpers (CasFunction to the end of the loops, spirv_emit_context.cpp), DefineStorageBuffers' float add
-blocks and EmitStorageAtomicAddF32 with its helpers (emit_spirv_atomic.cpp) are cut out into a Sirit fixture: a compute
-shader that adds 1.0 to a word. Each module must pass spirv-val. With the result unused, in a compute stage, on a GPU
-whose compute subgroups elect, broadcast and add floats (the profile's support_subgroup_float_add, make_profile): the
-entry point calls a function that elects one invocation per word and sums the subgroup's values, and only it calls the
-loop, which keeps its one compare-exchange. With the result read (ATOM), without those subgroup operations, or in a
-fragment stage (whose helper invocations would add their values too): the plain loop and no subgroup operation. On main
-the RED is the plain loop: it fails there. Nothing runs on a GPU: the sum's order, the passes over the subgroup's words
-and the time a dispatch takes are the driver's.
+Compute invocations take turns entering the CAS loop, which receives each original operand
+and returns its own old value. The fixture checks RED and ATOM, subgroup support and fragment
+fallback, and validates generated modules when spirv-val is available.
 
     python -I -B tests/test_float_add_subgroup.py --headers <SPIRV-Headers/include> [--cxx g++] [--spirv-val spirv-val]
 """
 import argparse
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val", "{spirv_val}"]
-# (spirv-val: SPIRV-Tools comes with the Linux runner's packages, not on Windows)
-RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 SPIRV = VK / "eden" / "shader_recompiler" / "backend" / "spirv"
+sys.path.insert(0, str(ROOT / "third_party" / "a64-kit" / "tools"))
+import toolchain
 
 
 def block(text, marker, start=0):
@@ -119,13 +106,14 @@ void EmitContext::define_storage_buffers(const Info& info) {
 }
 @@ATOMIC@@
 int main(int argc, char** argv) {
-    // (argv: the output, the stage (compute or fragment), the subgroup's float sums (1 or 0), the result read (1 or 0))
-    if (argc < 5) return 2;
+    // (output, stage, subgroup support, result read, mesh fallback)
+    if (argc < 6) return 2;
     EmitContext ctx{0x00010600};
     ctx.stage = std::strcmp(argv[2], "fragment") ? Stage::Compute : Stage::Fragment;
+    ctx.mesh_fallback = argv[5][0] == '1';
+    ctx.profile.supported_spirv = 0x00010600;
     ctx.profile.support_descriptor_aliasing = true;
-    ctx.profile.supported_subgroup_stages = 0x7F;
-    @@SUMS@@
+    ctx.profile.supported_subgroup_stages = argv[3][0] == '1' ? 0x7F : 0;
     g_result_read = argv[4][0] == '1';
     ctx.AddCapability(spv::Capability::Shader);
     ctx.AddCapability(spv::Capability::VariablePointersStorageBuffer);   // (as DefineStorageBuffers for a program with a float add)
@@ -176,7 +164,6 @@ int main(int argc, char** argv) {
 OP_CAPABILITY, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_END, OP_FUNCTION_CALL = 17, 15, 54, 56, 57
 OP_ATOMIC_COMPARE_EXCHANGE, OP_ELECT, OP_BROADCAST_FIRST, OP_GROUP_FADD = 230, 333, 338, 350
 CAP_GROUP_NON_UNIFORM, CAP_ARITHMETIC, CAP_BALLOT = 61, 63, 64
-GROUP_REDUCE = 0
 GROUP_OPS = (OP_ELECT, OP_BROADCAST_FIRST, OP_GROUP_FADD)
 
 
@@ -206,49 +193,57 @@ def functions(ops):
     return funcs, entry
 
 
-def check(name, ops, summed):
+def check(name, ops, serialized):
     funcs, entry = functions(ops)
     caps = {operands[0] for op, operands in ops if op == OP_CAPABILITY}
     count = {op: sum(o == op for o, _ in ops) for op in GROUP_OPS + (OP_ATOMIC_COMPARE_EXCHANGE,)}
     if count[OP_ATOMIC_COMPARE_EXCHANGE] != 1:
         raise SystemExit("FAIL: %s: %d compare-exchanges (want the loop's one)" % (name, count[OP_ATOMIC_COMPARE_EXCHANGE]))
     loop = [f for f, body in funcs.items() if any(op == OP_ATOMIC_COMPARE_EXCHANGE for op, _ in body["ops"])][0]
-    if not summed:
-        if any(count[op] for op in GROUP_OPS) or caps & {CAP_GROUP_NON_UNIFORM, CAP_ARITHMETIC, CAP_BALLOT}:
-            raise SystemExit("FAIL: %s: subgroup operations where the add must be the plain loop" % name)
-        if loop not in funcs[entry]["calls"]:
-            raise SystemExit("FAIL: %s: the entry point does not call the loop" % name)
-        return "the plain loop"
-    if count[OP_GROUP_FADD] != 1 or count[OP_ELECT] != 1 or count[OP_BROADCAST_FIRST] != 1:
-        raise SystemExit("FAIL: %s: %d OpGroupNonUniformFAdd, %d OpGroupNonUniformElect, %d OpGroupNonUniformBroadcastFirst "
-                         "(want one each): a RED's float add is a compare-exchange loop per invocation, not one per word per "
-                         "subgroup" % (name, count[OP_GROUP_FADD], count[OP_ELECT], count[OP_BROADCAST_FIRST]))
-    fadd = [operands for op, operands in ops if op == OP_GROUP_FADD][0]
-    if fadd[3] != GROUP_REDUCE:   # (result type, result, scope, group operation, value)
-        raise SystemExit("FAIL: %s: the subgroup's float add is not a Reduce (operation %d)" % (name, fadd[3]))
-    if not {CAP_GROUP_NON_UNIFORM, CAP_ARITHMETIC, CAP_BALLOT} <= caps:
-        raise SystemExit("FAIL: %s: the subgroup operations' capabilities are not declared" % name)
-    summer = [f for f, body in funcs.items() if any(op == OP_GROUP_FADD for op, _ in body["ops"])][0]
-    if summer == loop or funcs[entry]["calls"] != [summer] or funcs[summer]["calls"] != [loop]:
-        raise SystemExit("FAIL: %s: the entry point does not add through the subgroup's sum, or the sum does not call the "
-                         "loop (entry calls %s, the sum calls %s)" % (name, funcs[entry]["calls"], funcs[summer]["calls"]))
-    body = funcs[summer]["ops"]
-    elect = [i for i, (op, _) in enumerate(body) if op == OP_ELECT][0]
-    call = [i for i, (op, _) in enumerate(body) if op == OP_FUNCTION_CALL][0]
-    if not elect < call:
-        raise SystemExit("FAIL: %s: the loop is called before one invocation is elected" % name)
-    return "summed per subgroup, the loop called by the elected invocation"
+    if serialized:
+        if count[OP_ELECT] != 1 or count[OP_BROADCAST_FIRST] or count[OP_GROUP_FADD] or CAP_GROUP_NON_UNIFORM not in caps:
+            raise SystemExit("FAIL: %s: expected subgroup election without a reduction" % name)
+        wrappers = [f for f, body in funcs.items() if any(op == OP_ELECT for op, _ in body["ops"])]
+        if len(wrappers) != 1 or funcs[entry]["calls"] != wrappers or funcs[wrappers[0]]["calls"] != [loop]:
+            raise SystemExit("FAIL: %s: CAS loop is not reached through subgroup admission" % name)
+        body = funcs[wrappers[0]]["ops"]
+        params = [args[1] for op, args in body if op == 55]
+        calls = [args for op, args in body if op == OP_FUNCTION_CALL]
+        elect = [args[1] for op, args in body if op == OP_ELECT][0]
+        branches = [args for op, args in body if op == 250 and args[0] == elect]
+        if len(params) != 3 or len(calls) != 1 or calls[0][3:] != params or len(branches) != 2 or not any(op == 246 for op, _ in body):
+            raise SystemExit("FAIL: %s: election must guard the CAS and loop exit, forwarding each operand" % name)
+        label = None
+        call_label = None
+        for op, args in body:
+            if op == 248:
+                label = args[0]
+            if op == OP_FUNCTION_CALL:
+                call_label = label
+        if branches[0][1] != call_label or branches[0][2] == call_label:
+            raise SystemExit("FAIL: %s: CAS is not restricted to the elected invocation" % name)
+        return "one CAS caller at a time per subgroup"
+    if any(count[op] for op in GROUP_OPS) or caps & {CAP_GROUP_NON_UNIFORM, CAP_ARITHMETIC, CAP_BALLOT}:
+        raise SystemExit("FAIL: %s: subgroup operations where the add must be the plain loop" % name)
+    if funcs[entry]["calls"] != [loop] or any(op in (249, 250, 251) for op, _ in funcs[entry]["ops"]):
+        raise SystemExit("FAIL: %s: the entry point does not call the loop unconditionally" % name)
+    calls = [args for op, args in funcs[entry]["ops"] if op == OP_FUNCTION_CALL]
+    # OpConstant operands are result type, result id, literal bits. The original 1.0 operand
+    # must reach the loop directly, without a reduction or any other transformation.
+    one = {args[1] for op, args in ops if op == 43 and len(args) == 3 and args[2] == 0x3f800000}
+    if len(calls) != 1 or len(calls[0]) != 6 or calls[0][4] not in one:
+        raise SystemExit("FAIL: %s: the original operand does not reach the CAS loop" % name)
+    return "the plain loop"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--cxx", default="g++")
-    parser.add_argument("--spirv-val", default="spirv-val")
+    parser.add_argument("--spirv-val", default=None)
     args = parser.parse_args()
     context = (SPIRV / "spirv_emit_context.cpp").read_text(encoding="utf-8")
     atomic = (SPIRV / "emit_spirv_atomic.cpp").read_text(encoding="utf-8")
-    profile = (VK / "eden" / "shader_recompiler" / "profile.h").read_text(encoding="utf-8")
     # (the CAS helpers, CasFunction to the descriptors' names, in the source's order; on main without SubgroupCasLoop)
     cas = between(context, "Id CasFunction(EmitContext& ctx, Operation operation, Id value_type)",
                   "template <typename Desc>\nstd::string NameOf", "spirv_emit_context.cpp")
@@ -260,46 +255,61 @@ def main():
     helpers = "\n".join(cut(atomic, marker, "emit_spirv_atomic.cpp") for marker in (
         "Id StorageIndex(EmitContext& ctx", "Id StoragePointer(EmitContext& ctx", "std::pair<Id, Id> AtomicArgs(EmitContext& ctx"))
     helpers = "namespace Shader::Backend::SPIRV {\n" + helpers + "\n" + emit + "\n}\n"
-    # (main: the add was not told its instruction, and the profile had no subgroup float sums)
+    # (main did not pass the instruction to the add emitter)
     takes_inst = "IR::Inst* inst" in emit[:emit.index("{")]
-    sums = ("ctx.profile.support_subgroup_float_add = argv[3][0] == '1';" if "bool support_subgroup_float_add" in profile
-            else "(void)argv[3];")
     fixture = (FIXTURE.replace("@@CAS@@", "namespace {\n" + cas + "\n}\n").replace("@@DECIDE@@", decide)
-               .replace("@@ADDS@@", adds).replace("@@ATOMIC@@", helpers).replace("@@SUMS@@", sums)
+               .replace("@@ADDS@@", adds).replace("@@ATOMIC@@", helpers)
                .replace("@@INST@@", "&add, " if takes_inst else ""))
     sirit = VK / "sirit"
     with tempfile.TemporaryDirectory(prefix="float-add-subgroup-") as tmp:
         tmp = Path(tmp)
-        cpp, exe = tmp / "fixture.cpp", tmp / "fixture"
+        cpp, exe = tmp / "fixture.cpp", tmp / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-I" + str(sirit / "include"), "-I" + str(sirit / "src"),
+        flags = []
+        if os.name == "nt" and "clang" in Path(args.cxx).name.lower():
+            flags = toolchain.native_target(host=True)
+            if toolchain.mingw(host=True):
+                flags += toolchain.native_link(host=True)
+            else:
+                here = str(Path(args.cxx).resolve().parent)
+                link = shutil.which("lld-link", path=here) or shutil.which("lld-link")
+                if not link:
+                    lld = shutil.which("lld", path=here) or shutil.which("lld")
+                    if lld:
+                        link = str(tmp / "lld-link.exe")
+                        shutil.copyfile(lld, link)
+                if link:
+                    flags += ["-fuse-ld=lld", "-B" + str(Path(link).parent), "-Wl,/nodefaultlib:oldnames"]
+        r = subprocess.run([args.cxx, *flags, "-std=c++20", "-O1", "-I" + str(sirit / "include"), "-I" + str(sirit / "src"),
                             "-I" + str(args.headers), "-I" + str(VK / "eden"), "-I" + str(VK / "compat"), str(cpp),
                             *map(str, sorted((sirit / "src").rglob("*.cpp"))), "-o", str(exe)],
                            capture_output=True, text=True, timeout=600)
         if r.returncode:
             print(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture did not build")
-        # (name, stage, the GPU's subgroup float sums, the result read, summed per subgroup)
-        for name, stage, sums_on, read, summed in (("RED", "compute", "1", "0", True),
-                                                   ("ATOM", "compute", "1", "1", False),
-                                                   ("RED, no subgroup float sums", "compute", "0", "0", False),
-                                                   ("RED in a fragment stage", "fragment", "1", "0", False)):
+        # (name, stage, subgroup support, result read, mesh fallback)
+        for name, stage, subgroup, read, mesh in (("RED", "compute", "1", "0", "0"),
+                                                  ("ATOM", "compute", "1", "1", "0"),
+                                                  ("RED, no subgroup", "compute", "0", "0", "0"),
+                                                  ("RED in a fragment stage", "fragment", "1", "0", "0"),
+                                                  ("RED mesh fallback", "compute", "1", "0", "1")):
             spv = tmp / ("%s.spv" % "".join(c if c.isalnum() else "_" for c in name))
-            r = subprocess.run([str(exe), str(spv), stage, sums_on, read], capture_output=True, text=True, timeout=30)
+            r = subprocess.run([str(exe), str(spv), stage, subgroup, read, mesh], capture_output=True, text=True, timeout=30)
             if r.returncode:
                 print(r.stdout + r.stderr)
                 raise SystemExit("FAIL: %s: the fixture stopped" % name)
             data = spv.read_bytes()
             ops = list(instructions(list(struct.unpack("<%dI" % (len(data) // 4), data))))
-            what = check(name, ops, summed)
-            r = subprocess.run([args.spirv_val, "--target-env", "vulkan1.3", str(spv)], capture_output=True, text=True,
-                               timeout=60)
-            if r.returncode:
-                print(r.stdout + r.stderr)
-                raise SystemExit("FAIL: %s: spirv-val" % name)
-            print("%s: %s, spirv-val ok" % (name, what))
-    print("PASS: a RED's float add is summed per subgroup before its loop; ATOM's, and without the subgroup's float sums "
-          "or in a fragment stage, the plain loop")
+            what = check(name, ops, stage == "compute" and subgroup == "1" and mesh == "0")
+            validator = args.spirv_val or shutil.which("spirv-val")
+            if validator:
+                r = subprocess.run([validator, "--target-env", "vulkan1.3", str(spv)], capture_output=True, text=True,
+                                   timeout=60)
+                if r.returncode:
+                    print(r.stdout + r.stderr)
+                    raise SystemExit("FAIL: %s: spirv-val" % name)
+            print("%s: %s, %s" % (name, what, "spirv-val ok" if validator else "spirv-val unavailable"))
+    print("PASS: subgroup admission preserves each operand and reduces CAS contention")
 
 
 if __name__ == "__main__":

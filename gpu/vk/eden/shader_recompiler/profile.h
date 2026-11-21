@@ -50,9 +50,6 @@ struct Profile {
     /// (longshot) float adds to storage buffers as one OpAtomicFAddEXT (VK_EXT_shader_atomic_float's
     /// shaderBufferFloat32AtomicAdd), not a compare-exchange loop; with support_descriptor_aliasing only (an f32 view)
     bool support_float32_atomic_add{};
-    /// (longshot) the compute stage's subgroups elect, broadcast and add floats (subgroupSupportedOperations' BASIC, BALLOT
-    /// and ARITHMETIC): a float add with an unused result is then summed per subgroup before its loop (SubgroupCasLoop)
-    bool support_subgroup_float_add{};
     bool support_shared_int64_atomics{};
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};

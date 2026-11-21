@@ -62,7 +62,9 @@ FIXTURE = r"""
 #include <vector>
 #include <sirit/sirit.h>
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/stage.h"
 using Sirit::Id;
+using Shader::Stage;
 struct NotImplementedException : std::runtime_error {
     template <typename... A> explicit NotImplementedException(const char* what, A&&...) : std::runtime_error(what) {}
 };
@@ -71,9 +73,6 @@ struct Value {   // (immediate binding and offset only: what the fixture's one a
     u32 value;
     bool IsImmediate() const { return true; }
     u32 U32() const { return value; }
-};
-struct Inst {   // (the add's instruction: its result read, so the plain loop, as for ATOM; test_float_add_subgroup.py has RED's)
-    bool HasUses() const { return true; }
 };
 }
 enum class Operation { Increment, Decrement, FPAdd, FPMin, FPMax };
@@ -84,6 +83,8 @@ struct Info { bool uses_atomic_f32_add{}; };
 struct EmitContext : Sirit::Module {
     using Sirit::Module::Module;
     Shader::Profile profile{};
+    Stage stage{Stage::Compute};
+    bool mesh_fallback{};
     Id U1{};
     std::array<Id, 5> U32{}, F32{};
     Id u32_zero_value{};
@@ -93,7 +94,6 @@ struct EmitContext : Sirit::Module {
     std::array<StorageDefinitions, 1> ssbos{};
     Id f32_add_cas{};
     bool native_f32_add{};
-    Id f32_red_cas{};   // (SubgroupCasLoop's, not made here)
     Id Const(u32 value) { return Constant(U32[1], value); }
     Id Def(const IR::Value&) { return u32_zero_value; }
     void define_storage_buffers(const Info& info);
@@ -107,6 +107,7 @@ void EmitContext::define_storage_buffers(const Info& info) {
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
     EmitContext ctx{0x00010600};
+    ctx.profile.supported_spirv = 0x00010600;
     ctx.profile.support_float32_atomic_add = argv[2][0] == '1';
     ctx.profile.support_descriptor_aliasing = argv[3][0] == '1';
     ctx.AddCapability(spv::Capability::Shader);
@@ -140,8 +141,7 @@ int main(int argc, char** argv) {
     if (ctx.native_f32_add) view(ctx.storage_types.F32, &StorageDefinitions::F32, ctx.F32[1]);   // (used_types |= F32)
     const Id main_id{ctx.OpFunction(void_t, spv::FunctionControlMask::MaskNone, ctx.TypeFunction(void_t))};
     ctx.AddLabel();
-    IR::Inst add{};
-    Shader::Backend::SPIRV::EmitStorageAtomicAddF32(ctx, &add, IR::Value{0}, IR::Value{8}, ctx.Constant(ctx.F32[1], 1.0f));
+    Shader::Backend::SPIRV::EmitStorageAtomicAddF32(ctx, IR::Value{0}, IR::Value{8}, ctx.Constant(ctx.F32[1], 1.0f));
     ctx.OpReturn();
     ctx.OpFunctionEnd();
     ctx.AddEntryPoint(spv::ExecutionModel::GLCompute, main_id, "main", interfaces);
@@ -351,7 +351,8 @@ def main():
                      ceiling[:ceiling.index("\n") + 1],
                      cut(context, "Id CasTriesVariable(EmitContext& ctx)", "CasTriesVariable"),
                      cut(context, "Id CasLoopDone(EmitContext& ctx", "CasLoopDone"),
-                     cut(context, "Id CasLoop(EmitContext& ctx", "CasLoop")])
+                     cut(context, "Id CasLoop(EmitContext& ctx", "CasLoop"),
+                     cut(context, "Id SubgroupCasLoop(EmitContext& ctx", "SubgroupCasLoop")])
     helpers = "\n".join(cut(atomic, marker, "emit_spirv_atomic.cpp") for marker in (
         "Id StorageIndex(EmitContext& ctx", "Id StoragePointer(EmitContext& ctx", "std::pair<Id, Id> AtomicArgs(EmitContext& ctx",
         "Id EmitStorageAtomicAddF32(EmitContext& ctx"))

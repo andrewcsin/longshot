@@ -451,6 +451,7 @@ struct GrassPrivate {
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation mem = nullptr;
     uint64_t size = 0;   // the exact descriptor range: address prefix, header, then capacity() records
+    uint32_t demand_peak = 0;   // raw reservations since the last periodic tally (including clipped records)
     grass_capacity::Policy policy;
     GrassPrivate(bool pool, uint32_t maximum)
         : policy(pool ? Shader::Optimization::kGrassPoolCap : Shader::Optimization::kGrassBladeCap,
@@ -507,6 +508,7 @@ void grass_observe(uint64_t addr, bool pool, uint32_t requested, uint64_t frame)
     std::lock_guard lk(grass_mu);
     for (GrassPrivate& g : grass_private[pool]) {
         if (g.addr != addr) continue;
+        g.demand_peak = std::max(g.demand_peak, requested);
         if (g.policy.observe(requested, frame))
             logf("vk: grass: %s at %#llx requested %u of %u records: target %u", pool ? "pool" : "blade list",
                  (unsigned long long)addr, requested, g.policy.capacity(), g.policy.target());
@@ -517,10 +519,18 @@ void grass_tally_log(uint64_t frame) {
     GrassTally& t = grass_tally;
     if (frame < t.logged_frame + 600 || t.sum == t.logged_sum) return;
     t.logged_frame = frame, t.logged_sum = t.sum;
+    uint32_t demand[2]{}, capacity[2]{};
+    for (int kind = 0; kind < 2; kind++)
+        for (GrassPrivate& g : grass_private[kind]) {
+            if (g.demand_peak >= demand[kind]) demand[kind] = g.demand_peak, capacity[kind] = g.policy.capacity();
+            g.demand_peak = 0;
+        }
     logf("vk: grass: frame %llu: blade lists %llu found, %llu made, %llu retaken, %llu absent, %llu lost; pools %llu found, %llu made,"
-         " %llu retaken, %llu absent, %llu lost", (unsigned long long)frame, (unsigned long long)t.found[0], (unsigned long long)t.made[0],
+         " %llu retaken, %llu absent, %llu lost; peak demand blade %u/%u, pool %u/%u records", (unsigned long long)frame,
+         (unsigned long long)t.found[0], (unsigned long long)t.made[0],
          (unsigned long long)t.retaken[0], (unsigned long long)t.absent[0], (unsigned long long)t.lost[0], (unsigned long long)t.found[1],
-         (unsigned long long)t.made[1], (unsigned long long)t.retaken[1], (unsigned long long)t.absent[1], (unsigned long long)t.lost[1]);
+         (unsigned long long)t.made[1], (unsigned long long)t.retaken[1], (unsigned long long)t.absent[1], (unsigned long long)t.lost[1],
+         demand[0], capacity[0], demand[1], capacity[1]);
 }
 VkDescriptorBufferInfo grass_private_binding(uint64_t addr, uint32_t enc, uint64_t salign) {
     const VkDescriptorBufferInfo none{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};

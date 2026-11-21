@@ -417,6 +417,18 @@ int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, si
     return -2;
 }
 void hos_oot_teleport_cancel(int ticket) { (void)ticket; }
+/* (host/modapi/worldstate.c's place: no states here; its own checks are tests/test_mod_world_state.py's) */
+lsapi_status lsapi_impl_world_states(lsapi_ctx *ctx, lsapi_str_list *out) { (void)ctx; *out = (lsapi_str_list){NULL, 0}; return LSAPI_OK; }
+lsapi_status lsapi_impl_world_state(lsapi_ctx *ctx, lsapi_str name, bool *present, bool *out) {
+    (void)ctx, (void)name;
+    *present = false, *out = false;
+    return LSAPI_OK;
+}
+lsapi_status lsapi_impl_world_set_state(lsapi_ctx *ctx, lsapi_str name, bool value, bool *out) {
+    (void)ctx, (void)name, (void)value;
+    *out = false;
+    return LSAPI_OK;
+}
 
 /* (input and camera: services_input.c's place. The pad, keys, mouse and camera are scripted by commands; what the API
    hands the game is printed, for tests/test_modrt.py: PAD, PRESS, RUMBLE, CAMERA lines) */

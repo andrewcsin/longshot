@@ -327,6 +327,28 @@ await run("skips", mod(`
     "rules: skips handed to the game, an event skipped, removed", JSON.stringify([first, then, texts(game)]));
 });
 
+// ---- world.states, state and setState: the game's flags by the host's table ----
+await run("world state", mod(`
+  import world from "longshot/world";
+  import log from "longshot/log";
+  import { update } from "longshot/game";
+  let n = 0;
+  update.on(() => {
+    if (n++) return;
+    log.info(String(world.states().includes("openDoorOfTime")));
+    log.info(JSON.stringify([world.state("openDoorOfTime"), world.state("trialFire")]));
+    log.info(String(world.setState("openDoorOfTime", true)) + " " + String(world.setState("trialFire", true)));
+    log.info(JSON.stringify(world.state("openDoorOfTime")));
+    try { world.state("nope"); } catch (e) { log.info(e.name); }
+  });
+`, { permissions: ["state.read", "state.write"], multiplayer: "all" }), {}, async (game) => {
+  game.setFlag("Market_Child_TimeTempleDoor_Opened", 0, { kind: "bool" });
+  game.enterMap("Field");
+  await game.frames(1);
+  check(eq(texts(game), ["true", "[false,null]", "true false", "true", "UnknownNameError"])
+    && game.flag("Market_Child_TimeTempleDoor_Opened") === 1, "world: a state by its flags, set on", JSON.stringify(texts(game)));
+});
+
 // ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----
 await run("a void function's result", mod(`
   import log from "longshot/log";

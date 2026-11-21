@@ -68,7 +68,7 @@ enum { HOS_OPT_FPS_CAP = 53 };
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
-/* (HOS_OPT_SPRINT, 97: the Gameplay tab's Sprint row, host/nn_hid.c sprint_step: 1 on, 0 Sprint's key and button do
+/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, host/nn_hid.c sprint_step: 1 on, 0 Sprint's key and button do
    nothing) */
 enum { HOS_OPT_SPRINT = 97 };
 /* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */

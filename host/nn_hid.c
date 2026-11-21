@@ -520,7 +520,7 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    key_<button>=<key code>,<key code> (Windows key codes, 0 none), <button> one of bind_names. Read once, at the
    first use; what the file leaves out keeps its default. Keys only, after the Switch's buttons (HOS_KEY_*): the left
    stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too, and so does
-   Sprint (held while Link is steered, it holds A, the game's run: sprint_step; none by default, the Gameplay tab's Sprint
+   Sprint (held while Link is steered, it holds A, the game's run: sprint_step; none by default, the Controls tab's Sprint
    row gives it Shift and the left stick's press, gpu/vk/menu/sprint.cpp apply_sprint_layout).
    A key can be a mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts
    only while the mouse is captured; 4 and 5 also while one of the game's menus has it (mouse_buttons_arm) ---- */
@@ -962,8 +962,8 @@ static int pad_sprint_down(void) {
    someone or something talks, opens or picks up. So Sprint holds A, and while it is Sprint that holds it
    hos_sprint_press_mask is A's bit: nx2/oot_patches.py patch_sprint_press leaves that bit out of what the game's
    controllers count as pressed this frame. The game sees A held, its run, and never pressed: no roll, no action. Its key
-   (Shift) runs while it is held; its gamepad input (the left stick's press) is a toggle, pressed once while Link moves, it
-   runs until the stick comes back to the middle, and then wants a new press. The player's own A while it runs is theirs:
+   (Shift) and its gamepad input (the left stick's press) run only while they are held: let go, and Link moves as he does
+   without Sprint. The player's own A while it runs is theirs:
    A is held already then, so as it goes down Sprint lets go of A for SPRINT_ROLL_GAP_MS (at least one game frame) and
    holds it again with the mask 0: the game sees A pressed, the player's roll (or talk, open, pick up). The mask stays 0
    while their A is down and for SPRINT_ROLL_GAP_MS after the gap, so a tap shorter than the gap still counts.
@@ -972,13 +972,9 @@ static int pad_sprint_down(void) {
 volatile uint32_t hos_sprint_press_mask;
 #define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
 static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now) {
-    static int was_pad, latched, running, own_was, pending;
+    static int running, own_was, pending;
     static int64_t gap_until, owed_until;
-    const int pad = !!(held & SPRINT_PAD);
-    if (!steered || paused) latched = 0;
-    else if (pad && !was_pad) latched = 1;   /* (pressed while he moves) */
-    was_pad = pad;
-    const int want = steered && !paused && (latched || (held & SPRINT_KEY));
+    const int want = steered && !paused && (held & (SPRINT_KEY | SPRINT_PAD));   /* (only while held) */
     const int own = (int)(*buttons >> B_A & 1);   /* (the player's own A: the pads', the keys', a script's) */
     const int own_down = own && !own_was;
     own_was = own;
@@ -1410,11 +1406,11 @@ static void npad_states(Ctx *c) {
         __atomic_store_n(&flight_input, flight, __ATOMIC_RELAXED);
         const int steered = abs(stick[0]) > 4096 || abs(stick[1]) > 4096;
         __atomic_store_n(&move_stick_held, steered, __ATOMIC_RELAXED);
-        /* Sprint (the Controls page's row; the Gameplay tab's Sprint row on gives it Shift and the left stick's press): A held,
-           only while the left stick is pushed (standing still, A would talk, open, pick up), started without the roll
-           (sprint_step). The row off (the default): its key and button do nothing */
+        /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press): A
+           held, only while Sprint's key or button is held and the left stick is pushed (standing still, A would talk, open,
+           pick up), started without the roll (sprint_step). The row off (the default): its key and button do nothing */
         const int sprint_held = rx_option(HOS_OPT_SPRINT, 0) ? sprint_now : 0;
-        /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go, and its toggle ends) */
+        /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
         sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);

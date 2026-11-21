@@ -1,5 +1,5 @@
-// The Insert menu's Sprint row, on the Gameplay tab (thegrandao's #196, as a module): Link runs, the game's own run on A held,
-// while Sprint's key is held or after its gamepad input is pressed, without the roll (host/nn_hid.c sprint_step,
+// The Insert menu's Sprint row, on the Controls tab (thegrandao's #196, as a module): Link runs, the game's own run on A held,
+// while Sprint's key or gamepad input is held, without the roll (host/nn_hid.c sprint_step,
 // HOS_OPT_SPRINT). Turning the row on gives Sprint Shift and the left stick's press, where they are still the defaults'; off
 // puts them back. Sprint's own controls are the Controls page's Sprint line (vk_menu.cpp's grid, pad_sprint and key_sprint
 // in the options file). The parts that ask the host are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
@@ -74,18 +74,18 @@ void sprint_chosen(int v) { apply_sprint_layout(v != 0); }
 #endif
 
 MENU_MODULE(sprint) {
-    menu::tab("gameplay")
+    menu::tab("controls")
         .row({.key = "sprint",
               .label = "Sprint",
-              .help = "Link runs while you move: Shift held, or the left stick pressed once until you stop, without rolling, "
-                      "talking or picking things up. Turning it on changes your controls: Shift moves from B to Sprint (B goes "
+              .help = "Link runs while you move and hold Shift, or the left stick pressed in, without rolling, talking or "
+                      "picking things up; let go and he moves as before. Turning it on changes your controls: Shift moves from B to Sprint (B goes "
                       "to V) and the left stick's press from LS to Sprint. Turning it off puts them back. Controls you rebound "
                       "yourself are left alone; the Controls page's Sprint line rebinds it.",
               .kind = menu::Kind::Toggle,
               .value = &opts.sprint,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .on_change = MENU_HOOK(sprint_chosen)}, menu::before("bug_report").order(345));
+              .on_change = MENU_HOOK(sprint_chosen)}, menu::before("@Controls").order(240));
 }
 
 } // namespace mkwvk

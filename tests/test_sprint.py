@@ -1,4 +1,4 @@
-"""Sprint (host/nn_hid.c, the Controls page's line, the Gameplay tab's Sprint row, gpu/vk/menu/sprint.cpp): a control past the Switch's buttons with
+"""Sprint (host/nn_hid.c, the Controls page's line, the Controls tab's Sprint row, gpu/vk/menu/sprint.cpp): a control past the Switch's buttons with
 keys and gamepad inputs that, while the left stick is pushed, holds A, the game's own run. Off by default.
 
 The bindings: host/nn_hid.c's binding table is compiled alone (C), as tests/test_bound_keys.py does, and linked with the
@@ -7,10 +7,10 @@ install's defaults are the ones from before Sprint (Shift B, the left stick's pr
 turned on gives it Shift and the press (B to V, LS keeping its other input) and turned off puts them back; a player who
 rebound B, Shift or the press, or whose V is taken, or who bound Sprint, keeps theirs. The sources are checked for the
 rest: read_input reads Sprint's key and gamepad input (and a test run's SPRINT, which never reaches the game), npad_states hands sprint_step the stick only with the row on, the
-module's row is on the Gameplay tab and lays the controls out as it changes, the Controls page has Sprint's line, writes
+module's row is on the Controls tab and lays the controls out as it changes, the Controls page has Sprint's line, writes
 its pad_ line and lays them out again as it resets.
-sprint_step is compiled alone: A only while steered, the key held, the gamepad input a toggle that ends when Link stops and
-wants a new press while he moves, hos_sprint_press_mask A's bit while it is Sprint's A (not the player's own), the
+sprint_step is compiled alone: A only while steered and the key or the gamepad input held (let go, the plain run again),
+hos_sprint_press_mask A's bit while it is Sprint's A (not the player's own), the
 player's own A mid-sprint a gap and then a press of theirs (a tap shorter than the gap too). nx2/oot_patches.py patch_sprint_press runs on lifted text: the mask goes
 between the pair that makes "pressed" and its store, in the two controllers' updates only, once.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
@@ -199,7 +199,7 @@ class SprintTests(unittest.TestCase):
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         row = test_bound_keys.block(module, "MENU_MODULE(sprint)")
-        self.assertIn('menu::tab("gameplay")', row, "the Sprint row is not on the Gameplay tab")
+        self.assertIn('menu::tab("controls")', row, "the Sprint row is not on the Controls tab")
         self.assertIn('.key = "sprint"', row, "the Sprint row does not save as sprint=")
         self.assertIn("changes your controls", row, "the Sprint row does not warn that it changes the controls")
         self.assertNotIn('"Sprint", &opts.sprint', menu, "the Sprint row is in vk_menu.cpp's table, not its module")
@@ -321,17 +321,14 @@ int main(void) {
     step(SPRINT_KEY, 1, 0, 2192);      CHECK(RUNS && !MASK);
     step(SPRINT_KEY, 1, 0, 2252);      CHECK(RUNS && MASK == 1);
     step(0, 0, 0, 2260);
-    /* the gamepad input: a toggle while steered */
+    /* the gamepad input: only while held, as the key */
     step(SPRINT_PAD, 1, 0, 2300);    CHECK(RUNS && MASK == 1);
-    step(0, 1, 0, 2350);             CHECK(RUNS && MASK == 1);   /* let go: still runs */
-    step(SPRINT_PAD, 1, 0, 2400);    CHECK(RUNS);              /* held on: no change */
-    step(0, 1, 0, 2500);             CHECK(RUNS);
-    step(0, 0, 0, 2600);             CHECK(!RUNS && !MASK);    /* stopped: off */
-    step(0, 1, 0, 2700);             CHECK(!RUNS);             /* moving again: wants a new press */
-    step(SPRINT_PAD, 0, 0, 2800);    CHECK(!RUNS);             /* pressed standing: nothing */
-    step(SPRINT_PAD, 1, 0, 2900);    CHECK(!RUNS);             /* (still the same press) */
-    step(0, 1, 0, 3000);
-    step(SPRINT_PAD, 1, 0, 3100);    CHECK(RUNS && MASK == 1);   /* a new press while moving */
+    step(SPRINT_PAD, 1, 0, 2350);    CHECK(RUNS && MASK == 1);   /* held: runs */
+    step(0, 1, 0, 2400);             CHECK(!RUNS && !MASK);    /* let go while moving: back to the plain run */
+    step(0, 1, 0, 2500);             CHECK(!RUNS);             /* (and stays so) */
+    step(SPRINT_PAD, 0, 0, 2600);    CHECK(!RUNS && !MASK);    /* held standing: nothing */
+    step(SPRINT_PAD, 1, 0, 2700);    CHECK(RUNS && MASK == 1);   /* still held, moving again: runs, no new press needed */
+    step(0, 0, 0, 2800);             CHECK(!RUNS && !MASK);    /* stopped and let go: off */
     if (!fails) printf("PASS\n");
     return fails != 0;
 }

@@ -2078,6 +2078,19 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
+/* the worst holder worse than t of a core t may use (m), NULL for none; holding vc_lock */
+static HosThread *vc_worse_holder(HosThread *t, unsigned m) {
+    HosThread *worse = NULL;
+    for (int k = 0; k < vc_cores(); k++) {
+        HosThread *h = vc_owner[k];
+        if ((m >> k & 1) && h && h->priority > t->priority && (!worse || h->priority > worse->priority)) worse = h;
+    }
+    return worse;
+}
+/* how long a waiter waits before it runs without a core follows its priority against the holders', not whom it asked
+   when (an early or a starved request asks a holder as good or better): HOS_VCORE_ESCAPE_US when a holder of a core it
+   may use is worse than it (worse: vc_worse_holder's), else HOS_VCORE_ESCAPE_EQ_US */
+static int64_t vc_escape_ns(const HosThread *worse) { return worse ? vc_esc_better : vc_esc_eq; }
 /* t takes a core, waiting for one if it must. owed: t is back from host-only work (hos_vcore_back), not from one of the
    guest's own waits (hos_vcore_back_guest) or a yield: HOS_VCORE_SERIAL_SPIN, above */
 static void vc_acquire(HosThread *t, int owed) {
@@ -2114,11 +2127,7 @@ static void vc_acquire(HosThread *t, int owed) {
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls). (HOS_VCORE_SERIAL_SPIN: a
            serial thread back from host-only work asks a holder as good before the slice: early) */
         const unsigned m = vc_allowed(t);
-        HosThread *worse = NULL;
-        for (int k = 0; k < vc_cores(); k++) {
-            HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worse || h->priority > worse->priority)) worse = h;
-        }
+        HosThread *worse = vc_worse_holder(t, m);
         HosThread *worst = worse;
         const int64_t now = hos_now_ns();
         const int early = owed && serial && now - t0 <= vc_slice;
@@ -2139,20 +2148,26 @@ static void vc_acquire(HosThread *t, int owed) {
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
-        /* how long t waits before it runs without a core follows its priority against the holders', not whom it asked
-           when (an early or a starved request asks a holder as good or better): HOS_VCORE_ESCAPE_US when a holder of a
-           core it may use is worse than t, else HOS_VCORE_ESCAPE_EQ_US */
-        const int64_t escape = worse ? vc_esc_better : vc_esc_eq;
-        if (spin_ns > 0) {
+        /* the escape budget now, for the spin's end; the escape itself is decided after the spin or the sleep, from the
+           holders there are then (vc_escape_ns) */
+        const int64_t escape = vc_escape_ns(worse);
+        /* (HOS_VCORE_SERIAL_SPIN) a deadline already past at this look (the escape; the starved time, whose request the
+           next look makes) is decided now, below, under the lock, with no spin and no sleep before it: the spin is kept
+           for after it (#1974's second review: a deadline of 0, or one past at the first look, waited for the whole spin) */
+        const int64_t looked = now - t0;
+        const int due = looked > escape || (vc_starve > 0 && !t->vc_starved && looked > vc_starve);
+        if (spin_ns > 0 && !due) {
             /* (HOS_VCORE_SERIAL_SPIN) once, before the first sleep, with the lock let go: t is queued, so a release gives
                it the core under the lock (vc_grant: vc_held set last; the wake-up finds nobody asleep and is not needed).
-               It ends at the next of the scheduler's deadlines for t (the slice, the starved time, the escape), as the
-               sleep's 1 ms would, and the looks after it are the sleep's, under the lock: the grant, a free core, those
-               deadlines; then the loop asks again before it sleeps */
+               It ends at the next of the scheduler's deadlines for t still ahead (the slice, the starved time, the
+               escape: the first time a look decides each, as they compare, 1 ns past it), as the sleep's 1 ms would, and
+               the looks after it are the sleep's, under the lock: the grant, a free core, those deadlines; then the loop
+               asks again before it sleeps */
             int64_t end = now + spin_ns;
-            const int64_t due[3] = {t0 + vc_slice, vc_starve > 0 && !t->vc_starved ? t0 + vc_starve : end, t0 + escape};
+            const int64_t at[3] = {t0 + vc_slice + 1, vc_starve > 0 && !t->vc_starved ? t0 + vc_starve + 1 : end,
+                                   t0 + escape + 1};
             for (int i = 0; i < 3; i++)
-                if (due[i] > now && due[i] < end) end = due[i];
+                if (at[i] > now && at[i] < end) end = at[i];
             spin_ns = 0;
             ReleaseSRWLockExclusive(&vc_lock);
             for (int i = 0; !(spun = __atomic_load_n(&t->vc_held, __ATOMIC_ACQUIRE) != 0); i++) {
@@ -2160,7 +2175,7 @@ static void vc_acquire(HosThread *t, int owed) {
                 if ((i & 15) == 15 && hos_now_ns() >= end) break;
             }
             AcquireSRWLockExclusive(&vc_lock);
-        } else {
+        } else if (spin_ns <= 0) {
             SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
         }
         if (t->vc_held) {   /* granted by a release */
@@ -2174,7 +2189,10 @@ static void vc_acquire(HosThread *t, int owed) {
         }
         const int64_t waited = hos_now_ns() - t0;
         if (vc_starve > 0 && waited > vc_starve) t->vc_starved = 1;
-        if (waited > escape) {
+        /* the budget from the holders there are now, under the lock: a worse holder seen before the spin or the sleep
+           may have given its core to a better waiter since, and against that one t's budget is HOS_VCORE_ESCAPE_EQ_US
+           (#1974's second review) */
+        if (waited > vc_escape_ns(vc_worse_holder(t, vc_allowed(t)))) {
             vc_dequeue(t);
             t->vc_starved = 0;
             t->vc_escaped = 1;

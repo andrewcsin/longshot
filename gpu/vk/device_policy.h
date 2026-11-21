@@ -46,13 +46,21 @@
 
 namespace mkwvk {
 
+// AMD RDNA 4 (GFX12): Navi 48 (0x7550 RX 9070 series, 0x7551 Radeon AI PRO R9700) and Navi 44 (0x7590 RX 9060 series),
+// with name matching as a fallback for future or uncatalogued GFX12 cards.
+inline bool is_rdna4(uint32_t vendor_id, uint32_t device_id, const char* device_name) {
+    if (vendor_id != 0x1002) return false;
+    if (device_id == 0x7550 || device_id == 0x7551 || device_id == 0x7590) return true;
+    return device_name && (std::strstr(device_name, "RX 9") || std::strstr(device_name, "GFX12"));
+}
+
 struct DeviceFacts {
     // who
     uint32_t vendor_id = 0, device_id = 0, driver_version = 0;
     VkDriverId driver_id{};
     VkPhysicalDeviceType device_type = VK_PHYSICAL_DEVICE_TYPE_OTHER;
     const char* driver_info = "";   // (VkPhysicalDeviceDriverProperties::driverInfo: AMD's Windows driver names its compiler here)
-    const char* device_name = "";   // (the Steam Deck's APU and the RTX and RX 9000 cards are told by name)
+    const char* device_name = "";   // (the Steam Deck's APU, RTX cards, and fallback RDNA 4 detection by name)
     bool windows = false;           // (the build's OS)
     bool steam_deck_env = false;    // (SteamDeck=1, as auto_profile reads it)
     // memory
@@ -86,7 +94,7 @@ struct DeviceFacts {
     bool radv_gcn() const { return radv() && !storage_io16; }
     bool deck_apu() const { return gpu_clock::deck_apu(device_name); }
     bool handheld() const { return (steam_deck_env && integrated()) || deck_apu(); }   // (auto_profile's hw.handheld)
-    bool rdna4() const { return amd() && device_name && (std::strstr(device_name, "RX 9") || std::strstr(device_name, "GFX12")); }
+    bool rdna4() const { return is_rdna4(vendor_id, device_id, device_name); }
 };
 
 // The rules that are a number or a yes from one or two facts, each as its site has it. device_policy() calls them with
@@ -228,7 +236,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 /// The fields a switch can set (device_policy_env), for DevicePolicy::set and the log's mark
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
-    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers,
+    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -379,7 +387,7 @@ struct DevicePolicy {
     // RX 580 loses 4 fps). GCN is DeviceFacts::radv_gcn, the one definition (not a 64-lane test, which RX_VK_NO_SUBGROUP_PIN
     // makes true of every 64-lane card and which takes Vega (GFX9) for GCN too). RX_VK_BATCH. Read (vk_replay.cpp batch_on)
     bool batch_submits = false;
-    // RADV and AMD RDNA 4 on AMD's Windows driver: the software matrix multiplies' unrolled forms are tried (measured on the
+    // RADV and AMD RDNA 4 on AMD's proprietary driver: the software matrix multiplies' unrolled forms are tried (measured on the
     // Steam Deck and an RX 9060 XT); a test shader on the device then says which is used. RX_VK_MMA_UNROLL. Site
     // (vk_coopmat.cpp), step 7
     bool mma_unroll_try = false;
@@ -405,6 +413,16 @@ struct DevicePolicy {
     // main outdoor area (#238). On an RTX 3090 (Linux) the waits are 0.04-0.2 ms and the rule changed nothing measurable.
     // RX_VK_READBACK_LATE (its rules, read at the site; set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
     bool readback_late_newest = false;
+    // Every driver: the window's next image asked for right after each present, on the presenter thread (vk_replay.cpp
+    // acquire_ahead_wanted), so the wait for it overlaps the next frame's work. AMD's driver on Windows hands the image back
+    // from vkAcquireNextImageKHR at once and the wait is in the acquire's fence, which a window's composition signals a few
+    // ms later: with the presenter thread the render thread's presents took 2.3-2.7 ms a frame in a window (0.4 full
+    // screen), and with the image asked for a present ahead 0.24, its image free at 588-600 of 600 presents (RX 9070 XT,
+    // 26.11.2, a 1280x720 window on a 144 Hz desktop, uncapped: +7.9% fps). Drivers that wait in the acquire itself
+    // (NVIDIA's, Mesa's) get a timeout of 0 there, so it never holds the presenter: an RTX 3090 on Linux in a 2560x1440
+    // window measured +3.8% fps by median. RX_VK_ACQUIRE_AHEAD: 0 off (#1458's order, each image asked for at its
+    // present), anything else on. Read (vk_replay.cpp acquire_ahead_on)
+    bool acquire_ahead = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
     // (vk_draw.cpp pcache_load_off), step 4
@@ -463,7 +481,7 @@ struct DevicePolicy {
     int auto_tier = 0;
     // An integrated GPU beside 4 threads or fewer: Auto's Render resolution is 33% (auto_settings.h choose). Site, step 2
     bool auto_render_third = false;
-    // An NVIDIA card named RTX, an AMD one named RX 9 or GFX12: Auto picks DLSS or FSR 4 where the build has it. Site
+    // An NVIDIA card named RTX, or an AMD RDNA 4 card (is_rdna4): Auto picks DLSS or FSR 4 where the build has it. Site
     // (auto_profile), step 2
     bool rtx = false, rdna4 = false;
     // The background workers (policy_rule::workers). RX_VK_WORKERS=<n>, 1 to 16. Read (vk_jobs.cpp start)
@@ -481,6 +499,9 @@ struct DevicePolicy {
     // Linux with 20 GB of RAM or less: the shader modules are let go after the precompile (1.5-1.8 GB); a memory shortfall
     // then does the same on any PC, at the site. RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES. Site (vk_draw.cpp), step 2
     bool drop_modules_small_ram = false;
+    // An unset HOS_NATIVE_ZSTD keeps the zstd decode's virtual core on an Intel integrated GPU (#1632's load freezes) and gives
+    // it up elsewhere. Site (host/hos_zstd.c, through HOS_OPT_NATIVE_ZSTD)
+    bool native_zstd_keep_core = false;
 };
 
 /// The defaults this PC gets, with no switch read
@@ -556,6 +577,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
     p.readback_late_newest = f.handheld();
+    p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
 
     // sizes
@@ -594,6 +616,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
         p.threaded_auto_render = cpu.render_thread, p.threaded_auto_recorder = cpu.recorder_thread;
     }
     p.drop_modules_small_ram = !f.windows && f.ram > 0 && f.ram <= 20 * kGB;
+    p.native_zstd_keep_core = f.intel() && f.integrated();
     return p;
 }
 
@@ -648,6 +671,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     flag(Sw::pcache_fetch_lock, "RX_VK_PCACHE_FETCH_LOCK", p.pcache_fetch_lock);
     flag(Sw::split_before_draw, "RX_VK_SPLIT_BEFORE_DRAW", p.split_before_draw);
     flag(Sw::occ_copy, "RX_VK_OCC_COPY", p.occ_copy);
+    flag(Sw::acquire_ahead, "RX_VK_ACQUIRE_AHEAD", p.acquire_ahead);
     {   // (off only: the tuning rewrites AMD's shaders for AMD's GPUs, and a value that says on leaves the default)
         const char* e = nullptr;
         if (word("RX_VK_FSR4_TUNE", e) == 0) p.fsr4_tune = false, mark(Sw::fsr4_tune, "RX_VK_FSR4_TUNE", e);
@@ -773,6 +797,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("fsr4_tune", p.fsr4_tune, p.set(Sw::fsr4_tune));
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("readback_late_newest", p.readback_late_newest);
+        l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
         line(l.text);
     }
@@ -806,6 +831,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("threaded_auto_render", p.threaded_auto_render);
         l.flag("threaded_auto_recorder", p.threaded_auto_recorder);
         l.flag("drop_modules_small_ram", p.drop_modules_small_ram);
+        l.flag("native_zstd_keep_core", p.native_zstd_keep_core);
         line(l.text);
     }
     {

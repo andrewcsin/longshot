@@ -5,7 +5,8 @@ Texture, and a Texture goes only when the pass in `texture_frame` chooses it. Th
 loop) out of the source, builds tests/test_target_retention.cpp around it and runs laps of small finalized render targets (the terrain
 tiles' normal maps) that nothing is ever drawn over: how many are left after 30 laps with the textures within the budget (a sweep) and over
 it, and what a game that writes over their storage leaves: finalized_obsolete (the rule that such a texture is gone) is cut out of the
-source as well and run on the textures' written bytes.
+source as well and run on the textures' written bytes. And a texture a present showed in the last dead_targets::kPresentHold presents
+stays, in a sweep and in the compaction's hold, where it is not counted among what the dead targets give back.
 
     python -I -B tests/test_target_retention.py [--cxx g++]
 """

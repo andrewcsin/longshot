@@ -21,6 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../gpu/vk/dead_targets.h"
 #include "../gpu/vk/keep_rendered.h"
 #include "../gpu/vk/target_overlap.h"
 #include "../gpu/vk/vram_compact.h"
@@ -28,6 +29,7 @@
 namespace mkwvk {
 struct Texture {   // (the fields the pass and finalized_obsolete read)
     uint64_t gpu = 0, guest = 0, guest_size = 0, last_frame = 0, last_written = 0, first_written = 0, first_render_frame = 0, last_value = 0;
+    uint64_t presented = 0;   // (the present that last showed it: texture_for_present)
     uint64_t bytes = 0, pad = 0;
     uint32_t levels = 1, layers = 1, depth = 1, width = 0, height = 0, id = 0, release_gen = 0;
     int nvn_format = 0;
@@ -52,11 +54,12 @@ void logf(const char*, ...) {}
 
 #include OBSOLETE   // (finalized_obsolete, as the source has it)
 
-/// The pass's choice at one present (the text cut from texture_frame, with the locals it reads before it)
-std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
+/// The pass's choice at one present (the text cut from texture_frame, with the locals it reads before it). `evict_to`, `rule_to`
+/// and `hold_to`: the compaction's hold (RX_VK_COMPACT), none by default
+std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget, uint64_t evict_to = 0, uint64_t rule_to = 0,
+                             uint64_t hold_to = 0) {
     const bool known = true;
     const uint64_t used = 1ull << 30, allowed = 8ull << 30;   // (far from the driver's limit: keep_rendered's 3600 presents)
-    const uint64_t evict_to = 0, rule_to = 0, hold_to = 0;
 #include CUT
     std::vector<Texture*> out;
     for (const Evict& e : evict) out.push_back(e.tex);
@@ -150,6 +153,41 @@ int main() {
     CHECK("half of it is not either", run(10, big, 2, 0.5) == 10 * kPerLap);
     CHECK("three quarters is", run(10, big, 2, 0.75) <= 3 * (size_t)kPerLap);
     CHECK("a texture of 16 KB is never judged by its pages", run(10, big, 2, 1.0, 16 * 1024, 48 * 1024) == 10 * kPerLap);
+
+    // (3) not one a present showed lately (texture_for_present's mark; a plain blit leaves its last_frame as it was), whatever
+    // else says it may go: here its storage written over. Held for the 9 presents after it (dead_targets::kPresentHold), then it goes
+    reset();
+    Texture* shown = make_tile(0x20000000, kTexels, kPad);
+    const uint64_t shown_id = shown->id;
+    shown->released = true, shown->release_gen = 1;
+    written_since_release[shown->guest] = shown->guest_size;
+    frame_no += 200;   // (unused long enough for a sweep)
+    shown->presented = frame_no - 1;
+    const uint64_t held_until = shown->presented + 9;
+    for (uint64_t f = frame_no; f <= held_until; f++) {
+        frame_no = f;
+        apply(choose(frame_no, true, big));
+        CHECK("a texture a present showed lately stays", textures.count(shown_id));
+    }
+    frame_no++;
+    apply(choose(frame_no, true, big));
+    CHECK("and goes once the hold is over", !textures.count(shown_id));
+
+    // (4) the compaction's hold (by_hold): a dead target a present showed lately stays, so it does not count among what the dead
+    // targets give back, and a live texture long unused goes for the excess in its place. d drawn over by o; l never drawn by
+    // the GPU; the hold's line two textures' worth below the three
+    reset();
+    Texture* d = make_tile(0x30000000, kTexels, kPad);
+    Texture* l = make_tile(0x31000000, kTexels, kPad);
+    l->gpu_written = false;
+    const uint64_t d_id = d->id, l_id = l->id;
+    frame_no += 100;   // (both unused for 100 presents: over RX_VK_EVICT_MIN_UNUSED's 60, under the reserve's 600)
+    Texture* o = make_tile(0x30000000, kTexels, kPad);   // (drawn over d's storage now)
+    (void)o;
+    d->presented = frame_no - 1;
+    apply(choose(frame_no, false, big, 1, 2 * (kTexels + kPad)));
+    CHECK("a dead target a present showed lately stays in the hold's pass", textures.count(d_id));
+    CHECK("and is not counted as given back: a live texture goes for the excess", !textures.count(l_id));
 
     if (!fails) std::puts("PASS: a finalized render target goes once the game has written over its storage");
     return fails ? 1 : 0;

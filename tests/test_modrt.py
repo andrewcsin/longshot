@@ -62,8 +62,8 @@ def build(cc, out):
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
     # (dev.c's watcher thread too: dev mode's file watch; worker.c's pool and the network engine, host/broker_net.c, take
     #  their threads and locks from the same windows.h; content.c walks and moves the content stage's folders with it,
-    #  content_read.c takes its reader thread from it (longshot/content's read), and audio_mix.c's decoding thread, the
-    #  mods' sounds, takes its thread from it too)
+    #  content_read.c takes its reader thread from it (longshot/content's read), files.c its own (longshot/files'
+    #  reads), and audio_mix.c's decoding thread, the mods' sounds, takes its thread from it too)
     rom = out / "rom_src"
     rom.mkdir()
     (rom / "hos.h").write_text(ROM_HOS_H, encoding="utf-8")
@@ -82,7 +82,7 @@ def build(cc, out):
                       ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
                       ("ui_images.o", "host/modapi/ui_images.c"),
                       ("broker_net.o", "host/broker_net.c"), ("content.o", "host/modapi/content.c"),
-                      ("content_read.o", "host/modapi/content_read.c"),
+                      ("content_read.o", "host/modapi/content_read.c"), ("files.o", "host/modapi/files.c"),
                       ("audio_mix.o", "host/modapi/audio_mix.c"), ("ts.o", "host/modapi/ts.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall"] +
@@ -566,8 +566,8 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
          mod_lines(lines, "local/modules"), [
              "true true true true after,flagChanged,flags,frame,mapLoaded,mapLoading,pause,paused,saveWriting,state,"
              "textShown,update ArgumentError,ClaimError,ContextError,HostError,"
-             "LimitError,LongshotError,MemoryError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
-             "StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
+             "LimitError,LongshotError,MemoryError,ModCallError,NetError,NewerDataError,NotAvailableError,NotFoundError,PermissionError,"
+             "QuotaError,StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
     lines = run_direct(exe, tmp, "events", r"""

@@ -41,6 +41,10 @@
                                   5 s: "readidle 1", or "readidle 0"
      readframes                   frames, 1 ms apart, until the reader thread has been idle for three of them (a reader
                                   that waits for the mods to take its answers goes on), at most 3000: "readframes <n>"
+     fileswait                    until longshot/files' reader thread has settled every read (files.c), at most 5 s:
+                                  "filesidle 1", or "filesidle 0"
+     runcontent <id> <root> <entry>   a content module's runtime (context content) made, its entry run and the runtime
+                                  destroyed: "runcontent ok" or "runcontent failed <why>"
      logstorm <n>                 n log lines from this thread and n from another at once ("storm a <i>", "storm b <i>"),
                                   then "logstorm done": each comes out whole (a reader or a decoding thread logs while the
                                   main thread does)
@@ -1234,6 +1238,19 @@ int main(void) {
             }
             if (m) modrt_run_add(m);
             printf(m ? "run ok\n" : "run failed %s\n", why);
+        } else if (!strcmp(c, "runcontent") && argc == 4) {   /* (a content module's context, run and destroyed: files.c) */
+            char why[512] = "";
+            ModRt *m = modrt_create_content(argv[1], argv[2], grants, why, sizeof why);
+            const int ok = m && modrt_run_entry(m, argv[3], why, sizeof why);
+            if (m) modrt_destroy(m);
+            printf(ok ? "runcontent ok\n" : "runcontent failed %s\n", why);
+        } else if (!strcmp(c, "fileswait")) {   /* (longshot/files: its reader thread done, at most 5 s) */
+            int idle = 0;
+            for (int k = 0; k < 500 && !(idle = modrt_files_idle()); k++) {
+                struct timespec ts = {0, 10000000};
+                nanosleep(&ts, NULL);
+            }
+            printf("filesidle %d\n", idle);
         } else if (!strcmp(c, "systrust") && (argc == 4 || argc == 5) && modrt_system_test_count < 8) {
             /* systrust <name> <sha256> <flags> [<legacySwitch>] */
             const int k = modrt_system_test_count++;

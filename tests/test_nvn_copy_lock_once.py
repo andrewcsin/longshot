@@ -21,8 +21,8 @@ off. Checks:
   and a flush of the held submits often comes right after a read of the pushed count, between the two reads of a ticket;
   at the end, with everything replayed, every copy let go is back in the pool, once.
 
-The switch is the real one (gpu/vk/compat/longshot_env.h's env_on_or), set in each run's own process: 1, unset (off),
-0, off, No, yes, 2 (not one of the off words: on) and 0 again, the runs of one answer the same; each run checks the
+The switch is the real one (gpu/vk/compat/longshot_env.h's env_on_or), set in each run's own process: unset (on), 0,
+off, No, 1, yes, 2 (not one of the off words: on) and 0 again, the runs of one answer the same; each run checks the
 answer at its first read, then sets the variable the other way and checks copy_lock_once still answers the same (read
 once). HOS_NVN_REC_SHIFT is removed from each run's environment: the buckets' default layout.
 
@@ -41,8 +41,8 @@ from compiler_command import fixture_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
 SWITCH = "HOS_NVN_COPY_LOCK_ONCE"
-# (the switch in each run's environment, None: unset; and the answer it gives: off unless set)
-CASES = (("1", 1), (None, 0), ("0", 0), ("off", 0), ("No", 0), ("yes", 1), ("2", 1), ("0", 0))
+# (the switch in each run's environment, None: unset; and the answer it gives: on unless one of the off words)
+CASES = ((None, 1), ("0", 0), ("off", 0), ("No", 0), ("1", 1), ("yes", 1), ("2", 1), ("0", 0))
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -311,7 +311,7 @@ def main():
             if once in runs and runs[once] != got:
                 raise SystemExit("FAIL: %s=%r: not the run the other %s cases made" % (SWITCH, value, "on" if once else "off"))
             runs[once] = got
-        print("%s 1, unset, 0, off, No, yes, 2 and 0 again: the answers expected, read once" % SWITCH)
+        print("%s unset, 0, off, No, 1, yes, 2 and 0 again: the answers expected, read once" % SWITCH)
         (ops_off, rel_off), (ops_on, rel_on) = runs[0], runs[1]
     if [o[:2] for o in ops_off] != [o[:2] for o in ops_on]:
         raise SystemExit("FAIL: the two runs made different operations")

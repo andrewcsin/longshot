@@ -119,7 +119,8 @@ A frame is one of the game's own presents (frame generation's do not count). An 
 read after its request, plus `at` frames, and is held for `frames` frames (1 to 216000; `at` 0 to 216000).
 
 - **Names** are `HOS_INPUT_SCRIPT`'s: buttons `A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN`; stick directions
-  `LUP LDOWN LLEFT LRIGHT RUP RDOWN RLEFT RRIGHT`; axes `LX= LY= RX= RY=` from -32767 to 32767 (positive y is up). Give
+  `LUP LDOWN LLEFT LRIGHT RUP RDOWN RLEFT RRIGHT`; axes `LX= LY= RX= RY=` from -32767 to 32767 (positive y is up);
+  `SPRINT`, the Sprint control's key held (with the Controls tab's Sprint row on; never a button the game sees). Give
   them as `"A+B"` or `["A", "B"]`, any case.
 - **Mixing:** the bridge's buttons add to the player's. On the axes it sets, its sticks replace an input script's; the
   player's pad, keys and mouse still count (larger deflection wins) unless `"exclusive": true`, which shuts them out
@@ -127,6 +128,12 @@ read after its request, plus `at` frames, and is held for `frames` frames (1 to 
 - **Reply:** once the input is over, with `start` and `end` (the first frame without it). With `"wait": false`, at once:
   `{"queued": 1, "frames": 8}` (`frames`: the longest step's `at` plus its frames). A no-wait input outlives its client; a waited-on one is let go when its client leaves.
 - **Default `timeout`:** 30 s plus the inputs' frames at 10 fps.
+
+For a Sprint change, record the exact revision and build used for any bridge run. Compare the base and updated head
+using a physical Xbox controller and keyboard on Windows, and a controller on Linux or Steam Deck. With Sprint Off and
+On, check release while steering and the handoff to the player's A press; capture the menu before and after. Report the
+Linux build, applicable Tier 1 coverage, lint and CI on the updated head, and identify any suite failures also present
+on the baseline. A bridge input does not replace the physical-device comparison.
 
 ## Commands
 
@@ -161,7 +168,8 @@ listed.
 
 ```
 < {"id":1,"ok":true,"frame":5321,"protocol":1,"fps":59.8,"state":"play","stalled":false,"draws":2410.3,
-   "replayed":5320,"window":{"width":1280,"height":720},"uptime":95.2,"clients":1,
+   "replayed":5320,"window":{"width":1280,"height":720},
+   "game_picture":{"texture_width":2560,"texture_height":1440,"width":1920,"height":1080},"uptime":95.2,"clients":1,
    "input":{"queued":0,"exclusive":false},"map":"KokiriForest_Child",
    "game":{"event":false,"loading":false,"age":"child",...},"version":"...","renderer":"Vulkan: ..."}
 ```
@@ -174,6 +182,10 @@ listed.
 | `stalled` | No frame for a second |
 | `map` | The last map known (`Sequence_CurrentBanc`), read every 250 ms in Link's update; kept through loads; `null` until Link is first seen |
 | `game` | The game's snapshot from Link's update (below), or `null` |
+
+`game_picture` records the last native game's present texture dimensions and its crop dimensions. With no crop, both
+pairs are the texture extent. The value is `null` until the first valid sample. Interpolated frames leave it unchanged.
+`window` gives the swapchain extent. Confirming that a specific frame reached the screen requires a presentation receipt.
 
 `state` is a guess from draws a frame; a new state must hold 300 ms before it is taken (leaving `boot` or `unknown`
 happens at once):

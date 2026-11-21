@@ -336,6 +336,40 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
     }
     return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
 }
+/// (longshot, RX_VK_GP_TABLE=2) the vertex and fragment loads the guest page table answers otherwise than the bound buffer, by
+/// program, from the miss buffer: a line every 30 s, the first programs with their addresses
+void gp_table_check_log() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_GP_TABLE");
+        return e && atoi(e) == 2;
+    }();
+    if (!on) return;
+    static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(30);
+    std::vector<std::pair<uint32_t, uint64_t>> rows;   // (disagreements, program)
+    std::string first;
+    uint64_t total = 0;
+    size_t checked = 0;
+    {
+        std::lock_guard ml(miss_mu);
+        if (!miss_map) return;
+        checked = miss_slot.size();
+        for (const auto& [prog, slot] : miss_slot)
+            if (const uint32_t m = miss_map[(size_t)slot * (kMissSlice / 4)]) rows.emplace_back(m, prog), total += m;
+        std::sort(rows.rbegin(), rows.rend());
+        for (size_t r = 0; r < rows.size() && r < 4; r++) {
+            const uint32_t* w = miss_map + (size_t)miss_slot[rows[r].second] * (kMissSlice / 4);
+            char t[96];
+            snprintf(t, sizeof t, "%s%016llx %u (first at %#llx)", r ? ", " : "", (unsigned long long)rows[r].second,
+                     rows[r].first, (unsigned long long)(w[1] | (uint64_t)w[2] << 32));
+            first += t;
+        }
+    }
+    logf("vk: page table check: %llu loads of %zu of %zu checked programs read otherwise through the table%s%s",
+         (unsigned long long)total, rows.size(), checked, rows.empty() ? "" : ": ", first.c_str());
+}
 /// (RX_VK_DRAW_STATS_PROGS) a stage's uniform and storage buffers as recorded, hex (first 1 KB each), once per program
 void stats_dump_stage(uint64_t prog, const NvnState& s, int stage) {
     static std::mutex dm;
@@ -6834,6 +6868,7 @@ void stats_code_keys(FILE* f, uint32_t n) {
 }
 /// (each draw) arms a capture when the trigger file is there; writes the results once the measured frame is long done
 void stats_tick() {
+    gp_table_check_log();
     const char* dir = stats_dir();
     if (!dir) return;
     const int64_t frame = (int64_t)texture_frame_no();

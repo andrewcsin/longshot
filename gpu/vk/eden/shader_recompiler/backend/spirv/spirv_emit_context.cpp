@@ -1170,6 +1170,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
     // and must end that block (a return). Falls through after it)
     // (RX_VK_FOLLOW_STORES=1: writes and atomics through the table too; off by default, see the storage buffer pass)
     static const bool follow_stores{env_on("RX_VK_FOLLOW_STORES")};
+    // (longshot, mma_layout.h graphics_table_loads) a vertex or fragment stage that has the table: its loads through it alone (1), or
+    // the search kept and checked against it (2). Not where the render area's push block leaves no table (follow_pointers)
+    const bool graphics_table{graphics_table_loads != 0 && graphics_stage && wants_guest_pages &&
+                              rescaling_push_constants.value != 0 && profile.supported_spirv >= 0x00010400};
+    const bool table_alone{graphics_table && graphics_table_loads == 1};
+    const bool table_check{graphics_table && graphics_table_loads == 2};
     // (longshot) size: the access's bytes. An access that runs past its 4 KB page is left to the miss path: the table maps pages one
     // by one, the next page may be another allocation's or none, and a 16-byte read at a page's end faulted the device (the culling
     // passes 53caac5f, b6122162 at a save's load)
@@ -1442,7 +1448,8 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 AddLabel(else_label);
             }
         }
-        record_miss(addr);   // (EvilOOT, RX_VK_MISS_LOG: here no buffer held the address)
+        if (!table_check) record_miss(addr);   // (EvilOOT, RX_VK_MISS_LOG: here no buffer held the address. Checking, the buffer
+                                                // records the loads the table answers otherwise instead)
     }};
     // (longshot, mma_layout.h mesh_fallback_pages) the mesh fallback's task and mesh stages: a load is the guest page table's word,
     // 0 where it maps nothing, as the console's GPU reads memory. No branch and no search: a storage buffer bound below 1 TB is in a
@@ -1491,14 +1498,35 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         const Id func_id{OpFunction(type, inline_here ? spv::FunctionControlMask::Inline : spv::FunctionControlMask::DontInline,
                                     function_type)};
         const Id addr{OpFunctionParameter(U64)};
-        if (fallback_pages) {
+        if (fallback_pages || table_alone) {
             AddLabel();
             OpReturnValue(page_load(type, addr));
             OpFunctionEnd();
             return func_id;
         }
-        define_body(ssbo_member, addr, element_pointer, shift,
-                    [&](Id ssbo_pointer) { OpReturnValue(OpLoad(type, ssbo_pointer)); });
+        define_body(ssbo_member, addr, element_pointer, shift, [&](Id ssbo_pointer) {
+            const Id value{OpLoad(type, ssbo_pointer)};
+            if (table_check) {   // (the bound buffer's words against the table's, every component)
+                const Id from_table{page_load(type, addr)};
+                Id differ{};
+                const u32 components{shift == 2 ? 1U : shift == 3 ? 2U : 4U};
+                for (u32 i = 0; i < components; ++i) {
+                    const Id a{components == 1 ? value : OpCompositeExtract(U32[1], value, i)};
+                    const Id b{components == 1 ? from_table : OpCompositeExtract(U32[1], from_table, i)};
+                    const Id x{OpBitwiseXor(U32[1], a, b)};
+                    differ = i == 0 ? x : OpBitwiseOr(U32[1], differ, x);
+                }
+                const Id then_label{OpLabel()};
+                const Id end_label{OpLabel()};
+                OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);
+                OpBranchConditional(OpINotEqual(U1, differ, zero), then_label, end_label);
+                AddLabel(then_label);
+                record_miss(addr);
+                OpBranch(end_label);
+                AddLabel(end_label);
+            }
+            OpReturnValue(value);
+        });
         guest_lookup(addr, 1U << shift, [&](Id target) {
             if (gp_level >= 3) OpReturnValue(psb_load(type, target, 4U));
             else OpReturnValue(ConstantNull(type));

@@ -2991,6 +2991,10 @@ bool per_queue_fences_off() {
 bool async_parts();
 bool async_catch_up();
 void async_texels_to_guest(uint64_t gpu, uint64_t size);
+// (longshot, RX_VK_ASYNC_FENCES) a fence of one queue with the replay on its own thread (defined with it, below)
+bool async_fences();
+uint64_t async_fence_q(uint64_t queue);
+bool async_wait_fence(uint64_t f, uint64_t timeout_ns, int* ok);
 std::mutex sync_order_mu;   // (before replay_mu, always; all of the order's state: qruns, burst_*)
 bool sync_waits_on() {
     return !async_on() && !dump_on();
@@ -3223,6 +3227,8 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
 uint64_t fence();
 /// (longshot) A fence of one queue (nvnQueueFenceSync): the value of that queue's last submission
 uint64_t fence_q(uint64_t queue) {
+    // (RX_VK_ASYNC_FENCES: the same with the replay on its own thread, from what was handed over to it: async_fence_q)
+    if (queue && async_fences() && !dump_on()) return async_fence_q(queue);
     if (async_on() || !sync_waits_on() || per_queue_fences_off() || !queue) return fence();
     std::lock_guard lk(sync_order_mu);
     auto it = q_last.find(queue);
@@ -3285,6 +3291,15 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
             GpuWaiter waiting(timeout_ns > 1000000);   // (a wait for the GPU, not a poll: sync_watch holds the stopped queues meanwhile)
             if (wait_recorded(f, timeout_ns, &ok)) return ok;
         }
+    }
+    // (longshot) RX_VK_ASYNC_FENCES: the same with the replay on its own thread. There the wait is for the main timeline,
+    // which is signalled in the order of the values: a fence of one queue waits for the other queues' submissions handed
+    // over before it to be replayed and finished by the GPU too (the presentation queue's whole frame, for a fence of the
+    // main thread's queue). async_wait_fence: until the replay thread has recorded this queue's work up to f whole, then for
+    // its last recording. A value that is no queue's submission (a present's, a submit with no queue): the timeline below
+    if (async_fences() && !dump_on()) {
+        int ok = 0;
+        if (async_wait_fence(f, timeout_ns, &ok)) return ok;
     }
     // (a wait that needs stopped work: another queue's submit usually lets that on in a moment. Forced at once, as the main thread
     // waits ~15 times a second, 69000 waits went past in five minutes, and each one that mattered was a black frame.
@@ -7167,6 +7182,11 @@ uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
 uint64_t q_last_submit = 0;
 std::condition_variable q_reached;
 int q_reach_waiters = 0;
+// (longshot, RX_VK_ASYNC_FENCES; q_mu) a queue's last submission handed over and a value's queue (enqueue); the last
+// submission of a queue the replay thread has taken, and how far that queue is recorded whole: that one, or the one before
+// its oldest stopped at a wait (async_fences_done)
+std::unordered_map<uint64_t, uint64_t> aq_last, aq_seen, aq_whole;
+std::map<uint64_t, uint64_t> aq_value_queue;
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -7498,6 +7518,38 @@ bool async_parts() {
     }();
     return on;
 }
+// ---- (longshot) RX_VK_ASYNC_FENCES (kill, on unless =0): with the replay on its own thread, a fence of one queue
+// (nvnQueueFenceSync) is that queue's last submission handed over, and its wait is for that queue's work recorded whole and
+// then for its last recording (async_fence_q, async_wait_fence), as on the submitting thread (fence_q, wait). With =0 a
+// fence there waits for every queue's work up to it on the main timeline, as before. Not yet measured ----
+bool async_fences() {
+    static const bool on = [] {
+        if (!env_on_or("RX_VK_ASYNC_FENCES", 1)) return false;
+        if (!async_on() || per_queue_fences_off()) {
+            if (env_on("RX_VK_ASYNC_FENCES"))   // (said only when it was set: unset, it is simply not for this run)
+                logf("vk: RX_VK_ASYNC_FENCES is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
+            return false;
+        }
+        logf("vk: RX_VK_ASYNC_FENCES (on; =0 turns it off): a fence is its own queue's last submission, waited for on the "
+             "recordings' timeline, not every queue's work on the main timeline");
+        return true;
+    }();
+    // (and not without the recordings' timeline: a fence's wait would then end on the main timeline, wait_recorded finding
+    // nothing, after the wait for the queue here: up to twice the caller's timeout)
+    return on && rec_timeline != VK_NULL_HANDLE;
+}
+/// (the replay thread, q_mu held) A job is done (queue 0: a look at the stopped queues between jobs): how far each queue is
+/// recorded whole now (the job, or what it let on, may have finished stopped work of any queue; qruns is the replay thread's
+/// alone here). Tells the fences' waiters
+void async_fences_done(uint64_t queue, uint64_t value) {
+    if (!async_fences()) return;
+    if (queue) aq_seen[queue] = value;
+    for (const auto& [q, last] : aq_seen) {
+        const auto it = qruns.find(q);
+        aq_whole[q] = it != qruns.end() && it->second.blocked() ? it->second.oldest() - 1 : last;
+    }
+    if (q_reach_waiters) q_reached.notify_all();
+}
 #ifdef _WIN32
 /// (longshot) The logical processors of the cores of the fastest kind in the calling thread's processor group: the highest
 /// EfficiencyClass, a hybrid CPU's performance cores; every core on a CPU of one kind (replay_thread_main)
@@ -7625,6 +7677,7 @@ void replay_thread_main() {
             update_blocked();
             std::lock_guard lk(q_mu);
             q_busy = false;
+            async_fences_done(0, 0);   // (RX_VK_ASYNC_FENCES: what the look let on is recorded whole now)
             continue;   // (no job done: nothing for wait_queue_empty's waiters, which wait for q_done)
         }
         // (RX_VK_TIMELINE: one frame's jobs every 240 presents: when the game handed each over, how long it waited
@@ -7756,6 +7809,7 @@ void replay_thread_main() {
         if (j.kind == JOB_PRESENT && !deferred) q_presents--, q_space.notify_all();
         q_busy = false;
         q_done++;
+        async_fences_done(j.kind == JOB_SUBMIT ? j.queue : 0, j.value);   // (RX_VK_ASYNC_FENCES)
         q_idle.notify_all();   // (wait_queue_empty: a job done)
         if (q_reach_waiters) q_reached.notify_all();   // (RX_VK_ASYNC_PARTS: async_catch_up, async_texels_to_guest)
     }
@@ -7787,6 +7841,11 @@ uint64_t enqueue(Job&& j) {   // (its number among the jobs, in the order handed
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     const uint64_t seq = j.seq = ++q_handed;
     if (j.kind == JOB_SUBMIT) q_last_submit = seq;
+    if (j.kind == JOB_SUBMIT && j.queue && async_fences()) {   // (RX_VK_ASYNC_FENCES: the queue's fence from here on)
+        aq_last[j.queue] = j.value;
+        aq_value_queue.emplace_hint(aq_value_queue.end(), j.value, j.queue);
+        while (aq_value_queue.size() > 8192) aq_value_queue.erase(aq_value_queue.begin());
+    }
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -7865,6 +7924,50 @@ void async_texels_to_guest(uint64_t gpu, uint64_t size) {
     q_reach_waiters++;
     q_reached.wait(lk, [seq] { return q_done >= seq; });
     q_reach_waiters--;
+}
+/// (RX_VK_ASYNC_FENCES) A fence of one queue (nvnQueueFenceSync) with the replay on its own thread: the value of the last
+/// submission handed over on that queue, as fence_q's on the submitting thread; a queue with none yet: every queue's
+uint64_t async_fence_q(uint64_t queue) {
+    std::lock_guard lk(q_mu);
+    const auto it = aq_last.find(queue);
+    return it != aq_last.end() ? it->second : q_values.load();
+}
+/// (RX_VK_ASYNC_FENCES) The wait for such a fence: until the replay thread has recorded its queue's submissions up to f whole
+/// (none of them stopped at a wait: aq_whole), then for the recording f was finished in (wait_recorded). Other queues' work,
+/// older or stopped, is not waited for: NVN's fences are per queue, as on the submitting thread (wait). A queue's own work
+/// stopped at a wait is waited for until it goes on (its event, a present, hold_ms), up to the caller's timeout. True when the
+/// wait was made here (the result in *ok); false when f is not a queue's submission the maps know (the caller waits on the
+/// main timeline, as before)
+bool async_wait_fence(uint64_t f, uint64_t timeout_ns, int* ok) {
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        std::unique_lock lk(q_mu);
+        const auto vq = aq_value_queue.find(f);
+        if (vq == aq_value_queue.end()) return false;
+        const uint64_t queue = vq->second;
+        const auto whole = [queue, f] {
+            const auto w = aq_whole.find(queue);
+            return w != aq_whole.end() && w->second >= f;
+        };
+        if (!whole()) {
+            if (!timeout_ns) {   // (a poll: not recorded yet, so not done)
+                *ok = 0;
+                return true;
+            }
+            q_reach_waiters++;
+            // (a wait with no end, ~0 >> 1 ns, is not handed to wait_for: it adds the time to the clock's)
+            bool got = true;
+            if (timeout_ns >= 3600ull * 1000000000ull) q_reached.wait(lk, whole);
+            else got = q_reached.wait_for(lk, std::chrono::nanoseconds((int64_t)timeout_ns), whole);
+            q_reach_waiters--;
+            if (!got) {
+                *ok = 0;
+                return true;
+            }
+        }
+    }
+    const uint64_t spent = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    return wait_recorded(f, timeout_ns > spent ? timeout_ns - spent : 0, ok);
 }
 
 std::mutex submit_order_mu;   // (captures and submits queued in the same order)

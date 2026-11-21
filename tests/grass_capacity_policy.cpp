@@ -35,7 +35,7 @@ int main() {
 
     // A transient low sample does not shrink. Sustained quiet can, but never below the game's stock cap.
     CHECK(!blades.observe(20000, 300));
-    CHECK(blades.observe(20000, 604));
+    CHECK(blades.observe(20000, 901));
     CHECK(blades.target() == 143360);
     blades.installed();
     CHECK(blades.capacity() == 143360);

@@ -7,15 +7,15 @@
 // (the atomic counter's order), and whole patches of grass come and go, even standing still. The lists are the game's own
 // buffers, sized for its caps: raising a cap writes past them, over whatever comes next.
 //
-// So the records go to buffers of their own, larger, on the GPU only. Each list's 64-byte header (its counters, the indirect
+// So the records go to adaptive buffers of their own on the GPU. Each list's 64-byte header (its counters, the indirect
 // arguments) stays where the game has it: the game resets it and the draws read their counts from it. Only the records move:
 //  - the producers' record writes go through a new storage descriptor, a "private" one: the back end binds a buffer of its own
 //    for it, found by the guest address the original descriptor names (vk_draw.cpp grass_private_binding);
 //  - the readers' record loads go through another, which the back end binds to that buffer when there is one, and to the
-//    game's own otherwise (a pool nothing made larger: the same reads as before);
-//  - the caps are raised to what the new buffers hold.
+//    game's own otherwise;
+//  - every cap comes from the descriptor's runtime length, so allocation failure and live resize stay memory-safe.
 // The producers are found by key; the mesh readers by what they do (their keys mix in the draw's state: vk_shader.cpp mesh_key),
-// which the pool-1 readers share: their guard is raised too, harmless, as nothing writes their pool past 138240.
+// including both cached phase-0 keys and all four observed phase-1 keys.
 // Every edit is checked first; a program that does not look exactly as expected is left as it is.
 
 #pragma once
@@ -36,8 +36,11 @@ namespace Shader::Optimization {
 
 inline constexpr u64 kGrassBladeKey = 0xd5a9475f2790532eULL;   // the blade list's producer
 inline constexpr u64 kGrassPoolKey = 0x3de6d86ec7e6720eULL;    // the pools' producer, the blade list's reader
-inline constexpr u32 kGrassBladeCap = 143360, kGrassBladeCapNew = 524288;   // records of 8 bytes
-inline constexpr u32 kGrassPoolCap = 138240, kGrassPoolCapNew = 393216;     // records of 48 bytes
+inline constexpr u64 kGrassBladeKeys[] = {kGrassBladeKey, 0xbdcc9ddf7ca7cabdULL};
+inline constexpr u64 kGrassPoolKeys[] = {kGrassPoolKey, 0x64978274654e224cULL, 0x9a6fe9d7a7ce2007ULL,
+                                         0xb0cc49ac253104ccULL};
+inline constexpr u32 kGrassBladeCap = 143360;   // records of 8 bytes
+inline constexpr u32 kGrassPoolCap = 138240;    // records of 48 bytes
 inline constexpr u32 kGrassListHeader = 64;                                 // bytes before a list's records
 
 namespace grass_detail {
@@ -246,7 +249,36 @@ inline void Redirect(Info& info, const std::vector<IR::Inst*>& insts, u32 bindin
     }
 }
 
-/// d5a9: the blade list's producer. Its records (two WriteStorage32) into a private list of kGrassBladeCapNew
+/// The number of complete records in a bound private descriptor. Its range includes the guest address's offset from the
+/// storage-aligned base and the 64-byte header before the records; subtract both at run time. A fallback descriptor for the
+/// game's own buffer therefore restores its real cap, while a renderer-owned descriptor reports exactly what was allocated.
+inline IR::Value RuntimeCapacity(IR::Program& program, IR::Inst* before, u32 binding, u32 orig, u32 mask, u32 stride,
+                                 bool minus_one = false) {
+    IR::Block* owner = nullptr;
+    for (IR::Block* block : program.blocks)
+        for (IR::Inst& inst : block->Instructions())
+            if (&inst == before) owner = block;
+    if (!owner) return IR::Value{0u};
+    const IR::Block::iterator at = owner->Instructions().iterator_to(*before);
+    const auto add = [&](IR::Opcode op, std::initializer_list<IR::Value> args) -> IR::Value {
+        return IR::Value{&*owner->PrependNewInst(at, op, args)};
+    };
+    const IR::Value length = add(IR::Opcode::StorageBufferLength, {IR::Value{binding}});
+    const IR::Value low = add(IR::Opcode::GetCbufU32, {IR::Value{0u}, IR::Value{orig}});
+    const IR::Value unaligned = add(IR::Opcode::BitwiseAnd32, {low, IR::Value{~mask}});
+    const IR::Value prefix = add(IR::Opcode::IAdd32, {unaligned, IR::Value{kGrassListHeader}});
+    const IR::Value at_least_prefix = add(IR::Opcode::UMax32, {length, prefix});
+    const IR::Value bytes = add(IR::Opcode::ISub32, {at_least_prefix, prefix});
+    IR::Value cap = add(IR::Opcode::UDiv32, {bytes, IR::Value{stride}});
+    if (minus_one) {
+        cap = add(IR::Opcode::UMax32, {cap, IR::Value{1u}});
+        cap = add(IR::Opcode::ISub32, {cap, IR::Value{1u}});
+    }
+    program.info.used_storage_buffer_types |= IR::Type::U32;
+    return cap;
+}
+
+/// Phase 0: its two record writes go to a private list whose descriptor length supplies the cap.
 inline std::string PatchBladeProducer(IR::Program& program) {
     Info& info = program.info;
     std::vector<Binding> b = Bindings(program, info);
@@ -263,18 +295,22 @@ inline std::string PatchBladeProducer(IR::Program& program) {
     const std::vector<IR::Inst*> guards = Identities(program, kGrassBladeCap - 1);
     if (umin.size() != 1 || guards.size() != 2) return "caps not as expected";
     if (!ComesFrom(x.umax->Arg(2), umin[0], 16)) return "the group count does not come from the cap";
+    const Offset records = ClassifyOffset(x.record_writes[0]->Arg(1));
+    if (!records.ok) return "the list's record offset is not as expected";
     const auto at = AddPrivate(info, info.storage_buffers_descriptors[list].cbuf_offset, false, true, UsedBindings(program));
     if (!at) return "no room for a descriptor";
     Redirect(info, x.record_writes, *at);
-    umin[0]->SetArg(1, IR::Value{kGrassBladeCapNew});
-    for (IR::Inst* g : guards) g->SetArg(0, IR::Value{kGrassBladeCapNew - 1});
+    umin[0]->SetArg(1, RuntimeCapacity(program, umin[0], *at, records.orig, records.mask, 8));
+    for (IR::Inst* g : guards)
+        g->SetArg(0, RuntimeCapacity(program, g, *at, records.orig, records.mask, 8, true));
     return {};
 }
 
-/// 3de6: reads the blade list (its record loads from the private list when there is one), writes pool 2's records (ten
-/// WriteGlobal through c0+0x60's address) into a private pool of kGrassPoolCapNew. Pool 1 (c0+0x70) is left as it is
+/// Phase 1 reads the blade list and writes two independent record pools (ten WriteGlobal operations through c0+0x60 and
+/// c0+0x70). Both get private descriptors; their runtime lengths become independent caps, so only a saturated pool grows.
 inline std::string PatchPoolProducer(IR::Program& program) {
     Info& info = program.info;
+    const auto original_descs = info.storage_buffers_descriptors;
     std::vector<Binding> b = Bindings(program, info);
     int input = -1;
     for (size_t i = 0; i < b.size(); i++)
@@ -295,8 +331,9 @@ inline std::string PatchPoolProducer(IR::Program& program) {
     }
     if (pool2 < 0 || pool1 < 0) return "pools not found";
     const Binding& p2 = b[pool2];
+    const Binding& p1 = b[pool1];
     if (p2.odd || !p2.record_loads.empty() || !p2.record_writes.empty() || !p2.umax) return "pool 2's header not as expected";
-    if (!b[pool1].umax) return "pool 1's header not as expected";
+    if (p1.odd || !p1.record_loads.empty() || !p1.record_writes.empty() || !p1.umax) return "pool 1's header not as expected";
     // the mask the storage buffer pass took for pool 2's base
     u32 mask = 0;
     for (IR::Inst* a : p2.header_atomics) mask = ClassifyOffset(a->Arg(1)).mask;
@@ -309,8 +346,8 @@ inline std::string PatchPoolProducer(IR::Program& program) {
         IR::Value lo;
         u32 extra;
     };
-    std::vector<GlobalWrite> writes;
-    int pool1_writes = 0, other_writes = 0;
+    std::vector<GlobalWrite> writes2, writes1;
+    int other_writes = 0;
     for (IR::Block* block : program.blocks)
         for (IR::Inst& inst : block->Instructions()) {
             const IR::Opcode op = inst.GetOpcode();
@@ -339,55 +376,66 @@ inline std::string PatchPoolProducer(IR::Program& program) {
                     }
                 }
             }
-            if (base && *base == 0x60) writes.push_back({block, &inst, lo, extra});
-            else if (base && *base == 0x70) pool1_writes++;
+            if (base && *base == 0x60) writes2.push_back({block, &inst, lo, extra});
+            else if (base && *base == 0x70) writes1.push_back({block, &inst, lo, extra});
             else other_writes++;
         }
-    if (writes.size() != 10 || pool1_writes != 10 || other_writes != 0) return "pool writes not as expected";
+    if (writes2.size() != 10 || writes1.size() != 10 || other_writes != 0) return "pool writes not as expected";
     // the caps: pool 2's UMin is the one its group count comes from; its guard the first of the two, before its writes
     const std::vector<IR::Inst*> umin = UMins(program, kGrassPoolCap);
     const std::vector<IR::Inst*> guards = Identities(program, kGrassPoolCap);
     const std::vector<IR::Inst*> in_guards = Identities(program, kGrassBladeCap - 1);
     if (umin.size() != 2 || guards.size() != 2 || in_guards.size() != 1) return "caps not as expected";
-    IR::Inst* umin2 = nullptr;
-    int umin2_found = 0;
+    IR::Inst *umin2 = nullptr, *umin1 = nullptr;
+    int umin2_found = 0, umin1_found = 0;
     for (IR::Inst* u : umin)
         if (ComesFrom(p2.umax->Arg(2), u, 16)) umin2 = u, umin2_found++;
-    if (umin2_found != 1) return "pool 2's cap not found";
-    if (ComesFrom(b[pool1].umax->Arg(2), umin2, 16)) return "pool 2's cap feeds pool 1";
-    size_t first_write = SIZE_MAX, last_write = 0;
-    for (const GlobalWrite& w : writes) {
+        else if (ComesFrom(p1.umax->Arg(2), u, 16)) umin1 = u, umin1_found++;
+    if (umin2_found != 1 || umin1_found != 1 || umin1 == umin2) return "the pools' caps were not found independently";
+    size_t first2 = SIZE_MAX, last2 = 0, first1 = SIZE_MAX, last1 = 0;
+    for (const GlobalWrite& w : writes2) {
         const size_t o = OrderOf(program, w.inst);
-        first_write = std::min(first_write, o), last_write = std::max(last_write, o);
+        first2 = std::min(first2, o), last2 = std::max(last2, o);
+    }
+    for (const GlobalWrite& w : writes1) {
+        const size_t o = OrderOf(program, w.inst);
+        first1 = std::min(first1, o), last1 = std::max(last1, o);
     }
     const size_t g0 = OrderOf(program, guards[0]), g1 = OrderOf(program, guards[1]);
-    if (!(g0 < first_write && last_write < g1)) return "pool 2's guard not where expected";
+    if (!(g0 < first2 && last2 < g1 && g1 < first1 && first1 <= last1)) return "the pools' guards are not where expected";
     const u32 used = UsedBindings(program);
+    const Offset input_records = ClassifyOffset(b[input].record_loads[0]->Arg(1));
+    if (!input_records.ok) return "the blade list's record offset is not as expected";
     const auto in_at = AddPrivate(info, info.storage_buffers_descriptors[input].cbuf_offset, false, false, used);
     if (!in_at) return "no room for a descriptor";
-    const auto out_at = AddPrivate(info, 0x60, true, true, used);
-    if (!out_at) {
-        info.storage_buffers_descriptors.erase(info.storage_buffers_descriptors.begin() + *in_at);
-        return "no room for a descriptor";
-    }
+    const auto out2_at = AddPrivate(info, 0x60, true, true, used);
+    const auto out1_at = out2_at ? AddPrivate(info, 0x70, true, true, used) : std::nullopt;
+    if (!out2_at || !out1_at) return info.storage_buffers_descriptors = original_descs, "no room for descriptors";
     Redirect(info, b[input].record_loads, *in_at);
-    for (const GlobalWrite& w : writes) {
-        IR::Block* const block = w.block;
-        IR::Inst* const inst = w.inst;
-        const IR::Block::iterator it = block->Instructions().iterator_to(*inst);
-        const IR::Value lo = w.extra ? IR::Value{&*block->PrependNewInst(it, IR::Opcode::IAdd32, {w.lo, IR::Value{w.extra}})} : w.lo;
-        const auto word = block->PrependNewInst(it, IR::Opcode::GetCbufU32, {IR::Value{0u}, IR::Value{0x60u}});
-        const auto base = block->PrependNewInst(it, IR::Opcode::BitwiseAnd32, {IR::Value{&*word}, IR::Value{mask}});
-        const auto off = block->PrependNewInst(it, IR::Opcode::ISub32, {lo, IR::Value{&*base}});
-        const bool wide = inst->GetOpcode() == IR::Opcode::WriteGlobal64;
-        block->PrependNewInst(it, wide ? IR::Opcode::WriteStorage64 : IR::Opcode::WriteStorage32,
-                              {IR::Value{*out_at}, IR::Value{&*off}, inst->Arg(1)});
-        info.used_storage_buffer_types |= wide ? IR::Type::U32x2 : IR::Type::U32;
-        inst->Invalidate();
-    }
-    umin2->SetArg(1, IR::Value{kGrassPoolCapNew});
-    guards[0]->SetArg(0, IR::Value{kGrassPoolCapNew});
-    in_guards[0]->SetArg(0, IR::Value{kGrassBladeCapNew - 1});
+    const auto redirect_globals = [&](const std::vector<GlobalWrite>& writes, u32 orig, u32 binding) {
+        for (const GlobalWrite& w : writes) {
+            IR::Block* const block = w.block;
+            IR::Inst* const inst = w.inst;
+            const IR::Block::iterator it = block->Instructions().iterator_to(*inst);
+            const IR::Value lo = w.extra ? IR::Value{&*block->PrependNewInst(it, IR::Opcode::IAdd32, {w.lo, IR::Value{w.extra}})} : w.lo;
+            const auto word = block->PrependNewInst(it, IR::Opcode::GetCbufU32, {IR::Value{0u}, IR::Value{orig}});
+            const auto base = block->PrependNewInst(it, IR::Opcode::BitwiseAnd32, {IR::Value{&*word}, IR::Value{mask}});
+            const auto off = block->PrependNewInst(it, IR::Opcode::ISub32, {lo, IR::Value{&*base}});
+            const bool wide = inst->GetOpcode() == IR::Opcode::WriteGlobal64;
+            block->PrependNewInst(it, wide ? IR::Opcode::WriteStorage64 : IR::Opcode::WriteStorage32,
+                                  {IR::Value{binding}, IR::Value{&*off}, inst->Arg(1)});
+            info.used_storage_buffer_types |= wide ? IR::Type::U32x2 : IR::Type::U32;
+            inst->Invalidate();
+        }
+    };
+    redirect_globals(writes2, 0x60, *out2_at);
+    redirect_globals(writes1, 0x70, *out1_at);
+    umin2->SetArg(1, RuntimeCapacity(program, umin2, *out2_at, 0x60, mask, 48));
+    umin1->SetArg(1, RuntimeCapacity(program, umin1, *out1_at, 0x70, mask, 48));
+    guards[0]->SetArg(0, RuntimeCapacity(program, guards[0], *out2_at, 0x60, mask, 48));
+    guards[1]->SetArg(0, RuntimeCapacity(program, guards[1], *out1_at, 0x70, mask, 48));
+    in_guards[0]->SetArg(0, RuntimeCapacity(program, in_guards[0], *in_at, input_records.orig,
+                                            input_records.mask, 8, true));
     return {};
 }
 
@@ -408,10 +456,12 @@ inline std::string PatchPoolReader(IR::Program& program) {
         pool = static_cast<int>(i);
     }
     if (pool < 0) return "no";
+    const Offset records = ClassifyOffset(b[pool].record_loads[0]->Arg(1));
+    if (!records.ok) return "pool record offset not as expected";
     const auto at = AddPrivate(info, info.storage_buffers_descriptors[pool].cbuf_offset, true, false, UsedBindings(program));
     if (!at) return "no room for a descriptor";
     Redirect(info, b[pool].record_loads, *at);
-    guards[0]->SetArg(0, IR::Value{kGrassPoolCapNew});
+    guards[0]->SetArg(0, RuntimeCapacity(program, guards[0], *at, records.orig, records.mask, 48));
     return {};
 }
 
@@ -421,13 +471,13 @@ inline std::string PatchPoolReader(IR::Program& program) {
 /// else a line for the log: "made larger" or why it was left as it is
 inline std::string GrassPools(IR::Program& program, u64 key) {
     if (program.stage == Stage::Compute) {
-        if (key == kGrassBladeKey) {
+        if (std::find(std::begin(kGrassBladeKeys), std::end(kGrassBladeKeys), key) != std::end(kGrassBladeKeys)) {
             const std::string why = grass_detail::PatchBladeProducer(program);
             return why.empty() ? "blade list made larger" : "blade list left as it is: " + why;
         }
-        if (key == kGrassPoolKey) {
+        if (std::find(std::begin(kGrassPoolKeys), std::end(kGrassPoolKeys), key) != std::end(kGrassPoolKeys)) {
             const std::string why = grass_detail::PatchPoolProducer(program);
-            return why.empty() ? "pool 2 made larger" : "pool 2 left as it is: " + why;
+            return why.empty() ? "both pools made larger" : "pools left as they are: " + why;
         }
         return {};
     }

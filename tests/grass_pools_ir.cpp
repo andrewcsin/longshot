@@ -47,7 +47,8 @@ constexpr u32 kMask = 0xffffffc0u;
 const std::map<u32, u32> kC0 = {{0x40, 0x10000000u}, {0x44, 0x2u}, {0x50, 0x10400000u}, {0x54, 0x2u},
                                 {0x60, 0x20000000u}, {0x64, 0x3u}, {0x70, 0x30000000u}, {0x74, 0x3u}};
 constexpr u32 kCount = 5;   // what every atomic and every other unknown returns, for the addresses worked out below
-constexpr u32 kBladeRuntimeCap = 200000, kBladeInputRuntimeCap = 300000, kPoolRuntimeCap = 250000;
+constexpr u32 kBladeRuntimeCap = 200000, kBladeInputRuntimeCap = 300000;
+constexpr u32 kPool2RuntimeCap = 250000, kPool1RuntimeCap = 180000;
 
 struct Prog {
     ObjectPool<IR::Inst> insts{512};
@@ -78,7 +79,7 @@ struct Prog {
         if (extra) x = E(IR::Opcode::IAdd32, {V(x), V(extra)});
         return E(IR::Opcode::ISub32, {V(x), V(Base(off))});
     }
-    std::vector<IR::Inst*> All(IR::Opcode op) {
+    std::vector<IR::Inst*> All(IR::Opcode op) const {
         std::vector<IR::Inst*> r;
         for (IR::Inst& i : block->Instructions())
             if (i.GetOpcode() == op) r.push_back(&i);
@@ -110,10 +111,11 @@ u64 Eval(IR::Value v) {
     case IR::Opcode::UDiv32: return a(1) ? a(0) / a(1) : 0;
     case IR::Opcode::StorageBufferLength:
         switch (a(0)) {
-        case 1: return 64 + kPoolRuntimeCap * 48;       // a mesh reader's private pool
+        case 1: return 64 + kPool2RuntimeCap * 48;      // a mesh reader's private pool
         case 2: return 64 + kBladeRuntimeCap * 8;       // the blade producer's private list
         case 3: return 64 + kBladeInputRuntimeCap * 8;  // the pool producer's private input
-        case 4: return 64 + kPoolRuntimeCap * 48;       // the pool producer's private output
+        case 4: return 64 + kPool2RuntimeCap * 48;      // the pool producer's first private output
+        case 5: return 64 + kPool1RuntimeCap * 48;      // the pool producer's second private output
         default: return 0;
         }
     case IR::Opcode::IAdd64: return a(0) + a(1);
@@ -222,24 +224,27 @@ struct PoolProg : Prog {
     }
     bool MadeLarger() {
         const auto d = Descs();
-        CHECK(d.size() == 5 && IsPrivate(d[3], 0x40, false, false) && IsPrivate(d[4], 0x60, true, true));
+        CHECK(d.size() == 6 && IsPrivate(d[3], 0x40, false, false) && IsPrivate(d[4], 0x60, true, true) &&
+              IsPrivate(d[5], 0x70, true, true));
         CHECK(blade_a->Arg(0).U32() == 3 && blade_b->Arg(0).U32() == 3 && count_in->Arg(0).U32() == 0);
-        CHECK(Eval(cap2->Arg(1)) == kPoolRuntimeCap && cap1->Arg(1).U32() == GP::kGrassPoolCap);
-        CHECK(Eval(g0->Arg(0)) == kPoolRuntimeCap && g1->Arg(0).U32() == GP::kGrassPoolCap);
+        CHECK(Eval(cap2->Arg(1)) == kPool2RuntimeCap && Eval(cap1->Arg(1)) == kPool1RuntimeCap);
+        CHECK(Eval(g0->Arg(0)) == kPool2RuntimeCap && Eval(g1->Arg(0)) == kPool1RuntimeCap);
         CHECK(Eval(in_guard->Arg(0)) == kBladeInputRuntimeCap - 1);
-        CHECK(All(IR::Opcode::StorageBufferLength).size() == 3);
-        CHECK(GlobalWrites(0x60) == 0 && GlobalWrites(0x70) == 10);
+        CHECK(All(IR::Opcode::StorageBufferLength).size() == 5);
+        CHECK(GlobalWrites(0x60) == 0 && GlobalWrites(0x70) == 0);
         // pool 2's records in the private pool, each at its place in the game's: its address less the pool's base
         std::vector<u64> written;
         size_t wide = 0;
         for (IR::Inst& w : block->Instructions()) {
             const IR::Opcode op = w.GetOpcode();
             if (op != IR::Opcode::WriteStorage32 && op != IR::Opcode::WriteStorage64) continue;
-            CHECK(w.Arg(0).U32() == 4);
-            written.push_back(Eval(w.Arg(1)) + (u64{kC0.at(0x64)} << 32 | kC0.at(0x60)));
+            CHECK(w.Arg(0).U32() == 4 || w.Arg(0).U32() == 5);
+            const u32 base = w.Arg(0).U32() == 4 ? 0x60 : 0x70;
+            written.push_back(Eval(w.Arg(1)) + (u64{kC0.at(base + 4)} << 32 | kC0.at(base)));
             wide += op == IR::Opcode::WriteStorage64;
         }
-        CHECK(written == pool2_addresses && wide == 1);
+        CHECK(std::equal(pool2_addresses.begin(), pool2_addresses.end(), written.begin()));
+        CHECK(written.size() == 20 && wide == 1);
         return true;
     }
 };
@@ -263,7 +268,7 @@ struct ReaderProg : Prog {
     }
     bool MadeLarger() const {
         const auto d = Descs();
-        return d.size() == 2 && IsPrivate(d[1], 0x60, true, false) && Eval(guard->Arg(0)) == kPoolRuntimeCap &&
+        return d.size() == 2 && IsPrivate(d[1], 0x60, true, false) && Eval(guard->Arg(0)) == kPool2RuntimeCap &&
                All(IR::Opcode::StorageBufferLength).size() == 1 &&
                r1->Arg(0).U32() == 1 && r2->Arg(0).U32() == 1 && count->Arg(0).U32() == 0;
     }
@@ -293,17 +298,17 @@ void ThePass() {
     {   // 3de6
         PoolProg p{Pool::Game};
         CHECK(p.Untouched());
-        CHECK(GP::GrassPools(p.program, GP::kGrassPoolKey) == "pool 2 made larger");
+        CHECK(GP::GrassPools(p.program, GP::kGrassPoolKey) == "both pools made larger");
         CHECK(p.MadeLarger());
     }
     for (const u64 key : {0x64978274654e224cULL, 0x9a6fe9d7a7ce2007ULL, 0xb0cc49ac253104ccULL}) {
         PoolProg p{Pool::Game};
-        CHECK(GP::GrassPools(p.program, key) == "pool 2 made larger");
+        CHECK(GP::GrassPools(p.program, key) == "both pools made larger");
         CHECK(p.MadeLarger());
     }
     for (const Pool s : {Pool::NineWrites, Pool::GuardAfter, Pool::SharedCap, Pool::BladeHeaderTwice}) {
         PoolProg p{s};
-        CHECK(GP::GrassPools(p.program, GP::kGrassPoolKey).starts_with("pool 2 left as it is: "));
+        CHECK(GP::GrassPools(p.program, GP::kGrassPoolKey).starts_with("pools left as they are: "));
         CHECK(p.Untouched());
     }
     {   // the mesh reader
@@ -332,7 +337,7 @@ void TheSwitch(bool on) {
         CHECK(blade.MadeLarger() && pool.MadeLarger() && reader.MadeLarger());
         CHECK(dce_runs == 3 && logged.size() == 3);
         CHECK(logged[0] == "vk: grass: program d5a9475f2790532e: blade list made larger");
-        CHECK(logged[1] == "vk: grass: program 3de6d86ec7e6720e: pool 2 made larger");
+        CHECK(logged[1] == "vk: grass: program 3de6d86ec7e6720e: both pools made larger");
         CHECK(logged[2] == "vk: grass: program 0000000000001234: pool reader made larger");
     } else {
         CHECK(blade.Untouched() && pool.Untouched() && reader.Untouched());

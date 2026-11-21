@@ -1,6 +1,6 @@
 """The grass's lists made larger, for Grass distance past 2x (gpu/vk/eden/shader_recompiler/ir_opt/grass_pool_pass.h), on
 synthetic IR shaped as the game's programs (tests/grass_pools_ir.cpp): the blade list's producer, the pools' producer and a mesh
-reader are made larger (caps come from the descriptor's runtime length, records move to private descriptors before the tables, pool 2's records at the same
+reader are made larger (caps come from the descriptor's runtime length, records move to private descriptors before the tables, both pools' records at the same
 place), the programs that differ a little are left as they are. And the switch both ways, through vk_shader.cpp's own
 grass_pools and grass_pools_on (cut out of the source): unset, the programs are made larger; RX_VK_GRASS_POOLS=0, none is.
 Then the wiring: both kinds of program go through it, the translator's stamp keeps the two caches apart, the back end binds
@@ -56,6 +56,7 @@ def build_and_run(cxx):
         subprocess.run([cxx, *map(str, objs), "-o", str(exe)], check=True)
         for mode, value in (("on", None), ("off", "0")):
             env = {k: v for k, v in os.environ.items() if k != "RX_VK_GRASS_POOLS"}
+            env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
             if value is not None:
                 env["RX_VK_GRASS_POOLS"] = value
             run = subprocess.run([str(exe), mode], capture_output=True, text=True, env=env)

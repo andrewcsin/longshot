@@ -1333,8 +1333,8 @@ void mesh_nocull(Shader::IR::Program& program, uint64_t code_key) {
              made ? "off, every meshlet drawn" : "pattern not found, left as it is");
 }
 
-// (longshot) The grass's lists made larger, for Grass distance past 2x (ir_opt/grass_pool_pass.h; the buffers: vk_draw.cpp
-// grass_private_binding). RX_VK_GRASS_POOLS=0: the game's own lists, as before (the grass flickers past 2x)
+// The grass's renderer-owned lists and runtime caps (ir_opt/grass_pool_pass.h; vk_draw.cpp grass_private_binding).
+// RX_VK_GRASS_POOLS=0: the game's own lists, as before (the grass flickers past 2x)
 bool grass_pools_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_GRASS_POOLS");

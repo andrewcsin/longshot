@@ -5,6 +5,7 @@ python -I -B tests/test_grass_capacity_policy.py [--cxx clang++]
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -22,7 +23,9 @@ def main() -> None:
             args.cxx, "-std=c++20", "-I" + str(ROOT / "gpu" / "vk"),
             str(ROOT / "tests" / "grass_capacity_policy.cpp"), "-o", str(exe),
         ], check=True)
-        subprocess.run([str(exe)], check=True)
+        env = os.environ.copy()
+        env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
+        subprocess.run([str(exe)], check=True, env=env)
 
 
 if __name__ == "__main__":

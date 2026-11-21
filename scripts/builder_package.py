@@ -93,8 +93,11 @@ def package(a):
     #  library, --longshot-ts): only their licence files go, scripts/longshot_ts.py licence_files)
     import longshot_ts
     keep = {"third_party/oxc/" + r for r in longshot_ts.licence_files()}
+    # (docs/modding, docs/user, modapi/examples, modapi/packages and modapi/templates: the game folder's sdk/ is made of
+    #  them, nx2/sdk.py, and `longshot mod` runs mod-tools from it)
     for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/longshot.png",
-                     "modapi/system", "modapi/native"):
+                     "modapi/system", "modapi/native", "docs/modding", "docs/user", "modapi/examples", "modapi/packages",
+                     "modapi/templates"):
         if f.startswith("third_party/oxc/vendor/") and f not in keep:
             continue
         copy(os.path.join(ROOT, f), os.path.join(dest, *f.split("/")))

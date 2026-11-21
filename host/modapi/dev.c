@@ -16,11 +16,18 @@
 #define KEEP_KEYS 256            /* dev.keep's keys a mod may hold */
 #define KEEP_KEY_BYTES 256
 
+static int dev_flag;   /* (--mod-dev: modrt_dev_args) */
+
+void modrt_dev_args(int argc, char **argv) {
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--mod-dev")) dev_flag = 1;
+}
+
 int modrt_dev_mode(void) {
     static int mode = -1;
     if (mode < 0) {
         const char *v = getenv("HOS_MODS_DEV");
-        mode = v && !strcmp(v, "1");
+        mode = dev_flag || (v && !strcmp(v, "1"));
     }
     return mode;
 }

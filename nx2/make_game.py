@@ -1607,6 +1607,21 @@ def ship_system_mods(out):
     print("the system mods: %d installed in %s" % (n, os.path.join(out, system_mods.INSTALLED)), flush=True)
 
 
+def ship_sdk(out, tag=""):
+    """(longshot) The game folder's sdk/ (nx2/sdk.py): the modding docs, the examples, the API's types, the mod tools
+    `longshot mod` runs (host/modtool/) and the new mod's template, so a player's build is all a mod author or their coding
+    agent needs (docs/modding/agents.md). Tools without docs/modding (an older builder's): the folder is left as it is.
+    Returns the SDK's version, for longshot_version.txt's sdk= line, or None"""
+    import sdk
+    if not os.path.isdir(os.path.join(ROOT, "docs", "modding")) or not os.path.isdir(os.path.join(ROOT, "modapi", "templates")):
+        print("the SDK was left out: these tools have no docs/modding or modapi/templates", flush=True)
+        return None
+    version = tag or "checkout"
+    n = sdk.install(ROOT, out, version, mods_api_version() or "")
+    print("the SDK: %d files in %s" % (n, os.path.join(out, sdk.SDK)), flush=True)
+    return version
+
+
 def prefill_ts(out, work):
     """(longshot) The installed mods' TypeScript compiled into the game folder's modcache/js/ now (nx2/mod_ts.py, with the
     game's own compiler), so their first start compiles nothing. Never stops the build: without it the game compiles them
@@ -3648,9 +3663,12 @@ def main(a=None):
                 tag = f.readline().strip()
             if tag:
                 break
+    sdk_version = ship_sdk(out, tag)   # (the SDK: docs, types, examples, tools; its version for the sdk= line)
     if tag:
         with open(os.path.join(out, "longshot_version.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("version=%s\n" % tag)
+            if sdk_version:   # (the SDK in sdk/ and its version: `longshot mod where`, the launcher)
+                f.write("sdk=%s\n" % sdk_version)
             # (packaged tools (a tag comes from their VERSION or version.txt; a checkout has neither): their sources'
             # fingerprint, as the game's first log line names it. The crash report's release flag (host/hos_crash_dialog.c) wants
             # the two equal and a release's version, so a checkout's build, or a log from another build of the folder, is not a

@@ -53,6 +53,11 @@ cp -a nx2 game host scripts LICENSE README.md assets tools.lock "$T/"
 mkdir -p "$T/modapi" && cp -a modapi/system "$T/modapi/"
 # (native source mods' one header, which the host includes and nx2/native_mods.py compiles a mod's C with)
 cp -a modapi/native "$T/modapi/"
+# (the game folder's sdk/, nx2/make_game.py ship_sdk over nx2/sdk.py: the modding docs, the user pages they link to,
+# the examples, the API's types, mod-tools and the new mod's template)
+cp -a modapi/examples modapi/packages modapi/templates "$T/modapi/"
+rm -rf "$T/modapi/packages"/*/node_modules
+mkdir -p "$T/docs" && cp -a docs/modding docs/user "$T/docs/"
 printf '%s
 ' "$VERSION" > "$T/VERSION"   # (no git history in here: nx2/version.py reads the release name from it)
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"

@@ -1,0 +1,104 @@
+"""A stand-in for the game behind `longshot mod`'s commands (tests/test_modtool_cli.py): the control bridge's protocol
+(host/control.c; docs/dev/reference/control-bridge.md) on a Unix socket, with the mods capability, as far as the commands
+use it. Standard library only.
+
+    fake_bridge_game.py [args...]   as the game exe `longshot mod run` starts: HOS_CONTROL names the socket; the
+                                    arguments and the dev run's switches are written to <game>/logs/fake-run.json, the
+                                    discovery file logs/control.json as the game writes it, and it serves until quit
+"""
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import threading
+
+GAME = Path(__file__).resolve().parents[1]   # (bin/longshot in the game folder)
+MODS = [{"id": "tester/heart-test", "name": "Heart Test", "version": "0.1.0", "state": "running", "why": "", "system": False,
+         "canReload": True, "canRestart": False, "faults": 0, "lastFault": ""},
+        {"id": "system/mod-inspector", "name": "Mod Inspector", "version": "0.5.0", "state": "running", "why": "",
+         "system": True, "canReload": False, "canRestart": False, "faults": 0, "lastFault": ""}]
+
+
+def serve(path, record):
+    done = threading.Event()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if os.path.exists(path):
+        os.remove(path)
+    srv.bind(path)
+    srv.listen(4)
+    (GAME / "logs").mkdir(exist_ok=True)
+    (GAME / "logs" / "control.json").write_text(json.dumps({"protocol": 1, "pid": os.getpid(), "socket": path,
+                                                           "version": "0.0-fake", "dev": True, "capabilities": ["mods"]}))
+
+    def client(conn):
+        f = conn.makefile("rwb")
+        for raw in f:
+            req = json.loads(raw)
+            rid, cmd = req.get("id"), req.get("cmd")
+            out = {"id": rid, "ok": True, "frame": 100}
+            if cmd == "status":
+                out.update({"protocol": 1, "fps": 60.0, "state": "play", "version": "0.0-fake", "pid": os.getpid(),
+                            "dev": True, "capabilities": ["mods"]})
+            elif cmd == "mods":
+                out.update({"dev": True, "mods": MODS, "prompt": {"mod": "tester/heart-test", "kind": "start"}})
+            elif cmd == "mod_reload":
+                if req.get("mod") != "tester/heart-test":
+                    out = {"id": rid, "ok": False, "frame": 100, "error": "refused", "message": "no mod %s in this game" % req.get("mod")}
+                else:
+                    out["queued"] = True
+            elif cmd == "mod_logs":
+                n = req.get("lines") or 3
+                out.update({"mod": req.get("mod"), "lines": [{"frame": i, "level": "info", "text": "line %d" % i}
+                                                            for i in range(1, 4)][-n:]})
+            elif cmd == "subscribe":
+                out["events"] = req.get("events")
+                f.write((json.dumps(out) + "\n").encode())
+                for i in range(2):
+                    f.write((json.dumps({"event": "mod_log", "sub": rid, "frame": 200 + i, "mod": req.get("mod"),
+                                         "level": "warn", "text": "new %d" % i}) + "\n").encode())
+                f.flush()
+                record.setdefault("subscribed", []).append(req)
+                continue
+            elif cmd == "quit":
+                out["quitting"] = True
+                f.write((json.dumps(out) + "\n").encode())
+                f.flush()
+                done.set()
+                break
+            else:
+                out = {"id": rid, "ok": False, "frame": 100, "error": "unknown_command", "message": cmd}
+            record.setdefault("asked", []).append(req)
+            f.write((json.dumps(out) + "\n").encode())
+            f.flush()
+            if req.get("cmd") == "mod_logs" and record.get("subscribed"):   # (log --follow: the game goes after its lines)
+                done.set()
+                break
+        conn.close()
+
+    srv.settimeout(0.2)
+    while not done.is_set():
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            continue
+        threading.Thread(target=client, args=(conn,), daemon=True).start()
+    srv.close()
+    os.remove(path)
+    (GAME / "logs" / "control.json").unlink()
+
+
+def main():
+    path = os.environ.get("HOS_CONTROL")
+    record = {"args": sys.argv[1:], "env": {k: os.environ.get(k) for k in ("HOS_CONTROL", "HOS_SANDBOX", "HOS_MODS_LIST",
+                                                                          "HOS_T_LAUNCH", "HOS_CONTROL_MEM")},
+              "cwd": os.getcwd()}
+    (GAME / "logs").mkdir(exist_ok=True)
+    (GAME / "logs" / "fake-run.json").write_text(json.dumps(record))
+    serve(path, record)
+    (GAME / "logs" / "fake-run.json").write_text(json.dumps(record))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

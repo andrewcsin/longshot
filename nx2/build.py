@@ -88,6 +88,7 @@ QUICKJS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "quickjs-
 QUICKJS_SOURCES = ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")
 QUICKJS_FLAGS = ["-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char"]
 MODAPI = os.path.join(HOST, "modapi")   # (the runtime adapter and the loader of script mods: host/modapi/*.c, with QuickJS's headers)
+MODTOOL = os.path.join(HOST, "modtool")   # (`longshot mod`: mod-tools' JavaScript in QuickJS, with miniz and the TS compiler)
 
 
 def ts_library():
@@ -1871,6 +1872,8 @@ def main():
         if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation)
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
         host_srcs += sorted(os.path.join(MODAPI, f) for f in os.listdir(MODAPI) if f.endswith(".c"))
+        if os.path.isdir(MODTOOL):   # (their objects are host_modtool_<name>.o)
+            host_srcs += sorted(os.path.join(MODTOOL, f) for f in os.listdir(MODTOOL) if f.endswith(".c"))
     else:
         srcs += [os.path.join(NX2_RT, "eden_shim.c"), write_info(out)]
     if kit.env_on("RX_VK_ONLY"):   # (no lift needed: the back end alone)
@@ -1975,16 +1978,17 @@ def main():
     bc7enc_api = open(os.path.join(BC7ENC, "bc7enc.h"), "rb").read()   # (BC7ENC_HOST's: a header outside the host's roots)
     host_objs = {}   # (object -> source: host/, host/game/, host/modapi/ and host/posix share one folder of objects)
     for s in host_srcs:
-        in_modapi = os.path.dirname(s) == MODAPI
+        in_modtool = os.path.dirname(s) == MODTOOL
+        in_modapi = os.path.dirname(s) == MODAPI or in_modtool   # (QuickJS's headers either way)
         in_game = os.path.dirname(s) == os.path.join(HOST, "game")
-        obj = os.path.join(obj_dir, "host_" + ("modapi_" if in_modapi else "game_" if in_game else "") +
+        obj = os.path.join(obj_dir, "host_" + ("modtool_" if in_modtool else "modapi_" if in_modapi else "game_" if in_game else "") +
                            os.path.basename(s)[:-2] + ".o")
         # (host/game_x.c and host/game/x.c, or host/x.c and host/posix/x.c, would be one object: the link would miss one)
         if obj in host_objs:
             sys.exit("build: %s and %s would both compile to %s: rename one" % (host_objs[obj], s, os.path.basename(obj)))
         host_objs[obj] = s
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
-            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"") + \
+            (miniz_api if os.path.basename(s) in MINIZ_HOST or in_modtool else b"") + (quickjs_api if in_modapi else b"") + \
             (stb_vorbis_api if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else b"") + \
             (bc7enc_api if os.path.basename(s) in BC7ENC_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
@@ -1994,9 +1998,9 @@ def main():
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
-                     (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST else []) +
+                     (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST or in_modtool else []) +
                      (["-I" + QUICKJS] if in_modapi else []) +
-                     (["-DLONGSHOT_TS"] if in_modapi and os.path.basename(s) == "ts.c" and ts_library() else []) +
+                     (["-DLONGSHOT_TS"] if in_modapi and os.path.basename(s) in ("ts.c", "natives.c") and ts_library() else []) +
                      (["-I" + STB_VORBIS] if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))

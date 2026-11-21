@@ -20,6 +20,11 @@ if (typeof vm.SourceTextModule !== "function") {
 
 const USAGE = `usage: longshot-mod <command> [options]
 
+  where, doctor, new <name>, run, attach, status, reload [id], log [id] [--follow], stop
+      The game's own commands (longshot mod <command>: docs/modding/tools.md), run by the game this mod belongs to:
+      where everything is, a new mod in the game's mods folder, the game in its Dev profile with the control bridge,
+      its mods' state, a reload, a mod's log. --game DIR names the game.
+
   test [folder] [--filter TEXT] [--echo]
       Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump, no build. The fake game
       runs src/ as the game does, each TypeScript module compiled as it loads with oxc-transform (the game's compiler,
@@ -118,12 +123,35 @@ function parse(command, rest, flags, valued = []) {
 
 class UsageError extends Error {}
 
+// The commands that need the game (where, doctor, new, run, attach, status, reload, log, stop) are the game's own,
+// `longshot mod <command>` (lib/game-cli.js, run by the game exe from its sdk/): forwarded to the game this mod's
+// folder belongs to (--game, LONGSHOT_GAME, the mods folder the mod is in, .longshot-mod.json, the launcher's default
+// build), or run here in Node when no such game has them (a checkout).
+const GAME_COMMANDS = new Set(["where", "doctor", "new", "run", "attach", "status", "reload", "log", "stop"]);
+
+async function forward(command, rest) {
+  const { findGame, exeOf } = await import("../lib/game-find.js");
+  const at = rest.indexOf("--game");
+  const g = findGame({ game: at >= 0 ? rest[at + 1] : undefined, modDir: process.cwd() });
+  const exe = g ? exeOf(g.folder) : null;
+  if (exe && fs.existsSync(exe) && fs.existsSync(path.join(g.folder, "sdk", "tools", "lib", "game-cli.js"))) {
+    // (the game's exe knows its own folder: --game is not passed on)
+    const own = at >= 0 ? [...rest.slice(0, at), ...rest.slice(at + 2)] : rest;
+    const r = spawnSync(exe, ["mod", command, ...own], { stdio: "inherit" });
+    if (r.error) throw r.error;
+    return r.status ?? 1;
+  }
+  const { main: gameMain } = await import("../lib/game-cli.js");
+  return gameMain([command, ...rest]);
+}
+
 async function main(argv) {
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
     return command ? 0 : 2;
   }
+  if (GAME_COMMANDS.has(command)) return forward(command, rest);
   try {
     if (command === "test") {
       const o = parse(command, rest, ["--echo", "--window"], ["--filter", "--game", "--save"]);

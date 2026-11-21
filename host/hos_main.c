@@ -2094,6 +2094,11 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32
+    {   /* (longshot) `longshot mod ...`, --version and --help (host/modtool/): before anything, so they start nothing of the game */
+        int hos_modtool_main(int argc, char **argv);
+        const int tool = hos_modtool_main(argc, argv);
+        if (tool >= 0) return tool;
+    }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);
@@ -2112,6 +2117,7 @@ static int game_main(int argc, char **argv) {
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
     mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
+    modrt_dev_args(argc, argv);   /* (--mod-dev: dev mode, `longshot mod run`'s: host/modapi/dev.c) */
     /* (the settings file, in the user folder: chosen before the crash window's helper and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
@@ -2264,6 +2270,7 @@ static int game_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mod-tests") && i + 1 < argc) i++;   /* (taken by mod_tests_args) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
+        else if (!strcmp(argv[i], "--mod-dev")) {}   /* (taken by modrt_dev_args) */
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
@@ -2311,8 +2318,8 @@ static int game_main(int argc, char **argv) {
     }
     if (!image) {
         fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most] "
-                "[--mod-tests <mod or suite folder>]\n",
-                argv[0]);
+                "[--mod-tests <mod or suite folder>] [--mod-dev]; %s mod <command>; %s --help\n",
+                argv[0], argv[0], argv[0]);
         return 2;
     }
     if (env_on("HOS_TRACE")) hos_trace = 1;
@@ -2567,6 +2574,11 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    {   /* (longshot) `longshot mod ...`, --version and --help (host/modtool/): before anything, so they start nothing of the game */
+        int hos_modtool_main(int argc, char **argv);
+        const int tool = hos_modtool_main(argc, argv);
+        if (tool >= 0) return tool;
+    }
     {   /* (longshot) the network broker (host/broker.c, `--broker`): first, so it starts nothing of the game */
         int hos_broker_main(int argc, char **argv);
         const int broker = hos_broker_main(argc, argv);
@@ -2590,6 +2602,7 @@ int main(int argc, char **argv) {
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
     mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
+    modrt_dev_args(argc, argv);   /* (--mod-dev: dev mode, `longshot mod run`'s: host/modapi/dev.c) */
     hos_options_choose(argc, argv);   /* (before anything reads it: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();

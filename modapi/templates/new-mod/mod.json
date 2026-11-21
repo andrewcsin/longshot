@@ -1,0 +1,11 @@
+{
+  "id": "{{id}}",
+  "name": "{{title}}",
+  "version": "0.1.0",
+  "api": "{{api}}",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["state.read"],
+  "requires": ["player.state.life", "player.state.maxLife"]
+}

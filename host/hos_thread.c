@@ -2260,9 +2260,12 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
    its wake sent if it is still pending for its thread (a zero-time wait), so none is left for the thread's next wait:
    Windows' WaitOnAddress returns at the first alert its thread gets with its wait block still on the address's list,
    and the next wake of that address reads the block where the stack has moved on (the game's job barriers wait that
-   way on these threads, host/oot_barrier.c: an access violation in WakeByAddressAll). That take is tried until the
-   wait answers (STATUS_ALERTED: taken; STATUS_TIMEOUT: an earlier wait of the sleep took it), a Sleep(1) between
-   tries: a sleep woken while the wait fails stays until it answers again rather than leave the alert behind.
+   way on these threads, host/oot_barrier.c: an access violation in WakeByAddressAll). That take is tried for up to
+   PARK_STEP_MS while the wait does not answer (STATUS_ALERTED: taken; STATUS_TIMEOUT: an earlier wait of the sleep took
+   it), a Sleep(1) between tries; a wait still failing then has failed for good: the sleep leaves with the alert still
+   its thread's (park_owed: hos_park_settle answers 0 and tries the take again; the job barriers sleep the game's sleep
+   instead of their WaitOnAddress until it is taken), and the park sends no more alerts (park_mute: a wake sets the
+   state alone, a sleep looks at it each 1 ms), so no other thread is left one.
    A blocked sleep waits at most PARK_STEP_MS at a time and looks at its state, so a wake whose alert failed lets it go
    within that step (no alert to take); a wait that fails is logged and its sleep goes on in steps of Sleep(1) until a
    wake or its deadline, on the list all along */
@@ -2277,6 +2280,8 @@ static ParkAlertFn park_alert;
 static int park_mode = -1;   /* (park_init's, once; the two calls are set before it, read after it: release, acquire) */
 static INIT_ONCE park_once = INIT_ONCE_STATIC_INIT;
 static SRWLOCK park_lk[64];
+static volatile LONG park_mute;   /* (set once, for good: a woken sleep's wait failed for PARK_STEP_MS; no more alerts) */
+static _Thread_local int park_owed;   /* (this thread's: an alert of a wake of one of its park sleeps is still pending) */
 static BOOL CALLBACK park_init(INIT_ONCE *once, void *param, void **context) {
     (void)once, (void)param, (void)context;
     int on = 0;
@@ -2316,6 +2321,19 @@ static void park_failed(const char *call, LONG status) {   /* (logged once a cal
                 (unsigned long)status, (int)PARK_STEP_MS);
 }
 static SRWLOCK *park_stripe(void *cv) { return &park_lk[(uintptr_t)cv * 0x9E3779B97F4A7C15ull >> 58]; }
+/* (a zero-time wait: takes an alert pending for this thread; 1 when none is left, STATUS_ALERTED (taken) or
+   STATUS_TIMEOUT (none was), and the thread owes none then: alerts are a flag a thread, not a count) */
+static int park_take(void) {
+    LARGE_INTEGER now;
+    now.QuadPart = 0;
+    const LONG status = park_wait((void *)&park_owed, &now);
+    if (status != 0x101 /* STATUS_ALERTED */ && status != 0x102 /* STATUS_TIMEOUT */) {
+        park_failed("NtWaitForAlertByThreadId", status);
+        return 0;
+    }
+    park_owed = 0;
+    return 1;
+}
 /* SleepConditionVariableSRW(cv, lk, ms, 0) on the park, but lk is not taken again (hos_park_sleep takes it once the
    core is back); FALSE when ms passed without a wake. No wake is lost: the waiter is on the list before it lets lk go,
    and a waker changes the state under lk and lets it go before it reads the list */
@@ -2350,9 +2368,13 @@ static BOOL park_sleep(void *cv, SRWLOCK *lk, unsigned ms, int spun) {
             const int64_t left = end - hos_now_ns();
             step = left <= 0 ? 0 : left < step ? left : step;
         }
-        LARGE_INTEGER rel;
-        rel.QuadPart = -((step + 99) / 100);   /* (relative, 100 ns units) */
-        const LONG status = park_wait(cv, &rel);
+        LONG status = 0x102 /* STATUS_TIMEOUT */;
+        if (__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) Sleep(1);   /* (no alert comes: its state each 1 ms) */
+        else {
+            LARGE_INTEGER rel;
+            rel.QuadPart = -((step + 99) / 100);   /* (relative, 100 ns units) */
+            status = park_wait(cv, &rel);
+        }
         if (status != 0x101 /* STATUS_ALERTED */ && status != 0x102 /* STATUS_TIMEOUT */) {
             park_failed("NtWaitForAlertByThreadId", status);
             Sleep(1);
@@ -2367,15 +2389,21 @@ static BOOL park_sleep(void *cv, SRWLOCK *lk, unsigned ms, int spun) {
         if (found) return FALSE;   /* (no wake has it: none alerts it) */
         /* (a wake took it off the list as it timed out: woken, once that wake is done) */
     }
-    if (!me.alerted) return TRUE;   /* (its wake's alert failed: none to take) */
-    LARGE_INTEGER now;
-    now.QuadPart = 0;
-    for (;;) {   /* (the alert its wake sent, if another alert or a step's end woke the sleep first) */
-        const LONG status = park_wait(cv, &now);
-        if (status == 0x101 /* STATUS_ALERTED */ || status == 0x102 /* STATUS_TIMEOUT */) return TRUE;
-        park_failed("NtWaitForAlertByThreadId", status);
+    if (!me.alerted) return TRUE;   /* (its wake's alert failed, or park_mute sent none: none to take) */
+    /* (the alert its wake sent, if another alert or a step's end woke the sleep first: taken, tried for PARK_STEP_MS) */
+    const int64_t give_up = hos_now_ns() + (int64_t)PARK_STEP_MS * 1000000;
+    while (!park_take()) {
+        if (hos_now_ns() >= give_up) {   /* (the wait has failed for good: the alert stays its thread's, owed) */
+            park_owed = 1;
+            if (!InterlockedExchange(&park_mute, 1))
+                hos_log("os: HOS_CV_PARK: a woken sleep could not take its wake's alert in %d ms: the park sends no more "
+                        "alerts (its sleeps look at their state each 1 ms), and a thread left one sleeps the game's sleep "
+                        "in its job barriers until it is taken", (int)PARK_STEP_MS);
+            break;
+        }
         Sleep(1);
     }
+    return TRUE;
 }
 /* WakeConditionVariable (all: WakeAllConditionVariable) for a cv slept on with hos_park_sleep */
 void hos_park_wake(void *cv, int all) {
@@ -2396,8 +2424,11 @@ void hos_park_wake(void *cv, int all) {
         LONG spin = PARK_SPIN;
         if (!__atomic_compare_exchange_n(&w->state, &spin, PARK_DONE, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
             __atomic_store_n(&w->state, PARK_WOKEN, __ATOMIC_SEQ_CST);   /* (blocked: it stays until PARK_DONE) */
-            const LONG status = park_alert((HANDLE)(uintptr_t)w->tid);
-            if (status < 0) park_failed("NtAlertThreadByThreadId", status);
+            LONG status = -1;   /* (park_mute: none sent) */
+            if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {
+                status = park_alert((HANDLE)(uintptr_t)w->tid);
+                if (status < 0) park_failed("NtAlertThreadByThreadId", status);
+            }
             w->alerted = status >= 0;   /* (read by the sleep after PARK_DONE) */
             __atomic_store_n(&w->state, PARK_DONE, __ATOMIC_RELEASE);
         }
@@ -2423,6 +2454,9 @@ int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
     if (!r) SetLastError(ERROR_TIMEOUT);
     return r;
 }
+/* 1 when no alert of a park wake is pending for this thread; one a woken sleep could not take (park_owed) is tried again
+   here. host/oot_barrier.c asks it before WaitOnAddress, which takes such an alert for its own wake */
+int hos_park_settle(void) { return !park_owed || park_take(); }
 #else
 void hos_park_wake(void *cv, int all) {
     if (all) WakeAllConditionVariable((PCONDITION_VARIABLE)cv);
@@ -2432,4 +2466,5 @@ int hos_park_sleep(void *cv, void *lk, unsigned ms, int spun) {
     (void)spun;
     return hos_cv_sleep(cv, lk, ms);
 }
+int hos_park_settle(void) { return 1; }
 #endif

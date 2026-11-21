@@ -98,6 +98,9 @@ int hos_oot_barrier_wait(uint64_t p, uint32_t off1, uint32_t seen1, uint32_t off
         barrier_count(OOT_BARRIER_AT_ONCE, 0);
         return 1;
     }
+    /* (a park wake's alert still pending for this thread, HOS_CV_PARK=1 with its wait failing: WaitOnAddress would take
+       it for its own wake and leave its wait block on the address's list; the game's sleep runs until it is taken) */
+    if (!hos_park_settle()) return 0;
     extern volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown counts the guest's sleeps) */
     extern _Thread_local int64_t hos_slept_ns[2];
     const int64_t t0 = hos_now_ns();

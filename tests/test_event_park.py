@@ -32,8 +32,8 @@ cores are left out (hos_vcore_away counts the sleeps). Each part runs in a proce
 - a failing wait (NtWaitForAlertByThreadId answers STATUS_NOT_IMPLEMENTED once the park is on): a timed sleep ends at its
   deadline, without a hot loop. An untimed sleep woken while its wait fails gets its wake's real alert, and no alert
   may be pending for its thread when it leaves (asked with the real NtWaitForAlertByThreadId on the thread, before it
-  exits): it stays while the wait fails (its zero-time take of the alert fails too) and ends once the wait answers
-  again. A wait that answers so from the start leaves the park off.
+  exits): it stays while the wait fails (its zero-time take of the alert fails too, tried for up to 100 ms) and ends
+  once the wait answers again. A wait that answers so from the start leaves the park off.
 - a failing alert (NtAlertThreadByThreadId answers an error and sends none): an untimed and a timed sleep end at the wake.
 - a wait that fails for good once the park is on (NtWaitForAlertByThreadId answers STATUS_NOT_IMPLEMENTED from then
   on): a timed event wait its signal has woken with a real alert, and one whose wake holds that alert until its deadline
@@ -45,8 +45,9 @@ cores are left out (hos_vcore_away counts the sleeps). Each part runs in a proce
   a wait for an alert that returns at once). Windows' WaitOnAddress returns at the first alert its thread gets, its
   wait block still on the address's list, and the next wake of that address reads the block where the thread's stack
   has moved on: the game's job barriers wait that way on the same threads (host/oot_barrier.c).
-Controls that must fail (HOS_CV_PARK=1): an event's signal that wakes one of several sleepers, and a sleep that leaves at
-PARK_WOKEN.
+Controls that must fail (HOS_CV_PARK=1): an event's signal that wakes one of several sleepers, a sleep that leaves at
+PARK_WOKEN, and with the wait failing for good: a take of the alert that never gives up, hos_park_settle saying no alert
+is pending, and a park that goes on sending alerts.
 
 python -I -B tests/test_event_park.py [--cc <C compiler>]   (default: $CC, LONGSHOT_MINGW's clang, clang, gcc or cc)
 """
@@ -81,6 +82,9 @@ PARK_START = "#if defined(_WIN32) && !defined(__EMSCRIPTEN__)\ntypedef struct Pa
 PARK_END = "\n#else\nvoid hos_park_wake("
 ALL = "hos_park_wake(&e->cv, __atomic_load_n(&e->mwait, __ATOMIC_RELAXED) != 1);"
 DONE = "if (state == PARK_DONE) break;"
+GIVE_UP = "if (hos_now_ns() >= give_up) {"
+SETTLE = "int hos_park_settle(void) { return !park_owed || park_take(); }"
+MUTE = "if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {"
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -134,8 +138,6 @@ static void park_pause(void) { InterlockedIncrement(&park_pauses); _mm_pause(); 
 @PARK@
 #undef GetProcAddress
 #undef _mm_pause
-/* (83cfbbd7's park has no hos_park_settle: every thread is taken to have no park alert pending, as it says) */
-static int hos_park_settle(void) { return 1; }
 /* (an alert still pending for this thread: a wake of one of its earlier park sleeps sent it after the sleep had gone on.
    Windows' next wait for an alert on the thread, a WaitOnAddress, takes it for its own. Asked with ntdll's own wait,
    also where the fixture breaks the park's; not on a thread hos_park_settle says still has one: its job barriers do not
@@ -905,7 +907,13 @@ def main():
         controls = ((ALL, "hos_park_wake(&e->cv, 0);", "an event's signal waking one of several sleepers passes",
                      dict(HOS_CV_PARK="1")),
                     (DONE, "if (state != PARK_BLOCK) break;", "a sleep leaving at PARK_WOKEN passes the own-alert check",
-                     dict(HOS_CV_PARK="1", T_MODE="own")))
+                     dict(HOS_CV_PARK="1", T_MODE="own")),
+                    (GIVE_UP, "if (give_up < 0) {", "a take of the alert that never gives up passes the wait failing "
+                     "for good", dict(HOS_CV_PARK="1", T_MODE="lasting")),
+                    (SETTLE, "int hos_park_settle(void) { return 1; }", "hos_park_settle saying no alert is pending passes "
+                     "the wait failing for good", dict(HOS_CV_PARK="1", T_MODE="lasting")),
+                    (MUTE, "if (1) {", "a park that goes on sending alerts passes the wait failing for good",
+                     dict(HOS_CV_PARK="1", T_MODE="lasting")))
         for i, (old, new, what, changed) in enumerate(controls):
             if text.count(old) != 1:
                 failed.append("control: '%s' is not in the fixture once" % old)

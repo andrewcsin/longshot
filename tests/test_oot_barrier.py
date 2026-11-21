@@ -16,7 +16,8 @@ real threads and the OS's own wait (WaitOnAddress on Windows, a futex elsewhere)
   - off (0, off): the call answers 0 (the game's sleep runs), gives no core up, and the wake moves nothing.
 Then broken variants (the header or the glue edited in the temporary copy), each of which must fail the run it breaks: no
 look at the words after arming, the waiter not counted, a wake that wakes nobody, a wake that does not move the slot's word,
-no timeout, a wake for another job ending the wait, the core not given up, the switch not read, the wrong slot woken.
+no timeout, a wake for another job ending the wait, the core not given up, the switch not read, the wrong slot woken, a
+thread with a park alert pending waiting.
 
 And the patch (nx2/oot_patches.py patch_barrier_wait) on three small made-up lifted functions written here, their loops'
 polls added by the lift's own nx2/poll.py: every sleep in front of its wait, every OR into a polled word followed by its
@@ -424,6 +425,8 @@ BROKEN = [
      "off", "the switch not read by the wait"),
     ("glue", [("    if (oot_barrier_wake(&barrier, p)) {", "    if (oot_barrier_wake(&barrier, p + 64)) {")], "on",
      "the wrong slot woken"),
+    ("glue", [("    if (!hos_park_settle()) return 0;\n", "")], "on",
+     "a thread with a park wake's alert pending waits (WaitOnAddress takes the alert for its own wake)"),
 ]
 
 

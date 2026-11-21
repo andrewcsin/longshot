@@ -225,6 +225,7 @@ int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVari
    just spun (spun) */
 int hos_park_sleep(void *cv, void *srw_lock, unsigned ms, int spun);
 void hos_park_wake(void *cv, int all);   /* WakeConditionVariable / WakeAllConditionVariable for those */
+int hos_park_settle(void);   /* 1: no park wake's alert pending for this thread (asked before a WaitOnAddress) */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);
 uint64_t *hos_tls_slots(HosThread *t);                     /* nn::os TLS slot values */

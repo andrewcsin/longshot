@@ -41,8 +41,8 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   and over with Link on one spot. Its choice goes through hos_oot_ocb_pick, which takes another neighbour only once it
   stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame). The supported build only.
 - A model's box from its meshes' boxes under their bones (f_80ba37a0) on host code with HOS_NATIVE_BOUNDS (host/oot_bounds.c,
-  host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; off
-  by default, and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
+  host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; on
+  by default (HOS_NATIVE_BOUNDS=0 runs all of it lifted), and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
   The same switch takes the transform history's rotation step (f_80021ca0, label L_800232c0 to L_80023870 / L_80023890)
   (Its sphere merge hook for f_800a8000 is written but not spliced: BOUNDS_SPHERE_SPLICE.)
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,

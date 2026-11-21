@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_BOUNDS: the game's model bounds routines on host code, bit for bit. Off by default.
+/* (longshot) HOS_NATIVE_BOUNDS: the game's model bounds routines on host code, bit for bit. On by default; =0 runs them lifted.
 
    The routines (the kernels are host/bounds_kernels.c):
      model box  f_80ba37a0  a model's axis-aligned box from its meshes' local boxes under their bones' matrices (with the
@@ -15,8 +15,8 @@
    register the stretch writes and its three stack stores; in check mode the lifted stretch runs and is compared at
    its end (registers, FPSR, the three words; NZCV apart: the lift keeps only the flags its code reads).
 
-     HOS_NATIVE_BOUNDS unset / 0  every call runs as lifted (the splice asks the switch and returns at once)
-     HOS_NATIVE_BOUNDS=1          a call on the host when the kernel can prove the game's bits, else the lifted routine
+     HOS_NATIVE_BOUNDS unset / 1  a call on the host when the kernel can prove the game's bits, else the lifted routine
+     HOS_NATIVE_BOUNDS=0          every call runs as lifted, as on main (the splice asks the switch and returns at once)
      HOS_NATIVE_BOUNDS=check      the kernel (which only reads), then the lifted routine for real, then compared: the six
                                   words the routine leaves at x1, x0, FPSR, x19-x30, SP and v8-v15. The lifted result is the
                                   one kept. Slow: for a look in the game
@@ -55,10 +55,10 @@ static int bounds_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_BOUNDS");
         int unset = -1;
-        m = !env_on("HOS_NATIVE_BOUNDS") ? BOUNDS_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? BOUNDS_MODE_CHECK : BOUNDS_MODE_ON;
+        m = !env_on_or("HOS_NATIVE_BOUNDS", 1) ? BOUNDS_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? BOUNDS_MODE_CHECK : BOUNDS_MODE_ON;
         if (__atomic_compare_exchange_n(&bounds_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
             hos_log("oot: bounds: the model box on the host (HOS_NATIVE_BOUNDS%s)",
-                    m == BOUNDS_MODE_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
+                    m == BOUNDS_MODE_CHECK ? "=check: each call compared with the lifted code, which is kept" : ", on by default; =0 runs them lifted");
         m = __atomic_load_n(&bounds_mode_now, __ATOMIC_RELAXED);
     }
     return m;

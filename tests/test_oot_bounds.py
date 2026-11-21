@@ -5,8 +5,8 @@
   warns when the function was not hooked once.
 - host/oot_bounds.c, built as it is with the kernel over a guest window of its own, the lifted routine stood in for by
   an exact lift (the plain C kernel's answer written to x1) or a wrong one:
-  - off (unset or 0): the hook answers 0 and writes nothing; the stand-in is not called by the hook;
-  - on: the call is answered with the kernel's six words at x1, its page marked, NZCV as the routine's last CMP leaves
+  - off (0 or off): the hook answers 0 and writes nothing; the stand-in is not called by the hook;
+  - on (unset or 1): the call is answered with the kernel's six words at x1, its page marked, NZCV as the routine's last CMP leaves
     it (equal) when the model has a mesh and as it was when not, x0 as the routine leaves it, FPSR and every other
     register as they were; another
     float mode, FPSR.IXC clear, another function in a virtual slot, a NaN in a matrix: answered 0, nothing written;
@@ -497,7 +497,7 @@ def main():
                            [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"),
                             str(tmp / "bounds_sphere.c"), "-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_BOUNDS"}
-            for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+            for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check")):
                 run_env = dict(env) if value is None else dict(env, HOS_NATIVE_BOUNDS=value)
                 r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
                 print("\n".join("[guest base %s] %s" % (base[:-3], line) for line in r.stdout.splitlines() if line.startswith("PASS")))

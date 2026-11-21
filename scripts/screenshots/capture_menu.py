@@ -29,6 +29,9 @@ def main():
                         default=['graphics', 'audio', 'controls'], help='maintained views to capture; graphics-screen selects Fullscreen')
     args = parser.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
+    if not (source / 'gpu/vk/menu_model.cpp').is_file():
+        parser.error('--source predates the modular menu or is incomplete. For rc.8, use the capture helper '
+                     'from commit f4fa8dae. See docs/user/images/guide/README.md.')
     if not (args.vulkan_headers / 'vulkan/vulkan.h').is_file():
         parser.error('--vulkan-headers must contain vulkan/vulkan.h (headers only; no Vulkan SDK runtime needed)')
     output.mkdir(parents=True, exist_ok=True)

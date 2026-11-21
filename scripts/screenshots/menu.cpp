@@ -4,6 +4,8 @@
 #include <SDL.h>
 #include <png.h>
 #include <imgui_internal.h>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 
 // Any accidental attempt to resolve a game directory fails closed.
@@ -76,6 +78,37 @@ static void check(bool ok, const char* what) {
     if (!ok) throw std::runtime_error(std::string(what) + ": " + SDL_GetError());
 }
 
+struct SdlSession {
+    ~SdlSession() { SDL_Quit(); }
+};
+
+struct BannerTexture {
+    ImTextureData texture{};
+
+    explicit BannerTexture(const char* filename) {
+        png_image logo{};
+        const std::unique_ptr<png_image, decltype(&png_image_free)> read(&logo, png_image_free);
+        logo.version = PNG_IMAGE_VERSION;
+        if (!png_image_begin_read_from_file(&logo, filename)) throw std::runtime_error(logo.message);
+        constexpr png_uint_32 max_side = 4096;
+        if (!logo.width || !logo.height || logo.width > max_side || logo.height > max_side ||
+            uint64_t(logo.width) * logo.height * 4 > uint64_t(std::numeric_limits<int>::max()))
+            throw std::runtime_error("banner logo dimensions exceed the supported RGBA texture size");
+        logo.format = PNG_FORMAT_RGBA;
+        texture.Create(ImTextureFormat_RGBA32, int(logo.width), int(logo.height));
+        if (!png_image_finish_read(&logo, nullptr, texture.GetPixels(), 0, nullptr))
+            throw std::runtime_error(logo.message);
+        texture.UseColors = true;
+        ImGui::RegisterUserTexture(&texture);
+        mkwvk::ui::banner_logo = &texture;
+    }
+
+    ~BannerTexture() {
+        ImGui::UnregisterUserTexture(&texture);
+        mkwvk::ui::banner_logo = nullptr;
+    }
+};
+
 // SDL's software renderer consumes the real ImGui triangles, clip rectangles and
 // dynamic font atlas. No recreation of menu labels, rows or layout lives here.
 static void render(SDL_Renderer* renderer, ImDrawData* data) {
@@ -125,11 +158,16 @@ int main(int argc, char** argv) {
         if (tab != "graphics" && tab != "graphics-screen" && tab != "audio" && tab != "controls") throw std::runtime_error("unsupported view");
         constexpr int width = 1280, height = 720;
         check(SDL_Init(0) == 0, "SDL initialization");
-        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        const SdlSession sdl;
+        const std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> surface(
+            SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32), SDL_FreeSurface);
         check(surface != nullptr, "capture surface");
-        SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
-        check(renderer != nullptr, "software renderer");
-        ImGui::CreateContext();
+        const std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> software(
+            SDL_CreateSoftwareRenderer(surface.get()), SDL_DestroyRenderer);
+        check(software != nullptr, "software renderer");
+        SDL_Renderer* renderer = software.get();
+        const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
+            ImGui::CreateContext(), ImGui::DestroyContext);
         auto& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
@@ -143,21 +181,7 @@ int main(int argc, char** argv) {
             return f;
         };
         mkwvk::ui::Fonts fonts{font("LibertinusSans-Regular.ttf"), font("LibertinusSans-Bold.ttf"), font("LibertinusSerif-Semibold.ttf")};
-        {   // The banner's logo: the repository's own picture, decoded to straight RGBA bytes, as the renderer's header holds it.
-            png_image logo{};
-            logo.version = PNG_IMAGE_VERSION;
-            if (!png_image_begin_read_from_file(&logo, argv[2])) throw std::runtime_error(logo.message);
-            logo.format = PNG_FORMAT_RGBA;
-            auto* texture = IM_NEW(ImTextureData)();
-            texture->Create(ImTextureFormat_RGBA32, int(logo.width), int(logo.height));
-            if (!png_image_finish_read(&logo, nullptr, texture->GetPixels(), 0, nullptr)) {
-                IM_DELETE(texture);
-                throw std::runtime_error(logo.message);
-            }
-            texture->UseColors = true;
-            ImGui::RegisterUserTexture(texture);
-            mkwvk::ui::banner_logo = texture;
-        }
+        const BannerTexture banner(argv[2]);
         mkwvk::opts.menu_lang = 1; // English; do not read language.txt or environment-selected game language.
         mkwvk::cur_tab = tab == "audio" ? mkwvk::TAB_AUDIO : tab == "controls" ? mkwvk::TAB_CONTROLS : mkwvk::TAB_GRAPHICS;
         mkwvk::opts.ultrawide = 0; // Explicit 16:9, independent of any real monitor.
@@ -198,18 +222,16 @@ int main(int argc, char** argv) {
             ImGui::Render();
             render(renderer, ImGui::GetDrawData());
         }
+        bool drew_logo = false;
+        for (const auto* list : ImGui::GetDrawData()->CmdLists)
+            for (const auto& cmd : list->CmdBuffer)
+                if (cmd.ElemCount && cmd.GetTexID() == banner.texture.GetTexID()) drew_logo = true;
+        if (!drew_logo) throw std::runtime_error("Graphics guide banner did not draw the logo");
         std::vector<unsigned char> rgba(width * height * 4);
         check(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, rgba.data(), width * 4) == 0, "capture pixels");
         png_image png{};
         png.version = PNG_IMAGE_VERSION; png.width = width; png.height = height; png.format = PNG_FORMAT_RGBA;
         if (!png_image_write_to_file(&png, argv[4], 0, rgba.data(), width * 4, nullptr)) throw std::runtime_error(png.message);
-        for (auto* t : ImGui::GetPlatformIO().Textures) {
-            if (t->GetTexID() != ImTextureID_Invalid) SDL_DestroyTexture(reinterpret_cast<SDL_Texture*>(t->GetTexID()));
-            t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed);
-        }
-        ImGui::UnregisterUserTexture(mkwvk::ui::banner_logo);
-        IM_DELETE(mkwvk::ui::banner_logo);
-        ImGui::DestroyContext(); SDL_DestroyRenderer(renderer); SDL_FreeSurface(surface); SDL_Quit();
         return 0;
     } catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); return 1; }
 }

@@ -243,7 +243,9 @@ The reviewed-source hashes, the fixture hashes and the review revision (the SHA-
 
 The game-free fixture rendered the first Graphics view at 1280×720 from main `f1f2dc5b` (nightly 680). Compared with the previous proposed rc.8 image, 61,552 of 921,600 pixels differ. The visible setting labels, values, Quality preset help and keyboard commands still match. The banner version, scrollbar and layout pixels changed, so the guide uses the new capture and its matching caption.
 
-The manifest records the compiler-discovered source files and fixture hashes for this capture. This review uses the SDL2 software renderer and bundled fonts. The in-game Graphics comparison remains pending.
+The manifest records the compiler-discovered source files and fixture hashes. The Linux smoke check rendered the same view after the logo validation and cleanup changes. Its PNG matched the guide image byte for byte, so the image and capture revision were retained and the fixture hashes were updated.
+
+The live comparison used the isolated Windows Sprint build. Its executable was built from `cd57d785` and its renderer includes the Controls-only changes in `cbfa7a18`. Both share the Graphics menu code with the capture source `f1f2dc5b`. The maintainer confirmed the six tabs, visible setting labels and order, Quality preset help and keyboard commands match the guide image. The fixture uses synthetic defaults, bundled fonts and an empty background, so the live build version and selected values can differ.
 
 The Settings guide was checked in a local website preview that combined the capture with the HUD visibility and website fixes in this update. Microsoft Edge rendered the image and caption at 1440×1000 and 390×844 in light and dark mode. The image stayed within the content area, had descriptive alternative text, and linked to the unchanged 1280×720 PNG. At the smaller size the full-size link makes the menu labels readable. The site build generated 20 pages, the published-site audit passed, and all 90 website tests passed under Linux.
 

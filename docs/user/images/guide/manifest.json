@@ -1083,8 +1083,8 @@
         }
       },
       "fixture_files": {
-        "scripts/screenshots/menu.cpp": "8fa1dcc13853e45fac53e234c6a6c48215e5317a5bd430cb0fcd9599434e275f",
-        "scripts/screenshots/capture_menu.py": "2165b18e72749a29e16cae771773adf7291ce897ca36ec813484f12f3adbfb3d"
+        "scripts/screenshots/menu.cpp": "6987da6aa9887e79e8c51a996b94c3c2fc060cb8ccc233dd5a8f44e866befdc8",
+        "scripts/screenshots/capture_menu.py": "128dbe608625086fe3d3576c8d086cf2d6be285a687af902aa19d2e854574782"
       },
       "capture": {
         "platform": "Linux x86_64, game-free SDL2 software renderer",

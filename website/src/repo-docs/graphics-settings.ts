@@ -22,7 +22,7 @@ export const BADGES = [
   { test: /\bshown with NVIDIA DLSS\b/i, label: 'With NVIDIA DLSS', shown: true },
   { test: /\bshown while Frame generation is on\b/i, label: 'While Frame generation is on', shown: true },
   { test: /\bshown with a CRT filter on\b/i, label: 'With a CRT filter on', shown: true },
-  { test: /\bshown with HUD layout set to Custom and no `HOS_WIDE_UI` override\b/i, label: 'With HUD layout set to Custom', shown: true },
+  { test: /\bshown with HUD layout set to Custom and no `HOS_WIDE_UI` override\b/i, label: 'Custom HUD layout without a HOS_WIDE_UI override', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },

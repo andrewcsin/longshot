@@ -14,7 +14,7 @@ test('custom HUD sliders and reset are published with their visibility condition
     'Action and item buttons horizontal', 'Action and item buttons vertical', 'Action and item buttons size',
     'Minimap horizontal', 'Minimap vertical', 'Minimap size', 'Reset HUD placement'];
   const settings = readGraphicsSettings(page, menu).filter(group => group.tab === 'Graphics').flatMap(group => group.settings);
-  assert.deepEqual(settings.filter(setting => setting.badges.includes('With HUD layout set to Custom'))
+  assert.deepEqual(settings.filter(setting => setting.badges.includes('Custom HUD layout without a HOS_WIDE_UI override'))
     .map(setting => setting.name), names);
   const reset = settings.find(setting => setting.name === 'Reset HUD placement');
   assert.equal(reset?.defaultValue, '—');

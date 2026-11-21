@@ -174,6 +174,7 @@ test('cards retain markup, stable anchors, conditions and a readable no-JS fallb
   assert(result.includes('only in builds with'));
   assert(result.includes('data-settings-filters hidden'));
   assert(result.includes('<li class="graphics-badge-restart">After a restart</li>'));
+  assert(result.includes('<li>Custom HUD layout without a HOS_WIDE_UI override</li>'));
   assert(result.includes('<p class="graphics-summary">Runs the game as the console docked or handheld.</p>'));
   assert(result.includes('<a href="#settings-hdr">HDR</a>') && result.includes('<a href="#settings-controls">'));
   const groups = readGraphicsSettings(page, menu);

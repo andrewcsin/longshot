@@ -14,8 +14,9 @@ since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
 cache = "frame"
-doc = """Link as he is now, or null when there is no Link: on the title screen, the file select and while a map \
-loads. The record is frozen, and the same object for every call within one game frame (its `frame` says which)."""
+doc = """Link as he is now, or null when there is no Link in play: on the title screen, the file select, while a map \
+loads, and while the game is paused (its pause screen, or a menu that stops Link's update): the game updates Link no \
+more than a quarter of a second ago, or he is not there. The record is frozen, and the same object for every call within one game frame (its `frame` says which)."""
 returns = { type = "PlayerState?", doc = "Link in this frame, or null." }
 
 [[function]]

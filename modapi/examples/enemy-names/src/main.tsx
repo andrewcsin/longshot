@@ -71,17 +71,16 @@ const TABLE_MOST = 64;   // rows at once
 
 /** One line of the table, as text: the selector's value compares them, so a frame where nothing changed renders nothing */
 function rowsNow(withHidden: boolean): string[] {
-  const position = player.state()?.position;
-  if (!position)
-    return [];
+  // (no Link, as while the game is paused or a map loads: every enemy, distance "?", since none can be labelled then)
+  const position = player.state()?.position ?? null;
   const all = list({ typePrefix: "Enemy_", limit: TABLE_MOST }).map((a) => {
     const p = a.position;
-    return { a, metres: p ? Math.hypot(p.x - position.x, p.y - position.y, p.z - position.z) : Infinity };
+    return { a, metres: p && position ? Math.hypot(p.x - position.x, p.y - position.y, p.z - position.z) : Infinity };
   }).sort((x, y) => x.metres - y.metres);
   const rows: string[] = [];
   for (const { a, metres } of all) {
     const labelled = shown.has(a.key);
-    if (!labelled && !withHidden)
+    if (!labelled && !withHidden && position)
       continue;
     const life = a.life === null ? "?" : `${a.life}/${a.maxLife ?? "?"}`;
     rows.push([nameOf(a.type), metres === Infinity ? "?" : metres.toFixed(1), life, labelled ? "yes" : "no"].join("\t"));
@@ -91,11 +90,12 @@ function rowsNow(withHidden: boolean): string[] {
 
 function Table({ withHidden }: { withHidden: boolean }) {
   const rows = useGame(() => rowsNow(withHidden));
+  const noLink = useGame(() => !player.state());
   const cells = ["Enemy", "Metres", "Health", "Label"].map((h) => <Text key={"h" + h} weight="bold">{h}</Text>);
   rows.forEach((r, i) => r.split("\t").forEach((c, k) => cells.push(<Text key={i + ":" + k}>{c}</Text>)));
   return (
     <Column gap={12}>
-      <Text color="muted">{rows.length ? `${rows.length} shown` : "None to show (or no Link to measure from)."}</Text>
+      <Text color="muted">{(rows.length ? `${rows.length} shown` : "None to show.") + (noLink ? " Link is not in play (paused, or a map loading): distances unknown, no labels." : "")}</Text>
       <Grid columns={4} gap={8}>{cells}</Grid>
     </Column>
   );

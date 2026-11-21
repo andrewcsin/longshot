@@ -3372,8 +3372,8 @@ def check_discord_idle(exe, tmp, c):
            sets[0].endswith("{map}"), "\n".join(sets))
     c.true("discord: a line not there (discord_image=) leaves its default", len(sets) > 1 and sets[1].endswith("longshot"),
            "\n".join(sets))
-    c.true("discord: Let mods set my Discord status, on by default; no setting enabled",
-           len(sets) > 2 and " modsMaySet " in sets[2] and sets[2].endswith(" true") and
+    c.true("discord: Let mods set my Discord status stays off (its default; the discord.status permission's switch), and no "
+           "setting enabled", not any(" modsMaySet " in l and l.endswith(" true") for l in sets) and
            not any(" enabled " in l for l in sets), "\n".join(sets))
     sets = [l for l in again if l.startswith("setting ")]
     c.true("discord: carried over once: what was stored then wins over the line at the next start",

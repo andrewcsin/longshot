@@ -6,7 +6,9 @@ when it happens rather than found by reading the state every frame:
 - each map entered, with the map left and how long the load took (`mapLoading`, `mapLoaded`);
 - each save, with the maps entered since the last one (`saveWriting`);
 - a heart or more lost at once, and 50 rupees or more gained (`flagChanged` on `PlayerStatus.Life` and
-  `PlayerStatus.CurrentRupee`, one listener each: the game reads only the flags a listener names);
+  `PlayerStatus.CurrentRupee`, one listener each: the game reads only the flags a listener names). The flags, how much
+  each must change and the line it gives are [data/watch.json](data/watch.json)'s, which the script imports as a JSON
+  module: change the numbers or add a flag there, and the mod reloads with them;
 - each time the game's pause menu (or a mod's pause) holds the game, and for how long (`paused`);
 - where the build has it (none does yet: `has("game.textShown")` is false) and the player granted the optional
   `state.write`, the texts the game shows with their runs of spaces made one (the `textShown` filter).
@@ -17,7 +19,9 @@ What it shows:
   can (`game.saveWriting`, `game.textShown`);
 - a watched event's filter, given for each flag, and a name the build lacks refused at `on()` (`UnknownNameError`),
   said once and the others still watched;
-- an optional permission checked with `permissions.has` before a filter that changes the game.
+- an optional permission checked with `permissions.has` before a filter that changes the game;
+- a table of values in a JSON file of the mod's own, imported with `with { type: "json" }` and typed from the file by
+  TypeScript (`resolveJsonModule` in its `tsconfig.json`; [JSON modules](../../../docs/modding/scripting.md#the-script)).
 
 Its tests ([test/journal.test.ts](test/journal.test.ts)) script a load with `setState({ mode: "loading" })` and
 `enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, the pause menu with `setGamePaused`, and texts with

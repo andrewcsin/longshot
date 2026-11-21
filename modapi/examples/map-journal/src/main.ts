@@ -4,7 +4,8 @@
 //  - mapLoading and mapLoaded: a line for each map entered, with the map left and how long the load took;
 //  - saveWriting: a line when the game saves, naming the maps entered since the last save;
 //  - flagChanged: Link's life and rupees watched by name (the game reads only the flags some listener names, once a
-//    frame), a line when he loses a heart or more at once, or gains 50 rupees or more;
+//    frame), a line when he loses a heart or more at once, or gains 50 rupees or more: the flags, the change each is
+//    told for and its line are data/watch.json's, a JSON module (docs/modding/scripting.md#the-script);
 //  - paused: a line when the game's own pause menu (or a mod's pause) holds it, and how long it held;
 //  - textShown, where the build has it (not yet: has() says false) and the player granted the optional state.write:
 //    runs of spaces in the texts shown made one.
@@ -13,10 +14,10 @@
 // has them.
 
 import { has, UnknownNameError } from "longshot";
-import type { FlagChange } from "longshot";
 import { flagChanged, frame, mapLoaded, mapLoading, paused, saveWriting, textShown } from "longshot/game";
 import log from "longshot/log";
 import permissions from "longshot/permissions";
+import watch from "../data/watch.json" with { type: "json" };   // (typed from the file: tsconfig's resolveJsonModule)
 
 let time = 0;
 frame.on((f) => {
@@ -59,17 +60,14 @@ if (has("game.paused"))
     }
   });
 
-// One listener a flag: what it is told of is what it names, and nothing else is read
-const WATCH: [flag: string, say: (e: FlagChange) => string | null][] = [
-  ["PlayerStatus.Life", (e) => (e.previous - e.value >= 4 ? `ouch: ${e.previous - e.value} quarter hearts at once` : null)],
-  ["PlayerStatus.CurrentRupee", (e) => (e.value - e.previous >= 50 ? `rich: +${e.value - e.previous} rupees` : null)],
-];
-for (const [flag, say] of WATCH) {
+// One listener a flag: what it is told of is what it names, and nothing else is read. Each of data/watch.json's flags
+// is told when it goes `way` ("down" or "up") by `by` or more at once, its line `say` with {n} the change
+for (const { flag, way, by, say } of watch.flags) {
   try {
     flagChanged.on((e) => {
-      const line = say(e);
-      if (line)
-        log.info(line);
+      const n = way === "down" ? e.previous - e.value : e.value - e.previous;
+      if (n >= by)
+        log.info(say.replace("{n}", String(n)));
     }, { flag });
   } catch (err) {
     if (!(err instanceof UnknownNameError))

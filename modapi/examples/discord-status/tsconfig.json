@@ -12,6 +12,7 @@
     "strict": true,
     "isolatedModules": true,            // each file compiles alone, as the game compiles it
     "verbatimModuleSyntax": true,       // a type-only import says so (import type), so nothing is left to guess
+    "resolveJsonModule": true,          // import t from "./t.json" with { type: "json" }, typed from the file
     "noEmit": true
   },
   // longshot-env.d.ts: written by longshot-mod check (and dev, and types) from mod.json's "requires"

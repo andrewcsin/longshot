@@ -455,7 +455,9 @@ struct GrassPrivate {
     grass_capacity::Policy policy;
     GrassPrivate(bool pool, uint32_t maximum)
         : policy(pool ? Shader::Optimization::kGrassPoolCap : Shader::Optimization::kGrassBladeCap,
-                 pool ? 32u : 64u, maximum) {}
+                 pool ? 32u : 64u, maximum,
+                 getenv("RX_VK_GRASS_SUBSTOCK") ? 0u :
+                 (pool ? Shader::Optimization::kGrassPoolCap : Shader::Optimization::kGrassBladeCap)) {}
 };
 struct GrassRetired { VkBuffer buf; VmaAllocation mem; uint64_t after; };
 struct GrassSample { uint64_t addr, frame; bool pool; };

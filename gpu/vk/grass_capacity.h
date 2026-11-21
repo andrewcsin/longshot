@@ -10,8 +10,9 @@ namespace mkwvk::grass_capacity {
 
 class Policy {
 public:
-    constexpr Policy(uint32_t stock, uint32_t group, uint32_t maximum) noexcept
-        : stock_(stock), group_(group), maximum_(std::max(stock, maximum)), capacity_(stock), target_(stock) {}
+    constexpr Policy(uint32_t stock, uint32_t group, uint32_t maximum, uint32_t minimum) noexcept
+        : stock_(stock), minimum_(std::min(stock, minimum)), group_(group),
+          maximum_(std::max(stock, maximum)), capacity_(stock), target_(stock) {}
 
     [[nodiscard]] constexpr uint32_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] constexpr uint32_t target() const noexcept { return target_; }
@@ -28,12 +29,12 @@ public:
             return false;
         }
 
-        // A setting/area transition may make the old peak irrelevant. Wait ten seconds at 60 fps before releasing its
+        // A setting/area transition may make the old peak irrelevant. Wait 600 texture frames before releasing its
         // headroom, and only shrink when the new demand fits in less than half the current buffer.
         if (static_cast<uint64_t>(requested) * 2 < capacity_) {
             if (!low_since_) low_since_ = frame;
             if (frame >= low_since_ + kShrinkQuietFrames && frame >= last_pressure_ + kShrinkQuietFrames) {
-                const uint32_t wanted = std::max(stock_, demand_target(requested));
+                const uint32_t wanted = std::max(minimum_, demand_target(requested));
                 if (wanted < capacity_) return target_ = wanted, true;
             }
         } else {
@@ -42,7 +43,7 @@ public:
         return false;
     }
 
-    constexpr void installed() noexcept { capacity_ = target_; }
+    constexpr void installed() noexcept { capacity_ = target_; low_since_ = 0; }
     constexpr void install_failed() noexcept { target_ = capacity_; }
 
 private:
@@ -55,6 +56,7 @@ private:
     }
 
     uint32_t stock_;
+    uint32_t minimum_;
     uint32_t group_;
     uint32_t maximum_;
     uint32_t capacity_;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The grass capacity policy without Vulkan: demand grows only the saturated list, allocation failure leaves the
-// installed cap alone, and sustained lower demand may shrink it without ever going below the game's capacity.
+// installed cap alone, and sustained lower demand observes the configured floor.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,8 +12,8 @@ using mkwvk::grass_capacity::Policy;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 int main() {
-    Policy blades{143360, 64, 1048576};
-    Policy pool{138240, 32, 786432};
+    Policy blades{143360, 64, 1048576, 143360};
+    Policy pool{138240, 32, 786432, 138240};
 
     CHECK(blades.capacity() == 143360 && blades.target() == 143360);
     CHECK(pool.capacity() == 138240 && pool.target() == 138240);
@@ -28,6 +28,21 @@ int main() {
     // A failed allocation does not lie to the shader about the installed capacity; the next sample can retry.
     blades.install_failed();
     CHECK(blades.capacity() == 143360);
+
+    // An opt-in sub-stock floor still starts safely at stock. Sustained demand shrinks to its aligned target with
+    // headroom; zero demand can release every record, and the next reservation grows it again.
+    Policy lean{143360, 64, 1048576, 0};
+    CHECK(lean.capacity() == 143360);
+    CHECK(!lean.observe(20000, 1));
+    CHECK(lean.observe(20000, 602));
+    CHECK(lean.target() == 25024);
+    lean.installed();
+    CHECK(!lean.observe(0, 700));
+    CHECK(lean.observe(0, 1301));
+    CHECK(lean.target() == 0);
+    lean.installed();
+    CHECK(lean.observe(1, 1302));
+    CHECK(lean.target() == 64);
     CHECK(blades.observe(143360, 3));
     blades.installed();
     CHECK(blades.capacity() == 179200);

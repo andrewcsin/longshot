@@ -1886,6 +1886,15 @@ def check_attach(exe, tmp, c):
     c.eq("attach: the Keese dead: its own attachment and the pot's on it undone; the pot gone: forgotten, not cleared",
          [l for l in lines if l.startswith(("attachunbind", "attachforget"))],
          ["attachunbind 2", "attachunbind 3", "attachforget 1"])
+    # (and the mod is told why in its log: a child that died most of all, since the first game run that made a bind,
+    #  2026-11-20, saw a pot bound into Link's hand broken there at once)
+    c.eq("attach: the poll's ends in the log: the parent died, the child died (a breakable one bound into its parent's "
+         "body may break), the child went",
+         [l.split("mods: local/attachg: ", 1)[1] for l in lines if l.startswith("LOG ") and "an attachment ended" in l],
+         ["an attachment ended (the parent died): Obj_Pot to Enemy_Keese's B",
+          "an attachment ended (the child died: a breakable actor bound into its parent's body may break there; bind it "
+          "with an offset that keeps it clear, or bind one that does not break): Enemy_Keese to Enemy_Octorok's B",
+          "an attachment ended (the child went): Obj_Pot to Enemy_Octorok's B"])
     stop = ('import { attach, list } from "longshot/actors";\n'
             'game.update.on(() => { const [a] = list({ type: "Obj_Pot" }), oct = list({ type: "Enemy_Octorok" })[0];\n'
             '  if (a && !globalThis.done) globalThis.done = 1, log.info(String(attach(a.actor, oct.actor, { bone: "B" }))); });\n')

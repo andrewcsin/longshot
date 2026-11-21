@@ -13,7 +13,9 @@ kernel call:
   and records the rules. Checked: when it confines (a script mod on, off, forced), the files the game writes under the
   launcher's --user and in an installed bin/ layout against the rules (the mods' stores' modstore/; the settings,
   mods.json, the items' journal and language.txt written in place, mods.json and the journal made first; HOS_MODS_LIST's
-  list in place of the user folder's, for the rule and for whether a script mod is on), what it must not write or read (launcher/,
+  list in place of the user folder's, for the rule and for whether a script mod is on), a script mod shipped as a .lsmod or
+  a .zip (mod.json at its root) confining it as a folder does, a mod's switch looked up by its manifest's id as the loader
+  names it (not by local/<folder>), what it must not write or read (launcher/,
   longshot_env.txt, the executable, the stamp), TSYNC asked on ABI 8 and the fallback when refused, a refused socket rule
   skipped alone, a restart's broker meaning no second layer, and the folders made before their rules;
 - in the source: the broker before the crash helper in main(), the sandbox before SDL's first thread, HOS_SANDBOX refused
@@ -28,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
@@ -409,9 +412,10 @@ def test_bpf(exe):
     check(run(exe, "bpf", I386)[0] == "n 0", "no filter for an architecture the game is not built for")
 
 
-def layout(tmp, script=True, enabled=True, manifest_runtime="js"):
+def layout(tmp, script=True, enabled=True, manifest_runtime="js", package=None, off_id="a/heart"):
     """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
-    folder with bin/longshot, a mod"""
+    folder with bin/longshot, a mod (package: its file name, the mod a package of it in mods/ rather than a folder; not
+    enabled: mods.json switches off_id off)"""
     home = tmp / "home"
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
@@ -421,16 +425,21 @@ def layout(tmp, script=True, enabled=True, manifest_runtime="js"):
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
     game = tmp / "game"
-    for sub in ("bin", "cache", "logs", "romfs", "mods/heart"):
+    for sub in ("bin", "cache", "logs", "romfs", "mods" if package else "mods/heart"):
         (game / sub).mkdir(parents=True, exist_ok=True)
     for f in ("image.bin", "bin/longshot", "longshot_env.txt", "longshot_version.txt"):
         (game / f).write_text("x", encoding="utf-8")
     mod = {"id": "a/heart", "name": "Heart"}
     if script:
         mod["runtime"] = manifest_runtime
-    (game / "mods/heart/mod.json").write_text(json.dumps(mod), encoding="utf-8")
+    if package:
+        with zipfile.ZipFile(game / "mods" / package, "w") as z:
+            z.writestr("mod.json", json.dumps(mod))
+            z.writestr("main.js", "")
+    else:
+        (game / "mods/heart/mod.json").write_text(json.dumps(mod), encoding="utf-8")
     if not enabled:
-        (user / "mods.json").write_text(json.dumps({"mods": [{"id": "local/heart", "enabled": False}]}), encoding="utf-8")
+        (user / "mods.json").write_text(json.dumps({"mods": [{"id": off_id, "enabled": False}]}), encoding="utf-8")
     run_dir = tmp / "run"
     run_dir.mkdir(exist_ok=True)
     (run_dir / "wayland-0").write_text("", encoding="utf-8")   # (a file standing in for the socket)
@@ -464,6 +473,10 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
     return rules, said, info, (home, user, game, run_dir)
 
 
+MINIZ = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
+         "-DMINIZ_NO_TIME"]   # (as tests/test_modrt.py builds host/mod_archive.c)
+
+
 def test_apply(cc, tmp_root):
     # (in a folder of its own: sandbox_linux.c gives the folder /proc/self/exe is in read and run, and the cases' made-up
     # homes and launcher folders must not be under it)
@@ -472,8 +485,9 @@ def test_apply(cc, tmp_root):
     src = tmp_root / "apply.c"
     src.write_text(APPLY_DRIVER, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_SANDBOX_TEST", "-O1", "-Wall", "-I", str(ROOT / "host/posix"),
-                    "-I", str(ROOT / "host"), str(src), str(ROOT / "host/sandbox_linux.c"), str(ROOT / "host/mods_list.c"),
-                    "-o", str(exe)], check=True, timeout=120)
+                    "-I", str(ROOT / "host"), "-I", str(ROOT / "third_party/miniz"), *MINIZ, str(src),
+                    str(ROOT / "host/sandbox_linux.c"), str(ROOT / "host/mods_list.c"), str(ROOT / "host/mod_archive.c"),
+                    str(ROOT / "third_party/miniz/miniz.c"), "-o", str(exe)], check=True, timeout=120)
     n = [0]
 
     def fresh():
@@ -486,7 +500,18 @@ def test_apply(cc, tmp_root):
     rules, said, info, _ = apply(exe, fresh(), script=False)
     check(not rules and not info["broker"] and info["result"] == "0 confined 0 net 0", "no script mod: not confined, no broker")
     rules, said, info, _ = apply(exe, fresh(), enabled=False)
-    check(not rules and not info["broker"], "a script mod switched off in mods.json: not confined")
+    check(not rules and not info["broker"], "a script mod switched off in mods.json (by its id, a/heart): not confined")
+    rules, said, info, _ = apply(exe, fresh(), enabled=False, off_id="local/heart")
+    check(rules and info["broker"], "a script mod whose id the list does not switch off (only local/heart, a name the loader "
+                                   "does not give a manifest mod): confined")
+    for name in ("a.heart_1.0.0.lsmod", "heart.ZIP"):
+        rules, said, info, _ = apply(exe, fresh(), package=name)
+        check(rules and info["broker"] and info["result"] == "0 confined 1 net 1",
+              "a script mod shipped as %s: confined (%s)" % (name, info.get("result")))
+    rules, said, info, _ = apply(exe, fresh(), package="a.heart_1.0.0.lsmod", enabled=False)
+    check(not rules and not info["broker"], "a packaged script mod switched off by its id: not confined")
+    rules, said, info, _ = apply(exe, fresh(), package="a.heart_1.0.0.lsmod", script=False)
+    check(not rules and not info["broker"], "a package with no script: not confined")
     rules, said, info, _ = apply(exe, fresh(), sandbox="0")
     check(not rules and not info["broker"], "HOS_SANDBOX=0: not confined")
     rules, said, info, _ = apply(exe, fresh(), script=False, sandbox="1")
@@ -570,7 +595,7 @@ def test_apply(cc, tmp_root):
     case = fresh()
     named = case / "list/mods.json"
     named.parent.mkdir(parents=True)
-    named.write_text(json.dumps({"mods": [{"id": "local/heart", "enabled": False}]}), encoding="utf-8")
+    named.write_text(json.dumps({"mods": [{"id": "a/heart", "enabled": False}]}), encoding="utf-8")
     rules, said, info, _ = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
     check(not rules and not info["broker"], "a script mod switched off in HOS_MODS_LIST's list: not confined")
     # a restart's broker: confined already, no second layer

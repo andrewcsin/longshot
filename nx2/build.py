@@ -37,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -1609,15 +1610,25 @@ DEPFILE_JOBS = {}   # (a back-end or host object -> the folders' blob, the folde
 # (longshot) How well the play profile (RX_PGO) fits the hot pieces. A lifted function whose shape changed since the profile was
 # recorded (a translator change, another game version) is built without its counts, and with -Wno-everything clang says
 # nothing: a build with a profile left in a work folder from another translation looks like one whose profile works.
-# clang's own count is asked for at the hot pieces' compile, one line a file ("of N functions, M have mismatched data"), with
-# two warning flags given after the job's own and left out of the flags its object key hashes: they change no byte of the
-# object but a COFF header's time stamp, which every Windows compile writes anew (tests/test_pgo_fit.py compiles both ways
-# when there is a clang). The counts are kept by object key in
-# <work>/pgo_fit.json, so a build that takes the pieces from its cache says them again; a piece compiled before this, or by
-# another work folder (the object store), is said to be not known.
-PGO_FIT_FLAGS = ["-Wprofile-instr-out-of-date", "-Wprofile-instr-missing"]
-PGO_FIT = {}   # (object key -> [functions, mismatched, without counts])
+# clang's own account is asked for at the hot pieces' compile, with its three warning groups given after the job's own flags
+# (each kept a warning under a -Werror) and left out of the flags its object key hashes: they change no byte of the object
+# but a COFF header's time stamp, which every Windows compile writes anew (tests/test_pgo_fit.py compiles both ways when there
+# is a clang). clang says one of three things a file: "no profile data available for file" when none of its functions has
+# counts in the profile; else "of N functions, M have mismatched data" and "of N functions, M have no data", each when M is
+# not 0; else nothing, which is every function's counts matching (clang does not say how many functions that is). The
+# records are kept by object key in <work>/pgo_fit.json, under the compiler's and the system headers' stamp, so a build that
+# takes the pieces from its cache says them again; a piece with no record here (compiled before this, or by another work
+# folder: the object store) is said to be not known, and nothing is compiled again for it.
+PGO_FIT_FLAGS = ["-Wprofile-instr-out-of-date", "-Wprofile-instr-missing", "-Wprofile-instr-unprofiled",
+                 "-Wno-error=profile-instr-out-of-date", "-Wno-error=profile-instr-missing",
+                 "-Wno-error=profile-instr-unprofiled"]
+# (object key -> ["fit"]: clang said nothing; ["unprofiled"]: no function of it has counts; ["counts", functions, mismatched,
+# without counts]: clang's two numbers)
+PGO_FIT = {}
 PGO_FIT_LOCK = threading.Lock()
+PGO_FIT_FORMAT = 2
+PGO_FIT_KEEP = 512   # (records kept: the last builds' pieces)
+PGO_FIT_MAX_BYTES = 1 << 20   # (a bigger file is not one this wrote: read as none)
 
 
 def pgo_fit_wanted(src, fl):
@@ -1625,54 +1636,117 @@ def pgo_fit_wanted(src, fl):
 
 
 def pgo_fit(diagnostics):
-    """A profile-use compile's diagnostics as [functions, mismatched, without counts]; all 0 when clang said nothing, which is
-    every function's counts fitting"""
-    fit = [0, 0, 0]
-    for kind, total, n in re.findall(r"profile data may be (out of date|incomplete): of (\d+) functions?, (\d+) ha(?:s|ve) ",
-                                     diagnostics or ""):
-        fit[0] = max(fit[0], int(total))
-        fit[1 if kind == "out of date" else 2] += int(n)
-    return fit
+    """A profile-use compile's diagnostics, given PGO_FIT_FLAGS, as its record (PGO_FIT)"""
+    text = diagnostics or ""
+    if "no profile data available for file" in text:
+        return ["unprofiled"]
+    fit = ["counts", 0, 0, 0]
+    for kind, total, n in re.findall(r"profile data may be (out of date|incomplete): of (\d+) functions?, (\d+) ha(?:s|ve) ", text):
+        fit[1] = max(fit[1], int(total))
+        fit[2 if kind == "out of date" else 3] += int(n)
+    return fit if fit[2] or fit[3] else ["fit"]
 
 
-def pgo_fit_load(path):
+def pgo_fit_valid(v):
+    """a record as pgo_fit makes it; anything else in the kept file is no record (not known)"""
+    if v in (["fit"], ["unprofiled"]):
+        return True
+    return isinstance(v, list) and len(v) == 4 and v[0] == "counts" and \
+        all(type(n) is int and n >= 0 for n in v[1:]) and 0 < v[2] + v[3] <= v[1]
+
+
+def pgo_fit_read(path, stamp):
+    """the kept file's valid records made under this stamp; {} for a missing, bigger, malformed or other stamp's file"""
     try:
-        with open(path, encoding="utf-8") as f:
-            PGO_FIT.update({k: v for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 3})
-    except (OSError, ValueError, AttributeError):
-        pass
+        with open(path, "rb") as f:
+            data = f.read(PGO_FIT_MAX_BYTES + 1)
+        kept = json.loads(data.decode("utf-8")) if len(data) <= PGO_FIT_MAX_BYTES else None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(kept, dict) or kept.get("format") != PGO_FIT_FORMAT or kept.get("stamp") != stamp or \
+            not isinstance(kept.get("fits"), dict):
+        return {}
+    return {k: v for k, v in kept["fits"].items() if isinstance(k, str) and pgo_fit_valid(v)}
 
 
-def pgo_fit_save(path):
+def pgo_fit_load(path, stamp):
+    PGO_FIT.update(pgo_fit_read(path, stamp))
+
+
+def pgo_fit_save(path, stamp):
+    """this build's records over the file's (another build in the same work folder may have written it since), the last
+    PGO_FIT_KEEP, through a file of its own and a rename: a reader sees the old file or the new one whole"""
+    fits = pgo_fit_read(path, stamp)
+    for k, v in PGO_FIT.items():
+        fits.pop(k, None)
+        fits[k] = v
+    tmp = None
     try:
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(dict(list(PGO_FIT.items())[-512:]), f)
-        os.replace(path + ".tmp", path)
+        fd, tmp = tempfile.mkstemp(prefix="pgo_fit.", suffix=".tmp", dir=os.path.dirname(path))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"format": PGO_FIT_FORMAT, "stamp": stamp, "fits": dict(list(fits.items())[-PGO_FIT_KEEP:])}, f)
+        os.replace(tmp, path)
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def pgo_fit_lines(keys):
-    """What the build says of the play profile's fit to the hot pieces with these object keys; nothing with no such piece"""
-    known = [PGO_FIT[k] for k in keys if k in PGO_FIT]
+    """What the build says of the play profile's fit to the hot pieces with these object keys: what clang established for
+    each, and a word on the whole profile only where every piece's number of functions is known; nothing with no piece"""
     if not keys:
         return []
-    if not known:
-        return ["build: the play profile's fit to the %d hot pieces is not known: they were compiled before it was noted" % len(keys)]
-    before = "; %d of the %d pieces were compiled before this was noted" % (len(keys) - len(known), len(keys)) \
-        if len(known) < len(keys) else ""
-    total, mismatched, none = (sum(f[i] for f in known) for i in range(3))
-    if not mismatched and not none:
-        return ["build: the play profile fits the hot pieces: every function's counts match" + before]
-    lines = ["build: the play profile and the hot pieces: %d functions no longer match it and are built without their counts, "
-             "%d have none; %d of the %d functions in the pieces that have such are built with it%s"
-             % (mismatched, none, total - mismatched - none, total, before)]
-    # (of the functions it has counts for, most no longer match: a profile of another translation. One with few functions
-    # in it but all of them matching is a short recording, not an old one)
-    if mismatched * 2 > total - none:
+    recs = [PGO_FIT.get(k) for k in keys]
+    n = len(keys)
+    fit, unprofiled = recs.count(["fit"]), recs.count(["unprofiled"])
+    counted = [r for r in recs if r and r[0] == "counts"]
+    unknown = n - fit - unprofiled - len(counted)
+    if fit == n:
+        return ["build: the play profile fits the %d hot pieces: in none of them does clang name a function that no longer "
+                "matches it or has no counts in it" % n]
+    total, mismatched, none = (sum(r[i] for r in counted) for i in (1, 2, 3))
+    pieces = lambda m: "%d piece%s" % (m, "" if m == 1 else "s")
+    parts = []
+    if counted:
+        parts.append("%s with functions built without their counts: of their %d functions, %d no longer match it and %d "
+                     "have no counts in it" % (pieces(len(counted)), total, mismatched, none))
+    if unprofiled:
+        parts.append("%s with no counts in it at all (clang: no profile data for the file)" % pieces(unprofiled))
+    if fit:
+        parts.append("%s in which clang names no such function" % pieces(fit))
+    if unknown:
+        parts.append("%s not known (no record here of a compile with a profile: compiled before this was noted, or taken from "
+                     "another work folder's objects; not compiled again for this)" % pieces(unknown))
+    lines = ["build: the play profile and the %d hot pieces: %s" % (n, "; ".join(parts))]
+    if not mismatched:
+        return lines
+    if len(counted) < n:   # (a piece clang said nothing of, or none of whose functions has counts, has a number not said)
+        lines.append("build: whether most of the play profile's counts no longer match is not said: clang gave the number of "
+                     "functions of %d of the %d pieces" % (len(counted), n))
+    elif mismatched * 2 > total - none:
+        # (of the functions it has counts for, most no longer match: a profile of another translation. One with few functions
+        # in it but all of them matching is a short recording, not an old one)
         lines.append("build: the play profile is out of date for this translation: most of the functions it has counts for are "
                      "built without them. Record it again (assets/profiles/README.md)")
     return lines
+
+
+def pgo_fit_report(jobs, path, stamp, compiled):
+    """After the compile (RX_PGO=<profile>): the hot pieces' records saved, also when another file failed (the pieces that
+    compiled are taken from the cache next time, with no new record), and said when every file compiled"""
+    keys = [PLANNED[(j[1], j[2])] for j in jobs if pgo_fit_wanted(j[1], j[3]) and (j[1], j[2]) in PLANNED]
+    if not keys:
+        return
+    pgo_fit_save(path, stamp)
+    if compiled:
+        for line in pgo_fit_lines(keys):
+            print(line, flush=True)
 
 
 def rekey_depfiles(jobs):
@@ -2266,7 +2340,9 @@ def main():
     if CHUNK_OPT_O2 is not None:   # (the chunks are at LONGSHOT_CHUNK_LEVEL; the line names the levels in use)
         shown = shown.replace("-O1", "-" + chunk_level())
     print("%d files, %d jobs, %s" % (len(jobs), a.jobs, shown), flush=True)
-    pgo_fit_load(os.path.join(kit.WORK, "pgo_fit.json"))
+    fit_path = os.path.join(kit.WORK, "pgo_fit.json")   # (RX_PGO=<profile>: the hot pieces' records, read only for a build of them)
+    if any(pgo_fit_wanted(j[1], j[3]) for j in jobs):
+        pgo_fit_load(fit_path, tp_stamp)
     t0, failed = time.time(), []
     vk_job_objects = {j[2] for j in vk_jobs}
     compile_seconds = {"host and game": 0.0, "renderer": 0.0}
@@ -2317,13 +2393,9 @@ def main():
     print("compiled in %.0fs, %d failed" % (time.time() - t0, still), flush=True)
     print("compiler time (summed across parallel jobs): host and game %.1fs, renderer %.1fs" %
           (compile_seconds["host and game"], compile_seconds["renderer"]), flush=True)
+    pgo_fit_report(jobs, fit_path, tp_stamp, not still)   # (RX_PGO=<profile>: how well it fits the hot pieces' functions)
     if still:
         return 1
-    hot_keys = [PLANNED[(j[1], j[2])] for j in jobs if pgo_fit_wanted(j[1], j[3]) and (j[1], j[2]) in PLANNED]
-    if hot_keys:   # (RX_PGO=<profile>: how many of the hot pieces' functions it still fits)
-        pgo_fit_save(os.path.join(kit.WORK, "pgo_fit.json"))
-        for line in pgo_fit_lines(hot_keys):
-            print(line, flush=True)
     if a.third_party_objects:   # (the release's set: these objects and their keys, nothing linked)
         made = third_party_objects.write(a.third_party_objects, [(PLANNED[(j[1], j[2])], j[2], j[1]) for j in jobs], tp_stamp)
         print("the third-party objects: %d in %s (%d MB), stamp %s" % (

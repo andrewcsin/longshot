@@ -34,7 +34,7 @@ nx2/oot_patches.py patch_fxtriggers), compiled as they are over a small stand-in
 Bit-for-bit equality with the game's own routine (Unicorn on the game's image: every register, NZCV, FPSR, memory, no
 call out) needs the game: checked locally, not here (longshot-dev notes of the fxtriggers session).
 
-    python -I -B tests/test_native_fxtriggers.py [--cxx clang++]
+    python -I -B tests/test_native_fxtriggers.py [--cc clang]
 """
 import argparse
 import os
@@ -45,10 +45,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
+sys.path.insert(0, str(ROOT / "tests"))
+from compiler_command import parse_compiler  # noqa: E402
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
@@ -104,12 +106,12 @@ FIXTURE = r'''
 #include "hos.h"
 #include "fxt_kernels.h"
 int hos_fxt_8012ba70(Ctx *c, A64Fn lifted);
-extern volatile int hos_fxt_on_8012ba70;
+extern int hos_fxt_on_8012ba70;
 uint8_t *window;
 uint8_t image_const[0x1000], image_slot[0x1000];
 int alias_4g;
 int hos_fxt_806fe5f0(Ctx *c, A64Fn lifted);
-extern volatile int hos_fxt_on_806fe5f0;
+extern int hos_fxt_on_806fe5f0;
 char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 static int logged_diff, lifted_calls, lifted_bad;
 static uint64_t marked[8][2];
@@ -872,9 +874,18 @@ def gate():
     return "\n".join(lines)
 
 
+def cpu_supports(cc, tmp, features):
+    probe = tmp / "cpu.c"
+    exe = tmp / ("cpu.exe" if os.name == "nt" else "cpu")
+    checks = " && ".join('__builtin_cpu_supports("%s")' % f for f in features)
+    probe.write_text('#if defined(__i386__) || defined(__x86_64__)\nint main(void) { __builtin_cpu_init(); return !(%s); }\n#else\nint main(void) { return 1; }\n#endif\n' % checks, encoding="utf-8")
+    built = subprocess.run(cc + [str(probe), "-o", str(exe)], capture_output=True)
+    return built.returncode == 0 and subprocess.run([str(exe)], capture_output=True).returncode == 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or "cc")
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
@@ -892,8 +903,8 @@ def main():
     assert plain == LIFTED and not counts3["fxtriggers gates"], "the gate is made on builds other than the supported one"
     print("PASS: nx2/oot_patches.py: the gates first in f_8012ba70 and f_806fe5f0, once, with their declarations, the supported build only")
 
-    cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
-    if not cc:
+    cc = parse_compiler(a.cc)
+    if not cc or not shutil.which(cc[0]):
         print("SKIP: no C compiler")
         return
     with tempfile.TemporaryDirectory(prefix="native-fxtriggers-") as tmp:
@@ -903,11 +914,14 @@ def main():
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         for f in ("oot_fxtriggers.c", "fxt_kernels.c", "fxt_kernels.h"):
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
-        fma = [] if subprocess.run([cc, "-x", "c", "-mfma", "-fsyntax-only", str(tmp / "fxt_kernels.c")],
-                                   capture_output=True).returncode else ["-mfma"]   # (x86: the angle kernel needs it)
-        for tag, extra in (("SQRTSS and fused multiply-add", fma), ("plain C, no fused multiply-add", ["-DFXT_NO_SSE2", "-DFXT_NO_FMA"])):
+        variants = [("plain C, no fused multiply-add", ["-DFXT_NO_SSE2", "-DFXT_NO_FMA"])]
+        if cpu_supports(cc, tmp, ("fma",)) and not subprocess.run(cc + ["-x", "c", "-mfma", "-fsyntax-only", str(tmp / "fxt_kernels.c")], capture_output=True).returncode:
+            variants.insert(0, ("SQRTSS and fused multiply-add", ["-mfma"]))
+        else:
+            print("SKIP: FMA variant requires compiler and CPU support")
+        for tag, extra in variants:
             exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-            subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
+            subprocess.run(cc + ["-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
                             ENV_ON_H, "-I", str(tmp)] + extra + [str(tmp / "fixture.c"), str(tmp / "oot_fxtriggers.c"),
                             str(tmp / "fxt_kernels.c"), "-lm"] + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_NATIVE_FXTRIGGERS")}

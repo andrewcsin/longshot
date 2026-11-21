@@ -24,7 +24,7 @@ interpolation table and every parameter are made here):
 Bit-for-bit equality with the game's own routine (Unicorn on the game's image, long sequences) needs the game:
 checked locally, not here (longshot-dev notes of the fxtriggers session).
 
-    python -I -B tests/test_native_reverb.py [--cxx clang++]
+    python -I -B tests/test_native_reverb.py [--cc clang]
 """
 import argparse
 import os
@@ -34,10 +34,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
+sys.path.insert(0, str(ROOT / "tests"))
+from compiler_command import parse_compiler  # noqa: E402
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
@@ -87,7 +89,7 @@ FIXTURE = r'''
 #include "hos.h"
 #include "reverb_kernel.h"
 int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper);
-extern volatile int hos_reverb_on_8372a5a0;
+extern int hos_reverb_on_8372a5a0;
 uint8_t *window;
 uint64_t guest_base;
 int watch_mode, unwatched_page;
@@ -666,9 +668,18 @@ int main(int argc, char **argv) {
 '''
 
 
+def cpu_supports(cc, tmp, features):
+    probe = tmp / "cpu.c"
+    exe = tmp / ("cpu.exe" if os.name == "nt" else "cpu")
+    checks = " && ".join('__builtin_cpu_supports("%s")' % f for f in features)
+    probe.write_text('#if defined(__i386__) || defined(__x86_64__)\nint main(void) { __builtin_cpu_init(); return !(%s); }\n#else\nint main(void) { return 1; }\n#endif\n' % checks, encoding="utf-8")
+    built = subprocess.run(cc + [str(probe), "-o", str(exe)], capture_output=True)
+    return built.returncode == 0 and subprocess.run([str(exe)], capture_output=True).returncode == 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or "cc")
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
@@ -689,8 +700,8 @@ def main():
     assert plain == LIFTED and not counts3["fxtriggers gates"], "the gate is made on builds other than the supported one"
     print("PASS: nx2/oot_patches.py: the gate first in f_8372a5a0, once, with its declarations, the supported build only")
 
-    cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
-    if not cc:
+    cc = parse_compiler(a.cc)
+    if not cc or not shutil.which(cc[0]):
         print("SKIP: no C compiler")
         return
     with tempfile.TemporaryDirectory(prefix="native-reverb-") as tmp:
@@ -700,11 +711,14 @@ def main():
         for f in ("oot_reverb.c", "reverb_kernel.c", "reverb_kernel.h"):
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         simd = ["-msse4.1", "-mfma"]
-        if subprocess.run([cc, "-x", "c"] + simd + ["-fsyntax-only", str(tmp / "reverb_kernel.c")], capture_output=True).returncode:
-            simd = []   # (not an x86 host: the kernel is not built, the hook declines)
-        for tag, extra in (("SSE4.1 and fused multiply-add", simd), ("neither", ["-DREVERB_NO_SIMD"])):
+        variants = [("neither", ["-DREVERB_NO_SIMD"])]
+        if cpu_supports(cc, tmp, ("sse4.1", "fma")) and not subprocess.run(cc + ["-x", "c"] + simd + ["-fsyntax-only", str(tmp / "reverb_kernel.c")], capture_output=True).returncode:
+            variants.insert(0, ("SSE4.1 and fused multiply-add", simd))
+        else:
+            print("SKIP: SSE4.1/FMA variant requires compiler and CPU support")
+        for tag, extra in variants:
             exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-            subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
+            subprocess.run(cc + ["-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
                             ENV_ON_H, "-I", str(tmp)] + extra + [str(tmp / "fixture.c"), str(tmp / "oot_reverb.c"),
                             str(tmp / "reverb_kernel.c"), "-lm", "-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_NATIVE_REVERB")}

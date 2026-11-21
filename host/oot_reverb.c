@@ -32,7 +32,7 @@
 
 #define REVERB_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (nx2/oot_patches.py LIFE_BUILD_ID: the addresses' build) */
 
-volatile int hos_reverb_on_8372a5a0 = 1;   /* (nx2/oot_patches.py: 1 until the first call has read the switch) */
+int hos_reverb_on_8372a5a0 = 1;   /* (nx2/oot_patches.py: 1 until the first call has read the switch) */
 
 enum { RV_OFF, RV_ON, RV_CHECK };
 enum { WHY_TAKEN, WHY_FLOAT_MODE, WHY_CHANNELS, WHY_RANGE, WHY_SIZE, WHY_NONFINITE, WHY_INVALID, WHY_BOUNDARY,
@@ -66,7 +66,7 @@ static void rv_start(void) {
         hos_log("reverb: the two-, four- and six-channel reverb (f_8372a5a0) on the host%s (HOS_NATIVE_REVERB)",
                 m == RV_CHECK ? ", each call checked against the lifted routine" : "");
     rv_mode = m;
-    hos_reverb_on_8372a5a0 = m != RV_OFF;
+    __atomic_store_n(&hos_reverb_on_8372a5a0, m != RV_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
 }
 
@@ -86,8 +86,6 @@ static void rv_count(int why) {
 }
 
 static _Thread_local int rv_inside;   /* (check mode: the lifted routine called from here skips the gate) */
-static _Thread_local uint8_t *rv_save[2];
-static _Thread_local size_t rv_save_n;
 
 /* host memory of n guest bytes at the complete 64-bit guest address a */
 static uint8_t *rv_range(uint64_t a, uint64_t n) {
@@ -197,7 +195,7 @@ static int why_of(int status) {
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
 int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
-    if (rv_mode < 0) rv_start();
+    rv_start();
     if (rv_mode == RV_OFF || rv_inside) return 0;
     if (c->fpcr != 0 || !(c->fpsr & 0x10)) return rv_count(WHY_FLOAT_MODE), 0;
     const uint32_t channels = (uint32_t)c->x[1], count = (uint32_t)c->x[3];
@@ -217,13 +215,9 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     int ok = m.table && m.mono;
     for (int i = 0; i < 6; i++) m.vec[i] = rv_range(vec_at[i], 16), ok = ok && m.vec[i];
     if (!ok) return rv_count(WHY_RANGE), 0;
-    if (rv_save_n < pl.bytes) {
-        uint8_t *a = (uint8_t *)realloc(rv_save[0], pl.bytes), *b = a ? (uint8_t *)realloc(rv_save[1], pl.bytes) : 0;
-        if (a) rv_save[0] = a;
-        if (b) rv_save[1] = b;
-        if (!a || !b) return rv_save_n = 0, rv_count(WHY_SIZE), 0;
-        rv_save_n = pl.bytes;
-    }
+    uint8_t *save = (uint8_t *)malloc(pl.bytes * (rv_mode == RV_CHECK ? 2 : 1));
+    if (!save) return rv_count(WHY_SIZE), 0;
+    uint8_t *rv_save[2] = {save, save + pl.bytes};
     const Ctx entry = *c;
     uint8_t params[PARAM_N], frame_orig[0x40];
     if (rv_mode == RV_CHECK) params_copy(o, params);
@@ -254,6 +248,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     const int status = reverb_run(&m, &r, native_count, channels, !(entry.fpsr & 8), &ufc);
     if (status) {
         segs_restore(&pl, rv_save[0]);
+        free(save);
         return rv_count(why_of(status)), 0;
     }
 
@@ -314,6 +309,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
             if (__atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 16)
                 hos_log("reverb: f_8372a5a0 a parameter of object %#llx changed between the two runs: not compared (logged 16 "
                         "times at most; the count is in the reverb line)", (unsigned long long)c->x[0]);
+            free(save);
             return rv_count(WHY_PARAMS), 1;
         }
         const uint8_t *k = rv_save[1];
@@ -334,6 +330,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
         } else {
             rv_count(WHY_TAKEN);
         }
+        free(save);
         return 1;   /* the lifted routine ran: its result stays */
     }
     {
@@ -342,6 +339,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
             if (on[pl.s[i].stage]) reverb_written(pl.s[i].p, pl.s[i].n);
     }
     *c = got;
+    free(save);
     rv_count(WHY_TAKEN);
     return 1;
 }

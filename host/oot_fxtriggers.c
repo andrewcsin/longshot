@@ -34,8 +34,8 @@
 #define FXT_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (nx2/oot_patches.py LIFE_BUILD_ID: the addresses' build) */
 
 /* (nx2/oot_patches.py FXT_GATES: 1 until the first call has read the switch) */
-volatile int hos_fxt_on_8012ba70 = 1;
-volatile int hos_fxt_on_806fe5f0 = 1;
+int hos_fxt_on_8012ba70 = 1;
+int hos_fxt_on_806fe5f0 = 1;
 
 enum { FXT_OFF, FXT_ON, FXT_CHECK };
 enum { R_MTX, R_ANGLE, R_COUNT };
@@ -66,7 +66,8 @@ static void fxt_start(void) {
         hos_log("fxtriggers: the effect link's emitter matrix (f_8012ba70) and the sounds' angle fraction (f_806fe5f0) on "
                 "the host%s (HOS_NATIVE_FXTRIGGERS)", m == FXT_CHECK ? ", each call checked against the lifted routine" : "");
     fxt_mode = m;
-    hos_fxt_on_8012ba70 = hos_fxt_on_806fe5f0 = m != FXT_OFF;
+    __atomic_store_n(&hos_fxt_on_8012ba70, m != FXT_OFF, __ATOMIC_RELAXED);
+    __atomic_store_n(&hos_fxt_on_806fe5f0, m != FXT_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
 }
 
@@ -119,7 +120,7 @@ static void mtx_to(Ctx *c, const FxtMtxRegs *r) {
 }
 
 int hos_fxt_8012ba70(Ctx *c, A64Fn lifted) {
-    if (fxt_mode < 0) fxt_start();
+    fxt_start();
     if (fxt_mode == FXT_OFF || (fxt_mode == FXT_CHECK && fxt_inside)) return 0;   /* (the thread-local only in check mode: it can be a call) */
     if (!RECOMP_FPX_OPEN(c)) return fxt_count(R_MTX, WHY_FLOAT_MODE), 0;
     const uint64_t obj = c->x[0], mtx = c->x[1];
@@ -183,7 +184,7 @@ static void angle_from(const Ctx *c, FxtAngleRegs *r) {
 }
 
 int hos_fxt_806fe5f0(Ctx *c, A64Fn lifted) {
-    if (fxt_mode < 0) fxt_start();
+    fxt_start();
     if (fxt_mode == FXT_OFF || (fxt_mode == FXT_CHECK && fxt_inside)) return 0;
     if (!RECOMP_FPX_OPEN(c)) return fxt_count(R_ANGLE, WHY_FLOAT_MODE), 0;
     const uint64_t pos = c->x[0], mtx = c->x[1], sp = c->x[31];

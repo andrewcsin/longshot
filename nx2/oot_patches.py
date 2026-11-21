@@ -1260,14 +1260,14 @@ FXT_GATES = ("8012ba70", "806fe5f0")
 # for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c). A wrapper holds the gate,
 # leaving the lifted body eligible for the same register locals as main.
 REVERB_GATES = ("8372a5a0",)
-REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, reverb_lifted_%s, f_8372af30)) return;   "
+REVERB_GATE = ("    if (__builtin_expect(__atomic_load_n(&hos_reverb_on_%s, __ATOMIC_RELAXED), 0) && hos_reverb_%s(c, reverb_lifted_%s, f_8372af30)) return;   "
                "/* (nx2/oot_patches.py: HOS_NATIVE_REVERB, host/oot_reverb.c) */\n")
-REVERB_DECL = ("extern volatile int hos_reverb_on_%s;\n"
+REVERB_DECL = ("extern int hos_reverb_on_%s;\n"
                "extern int hos_reverb_%s(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper);\n"
                "void f_" "8372af30(Ctx *__restrict A64_NOESC c);\n")
-FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
+FXT_GATE = ("    if (__builtin_expect(__atomic_load_n(&hos_fxt_on_%s, __ATOMIC_RELAXED), 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
-FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
+FXT_DECL = "extern int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
 FXT_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the effect and reverb gates' own function: split_giants.py's pieces)
 
 

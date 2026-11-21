@@ -136,7 +136,7 @@ def find_tools():
         "spirv_val": which("spirv-val"),
         "glslang": which("glslangValidator", "glslang"),
         "dotnet": which("dotnet"),
-        "cc": os.environ.get("CC") or which("gcc", "clang"),
+        "cc": os.environ.get("CC") or which("gcc", "clang", "cc"),
         "cxx": which(os.environ.get("CXX", ""), "clang++", "g++", "c++"),
     }
 

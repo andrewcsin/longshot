@@ -407,6 +407,15 @@ lsapi_status lsapi_impl_items_remove(lsapi_ctx *ctx, lsapi_str item, const lsapi
     return LSAPI_OK;
 }
 void modrt_items_frame(void) {}
+/* (host/hos_main.c's queue of map changes, for host/modapi/travel.c: no destination, nothing taken) */
+int hos_oot_destination(int index, const char **child, const char **adult) { (void)index, (void)child, (void)adult; return 0; }
+int hos_oot_teleport_ask(int index) { (void)index; return 0; }
+int hos_oot_age_ask(int adult) { (void)adult; return 0; }
+int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
+    (void)ticket, (void)why, (void)why_cap, (void)map, (void)map_cap, (void)accepted;
+    return -2;
+}
+void hos_oot_teleport_cancel(int ticket) { (void)ticket; }
 
 /* (input and camera: services_input.c's place. The pad, keys, mouse and camera are scripted by commands; what the API
    hands the game is printed, for tests/test_modrt.py: PAD, PRESS, RUMBLE, CAMERA lines) */

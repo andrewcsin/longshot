@@ -272,6 +272,39 @@ await run("items.remove", mod(`
     "items: remove takes at the call, down to none", JSON.stringify([texts(game), game.removals]));
 });
 
+// ---- world.travel and player.setAge: taken at the next frame in play, one at a time, as host/modapi/travel.c ----
+await run("travel", mod(`
+  import world from "longshot/world";
+  import player from "longshot/player";
+  import log from "longshot/log";
+  import { update } from "longshot/game";
+  let n = 0;
+  update.on(async () => {
+    if (n++) return;
+    log.info(JSON.stringify(world.destinations()));
+    try { world.travel("Nowhere"); } catch (e) { log.info(e.name); }
+    try { player.setAge("old"); } catch (e) { log.info(e.name); }
+    const replaced = world.travel("B_Child");
+    const r = await world.travel("A_Child");
+    log.info(JSON.stringify([await replaced, r]));
+    log.info(JSON.stringify(await player.setAge("adult")));
+    log.info(JSON.stringify(await player.setAge("adult")));
+    log.info(JSON.stringify(await world.travel("B_Child")));
+  });
+`, { permissions: ["state.read", "state.write"], multiplayer: "all" }), {}, async (game) => {
+  game.setDestinations([{ child: "A_Child", adult: "A_Adult" }, { child: "B_Child", adult: null }]);
+  game.enterMap("Field");
+  await game.frames(6);
+  const want = [JSON.stringify([{ child: "A_Child", adult: "A_Adult" }, { child: "B_Child", adult: null }]),
+    "UnknownNameError", "ArgumentError",
+    JSON.stringify([{ done: false, map: null, why: "replaced by a later travel (a mod's, the Debug tab's or the control bridge's)" },
+      { done: true, map: "A_Child", why: null }]),
+    JSON.stringify({ done: true, map: "A_Child", why: null }), JSON.stringify({ done: true, map: null, why: null }),
+    JSON.stringify({ done: false, map: null, why: "this destination has no map for the adult" })];
+  check(eq(texts(game), want) && game._state.map === "A_Child" && game._state.age === "adult",
+    "world: travel and setAge, one at a time, at the next frame in play", JSON.stringify([texts(game), game.travels]));
+});
+
 // ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----
 await run("a void function's result", mod(`
   import log from "longshot/log";

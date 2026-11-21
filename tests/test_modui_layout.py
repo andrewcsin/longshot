@@ -24,6 +24,11 @@ scrolls it or passes it), every node is inside its parent (across only, in a Scr
 (but in a Stack), no text is taller than its box (it would be drawn over what follows), and no button's label is cut. With
 no Node (or no oxc-transform for its TypeScript) that part is skipped and says so.
 
+And a List's rows as the renderer draws them (gpu/vk/vk_modui.cpp draw_node's List branch, cut out with tests/srccut.py
+and built with stand-ins for Dear ImGui's draw list): a List with padding, scrolled part-way so that its first and last
+rows shown are half out of its view, draws each row's fill, its gold mark and its glow inside its view (across, its box;
+down, its content rect, inside its top and bottom padding), never over its padding or its outline.
+
 python -I -B tests/test_modui_layout.py [--cxx g++] [--cc gcc]
 """
 import argparse
@@ -33,6 +38,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -493,6 +501,180 @@ int main() {
 '''
 
 
+ROWS = r'''#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "modui_layout.h"
+namespace modui = mkwvk::modui;
+using modui::Rect;
+
+/* (Dear ImGui's draw list, as the List's branch uses it: its clips pushed and popped, and what it fills and outlines, each
+   with the clip it is cut to) */
+typedef unsigned ImU32;
+struct ImVec2 {
+    float x = 0, y = 0;
+    ImVec2() = default;
+    ImVec2(float a, float b) : x(a), y(b) {}
+};
+static ImVec2 operator+(ImVec2 a, ImVec2 b) { return ImVec2(a.x + b.x, a.y + b.y); }
+static ImVec2 operator-(ImVec2 a, ImVec2 b) { return ImVec2(a.x - b.x, a.y - b.y); }
+struct Shape {
+    Rect r, clip;
+    const char* what;
+};
+struct DrawList {
+    std::vector<Rect> clips;
+    std::vector<Shape> shapes;
+    void PushClipRect(ImVec2 a, ImVec2 b, bool within) {
+        Rect r{a.x, a.y, b.x - a.x, b.y - a.y};
+        if (within && !clips.empty()) r = modui::intersect(r, clips.back());
+        clips.push_back(r);
+    }
+    void PopClipRect() { clips.pop_back(); }
+    void add(ImVec2 a, ImVec2 b, const char* what) {
+        shapes.push_back(Shape{Rect{a.x, a.y, b.x - a.x, b.y - a.y}, clips.back(), what});
+    }
+    void AddRectFilled(ImVec2 a, ImVec2 b, ImU32, float = 0) { add(a, b, "a row's fill"); }
+    void AddRect(ImVec2 a, ImVec2 b, ImU32, float = 0, float = 0) { add(a, b, "the focused row's glow"); }
+};
+namespace ui {
+struct Ctx {
+    DrawList* d;
+    float s;
+};
+constexpr ImU32 kCellNameSel = 1, kBronze = 2, kCellName = 3, kGoldHi = 4, kInkBright = 5;
+inline ImU32 alpha(ImU32 c, float) { return c; }
+inline void glow(Ctx& c, ImVec2 a, ImVec2 b) { c.d->AddRect(a - ImVec2(9 * c.s, 9 * c.s), b + ImVec2(9 * c.s, 9 * c.s), 0); }
+}  // namespace ui
+struct Draw {
+    ui::Ctx k;
+    modui::Screen scr;
+    const modui::Layout* lay;
+    bool focused_window, collect;
+};
+static const MkwVkUiSnapshot* snap;
+static int focused_item = -1;
+static Rect px_rect(const Draw& d, const Rect& r) {
+    return Rect{d.scr.ox + r.x * d.scr.scale, d.scr.oy + r.y * d.scr.scale, r.w * d.scr.scale, r.h * d.scr.scale};
+}
+static bool is_focused(const Draw&, uint64_t, int item) { return item == focused_item; }
+template <class... A> static void focusable(A&&...) {}
+static void draw_node(Draw& d, int node, ImU32, bool) {   /* (a row's own content: draw_node's, cut to the row's clip) */
+    const Rect c = px_rect(d, d.lay->out[(size_t)node].clip);
+    d.k.d->PushClipRect(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h), true);
+    d.k.d->PopClipRect();
+}
+
+/* draw_node, for a List: its branch as the renderer has it, inside the clip draw_node pushes (the List's own) */
+static void list_rows(Draw& d, int node, ImU32 ink) {
+    const MkwVkUiNode& n = snap->nodes[node];
+    const modui::Laid& L = d.lay->out[(size_t)node];
+    const uint64_t key = 1;
+    const Rect r = px_rect(d, L.box), clip = px_rect(d, L.clip);
+    DrawList* dl = d.k.d;
+    const float s = d.k.s;
+    const ImVec2 a(r.x, r.y), b(r.x + r.w, r.y + r.h);
+    dl->PushClipRect(ImVec2(clip.x, clip.y), ImVec2(clip.x + clip.w, clip.y + clip.h), true);
+    switch (n.type) {
+    @CUT@
+    default: break;
+    }
+    dl->PopClipRect();
+}
+
+/* (the fonts' stand-in, as the fixture's: 0.5 em a byte) */
+static void measure(void*, const char* t, size_t n, float px, bool, float wrap, float* w, float* h) {
+    const float cw = 0.5f * px;
+    size_t per = wrap > 0 ? (size_t)std::floor(wrap / cw + 1e-4f) : n;
+    if (per == 0) per = 1;
+    const size_t lines = n ? (n + per - 1) / per : 1;
+    *w = (float)(n < per ? n : per) * cw;
+    *h = ((float)lines * modui::kLine - 0.3f) * px;
+}
+
+int main() {
+    /* a List at (100, 200), 300 x 120, padding 10 above and below and 14 at its right (its scroll bar's room): twelve rows
+       20 high, 6 apart, scrolled by 13, so the first row shown is 13 of its 20 above the view and the last one cut by its
+       bottom */
+    std::vector<MkwVkUiNode> nodes(13);
+    MkwVkUiMod mod{1, "m"};
+    for (size_t i = 0; i < nodes.size(); i++) {
+        MkwVkUiNode& x = nodes[i];
+        x.id = (uint32_t)i + 1, x.first = x.next = -1;
+        if (!i) {
+            x.type = MKWVK_UI_LIST, x.parent = -1, x.first = 1;
+            x.height = 120, x.flags |= MKWVK_UI_FLAG_HAS_HEIGHT | MKWVK_UI_FLAG_HAS_PADDING;
+            x.padding[0] = 10, x.padding[1] = 14, x.padding[2] = 10, x.padding[3] = 0;
+        } else {
+            x.type = MKWVK_UI_TEXT, x.parent = 0, x.next = i + 1 < nodes.size() ? (int)i + 1 : -1;
+            x.text = "row", x.text_len = 3, x.size = 20 / (modui::kLine - 0.3f);
+        }
+    }
+    MkwVkUiSnapshot s{};
+    s.version = MKWVK_UI_SNAPSHOT_VERSION, s.nnodes = (uint32_t)nodes.size(), s.nmods = 1, s.nodes = nodes.data(), s.mods = &mod;
+    snap = &s;
+    std::vector<float> scroll(nodes.size(), 0.0f);
+    scroll[0] = 13;
+    const modui::TextMeasure tm{nullptr, measure};
+    modui::Layout lay(s, tm, modui::Inputs{scroll.data(), nullptr});
+    lay.place(0, Rect{100, 200, 300, 120}, Rect{-1e6f, -1e6f, 2e6f, 2e6f});
+    int failures = 0;
+    for (const float scale : {1.0f, 1.5f}) {
+        for (const int item : {-1, 0, 4}) {   /* (none focused; the first row shown, half hidden, its glow; the last one) */
+            DrawList dl;
+            Draw d{ui::Ctx{&dl, scale * 1.5f}, modui::Screen{scale, 7, 3, Rect{0, 0, 1920, 1080}}, &lay, true, true};
+            dl.PushClipRect(ImVec2(-1e6f, -1e6f), ImVec2(1e6f, 1e6f), false);   /* (the window's body) */
+            focused_item = item;
+            list_rows(d, 0, 0);
+            /* (what the rows may cover: across, the List's box; down, its content rect, inside its top and bottom padding) */
+            const Rect view = px_rect(d, Rect{100, 210, 300, 100});
+            int shown = 0;
+            for (const Shape& sh : dl.shapes) {
+                const Rect v = modui::intersect(sh.r, sh.clip);
+                if (v.w <= 0 || v.h <= 0) continue;
+                shown++;
+                if (v.x < view.x - 0.01f || v.y < view.y - 0.01f || v.x + v.w > view.x + view.w + 0.01f ||
+                    v.y + v.h > view.y + view.h + 0.01f) {
+                    if (failures < 6) fprintf(stderr, "  scale %.1f, row %d focused: %s shows at y %.1f to %.1f, x %.1f to %.1f: past the List's "
+                            "view, y %.1f to %.1f, x %.1f to %.1f (over its padding and its outline)\n", scale, item, sh.what,
+                            v.y, v.y + v.h, v.x, v.x + v.w, view.y, view.y + view.h, view.x, view.x + view.w);
+                    failures++;
+                }
+            }
+            if (shown < 5) {
+                fprintf(stderr, "  scale %.1f: %d shapes shown, fewer than the rows in view\n", scale, shown);
+                failures++;
+            }
+        }
+    }
+    if (failures) {
+        fprintf(stderr, "  %d shapes drawn past the List's view in all\n", failures);
+        return 1;
+    }
+    printf("PASS: a List's rows scrolled part-way are drawn inside its view (their fills, the gold mark, the glow)\n");
+    return 0;
+}
+'''
+
+
+def list_rows(a, tmp):
+    """A List's rows as draw_node draws them, inside its view (the docstring)"""
+    modui = (ROOT / "gpu/vk/vk_modui.cpp").read_text(encoding="utf-8")
+    cut = block(modui, "case MKWVK_UI_LIST: {", where="gpu/vk/vk_modui.cpp")
+    src = os.path.join(tmp, "modui_list_rows.cpp")
+    exe = os.path.join(tmp, "modui_list_rows" + (".exe" if os.name == "nt" else ""))
+    Path(src).write_text(ROWS.replace("@CUT@", cut + "\n    [[fallthrough]];"), encoding="utf-8")
+    subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wno-unused-variable", "-Wno-unused-function",
+                    "-Wno-unused-but-set-variable", "-I", str(ROOT / "gpu/vk"), src, str(ROOT / "gpu/vk/modui_layout.cpp"),
+                    "-o", exe], check=True)
+    out = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    sys.stdout.write(out.stdout)
+    if out.returncode:
+        raise SystemExit("FAIL: a List's rows drawn past its view:\n%s" % out.stderr[-4000:])
+
+
 INSPECTOR = r'''#include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -664,6 +846,7 @@ def main():
         sys.stdout.write(out.stdout)
         if out.returncode:
             raise SystemExit("FAIL: modui_layout_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
+        list_rows(a, tmp)
         inspector(a, tmp)
 
 

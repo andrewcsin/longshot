@@ -4764,7 +4764,7 @@ void log_frame_stats() {
                 const int64_t paid = dispatch_orders_paid();
                 logf("vk: a frame: dispatches after only the game's dispatches (RX_VK_DISPATCH_BARRIER=%d): %.1f with no barrier (no "
                      "written memory in common), %.1f waited in the compute stage (%.1f reach memory their bindings do not show, "
-                     "%.1f share written memory), %.1f a full barrier (other work or another's dispatch between); %.1f full "
+                     "%.1f share written memory), %.1f a full barrier recorded (other work or another's dispatch between); %.1f full "
                      "barriers owed after them recorded", dispatch_barrier_mode_now(), (db[2] - l_db[2]) / 120.0,
                      (db[1] + db[3] + db[4] - l_db[1] - l_db[3] - l_db[4]) / 120.0, (db[3] - l_db[3]) / 120.0,
                      (db[4] - l_db[4]) / 120.0, (db[0] - l_db[0]) / 120.0, (paid - l_paid) / 120.0);

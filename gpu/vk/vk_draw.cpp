@@ -11981,8 +11981,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         const int mode = dispatch_barrier_mode;
         if (mode == 0 || besides_dispatches || !full_barrier_last_on(cmd) || full_barrier_just_before(cmd) ||
             dispatches_since_full_barrier() != dispatches_fp_own) {
+            const bool counted = mode && !full_barrier_just_before(cmd);   // (the line's count: the ones recorded)
             full_barrier(cmd, "barrier (dispatch)");   // (as before; left out where nothing was recorded since the last)
-            if (mode) st_db[kDbFull].fetch_add(1, std::memory_order_relaxed);
+            if (counted) st_db[kDbFull].fetch_add(1, std::memory_order_relaxed);
         } else {
             const int c = mode >= 2 && !indirect ? footprint_conflict(dispatch_fp, dispatches_fp) : -1;
             if (c == 0) {

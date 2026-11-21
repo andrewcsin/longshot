@@ -1,5 +1,5 @@
 /* (longshot) HOS_NATIVE_VFX: the game's particle effect routines (NintendoWare vfx3) that have a host version, on host
-   code (host/vfx_kernels.c, host/vfx_create.c, host/vfx_emitter.c), bit for bit the game's. Off by default.
+   code (host/vfx_kernels.c, host/vfx_create.c, host/vfx_emitter.c), bit for bit the game's. On by default.
 
    nx2/oot_patches.py (patch_vfx) splices the hooks into the lifted code:
    - f_81281850, the gravity module's per-emitter step (called through the emitter module table, slot 0x338, from the
@@ -36,13 +36,14 @@
      the lift's own statements of the block, which nx2/oot_patches.py cuts out of f_8125f0e0 at build time and hands to
      the hook: "if (hos_vfx_8125f0e0(c, f_8125f0e0, vfx_lifted_rows_8125f840)) return;", first in the function.
 
-     HOS_NATIVE_VFX=1      each on the host where it is the game's bits; anything else runs as lifted (a decline writes
-                           nothing first)
-     HOS_NATIVE_VFX=check  each call checked against the lifted code (whose result is kept); a difference is logged.
-                           f_81260600: its block, triples, word and copies planned, then the lifted routine run and its
-                           block and triples compared (the module calls run once, lifted). f_8125f0e0: the host's
-                           routine, each matrix block by the kernel kept aside, then by the lift's statements (kept),
-                           compared. For a look in the game, slow
+     HOS_NATIVE_VFX unset / 1  each on the host where it is the game's bits; anything else runs as lifted (a decline
+                               writes nothing first)
+     HOS_NATIVE_VFX=0          every call runs as lifted, as on main (the hook asks the switch and returns at once)
+     HOS_NATIVE_VFX=check      each call checked against the lifted code (whose result is kept); a difference is
+                               logged. f_81260600: its block, triples, word and copies planned, then the lifted routine
+                               run and its block and triples compared (the module calls run once, lifted). f_8125f0e0:
+                               the host's routine, each matrix block by the kernel kept aside, then by the lift's
+                               statements (kept), compared. For a look in the game, slow
 
    The gate is the lift's own for native float (RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set); the
    kernels' rule is in host/vfx_kernels.c. A `vfx:` line every 65536 calls of each counts the calls taken and why the
@@ -66,10 +67,10 @@ static int vfx_mode_now = -1;
 static __attribute__((noinline)) int vfx_mode_first(void) {
     const char *v = getenv("HOS_NATIVE_VFX");
     int unset = -1;
-    const int m = !env_on("HOS_NATIVE_VFX") ? VFX_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? VFX_MODE_CHECK : VFX_MODE_ON;
+    const int m = !env_on_or("HOS_NATIVE_VFX", 1) ? VFX_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? VFX_MODE_CHECK : VFX_MODE_ON;
     if (__atomic_compare_exchange_n(&vfx_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
         hos_log("vfx: the particle routines f_81281850, f_81260600, f_812eed00, f_812ef8c0, f_8127a980, f_8128b800 and f_8125f0e0 on the host%s "
-                "(HOS_NATIVE_VFX)", m == VFX_MODE_CHECK ? ", each call checked against the lifted code" : "");
+                "(HOS_NATIVE_VFX)", m == VFX_MODE_CHECK ? ", each call checked against the lifted code" : ", on by default; =0 runs them lifted");
     return m;
 }
 

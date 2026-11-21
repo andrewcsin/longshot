@@ -13,12 +13,17 @@ the lift's shape (nothing from the game):
   guest function, a poll, x29 / x30 / SP) or the call is not there exactly once;
 - a second run changes nothing (a lift patched again), and touches() says the functions are patched (so
   nx2/guest_locals.py keeps their registers in the context, which the hooks read);
-- text without the functions is left alone.
+- text without the functions is left alone;
+- host/oot_vfx.c's switch read (vfx_mode, cut from the file as it is and built with gpu/vk/compat/longshot_env.h):
+  unset or 1 on, 0 or off off (every call lifted, as on main), check the check mode.
 
 python -I -B tests/test_oot_vfx_patch.py
 """
 import ast
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -220,6 +225,42 @@ class PatchVfxTests(unittest.TestCase):
         out, counts, _ = P.patch_file(src, "code_x.c", True, vfx_allowed=allowed())
         self.assertIn("hos_vfx_", out)
         self.assertEqual(counts["particle hooks"], len(P.VFX_FUNCS) + len(P.VFX_CUTS))
+
+
+MODE_FIXTURE = r'''
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+static void hos_log(const char *f, ...) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc('\n', stderr); }
+@CUT@
+int main(void) { printf("%d\n", vfx_mode()); return 0; }
+'''
+
+
+class SwitchRead(unittest.TestCase):
+    """HOS_NATIVE_VFX as host/oot_vfx.c reads it: on by default (docs/dev/standards.md, "Switches")."""
+
+    def test_mode(self):
+        text = (ROOT / "host" / "oot_vfx.c").read_text(encoding="utf-8")
+        start = text.index("enum { VFX_MODE_OFF, VFX_MODE_ON, VFX_MODE_CHECK };")
+        end = text.index("}\n", text.index("static inline int vfx_mode(void) {")) + 2
+        cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
+        if not cc:
+            self.skipTest("no C compiler")
+        with tempfile.TemporaryDirectory() as d:
+            src, exe = os.path.join(d, "mode.c"), os.path.join(d, "mode.exe" if os.name == "nt" else "mode")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(MODE_FIXTURE.replace("@CUT@", text[start:end]))
+            subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-include",
+                            str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), src, "-o", exe], check=True)
+            env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_VFX"}
+            # (0 off: every call lifted, as on main; 1 on; 2 check)
+            for value, mode in ((None, 1), ("0", 0), ("off", 0), ("1", 1), ("check", 2)):
+                run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VFX=value)
+                r = subprocess.run([exe], env=run_env, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, str(mode)), "HOS_NATIVE_VFX=%s" % value)
+                if value is None:
+                    self.assertIn("on by default", r.stderr)
 
 
 if __name__ == "__main__":

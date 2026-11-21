@@ -44,7 +44,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   its head: the gravity module's step (f_81281850), an emitter's buffer update and draw constants (f_81260600), the
   effect resources' arrays (f_812eed00, f_812ef8c0), the initial-velocity module's emit callback (f_8127a980), an
   emitter's emission step (f_8128b800) and the emitter update (f_8125f0e0); for the last two the lift's own statements
-  of a block are cut out as a function for the host. Only where they are the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only.
+  of a block are cut out as a function for the host. Only where they are the game's bits; on by default (HOS_NATIVE_VFX=0 runs all of it lifted), and anything the host does not take runs as lifted. The supported build only.
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -563,7 +563,8 @@ def patch_vfx(source):
       take the block). Only
       when the cut is straight-line code and reads exactly the registers the host sets (vfx_cut_rows, vfx_cut_emission,
       vfx_cut_reads).
-    With HOS_NATIVE_VFX off, or for anything the host does not take, the code runs as lifted.
+    With HOS_NATIVE_VFX on (the default), where the host gives the game's bits; off (=0), or for anything the host does
+    not take, the code runs as lifted.
     (the text, the number of places done: one each), or None when it holds none of the functions"""
     found = 0
     for a in VFX_FUNCS:

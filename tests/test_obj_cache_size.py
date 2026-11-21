@@ -1,7 +1,7 @@
 """The per-thread cache in front of the sync objects' table, sized by HOS_OBJ_CACHE (host/nn_os_sync.c obj_cache_entries,
 obj_lookup_cached, obj_nockpt; 16384 entries unless HOS_OBJ_CACHE says otherwise).
 
-Compiles the real object table (find_locked, bury_locked, find_dead_locked, insert_locked, find_unlocked, obj_lookup),
+Compiles the real object table (find_locked, bury_locked, find_dead_locked, insert_locked, find_unlocked, obj_lookup, drop),
 the cache and obj_nockpt from host/nn_os_sync.c with a single-threaded harness (the SRW locks and the clock stubbed;
 obj_lookup counted). Checks:
 
@@ -33,7 +33,8 @@ obj_lookup counted). Checks:
   it is freed as the thread ends.
 
 `--bench` prints a micro-benchmark (not a frame rate): ns per lookup for that 4,000-object walk among 60,000 objects, with
-the fixed cache (HOS_OBJ_CACHE=0), with 4096, 16384 and 65536 entries, and with HOS_OBJ_CACHE=sets.
+the fixed cache (HOS_OBJ_CACHE=0), with 4096, 16384 and 65536 entries, and with HOS_OBJ_CACHE=sets; built without the
+reuse mode's watch on every atomic load (OBJ_BENCH), so the loads cost what they do in the game.
 
 python -I -B tests/test_obj_cache_size.py [--cc COMPILER] [--bench]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else
 cc, clang or gcc on PATH)
@@ -127,7 +128,8 @@ static long long freed_written(void) {   /* (bytes changed in the freed allocati
 #define free(p) counted_free(p)
 /* Every atomic load of the cut code passes here once it has read. While watching (the reuse mode), the loads outside the
    locks are counted: right after the watch_at-th, watch_do reassigns an object, and the loads of that object's identity
-   (its fields before owner, watch_lo to watch_hi) made after it are counted in watch_after */
+   (its fields before owner, watch_lo to watch_hi) made after it are counted in watch_after. (--bench builds without it,
+   OBJ_BENCH: the loads as the game makes them, no call after each) */
 typedef struct Obj Obj;
 static int watch_on, watch_at, watch_seen, watch_fired, watch_after;
 static const char *watch_lo, *watch_hi;
@@ -143,7 +145,9 @@ static void watch_point(const void *p) {
     watch_do();
     watch_on = 1;
 }
+#ifndef OBJ_BENCH
 #define __atomic_load_n(p, m) __extension__ ({ __typeof__(*(p)) v_ = __atomic_load_n((p), (m)); watch_point((const void *)(p)); v_; })
+#endif
 static int64_t clock_ns = 1;
 static int64_t hos_now_ns(void) { return clock_ns; }
 static int logs;
@@ -184,12 +188,6 @@ static uint64_t slot_holding(Obj *o) {
     require(0, "the object is in the table");
     return 0;
 }
-static void tombstone(uint64_t key) {   /* (drop's way) */
-    AcquireSRWLockExclusive(&table_lock);
-    Obj *o = find_locked(key);
-    if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);
-    ReleaseSRWLockExclusive(&table_lock);
-}
 static Obj *table_obj(uint64_t key) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *o = find_locked(key);
@@ -197,12 +195,12 @@ static Obj *table_obj(uint64_t key) {
     return o;
 }
 static void make_spare(Obj *o) {
-    tombstone(o->key);
+    drop(o->key);   /* (the cut code's own: a tombstone) */
     const uint64_t slot = slot_holding(o);
     const uint64_t p = new_key(slot);
     require(obj_lookup_real(p, K_EVENT)->key == p, "reuse: the slot's next address");
     clock_ns += 31000000000ll;
-    tombstone(p);
+    drop(p);
     const uint64_t q = new_key(slot);
     require(obj_lookup_real(q, K_EVENT)->key == q, "reuse: the slot's address after it");
     require(spares == o, "reuse: the dropped object is the next spare");
@@ -416,11 +414,8 @@ int main(int argc, char **argv) {
         const uint64_t key = 0x3000000000ull + (next() % KEYS) * 0x40;
         const int kind = 1 + (int)(next() % 3);
         const uint64_t op = next() % 100;
-        if (op < 3) {   /* finalized: a tombstone (drop's way) */
-            AcquireSRWLockExclusive(&table_lock);
-            Obj *o = find_locked(key);
-            if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);
-            ReleaseSRWLockExclusive(&table_lock);
+        if (op < 3) {   /* finalized: a tombstone (drop, the cut code's own) */
+            drop(key);
             continue;
         }
         Obj *got = obj_nockpt(key, kind);
@@ -451,13 +446,15 @@ def source_pieces(src):
     table = between(src, "/* ---- the object table: open addressing on the guest address", "static Obj *obj_lookup(uint64_t key, int kind);")
     cache = between(src, "#define OBJ_CACHE_SETS 1", "static Obj *obj_lookup(uint64_t key, int kind) {")
     real = block(src, "static Obj *obj_lookup(uint64_t key, int kind) {")
+    drop = block(src, "static void drop(uint64_t key) {")   # (the harness's tombstones: drop's own way)
     return [obj, table,
             "static Obj *obj_lookup_real(uint64_t key, int kind);\nstatic Obj *counted_lookup(uint64_t key, int kind);\n"
             "static int obj_cache_due;\n"
             "#define obj_lookup counted_lookup",
             cache.replace("static Obj *obj_nockpt(uint64_t key, int kind);", ""),
             "#undef obj_lookup",
-            real.replace("static Obj *obj_lookup(uint64_t key, int kind) {", "static Obj *obj_lookup_real(uint64_t key, int kind) {", 1)]
+            real.replace("static Obj *obj_lookup(uint64_t key, int kind) {", "static Obj *obj_lookup_real(uint64_t key, int kind) {", 1),
+            drop]
 
 
 def compiler(given):
@@ -496,7 +493,7 @@ def main():
         c = os.path.join(tmp, "obj_cache.c")
         exe = os.path.join(tmp, "obj_cache.exe" if os.name == "nt" else "obj_cache")
         Path(c).write_text(code, encoding="utf-8")
-        flags = ["-O2", "-std=gnu11", "-w"]
+        flags = ["-O2", "-std=gnu11", "-w"] + (["-DOBJ_BENCH"] if a.bench else [])
         if os.name != "nt":
             flags += ["-fsanitize=address,undefined", "-pthread"]
         r = subprocess.run([cc, *flags, c, "-o", exe], capture_output=True, text=True)

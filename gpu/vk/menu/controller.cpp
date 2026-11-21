@@ -78,7 +78,7 @@ MENU_MODULE(controller) {
         // and the Insert menu's own keys (gpu/vk/vk_menu.cpp's menu_tick). Auto answers Steam Input's Desktop layout on a
         // Steam Deck, which sends the stick and the face buttons as arrow keys, Enter, Esc and Tab: with a controller
         // connected, those injected keys would move Link and the camera at once. F1 and the enabled Insert shortcut stay
-        // exempt, so the menu is always one key away. Mouse buttons stay independent. HOS_OPT_KEYBOARD (62) in vk_replay.cpp.
+        // exempt, so the menu is always one key away. Mouse buttons stay independent. HOS_OPT_KEYBOARD (99) in vk_replay.cpp.
         .row({.key = "keyboard",
               .label = "Keyboard",
               .help = "Whether the keyboard's controls count. Auto: only while no controller is connected, so a controller "

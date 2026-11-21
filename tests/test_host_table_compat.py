@@ -37,33 +37,24 @@ def vk_headers(given=None):
     return None
 
 
-def switch_block(main):
-    start = main.find('size_t copy_size = sizeof(MkwVkHost);')
+def copy_block(main):
+    start = main.find('const size_t copy_size =')
     assert start >= 0, 'vk_main.cpp: the host table copy is not bounded by the host\'s version'
-    i = main.index('switch (h->version)', start)
-    depth = 0
-    j = main.index('{', i)
-    for k in range(j, len(main)):
-        if main[k] == '{':
-            depth += 1
-        elif main[k] == '}':
-            depth -= 1
-            if depth == 0:
-                return main[start: k + 1]
-    raise AssertionError('unbalanced switch in vk_main.cpp')
+    end = main.index(';', main.index('sizeof(MkwVkHost)', start)) + 1
+    block = main[start:end]
+    assert 'offsetof(MkwVkHost' in block, 'the copy size is not a ladder over the host table'
+    return block
 
 
 def check(given_headers=None, given_cxx=None):
     main = read(os.path.join(VK, 'vk_main.cpp'))
     api = read(os.path.join(VK, 'vk_api.h'))
 
-    block = switch_block(main)
-    assert 'case 34:' in block and 'ab_frame' in block, \
-        'the ladder does not bound a version-34 host at ab_frame'
-    assert 'case 35:' in block and 'cheat_set' in block, \
-        'the ladder does not bound a version-35 host at cheat_set'
-    assert 'keyboard_counts' not in block, \
-        "the ladder must not name version 36's field (version 36 is the whole-struct default)"
+    block = copy_block(main)
+    assert 'offsetof(MkwVkHost, ab_frame)' in block, \
+        'the ladder does not bound a host before ab_frame'
+    assert 'offsetof(MkwVkHost, keyboard_counts)' in block and 'sizeof(MkwVkHost)' in block, \
+        'the ladder does not stop before keyboard_counts, the last version 42 field'
 
     hdr = vk_headers(given_headers)
     assert hdr, 'not found here: vulkan_headers'
@@ -84,20 +75,22 @@ static int probe(unsigned v) {{
     unsigned char *raw = new unsigned char[sizeof(MkwVkHost)];
     memset(raw, 0, sizeof(MkwVkHost));
     MkwVkHost *h = (MkwVkHost *)raw;
-    size_t upto = (v >= 35) ? (offsetof(MkwVkHost, cheat_set) + sizeof(h->cheat_set))
+    size_t upto = (v >= 42) ? sizeof(MkwVkHost)
+                : (v >= 36) ? offsetof(MkwVkHost, keyboard_counts)
+                : (v >= 35) ? (offsetof(MkwVkHost, cheat_set) + sizeof(h->cheat_set))
                 : (v == 34) ? (offsetof(MkwVkHost, ab_frame) + sizeof(h->ab_frame))
                             : (offsetof(MkwVkHost, rumble_test) + sizeof(h->rumble_test));
     h->version = v;
     memset(raw + upto, 0xA5, sizeof(MkwVkHost) - upto);   /* what a shorter host never wrote */
     if (v >= 34) h->ab_frame = real_policy_ab;
-    if (v >= 36) h->keyboard_counts = real_policy_one;
+    if (v >= 42) h->keyboard_counts = real_policy_one;
 
     MkwVkHost copy;
     memset(&copy, 0, sizeof copy);
     {block}
-    copy_size = std::min(sizeof(MkwVkHost), copy_size);
-    memcpy(&copy, h, copy_size);
-    if (v < 36 && copy.keyboard_counts) {{
+    const size_t bytes = std::min(sizeof(MkwVkHost), copy_size);
+    memcpy(&copy, h, bytes);
+    if (v < 42 && copy.keyboard_counts) {{
         std::printf("VERSION %u: keyboard_counts is NOT null after the copy\\n", v);
         return 1;
     }}
@@ -105,7 +98,7 @@ static int probe(unsigned v) {{
         std::printf("VERSION %u: the copy lost a callback the host has\\n", v);
         return 1;
     }}
-    if (v >= 36 && copy.keyboard_counts != real_policy_one) {{
+    if (v >= 42 && copy.keyboard_counts != real_policy_one) {{
         std::printf("VERSION %u: its own callback did not survive the copy\\n", v);
         return 1;
     }}
@@ -114,7 +107,7 @@ static int probe(unsigned v) {{
 }}
 
 int main() {{
-    for (unsigned v = 14; v <= 36; v++)
+    for (unsigned v = 14; v <= 42; v++)
         if (probe(v)) return 1;
     std::printf("ok\\n");
     return 0;

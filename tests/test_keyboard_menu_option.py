@@ -31,7 +31,7 @@ def main():
     backend = (ROOT / 'host/rx_backend.c').read_text()
     assert 'int (*keyboard_counts)(int key);' in api
     assert 'int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }' in hid
-    assert 'hos_cheat_info, hos_cheat_set,\n    hos_keyboard_counts' in backend
+    assert 'nvn_output_preview_request,\n    hos_keyboard_counts,' in backend
     assert '(keyboard_enabled[i] && held[i])' in tick, 'suppressed arrows must not repeat'
     source = r'''
 #include <cstdio>

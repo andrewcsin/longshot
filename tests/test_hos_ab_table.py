@@ -20,7 +20,9 @@ def main():
     ab.check_ab_table(api, backend)
     prefix = api[:api.index("    /* (version 36, longshot")]
     v34 = re.sub(r"#define MKWVK_API_VERSION \d+", "#define MKWVK_API_VERSION 34", prefix) + "} MkwVkHost;\n"
-    table34 = re.sub(r"    hos_keyboard_counts,[^\n]*\n", "", backend)
+    table34 = backend
+    for row in ("hos_keyboard_counts", "nvn_output_preview_request", "host_ab_value"):
+        table34 = re.sub(r"    " + row + r",[^\n]*\n", "", table34)
     ab.check_ab_table(v34, table34)
     future_api = api.replace("} MkwVkHost;", "    void (*later_callback)(void);\n} MkwVkHost;")
     future_table = backend.replace("    hos_keyboard_counts,", "    host_later_callback,\n    hos_keyboard_counts,")

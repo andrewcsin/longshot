@@ -11,6 +11,9 @@
 namespace mkwvk {
 namespace {
 
+// (the User preset file row: 1 + its file's place in user_names, 0 none. The file itself is reshade/selected.txt, the
+// runtime's: this number only places the row on it, filled from that file when the row is first shown, so the line save()
+// writes for it is never what the row shows)
 int user_pick = 0;
 
 const std::vector<const char*>& preset_choices() {
@@ -66,11 +69,18 @@ void start_comparison() {
     logf("vk: ReShade comparison opened");
 }
 
-void scan_presets() {
+bool user_listed = false;   // (user_names read: at the row's first showing, then again by each Rescan)
+
+void list_user_presets() {
     user_names = reshade::user_presets();
     const auto current = std::ranges::find(user_names, reshade::user_selection());
     user_pick = current == user_names.end() ? 0 : static_cast<int>(current - user_names.begin()) + 1;
     menu_row_top(&user_pick, static_cast<int>(user_names.size()));
+    user_listed = true;
+}
+
+void scan_presets() {
+    list_user_presets();
     if (opts.reshade == reshade::user_preset) reshade::select(reshade::user_preset);
 }
 
@@ -82,6 +92,9 @@ void user_picked(int choice) {
 }
 
 std::string filename(int choice) {
+    // (the row's first showing: the list read and the row put on the file in use, not "Choose a preset" until a Rescan.
+    // This call's choice is the value from before; the row draws the one now from the next frame)
+    if (!user_listed) list_user_presets();
     return choice > 0 && static_cast<size_t>(choice) <= user_names.size() ? user_names[choice - 1] : "Choose a preset";
 }
 

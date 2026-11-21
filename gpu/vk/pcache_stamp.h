@@ -12,7 +12,8 @@
 // every update a cold compile of every pipeline, hours on AMD, for pipelines the driver still had. So another translator's files
 // are carried, within a bound. What is measured is the main file and the play files together, all of which a start hands the driver.
 // The base (longshot_vk_pipelines.base) is that size when a precompile had finished for the translator being left (its stamp in
-// longshot_pipelines.bin.built): only then is it what one whole set of pipelines takes. From then on the cache is carried while it is
+// longshot_pipelines.bin.built, with kBuiltWhole: that record is also left by a start that gave up on the build after two that
+// crashed in it, and before a save): only then is it what one whole set of pipelines takes. From then on the cache is carried while it is
 // at most kCarryGrowth of its base, and dropped past it (and the base with it). A cache no precompile has finished for is still filling
 // in, so its growth says nothing of dead weight: it is carried without a size, at most kUnfinishedCarries times. A Vulkan pipeline
 // cache cannot be pruned (no enumeration; vkMergePipelineCaches only adds), so the growth is bounded this way.
@@ -35,6 +36,9 @@ inline const char* kMainFile = "longshot_vk_pipelines.bin";
 inline const char* kPlayPrefix = "longshot_vk_pipelines_play_";
 inline const char* kBaseFile = "longshot_vk_pipelines.base";
 inline const char* kBuiltFile = "longshot_pipelines.bin.built";   // (vk_draw.cpp precompile_built_write: its first word, the stamp)
+/// That record's fourth word (vk_draw.cpp precompile_built_whole): every note was built and the cache's file holds them. A record
+/// without it (an older build's, or one that says only "don't build these again") gives no size to judge the cache by
+constexpr uint64_t kBuiltWhole = 0x454c4f4857544c42ull;
 
 /// How far the cache may have grown past its base and still be carried to another translator (3/2: half as large again)
 constexpr uint64_t kCarryGrowthNum = 3, kCarryGrowthDen = 2;
@@ -92,14 +96,14 @@ inline bool write_base(const std::string& dir, Base b) {
     return placed;
 }
 
-/// Whether a precompile got to its end for `kept`: the cache then holds every noted pipeline
+/// Whether a precompile got to its end for `kept` and its pipelines reached the file: the cache then holds every noted pipeline
 inline bool finished_for(const std::string& dir, uint64_t kept) {
     FILE* f = fopen((dir + kBuiltFile).c_str(), "rb");
     if (!f) return false;
-    uint64_t v = 0;
-    const bool ok = fread(&v, sizeof v, 1, f) == 1;
+    uint64_t v[4] = {};
+    const bool ok = fread(v, sizeof *v, 4, f) == 4;
     fclose(f);
-    return ok && v == kept;
+    return ok && v[0] == kept && v[3] == kBuiltWhole;
 }
 
 /// What a start does with the cache's files. Keep: made for this stamp (or one `also` takes). Carry: another translator's, within

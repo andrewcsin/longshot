@@ -32,6 +32,8 @@ struct Outcome {
     size_t bytes = 0;     // (the cache's size: written, or as it was)
     std::string detail;   // (kWriteFailed: the file; kError: the exception's words)
 };
+/// Whether the cache's file holds what the cache did, after that save
+inline bool in_file(const Outcome& o) { return o.what == Outcome::kWritten || o.what == Outcome::kSame; }
 inline std::string mb(size_t bytes) {
     char b[32];
     snprintf(b, sizeof b, "%.1f MB", bytes / 1048576.0);

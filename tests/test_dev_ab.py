@@ -266,6 +266,9 @@ class WriteUp(unittest.TestCase):
         self.assertIn("A1: 100 frames in 60 s, 60.0 fps", text)
         self.assertIn("vk: switches set (1)", text)
         self.assertIn("| frames of 50 ms or more (median) | 0 | 0 | +0 |", text)
+        self.assertIn("**Spread:** with 2 runs a side, an fps difference of about", text)
+        one = dict(res, runs=runs[:2], verdict=ab.verdict([60], [66]))
+        self.assertIn("**Spread:** with 1 run a side, the runs have no spread to measure", ab.measurements(p, one))
         self.assertIn("FAILED: boom", ab.run_line({"side": "B", "k": 2, "error": "boom"}))
 
     def write_up(self, p, version="v0.9.1-12-g7afe6ae1"):
@@ -297,6 +300,12 @@ class WriteUp(unittest.TestCase):
     def test_frames_of_50_ms(self):
         st = ab.frame_stats([16.0] * 97 + [50.0, 70.0, 49.9])
         self.assertEqual(st["n50"], 2)
+
+    def test_spread(self):
+        self.assertIsNone(ab.spread_pct([60.0], [61.0, 62.0]))
+        self.assertEqual(ab.spread_pct([60.0, 60.0], [70.0, 70.0]), 0.0)
+        s = ab.spread_pct([60.0, 62.0, 61.0], [66.0, 67.0, 65.0])
+        self.assertTrue(2.0 < s < 6.0, s)
 
     def test_in_run_table_without_a_number(self):
         """The in-run table: a side missing a number leaves its Δ empty instead of failing"""

@@ -22,8 +22,9 @@ What it does:
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
     values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
-  - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the log lines) to the development
-    folder's runs/ab/<time>-<what>/ and prints the section. Exit status: 0, 1 a run failed, 3 the sides differed.
+  - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
+    the development folder's runs/ab/<time>-<what>/ and prints the section. Exit status: 0, 1 a run failed, 3 the sides
+    differed.
 """
 import argparse
 import csv
@@ -340,6 +341,31 @@ def verdict(a_fps, b_fps):
                              "(A %.1f to %.1f, B %.1f to %.1f)" % (pct, mb, ma, min(a_fps), max(a_fps), min(b_fps), max(b_fps)))
 
 
+def spread_pct(a_fps, b_fps):
+    """The smallest fps difference, in %, that these runs would show most times (two-sided 5 %, 80 % power): 2.8 x the
+    runs' pooled coefficient of variation x sqrt(1/nA + 1/nB); None with fewer than 2 runs a side"""
+    if len(a_fps) < 2 or len(b_fps) < 2:
+        return None
+    var, df = 0.0, 0
+    for v in (a_fps, b_fps):
+        m = statistics.mean(v)
+        var += sum((x / m - 1) ** 2 for x in v)
+        df += len(v) - 1
+    return round(100 * 2.8 * (var / df) ** 0.5 * (1.0 / len(a_fps) + 1.0 / len(b_fps)) ** 0.5, 1)
+
+
+def spread_line(results):
+    """The Spread line of separate runs: the fps difference their own spread lets them show"""
+    ok = [r for r in results["runs"] if not r.get("error") and r.get("stats")]
+    fps = {s: [r["stats"]["fps"] for r in ok if r["side"] == s] for s in ("A", "B")}
+    n = min(len(fps["A"]), len(fps["B"]))
+    v = spread_pct(fps["A"], fps["B"])
+    if v is None:
+        return "**Spread:** with %d run a side, the runs have no spread to measure: --runs 2 or more." % n
+    return ("**Spread:** with %d runs a side, an fps difference of about %.1f%% or more would show most times (2.8 x the "
+            "runs' spread x sqrt(1/nA + 1/nB)); a smaller one can go unseen." % (n, v))
+
+
 def verdict_in_run(pooled):
     """The verdict of a HOS_AB summary: its 95 % interval of side 1's mean frame time less side 0's"""
     d = pooled.get("diff")
@@ -425,7 +451,10 @@ def measurements(plan, results):
     if plan["what"] == "switch":
         out += ["**Baseline:** both columns are one build, %s (not main): the switch set against unset on it." %
                 ((results.get("ran") or {}).get("version") or "?"), ""]
-    out += [table(plan, results), "", "```"]
+    out += [table(plan, results), ""]
+    if plan["how"] != "in-run":
+        out += [spread_line(results), ""]
+    out.append("```")
     out += [r["line"] for r in results["runs"]]
     out += sorted({l for r in results["runs"] for l in r.get("log_lines", [])})
     out.append("```")

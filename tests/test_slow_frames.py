@@ -124,7 +124,15 @@ def sources():
     need("if (vc_log_ns() && waited >= vc_log_ns()) vc_long_wait(t, waited, how, vc_allowed(t));" in acquire,
          "a long wait for a virtual core is not logged")
     need("if (hos_fps_timing) t->vc_wait_total += waited;" in acquire, "the virtual core's waits are not counted")
-    need("vc_grant(c, t);" in block(threads, "static void vc_release(HosThread *t)"), "a grant does not know who let the core go")
+    # (the grant is told who let the core go on both release paths: under vc_lock, and HOS_VCORE_FAST's without it;
+    # tests/test_vcore_escape.py checks the long-wait cause each gives)
+    release = block(threads, "static void vc_release(HosThread *t)")
+    need("vc_release_locked(t);" in release and
+         "vc_grant(c, NULL, t);" in block(threads, "static void vc_release_locked(HosThread *t)"),
+         "a release under vc_lock does not tell the grant who let the core go")
+    need("vc_free_slot(t, t->vc_held - 1, t);" in release and
+         "vc_grant(c, NULL, by);" in block(threads, "static void vc_free_slot(HosThread *t, int c, HosThread *by)"),
+         "a release without vc_lock (HOS_VCORE_FAST) does not tell the grant who let the core go")
     need("t->blocked_total += hos_now_ns() - t->away_at" in block(threads, "void hos_vcore_back(void) {\n"),
          "a block's time is not counted")
     need("host_main_thread_times" in (ROOT / "host/rx_backend.c").read_text(encoding="utf-8"), "the host does not give the main thread's times")

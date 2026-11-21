@@ -3259,7 +3259,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
         const auto create_t0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         tex = create(k, t, fi.format, fi.astc, bw, bh, bpb, !for_sampling);
         if (!tex) return nullptr;
-        if (burst_minimum() > 0) burst_count++;
+        if (burst_minimum() > 0 && st_pool_reused == pool_reused0) burst_count++;
         if (collect) {
             char line[240];
             snprintf(line, sizeof line, "#%u %#llx %ux%ux%u x%u levels %u NVN %#x %s, %s, %.3f ms", tex->id, (unsigned long long)tex->gpu,

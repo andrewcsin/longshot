@@ -30,12 +30,16 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   (f_80797240) asks the Compaction thread for a round whenever none runs (its flag bit 1, always set), and each texture a
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
   shipped, 0 at every frame, the game's own). The round itself is untouched.
+- Sprint without the press (host/nn_hid.c sprint_step): the controllers' update works out "pressed this frame" as held now and
+  not held before, and stores it with "released" at +8 (f_8038a220: the four the game plays with; f_834a3680: the menus').
+  While Sprint is the one holding A, hos_sprint_press_mask (A's bit) is cleared from "pressed": the game sees A held, its
+  run, and never pressed, so no roll and no talk, open or pick up. 0 otherwise: the game's own presses.
 - Ocarina note controls: the note-wait action's start (f_828a9190) and tick (f_828a9280) report the wait to the host (hos_oc_wait, hos_oc_beat), which swaps the five notes for its own controls (host/nn_hid.c); a tick whose gates refuse reports no wait, so a dialogue keeps its buttons.
 - The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
   (host/oot_ocb_hold.h): the preload manager's update (f_832b9880) picks one of the map's neighbours each frame and a
   change cancels the one loading or loaded; a choice flickering between two (or in and out of a radius) reloaded them over
   and over with Link on one spot. Its choice goes through hos_oot_ocb_pick, which takes another neighbour only once it
-  stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame).
+  stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame). The supported build only.
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -886,7 +890,9 @@ def patch_tex_compact(s):
 
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers (host/oot_ocb_hold.h
 # has why). f_832b9880 is the preload manager's update: at 0x832b9dc8 the unit it chose is in w21 (bit 31: none) and the
-# manager in x19; from there it asks for that unit and lets the others go. The choice goes through the host first.
+# manager in x19; from there it asks for that unit and lets the others go. The choice goes through the host first. The
+# supported build's lift only (patch_file): the host reads the manager as that build lays it out, and checks the layout
+# (and the build) again in the game before each read; a mismatch there gives the game's own choice.
 OCBH_HEAD = "void f_832b9880(Ctx *__restrict A64_NOESC c) {\n"
 OCBH_LABEL = "L_832b9dc8:;\n"
 OCBH_RE = re.compile(r"L_832b9dc8:;\nif \(\(\((x21_|c->x\[21\]) >> 31\) & 1\)\) \{ goto L_832b9e0c; \}\n")
@@ -1537,6 +1543,40 @@ def patch_ocarina_wait(s):
     return s
 
 
+# (the controllers' update: f_8038a220, the game's four; f_834a3680, the menus' one. Each computes "pressed" (x9: held now
+# x8 and not before) and "released" (x8: before and not now), then stores the two at +8. The before is x28 in the one and
+# x21 in the other; the pair is once in each function. The mask goes in after the pair, before the store, however a later
+# pass spells the store)
+SPRINT_DECL = "extern volatile uint32_t hos_sprint_press_mask;\n"
+SPRINT_HEADS = ("void f_8038a220(Ctx *__restrict A64_NOESC c) {", "void f_834a3680(Ctx *__restrict A64_NOESC c) {")
+SPRINT_PAIR = ("    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[%d])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }\n"
+               "    { uint64_t _r = (c->x[%d] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }\n")
+SPRINT_MASK = "    c->x[9] &= ~(uint64_t)hos_sprint_press_mask;   /* (nx2/oot_patches.py: Sprint's A held, never pressed) */\n"
+
+
+def patch_sprint_press(s):
+    """Sprint's A without its press, in the controllers' update: (s, the functions patched, made now or before)"""
+    found, out = 0, s
+    for head in SPRINT_HEADS:
+        at = out.find(head)
+        if at < 0:
+            continue
+        end = out.find("\n}\n", at + len(head))   # (the function's own closing brace: what follows it is never read)
+        end = end + 1 if end >= 0 else len(out)
+        body = out[at:end]
+        if SPRINT_MASK in body:
+            found += 1
+            continue
+        pairs = [SPRINT_PAIR % (r, r) for r in (28, 21) if body.count(SPRINT_PAIR % (r, r)) == 1]
+        if len(pairs) != 1:
+            continue
+        out = out[:at] + body.replace(pairs[0], pairs[0] + SPRINT_MASK, 1) + out[end:]
+        found += 1
+    if found and SPRINT_DECL not in out:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + SPRINT_DECL, 1)
+    return out, found
+
+
 def patch_file(s, name, protect_hearts=False):
     """One lifted file's patches (apply(), and nx2/chunks.py edit_c, a process per file): (its text, the places counted in it, the
     lines to print). The counts add up over the files; report() decides from the sums"""
@@ -1615,6 +1655,12 @@ def patch_file(s, name, protect_hearts=False):
         if ocw != out:
             lines.append("oot_patches: the ocarina note wait in " + name)
         out = ocw
+    if protect_hearts:   # (the supported build's functions)
+        sprint, n = patch_sprint_press(out)
+        counts["sprint press"] += n
+        if sprint != out:
+            lines.append("oot_patches: Sprint's A without its press at %d function(s) in %s" % (n, name))
+        out = sprint
     out, n = fixed_scale(out)
     if n:
         counts["fixed path's scale"] += 1
@@ -1714,7 +1760,8 @@ def patch_file(s, name, protect_hearts=False):
     if texc != out:
         lines.append("oot_patches: the texture heap's compaction asked for through the host in " + name)
     out = texc
-    ocbh, found = patch_ocb_hold(out)
+    # (the supported build's only: the host reads the manager as that build lays it out, host/oot_ocb_hold.h)
+    ocbh, found = patch_ocb_hold(out) if protect_hearts else (out, 0)
     counts["preload choice"] += found
     if ocbh != out:
         lines.append("oot_patches: the preload manager's choice of a neighbouring map through the host in " + name)
@@ -1814,7 +1861,7 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: the music manager's time was found %d times, not once" % total["music manager time"])
     if total["texture compaction"] != 1:   # (without it HOS_TEX_COMPACT_MS does nothing: the game compacts at every frame)
         print("oot_patches: WARNING: the texture heap's compaction request was found %d times, not once" % total["texture compaction"])
-    if total["preload choice"] != 1:   # (without it HOS_OCB_HOLD_MS does nothing: a flickering choice reloads the neighbours)
+    if protect_hearts and total["preload choice"] != 1:   # (without it HOS_OCB_HOLD_MS does nothing: the neighbours reload)
         print("oot_patches: WARNING: the preload manager's choice was found %d times, not once" % total["preload choice"])
     if total["music manager flags"] != 1:   # (without it, above 60 fps the battle music can play on after a fight)
         print("oot_patches: WARNING: the music manager's change flags were found %d times, not once" % total["music manager flags"])
@@ -1841,6 +1888,9 @@ def report(paths, counts, protect_hearts=False):
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))
     if protect_hearts and speed_hooks != len(SPEED_PLACES):
         print("oot_patches: WARNING: the movement speed's places were found %d times, not %d" % (speed_hooks, len(SPEED_PLACES)))
+    if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
+        print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
+              % (total["sprint press"], len(SPRINT_HEADS)))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

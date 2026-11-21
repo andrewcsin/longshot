@@ -4776,8 +4776,8 @@ void log_frame_stats() {
                     cut += b;
                 }
             logf("vk: a frame: indirect mesh draws' arguments (RX_VK_MESH_CONV=%d): %.1f converted one by one, %.1f from %.1f batches "
-                 "at the game's barriers (%.1f converted in them; %.1f dropped after a write, %.1f the ring came round), %.1f left as "
-                 "they are (no mesh shaders); scans ended at a barrier %.1f, an op %.1f, the end %.1f, full %.1f; the draws "
+                 "at the game's barriers (%.1f converted in them; %.1f dropped after a write, %.1f the ring came round), %.1f for the "
+                 "compute fallback (no mesh shaders in use: one by one); scans ended at a barrier %.1f, an op %.1f, the end %.1f, full %.1f; the draws "
                  "batched by a scan right after an op that ended the one before, by op:%s",
                  mesh_conv_mode(), mc[0] / 120.0, mc[1] / 120.0, mc[2] / 120.0, mc[3] / 120.0, mc[4] / 120.0, mc[5] / 120.0,
                  mc[6] / 120.0, stops[mesh_conv::kStopBarrier] / 120.0, stops[mesh_conv::kStopOp] / 120.0,
@@ -5862,6 +5862,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     HT_SCOPE("present_image");
 #endif
     std::lock_guard lk(present_image_mu);
+    if (dev.closing.load(std::memory_order_acquire)) return;   // (the close retired the swapchain on purpose: making one again would take the window from under the compositor's final frames)
     static int hdr_was = -1;   // (the Insert menu's HDR as the swapchain was made for it; -1: not yet looked at)
     const bool hdr_changed = hdr_was >= 0 && hdr_was != opts.hdr;   // (turned on or off: the swapchain's format)
     if (hdr_was < 0) hdr_was = opts.hdr;
@@ -6536,16 +6537,32 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id) {
 }
 }  // namespace
 /// Waits until the presenter thread has made the present it was handed (none: at once). Before a swapchain is made again or destroyed,
-/// and never with dev.present_mu held (a resize must not wait on a present that waits for the window). Gives up after 5 s, said
-void present_thread_drain() {
+/// and never with dev.present_mu held (a resize must not wait on a present that waits for the window). Gives up after 5 s, said.
+/// The return is whether the presenter is idle: the close only destroys the swapchain when it is (a worker still mid-present
+/// would touch a chain being destroyed; vk_main.cpp's close leaves the chain to the process exit otherwise)
+bool present_thread_drain() {
 #ifdef TRACY_ENABLE
     HT_WAIT(ht_w, "present_thread_drain");
 #endif
     std::unique_lock lk(presenter.mu);
-    if (!presenter_wait_idle(lk, 5000)) {
-        presenter.ahead = false;   // (acquire ahead: none after a present the caller goes on without)
-        logf("vk: presenter thread: its present not made in 5 s; going on without it");
-    }
+    if (presenter_wait_idle(lk, 5000)) return true;
+    presenter.ahead = false;   // (acquire ahead: none after a present the caller goes on without)
+    logf("vk: presenter thread: its present not made in 5 s; going on without it");
+    return false;
+}
+
+/// (the one rule, so every path that would retire the chain agrees) may this swapchain be let go
+/// and made again now? The presenter thread copies the image index and the chain at the hand-off
+/// (presenter_loop), works away from the presenter's mutex for as long as its fence and its
+/// vkWaitForPresent run, and then reads dev.swap_rendered[index] — while retire clears that vector
+/// and destroys its semaphores and the chain under it. A present still in the making therefore
+/// keeps its chain: the caller waits for the next frame (a wedge of the GPU shows up as the frame
+/// not being shown, which is what a wedged GPU already means, not as the presenter presenting a
+/// destroyed chain). The close asks the same question the same way (vk_main.cpp)
+bool swapchain_made_ready() {
+    if (present_thread_drain()) return true;
+    logf("vk: a present of this swapchain is still in the making on the presenter thread: the chain waits for it");
+    return false;
 }
 
 
@@ -7722,6 +7739,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
+        if (id == HOS_OPT_SPRINT) return opts.sprint;
         if (id == HOS_OPT_TEXT_SIZE) return opts.text_size;
         if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;
         if (id == HOS_OPT_PROMPTS) return opts.prompts;

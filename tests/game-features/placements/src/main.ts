@@ -1,4 +1,4 @@
-// Feature tests: content.read.placements, what the randomizer example (modapi/examples/randomizer) is built on. It
+// Feature tests: content.read.placements, what a randomizer is built on. It
 // reads Kokiri Forest's placements that drop something (the child's and the adult's map, and a map the game lacks),
 // logs how many there are and of which kinds (actors and drops by name, never an id), and gives the first chest's
 // placement a reward (rules.rewards, by the id read): what a randomizer does with each check. Then it logs each check

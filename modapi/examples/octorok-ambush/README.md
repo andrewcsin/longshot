@@ -20,5 +20,6 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/octorok-
 
 Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.
 
-None of it has been run in the game yet: what a run must confirm is in
+Spawning has run in the game (the feature tests spawn an Octorok), but this example itself has not; what a run of it
+must confirm is in
 [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).

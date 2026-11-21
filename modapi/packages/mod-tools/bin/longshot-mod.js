@@ -77,7 +77,7 @@ const USAGE = `usage: longshot-mod <command> [options]
       declares, mod: imports against "dependencies", net origins, the game's own files in the package, and budget
       hints. Runs nothing of the mod.
 
-  add <owner/name> [<op> <version>] [folder] [--registry DIR|FILE] [--optional | --hidden]
+  add "<owner/name>[ <op> <version>]" [folder] [--registry DIR|FILE] [--optional | --hidden]
       Add another mod as a dependency: the newest published release for the mod's API that fits, from the registry
       (a local index until the portal exists: --registry, LONGSHOT_MOD_REGISTRY or "registry" in .longshot-mod.json).
       Writes mod.json's "dependencies", package.json's "longshotDependencies", a library's declarations into

@@ -244,7 +244,8 @@ refused. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
 shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
 
 The [octorok-ambush](../../modapi/examples/octorok-ambush) example spawns an Octorok a few seconds after Link enters a map
-and removes it a minute later. None of it has been run in the game yet: what a run must show is in
+and removes it a minute later. Spawning itself has run in the game (the feature tests spawn a pot and an Octorok), but this example has not; what a
+run of it must show is in
 [docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 ## Attaching

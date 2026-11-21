@@ -565,6 +565,11 @@ VkBuffer guest_pages_buffer = VK_NULL_HANDLE;
 // after pool merges, 2 s after the GPU stopped)
 using TableRun = PageTableRun;   // (page_table_census.h: its host check reads them too)
 thread_local std::vector<TableRun> table_pending;
+// (RX_VK_GP_TABLE's cover) the runs of the last submissions' table writes: memory_table_flush hands them to the GPU as transfers into
+// the table, which the host's view of it shows only once those have run. The cover reads the table as the GPU will: the host's
+// entries, these after them (the oldest first), then its own recording's pending ones. Eight submissions: more than are ever in flight
+std::mutex table_flushed_mu;
+std::deque<std::vector<TableRun>> table_flushed;
 thread_local bool table_defer = false;
 // (longshot, RX_VK_GP_TABLE) where the table changed: a generation stamped on each 64 KB of entries a write touches (16 entries), and
 // the highest of those on each 16 MB (4096 entries). memory_table_cover looks again only at what changed since it last found a
@@ -617,8 +622,16 @@ TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
     bool looked = false;
     const uint64_t end = gpu + n;
     if (end < gpu) return TableCover::Outside;
+    // (the table as the GPU will read it: the last submissions' writes not yet seen by the host, then this recording's)
+    static thread_local std::vector<TableRun> runs;
+    runs.clear();
+    {
+        std::lock_guard lk(table_flushed_mu);
+        for (const std::vector<TableRun>& f : table_flushed) runs.insert(runs.end(), f.begin(), f.end());
+    }
+    runs.insert(runs.end(), table_pending.begin(), table_pending.end());
     const auto look = [&](uint64_t lo, uint64_t hi) {
-        const PageCover k = page_table_cover(guest_pages, table_pending.data(), table_pending.size(), lo, hi - lo, address + (lo - gpu));
+        const PageCover k = page_table_cover(guest_pages, runs.data(), runs.size(), lo, hi - lo, address + (lo - gpu));
         c.pages += k.pages, c.wrong += k.wrong, c.conflicts += k.conflicts, c.outside |= k.outside;
         looked = true;
     };
@@ -745,6 +758,11 @@ bool memory_table_flush() {
         }
     }
     if (!batch.empty()) emit();
+    {
+        std::lock_guard lk(table_flushed_mu);
+        table_flushed.push_back(table_pending);
+        if (table_flushed.size() > 8) table_flushed.pop_front();
+    }
     table_pending.clear();
     return true;
 }

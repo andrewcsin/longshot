@@ -129,6 +129,12 @@ read after its request, plus `at` frames, and is held for `frames` frames (1 to 
   `{"queued": 1, "frames": 8}` (`frames`: the longest step's `at` plus its frames). A no-wait input outlives its client; a waited-on one is let go when its client leaves.
 - **Default `timeout`:** 30 s plus the inputs' frames at 10 fps.
 
+For a Sprint change, record the exact revision and build used for any bridge run. Compare the base and updated head
+using a physical Xbox controller and keyboard on Windows, and a controller on Linux or Steam Deck. With Sprint Off and
+On, check release while steering and the handoff to the player's A press; capture the menu before and after. Report the
+Linux build, applicable Tier 1 coverage, lint and CI on the updated head, and identify any suite failures also present
+on the baseline. A bridge input does not replace the physical-device comparison.
+
 ## Commands
 
 Every command the bridge accepts. Common optional arguments: `timeout` (seconds) and `wait` (default `true`) where

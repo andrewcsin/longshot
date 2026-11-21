@@ -20,11 +20,10 @@ namespace mkwvk {
 /// The Sprint row turned on: Sprint gets Shift and the left stick's press where they are still the defaults' (Shift on B,
 /// which moves to V when no control has V; the press on LS, which keeps its other input), and only when Sprint has none of
 /// its own. Off: those go back to B and LS. A control the player rebound is left as it is
-/// Sprint is off for the input (HOS_BIND_SPRINT_ON) while any of its bindings move, and on again only once the layout is
-/// whole: the input never runs Sprint on a layout half moved
+/// Publish Sprint and its bindings together after all the moves.
 void apply_sprint_layout(bool on) {
     if (!can_bind()) return;
-    host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);   // (before any move)
+    host->bind(host->version >= 39 ? HOS_BIND_SPRINT_BEGIN : HOS_BIND_SPRINT_ON, 0, 0, 0);
     int moved = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0);
     constexpr int kShift = 0x10, kV = 'V';   // (Windows key codes)
     auto key = [](int b, int s) { return host->binding(HOS_BIND_KEY, b, s); };
@@ -69,6 +68,7 @@ void apply_sprint_layout(bool on) {
         if (other >= 0) host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, other);
     }
     host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, 0);
+    host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);
 }
 
 namespace {

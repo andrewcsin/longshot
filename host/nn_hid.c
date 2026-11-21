@@ -556,11 +556,12 @@ static volatile LONG toggle_reset, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
+static SRWLOCK input_bind_lock = SRWLOCK_INIT;
+static _Thread_local int sprint_layout_update;
+static _Thread_local int sprint_frame;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
-/* (Sprint on, as the input reads it: the options file's sprint= at the first use, then HOS_BIND_SPRINT_ON from the Sprint
-   row's layout, published after the bindings it moves when on and before them when off, so a read that sees it on sees
-   the layout whole: gpu/vk/menu/sprint.cpp apply_sprint_layout, npad_states) */
+/* Sprint and its bindings are read together under input_bind_lock. */
 static volatile LONG sprint_on;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
 
@@ -695,13 +696,13 @@ int hos_binding(int set, int button, int slot) {
    taken only from a button that keeps another gamepad input (no button left without one). A key moved to a slot
    is taken from the others. The ocarina's note rows are outside both rules: they take nothing and are not taken
    from, so one input can be a note and its other control at once (the note wait consumes it as a note, oc_notes) */
-void hos_bind(int set, int button, int slot, int code) {
+static void bind_one(int set, int button, int slot, int code) {
     binds_load();
     if (set == HOS_BIND_SPRINT_AUTO) {
         InterlockedExchange(&sprint_auto, sprint_auto_valid(code));
         return;
     }
-    if (set == HOS_BIND_SPRINT_ON) {   /* (a full barrier: the bindings written before it are seen with it) */
+    if (set == HOS_BIND_SPRINT_ON) {
         InterlockedExchange(&sprint_on, code != 0);
         return;
     }
@@ -756,6 +757,23 @@ void hos_bind(int set, int button, int slot, int code) {
     InterlockedExchange(&sprint_auto, flags);
     if (button == HOS_KEY_TOGGLE_HUD) __atomic_add_fetch(&hud_bind_generation, 1, __ATOMIC_RELEASE);
     hos_input_clear_toggles();
+}
+
+void hos_bind(int set, int button, int slot, int code) {
+    binds_load();
+    if (set == HOS_BIND_SPRINT_BEGIN) {
+        AcquireSRWLockExclusive(&input_bind_lock);
+        sprint_layout_update = 1;
+        return;
+    }
+    if (!sprint_layout_update) AcquireSRWLockExclusive(&input_bind_lock);
+    bind_one(set, button, slot, code);
+    if (sprint_layout_update) {
+        if (set == HOS_BIND_SPRINT_ON) {
+            sprint_layout_update = 0;
+            ReleaseSRWLockExclusive(&input_bind_lock);
+        }
+    } else ReleaseSRWLockExclusive(&input_bind_lock);
 }
 
 /* The shortcut owns its physical inputs. Keep the other assignments so clearing the shortcut restores them.
@@ -1192,15 +1210,18 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
     memset(stick, 0, 4 * sizeof *stick);
     sprint_now = 0;
-    void hos_mouse_native_stick(int held);
     scripted_input(buttons, taps, stick);
+    binds_load();
+    AcquireSRWLockShared(&input_bind_lock);
+    sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    void hos_mouse_native_stick(int held);
     void hos_oot_autoload_input(void);   /* (host/oot_autoload.c: the Skip title screen row's presses) */
     hos_oot_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
     if (hos_control_input(buttons, stick)) {
         hud_shortcut(0, 0);
-        return;
+        goto done;
     }
     oc_notes();   /* (marks the note rows' inputs consumed before the pads and keys below are read) */
     /* A scripted run (a test) takes no input from the player's devices until 5 s after its last press (a variable
@@ -1213,7 +1234,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     if (exclusive < 0) exclusive = env_on("HOS_INPUT_EXCLUSIVE");
     if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000) {
         hud_shortcut(0, 0);
-        return;
+        goto done;
     }
     /* (longshot) A scripted press (HOS_INPUT_SCRIPT, HOS_INPUT_LIVE) and the control bridge's are the test's
        own: scripted_input() and hos_control_input() put them in above, so they count with the game's window behind
@@ -1235,7 +1256,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
         hud_shortcut(0, 0);
         walk_held(0, 0, rx_option(HOS_OPT_WALK_MODE, 0) == 1);   /* (behind: a toggled walk is kept) */
-        return;
+        goto done;
     }
     int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
     uint64_t down = 0;   /* (the pads' buttons and the bound keys down at this read) */
@@ -1329,6 +1350,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
        the native mouse's new start, so the two do not undo each other */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
+done:
+    ReleaseSRWLockShared(&input_bind_lock);
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);
@@ -1383,10 +1406,8 @@ static void npad_states(Ctx *c) {
         }
     }
     if (connected) {
-        /* (Sprint on: the row's value and the host's own, published with the layout, read before the bindings are, so on
-           means the layout is whole; off at once when either is) */
-        const int sprint_enabled = rx_option(HOS_OPT_SPRINT, 0) && __atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
         read_input(&buttons, &taps, stick);
+        const int sprint_enabled = sprint_frame;
         if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;   /* (a script's or the bridge's SPRINT: Sprint's key, held) */
         buttons &= ~(1ULL << B_SPRINT);
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */

@@ -17,6 +17,7 @@ python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,13 +30,49 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
 
 
+def windows_arguments(line):
+    """Split compiler arguments using Windows backslash and double-quote rules."""
+    out, cur, quoted, have, i = [], [], False, False, 0
+    while i < len(line):
+        if line[i] == "\\":
+            start = i
+            while i < len(line) and line[i] == "\\":
+                i += 1
+            n = i - start
+            if i < len(line) and line[i] == '"':
+                cur.append("\\" * (n // 2))
+                if n % 2:
+                    cur.append('"')
+                    i += 1
+            else:
+                cur.append("\\" * n)
+            have = True
+        elif line[i] == '"':
+            if quoted and i + 1 < len(line) and line[i + 1] == '"':
+                cur.append('"')
+                i += 2
+            else:
+                quoted, i = not quoted, i + 1
+            have = True
+        elif line[i] in " \t" and not quoted:
+            if have:
+                out.append("".join(cur))
+            cur, have, i = [], False, i + 1
+        else:
+            cur.append(line[i])
+            have, i = True, i + 1
+    if have:
+        out.append("".join(cur))
+    return out
+
+
 def compiler_command(variable, *fallbacks):
-    """CC or CXX as one program (a name or a path, spaces and all), as the other checks take them
-    (tests/test_audio_volume.py, tests/test_discord_activity.py): never split, so a Windows path stays whole; else the
-    first of fallbacks on PATH"""
+    """Accept a bare executable path or a compiler command with flags."""
     configured = os.environ.get(variable)
     if configured:
-        return [configured]
+        if os.path.isfile(configured) or shutil.which(configured):
+            return [configured]
+        return windows_arguments(configured) if sys.platform == "win32" else shlex.split(configured)
     return [next((path for name in fallbacks if (path := shutil.which(name))), None)]
 
 
@@ -153,7 +190,7 @@ int main(int argc, char **argv) {
     } else {
         CHECK(!"no such case");
     }
-    CHECK(sprint_moved_while_on() == 0);   /* (the layout never moved a binding while Sprint was on for the input) */
+    CHECK(sprint_moved_while_on() == 0);   /* (every layout move was inside the update) */
     if (!fails) printf("PASS %s\n", which);
     return fails != 0;
 }
@@ -164,14 +201,17 @@ LAYOUT = r"""
 #include "vk_api.h"
 extern "C" int hos_binding(int set, int button, int slot);
 extern "C" void hos_bind(int set, int button, int slot, int code);
-/* (every binding the layout moves goes through here: none while the input could see Sprint on, HOS_BIND_SPRINT_ON) */
+/* Every binding the layout moves must be inside the update. */
 static int moved_while_on;
+static bool updating;
 static void bind_checked(int set, int button, int slot, int code) {
-    if ((set == HOS_BIND_KEY || set == HOS_BIND_PAD) && hos_binding(HOS_BIND_SPRINT_ON, 0, 0)) moved_while_on++;
+    if (set == HOS_BIND_SPRINT_BEGIN) updating = true;
+    if ((set == HOS_BIND_KEY || set == HOS_BIND_PAD) && !updating) moved_while_on++;
     hos_bind(set, button, slot, code);
+    if (set == HOS_BIND_SPRINT_ON) updating = false;
 }
 extern "C" int sprint_moved_while_on(void) { return moved_while_on; }
-struct Host { int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{hos_binding, bind_checked},
+struct Host { int version; int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{39, hos_binding, bind_checked},
     *host = &host_value;
 static bool can_bind() { return true; }
 %s
@@ -191,6 +231,14 @@ CASES = {
 }
 
 class SprintTests(unittest.TestCase):
+    def test_windows_compiler_arguments(self):
+        self.assertEqual(windows_arguments(r'clang -I"C:\Program Files\SDK"'),
+                         ["clang", r"-IC:\Program Files\SDK"])
+        self.assertEqual(windows_arguments(r'"C:\Program Files\LLVM\clang.exe" -DNAME="a b"'),
+                         [r"C:\Program Files\LLVM\clang.exe", "-DNAME=a b"])
+        self.assertEqual(windows_arguments(r'clang "C:\dir\\" "a\"b"'),
+                         ["clang", "C:\\dir\\", 'a"b'])
+
     def test_sources(self):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         read = test_bound_keys.block(hid, "static void read_input(")
@@ -198,10 +246,12 @@ class SprintTests(unittest.TestCase):
         self.assertEqual(read.count("sprint_now = pad_sprint_down();"), 2,
                          "read_input does not read Sprint's gamepad input, in front and behind another window")
         npad = test_bound_keys.block(hid, "static void npad_states(")
-        enabled = "const int sprint_enabled = rx_option(HOS_OPT_SPRINT, 0) && __atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);"
-        self.assertIn(enabled, npad, "Sprint runs without the row on, or without the layout the row published")
-        self.assertLess(npad.index(enabled), npad.index("read_input(&buttons, &taps, stick);"),
-                        "Sprint on must be read before the bindings, so on means the layout is whole")
+        enabled = "sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);"
+        self.assertLess(read.index("binds_load();"), read.index("AcquireSRWLockShared(&input_bind_lock);"))
+        self.assertLess(read.index("AcquireSRWLockShared(&input_bind_lock);"), read.index(enabled))
+        self.assertLess(read.index(enabled), read.index("bound_down(HOS_KEY_SPRINT, captured)"))
+        self.assertIn("ReleaseSRWLockShared(&input_bind_lock);", read)
+        self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
         self.assertIn("const int sprint_held = sprint_enabled ? sprint_now : 0;", npad,
                       "Sprint runs without the Controls tab's Sprint row on")
         self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,

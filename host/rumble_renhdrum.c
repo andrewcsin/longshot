@@ -3,6 +3,7 @@
 #include "rumble_renhdrum.h"
 #include "pad_speaker.h"   /* (the speaker's two channels on this stream) */
 #include "hos_sdl.h"
+#include "audio_output_devices.h"   /* (HOS_OUTPUT_ID_CAP, HOS_OUTPUT_NAME_CAP) */
 #include "vibration.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -338,20 +339,31 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
        strength above, which is the vibration's and not theirs */
     hos_pad_speaker_fill(f, frames);
 }
+/* The vibration's endpoint, found by its name as before the controller speaker: on every system, Linux and the Steam Deck
+   too. Only the speaker's sharing of the stream asks more (host/pad_speaker.c: the endpoint matched to the pad itself,
+   hos_sdl_pad_audio_endpoint) */
 int rh_usb_find(void *pad) {
+    (void)pad;
     if (!rh_ok) return -1;
-    int found = hos_sdl_pad_audio_endpoint(pad);
+    int found = -1, named = 0;
+    char id[HOS_OUTPUT_ID_CAP], name[HOS_OUTPUT_NAME_CAP];
+    const int n = hos_sdl_output_count();
+    for (int i = 0; i < n; i++) {
+        if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name)) continue;
+        if (!strstr(name, "DualSense") && !strstr(name, "Wireless Controller")) continue;
+        named++;
+        if (found < 0 && hos_sdl_output_channels(i) >= 4) found = hos_sdl_output_resolve(id);
+    }
     static int said = -2;   /* (said when it changes, not at every look) */
     if (found != said) {
         said = found;
         hos_log(found >= 0 ? "vibration: the DualSense's four-channel sound card is there"
-                           : "vibration: no matching four-channel sound card for the DualSense");
+                           : "vibration: %d playback devices, %d named for a DualSense, none with four channels", n, named);
     }
     return found;
 }
 int rh_usb_open(void *pad, int token) {
     if (!rh_ok || token < 0) return 0;
-    if (hos_sdl_pad_audio_endpoint(pad) != token) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
     if (!closed && !usb_pad) {
@@ -379,13 +391,22 @@ int rh_usb_open(void *pad, int token) {
     return ok;
 }
 int rh_usb_alive(void) { return usb_stream && hos_sdl_audio_alive(usb_stream); }
+static void usb_close_locked(void);
+int rh_usb_token(void) { return usb_stream ? usb_token : -1; }
+/* (the controller speaker's route change: the stream closed and opened again, its queued samples gone. The endpoint is
+   matched to the pad again first: one that changed under the same name is refused, and the stream given up, so the
+   pads' poll finds the pad's own again) */
 int rh_usb_restart_audio(void) {
     AcquireSRWLockExclusive(&life);
-    if (usb_stream) {
+    int ok = 0;
+    if (usb_stream && usb_pad && hos_sdl_pad_audio_endpoint(usb_pad) == usb_token) {
         hos_sdl_audio_close(usb_stream);
         usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, hos_pad_speaker_frames(), usb_pull, NULL);
+        ok = usb_stream != NULL;
+    } else if (usb_stream) {
+        hos_log("vibration: the DualSense's sound card no longer matches the pad: let go");
     }
-    int ok = usb_stream != NULL;
+    if (!ok && usb_pad) usb_close_locked();   /* (none open, or not the pad's: rh_usb_alive says so to the pads' poll) */
     ReleaseSRWLockExclusive(&life);
     return ok;
 }

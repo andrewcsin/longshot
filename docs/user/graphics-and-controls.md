@@ -286,8 +286,8 @@ helper asks you to.
   their own volume. While an ocarina sound plays on the speaker the vibration is at half, as the motors would shake it into
   crackling. With **DualSense HD Haptics** on, its taps play on the speaker together with these sounds; off, the speaker
   plays these sounds alone. On Windows, the controller must be on a USB cable and Windows must identify its sound card as
-  belonging to it. The speaker and USB voice-coil vibration are unavailable when the devices cannot be matched, including
-  on Linux; ordinary vibration still works. Its sound card is not there over Bluetooth. The sounds are told apart by the archives of your own copy of the game, read at
+  belonging to it. The speaker is unavailable when the two cannot be matched, including on Linux for now; the vibration
+  plays as before there (a wired DualSense's voice coils included). Its sound card is not there over Bluetooth. The sounds are told apart by the archives of your own copy of the game, read at
   the start.
 - **Mouse camera:** Native turns the camera with the mouse one to one, as in a PC game; As the stick uses the mouse in
   the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the mouse out.

@@ -377,13 +377,14 @@ static int pad_route_own(void *pad, int to) {
    the third and fourth channels) when it plays the pad, and the speaker's first two ride on it (hos_pad_speaker_fill);
    else our own, opened here, its last two silent. When the vibration opens its stream ours goes, and when it lets its go
    ours opens again, within a second. */
+/* (the vibration finds its endpoint by name, as before: the speaker shares it only once it is matched to this pad itself,
+   checked as the sharing starts and again at each reopen, rh_usb_restart_audio. Where nothing can match a pad to its
+   endpoint (Linux for now) the speaker never shares it, and the vibration plays as before) */
 static int vibration_stream(void *pad) {
     if (!pad || rh_usb_owner() != pad || !rh_usb_alive()) return 0;
-#ifndef _WIN32
-    return hos_sdl_pad_audio_endpoint(pad) >= 0;
-#else
-    return 1;
-#endif
+    if (riding) return 1;
+    const int token = rh_usb_token();
+    return token >= 0 && hos_sdl_pad_audio_endpoint(pad) == token;
 }
 
 static void close_endpoint(const char *why) {

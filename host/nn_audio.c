@@ -710,7 +710,7 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
     for (int i = 0; i < MAX_VOICES; i++)
         if (voices[i].used) render_voice(&voices[i]);
     tv_delay_frame();
-    if (speaker_on) hos_pad_speaker_write(speaker_frame, FRAME);   /* (every frame, silence too: the pad's stream runs on) */
+    /* (the controller's frame is written by renderer_main, after the player's volume and Mute in background) */
     for (int i = 0; i < MAX_SPLITTERS; i++)   /* (the splitters' volume ramps: once a frame, whichever voices use them) */
         if (splitters[i].used)
             for (int d = 0; d < splitters[i].dests; d++)
@@ -1529,6 +1529,13 @@ static float audio_apply_gain(int16_t *pcm, int frames, int channels, float from
     return want;
 }
 
+/* The same ramp on the controller speaker's mono frame (host/pad_speaker.c), so Volume and Mute in background reach the
+   sounds sent there as they reach the TV's: Controller only and Controller + TV alike. tests/test_audio_volume.py */
+static void audio_apply_gain_mono(float *s, int frames, float from, float want) {
+    if (from == 1.0f && want == 1.0f) return;
+    for (int i = 0; i < frames; i++) s[i] *= from + (want - from) * (float)(i + 1) / (float)frames;
+}
+
 /* Whether the game's window counts as in front, as host/nn_hid.c's game_in_front decides it: the game's own window does,
    another normal window does not, and an overlay (a tool or no-activate window: Steam's, Discord's, but also a toast or
    a tray flyout) counts as the game's only while the last normal window in front was the game's. *last_normal_was_us
@@ -1600,7 +1607,12 @@ static DWORD WINAPI renderer_main(void *p) {
         render_frame(pcm, out_channels);
         au_unlock();
         if (gain_frames-- <= 0) gain_want = audio_player_gain(), gain_frames = 20;   /* (the menu read every 100 ms) */
-        gain = audio_apply_gain(pcm, FRAME, out_channels, gain, gain_want);
+        const float gain_from = gain;
+        gain = audio_apply_gain(pcm, FRAME, out_channels, gain_from, gain_want);
+        if (speaker_on) {   /* (every frame, silence too: the pad's stream runs on) */
+            audio_apply_gain_mono(speaker_frame, FRAME, gain_from, gain_want);
+            hos_pad_speaker_write(speaker_frame, FRAME);
+        }
         int rx_option(int id, int otherwise);
         audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);
         if (hos_pad_speaker_headphones_all()) {   /* (headphones in the pad's jack take all the sound, as on the console: the TV is silent) */

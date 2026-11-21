@@ -1066,7 +1066,11 @@ int hos_sdl_pads_list(int32_t *ids, int *opens, int max) {   /* (SDL3 opens by i
 void *hos_sdl_pad_open(int what) {
     return version == 3 ? CALL(void *(*)(uint32_t), PadOpen)((uint32_t)what) : CALL(void *(*)(int), PadOpen)(what);
 }
-void hos_sdl_pad_close(void *pad) { CALL(void (*)(void *), PadClose)(pad); }
+static void pad_headphones_forget(void *pad);
+void hos_sdl_pad_close(void *pad) {
+    pad_headphones_forget(pad);   /* (longshot: its jack's reader goes with it, as SDL may hand the address to the next pad) */
+    CALL(void (*)(void *), PadClose)(pad);
+}
 int hos_sdl_pad_connected(void *pad) {
     return version == 3 ? CALL(_Bool (*)(void *), PadConnected)(pad) : CALL(int (*)(void *), PadConnected)(pad) != 0;
 }
@@ -1211,19 +1215,24 @@ void hos_sdl_hid_close(void *hid) {
    bit 0 (bit 1: a microphone): read on a second handle to the pad (hos_sdl_hid_open, as the vibration's Bluetooth reports
    are written), which Windows hands every report as it does SDL's own, emptied of the reports queued since the last
    second. Its path is never logged. */
+static void *hp_dev, *hp_pad;   /* (the reader's second handle, and the pad it reads: for that pad's open life only) */
+static int hp_failed, hp_last = -2;
+static void pad_headphones_forget(void *pad) {   /* (the pad closed: its handle closed, its status and failure forgotten) */
+    if (!pad || pad != hp_pad) return;
+    if (hp_dev) hos_sdl_hid_close(hp_dev);
+    hp_dev = NULL, hp_pad = NULL, hp_failed = 0, hp_last = -2;
+}
 int hos_sdl_pad_headphones(void *pad) {
-    static void *dev, *dev_pad;
-    static int failed, last = -2;
     if (!f.HidReadTimeout || !f.HidOpenPath || !f.HidClose || !pad) return -1;
-    if (pad != dev_pad) {
-        if (dev) hos_sdl_hid_close(dev);
-        dev = NULL, dev_pad = pad, failed = 0, last = -2;
+    if (pad != hp_pad) {
+        if (hp_dev) hos_sdl_hid_close(hp_dev);
+        hp_dev = NULL, hp_pad = pad, hp_failed = 0, hp_last = -2;
     }
-    if (!dev) {
-        if (failed) return -1;
-        dev = hos_sdl_hid_open(hos_sdl_pad_path(pad));
-        if (!dev) {
-            failed = 1;
+    if (!hp_dev) {
+        if (hp_failed) return -1;
+        hp_dev = hos_sdl_hid_open(hos_sdl_pad_path(pad));
+        if (!hp_dev) {
+            hp_failed = 1;
             hos_log("sdl: the DualSense's input report could not be read beside SDL's: its headphones are not seen");
             return -1;
         }
@@ -1231,19 +1240,19 @@ int hos_sdl_pad_headphones(void *pad) {
     unsigned char report[80], seen[80];
     int got = 0;
     for (int i = 0; i < 256; i++) {   /* (up to a second of reports queued: the newest counts) */
-        const int n = CALL(int (*)(void *, unsigned char *, size_t, int), HidReadTimeout)(dev, report, sizeof report, 0);
+        const int n = CALL(int (*)(void *, unsigned char *, size_t, int), HidReadTimeout)(hp_dev, report, sizeof report, 0);
         if (n < 0) {
-            hos_sdl_hid_close(dev);
-            dev = NULL;
+            hos_sdl_hid_close(hp_dev);
+            hp_dev = NULL;
             return -1;
         }
         if (n == 0) break;
         if (report[0] == 0x01 && n >= 55) memcpy(seen, report, sizeof seen), got = 1;
     }
-    if (!got) return last >= 0 ? last : -1;
+    if (!got) return hp_last >= 0 ? hp_last : -1;
     const int now = seen[54] & 1;
-    if (now != last) hos_log("sdl: the DualSense's plug status 0x%02x", seen[54]);
-    last = now;
+    if (now != hp_last) hos_log("sdl: the DualSense's plug status 0x%02x", seen[54]);
+    hp_last = now;
     return now;
 }
 #undef CALL

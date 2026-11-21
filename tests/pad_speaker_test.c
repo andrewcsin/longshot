@@ -58,6 +58,8 @@ static int vib_alive = 1;
 void *rh_usb_owner(void) { return vib_owner; }
 int rh_usb_alive(void) { return vib_alive; }
 int rh_usb_restart_audio(void) { return vib_alive; }
+static int vib_token = 9;   /* (the vibration's endpoint: the pad's own, 9, unless a test moves it) */
+int rh_usb_token(void) { return vib_owner && vib_alive ? vib_token : -1; }
 static int vib_want = -1, vib_gain = -1;   /* (what the speaker last asked of the vibration's stream: RenHDrum's to open) */
 int rh_usb_speaker(int want, int gain) { vib_want = want, vib_gain = gain; return 1; }
 int hos_sdl_pad_effect(void *pad, const void *data, int size) {
@@ -158,6 +160,15 @@ int main(int argc, char **argv) {
         puts("pad speaker: open while a kind of sound plays there, the menu's volume sent when it moves");
         return 0;
     }
+    if (!strcmp(argv[1], "ride_other")) {   /* the vibration found an endpoint by name that is not this pad's own */
+        vib_owner = &pad_a, vib_token = 5;
+        hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(!riding && opened == 1 && vib_want == -1 && hos_pad_speaker_active());   /* (not shared: our own, on the pad's) */
+        vib_token = 9; second(); hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(riding && closed == 1 && vib_want == RH_SPEAKER_GAME);   /* (matched: shared) */
+        puts("pad speaker: the vibration's stream shared only on the endpoint matched to the pad");
+        return 0;
+    }
     if (!strcmp(argv[1], "ride")) {   /* the vibration's stream on the pad carries the speaker's channels */
         hos_pad_speaker_pad(&pad_a, 1);
         CHECK(opened == 1 && !riding && hos_pad_speaker_active());   /* (no vibration on it: our own) */
@@ -194,7 +205,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "legacy")) {   /* HOS_PAD_SPEAKER_HPF=0, _LIMITER=0, _LOW_LATENCY=0: each fix turned back for a run */
         hos_pad_speaker_pad(&pad_a, 1);
-        CHECK(opened == 1 && hint_frames == 0 && target == 48 * 40);   /* (SDL's own pull size, the 40 ms ring) */
+        CHECK(opened == 1 && target == 48 * 40);   /* (SDL's own pull size, checked by the opener above; the 40 ms ring) */
         for (int k = 0; k < 40; k++) tone(60, 0.25f, 240), play(240);
         CHECK(peak(0, 240) > 0.2f);   /* the bass kept */
         for (int k = 0; k < 40; k++) tone(1000, 3.0f, 240), play(240);

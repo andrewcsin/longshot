@@ -35,13 +35,14 @@ def main():
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, env in (("off", {"HOS_PAD_SPEAKER": "0"}),
                           ("modes", {"HOS_PAD_SPEAKER_UI": "0", "HOS_PAD_SPEAKER_OCARINA": "1", "HOS_PAD_SPEAKER_AGONY": "7"}),
-                          ("menu", {}), ("ride", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
+                          ("menu", {}), ("ride", {}), ("ride_other", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
                           ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0",
                                       "HOS_PAD_SPEAKER_VOLUME": "50"})):
             subprocess.run([str(exe), mode], check=True, timeout=60, env={**base, **env})
     # the mixer hands it every frame, and both ways out of the game give the jack back
     audio = (ROOT / "host/nn_audio.c").read_text(encoding="utf-8")
-    assert "if (speaker_on) hos_pad_speaker_write(speaker_frame, FRAME);" in audio
+    loop = audio[audio.index("static DWORD WINAPI renderer_main"):]
+    assert "if (speaker_on) {" in loop and "hos_pad_speaker_write(speaker_frame, FRAME);" in loop
     for rel, before in (("host/hos_relaunch.c", 'hos_log("stop: close work done'), ("host/hos_main.c", "hos_crash_clean_end();\n    return 0;")):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert text.index("hos_pad_speaker_shutdown();") < text.index(before), rel

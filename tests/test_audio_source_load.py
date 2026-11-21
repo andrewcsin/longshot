@@ -2,10 +2,10 @@
 the game's memory gets its asset's class.
 
 Compiles host/audio_source.c as it is, with third_party/zstd's decoder, over a RomFS folder made up here (no game
-file): Pack/ZsDic.pack.zs holding a dictionary in a SARC, and Sound/Resource/*.bars.zs packed with it as the game's
-are. The "game's memory" is an array with one archive in it.
+file): Pack/ZsDic.pack.zs holding a dictionary in a SARC, and Sound/Resource/*.bars.zs as Zstandard frames of raw
+blocks, written here with the standard library (the dictionary still loaded and handed to the decoder, as the game's). The "game's memory" is an array with one archive in it.
 
-python -I -B tests/test_audio_source_load.py [--cc gcc]     (needs the zstandard module, as the build does)
+python -I -B tests/test_audio_source_load.py [--cc gcc]     (standard library only: the frames are written here)
 """
 import argparse
 import os
@@ -159,15 +159,22 @@ def sarc(files):
             + nodes + b"SFNT" + struct.pack("<HH", 8, 0) + names + data)
 
 
+def zstd_frame(content):
+    """content as a Zstandard frame (RFC 8878) of raw blocks, written here with the standard library only: a single
+    segment, its size in the header, no dictionary id and no checksum. Any decoder reads it, with a dictionary or without."""
+    out = struct.pack("<IB", 0xFD2FB528, (2 << 6) | (1 << 5)) + struct.pack("<I", len(content))
+    step = 128 * 1024
+    for at in range(0, max(len(content), 1), step):
+        part = content[at:at + step]
+        last = at + step >= len(content)
+        out += struct.pack("<I", int(last) | (0 << 1) | (len(part) << 3))[:3] + part
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    try:
-        import zstandard
-    except ImportError:
-        print("SKIP: no zstandard module")
-        return
     navi = bars([("SE_Navi_LockOn", 0xb2db631e, 1), ("SE_Navi_FlyApproach", 0x7da57872, 2), ("SE_Dm_Kokiri_0060_Navi_02", 0xa4a6a6ef, 1),
                  ("SE_Navi_Emote00", 0x62e5b743, 0)], wave_at=[0x200, 0x2000, 0x6000, None])
     archives = {
@@ -178,19 +185,16 @@ def main():
         "Player": bars([("SE_Player_Child_LeafTrack03", 0xa03bfd8d, 1), ("SE_Sys_HeartAlert", 0x5eed1e55, 1)]),
     }
     samples = [navi[i:i + 0x400] for i in range(0, len(navi), 0x400)] * 4
-    dictionary = zstandard.ZstdCompressionDict(b"".join(samples)[:0x4000], dict_type=zstandard.DICT_TYPE_RAWCONTENT)
-    packer = zstandard.ZstdCompressor(dict_data=dictionary, write_content_size=True)
-    plain = zstandard.ZstdCompressor(write_content_size=True)
+    dictionary = b"".join(samples)[:0x4000]   # (a raw-content dictionary: its bytes as they are, as the game's)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         romfs = tmp / "romfs_雪"
         (romfs / "Pack").mkdir(parents=True)
         (romfs / "Sound/Resource").mkdir(parents=True)
-        (romfs / "Pack/ZsDic.pack.zs").write_bytes(plain.compress(sarc([("pack.zsdic", b"other"), ("zs.zsdic", dictionary.as_bytes())])))
+        (romfs / "Pack/ZsDic.pack.zs").write_bytes(zstd_frame(sarc([("pack.zsdic", b"other"), ("zs.zsdic", dictionary)])))
         for name, content in archives.items():
-            # (one archive as a plain frame: read without the dictionary too)
-            (romfs / "Sound/Resource" / (name + ".bars.zs")).write_bytes((plain if name == "Ocarina" else packer).compress(content))
-        (romfs / "Sound/Resource/Item_Broken.bars.zs").write_bytes(plain.compress(b"not an archive at all"))
+            (romfs / "Sound/Resource" / (name + ".bars.zs")).write_bytes(zstd_frame(content))
+        (romfs / "Sound/Resource/Item_Broken.bars.zs").write_bytes(zstd_frame(b"not an archive at all"))
         (romfs / "Sound/Resource/Item_Notes.txt").write_bytes(b"x")
         empty = tmp / "empty"
         empty.mkdir()

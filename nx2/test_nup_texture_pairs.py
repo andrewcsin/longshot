@@ -325,6 +325,16 @@ class BuilderRepairs(unittest.TestCase):
                 self.assertEqual(Path(out, ".longshot_romfs_checked").read_text(), "resolved-pairs-v1\n" + stamp)
                 with mock.patch.object(nup, "repair_texture_pairs", side_effect=AssertionError("checked again")):
                     make_game.stand_in_damaged_files(out, str(romfs))
+                # (the record holds it, the probe's find too, before anything was replaced: unsetting the switch then puts
+                # the default mode's similar file back, and the record stays)
+                self.assertEqual(Path(out, make_game.HEADS).read_text(), stamp + fixture.BAD_REL + "\n")
+                with default_mode():
+                    make_game.stand_in_damaged_files(out, str(romfs))
+                self.assertEqual(bad.read_bytes(), Path(romfs, fixture.GOOD_REL).read_bytes())
+                self.assertEqual(Path(out, make_game.HEADS).read_text(), stamp + fixture.BAD_REL + "\n")
+                self.assertIn(os.path.join("Tex", fixture.BAD + ".bntx.zs") + ": in its place " + fixture.GOOD + ".bntx.zs",
+                              Path(out, make_game.DAMAGED_NOTE).read_text())
+                self.assertEqual(Path(out, ".longshot_romfs_checked").read_text(), "resolved-v2\n" + stamp)
 
     def test_an_earlier_similar_file_of_another_texture_stops_the_build(self):
         for ending in (b"\n", b"\r\n"):

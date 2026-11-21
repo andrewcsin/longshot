@@ -30,6 +30,7 @@ spec.loader.exec_module(make_game)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nx2"))
 import kit  # noqa: E402,F401
 import a64_lift  # noqa: E402
+os.environ.pop("LONGSHOT_STAND_INS", None)   # (the default mode's checks: a switch exported where they run is not theirs)
 
 
 class Prepared(Exception):
@@ -405,7 +406,7 @@ class NupCacheTests(NupCacheHarness):
         with self.assertRaises(Prepared):
             self.run_to_lift(self.old_nup)
         self.assertEqual(broken.read_bytes(), donor.read_bytes())
-        self.assertFalse(heads.exists())
+        self.assertEqual(heads.read_bytes(), original_heads)   # (kept after the check: the unpack's damage record)
         self.assertEqual((self.out / ".longshot_romfs_checked").read_text(), "resolved-v2\n" + self.marker.read_text())
         self.assertEqual(self.old_nup.read_bytes(), original_nup)
         self.assertEqual((self.out / "user/save/sentinel.txt").read_bytes(), b"authored save sentinel")
@@ -488,6 +489,19 @@ class NupCacheTests(NupCacheHarness):
         self.assertIn("The package did not contain a romfs folder.", self.output)
         self.assertEqual(self.cache(), before)
         self.assertFalse((self.out / ".game").exists())
+
+    def test_a_failed_new_unpack_keeps_the_old_romfs_check_and_note(self):
+        """The old romfs stays when the new package can't be read: so do its check mark and its damage note, the only
+        record of the stand-ins it may still hold"""
+        (self.out / ".longshot_romfs_checked").write_text("resolved-v2\n" + self.marker.read_text())
+        (self.out / make_game.DAMAGED_NOTE).write_text(
+            "Your game dump is incomplete: 1 game file in it is damaged\n  Tex/old_Alb.bntx.zs: in its place other_Alb.bntx.zs\n")
+        for kind, failure in (("failed extraction", dict(failure="nup.py stopped (exit status 1): authored failure")),
+                              ("unsupported build", dict(supported=False)), ("no romfs", dict(include_romfs=False))):
+            before = self.cache()
+            with self.subTest(kind), self.assertRaises(SystemExit):
+                self.run_to_lift(self.new_nup, **failure)
+            self.assertEqual(self.cache(), before)
 
     def game_files(self, romfs, heapdef=HEAPDEF):
         """What a chosen romfs folder needs (check_romfs_folder), as authored stand-ins"""

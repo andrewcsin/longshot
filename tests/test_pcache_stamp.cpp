@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
     const auto base_of = [&](uint64_t st) { return read_base(dir, st, st); };
     const auto built = [&](uint64_t st) {
         FILE* f = fopen((dir + kBuiltFile).c_str(), "wb");
-        const uint64_t rec[3] = {st, 1, 1};
+        const uint64_t rec[4] = {st, 1, 1, kBuiltWhole};
         fwrite(rec, sizeof rec, 1, f);
         fclose(f);
     };
@@ -84,6 +84,30 @@ int main(int argc, char** argv) {
     d = check(dir, 0xaaaa);
     CHECK(!d.carried && d.files == 2 && d.bytes == 9451 && !there(dir + "longshot_vk_pipelines.bin") && !there(dir + kBaseFile));
     CHECK(read(dir, &s) && s == 0xaaaa && base_of(0xaaaa).bytes == 0);
+
+    // a record that does not say its pipelines reached the file (a start that gave up on building them after two crashed in it,
+    // or a build from before the word): no size to take as the base, so what is built later is not taken for dead weight
+    put(dir + "longshot_vk_pipelines.bin", 1000);
+    write(dir, 0xb800);
+    {
+        FILE* f = fopen((dir + kBuiltFile).c_str(), "wb");
+        const uint64_t rec[3] = {0xb800, 1, 1};
+        fwrite(rec, sizeof rec, 1, f);
+        fclose(f);
+    }
+    CHECK(!finished_for(dir, 0xb800));
+    {
+        FILE* f = fopen((dir + kBuiltFile).c_str(), "wb");
+        const uint64_t rec[4] = {0xb800, 1, 1, 0};   // (a fourth word, not the one that says so)
+        fwrite(rec, sizeof rec, 1, f);
+        fclose(f);
+    }
+    CHECK(!finished_for(dir, 0xb800));
+    d = check(dir, 0xb801);
+    CHECK(d.carried && d.base == 0 && base_of(0xb801).bytes == 0 && base_of(0xb801).carries == 1);
+    built(0xb801);
+    CHECK(finished_for(dir, 0xb801) && !finished_for(dir, 0xb802));
+    std::filesystem::remove(dir + kBaseFile);
 
     // never finished: carried kUnfinishedCarries times, then dropped, as nothing else bounds it
     std::filesystem::remove(dir + kBuiltFile);

@@ -43,6 +43,7 @@ HARNESS = r"""
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "pcache_stamp.h"
@@ -117,6 +118,16 @@ int main(int argc, char** argv) {
         pcache_drop_stale();
         return pipe_notes_read().size() == 3 ? 0 : 1;
     }
+    if (role == "noted-again") {   // (play noted a key whose old note was passed over: the later note is the one read)
+        pcache_drop_stale();
+        PipeNote again;
+        again.key = 0x102, again.rest[0] = 7;
+        FILE* f = std::fopen(pipe_notes_path().c_str(), "ab");
+        std::fwrite(&again, sizeof again, 1, f);
+        std::fclose(f);
+        const auto notes = pipe_notes_read();
+        return notes.size() == 3 && notes[1]->key == 0x102 && notes[1]->rest[0] == 7 ? 0 : 1;
+    }
 #endif
     // (the next build's start: the pipeline cache's files judged, then the notes opened for play's new pipelines)
     const bool dropped = pcache_drop_stale();
@@ -172,6 +183,8 @@ KEY_CHECK = r"""
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <unordered_set>
 typedef int VkPrimitiveTopology;
 struct Program {};
 struct NvnState {};
@@ -185,6 +198,11 @@ static uint64_t g_key;
 static Targets note_targets(const PipeNote&) { return {}; }
 static uint64_t pipeline_key(const Program&, const NvnState&, const Targets&, VkPrimitiveTopology) { return g_key; }
 static std::atomic<size_t> notes_key_moved{0};
+static std::mutex note_mu;
+static std::unordered_set<uint64_t> noted, notes_key_left;
+static void logf(const char*) {}
+PASSED_FN
+NEW_FN
 CHECK_FN
 int main() {
     Program p;
@@ -193,6 +211,11 @@ int main() {
     if (!note_key_check(p, n) || notes_key_moved != 0) return 1;   // (the key this build makes: it holds)
     g_key = 8;
     if (note_key_check(p, n) || notes_key_moved != 1) return 2;    // (another key: passed over, and counted)
+    // (the key it held is free for the state that makes it now, once; a key a note that holds has stays taken)
+    noted = {7, 9};
+    if (note_new_locked(9)) return 3;
+    if (!note_new_locked(7) || note_new_locked(7)) return 4;
+    if (!note_new_locked(11) || note_new_locked(11)) return 5;
     return 0;
 }
 """
@@ -201,7 +224,9 @@ int main() {
 def check_note_key(cxx, tmp, draw_src):
     """the real note_key_check: a note whose state now makes another key is not built under the old one"""
     src, exe = Path(tmp) / "note_key.cpp", Path(tmp) / "note_key.exe"
-    src.write_text(KEY_CHECK.replace("CHECK_FN", block(draw_src, "bool note_key_check(const Program& p, const PipeNote& n)")), encoding="utf-8")
+    src.write_text(KEY_CHECK.replace("PASSED_FN", block(draw_src, "void note_key_passed(uint64_t key)"))
+                   .replace("NEW_FN", block(draw_src, "bool note_new_locked(uint64_t key)"))
+                   .replace("CHECK_FN", block(draw_src, "bool note_key_check(const Program& p, const PipeNote& n)")), encoding="utf-8")
     subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
     return subprocess.run([str(exe)]).returncode == 0
 
@@ -236,6 +261,8 @@ def main():
     draw = notes + "\n".join(block(draw_src, marker) for marker in ("bool pcache_drop_stale()",
                                                                     "void notes_open_locked(const std::vector<std::unique_ptr<PipeNote>>* known)"))
     failed = ["judged by program_cache_stamp() alone: " + r for r in check_readers(draw_src)]
+    if "if (!note_file || !note_new_locked(key)) return false;" not in block(draw_src, "bool pipeline_note(uint64_t key"):
+        failed.append("pipeline_note does not let play note a key only a passed-over note holds")
     for r in failed:
         print("FAIL " + r)
     with tempfile.TemporaryDirectory(prefix="pipelines-format-") as tmp:
@@ -261,6 +288,7 @@ def main():
              "write-legacy", new, [(new, "keep"), (other, "keep")], None),
             ("notes stamped as before, only read by their translator (no notes opened for play), then another: kept by both",
              "write-legacy", new, [(new, "read-only"), (other, "keep")], None),
+            ("a key noted again after its old note was passed over: the later note is read", "write", new, [(new, "noted-again")], None),
             ("notes stamped as before by another translator: dropped once (their stamp is not this one's), the pipeline cache carried",
              "write-legacy", new, [(other, "keep-pcache")], None),
         ]

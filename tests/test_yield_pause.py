@@ -1,15 +1,25 @@
 """nn::os::YieldThread and HOS_YIELD_PAUSE (host/hos_thread.c): the HLE, os_yield and yield_pause as they are, cut out of
-the source and compiled with stand-ins that count the calls. Checked:
+the source and compiled with stand-ins that record the calls in order. The virtual-core yield (hos_vcore_yield) answers
+as the scheduler does: 1 when the thread held its core throughout, 0 when it gave the core up (to a waiter, or for a
+mask change) and took one again, the same core or another, or ran without one. Checked:
 
-- unset: a yield hands the virtual core on (hos_vcore_yield) and returns, no OS yield and no pause hint, as on main;
-- HOS_YIELD_PAUSE=1: a yield that keeps its core runs one pause hint; one that no longer holds a core (the yield gave it
-  away), a thread with no guest thread, or virtual cores off runs none;
-- HOS_OS_YIELD=1: the OS yield, never the hint, with or without HOS_YIELD_PAUSE.
+- every yield makes its virtual-core decision first, and only then the OS yield or the pause hint;
+- HOS_YIELD_PAUSE off (unset, 0, off): no hint, as on main;
+- HOS_YIELD_PAUSE on (1, true): one hint after a yield that kept its core all along; none after one that gave the core up
+  and took the same core again, or moved to another, or took none, none for a thread with no guest thread or with the
+  virtual cores off;
+- HOS_OS_YIELD on (1): the OS yield, never the hint; off (unset or 0) with the pause on: the hint;
+- the switch is read once: set the other way after the first yield, nothing changes.
 
-python -I -B tests/test_yield_pause.py [--cc clang]
+Each case is a process of its own with its environment set explicitly ("0" is set to 0, unset is unset). Whether the real
+scheduler answers 1 only when the core was held throughout (the same core taken again included) is
+tests/test_vcore_escape.py's.
+
+python -I -B tests/test_yield_pause.py [--cc clang]   (default: $CC, else clang, gcc or cc, whichever is found first)
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,8 +27,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
 from srccut import block  # noqa: E402
-
-RUN_ALL_ARGS = ["--cc", "clang"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,43 +38,77 @@ typedef struct { int vc_held; } HosThread;
 typedef struct { unsigned long long x[31]; } Ctx;
 #define HLE(name) static void name(Ctx *c)
 static HosThread *cur;
-static int vcores_on = 1, yields, os_yields, hints, give_away;
+static int vcores_on = 1;
+/* the scheduler's answer to this yield: 0 the core kept throughout (nobody to give it to), 1 given up and the same core
+   taken again, 2 given up and another core taken, 3 given up and none taken (it ran without one) */
+static int outcome;
+static char calls[16];   /* (in order: v the virtual-core yield begins, V it has decided, S the OS yield, P the hint) */
+static void call(char what) {
+    const size_t n = strlen(calls);
+    if (n + 1 < sizeof calls) calls[n] = what, calls[n + 1] = 0;
+}
 static int hos_vcores_on(void) { return vcores_on; }
-static void hos_vcore_yield(void) { yields++; if (give_away && cur) cur->vc_held = 0; }
+static int hos_vcore_yield(void) {
+    call('v');
+    int kept = 0;
+    if (vcores_on && cur && cur->vc_held) {
+        static const int held_after[4] = {1, 1, 2, 0};   /* (the thread starts on core 0: vc_held 1) */
+        cur->vc_held = held_after[outcome];
+        kept = outcome == 0;
+    }
+    call('V');
+    return kept;
+}
 static int hos_ab_value(const char *name, int v) { (void)name; return v; }
-static void SwitchToThread(void) { os_yields++; }
-static void YieldProcessor(void) { hints++; }
+static void SwitchToThread(void) { call('S'); }
+static void YieldProcessor(void) { call('P'); }
 @CUT@
 static int bad;
-static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
-int main(int argc, char **argv) {
-    const int pause = atoi(argv[1]), os = atoi(argv[2]);
-    HosThread t = {1};
+static void yield(HosThread *t, int how, int want_hint, int os, const char *what) {
     Ctx c = {{0}};
-    cur = &t;
+    if (t) t->vc_held = 1;
+    cur = t, outcome = how, calls[0] = 0;
     _ZN2nn2os11YieldThreadEv(&c);
-    check(yields == 1, "a yield hands the virtual core on");
-    check(os_yields == (os ? 1 : 0), "the OS yield only with HOS_OS_YIELD=1");
-    check(hints == (pause && !os ? 1 : 0), "one pause hint with HOS_YIELD_PAUSE=1 while the core is kept, never beside the OS yield");
-    give_away = 1, t.vc_held = 1;
-    _ZN2nn2os11YieldThreadEv(&c);
-    check(hints == (pause && !os ? 1 : 0), "no hint when the yield gave the core away");
-    give_away = 0, t.vc_held = 1, cur = NULL;
-    _ZN2nn2os11YieldThreadEv(&c);
-    check(hints == (pause && !os ? 1 : 0), "no hint for a thread with no guest thread");
-    cur = &t, vcores_on = 0;
-    _ZN2nn2os11YieldThreadEv(&c);
-    check(hints == (pause && !os ? 1 : 0), "no hint with the virtual cores off");
-    if (!bad) printf("ok HOS_YIELD_PAUSE=%d HOS_OS_YIELD=%d\n", pause, os);
+    char want[8];
+    snprintf(want, sizeof want, "vV%s%s", os ? "S" : "", want_hint ? "P" : "");
+    if (strcmp(calls, want)) {
+        printf("FAIL: %s: the calls were %s, not %s (v/V: the virtual-core yield begins/decides, S: the OS yield, P: the "
+               "hint)\n", what, calls, want);
+        bad = 1;
+    }
+}
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    const int pause = atoi(argv[1]), os = atoi(argv[2]);   /* (what the environment asks: env_on's rule, from the runner) */
+    HosThread t = {1};
+    const int hint = pause && !os;
+    yield(&t, 0, hint, os, "a yield that kept its core all along");
+    putenv(pause ? "HOS_YIELD_PAUSE=0" : "HOS_YIELD_PAUSE=1");   /* (read once: changes nothing now) */
+    yield(&t, 0, hint, os, "the same after HOS_YIELD_PAUSE is set the other way (read once)");
+    yield(&t, 1, 0, os, "a yield that gave its core up and took the same core again");
+    yield(&t, 2, 0, os, "a yield that gave its core up and moved to another core");
+    yield(&t, 3, 0, os, "a yield that gave its core up and took none");
+    yield(NULL, 0, 0, os, "a thread with no guest thread");
+    vcores_on = 0;
+    yield(&t, 0, 0, os, "the virtual cores off");
+    if (!bad) printf("ok %s\n", argv[3]);
     return bad;
 }
 '''
 
+# (HOS_YIELD_PAUSE, HOS_OS_YIELD: None is unset) and whether env_on's rule reads each as on
+CASES = [(None, None), ("0", None), ("1", None), ("off", None), ("true", None),
+         (None, "0"), ("0", "0"), ("1", "0"),
+         (None, "1"), ("0", "1"), ("1", "1")]
+ON = {None: 0, "0": 0, "off": 0, "1": 1, "true": 1}
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or shutil.which("cc"))
     a = p.parse_args()
+    if not a.cc:
+        raise SystemExit("no C compiler: give --cc or CC, or put clang, gcc or cc on the PATH")
     src = (ROOT / "host" / "hos_thread.c").read_text(encoding="utf-8")
     cut = "\n".join(block(src, m) for m in ("static int os_yield(void) {", "static int yield_pause(void) {",
                                             "HLE(_ZN2nn2os11YieldThreadEv) {"))
@@ -76,13 +118,15 @@ def main():
         c.write_text(FIXTURE.replace("@CUT@", cut), encoding="utf-8")
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wno-unused-function", "-Wno-unused-parameter",
                         "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
-        for pause, os_ in ((0, 0), (1, 0), (0, 1), (1, 1)):
-            env = {k: v for k, v in os.environ.items() if k not in ("HOS_YIELD_PAUSE", "HOS_OS_YIELD")}
-            if pause:
-                env["HOS_YIELD_PAUSE"] = "1"
-            if os_:
-                env["HOS_OS_YIELD"] = "1"
-            r = subprocess.run([str(exe), str(pause), str(os_)], env=env, capture_output=True, text=True)
+        for pause, os_ in CASES:
+            env = {k: v for k, v in os.environ.items() if k not in ("HOS_YIELD_PAUSE", "HOS_OS_YIELD", "HOS_AB")}
+            if pause is not None:
+                env["HOS_YIELD_PAUSE"] = pause
+            if os_ is not None:
+                env["HOS_OS_YIELD"] = os_
+            label = "HOS_YIELD_PAUSE=%s HOS_OS_YIELD=%s" % ("unset" if pause is None else repr(pause),
+                                                           "unset" if os_ is None else repr(os_))
+            r = subprocess.run([str(exe), str(ON[pause]), str(ON[os_]), label], env=env, capture_output=True, text=True)
             print(r.stdout.strip())
             bad |= r.returncode != 0
     print("FAIL" if bad else "PASS: YieldThread with and without HOS_YIELD_PAUSE and HOS_OS_YIELD")

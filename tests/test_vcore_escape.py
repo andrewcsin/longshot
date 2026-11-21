@@ -60,7 +60,7 @@ static int64_t hos_now_ns(void) { return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-static int escapes_logged, hos_fps_timing;
+static int escapes_logged;
 static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
@@ -167,6 +167,31 @@ static void starvation(int off) {
           "before the starved time the better waiter gets the core first and the waiter after it");
     on_sleep = NULL;
 }
+/* a guest yield's answer (hos_vcore_yield, which HOS_YIELD_PAUSE's hint goes by): 1 only when the thread held its core
+   all along. A yield that gave the core to a waiter answers 0 whatever it holds after it, the same core taken again too:
+   its core number before and after cannot tell that case */
+static HosThread yw, ya;
+static void waiter_blocks(void) { vc_release(&yw); }   /* (the waiter's turn: it runs, then blocks, during the yielder's wait) */
+static void yield_outcomes(void) {
+    reset(2);
+    thread(&ya, "yielder", 16, 3), thread(&yw, "waiter", 16, 1);
+    vc_take(&ya, 0);
+    cur = &ya;
+    check(hos_vcore_yield() == 1 && ya.vc_held == 1, "a yield with nobody to give the core to keeps it, and says so");
+
+    enqueue(&yw);   /* a waiter for core 0, core 1 free: the yielder gives core 0 up and takes core 1 */
+    check(hos_vcore_yield() == 0 && ya.vc_held == 2 && yw.vc_held == 1, "a yield that moved to another core says it gave its core up");
+
+    reset(2);
+    thread(&ya, "yielder", 16, 1), thread(&yw, "waiter", 16, 1);
+    vc_take(&ya, 0);
+    enqueue(&yw);   /* both pinned to core 0: the waiter has it, blocks, and the yielder takes core 0 again */
+    on_sleep = waiter_blocks;
+    cur = &ya;
+    check(hos_vcore_yield() == 0 && ya.vc_held == 1 && !yw.vc_held,
+          "a yield that gave its core up and took the same core again says it gave its core up");
+    on_sleep = NULL;
+}
 int main(int argc, char **argv) {
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
@@ -238,6 +263,7 @@ int main(int argc, char **argv) {
     cur = &u;
     check(hos_vcore_away() == 0, "a thread that never escaped and holds no core takes none after a block");
     starvation(0);
+    yield_outcomes();
     if (!bad) puts("ok");
     return bad;
 }
@@ -246,7 +272,7 @@ int main(int argc, char **argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")

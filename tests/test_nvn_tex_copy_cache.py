@@ -22,6 +22,8 @@ own with the variable set (or removed) in the child's environment:
   its object still takes no lock (on): each thread's cache is its own;
 - growth: the main thread looks an object up; another thread makes 33,000 more copies, so the table grows while full of
   copies; the main thread's next lookup gives the copy it had, without the lock (on) or through the grown table (off);
+- counts: a new thread's 2,048 lookups of one unchanged object add 2,048 lookups to the recordings' log line's count, and
+  2,047 answered by its kept copy (on) or none (off);
 - race: eight threads read the switch for the first time together, the variable reader answering each differently: every
   thread gets one answer (a separate build of tex_copy_cache_on with its reader replaced).
 
@@ -115,6 +117,7 @@ static _Thread_local long locks;
 static void fx_acquire(fx_lock *l) { while (__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE)) fx_yield(); locks++; }
 static void fx_release(fx_lock *l) { __atomic_store_n(&l->v, 0, __ATOMIC_RELEASE); }
 static size_t npins;
+static int64_t tex_looked, tex_kept;
 @KERNEL@
 @CODE@
 
@@ -174,6 +177,10 @@ static void other(int k) {   /* (another recording thread: its first look takes 
     look_locks(A_THREAD, !on, thread_pin, "another thread's second look");
     for (int i = 0; i < NOBJ; i++)
         if (i != A_THREAD) check(i, look(i));
+}
+static void counter(int k) {   /* (a new thread's 2,048 lookups of one unchanged object) */
+    (void)k;
+    for (int n = 0; n < 2048; n++) check(A_GROW, look(A_GROW));
 }
 #define NGROW 33000
 static void grower(int k) {   /* (another thread makes NGROW copies of new contents at one address) */
@@ -251,6 +258,13 @@ int main(int argc, char **argv) {
     if (pin_slots <= slots) { printf("FAIL: the table did not grow (%zu slots)\n", pin_slots); return 41; }
     look_locks(A_GROW, !on, pg, "after the table grew");
     if ((size_t)seen + NGROW != npins) { printf("FAIL: %zu copies made for %d contents\n", npins, seen + NGROW); return 36; }
+    const int64_t looked0 = tex_looked, kept0 = tex_kept;
+    fx_run_n(counter, 1);
+    if (tex_looked - looked0 != 2048 || tex_kept - kept0 != (on ? 2047 : 0)) {
+        printf("FAIL: %lld lookups and %lld answered by the kept copy counted, 2048 and %d expected\n",
+               (long long)(tex_looked - looked0), (long long)(tex_kept - kept0), on ? 2047 : 0);
+        return 42;
+    }
     printf("%s: %ld lookups, %ld repeated looks took the lock %ld times, %zu copies for %d contents, the table %zu slots; "
            "serial, threads, growth\n", on ? "on" : "off", calls, quiet, quiet_locks, npins, seen + NGROW, pin_slots);
     return 0;

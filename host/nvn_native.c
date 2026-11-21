@@ -1486,6 +1486,9 @@ typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; in
 static rec_node **rec_buckets;
 static size_t ncopies;
 static size_t npins;   /* (tex_copy: the texture copies, logged with the recordings) */
+/* (longshot) tex_copy's lookups and the ones a thread's kept copy answered (HOS_NVN_TEX_COPY_CACHE), for the recordings' log
+   line: each recording thread counts its own and adds them here every 1024 lookups, so no shared count is touched per lookup */
+static int64_t tex_looked, tex_kept;
 static unsigned rec_shift = 16;   /* (set when the buckets are made) */
 static unsigned rec_bucket(uint64_t ctl) { return (unsigned)(((ctl >> rec_shift) * 0x9E3779B97F4A7C15ull) >> 48) & (REC_BUCKETS - 1); }
 static SRWLOCK copy_lock = SRWLOCK_INIT;
@@ -1779,10 +1782,11 @@ NV(nvnCommandBufferEndRecording) {
         if (swept)
             hos_log_at(HOS_LOG_DEBUG, "nvn: %zu copies of recordings whose control memory was reused let go (%zu live)", swept, live_copies);
         if (report)
-            hos_log("nvn: %llu recordings made, %zu live copies (%.1f MB), %zu texture copies; %lld command buffers' segments "
-                    "(%.1f MB)", (unsigned long long)recording, live_copies, __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0,
-                    __atomic_load_n(&npins, __ATOMIC_RELAXED), (long long)__atomic_load_n(&seg_count, __ATOMIC_RELAXED),
-                    __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0);
+            hos_log("nvn: %llu recordings made, %zu live copies (%.1f MB), %zu texture copies (%lld lookups, %lld answered by a "
+                    "thread's kept copy); %lld command buffers' segments (%.1f MB)", (unsigned long long)recording, live_copies,
+                    __atomic_load_n(&copy_bytes, __ATOMIC_RELAXED) / 1048576.0, __atomic_load_n(&npins, __ATOMIC_RELAXED),
+                    (long long)__atomic_load_n(&tex_looked, __ATOMIC_RELAXED), (long long)__atomic_load_n(&tex_kept, __ATOMIC_RELAXED),
+                    (long long)__atomic_load_n(&seg_count, __ATOMIC_RELAXED), __atomic_load_n(&seg_bytes, __ATOMIC_RELAXED) / 1048576.0);
         if (away) hos_vcore_back();
     }
     if (watch_draw_cmd && watch_draw_cmd == (void *)o && nwatch_handles < 16) {
@@ -2264,19 +2268,18 @@ NV(nvnCommandBufferSetShaderScratchMemory) {}
 static nvn_tex **pins;
 static size_t pin_slots;
 static SRWLOCK pin_lock = SRWLOCK_INIT;
-static uint64_t pin_hash(const nvn_tex *o) {   /* (FNV-1a over the object, its serial as 0) */
-    nvn_tex k = *o;
-    k.serial = 0;
-    const uint8_t *p = (const uint8_t *)&k;
+/* (longshot) A copy is told apart by the object's bytes before its serial (its last member), as they are: the table's hash
+   and comparison and tex_copy's kept copies read the same bytes, and a copy is made byte for byte, so they agree (a struct
+   copy of the object, as these were, need not keep its padding) */
+_Static_assert(offsetof(nvn_tex, serial) + sizeof(uint64_t) == sizeof(nvn_tex), "nvn_tex: the serial is the last member");
+#define TEX_KEY offsetof(nvn_tex, serial)
+static uint64_t pin_hash(const nvn_tex *o) {   /* (FNV-1a over the key) */
+    const uint8_t *p = (const uint8_t *)o;
     uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < sizeof k; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    for (size_t i = 0; i < TEX_KEY; i++) h = (h ^ p[i]) * 0x100000001b3ull;
     return h;
 }
-static int pin_same(const nvn_tex *a, const nvn_tex *b) {
-    nvn_tex x = *a, y = *b;
-    x.serial = y.serial = 0;
-    return !memcmp(&x, &y, sizeof x);
-}
+static int pin_same(const nvn_tex *a, const nvn_tex *b) { return !memcmp(a, b, TEX_KEY); }
 static void pins_grow(void) {
     const size_t n = pin_slots ? pin_slots * 2 : (1u << 16);
     nvn_tex **t = (nvn_tex **)hos_xcalloc(n, sizeof *t, "native NVN: texture copies table");
@@ -2289,10 +2292,8 @@ static void pins_grow(void) {
     free(pins);
     pins = t, pin_slots = n;
 }
-/* (longshot) The object's bytes before its serial are what a copy is told apart by (pin_same: the whole object with the
-   serial as 0, and the serial is its last member) */
-_Static_assert(offsetof(nvn_tex, serial) + sizeof(uint64_t) == sizeof(nvn_tex), "nvn_tex: the serial is the last member");
-/* (longshot) HOS_NVN_TEX_COPY_CACHE=0: every texture a recording refers to goes through the table, as before; read once */
+/* (longshot) Off unless HOS_NVN_TEX_COPY_CACHE is set on: every texture a recording refers to goes through the table, as
+   before. Not measured in the game */
 static int tex_copy_cache_on(void) {
     /* (read once, at the first texture a recording refers to. Threads recording at once can come first together: each
        reads the switch, and the first answer stored is the one every thread keeps; -1 until then) */
@@ -2300,29 +2301,39 @@ static int tex_copy_cache_on(void) {
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (on < 0) {
         int unread = -1;
-        on = env_on_or("HOS_NVN_TEX_COPY_CACHE", 1);
+        on = env_on("HOS_NVN_TEX_COPY_CACHE");
         if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
     }
     return on;
+}
+static void tex_counted(int kept) {   /* (this thread's counts, added to tex_looked and tex_kept every 1024 lookups) */
+    static _Thread_local uint32_t n, nkept;
+    nkept += (uint32_t)kept;
+    if (++n < 1024) return;
+    __atomic_fetch_add(&tex_looked, (int64_t)n, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tex_kept, (int64_t)nkept, __ATOMIC_RELAXED);
+    n = nkept = 0;
 }
 static void tex_copy(const nvn_tex **dst, uint64_t t) {
     if (!t) { *dst = NULL; return; }
     const nvn_tex *o = (const nvn_tex *)gw(t, sizeof(nvn_tex));
     if (!o->serial) die("recording refers to an uninitialized texture object %#llx", (unsigned long long)t);
     /* (longshot, HOS_NVN_TEX_COPY_CACHE) The copy this thread last got for the object at this address, when the object
-       still holds what that copy holds: the same copy the table below would find (it keeps one per content), without its
-       hash or its lock. Every SetRenderTargets and texture copy came through the table: FNV-1a a byte at a time over the
-       object and pin_lock taken exclusively, by every recording thread, for a texture bound the same way pass after
-       pass. A copy is never freed or moved (the table's slots are, the copies they point at are not), so the pointer
-       kept here stays good; a texture initialized again at the address (TOTK's transient targets: a new serial, the
-       same content) still compares equal, anything else goes to the table. Not measured yet */
+       still holds what that copy holds (pin_same): the same copy the table below would find (it keeps one per content),
+       without its hash or its lock. Every SetRenderTargets and texture copy came through the table: FNV-1a a byte at a
+       time over the object and pin_lock taken exclusively, by every recording thread, for a texture bound the same way
+       pass after pass. A copy is never freed or moved (the table's slots are, the copies they point at are not), so the
+       pointer kept here stays good; a texture initialized again at the address (TOTK's transient targets: a new serial,
+       the same content) still compares equal, anything else goes to the table. Not measured yet */
     static _Thread_local struct { uint64_t at; const nvn_tex *pin; } last[64];
     const int cache = tex_copy_cache_on();
     const unsigned k = (unsigned)((t >> 4) ^ (t >> 10)) & 63;
-    if (cache && last[k].at == t && !memcmp(last[k].pin, o, offsetof(nvn_tex, serial))) {
+    if (cache && last[k].at == t && pin_same(last[k].pin, o)) {
         *dst = last[k].pin;
+        tex_counted(1);
         return;
     }
+    tex_counted(0);
     const uint64_t h = pin_hash(o);
     AcquireSRWLockExclusive(&pin_lock);
     if (__atomic_load_n(&npins, __ATOMIC_RELAXED) * 2 >= pin_slots) pins_grow();
@@ -2330,7 +2341,7 @@ static void tex_copy(const nvn_tex **dst, uint64_t t) {
     while (pins[s] && !pin_same(pins[s], o)) s = (s + 1) & (pin_slots - 1);
     if (!pins[s]) {
         pins[s] = (nvn_tex *)malloc(sizeof(nvn_tex));
-        *pins[s] = *o;
+        memcpy(pins[s], o, sizeof(nvn_tex));   /* (byte for byte: pin_same) */
         __atomic_fetch_add(&npins, 1, __ATOMIC_RELAXED);
     }
     const nvn_tex *pin = pins[s];

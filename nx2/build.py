@@ -1894,6 +1894,7 @@ def main():
                      (["-I" + os.path.join(FFMPEG, "include")] if FFMPEG else []) +
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
+                     (MARK_BITMAP if os.path.basename(s) == "oot_crowd.c" else []) +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))

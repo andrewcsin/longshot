@@ -23,7 +23,7 @@ The gate the hook uses is the lift's own RECOMP_FPX_OPEN, cut from the vendored 
 Exactness against the game's own routine is proved offline (Unicorn), not here: nothing made from the game is in this
 repository.
 
-python -I -B tests/test_oot_crowd.py [--cc gcc]
+python -I -B tests/test_oot_crowd.py [--cc clang]
 """
 import argparse
 import os
@@ -74,7 +74,7 @@ def check_patches():
     fn3 = out[out.index("void f_820e3140(Ctx *__restrict A64_NOESC c) {"):]
     lines = fn3.split("\n")
     i = lines.index("L_820e33d4:; A64_POLL(c);")
-    assert lines[i + 1].startswith("    if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;"), lines[i + 1]
+    assert lines[i + 1].startswith("    if (c->x[26] == 0 && hos_crowd_820e3140(c)) { A64_POLL(c); goto L_820e35d4; }"), lines[i + 1]
     i = lines.index("L_820e35d4:;")
     assert lines[i + 1].startswith("    hos_crowd_820e3140_exit(c);"), lines[i + 1]
     assert out.count("hos_crowd_820e3140(c)") == 1 and out.count("extern int hos_crowd_820e3140(Ctx *A64_NOESC c);") == 1
@@ -126,6 +126,8 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return a < WINDOW && n <= WINDOW - a ? (void *)(window + a) : (void *)0;
 }
 void test_written(const void *p, size_t n);
+#define GP(a) hos_guest_range((a), 1)
+#define A64_MARK(a, n) test_written(GP(a), (n))
 static inline void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
     void *const p = hos_guest_range(a, n);
     memcpy(p, src, (size_t)n);
@@ -586,13 +588,16 @@ def gate():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
     a = p.parse_args()
     check_patches()
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cc = shutil.which(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return
+    version = subprocess.run([cc, "--version"], capture_output=True, text=True, check=True).stdout
+    if "clang" not in version.lower():
+        raise SystemExit("This strict-FP fixture requires Clang")
     probe = subprocess.run([cc, "-dM", "-E", "-x", "c", "-"], input="", capture_output=True, text=True).stdout
     if "__x86_64__" not in probe:
         print("SKIP: the kernels are x86-64 (SSE2) code")

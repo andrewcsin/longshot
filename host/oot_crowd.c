@@ -25,7 +25,7 @@
 
    What a kernel takes: the lift's own gate for native float (RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC
    already set), and the rules in crowd_kernels.c (no tiny value anywhere, no NaN or subnormal stored, the float
-   environment's flags read back). Every page the hook writes is marked (hos_guest_copy).
+   environment's flags read back). Stores use the lifted code's GPU-page marking policy.
 
    The log: an "oot: crowd" line at most every 10 s while calls come (per routine: calls, native, lifted and why; in check
    mode also calls compared, NZCV differences (the lift's) and MISMATCHES), and the first mismatch's detail. */
@@ -118,10 +118,18 @@ static void crowd_set_regs(Ctx *c, const CrowdOut *o) {
 }
 
 /* the stores, in the game's order (the accumulator before the loop; the penalty and score tables do not overlap) */
+static void crowd_copy(uint64_t at, const uint8_t *src, size_t n) {
+    memcpy(GP(at), src, n);
+#ifdef A64_MARK
+    /* The corresponding lifted stores are 16 bytes each, including across page boundaries. */
+    for (size_t i = 0; i < n; i += 16) A64_MARK(at + i, 16);
+#endif
+}
+
 static void crowd_store(const CrowdOut *o) {
-    if (o->acc_w) hos_guest_copy(o->acc_at, o->acc, 16);
-    if (o->pen_w) hos_guest_copy(o->pen_at, o->pen, 512);
-    if (o->table_w) hos_guest_copy(o->table_at, o->table, 512);
+    if (o->acc_w) crowd_copy(o->acc_at, o->acc, 16);
+    if (o->pen_w) crowd_copy(o->pen_at, o->pen, 512);
+    if (o->table_w) crowd_copy(o->table_at, o->table, 512);
 }
 
 static const char *crowd_differs(uint64_t at, const uint8_t *want, size_t n, size_t *off) {
@@ -134,21 +142,26 @@ static const char *crowd_differs(uint64_t at, const uint8_t *want, size_t n, siz
 }
 
 /* check mode: the lifted routine has run; its bytes and registers against the kernel's */
-static void crowd_compare(int k, const Ctx *want, const Ctx *got, const CrowdOut *o) {
+typedef struct CrowdRegs {
+    uint64_t x0, fpsr, v89[2][2];
+    uint8_t n, z, c, v;
+} CrowdRegs;
+
+static void crowd_compare(int k, const CrowdRegs *want, const Ctx *got, const CrowdOut *o) {
     crowd_local[k][S_CHECKED]++;
     const char *what = NULL;
     size_t off = 0;
     if (o->acc_w && crowd_differs(o->acc_at, o->acc, 16, &off)) what = "the accumulator";
     if (!what && o->pen_w && crowd_differs(o->pen_at, o->pen, 512, &off)) what = "the penalty table";
     if (!what && o->table_w && crowd_differs(o->table_at, o->table, 512, &off)) what = "the score table";
-    if (!what && want->x[0] != got->x[0]) what = "x0";
+    if (!what && want->x0 != got->x[0]) what = "x0";
     if (!what && want->fpsr != got->fpsr) what = "FPSR";
-    if (!what && memcmp(want->vreg[8], got->vreg[8], 32)) what = "v8 / v9";
+    if (!what && memcmp(want->v89, got->vreg[8], sizeof want->v89)) what = "v8 / v9";
     if (what) {
         crowd_local[k][S_MISMATCH]++;
         if (!__atomic_exchange_n(&crowd_first_logged, 1, __ATOMIC_RELAXED))
             hos_log("oot: crowd: MISMATCH (the first) %s (path %d): %s differs (byte %zu; x0 %" PRIu64 "/%" PRIu64
-                    ", FPSR %#" PRIx64 "/%#" PRIx64 ")", crowd_name[k], o->path, what, off, want->x[0], got->x[0],
+                    ", FPSR %#" PRIx64 "/%#" PRIx64 ")", crowd_name[k], o->path, what, off, want->x0, got->x[0],
                     (uint64_t)want->fpsr, (uint64_t)got->fpsr);
         return;
     }
@@ -169,8 +182,11 @@ static int crowd_answer(int k, CrowdKernel kernel, Ctx *c, A64Fn lifted) {
         return crowd_local[k][S_WHY0 + why]++, crowd_call_done(), 0;
     crowd_local[k][S_NATIVE]++;
     if (mode == CROWD_MODE_CHECK) {
-        Ctx want = *c;
-        crowd_set_regs(&want, &o);
+        CrowdRegs want = { .x0 = o.w0, .fpsr = c->fpsr | o.fpsr_or,
+                           .n = (uint8_t)(o.nzcv >> 3 & 1), .z = (uint8_t)(o.nzcv >> 2 & 1),
+                           .c = (uint8_t)(o.nzcv >> 1 & 1), .v = (uint8_t)(o.nzcv & 1) };
+        memcpy(want.v89, c->vreg[8], sizeof want.v89);
+        if (o.clear_v89) want.v89[0][1] = 0, want.v89[1][1] = 0;
         crowd_inside = 1;
         lifted(c);
         crowd_inside = 0;
@@ -206,8 +222,7 @@ static void crowd_loop_regs(Ctx *c, const CrowdLoop *o) {
     c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* (cmp x26, #0x20 with x26 == 32) */
 }
 
-/* "if (c->x[26] == 0 && hos_crowd_820e3140(c)) goto L_820e35d4;" at the loop's head L_820e33d4: 1 = the loop done,
-   the registers as it leaves them */
+/* At the loop's head L_820e33d4: 1 = the loop done, the registers as it leaves them. The caller polls before the exit. */
 int hos_crowd_820e3140(Ctx *c) {
     crowd_pending.armed = 0;
     const int mode = crowd_mode();

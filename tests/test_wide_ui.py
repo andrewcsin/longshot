@@ -293,15 +293,15 @@ int main(int argc, char **argv) {
         const uint64_t sc = pane_in(MENU, 46, "S_List_00", -1060, 1600, 1, 4), grp = pane_in(MENU, 47, "N_List_00", -1060, 0, 1, 0),
                        bg = pane_in(MENU, 48, "P_ListBg_00", -1060, 1600, 1, 1);
         float msc = 0, mbg = 0;
-        for (int pass = 0; pass < 2; pass++) {
-            fixture_wide_menus = pass ? 0 : HOS_WIDE_MENUS_EXTENDED;
+        for (int pass = 0; pass < 3; pass++) {
+            fixture_wide_menus = pass == 1 ? HOS_WIDE_MENUS_EXTENDED : 0;
             hos_wide_keep_mask = 0x15;   /* (the row's Centred choices' mask: the system overlay's bit 4 kept) */
             for (int i = 0; i < 4; i++) { hos_wide_ui_tick(); FRAME(); place(mroot, 0, 0); place(mleft, mroot, -1920); place(mback, mroot, 0);
                 place(oroot, 0, 0); place(oback, oroot, 1626);
                 place(lroot, 0, 0); place(lcover, lroot, 0); place(licon, lroot, 1778);
                 msc = place(sc, mroot, -1060) + 1060, place(grp, sc, -1060 + msc), mbg = place(bg, grp, -1060 + msc) + 1060;
                 place(proot, 0, 0); place(strip, proot, 0); place(page0, strip, 0); place(page1, strip, 4280); place(split, strip, 4280); }
-            if (!pass) {
+            if (pass == 1) {
                 hos_wide_ui_built(&c, LIST);
                 CHECK(near(getf(list + PANE_W), 3840 / hos_wide_squeeze));
                 hos_wide_ui_built(&c, LIST);   /* construction called twice must not compound the width */
@@ -321,7 +321,29 @@ int main(int argc, char **argv) {
                 hos_wide_ui_bg_draw(&c);
                 CHECK(draw_count == 2 && drawn_constants[0] == 100 && drawn_constants[1] == 110 && recomp_load64(&c, drawer + 0x48) == 120);
                 CHECK(getf(page0 + 0x4c) == 0 && near(getf(page1 + 0x4c), 4280 + 2 * extra));
-                CHECK(near(getf(oback + 0x4c), 1626 + extra) && !(hos_wide_keep_mask & 0x10u));   /* (squeezed with the menus, not kept) */
+                CHECK(near(getf(oback + 0x4c), 1626 + extra) && !(hos_wide_keep_mask & 0x10u));
+                /* Reopen at more drawer addresses than the split ring can retain. */
+                for (int reopen = 1; reopen <= 10; reopen++) {
+                    const uint64_t reopened = drawer + 0x80 * (uint64_t)reopen;
+                    pack_count = 0, draw_count = 0;
+                    putf(rec + REC_SIZE, 3840);
+                    putf(rec + REC_MTX + 12, 0);
+                    putf(rec + REC_UV[0], 0), putf(rec + REC_UV[0] + 8, 1);
+                    c.x[19] = reopened;
+                    hos_wide_ui_bg(&c);
+                    CHECK(pack_count == 3);
+                    put64(reopened + 0x48, 120), put64(reopened + 0x50, 121), put64(reopened + 0x58, 122);
+                    c.x[0] = reopened;
+                    hos_wide_ui_bg_draw(&c);
+                    CHECK(draw_count == 2 && drawn_constants[0] == 100 && drawn_constants[1] == 110);
+                    CHECK(recomp_load64(&c, reopened + 0x48) == 120);
+                }
+                /* The old address now belongs to a drawer with a different packed draw. */
+                put64(drawer + 0x48, 300);
+                c.x[0] = drawer;
+                draw_count = 0;
+                hos_wide_ui_bg_draw(&c);
+                CHECK(draw_count == 0);   /* (squeezed with the menus, not kept) */
                 CHECK(near(msc, -extra) && near(mbg, -extra));
                 CHECK(near(getf(licon + 0x4c), 1778 + extra) && near(drawn_width(lcover), 3840 / hos_wide_squeeze));
                 CHECK(near(getf(mleft + 0x4c), -1920 - extra));

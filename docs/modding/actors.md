@@ -27,7 +27,7 @@ frame and hides behind walls.
 |---|---|
 | `actor` | the actor's handle (below) |
 | `key` | a text naming this actor, the same in each of its snapshots and events and never another's: to keep things by actor |
-| `type` | the game's own name for it: `Player` for Link, `Enemy_Octorok`, `Npc_Mido`; empty when it could not be read |
+| `type` | the game's own name for its kind: the name of its life parameters, `Player` for Link, `Enemy_Octorok`, `Pot` for every pot (an actor with no life component: its actor file's name); empty when it could not be read. Not always the name `spawn` takes: see [Spawning](#spawning) |
 | `frame` | the game frame of the snapshot |
 | the fields below | what the game keeps of it, [each with its unit and how sure it is](#what-an-actor-reads) |
 
@@ -200,8 +200,9 @@ that from outside the game's events was not shown safe.
 `spawn({ type, position, rotation? })` makes an actor appear, under the permission `actors.spawn` ("Can make
 characters, enemies and things appear in your game, and take away the ones it made", high risk; apart from
 `actors.write`: a mod that only heals or moves actors cannot add them). It asks the game's own create for the actor's
-type (the game's name of its actor file, `Enemy_Octorok`; or the mod's own actor, `:id`) at the place, as the game's
-events ask for one. The game loads the actor over the next frames; once it is made it is taken into the map at that place,
+type (the game's name of its actor file, `Enemy_Octorok`, `Obj_Pot_A_01`; or the mod's own actor, `:id`) at the
+place, as the game's events ask for one. That name and `list()`'s `type` are different names where an actor's kind is
+not its file: a pot is spawned as `Obj_Pot_A_01` and listed as `Pot` (an enemy's are often the same, `Enemy_Octorok`). The game loads the actor over the next frames; once it is made it is taken into the map at that place,
 and the Promise settles with its **key** (`ActorInfo.key`: `list({ key })` gives the actor, and `spawned` tells it to a
 mod that holds `actors.read`):
 
@@ -263,7 +264,7 @@ as `mode` says:
 import { attach, attached, detach, list } from "longshot/actors";
 
 const [link] = list({ type: "Player", limit: 1 });
-const [pot] = list({ type: "Obj_Pot", limit: 1 });
+const [pot] = list({ type: "Pot", limit: 1 });   // (list()'s type: "Pot" for every pot; spawn takes "Obj_Pot_A_01")
 if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0, y: 0.15, z: 0 } })) {
   // ... later
   if (attached(pot.actor))

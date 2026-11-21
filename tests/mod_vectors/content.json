@@ -1489,13 +1489,13 @@
      "error": "a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\""
     },
     {
-     "error": "a tree's change 1 has \"op\" \"param\", \"input\", \"blackboard\" or \"link\""
+     "error": "a tree's patch[0] has \"op\" \"param\", \"input\", \"blackboard\", \"link\" or \"root\""
     },
     {
-     "error": "a tree's change 1 has \"to\": the node it leads to"
+     "error": "a tree's patch[0] has \"to\": the node it leads to"
     },
     {
-     "error": "a tree's change 1 has \"value\": a number, a bool, a string or [x, y, z]"
+     "error": "a tree's patch[0] has \"value\": a number, a bool, a string or [x, y, z]"
     }
    ],
    "outputs": {
@@ -1874,6 +1874,473 @@
         "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
         "placement": "0000000000000011",
         "actor": "Item_Arrow"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a tree with new nodes (sequence, selectors, a class), changes naming them, and refusals",
+   "mod": "local/tree-nodes",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Grow",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "Wrap",
+        "kind": "sequence",
+        "children": [
+         "Do",
+         {
+          "command": 0
+         }
+        ]
+       },
+       {
+        "id": "Do",
+        "class": "OneShotTestDo",
+        "params": {
+         "EveryFrame": true
+        },
+        "inputs": {
+         "Speed": 2.5,
+         "Offset": [
+          0,
+          1,
+          0
+         ]
+        }
+       },
+       {
+        "id": "Pick",
+        "kind": "selector.bool",
+        "children": {
+         "true": "Do",
+         "false": 3
+        }
+       },
+       {
+        "id": "Cases",
+        "kind": "selector.int",
+        "cases": [
+         {
+          "is": 2,
+          "child": "Pick"
+         }
+        ],
+        "default": {
+         "command": "Root"
+        }
+       },
+       {
+        "id": "Dice",
+        "kind": "selector.random",
+        "children": [
+         "Cases",
+         1
+        ],
+        "weights": [
+         1,
+         2.5
+        ]
+       }
+      ],
+      "patch": [
+       {
+        "op": "root",
+        "command": 0,
+        "to": "Wrap"
+       },
+       {
+        "op": "link",
+        "node": 0,
+        "link": 1,
+        "to": "Dice"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B1",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "class": "Y",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B2",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       },
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B3",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "selector.bool",
+        "children": {
+         "true": 1
+        }
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B4",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "selector.int",
+        "children": [
+         1
+        ],
+        "cases": [
+         {
+          "is": 1,
+          "child": 1
+         }
+        ],
+        "default": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B5",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ],
+        "weights": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B6",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         {
+          "command": 0,
+          "x": 1
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B7",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "class": "OneShotA",
+        "params": {
+         "P": [
+          1,
+          2
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B8",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "root",
+        "to": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B9",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "9X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B10",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": {
+       "id": "X"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M86a1d645_Grow.action.root"
+    },
+    {
+     "error": "a tree's add[0] has a \"kind\" (sequence, simultaneous, selector.bool, selector.int, selector.random) or a \"class\" (one of the game's), not both"
+    },
+    {
+     "error": "a tree's add[1]: the id X is there twice"
+    },
+    {
+     "error": "a tree's add[0]'s \"children\" is { true: <node>, false: <node> }"
+    },
+    {
+     "error": "a tree's add[0]: a selector.int's children are its \"cases\" and \"default\""
+    },
+    {
+     "error": "a tree's add[0]: \"weights\" are a selector.random's"
+    },
+    {
+     "error": "a tree's add[0]'s children are nodes: an index, a name or id, or {\"command\": n}"
+    },
+    {
+     "error": "a tree's add[0]'s parameter P is a number, a bool, a string or [x, y, z]"
+    },
+    {
+     "error": "a tree's patch[0] has \"command\": the command's index, or its name"
+    },
+    {
+     "error": "a tree's add[0] has \"id\": a letter, then letters and digits, at most 24"
+    },
+    {
+     "error": "a tree's \"add\" is a list of at most 256 new nodes"
+    }
+   ],
+   "outputs": {
+    "trees/M86a1d645_Grow.action.root.json": {
+     "tree": 1,
+     "name": "M86a1d645_Grow.action.root",
+     "from": "AI/Enemy_Test.action.root.ainb",
+     "add": [
+      {
+       "id": "Wrap",
+       "kind": "sequence",
+       "children": [
+        "Do",
+        {
+         "command": 0
+        }
+       ]
+      },
+      {
+       "id": "Do",
+       "class": "OneShotTestDo",
+       "params": {
+        "EveryFrame": true
+       },
+       "inputs": {
+        "Speed": 2.5,
+        "Offset": [
+         0,
+         1,
+         0
+        ]
+       }
+      },
+      {
+       "id": "Pick",
+       "kind": "selector.bool",
+       "children": {
+        "true": "Do",
+        "false": 3
+       }
+      },
+      {
+       "id": "Cases",
+       "kind": "selector.int",
+       "cases": [
+        {
+         "is": 2,
+         "child": "Pick"
+        }
+       ],
+       "default": {
+        "command": "Root"
+       }
+      },
+      {
+       "id": "Dice",
+       "kind": "selector.random",
+       "children": [
+        "Cases",
+        1
+       ],
+       "weights": [
+        1,
+        2.5
+       ]
+      }
+     ],
+     "patch": [
+      {
+       "op": "root",
+       "command": 0,
+       "to": "Wrap"
+      },
+      {
+       "op": "link",
+       "node": 0,
+       "link": 1,
+       "to": "Dice"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/tree-nodes",
+     "decls": [
+      {
+       "kind": "tree",
+       "def": {
+        "id": "Grow",
+        "from": "AI/Enemy_Test.action.root.ainb",
+        "add": [
+         {
+          "id": "Wrap",
+          "kind": "sequence",
+          "children": [
+           "Do",
+           {
+            "command": 0
+           }
+          ]
+         },
+         {
+          "id": "Do",
+          "class": "OneShotTestDo",
+          "params": {
+           "EveryFrame": true
+          },
+          "inputs": {
+           "Speed": 2.5,
+           "Offset": [
+            0,
+            1,
+            0
+           ]
+          }
+         },
+         {
+          "id": "Pick",
+          "kind": "selector.bool",
+          "children": {
+           "true": "Do",
+           "false": 3
+          }
+         },
+         {
+          "id": "Cases",
+          "kind": "selector.int",
+          "cases": [
+           {
+            "is": 2,
+            "child": "Pick"
+           }
+          ],
+          "default": {
+           "command": "Root"
+          }
+         },
+         {
+          "id": "Dice",
+          "kind": "selector.random",
+          "children": [
+           "Cases",
+           1
+          ],
+          "weights": [
+           1,
+           2.5
+          ]
+         }
+        ],
+        "patch": [
+         {
+          "op": "root",
+          "command": 0,
+          "to": "Wrap"
+         },
+         {
+          "op": "link",
+          "node": 0,
+          "link": 1,
+          "to": "Dice"
+         }
+        ]
        }
       }
      ]

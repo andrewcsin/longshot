@@ -16,8 +16,9 @@ the keep_* functions lift.py asks before the functions are written change these 
   - keep_entered_below(): a function whose code starts below its entry joins no_local: nx2/lift_fixes.py jumps to
     the entry from the function's head, over the place where the locals are loaded.
   - keep_not_ran(): only the functions nx2/ran_funcs.txt names (play was seen to run them) may have locals; the rest
-    join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may; A64_LOCAL_FUNCS=hot:
-    nx2/hot_local_regs.py chooses instead, registers only: the flags stay in the context).
+    join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may). This branch asks
+    keep_not_hot() instead unless A64_LOCAL_FUNCS is ran: the same with the lift's hot list in place of the file,
+    registers only (the flags stay in the context unless A64_LOCAL_FLAGS=1).
   - keep_spliced(): a function with C spliced after one of its instructions (Lifter.after: widescreen, the field of
     view, the shadow cascades, DLSS jitter) joins no_local when it may access integer registers or flags. Explicitly
     marked vector-only hooks leave those locals intact.
@@ -46,17 +47,17 @@ def local_regs():
 
 
 def hot_only():
-    """A64_LOCAL_FUNCS=hot: the lift's hot list and nx2/hot_local_regs.py's checks choose the functions with locals,
-    not nx2/ran_funcs.txt"""
-    return os.environ.get("A64_LOCAL_FUNCS", "").strip().lower() == "hot"
+    """the lift's hot list chooses the functions with locals (keep_not_hot), not nx2/ran_funcs.txt: A64_LOCAL_FUNCS
+    unset or empty (this branch's default) or hot, in any case and with spaces around it; ran (or any other value but
+    all) is main's choice"""
+    return os.environ.get("A64_LOCAL_FUNCS", "").strip().lower() in ("", "hot")
 
 
 def local_flags():
     """the four flags as locals, unless A64_LOCAL_FLAGS=0, or the kit's A64_PACKED_FLAGS experiment is set (any value,
     as the kit's pack_flags reads it): it folds a flag-setting instruction's four stores into a64_set_nzcv(c, ...),
     which writes the context where localize_regs does not see it, so a later B.EQ would read a stale local Z.
-    With A64_LOCAL_FUNCS=hot, off when A64_LOCAL_FLAGS is unset (nx2/hot_local_regs.py: registers only, and it stops a
-    lift asked for flags as locals too)"""
+    With the hot list's choice (hot_only), off unless A64_LOCAL_FLAGS=1: registers only"""
     if os.environ.get("A64_PACKED_FLAGS"):
         return False
     return os.environ.get("A64_LOCAL_FLAGS", "0" if hot_only() else "1")[:1] != "0"
@@ -126,6 +127,23 @@ def keep_mentioned(lifter, addresses):
             found.update(x for x, (body, _) in lifter.funcs.items() if a in body)
     lifter.no_local |= found
     return len(found)
+
+
+HOT_NAME = re.compile(r"f_([0-9a-f]+)")   # (a hot list's line: a lifted function's name, Lifter.fname)
+
+
+def keep_not_hot(lifter):
+    """keep_not_ran with the lift's hot list (A64_HOT_FUNCS, as the kit's hot_functions reads it) in place of
+    nx2/ran_funcs.txt: the functions it does not name keep the context. Returns the line nx2/lift.py prints. An empty
+    list (A64_HOT_FUNCS unset or empty, LONGSHOT_HOT_LIST=0) keeps every function in the context; the line says so"""
+    hot = {int(m.group(1), 16) for m in map(HOT_NAME.fullmatch, a64_lift.hot_functions()) if m}
+    cold = keep_not_ran(lifter, hot)
+    if not hot:
+        return ("locals: the hot list is empty (A64_HOT_FUNCS unset or empty, or LONGSHOT_HOT_LIST=0): all %d "
+                "functions kept in the context (A64_LOCAL_FUNCS=hot; ran: nx2/ran_funcs.txt's)" % cold)
+    listed = {e for e in lifter.funcs if e in hot and e not in lifter.plt}
+    return ("locals: %d functions off the hot list kept in the context; %d of the hot list's %d functions may have "
+            "them (A64_LOCAL_FUNCS=hot)" % (cold, len(listed - lifter.no_local), len(listed)))
 
 
 PATCH_MARK = "(nx2/oot_patches.py"   # (what a patch's inserted line carries)

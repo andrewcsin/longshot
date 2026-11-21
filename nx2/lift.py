@@ -34,7 +34,6 @@ import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as 
 import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/guest_locals.py)
 import guest_locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/guest_locals.py
 import vecfp   # (longshot) SSE fast paths for the lane-by-lane float forms (A64_VECFP): wraps insn's translate
-import hot_local_regs   # (longshot) A64_LOCAL_FUNCS=hot: registers as locals in the hot list's plain functions only
 import fastfp   # (longshot) fast float regions (A64_FASTFP): its emit_function, under lift_fixes' and poll's wrappers
 import dead_flags   # (longshot) the kit's dead_flags, answered at once for a function that writes no flag
 import walk   # (longshot) the kit's walk, with one shared entry per plain op's word
@@ -67,8 +66,6 @@ lift_fixes.install()
 entry_hooks.install()   # (host/*.c's ENTRY_HOOK_SYM hooks at the entry of their SDK functions: add() below)
 suyu_rt_fixes.install()
 fpxkeep.install()   # (after fastvec's: it edits the kit's lane routes and wraps fpx_header around fastvec's)
-if local_regs.hot_only():   # (A64_LOCAL_FUNCS=hot: around all of those; the functions with locals chosen by configure below)
-    hot_local_regs.install()
 
 
 def module_of(img, pc):
@@ -210,9 +207,8 @@ def main():
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
         print("locals: %d functions that hold an address the patches name kept in the context" % (
             local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
-        if local_regs.hot_only():   # (locals only in the hot list's plain functions: nx2/hot_local_regs.py)
-            print("locals: %d hot functions may have registers as locals, the rest kept in the context (A64_LOCAL_FUNCS=hot)" % (
-                hot_local_regs.configure(L, native=a.standalone)))
+        if local_regs.hot_only():   # (the lift's hot list in place of nx2/ran_funcs.txt: A64_LOCAL_FUNCS unset or hot)
+            print(local_regs.keep_not_hot(L))
         else:
             cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
             print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
@@ -259,9 +255,6 @@ def main():
             print("locals: %d functions kept in the context for the patches; %d patched functions checked in the written C" % (
                 L.stats["locals_kept_for_patches"], local_regs.check_patched(gen)))
             took("locals check")
-            if local_regs.hot_only():
-                print("locals: %d hot functions written with registers as locals (A64_LOCAL_FUNCS=hot)" % (
-                    L.stats["hot_local_functions"]))
         print("\n".join(chunks.end_side(side, tables)), flush=True)
         took("runtime tables and standalone files (beside the edits)" if side else "runtime tables and standalone files")
         L.report()

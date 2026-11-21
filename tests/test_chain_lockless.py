@@ -1,15 +1,18 @@
-"""A scene draw learns that the frame's camera is taken without the temporal chain's lock (RX_VK_CHAIN_LOCKLESS,
-gpu/vk/vk_temporal.cpp).
+"""A scene draw learns that the frame's camera is taken without the temporal chain's lock (RX_VK_CHAIN_LOCKLESS=1,
+gpu/vk/vk_temporal.cpp; off by default).
 
-Every draw into a target of the scene's size asked the Upscaler's mode and took the chain's lock in temporal_note_scene_draw,
-to learn that this frame's camera, of a target at least as large, was taken already. By default that is read first from two
-atomics (State::cam_frame, cam_area) that cam_tell writes, under the lock, wherever the camera is taken or let go.
+Every draw into a target of the scene's size asks the Upscaler's mode and takes the chain's lock in temporal_note_scene_draw,
+to learn that this frame's camera, of a target at least as large, was taken already. With the switch on that is read first
+from two atomics (State::cam_frame, cam_area) that cam_tell writes, under the lock, where the camera is taken (the draw) or let
+go (cam_drop, the only place that lets it go).
 
-Cut from vk_temporal.cpp and compiled with a stand-in State: kNoCamera, chain_lockless, cam_tell, and the part of
-temporal_note_scene_draw before its lock. Over a sequence of frames, cameras taken, cameras let go and draws of every size,
-a draw returns before the mode and the lock exactly when the test under the lock would have returned (s.cam.valid, this
-frame, no larger), never otherwise; with RX_VK_CHAIN_LOCKLESS=0 every draw goes on to the mode and the lock, as before. And
-every place vk_temporal.cpp lets the camera go, or takes it, tells the atomics (cam_tell).
+Cut from vk_temporal.cpp and compiled with a stand-in State: kNoCamera, chain_lockless, cam_tell, cam_drop and the part of
+temporal_note_scene_draw before its lock. Over a sequence of frames, cameras taken, cameras let go (by the real cam_drop) and
+draws of every size, a draw returns before the mode and the lock exactly when the test under the lock would have returned
+(s.cam.valid, this frame, no larger), never otherwise; off (unset or 0) every draw goes on to the mode and the lock as before,
+the frame is not read before it and the atomics are never written. The source: no write to the camera but the draw that takes
+it (which tells the atomics at its end) and cam_drop. tests/test_psychov35_off.py runs Off's real stretch with a camera told to
+the atomics and checks it is let go there too. And the switch's reader, in fresh processes.
 
 python -I -B tests/test_chain_lockless.py [--cxx clang++]
 """
@@ -24,7 +27,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block, between   # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+# (no {cxx}: the runner looks for a compiler on PATH alone; compiler() below also takes the configured llvm-mingw)
+RUN_ALL_ARGS = []
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,7 +48,8 @@ struct State {
 State state;
 State& st() { return state; }
 uint64_t frame_now = 1;
-uint64_t texture_frame_no() { return frame_now; }
+int frame_reads = 0;
+uint64_t texture_frame_no() { return ++frame_reads, frame_now; }
 struct Texture { int format = 1; };
 int mode_asks = 0;   // (the Upscaler's mode, asked after the atomics: the draw went on to the lock)
 bool temporal_scene_format(int) { return ++mode_asks, true; }
@@ -63,10 +68,12 @@ bool under_lock(uint32_t w, uint32_t h) {
 /// The part of temporal_note_scene_draw before its lock: true when the draw went on to it
 bool reaches_lock(uint32_t w, uint32_t h) {
     const int before = mode_asks;
+    frame_reads = 0;
     Texture t;
     const Texture* color0 = &t;
     reached = false;
     note(color0, w, h);
+    if (!chain_lockless()) CHECK(frame_reads == 0);   // (off: the frame is read under the lock alone, as before)
     return reached && mode_asks > before;
 }
 } // namespace fx
@@ -80,7 +87,7 @@ int main() {
     for (int step = 0; step < 20000; step++) {
         switch (next(6)) {
         case 0: frame_now++; break;                                    // (a present: another frame)
-        case 1: s.cam.valid = false; cam_tell(s); break;               // (an upscale took this frame's camera)
+        case 1: cam_drop(s); break;                                    // (an upscale took this frame's camera)
         case 2: {                                                      // (a draw took the camera: the largest of the frame)
             s.cam.valid = true, s.cam.frame = frame_now, s.cam.width = 640 + 320 * next(4), s.cam.height = 360 + 180 * next(4);
             cam_tell(s);
@@ -95,19 +102,21 @@ int main() {
             (on ? locked : returned)++;
         }
         }
+        if (!lockless) CHECK(s.cam_frame.load() == kNoCamera && s.cam_area.load() == 0);   // (off: never written)
     }
     if (lockless) CHECK(returned > 0 && locked > 0);
-    std::printf("PASS: %d draws returned without the lock, %d went on to it\n", returned, locked);
+    std::printf("PASS: %s: %d draws returned without the lock, %d went on to it\n", lockless ? "on" : "off", returned, locked);
 }
 '''
 
 
 # (the switch: its reader cut from the source and run in fresh processes, each case twice, the variable set as the case says
-# (unset: taken out of the child's environment); then set to the other answer after the first read: read once, the first
-# answer stands, logged once)
+# (unset: taken out of the child's environment); then set to the other answer after the first read, the setter's result and
+# the value read back checked: read once, the first answer stands, logged once)
 SWITCH_FIXTURE = r"""#include "longshot_env.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 namespace t {
 int logs = 0;
 void logf(const char*, ...) { logs++; }
@@ -117,27 +126,33 @@ int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const bool first = t::@FN@();
 #ifdef _WIN32
-    _putenv_s("@NAME@", argv[1]);
+    if (_putenv_s("@NAME@", argv[1]) != 0) return 3;
 #else
-    setenv("@NAME@", argv[1], 1);
+    if (setenv("@NAME@", argv[1], 1) != 0) return 3;
 #endif
+    const char* now = std::getenv("@NAME@");
+    if (!now || std::strcmp(now, argv[1]) != 0) return 4;
     const bool again = t::@FN@();
     std::printf("%d %d %d\n", first, again, t::logs);
     return 0;
 }
 """
 
+SWITCH_CASES = ((None, None), ("0", 0), ("off", 0), ("false", 0), ("no", 0), ("", 0), ("  ", 0), ("1", 1), ("on", 1),
+                ("sometimes", 1))
+
 
 def check_switch(cxx, source, fn, name, default, logs_off, tmp):
-    """Unset gives default; 0, off and false give off; 1, on and a value no rule names give on; logged once (logs_off: also
-    when off)"""
+    """Unset gives default; 0, off, false, no, empty and spaces give off; 1, on and a value no rule names give on; logged once
+    (logs_off: also when off)"""
     c, exe = Path(tmp) / "switch.cpp", Path(tmp) / ("switch.exe" if os.name == "nt" else "switch")
     c.write_text(SWITCH_FIXTURE.replace("@READER@", block(source, "bool %s() {" % fn)).replace("@FN@", fn).replace("@NAME@", name),
                  encoding="utf-8")
     subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c),
                     "-o", str(exe)], check=True, timeout=120)
     clean = {k: v for k, v in os.environ.items() if k.upper() != name}
-    for value, want in ((None, default), ("0", 0), ("off", 0), ("false", 0), ("1", 1), ("on", 1), ("sometimes", 1)):
+    for value, want in SWITCH_CASES:
+        want = default if want is None else want
         env = clean if value is None else dict(clean, **{name: value})
         for _ in range(2):
             got = subprocess.run([str(exe), "0" if want else "1"], env=env, capture_output=True, text=True, check=True,
@@ -145,8 +160,8 @@ def check_switch(cxx, source, fn, name, default, logs_off, tmp):
             logged = 1 if want or logs_off else 0
             if got != [str(want), str(want), str(logged)]:
                 raise SystemExit("FAIL: %s %s: read %s, after a flip %s, logged %s; wanted %d, %d, %d"
-                                 % (name, "unset" if value is None else "=" + value, *got, want, want, logged))
-    print("ok: %s unset is %s; 0, off and false are off; 1, on and any other value on; read once"
+                                 % (name, "unset" if value is None else "=%r" % value, *got, want, want, logged))
+    print("ok: %s unset is %s; 0, off, false, no, empty and spaces are off; 1, on and any other value on; read once"
           % (name, "on" if default else "off"))
 
 
@@ -156,9 +171,11 @@ def compiler(given):
     for c in (given, os.environ.get("CXX")):
         if c:
             return shutil.which(c) or c
-    mingw = os.path.join(os.environ.get("LONGSHOT_MINGW", ""), "bin", "clang++.exe")
-    if os.environ.get("LONGSHOT_MINGW") and os.path.isfile(mingw):
-        return mingw
+    mingw = os.path.join(os.environ.get("LONGSHOT_MINGW", ""), "bin")
+    if os.environ.get("LONGSHOT_MINGW") and os.path.isfile(os.path.join(mingw, "clang++.exe")):
+        # (what it builds needs its runtime DLLs (libc++, libunwind): its bin folder on PATH for the programs run here)
+        os.environ["PATH"] = mingw + os.pathsep + os.environ.get("PATH", "")
+        return os.path.join(mingw, "clang++.exe")
     for name in ("clang++", "g++", "c++"):
         if shutil.which(name):
             return shutil.which(name)
@@ -175,19 +192,30 @@ def main():
     early = between(note, "    State& s = st();", "    std::lock_guard lk(s.mu);")
     if "chain_lockless()" not in early or early.index("chain_lockless()") > early.index("temporal_scene_format("):
         raise SystemExit("temporal_note_scene_draw: the atomics are not read before the Upscaler's mode")
-    if "now = texture_frame_no();" not in between(note, "std::lock_guard lk(s.mu);", "if (s.cam.valid && s.cam.frame == now"):
-        raise SystemExit("temporal_note_scene_draw: the frame is not read again under the lock")
+    if "const uint64_t now = texture_frame_no();" not in between(note, "std::lock_guard lk(s.mu);", "if (s.cam.valid && s.cam.frame == now"):
+        raise SystemExit("temporal_note_scene_draw: the frame is not read under the lock")
     if not note.rstrip().rstrip("}").rstrip().endswith("cam_tell(s);"):
         raise SystemExit("temporal_note_scene_draw: a camera taken is not told to the atomics")
-    # (every camera let go tells the atomics, right after)
-    for m in re.finditer(r"s\.cam\.valid = false;[^\n]*\n", chain):
-        if not chain[m.end():].lstrip().startswith("cam_tell(s);"):
-            raise SystemExit("vk_temporal.cpp: the camera let go at line %d without cam_tell" % (chain[:m.start()].count("\n") + 1))
+    # (the camera is written in two places alone: the draw that takes it (through its reference, told at its end) and
+    # cam_drop, which tells it; any other write (s.cam = {}, s.cam.valid = false, another reference) would leave the atomics
+    # saying a camera this frame no longer has)
+    drop = block(chain, "void cam_drop(State& s) {")
+    if "cam_tell(s);" not in drop:
+        raise SystemExit("cam_drop does not tell the atomics")
+    rest = chain.replace(drop, "").replace(note, "")
+    for m in re.finditer(r"\b(?:s|st\(\)|state)\.cam\b(?:\.\w+)*\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?<!const )\bCamera\s*[&*]\s*\w+\s*=|"
+                         r"[(,=]\s*&\s*(?:s|st\(\)|state)\.cam\b", rest):
+        line = rest[:m.start()].count("\n")
+        raise SystemExit("vk_temporal.cpp: the camera written outside cam_drop and the draw that takes it: %r"
+                         % rest.splitlines()[line].strip())
+    if len(re.findall(r"Camera\s*&\s*\w+\s*=\s*s\.cam;", note)) != 1:
+        raise SystemExit("temporal_note_scene_draw: the camera is taken through more than its one reference")
     atomics = between(chain, "    std::atomic<uint64_t> cam_frame", "\n")
     cut = "\n".join([
         between(chain, "constexpr uint64_t kNoCamera", "\n"),
         block(chain, "bool chain_lockless() {"),
         block(chain, "void cam_tell(State& s) {"),
+        block(chain, "void cam_drop(State& s) {"),
         # (the part before the lock, as a function of the draw's target: `reached` set where the lock would be taken)
         "bool reached = false;\nvoid note(const Texture* color0, uint32_t width, uint32_t height) {\n" + early +
         "    reached = true;\n}",
@@ -199,13 +227,14 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-Wno-unused-parameter", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(src), "-o", str(exe)],
                        check=True, timeout=120)
-        for on in ("1", "0"):
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30,
-                                 env=dict(os.environ, RX_VK_CHAIN_LOCKLESS=on))
-            if run.returncode:
-                raise SystemExit("RX_VK_CHAIN_LOCKLESS=%s: %s" % (on, run.stderr or run.stdout))
-            print("RX_VK_CHAIN_LOCKLESS=%s: %s" % (on, run.stdout.strip()))
-        check_switch(a.cxx, chain, "chain_lockless", "RX_VK_CHAIN_LOCKLESS", 1, True, tmp)
+        clean = {k: v for k, v in os.environ.items() if k.upper() != "RX_VK_CHAIN_LOCKLESS"}
+        for value, way in ((None, "off"), ("0", "off"), ("1", "on")):
+            env = clean if value is None else dict(clean, RX_VK_CHAIN_LOCKLESS=value)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=env)
+            if run.returncode or not run.stdout.startswith("PASS: %s:" % way):
+                raise SystemExit("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stderr or run.stdout))
+            print("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stdout.strip()))
+        check_switch(a.cxx, chain, "chain_lockless", "RX_VK_CHAIN_LOCKLESS", 0, True, tmp)
 
 
 if __name__ == "__main__":

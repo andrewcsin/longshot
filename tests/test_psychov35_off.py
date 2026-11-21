@@ -63,6 +63,7 @@ int env_switch(const char*) { return enabled; }
 // (the FPS counter footer's record, upscale_route.h: nobody reads it here, so nothing is published for it)
 namespace upscale_route { enum class Route { Network, StandIn, Blit, Engine, Stretch }; }
 static void route_drawn(upscale_route::Route, int, uint32_t, uint32_t, uint32_t, uint32_t) {}
+bool env_on(const char*) { return true; }   // (RX_VK_CHAIN_LOCKLESS=1: the camera's atomics written, cam_tell)
 uint64_t texture_frame_no() { return 10; }
 int dispatches=0, bound_pipe=0, bound_layout=0, disturbed=0, creates=0;
 uint32_t groups_x=0,groups_y=0;
@@ -120,6 +121,11 @@ int main() {
  assert(!run(in,out));assert(dispatches==before);rgba_pipeline=true;
  assert(run(in,out)); // Failed allocation can retry.
  in.format=out.format=122;assert(run(in,out));assert(bound_pipe==11 && bound_layout==12);
+ // RX_VK_CHAIN_LOCKLESS=1: a camera told to the draws' atomics; Off's stretch lets it go and tells them (cam_drop), so the
+ // frame's next scene draw goes on to the lock and takes it again
+ state.cam={true,10,1000,600};cam_tell(state);
+ assert(state.cam_frame.load()==10 && state.cam_area.load()==600000);
+ assert(run(in,out)); assert(!state.cam.valid && state.cam_frame.load()==kNoCamera);
 }
 '''
     signatures = ['bool temporal_scene_format(', 'bool temporal_colour_pair(', 'bool stretch_record(', 'bool stretch(']
@@ -127,9 +133,8 @@ int main() {
     # Compile that real implementation too, so the baseline fails at the native-path assertion.
     if 'bool make_rgba_stretch(' in source:
         signatures.insert(2, 'bool make_rgba_stretch(')
-    # (RX_VK_CHAIN_LOCKLESS: stretch tells the draws' atomics when it lets the camera go, cam_tell)
-    if 'void cam_tell(State& s)' in source:
-        signatures.insert(0, 'void cam_tell(State& s)')
+    # (RX_VK_CHAIN_LOCKLESS: stretch lets the camera go through cam_drop, which tells the draws' atomics: cam_tell)
+    signatures[:0] = ['bool chain_lockless()', 'void cam_tell(State& s)', 'void cam_drop(State& s)']
     production = '\n'.join(function(source, signature) for signature in signatures)
     if 'constexpr uint64_t kNoCamera' in source:
         start = source.index('constexpr uint64_t kNoCamera')

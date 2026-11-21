@@ -1,6 +1,6 @@
 /* tests/test_flag_fuse.py's driver: nx2/flag_fuse.py's flags and fused conditions against suyu's (flag_formulas.h), and
-   lifted functions with the switch on (over suyu's V, over #1871's, with main's locals) against the switch off
-   (flag_lifted.h). argv[1]: the edge values (uint64_t). */
+   lifted functions with the switch on (over suyu's V, over #1871's) against the switch off, and on with main's locals
+   against off with them (flag_lifted.h). The edge operands are flag_formulas.h's edge[]. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "a64.h"
@@ -12,8 +12,7 @@ void a64_trap(Ctx *A64_NOESC c, uint64_t pc, uint32_t insn) { c->pc = pc ^ insn;
 
 static uint64_t s = 0x9E3779B97F4A7C15ull;
 static uint64_t next(void) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
-static uint64_t edge[64];
-static int nedge;
+#define nedge ((int)(sizeof edge / sizeof edge[0]))   /* (flag_formulas.h: tests/test_flag_fuse.py's EDGES) */
 /* (FCMP operands: zeros, ones, infinities, quiet and signalling NaNs, subnormals, the smallest and largest normals) */
 static const uint32_t fedge32[] = { 0, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x7f800000u, 0xff800000u, 0x7fc00000u,
                                     0x7f800001u, 0xffc00001u, 0x00000001u, 0x80000001u, 0x007fffffu, 0x00800000u,
@@ -51,11 +50,7 @@ static void formulas(uint64_t a, uint64_t b) {
 #undef ONE
 }
 
-int main(int argc, char **argv) {
-    FILE *f = fopen(argv[1], "rb");
-    if (!f) return 2;
-    nedge = (int)fread(edge, 8, 64, f);
-    fclose(f);
+int main(void) {
     long n = 0;
     for (int i = 0; i < nedge; i++)
         for (int j = 0; j < nedge; j++, n++) formulas(edge[i], edge[j]);
@@ -99,10 +94,11 @@ int main(int argc, char **argv) {
                 init.fpsr = (next() & 0x8f) | (t % 8 ? 16u : 0u);   /* (IXC: the region's gate open) */
             }
             void (*const ways[3])(Ctx *) = { cases[i].on, cases[i].subv, cases[i].local };
+            void (*const refs[3])(Ctx *) = { cases[i].off, cases[i].off, cases[i].local_off };   /* (only fusion differs) */
             static const char *const way_names[3] = { "on", "subv", "local" };
-            memcpy(&a, &init, sizeof init);
-            cases[i].off(&a);
             for (int w = 0; w < 3; w++) {
+                memcpy(&a, &init, sizeof init);
+                refs[w](&a);
                 memcpy(&b, &init, sizeof init);
                 ways[w](&b);
                 if (!cases[i].trap) {   /* (a return: NZCV is dead, AAPCS64) */

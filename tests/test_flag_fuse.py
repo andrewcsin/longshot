@@ -1,7 +1,10 @@
 """nx2/flag_fuse.py (A64_FLAG_FUSE), game-free: the V it computes and the conditions it fuses are bit-exact with suyu's
 formulas, and a lift with it on runs as one with it off.
 
-Two checks, in one C driver (tests/flag_fuse_test.c) compiled with gcc (or --cc) at -O2:
+Two checks, in one C driver (tests/flag_fuse_test.c) compiled at -O2 with tests/test_fpx_sticky.py's compiler and
+target (--cc/--cxx, $CC/$CXX, LONGSHOT_MINGW's, PATH, the build's own); none found fails the check. Every lift, runtime
+and compile switch (A64_, HOS_, RX_) inherited from the shell is cleared first; the driver's edge operands are compiled
+into it (flag_formulas.h):
   - formulas: for SUB and ADD at 64 and 32 bits, suyu's SetFlags text against native_text's (ADD: V from
     __builtin_add_overflow; SUB: left as it is), all four flags; and each of the 14 conditions read from the old flags
     through a64_lift.COND against cond_of() on the operands (the fused read), and against cond_const() under each of the
@@ -12,17 +15,26 @@ Two checks, in one C driver (tests/flag_fuse_test.c) compiled with gcc (or --cc)
     followed by a reader (B.cond over all 14 conditions, CSEL/CSINC/CSNEG/FCSEL, a CCMP, a second compare and a chain
     of readers, a reader at a label two compares of other kinds reach (CMP X, CMN W), ADCS, which is not fused), lifted
     by a64_lift.Lifter.emit_function with nx2's installs as nx2/lift.py has them (nx2/fastfp.py's fast float regions
-    too, nx2/guest_locals.py's install_plain, which installs flag_fuse), four ways: the switch off, on, on over #1871's
-    subtraction V (nx2/cmpflags.py there: its two text replacements, SUBV below), and on with A64_LOCAL_REGS and
-    A64_LOCAL_FLAGS (main's defaults). Each is run from the same 300 register states as the switch off (for the FCMPs
+    too, nx2/guest_locals.py's install_plain, which installs flag_fuse), five ways: the switch off, on, on over #1871's
+    subtraction V (nx2/cmpflags.py there: its two text replacements, SUBV below), and off and on with A64_LOCAL_REGS and
+    A64_LOCAL_FLAGS (main's defaults). Each is run from the same 300 register states as the switch off, the locals' on
+    against the locals' off (for the FCMPs
     every pair of 16 float edges: zeros, infinities, quiet and signalling NaNs, subnormals; then random bits; FPCR.FZ on or
     off): the whole context must match, FPSR too. A function that ends in BRK (a64_trap: every flag live) compares the
     flags too; one that ends in RET leaves them out, as the AAPCS64 does (the dead-flag pass drops them in either build).
-  - fast float regions (the ff_ cases): a compare, FCMP, CSEL, FCSEL or B.cond among a dozen scalar FADD/FMUL, so a fast
-    float region forms around the fused sites, the B.cond outside it (a lift of 2026-11-18 on the branch this comes from:
+  - fast float regions (the ff_ cases): a compare, FCMP, CSEL, FCSEL or B.cond among scalar FADD/FMUL, so a fast float
+    region forms around the fused sites, the B.cond outside it (a lift of 2026-11-18 on the branch this comes from:
     regions holding part of a fused run left chunks with unbalanced braces). Each must hold a region; run with
     FPSR.IXC mostly set (the fast copy) from random normal floats, and edges now and then (NaNs, subnormals: the exact copy
-    after the fast one).
+    after the fast one). Eight float ops each side of a fused site: two regions of eight, fused; four each side (ff4_):
+    one region of eight the switch off makes, so the run is left unfused. Every ff case keeps as many fast float ops with
+    the switch on as off (each build's regions and ops are printed);
+  - an ADDS or CMN whose V is live at a BRK must carry __builtin_add_overflow in the emitted function with the switch on
+    (the lift's op_text, not native_text alone); two CCMPs in a row, each with its own immediate NZCV (the second
+    deciding on the first's fallback); with lifter comments on, a fused site's comment shows the guest's word;
+  - the lift's driver: guest_locals.keep_context keeps a function no play session ran (and spliced, patched ones) in the
+    context with only the switch on, and such a function is not fused; plan() reads a long label-free stretch of
+    setters with no reader once, not once per setter.
 Each lifted case with an integer compare must have been fused (its text holds no flag read) with the switch on, over
 suyu's V and over #1871's, or the check fails: the fusion silently not happening is a failure too. FCMP's flags are not
 fused (A64_LOCAL_FLAGS has them). A function in Lifter.no_local (the ones the patches name) is written with the kit's
@@ -37,14 +49,13 @@ It had teeth on the branch this comes from (each broken by hand, then restored; 
   - flag_fuse.install() no longer keeping fused sites out of fast float regions (its ff_eligible wrapper dropped): the
     ff_ cases fail (a region holding a fused compare saves and reads the context's flags).
 
-    python -I -B tests/test_flag_fuse.py [--cc gcc] [--cxx g++]
-
-Skipped (exit 0) without a C and a C++ compiler.
+    python -I -B tests/test_flag_fuse.py [--cc clang] [--cxx clang++]
 """
 import argparse
+import importlib.util
 import os
+import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -54,6 +65,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KIT = os.path.join(ROOT, "third_party", "a64-kit")
 sys.path.insert(0, os.path.join(ROOT, "nx2"))
 import kit  # noqa: E402,F401  (a64-kit on the path)
+
+SWITCHES = ("A64_", "HOS_", "RX_")   # (the lift's, the runtime's and the compile's: none inherited from the shell)
 
 EDGES = [0, 1, 2, 3, 0x7FFFFFFE, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFE, 0xFFFFFFFF, 0x100000000, 0x100000001,
          0x7FFFFFFFFFFFFFFE, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0x8000000000000001, 0xFFFFFFFFFFFFFFFE,
@@ -71,20 +84,12 @@ def subv(text):
     return text
 
 
-def skip(why):
-    print("flag fuse: skipped (%s)" % why)
-    sys.exit(0)
-
-
-def find(given, env, names):
-    for c in (given, os.environ.get(env)):
-        if c:
-            return c
-    for n in names:
-        p = shutil.which(n)
-        if p:
-            return p
-    return None
+def fpx_sticky():
+    """tests/test_fpx_sticky.py, for its compiler and target selection (compiler, target_flags)"""
+    spec = importlib.util.spec_from_file_location("fpx_sticky_tools", os.path.join(ROOT, "tests", "test_fpx_sticky.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def formula_cases(flag_fuse, a64_lift):
@@ -123,6 +128,7 @@ def formula_cases(flag_fuse, a64_lift):
         "{ %s }" % ", ".join(str(flag_fuse.cond_const(k, f >> 3 & 1, f >> 2 & 1, f >> 1 & 1, f & 1)) for k in range(14))
         for f in range(16)))
     out.append("#define FORMULAS(X) X(sub64) X(sub32) X(add64) X(add32)")
+    out.append("static const uint64_t edge[] = { %s };" % ", ".join("0x%016xull" % v for v in EDGES))
     return "\n".join(out)
 
 
@@ -170,17 +176,28 @@ def enc_cases():
                     ccmp = base | rm | c1 << 12 | 3 << 5 | nzcv
                     cases.append(("%s_%d_%d_%d" % (op, c1, nzcv, k),
                                   [0xEB02003F, ccmp, 0x54000060 | k, 0xD2800020, brk, 0xD2800040, brk], True))
-    # (fast float regions: scalar FADD s0,s0,s1 and FMUL s2,s2,s1 around a compare's run; the driver gives v0-v2 floats)
+    # (two CCMPs in a row, each with an immediate NZCV of its own: the second reads the first's compare or its fallback)
+    for c1, c2 in ((0, 1), (11, 0), (12, 3)):
+        for n1, n2 in ((0b0100, 0b0010), (0b1001, 0b0110), (0, 15)):
+            for k in (0, 1, 3, 10, 11, 12):
+                first = 0xFA400000 | 4 << 16 | c1 << 12 | 3 << 5 | n1   # (CCMP x3, x4)
+                second = 0xFA400000 | 2 << 16 | c2 << 12 | 1 << 5 | n2   # (CCMP x1, x2)
+                cases.append(("ccmp2_%d_%d_%d_%d_%d" % (c1, c2, n1, n2, k),
+                              [0xEB02003F, first, second, 0x54000060 | k, 0xD2800020, brk, 0xD2800040, brk], True))
+    # (fast float regions: scalar FADD s0,s0,s1 and FMUL s2,s2,s1 around a compare's run; the driver gives v0-v2 floats.
+    # Eight float ops each side: fused, two regions of eight. Four each side (ff4_): one region of eight, left unfused)
     def fl(n):
         return [0x1E212800 if i % 2 == 0 else 0x1E210842 for i in range(n)]
     cmp, fcmp = 0xEB02003F, 0x1E212000
     for k in range(14):
         csel, fcsel, b = 0x9A8600A0 | k << 12, 0x1E220C23 | k << 12, 0x54000060 | k
-        cases.append(("ff_b%d" % k, fl(8) + [cmp] + fl(4) + [b, 0xD2800020, brk, 0xD2800040, brk], True))
-        cases.append(("ff_csel%d" % k, fl(8) + [cmp] + fl(4) + [csel] + fl(4) + [brk], True))
+        cases.append(("ff_b%d" % k, fl(8) + [cmp] + fl(8) + [b, 0xD2800020, brk, 0xD2800040, brk], True))
+        cases.append(("ff_csel%d" % k, fl(8) + [cmp] + fl(8) + [csel] + fl(8) + [brk], True))
         cases.append(("ff_fcsel%d" % k, fl(8) + [fcmp] + fl(4) + [fcsel] + fl(4) + [brk], True))
-        cases.append(("ff_chain%d" % k, fl(8) + [cmp] + fl(4) + [csel] + fl(4) + [0x54000060 | (k ^ 1), 0xD2800020, brk,
+        cases.append(("ff_chain%d" % k, fl(8) + [cmp] + fl(8) + [csel] + fl(8) + [0x54000060 | (k ^ 1), 0xD2800020, brk,
                                                                                 0xD2800040, brk], True))
+        cases.append(("ff4_b%d" % k, fl(4) + [cmp] + fl(4) + [b, 0xD2800020, brk, 0xD2800040, brk], True))
+        cases.append(("ff4_csel%d" % k, fl(4) + [cmp] + fl(4) + [csel, brk], True))
     return cases
 
 
@@ -220,21 +237,32 @@ def lifted_cases(a64emit, a64_lift, flag_fuse):
     if any(fl):
         raise SystemExit("flag fuse: a64emit did not translate %s" % [hex(keys[x][1]) for x, f in zip(order, fl) if f])
     out, table, used = [], [], set()
-    # (the switch off; on; on over #1871's subtraction V; on with main's locals: registers and flags as C locals)
+    # (the switch off; on; on over #1871's subtraction V; off and on with main's locals: registers and flags as C locals)
     modes = (("off", {"A64_FLAG_FUSE": ""}, False), ("on", {"A64_FLAG_FUSE": "1"}, False),
              ("subv", {"A64_FLAG_FUSE": "1"}, True),
+             ("local_off", {"A64_FLAG_FUSE": "", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False),
              ("local", {"A64_FLAG_FUSE": "1", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False))
+    ff = {}   # (mode -> name -> (fast float regions, ops) of that case's function)
     for mode, env, sub_v in modes:
         with mock.patch.dict(os.environ, env):
             texts = dict(zip(order, zip((a64_lift.op_text(subv(t) if sub_v else t, used) for t in tx), fl)))
             for i, (name, _, _) in enumerate(cases):
                 e = 0x10000 + i * 0x100
+                before = (L.stats.get("ff_regions", 0), L.stats.get("ff_ops", 0))
                 text, _ = a64_lift.Lifter.emit_function(L, e, texts)
-                if mode in ("on", "subv") and not name.startswith(("label", "adcs", "fcmp", "ff_fcsel")) and \
+                ff.setdefault(mode, {})[name] = (L.stats.get("ff_regions", 0) - before[0], L.stats.get("ff_ops", 0) - before[1])
+                fused = mode in ("on", "subv", "local")
+                if mode in ("on", "subv") and not name.startswith(("label", "adcs", "fcmp", "ff_fcsel", "ff4_")) and \
                         a64_lift.FLAG_READ.search(text):
                     raise SystemExit("flag fuse: %s (%s) was not fused:\n%s" % (name, mode, text))
-                if mode != "local" and name.startswith("ff_") and "A64_FF_ON(c)" not in text:
+                if fused and name.startswith("ff4_") and ("_ffa" in text or (mode != "local" and
+                                                                not a64_lift.FLAG_READ.search(text))):
+                    raise SystemExit("flag fuse: %s (%s) was fused, cutting a fast float region:\n%s" % (name, mode, text))
+                if not mode.startswith("local") and name.startswith("ff") and "A64_FF_ON(c)" not in text:
                     raise SystemExit("flag fuse: %s (%s) holds no fast float region:\n%s" % (name, mode, text))
+                if fused and name.startswith(("adds_", "cmn_")) and "_bt" in name and "__builtin_add_overflow" not in text:
+                    raise SystemExit("flag fuse: %s (%s): V live at the BRK, but no __builtin_add_overflow:\n%s"
+                                     % (name, mode, text))
                 out.append(text.replace("void f_%08x(" % e, "static void %s_%s(" % (mode, name), 1))
                 if mode == "on" and name in ("fcmp_s_b0", "adds_x_b0", "cmp_xi_csel11"):
                     # A function the patches name (no_local) is written with the kit's text: the context-writing FCMP a
@@ -250,11 +278,65 @@ def lifted_cases(a64emit, a64_lift, flag_fuse):
                                 raise SystemExit("flag fuse: a function the patches name is not the kit's text:\n" + plain)
                     finally:
                         L.no_local.remove(e)
+    for mode, off in (("on", "off"), ("subv", "off"), ("local", "local_off")):
+        lost = [n for n in ff[mode] if n.startswith("ff") and ff[mode][n][1] != ff[off][n][1]]
+        if lost:
+            raise SystemExit("flag fuse: %s keeps fewer fast float ops than %s in %s" % (mode, off, lost[:6]))
+    for mode in ff:
+        print("fast float regions in the ff cases, %s: %d regions, %d float ops" % (
+            mode, sum(r for n, (r, _) in ff[mode].items() if n.startswith("ff")),
+            sum(o for n, (_, o) in ff[mode].items() if n.startswith("ff"))))
+    # (lifter comments on: a fused site's comment shows the guest's word, not the key of its fused text)
+    i = next(i for i, (name, _, _) in enumerate(cases) if name == "cmp_xi_csel11")
+    e = 0x10000 + i * 0x100
+    with mock.patch.dict(os.environ, {"A64_FLAG_FUSE": "1"}), mock.patch.object(L, "comments", True):
+        text, _ = L.emit_function(e, dict(zip(order, zip((a64_lift.op_text(t, used) for t in tx), fl))))
+    if "_ffa" not in text or "/* %08x: %08x */" % (e, 0xF100143F) not in text or \
+            any(len(w) != 8 for w in re.findall(r"/\* [0-9a-f]{8}: ([0-9a-f]+) \*/", text)):
+        raise SystemExit("flag fuse: with lifter comments, a fused site's comment is not the guest's word:\n" + text)
     for name, _, trap in cases:
-        table.append('{ "%s", off_%s, on_%s, subv_%s, local_%s, %d },' % (name, name, name, name, name, int(trap)))
+        table.append('{ "%s", off_%s, on_%s, subv_%s, local_off_%s, local_%s, %d },' % ((name,) * 6 + (int(trap),)))
     if not L.stats.get("fused_flag_reads"):
         raise SystemExit("flag fuse: nothing was fused")
     return "\n".join(out) + "\nstatic const Case cases[] = {\n" + "\n".join(table) + "\n};\n", len(cases), used
+
+
+def driver_checks(a64emit, a64_lift, flag_fuse, guest_locals):
+    """the lift's driver (keep_context) with only the switch on, and plan()'s scan of a long stretch of setters"""
+    words = {0x10000: [0xEB02003F, 0x54000060, 0xD2800020, 0xD4200000, 0xD2800040, 0xD4200000],   # (ran)
+             0x10100: [0xEB02003F, 0x54000060, 0xD2800020, 0xD4200000, 0xD2800040, 0xD4200000]}   # (no play ran it)
+    L = a64_lift.Lifter(Img([(hex(e), w, True) for e, w in sorted(words.items())]))
+    L.discover()
+    with mock.patch.dict(os.environ, {"A64_FLAG_FUSE": "", "A64_LOCAL_REGS": "0", "A64_LOCAL_FLAGS": "0"}):
+        if guest_locals.keep_context(L, [], ran={0x10000}) or L.no_local:
+            raise SystemExit("flag fuse: keep_context kept functions with nothing on")
+    with mock.patch.dict(os.environ, {"A64_FLAG_FUSE": "1", "A64_LOCAL_REGS": "0", "A64_LOCAL_FLAGS": "0"}):
+        lines = guest_locals.keep_context(L, [], ran={0x10000})
+        if 0x10100 not in L.no_local or 0x10000 in L.no_local or not any("no play session ran" in x for x in lines):
+            raise SystemExit("flag fuse: with only A64_FLAG_FUSE on, a function no play ran is not kept: %s" % lines)
+        keys = {w: (pc, w) for body, _ in L.funcs.values() for pc, (k, w) in body.items() if k[0] == "op"}
+        tx, fl = a64emit.translate(list(keys.values()))
+        texts = dict(zip(keys, zip((a64_lift.op_text(t, set()) for t in tx), fl)))
+        cold, _ = L.emit_function(0x10100, texts)
+        hot, _ = L.emit_function(0x10000, texts)
+        if "_ffa" in cold or "_ffa" not in hot:
+            raise SystemExit("flag fuse: keep_context's function fused, or the other not:\n%s\n%s" % (cold, hot))
+    # (plan(): a label-free stretch of n setters, no reader: each instruction classified about once, not n^2/2 times)
+    n = 4000
+    L2 = a64_lift.Lifter(Img([("stretch", [0xEB02003F] * n + [0xD65F03C0], False)]))
+    L2.discover()
+    t, f = a64emit.translate([(0x10000, 0xEB02003F)])
+    calls = [0]
+    base = flag_fuse.classify
+
+    def counted(*a):
+        calls[0] += 1
+        return base(*a)
+    with mock.patch.object(flag_fuse, "classify", counted):
+        flag_fuse.plan(L2, 0x10000, {0xEB02003F: (t[0], f[0])})
+    if calls[0] > 3 * n:
+        raise SystemExit("flag fuse: plan() classified %d times for %d setters" % (calls[0], n))
+    print("driver: keep_context with only A64_FLAG_FUSE on; plan(): %d classifications for %d setters" % (calls[0], n))
 
 
 def build(cmd, what):
@@ -269,14 +351,20 @@ def main():
     p.add_argument("--cc")
     p.add_argument("--cxx")
     a = p.parse_args()
-    cc = find(a.cc, "CC", ("gcc", "cc", "clang"))
-    cxx = find(a.cxx, "CXX", ("g++", "c++", "clang++"))
-    if not cc or not cxx:
-        skip("no C or C++ compiler")
+    for k in [k for k in os.environ if k.upper().startswith(SWITCHES)]:   # (A64_PACKED_FLAGS, HOS_NO_FASTFP...: none)
+        del os.environ[k]
+    fpx = fpx_sticky()
+    cc = fpx.compiler(a.cc, "CC", ("clang", "gcc", "cc"), "clang")
+    cxx = fpx.compiler(a.cxx, "CXX", ("clang++", "g++", "c++"), "clang++")
+    if not cc or not cxx:   # (a failure, not a skip: run_all.py counts an exit 0 as a pass)
+        raise SystemExit("flag fuse: FAILED: no %s compiler (--cc/--cxx, $CC/$CXX, LONGSHOT_MINGW, PATH, the build's own)"
+                         % ("C" if not cc else "C++"))
+    print("flag fuse: %s, %s" % (cc, cxx))
     tmp = tempfile.mkdtemp(prefix="flag_fuse_")
     try:
         dll = os.path.join(tmp, "a64emit.dll" if os.name == "nt" else "liba64emit.so")
-        build([cxx, "-std=c++20", "-O0", "-shared", "-w", "-o", dll, os.path.join(KIT, "lift", "a64emit.cpp")]
+        build([cxx] + fpx.target_flags(cxx, tmp) + ["-std=c++20", "-O0", "-shared", "-w", "-o", dll,
+                                                    os.path.join(KIT, "lift", "a64emit.cpp")]
               + (["-static"] if os.name == "nt" else ["-fPIC"]), "a64emit")
         import build_emit
         build_emit.build = lambda force=False: dll   # (not a64emit.dll beside the source)
@@ -304,6 +392,7 @@ def main():
             a64_rtgen.write(tmp)
             formulas = formula_cases(flag_fuse, a64_lift)
             lifted, n, used = lifted_cases(a64emit, a64_lift, flag_fuse)
+            driver_checks(a64emit, a64_lift, flag_fuse, guest_locals)
         finally:
             if a64emit._lib is not None:   # (unloaded, so the folder can go)
                 import _ctypes
@@ -315,15 +404,14 @@ def main():
             f.write(formulas + "\n")
         with open(os.path.join(tmp, "flag_lifted.h"), "w", newline="\n") as f:
             f.write("typedef struct { const char *name; void (*off)(Ctx *); void (*on)(Ctx *); void (*subv)(Ctx *); "
-                    "void (*local)(Ctx *); int trap; } Case;\n" + lifted)
+                    "void (*local_off)(Ctx *); void (*local)(Ctx *); int trap; } Case;\n" + lifted)
         exe = os.path.join(tmp, "flag_fuse_test" + (".exe" if os.name == "nt" else ""))
-        build([cc, "-O2", "-fno-strict-aliasing", "-w", "-I" + tmp, "-I" + os.path.join(KIT, "rt"),
-               os.path.join(ROOT, "tests", "flag_fuse_test.c"), os.path.join(tmp, "a64_suyu.c"),   # (the exact float bodies)
-               "-o", exe], "the driver")
-        edges = struct.pack("<%dQ" % len(EDGES), *EDGES)
-        with open(os.path.join(tmp, "edges.bin"), "wb") as f:
-            f.write(edges)
-        r = subprocess.run([exe, os.path.join(tmp, "edges.bin")], capture_output=True, text=True)
+        build([cc] + fpx.target_flags(cc, tmp) + ["-O2", "-fno-strict-aliasing", "-w", "-I" + tmp,
+                                                  "-I" + os.path.join(KIT, "rt"),
+                                                  os.path.join(ROOT, "tests", "flag_fuse_test.c"),
+                                                  os.path.join(tmp, "a64_suyu.c"),   # (the exact float bodies)
+                                                  "-o", exe], "the driver")
+        r = subprocess.run([exe], capture_output=True, text=True)
         sys.stdout.write(r.stdout + r.stderr)
         if r.returncode:
             raise SystemExit("flag fuse: FAILED (exit %d)" % r.returncode)

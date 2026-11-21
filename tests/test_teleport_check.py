@@ -6,7 +6,8 @@ follow-up 1.5 s later read exactly that and only logged it. Game-free: the decis
 run on its own: teleport's state, the start of oot_teleport (its refusals, the 8 s guard among them), the bookkeeping of a
 request sent and oot_teleport_followup, all cut from host/hos_main.c, with the game's reads stubbed. It sends a dropped
 request again, once, to the same destination, also when a call in between was refused (which clears teleport.banc, the
-bridge's reply).
+bridge's reply), and leaves alone one the game took (answered other than 0) or one with an event playing or a map loading
+at the check.
 
     python -I -B tests/test_teleport_check.py [--cc gcc]
 """
@@ -59,13 +60,16 @@ static int sends;
 static unsigned sent_index;
 static int64_t hos_now_ns(void) { return now_ns; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
-static uint64_t oot_singleton(Ctx *c, int slot) { (void)c; (void)slot; return 0; }
-static uint64_t recomp_load64(Ctx *c, uint64_t at) { (void)c; (void)at; return 0; }
+static int event_playing, loading_now;
+static uint64_t answer;
+#define EVENTS 0x1000u
+static uint64_t oot_singleton(Ctx *c, int slot) { (void)c; return slot == OOT_EVENTMGR_SLOT ? EVENTS : 0; }
+static uint64_t recomp_load64(Ctx *c, uint64_t at) { (void)c; return at == EVENTS + 104 ? (uint64_t)event_playing : 0; }
 static void oot_gamedata_string(Ctx *c, uint32_t hash, char *out, size_t size) {
     (void)c;
     snprintf(out, size, "%s", hash == 0xee27bf71u ? reserved : current);
 }
-static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *out) { (void)c; (void)hash; *out = 0; return 1; }
+static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *out) { (void)c; *out = hash == 0xef2b60c2u ? loading_now : 0; return 1; }
 typedef struct { const char *adult_banc; } OotDestination;
 static const OotDestination oot_destinations[] = {{"Kokiri_Adult"}, {"Kakariko_Adult"}, {"Lake_Adult"}, {"Market_Adult"}};
 @STATE@
@@ -75,7 +79,7 @@ static const OotDestination oot_destinations[] = {{"Kokiri_Adult"}, {"Kakariko_A
     sends++, sent_index = index;
     (void)c, (void)actor, (void)ok;
 @SENT@
-    teleport.result = 1;
+    teleport.result = answer;   /* (0, as every dropped request was answered) */
     teleport.banc = banc;
     return 1;
 }
@@ -87,6 +91,7 @@ static void check(long got, long want, const char *what) {
 static void reset(void) {
     memset(&teleport, 0, sizeof teleport);
     sends = 0, sent_index = 99, now_ns = 1000000000000LL;
+    event_playing = 0, loading_now = 0, answer = 0;
     strcpy(reserved, ""), strcpy(current, "HyruleField_Adult");
 }
 #define AT(ms) (now_ns = 1000000000000LL + (ms) * 1000000LL)
@@ -117,6 +122,24 @@ int main(void) {
     strcpy(current, "Market_Adult");
     AT(1600); oot_teleport_followup(&c, 1);
     check(sends, 1, "an arrived request is not sent again");
+
+    reset();   /* A dropped, but an event playing at the check: left alone */
+    oot_teleport(&c, 1, 3);
+    event_playing = 1;
+    AT(1600); oot_teleport_followup(&c, 1);
+    check(sends, 1, "an event playing at the check: not sent again");
+
+    reset();   /* A dropped, but a map loading at the check: left alone */
+    oot_teleport(&c, 1, 3);
+    loading_now = 1;
+    AT(1600); oot_teleport_followup(&c, 1);
+    check(sends, 1, "a map loading at the check: not sent again");
+
+    reset();   /* A taken by the event manager (answered other than 0), nothing reserved yet: only slow, left alone */
+    answer = 1;
+    oot_teleport(&c, 1, 3);
+    AT(1600); oot_teleport_followup(&c, 1);
+    check(sends, 1, "a request the game took is not sent again");
 
     reset();   /* nothing sent, only a refusal: nothing to send again */
     teleport.requested_at = now_ns, teleport.check_at = now_ns;

@@ -47,7 +47,7 @@
          14 words from +0x178
          (the pitch limits, the pitch it eases to at +0x188, the pitch at +0x18c, the yaw at +0x1a4; host/mouse_native.c
          names them) as hex, and the yaw and pitch in degrees for people: the second fingerprint, the camera's, held to
-         exactly as the marks are, and what HOS_INPUT_SNAP puts back. "in" (when the object is there): the camera's
+         exactly as the marks are, and what HOS_INPUT_SYNC puts back. "in" (when the object is there): the camera's
          inputs, the 13 words from +0x45c of the object at 0x84c9ede0 that the camera's update makes the pitch it eases
          to from (f_80644c80 reads +0x45c..+0x464 and +0x484..+0x48c; the renderer's sun shadow fits a box at
          +0x478..+0x48c of an object like it each frame, rendering.md): told apart from the camera's own state, and put
@@ -55,10 +55,22 @@
      {"f":F,"cmd":"mark","n":K,"i":I,"pos":[x,y,z]}
          Link's position after his K-th update since the start, the I-th of frame F (written when he moved): the run's
          fingerprint; a replay compares its own update (F, I) with the last mark at or before it, exactly
+     {"f":F,"cmd":"action","a":A}
+         a Debug tools action the game took at Link's update in frame F (host/hos_main.c oot_update_player_cheats: from
+         the Insert menu, HOS_INPUT_LIVE's !cheat or the control bridge): 2 Mark, 3 Return, 100-123 the hour, 200-348 a
+         pouch, 999 the age, 1000 + i a teleport, 3000 + an item's edit. A replay takes the live ones no more and gives
+         these at their frame
+     {"f":F,"cmd":"option","id":I,"v":V}
+         a Debug tools row the host reads (MOVIE_OPTION_IDS: heart protection, flight, the free camera, Link's speed,
+         damage taken) as it was from frame F: each at frame 0, then at each change. A replay answers rx_option with these
+     {"f":F,"cmd":"anchor","n":N,"gap":G}
+         Link's first update after G frames without one (a load: a teleport, a door, the age), the N-th since the start,
+         in frame F. A replay re-bases its frames at its own N-th anchor so that it is frame F, and waits at frame F when
+         its load takes longer: a load that takes more or fewer frames does not move the input after it
      {"f":F,"cmd":"note","text":"..."}
          something the recording does not hold
    Floats are written with %.9g: read back, the value is the same float; a NaN or an infinity (or a number past a float's
-   range) refuses the line, as a pitch of NaN put back by HOS_INPUT_SNAP would be. A recording's frames are contiguous
+   range) refuses the line, as a pitch of NaN put back by HOS_INPUT_SYNC would be. A recording's frames are contiguous
    `pad` runs; a frame no run covers is a neutral pad (no button, sticks centred). */
 #pragma once
 #include <math.h>
@@ -71,6 +83,13 @@
 #define MOVIE_RUN_MAX 600u   /* (a run is written at least every 600 frames: a crash loses 10 s at most) */
 #define MOVIE_MOTION_FLOATS 18
 #define MOVIE_CALLS_MAX 1000   /* (a hook's calls in one frame, at most: `i` past it refuses the line) */
+#define MOVIE_ANCHOR_GAP 10      /* (frames without one of Link's updates that make the next an anchor: a load) */
+#define MOVIE_ANCHOR_SHIFT 900   /* (frames a replay's anchor may be from the recording's and still be it: 15 s of load) */
+#define MOVIE_ANCHOR_WAIT 900    /* (frames a replay waits at an anchor's frame for its own load to end) */
+/* (the Debug tools rows the host reads that change what the game does: gpu/vk/vk_api.h HOS_OPT_CHEAT_HEARTS 32, _FLIGHT 33,
+   _CAMERA 35, _SPEED 36 and HOS_OPT_DAMAGE_TAKEN 55) */
+#define MOVIE_OPTION_IDS {32, 33, 35, 36, 55}
+#define MOVIE_OPTIONS 5
 
 /* (a point of the run: frame f, the hook's call i within it; in the order they come) */
 static inline uint64_t movie_key(uint32_t f, uint32_t i) {
@@ -274,15 +293,20 @@ static inline int movie_view_same(const MovieView *v, const uint32_t w[MOVIE_VIE
     return v->yaw == movie_word_float(w[MOVIE_VIEW_YAW]) && v->pitch == movie_word_float(w[MOVIE_VIEW_PITCH]);
 }
 
+/* (a view without its block, has_w 0: the yaw and pitch alone, as a route's views are: no guest words in it) */
 static inline int movie_view_line(char *out, size_t cap, const MovieView *v) {
-    char hex[MOVIE_VIEW_WORDS * 8 + 1], in[MOVIE_VIEW_IN_WORDS * 8 + 16] = "";
-    for (int i = 0; i < MOVIE_VIEW_WORDS; i++) snprintf(hex + 8 * i, 9, "%08x", (unsigned)v->w[i]);
+    char hex[MOVIE_VIEW_WORDS * 8 + 16] = "", in[MOVIE_VIEW_IN_WORDS * 8 + 16] = "";
+    if (v->has_w) {
+        snprintf(hex, sizeof hex, ",\"w\":\"");
+        for (int i = 0; i < MOVIE_VIEW_WORDS; i++) snprintf(hex + 6 + 8 * i, 9, "%08x", (unsigned)v->w[i]);
+        snprintf(hex + 6 + 8 * MOVIE_VIEW_WORDS, 2, "\"");
+    }
     if (v->has_in) {
         snprintf(in, sizeof in, ",\"in\":\"");
         for (int i = 0; i < MOVIE_VIEW_IN_WORDS; i++) snprintf(in + 7 + 8 * i, 9, "%08x", (unsigned)v->in[i]);
         snprintf(in + 7 + 8 * MOVIE_VIEW_IN_WORDS, 2, "\"");
     }
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"view\",\"n\":%u,\"i\":%u,\"yaw\":%.9g,\"pitch\":%.9g,\"w\":\"%s\"%s}\n",
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"view\",\"n\":%u,\"i\":%u,\"yaw\":%.9g,\"pitch\":%.9g%s%s}\n",
                            v->f, v->n, v->i, (double)v->yaw, (double)v->pitch, hex, in);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
@@ -368,6 +392,74 @@ static inline int movie_menu_line(char *out, size_t cap, const MovieMenu *m) {
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
+/* (what is recorded or played now: host/input_movie.c hos_input_movie_status, for the Insert menu's rows and the control
+   bridge's status) */
+typedef struct {
+    int mode;   /* (0 nothing, 1 recording, 2 playing) */
+    int started, held, diverged;
+    uint32_t frame, end, link_apart, link_checked, syncs, anchors, anchors_wanted;
+    float largest;   /* (metres: Link's largest correction) */
+    char path[512];  /* (the file recorded or played; nothing: the last recording made) */
+} HosInputMovieStatus;
+
+/* ---- actions, options and anchors ---- */
+
+typedef struct {
+    uint32_t f;
+    int32_t a;
+    uint8_t used;
+} MovieAction;
+
+typedef struct {
+    uint32_t f;
+    int32_t id, v;
+} MovieOption;
+
+typedef struct {
+    uint32_t f, n, gap;
+} MovieAnchor;
+
+static inline int movie_action_line(char *out, size_t cap, uint32_t f, int a) {
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"action\",\"a\":%d}\n", f, a);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+static inline int movie_option_line(char *out, size_t cap, uint32_t f, int id, int v) {
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"option\",\"id\":%d,\"v\":%d}\n", f, id, v);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+static inline int movie_anchor_line(char *out, size_t cap, const MovieAnchor *a) {
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"anchor\",\"n\":%u,\"gap\":%u}\n", a->f, a->n, a->gap);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+/* (the slot of an option id in MOVIE_OPTION_IDS, -1 for one a recording does not hold) */
+static inline int movie_option_slot(int id) {
+    static const int ids[MOVIE_OPTIONS] = MOVIE_OPTION_IDS;
+    for (int i = 0; i < MOVIE_OPTIONS; i++)
+        if (ids[i] == id) return i;
+    return -1;
+}
+
+/* Where a replay's frame goes at its own anchor: the recording's anchor frame, when the two are within MOVIE_ANCHOR_SHIFT
+   of each other (1, *to); 0 when the recording has no such anchor, or one too far to be this load */
+static inline int movie_anchor_rebase(const MovieAnchor *a, size_t na, uint32_t n, uint32_t here, uint32_t *to) {
+    if (n >= na) return 0;
+    const int64_t shift = (int64_t)a[n].f - (int64_t)here;
+    if (shift > MOVIE_ANCHOR_SHIFT || shift < -MOVIE_ANCHOR_SHIFT) return 0;
+    *to = a[n].f;
+    return 1;
+}
+
+/* Whether a replay at frame `next` has passed the recording's next anchor (number n) without one of its own: its load
+   takes longer, and it is to wait at the anchor's frame (1, *at) */
+static inline int movie_anchor_hold(const MovieAnchor *a, size_t na, uint32_t n, uint32_t next, uint32_t *at) {
+    if (n >= na || next <= a[n].f) return 0;
+    *at = a[n].f;
+    return 1;
+}
+
 /* ---- playback ---- */
 
 typedef struct {
@@ -398,10 +490,17 @@ typedef struct {
     size_t nframes, cap_frames;
     MovieView *view;
     size_t nview, cap_view;
+    MovieAction *action;
+    size_t naction, cap_action, action_cursor;
+    MovieOption *option;
+    size_t noption, cap_option, option_cursor;
+    MovieAnchor *anchor;
+    size_t nanchor, cap_anchor;
     size_t cursor;       /* (the entry the last lookup ended at: frames come in order) */
     uint32_t end;        /* (one past the last frame any run covers) */
     int header;          /* (the first line was the format's header) */
     char from[16];       /* (the header's "from": where frame 0 is, "boot" or "play") */
+    char map[64];        /* (the header's "map": where Link was at the start, "" when not known) */
     uint32_t skipped;    /* (lines of other commands: press, stick, sequence, live, note) */
 } MovieTape;
 
@@ -502,6 +601,7 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         if (!movie_json_text(line, "format", text, sizeof text) || strcmp(text, MOVIE_FORMAT)) return -1;
         t->header = 1;
         if (!movie_json_text(line, "from", t->from, sizeof t->from)) snprintf(t->from, sizeof t->from, "boot");
+        if (!movie_json_text(line, "map", t->map, sizeof t->map)) t->map[0] = 0;
         return 1;
     }
     long long f;
@@ -583,7 +683,7 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         const int w = movie_json_words(line, "w", v.w, MOVIE_VIEW_WORDS), in = movie_json_words(line, "in", v.in, MOVIE_VIEW_IN_WORDS);
         if (w < 0 || in < 0 || movie_call_of(line, &v.i)) return -1;   /* (the block 14 words, the inputs 13: or the line is not this format's) */
         v.has_w = w, v.has_in = in;
-        /* (the block's floats HOS_INPUT_SNAP writes back, the pitch limits, the pitch it eases to, the pitch and the yaw:
+        /* (the block's floats HOS_INPUT_SYNC writes back, the pitch limits, the pitch it eases to, the pitch and the yaw:
            finite, as the angles are) */
         static const int floats[] = {0, 1, (0x188 - MOVIE_VIEW_AT) / 4, MOVIE_VIEW_PITCH, MOVIE_VIEW_YAW};
         for (unsigned i = 0; w && i < sizeof floats / sizeof *floats; i++)
@@ -612,6 +712,33 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
             return -1;
         if (t->nmenu && m.f < t->menu[t->nmenu - 1].f) return -1;
         return movie_push((void **)&t->menu, &t->nmenu, &t->cap_menu, sizeof m, &m) ? 1 : -1;
+    }
+    if (!strcmp(text, "action")) {
+        long long a;
+        MovieAction m;
+        memset(&m, 0, sizeof m);
+        if (!movie_long_in(line, "a", 1, 0x7fffffff, &a)) return -1;
+        m.f = (uint32_t)f, m.a = (int32_t)a;
+        if (t->naction && m.f < t->action[t->naction - 1].f) return -1;
+        return movie_push((void **)&t->action, &t->naction, &t->cap_action, sizeof m, &m) ? 1 : -1;
+    }
+    if (!strcmp(text, "option")) {
+        long long id, v;
+        MovieOption m;
+        if (!movie_long_in(line, "id", 0, 0xffff, &id) || !movie_long_in(line, "v", -0x7fffffff, 0x7fffffff, &v) ||
+            movie_option_slot((int)id) < 0)
+            return -1;
+        m.f = (uint32_t)f, m.id = (int32_t)id, m.v = (int32_t)v;
+        if (t->noption && m.f < t->option[t->noption - 1].f) return -1;
+        return movie_push((void **)&t->option, &t->noption, &t->cap_option, sizeof m, &m) ? 1 : -1;
+    }
+    if (!strcmp(text, "anchor")) {
+        long long n, gap;
+        MovieAnchor m;
+        if (!movie_long_in(line, "n", 0, 0x7fffffff, &n) || !movie_long_in(line, "gap", 1, 0x7fffffff, &gap)) return -1;
+        m.f = (uint32_t)f, m.n = (uint32_t)n, m.gap = (uint32_t)gap;
+        if (m.n != t->nanchor || (t->nanchor && m.f < t->anchor[t->nanchor - 1].f)) return -1;   /* (0, 1, 2, ... in order) */
+        return movie_push((void **)&t->anchor, &t->nanchor, &t->cap_anchor, sizeof m, &m) ? 1 : -1;
     }
     t->skipped++;   /* (note, press, stick, sequence, live: none of them the game's input as it reached it) */
     return 1;
@@ -735,6 +862,25 @@ static inline const MovieMenu *movie_tape_menu(MovieTape *t, uint32_t f, uint64_
     return NULL;
 }
 
+/* the next recorded action at or before frame f not given yet (once each, in order: one a call), NULL when none */
+static inline const MovieAction *movie_tape_action(MovieTape *t, uint32_t f) {
+    while (t->action_cursor < t->naction && t->action[t->action_cursor].used) t->action_cursor++;
+    if (t->action_cursor >= t->naction || t->action[t->action_cursor].f > f) return NULL;
+    MovieAction *a = &t->action[t->action_cursor++];
+    a->used = 1;
+    return a;
+}
+
+/* the options as recorded at frame f: each slot of v[MOVIE_OPTIONS] set from the lines at or before f (frames come in
+   order: a cursor); *have gets a bit per slot set */
+static inline void movie_tape_options(MovieTape *t, uint32_t f, int32_t v[MOVIE_OPTIONS], uint32_t *have) {
+    while (t->option_cursor < t->noption && t->option[t->option_cursor].f <= f) {
+        const MovieOption *o = &t->option[t->option_cursor++];
+        const int slot = movie_option_slot(o->id);
+        if (slot >= 0) v[slot] = o->v, *have |= 1u << slot;
+    }
+}
+
 static inline void movie_tape_free(MovieTape *t) {
     free(t->e);
     free(t->m);
@@ -744,5 +890,8 @@ static inline void movie_tape_free(MovieTape *t) {
     free(t->menu);
     free(t->frames);
     free(t->view);
+    free(t->action);
+    free(t->option);
+    free(t->anchor);
     memset(t, 0, sizeof *t);
 }

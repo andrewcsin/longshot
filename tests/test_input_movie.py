@@ -306,8 +306,33 @@ volatile uint32_t hos_frame_seconds_bits;
 static unsigned char fake_step[0xd60];
 volatile uint64_t hos_step_probe;
 static void game_clock(double v) { memcpy(fake_step + 0xd58, &v, sizeof v); }
-int rx_option(int id, int otherwise) { (void)otherwise; return id == 0 ? atoi(getenv("FAKE_REALTIME") ? getenv("FAKE_REALTIME") : "0") : 0; }
+/* (rx_option as host/rx_backend.c answers it: a replay's Debug tools rows first. FAKEOPT=<id>:<v>@<frame>: that row is v
+   from the game's frame on, 0 before; the game's frame is game_fr) */
+static int game_fr;
+int hos_input_movie_option(int id, int *v);
+int rx_option(int id, int otherwise) {
+    int v;
+    (void)otherwise;
+    if (hos_input_movie_option(id, &v)) return v;
+    if (id == 0) return atoi(getenv("FAKE_REALTIME") ? getenv("FAKE_REALTIME") : "0");
+    const char *o = getenv("FAKEOPT");
+    int oid, ov, of;
+    if (o && sscanf(o, "%d:%d@%d", &oid, &ov, &of) == 3 && oid == id) return game_fr >= of ? ov : 0;
+    return 0;
+}
 const char *hos_version(void) { return "test-1"; }
+/* (the map Link is in: FAKEMAP, unknown without it) */
+int hos_oot_current_map(char *out, size_t cap) {
+    const char *m = getenv("FAKEMAP");
+    if (!m) return 0;
+    snprintf(out, cap, "%s", m);
+    return 1;
+}
+const char *hos_user_dir = ".";
+#ifndef _WIN32
+#include <sys/stat.h>
+static int CreateDirectoryA(const char *path, void *attr) { (void)attr; return mkdir(path, 0700) == 0; }
+#endif
 """
 
 GLUE_MAIN = r"""
@@ -359,9 +384,20 @@ int main(int argc, char **argv) {
        a frame's first is printed) */
     const int extra_hooks = getenv("EXTRAHOOKS") ? atoi(getenv("EXTRAHOOKS")) : -1;
     const int skip_hooks = getenv("SKIPHOOKS") ? atoi(getenv("SKIPHOOKS")) : -1;
+    /* (a load: LOAD=<frame>:<frames>, Link not updated for that long from that frame, as a teleport's or a door's;
+       ACTIONAT=<frame>: a Debug tools action (1005, a teleport) taken at Link's update then, by the player: 3 frames
+       later in a SCRAMBLE run; RUNREC=<file> and RUNPLAY=<file>: a recording or a playback started at frame 25 from the
+       menu or the bridge, a recording stopped at frame 100) */
+    int load_at = -1, load_len = 0;
+    if (getenv("LOAD")) sscanf(getenv("LOAD"), "%d:%d", &load_at, &load_len);
+    const int action_at = getenv("ACTIONAT") ? atoi(getenv("ACTIONAT")) : -1;
     float x = 0;
     for (int fr = 0; fr < frames; fr++) {
+        game_fr = fr;
         game_clock((double)fr);
+        if (fr == 25 && getenv("RUNREC")) printf("RECSTART %d %d\n", fr, hos_input_record_start(getenv("RUNREC"), getenv("RUNROUTE") != NULL));
+        if (fr == 25 && getenv("RUNPLAY")) printf("PLAYSTART %d %d\n", fr, hos_input_play_start(getenv("RUNPLAY"), 1, 1.0f));
+        if (fr == 100 && getenv("RUNREC")) hos_input_record_stop();
         MoviePad given;
         const int played = hos_input_movie_begin(&given);
         MoviePad p;
@@ -374,6 +410,7 @@ int main(int argc, char **argv) {
         else hos_input_movie_end(&p);
         printf("READ %d %d %llx %d %d %llx %llx %d\n", fr, played, (unsigned long long)p.bits, (int)p.stick[0], (int)p.stick[1],
                (unsigned long long)p.flight, (unsigned long long)p.axes, (int)p.height);
+        printf("OPT %d %d\n", fr, rx_option(33, 0));   /* (the flight row, as the host reads it after the frame's first read) */
         /* motion */
         MovieMotion h[16];
         memset(h, 0, sizeof h);
@@ -438,11 +475,16 @@ int main(int argc, char **argv) {
             }
         }
         hos_present_count++;
-        if (fr >= 20) {
+        if (fr >= 20 && !(fr >= load_at && fr < load_at + load_len)) {
             if (fr >= 40) x += 0.25f;
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
             const float pos[3] = {x, 2.0f, -3.0f};
             float to[3];
+            int dropped = 0;   /* (the Debug tools, before the marks: as oot_update_player_cheats before the link hook) */
+            const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
+            const int act = hos_input_movie_action(live, &dropped);
+            if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
+            hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, to)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);
@@ -497,9 +539,12 @@ def wiring():
                         ("int hos_input_movie_gyro(MovieMotion *h, int max, int live) {", "if (movie_mode_now() == MOVIE_OFF) return live;"),
                         ("int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {",
                          "if (movie_mode_now() == MOVIE_OFF) return -1;"),
-                        ("void hos_input_movie_cam_end(const MovieCam *c) {", "if (!__atomic_load_n(&movie_rec, __ATOMIC_RELAXED)) return;"),
+                        ("void hos_input_movie_cam_end(const MovieCam *c) {", "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
                         ("void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {",
-                         "if (!__atomic_load_n(&movie_rec, __ATOMIC_RELAXED)) return;"),
+                         "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
+                        ("int hos_input_movie_action(int live, int *dropped) {", "*dropped = 0;"),
+                        ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
+                        ("int hos_input_movie_option(int id, int *v) {", "if (!__atomic_load_n(&movie_opt_on, __ATOMIC_ACQUIRE)) return 0;"),
                         ("int hos_input_movie_link(const float pos[3], float to[3]) {", "if (movie_mode_now() == MOVIE_OFF) return 0;")):
         body = block(movie_c, head).split("\n")
         check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
@@ -537,8 +582,21 @@ def wiring():
           "the recording's position is not the state tap's")
     close = block((ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
     check("hos_input_movie_close();" in close, "the game's close work does not end the recording (ExitProcess runs no atexit)")
-    for name in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "HOS_INPUT_SNAP"):
+    for name in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "HOS_INPUT_ROUTE",
+                 "HOS_INPUT_SAVE"):
         check("SW(%s," % name in table, "no switch row for " + name)
+    # (the Debug tools: the action the game takes goes through the recording before it is taken, and is recorded after; a
+    # bridge's teleport a playback does not take is answered)
+    cheats = block(main_c, "static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {")
+    take, ask = cheats.find("action = hos_input_movie_action(live, &dropped);"), cheats.find("oot_bridge_teleport_take(&bridge_ticket)")
+    acted, taken = cheats.find("oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION))"), cheats.find("hos_input_movie_action_taken(taken);")
+    check(0 <= ask < take < acted < taken, "the Debug tools' action does not go through the recording before it is taken, or "
+          "is not recorded after")
+    check("oot_bridge_teleport_done(bridge_ticket, 0);" in cheats[take:acted], "a bridge teleport a playback does not take is not answered")
+    backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
+    option = block(backend, "int rx_option(int id, int otherwise) {")
+    check(0 <= option.find("if (hos_input_movie_option(id, &v)) return v;") < option.find("vk->option(id)"),
+          "rx_option asks the menu before a playback's rows")
     print("PASS: wiring")
 
 
@@ -552,12 +610,15 @@ def compile_c(cc, src, exe, extra):
 def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
-              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SNAP", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS", "SKIPHOOKS"):
+              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
+              "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
-    out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}}
+    out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}, "OPT": {},
+           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -581,7 +642,8 @@ def glue(cc, tmp):
     check(body.count("extern volatile LONG64 hos_present_count;") == 1, "the glue's present count changed its declaration")
     for decl in ("extern volatile LONG64 hos_present_count;", "extern volatile uint32_t hos_frame_seconds_bits;",
                  "extern volatile uint64_t hos_step_probe;",
-                 "int rx_option(int id, int otherwise);", "const char *hos_version(void);"):
+                 "int rx_option(int id, int otherwise);", "const char *hos_version(void);",
+                 "int hos_oot_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;"):
         body = body.replace(decl, "")
     (tmp / "glue.c").write_text(GLUE_HEAD + body + GLUE_MAIN, encoding="utf-8")
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")
@@ -686,9 +748,13 @@ def glue(cc, tmp):
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "HOS_INPUT_RECORD": str(again), "SCRAMBLE": "1"}, 170)
     check(any("the replay is recorded too" in ln for ln in logs), "no word of the replay's recording: %s" % logs)
     mine = [json.loads(ln) for ln in again.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    result = [e for e in mine if e.get("cmd") == "result"]
+    mine = [e for e in mine if e.get("cmd") != "result"]
     check(mine[0]["from"] == "play" and mine[1:] == events, "the replay's own recording differs: %s" %
           [(a, b) for a, b in zip(mine[1:], events) if a != b][:3])
-    print("PASS: a replay recorded too writes the recording's %d lines again" % len(events))
+    check(len(result) == 1 and result[0]["link_apart"] == 0 and result[0]["diverged"] == 0 and result[0]["ended"] == "over" and
+          result[0]["link_checked"] == 129, "the replay's result line: %s" % result)
+    print("PASS: a replay recorded too writes the recording's %d lines again, and its result" % len(events))
 
     # a replay recorded to the file it plays: by its name, another spelling of it and a hard link to it. Refused, the
     # recording's bytes kept, the playback going on as without HOS_INPUT_RECORD. (Stopped at frame 100: a whole replay
@@ -711,7 +777,9 @@ def glue(cc, tmp):
     print("PASS: menu choices the game did not take counted as not met")
 
     # a drift: the first one logged with its update and read, the count at the end; menu choices on no screen: not met
-    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "MENUSCREEN": "111", "VIEWDRIFT": "100", "INDRIFT": "110"}, 150)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "MENUSCREEN": "111", "VIEWDRIFT": "100", "INDRIFT": "110",
+                          "HOS_INPUT_SYNC": "0"}, 150)
+    check(not got["SNAP"], "HOS_INPUT_SYNC=0 put Link back: %s" % got["SNAP"])
     left = [ln for ln in logs if "left the recording at Link's" in ln]
     check(len(left) == 1 and "update 69 (frame 69)" in left[0] and "0.5000 m apart" in left[0], "drift log: %s" % left)
     check(any("playback stopped at frame 128 of 129: 60 of 129 updates of Link's apart from the recording; 0 menu choices given, "
@@ -722,17 +790,102 @@ def glue(cc, tmp):
           any("camera inputs left the recording at its update 89 (frame 89)" in ln for ln in logs), "camera drift: %s" % view)
     print("PASS: drift found at its update, the camera's too, menu choices not met counted")
 
-    # HOS_INPUT_SNAP: the same drifts put back: Link once (then on the recording again), the camera at each update (its
-    # yaw then the recording's), each counted
-    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "VIEWDRIFT": "100", "INDRIFT": "110", "HOS_INPUT_SNAP": "1"},
-                    150)
-    check(got["SNAP"] == {90: ["12.75"]}, "Link's snaps: %s" % got["SNAP"])
+    # HOS_INPUT_SYNC (on by default, every update): the same drifts put back: Link once (then on the recording again), the
+    # camera at each update (its yaw then the recording's), each counted
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "VIEWDRIFT": "100", "INDRIFT": "110"}, 150)
+    check(got["SNAP"] == {90: ["12.75"]}, "Link's corrections: %s" % got["SNAP"])
     check(all(got["VIEW"][fr] == ["%g" % (0.25 * fr), "%x" % (0x40000000 + fr)] for fr in range(21, 150)),
-          "a snapped camera's yaw or inputs not the recording's: %s" % [(fr, got["VIEW"][fr]) for fr in range(108, 112)])
+          "a corrected camera's yaw or inputs not the recording's: %s" % [(fr, got["VIEW"][fr]) for fr in range(108, 112)])
     check(any("playback stopped at frame 128 of 129: 1 of 129 updates of Link's apart" in ln for ln in logs) and
-          any("put back the camera's inputs at 40 updates, the camera at 50 and Link at 1 (the largest 0.5000 m)" in ln
-              for ln in logs), "snap logs: %s" % logs[-4:])
-    print("PASS: HOS_INPUT_SNAP puts the camera and Link back, and counts it")
+          any("put back the camera's inputs at 40 updates, the camera at 50 and Link at 1 (the largest 0.5000 m" in ln
+              for ln in logs) and not any("diverged" in ln for ln in logs), "correction logs: %s" % logs[-4:])
+    print("PASS: HOS_INPUT_SYNC puts the camera and Link back by default, and counts it")
+
+    # HOS_INPUT_SYNC=4: only every fourth update put back (Link's bump at update 69 waits for update 72)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "HOS_INPUT_SYNC": "4"}, 150)
+    check(got["SNAP"] == {93: ["13.5"]}, "every fourth update: Link's corrections %s" % got["SNAP"])
+    print("PASS: HOS_INPUT_SYNC=4 puts Link back at every fourth update")
+
+    # past HOS_INPUT_SYNC_MAX: the replay went another way. Said once, nothing put back after it (a test fails on it)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "VIEWDRIFT": "100", "HOS_INPUT_SYNC_MAX": "0.1"}, 150)
+    div = [ln for ln in logs if "diverged at frame" in ln]
+    check(not got["SNAP"] and len(div) == 1 and "diverged at frame 69: Link 0.500 m from the recording, past HOS_INPUT_SYNC_MAX "
+          "(0.10 m)" in div[0], "divergence: %s %s" % (got["SNAP"], div))
+    check(any("; diverged" in ln for ln in logs) and any(got["VIEW"][fr][0] != "%g" % (0.25 * fr) for fr in range(100, 150)),
+          "after the divergence the camera is still put back, or the end does not say it: %s" % logs[-3:])
+    print("PASS: Link past HOS_INPUT_SYNC_MAX: diverged, said once, nothing put back after it")
+
+    # the Debug tools: a teleport taken at frame 50 recorded; the replay gives it at 50 and takes not the player's at 53. The
+    # flight row turned on at frame 60: the replay answers rx_option with it from 60, and the player's (none) after the end
+    acts = tmp / "acts.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(acts), "ACTIONAT": "50", "FAKEOPT": "33:1@60"}, 150)
+    lines = [json.loads(ln) for ln in acts.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check([e for e in lines if e.get("cmd") == "action"] == [{"f": 29, "cmd": "action", "a": 1005}],
+          "the action line: %s" % [e for e in lines if e.get("cmd") == "action"])
+    opts = [(e["f"], e["id"], e["v"]) for e in lines if e.get("cmd") == "option"]
+    check(opts == [(0, 32, 0), (0, 33, 0), (0, 35, 0), (0, 36, 0), (0, 55, 0), (39, 33, 1)], "the option lines: %s" % opts)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(acts), "SCRAMBLE": "1", "ACTIONAT": "50"}, 170)
+    check(got["ACTION"] == {50: ["1005", "0"], 53: ["0", "1"]}, "the replay's actions: %s" % got["ACTION"])
+    check(any("1 of 1 actions given (0 not); 1 live actions not taken" in ln for ln in logs), "actions' end: %s" % logs[-3:])
+    check(got["OPT"][59] == ["0"] and all(got["OPT"][fr] == ["1"] for fr in range(60, 150)) and got["OPT"][160] == ["0"],
+          "the replay's flight row: %s" % [(fr, got["OPT"][fr]) for fr in (59, 60, 149, 150, 160)])
+    print("PASS: Debug tools actions given at their frame, the player's not taken; the rows the recording's while it plays")
+
+    # a load (a teleport): Link not updated on frames 60-79 of the recording. A replay whose load takes 30 frames waits at
+    # the anchor and goes on from it; one whose load takes 12 jumps to it. Either way the pads after the load are the
+    # recording's after its load (B from the recording's frame 100: 10 frames later, or 8 earlier), Link on his marks
+    loads = tmp / "load.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(loads), "LOAD": "60:20"}, 150)
+    lines = [json.loads(ln) for ln in loads.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check([e for e in lines if e.get("cmd") == "anchor"] == [{"f": 59, "cmd": "anchor", "n": 0, "gap": 21}],
+          "the anchor line: %s" % [e for e in lines if e.get("cmd") == "anchor"])
+    for length, shift in ((30, 10), (12, -8)):
+        got, logs = run(exe, {"HOS_INPUT_PLAY": str(loads), "SCRAMBLE": "1", "LOAD": "60:%d" % length, "HOS_INPUT_SYNC": "0"}, 175)
+        reads = got["READ"]
+
+        def bits_ly(fr):   # (the recording's pad at its frame fr: B and the tilt from 100, the stick up before)
+            return ["2", "1234"] if fr >= 100 else ["0", "32767"]
+        after = range(60 + length + 1, 150 + shift)
+        wrong = [(fr, reads[fr]) for fr in after if [reads[fr][1], reads[fr][3]] != bits_ly(fr - shift)]
+        check(not wrong, "a %d-frame load: pads after it not the recording's: %s" % (length, wrong[:4]))
+        check(any("1 of 1 anchors met" in ln for ln in logs) and
+              any("playback over at frame 129 of 129: 0 of" in ln for ln in logs), "a %d-frame load: %s" % (length, logs[-4:]))
+        if length > 20:
+            check(any("waits at frame 59 for its load to end" in ln for ln in logs) and
+                  all([reads[fr][1], reads[fr][3]] == ["0", "32767"] for fr in range(81, 91)),
+                  "the wait: %s" % [reads[fr] for fr in range(80, 92)])
+    print("PASS: a load longer or shorter than the recording's: the replay re-based at its anchor, Link on his marks")
+
+    # started at run time (the menu's Record and Play rows, the bridge): a recording from Link's update after frame 25 to
+    # frame 100, played the same way in another run; a recording on another map than Link is on is not played
+    runtime = tmp / "runtime.jsonl"
+    got, logs = run(exe, {"RUNREC": str(runtime), "FAKEMAP": "Field"}, 150)
+    lines = [json.loads(ln) for ln in runtime.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check(got["RECSTART"] == {25: ["1"]} and lines[0]["map"] == "Field" and lines[0]["profile"] == "full" and
+          any("recorded 74 frames" in ln for ln in logs), "run-time recording: %s %s" % (lines[0], logs[-2:]))
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field"}, 150)
+    reads = got["READ"]
+    check(got["PLAYSTART"] == {25: ["1"]} and all(reads[fr][0] == "1" for fr in range(26, 100)) and reads[100][0] == "0" and
+          all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr < 40 else ["0", "32767" if fr >= 40 else "0"])
+              for fr in range(26, 100)),
+          "run-time playback: %s" % [(fr, reads[fr]) for fr in range(24, 42)])
+    got, logs = run(exe, {"RUNPLAY": str(runtime), "FAKEMAP": "Market"}, 60)
+    check(got["PLAYSTART"] == {25: ["-2"]} and all(v[0] == "0" for v in got["READ"].values()) and
+          any("starts in Field and Link is in Market" in ln for ln in logs), "another map: %s" % logs)
+    print("PASS: recorded and played from the run's middle (the menu, the bridge); another map's recording not played")
+
+    # a route (HOS_INPUT_ROUTE=1): no guest words or addresses (the camera's angles alone, no menu mouse), its save named
+    route = tmp / "route.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(route), "HOS_INPUT_ROUTE": "1", "HOS_INPUT_SAVE": "kokiri-start"}, 150)
+    lines = [json.loads(ln) for ln in route.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check(lines[0]["profile"] == "route" and lines[0]["save"] == "kokiri-start" and
+          not any("w" in e or "in" in e or e.get("cmd") in ("focus", "itemkey") for e in lines[1:]) and
+          any(e.get("cmd") == "view" and "yaw" in e for e in lines), "a route's lines: %s" % lines[:3])
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(route), "SCRAMBLE": "1", "VIEWDRIFT": "100"}, 170)
+    check(all(got["VIEW"][fr][0] == "%g" % (0.25 * fr) for fr in range(21, 150)) and
+          any("playback over at frame 129 of 129: 0 of 129 updates of Link's apart" in ln for ln in logs),
+          "a route's replay: the camera's angles not put back, or Link apart: %s" % logs[-3:])
+    print("PASS: a route holds no guest words; its replay puts the camera's angles back")
 
     # from the boot: read 0 is the game's first; the wall-clock step is said
     rec2 = tmp / "boot.jsonl"

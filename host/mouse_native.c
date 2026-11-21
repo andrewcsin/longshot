@@ -137,7 +137,7 @@ void hos_mouse_camera(uint64_t cam) {
     int movie = -1;   /* (-1 none, 0 recording, 1 playing) */
     if (recorded) {
         /* (the state block as the update begins, +0x178 on (LIMITS_AT .. YAW_AT and past it): the camera's fingerprint, put
-           back there by HOS_INPUT_SNAP; and the object the camera's update reads what it eases to from) */
+           back there by HOS_INPUT_SYNC; and the object the camera's update reads what it eases to from) */
         const uint64_t source = G64(MOVIE_VIEW_INPUTS);
         uint32_t *inputs = source >= 0x80000000ULL && source + MOVIE_VIEW_IN_AT + 4 * MOVIE_VIEW_IN_WORDS < HOS_GUEST_SPACE ?
                            (uint32_t *)GP(source + MOVIE_VIEW_IN_AT) : NULL;

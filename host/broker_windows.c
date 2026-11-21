@@ -62,6 +62,8 @@
 #include "pad_broker.h"
 #include "sandbox_win_plan.h"
 
+void hos_log(const char *fmt, ...);
+
 #define CHANNELS_MAX 8
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
 #define PIPE_BUF_BYTES (64u << 10)
@@ -103,6 +105,7 @@ static int win_recv(HANDLE h, uint8_t *buf, size_t cap, int replies, BrokerFrame
 static HANDLE chan = INVALID_HANDLE_VALUE;
 static SRWLOCK chan_lock = SRWLOCK_INIT;
 static int adopted;
+static uint32_t game_capabilities;
 
 int hos_broker_running(void) { return InterlockedCompareExchangePointer((PVOID *)&chan, NULL, NULL) != INVALID_HANDLE_VALUE; }
 int hos_broker_adopted(void) { return adopted; }
@@ -173,7 +176,7 @@ static int request(uint16_t type, const void *payload, size_t n, void *out, size
 }
 
 /* A new connection to the pipe LONGSHOT_BROKER_PIPE names, greeted (BROKER_HELLO) on *cp under lk: 1 */
-static int connect_pipe(HANDLE *cp, SRWLOCK *lk) {
+static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities) {
     const char *name = getenv("LONGSHOT_BROKER_PIPE");
     if (!sbxw_pipe_name_ok(name)) return 0;
     wchar_t *w = wide_of(name);
@@ -198,10 +201,12 @@ static int connect_pipe(HANDLE *cp, SRWLOCK *lk) {
         drop_in(cp);
         return 0;
     }
+    if (capabilities) *capabilities = n >= 8 ? broker_le32(back + 4) : 0;
     return 1;
 }
 /* the game's channel: connected and greeted once */
-static int connect_env_pipe(void) { return hos_broker_running() || connect_pipe(&chan, &chan_lock); }
+static int connect_env_pipe(void) { return hos_broker_running() || connect_pipe(&chan, &chan_lock, &game_capabilities); }
+int hos_broker_has_pads(void) { return adopted && (game_capabilities & (1u << BROKER_PADS)) != 0; }
 
 /* The side channel: a second connection of this process's, made at its first use, for the requests that wait for the
    network (a performance summary's send), so the game's own channel is never held while they do (as Linux's side_request) */
@@ -209,7 +214,7 @@ static HANDLE side = INVALID_HANDLE_VALUE;
 static SRWLOCK side_lock = SRWLOCK_INIT, side_make = SRWLOCK_INIT;
 static int side_request(uint16_t type, const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n, int timeout_ms) {
     AcquireSRWLockExclusive(&side_make);
-    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock);
+    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock, NULL);
     ReleaseSRWLockExclusive(&side_make);
     return request_in(&side, &side_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
 }
@@ -220,17 +225,29 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     static HANDLE pads = INVALID_HANDLE_VALUE;
     static SRWLOCK lock = SRWLOCK_INIT;
     static ULONGLONG retry;
+    static int warned;
     size_t n = 0;
+    if (GetTickCount64() < retry) return 0;
     if (pads == INVALID_HANDLE_VALUE) {
-        if (GetTickCount64() < retry) return 0;
-        retry = GetTickCount64() + 1000;
-        if (!connect_pipe(&pads, &lock)) return 0;
+        if (!connect_pipe(&pads, &lock, NULL)) {
+            retry = GetTickCount64() + 1000;
+            if (!warned) hos_log("hid: controller broker connection failed; retrying"), warned = 1;
+            return 0;
+        }
     }
     /* Opening Bluetooth devices can involve several 100 ms exchanges. The
        poller's device scan can take that long locally too; don't continually
        tear down a newly opened device before its first snapshot is ready. */
-    return request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000) == BROKER_OK &&
-           broker_pad_snapshot_valid(out, n);
+    int result = request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000);
+    if (result != BROKER_OK || !broker_pad_snapshot_valid(out, n)) {
+        drop_in(&pads);
+        retry = GetTickCount64() + 1000;
+        if (!warned) hos_log("hid: controller broker request failed (%d); retrying", result), warned = 1;
+        return 0;
+    }
+    if (warned) hos_log("hid: controller broker recovered"), warned = 0;
+    retry = 0;
+    return 1;
 }
 
 /* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */

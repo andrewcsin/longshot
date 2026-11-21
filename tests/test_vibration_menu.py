@@ -142,11 +142,11 @@ int main() {
     Row test = {TAB_CONTROLS, "Test vibration", nullptr, 0, 0, 0, nullptr, nullptr, hn_vibration_test};
     static const char* cells[] = {"No controller", "Off", "Motors", "HD rumble", "Fine haptics (cable)",
                                   "Fine haptics (Bluetooth)", "Four motors", "HD rumble (RenHDrum)", "Motors: no sound card",
-                                  "Motors: no RenHDrum", "Motors (Bluetooth)", "Grips (RenHDrum)"};
+                                  "Motors: no RenHDrum", "Motors (Bluetooth)", "Grips (RenHDrum)", "Motors: sandbox"};
     static const int says[] = {VIB_SAY_NO_PAD, VIB_SAY_OFF, VIB_SAY_MOTORS, VIB_SAY_HD, VIB_SAY_FINE_USB, VIB_SAY_FINE_BT,
                                VIB_SAY_FOUR, VIB_SAY_HD_RH, VIB_SAY_WAITING, VIB_SAY_NO_LIB, VIB_SAY_BLUETOOTH,
-                               VIB_SAY_GRIPS};
-    for (int i = 0; i < 12; i++)
+                               VIB_SAY_GRIPS, VIB_SAY_SANDBOX};
+    for (int i = 0; i < 13; i++)
         for (int kind = VIB_PAD_OTHER; kind <= VIB_PAD_STEAM; kind++) {
             vibration_status_cache.store(vibration_status(kind, says[i]));
             CHECK(!std::strcmp(vibration_cell(), cells[i]));
@@ -155,7 +155,7 @@ int main() {
     /* every line the help can show, for its height (measure_help), and no more */
     int lines = 0;
     while (test.hint(0, lines)) lines++;
-    CHECK(lines == 12);
+    CHECK(lines == 13);
     vibration_status_cache.store(0);
     CHECK(!std::strcmp(vibration_cell(), "No controller"));
     return 0;

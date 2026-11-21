@@ -79,6 +79,7 @@ int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *
     return exchange_ok && hos_pad_broker_serve(&session, request, sizeof *request, out) == BROKER_OK;
 }
 int main(void) {
+    CHECK(unsetenv("SDL_GAMECONTROLLER_IGNORE_DEVICES") == 0);
     BrokerPadRequest req = {0}; BrokerPadSnapshot out; void *other = NULL;
     memset(&out, 0, sizeof out); out.count = 1; out.pads[0].id = 1;
     const size_t one_pad = offsetof(BrokerPadSnapshot, pads) + sizeof out.pads[0];
@@ -158,6 +159,66 @@ int main(void) {
 }
 '''
 
+# Exercise the Windows request reader itself, with a message-mode pipe stub.
+# In particular, the extra byte must not be clipped to sizeof(snapshot).
+READER_PRELUDE = r'''
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pad_broker.h"
+#include "broker_frame.h"
+typedef void *HANDLE;
+typedef unsigned long DWORD;
+typedef unsigned long long ULONGLONG;
+typedef int BOOL;
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+static uint8_t message[BUF_CAP];
+static size_t message_len;
+static int closed;
+static void AcquireSRWLockExclusive(SRWLOCK *p) { (void)p; }
+static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; }
+static ULONGLONG GetTickCount64(void) { return 0; }
+static void Sleep(DWORD ms) { (void)ms; }
+static unsigned long GetLastError(void) { return 0; }
+static BOOL PeekNamedPipe(HANDLE h, void *p, DWORD n, DWORD *r, DWORD *avail, DWORD *left) {
+    (void)h; (void)p; (void)n; (void)r; (void)left; *avail = (DWORD)message_len; return 1;
+}
+static BOOL ReadFile(HANDLE h, void *p, DWORD cap, DWORD *got, void *overlapped) {
+    (void)h; (void)overlapped; CHECK(message_len <= cap);
+    memcpy(p, message, message_len); *got = (DWORD)message_len; return 1;
+}
+static int win_send(HANDLE h, uint16_t type, const void *p, size_t n) {
+    (void)h; (void)type; (void)p; (void)n; return 1;
+}
+static void drop_in(HANDLE *p) { if (*p != INVALID_HANDLE_VALUE) closed++; *p = INVALID_HANDLE_VALUE; }
+static int connect_pipe(HANDLE *p, SRWLOCK *lock, uint32_t *caps) {
+    (void)lock; (void)caps; *p = (HANDLE)(uintptr_t)1; return 1;
+}
+static void hos_log(const char *fmt, ...) { (void)fmt; }
+'''
+READER_MAIN = r'''
+int main(void) {
+    BrokerPadSnapshot snapshot = {0};
+    uint8_t payload[4 + sizeof snapshot + 1] = {0};
+    snapshot.count = BROKER_PADS_MAX;
+    for (unsigned i = 0; i < BROKER_PADS_MAX; i++) snapshot.pads[i].id = i + 1;
+    CHECK(broker_pad_snapshot_valid(&snapshot, sizeof snapshot));
+    memcpy(payload + 4, &snapshot, sizeof snapshot);
+    message_len = broker_frame_put(message, sizeof message, BROKER_PADS | BROKER_REPLY, payload, sizeof payload - 1);
+    hos_pad_broker_update();
+    CHECK(latest.count == BROKER_PADS_MAX && latest.pads[7].id == 8);
+    message_len = broker_frame_put(message, sizeof message, BROKER_PADS | BROKER_REPLY, payload, sizeof payload);
+    hos_pad_broker_update();
+    CHECK(closed == 1 && latest.count == 0);
+    return 0;
+}
+'''
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default=os.environ.get('CC') or shutil.which('clang') or 'cc')
@@ -169,6 +230,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix='pad-broker-state-') as tmp:
         c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check.exe'
         c.write_text(PRELUDE + prototypes + body + MAIN, encoding='utf-8')
+        subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'host'), str(c), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+        windows = (ROOT / 'host/broker_windows.c').read_text(encoding='utf-8')
+        reader = between(windows, 'static int win_recv(', '\n/* =============================== the client')
+        request = between(windows, 'static int request_in(', '\nstatic int request(')
+        exchange = between(windows, 'int hos_broker_pad_exchange(', '\n/* path made whole')
+        client = between(source, 'static BrokerPadSnapshot latest;', '\nint hos_pad_broker_list(')
+        c.write_text(READER_PRELUDE + reader + request + exchange + client + READER_MAIN, encoding='utf-8')
         subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'host'), str(c), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

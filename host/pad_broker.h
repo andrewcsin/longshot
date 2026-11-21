@@ -54,6 +54,7 @@ static inline int broker_pad_request_valid(const BrokerPadRequest *r) {
 }
 
 #ifdef _WIN32
+int hos_broker_has_pads(void);
 int hos_pad_broker_remote(void);
 void hos_pad_broker_update(void);
 int hos_pad_broker_list(int32_t *ids, int *opens, int max);

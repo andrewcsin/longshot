@@ -22,7 +22,7 @@ static INIT_ONCE remote_once = INIT_ONCE_STATIC_INIT;
 static int remote;
 static BOOL CALLBACK remote_init(PINIT_ONCE once, PVOID param, PVOID *context) {
     (void)once; (void)param; (void)context;
-    remote = hos_sandbox_confined();
+    remote = hos_sandbox_confined() && hos_broker_has_pads();
     return TRUE;
 }
 int hos_pad_broker_remote(void) {

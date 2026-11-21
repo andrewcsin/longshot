@@ -1263,6 +1263,7 @@ static void pad_headphones_forget(void *pad) {   /* (the pad closed: its handle 
     hp_dev = NULL, hp_pad = NULL, hp_failed = 0, hp_last = -2;
 }
 int hos_sdl_pad_headphones(void *pad) {
+    PAD_REMOTE(-1);
     if (!f.HidReadTimeout || !f.HidOpenPath || !f.HidClose || !pad) return -1;
     if (pad != hp_pad) {
         if (hp_dev) hos_sdl_hid_close(hp_dev);

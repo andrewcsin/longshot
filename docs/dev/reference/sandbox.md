@@ -309,7 +309,8 @@ a path; or the held line saying why not.
 
 ## Windows
 
-**Built, not yet run on Windows.** Every run (the same rule and the same `HOS_SANDBOX` as Linux), the game starts itself
+**Run on Windows:** a confined game was played with a PS4 and a Switch Pro controller; both delivered gameplay input.
+Motion, rumble, reconnect and other hardware still need the checks below. Every run (the same rule and the same `HOS_SANDBOX` as Linux), the game starts itself
 again inside an **AppContainer** named
 `Longshot.Game`, with **no capabilities**: no `internetClient`, no private network, no device class of its own, so it has
 no network at all. The first process stays outside as the **broker** and ends with the game's exit code once the game and
@@ -372,7 +373,8 @@ to start instead.
 
 ### What needs checking on Windows
 
-Nothing of this has run on Windows yet. Known to work in an AppContainer, from how Windows treats them (and how UWP apps
+The confined gameplay run used a PS4 and a Switch Pro controller. Motion, ordinary rumble, hotplug and reconnect,
+Xbox and Steam Input, SDL2 and other controllers remain to be tested. Expected to work in an AppContainer, from how Windows treats them (and how UWP apps
 run): windows, the keyboard and the mouse (raw input too), D3D11 and D3D12 devices, WASAPI sound output, the clipboard,
 and reading the drivers in `System32` and the DriverStore. Known **not** to work without a capability, and so not here:
 the microphone (WASAPI capture needs the `microphone` capability: a mod's or the game's voice input gets silence), the

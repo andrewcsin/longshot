@@ -1,7 +1,7 @@
 """Windows AppContainer pads use the broker instead of local device initialization.
 
-Compile the real pads_start with stand-ins: a confined Windows process must enable
-the broker, while unconfined Windows and non-Windows initialize SDL as before.
+Compile the real pads_start with stand-ins: Windows uses the broker when available,
+while other Windows processes and non-Windows initialize SDL as before.
 This checks startup policy, not hardware access, button mapping, motion or rumble.
 Run: python -I tests/test_pad_appcontainer.py [--cc clang]
 """
@@ -30,10 +30,11 @@ FIXTURE = r'''
 #endif
 #define HOS_SDL_GAMEPAD 0x2000
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL: %s\n", #x); exit(1); } } while (0)
-int confined, initialized, wgi, calls, init_ok = 1;
+int confined, remote, initialized, wgi, calls, init_ok = 1;
 int switch2_calls;
 void hos_switch2_start(void) { switch2_calls++; }
 int hos_sandbox_confined(void) { return confined; }
+int hos_pad_broker_remote(void) { return remote; }
 void hos_sdl_hint(const char *key, const char *value) {
     if (!strcmp(key, "SDL_JOYSTICK_WGI")) {
         CHECK(!initialized);
@@ -44,7 +45,7 @@ void hos_sdl_hint(const char *key, const char *value) {
 int hos_sdl_init(unsigned flags) {
     CHECK(flags == HOS_SDL_GAMEPAD);
 #ifdef _WIN32
-    CHECK(!confined && !wgi);
+    CHECK(!remote && !wgi);
 #else
     CHECK(!wgi);
 #endif
@@ -63,11 +64,12 @@ PAD_START
 SWITCH2_START
 int main(void) {
     for (confined = 0; confined <= 1; confined++) {
+      for (remote = 0; remote <= confined; remote++) {
         for (init_ok = 0; init_ok <= 1; init_ok++) {
             initialized = wgi = calls = 0;
 #ifdef _WIN32
-            CHECK(pads_start() == (confined ? 1 : init_ok));
-            CHECK(initialized == !confined);
+            CHECK(pads_start() == (remote ? 1 : init_ok));
+            CHECK(initialized == !remote);
 #else
             CHECK(pads_start() == init_ok);
             CHECK(initialized);
@@ -79,6 +81,7 @@ int main(void) {
             CHECK(switch2_calls == !confined);
 #endif
         }
+      }
     }
     puts("ok: controller backend policy and initialization order");
     return 0;

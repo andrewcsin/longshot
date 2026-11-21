@@ -402,6 +402,14 @@ static int patch_doc(Build *b, Byml *doc, const ModPatch *p, const char *what, i
             int mul = 0;
             double x = 0;
             const int rel = op->op == MOD_PATCH_SET && mod_patch_relative(op->value, &mul, &x);
+            /* (an add into a list of the file's root that only a parent has, as an AnimationParam's AnimationResources:
+               the parent's list copied into the file first, so the add goes into the whole list) */
+            if (op->op == MOD_PATCH_ADD && op->nparts == 2 && doc->root && doc->root->type == BYML_DICT &&
+                !walk(doc->root, op->parts, 1)) {
+                const BymlNode *inh = walk_inherited(doc, parents, np, op->parts, 1);
+                BymlNode *c = inh && inh->type == BYML_ARRAY ? byml_copy(inh) : NULL;
+                if (c && !byml_insert(doc->root, -1, op->parts[0], 0, c)) byml_node_free(c);
+            }
             if (rel ? !apply_relative(doc, parents, np, op, mul, x, hold, sizeof hold) : !apply_one(doc, p, *op, hold, sizeof hold))
                 ok = say(b->why, b->cap, "%s's change %s: %s", what, op->path, hold);
             done[k] = 1;

@@ -160,3 +160,63 @@ int mod_assets_model_check(const uint8_t *bfres, size_t n, const char *fmdb, int
     if (pack && missing && missing_cap) mod_assets_bones_named(pack, pack_n, need_bone, &k);
     return 1;
 }
+
+/* ---- an animation file a mod brings */
+static uint32_t r16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
+static uint32_t r32(const uint8_t *p) { return r16(p) | r16(p + 2) << 16; }
+static uint64_t r64(const uint8_t *p) { return r32(p) | (uint64_t)r32(p + 4) << 32; }
+enum { FSKA_SIZE = 0x50, BONE_ANIM_SIZE = 0x38, CURVE_SIZE = 0x30 };
+static int fits(size_t n, uint64_t at, uint64_t k) { return at <= n && n - at >= k; }
+static int name_at(const uint8_t *b, size_t n, uint64_t p, char *out, size_t cap) {
+    if (!fits(n, p, 2) || r16(b + p) >= cap || !fits(n, p + 2, r16(b + p))) return 0;
+    memcpy(out, b + p + 2, r16(b + p)), out[r16(b + p)] = 0;
+    return strlen(out) == r16(b + p);
+}
+
+int mod_assets_anim_check(const uint8_t *b, size_t n, const uint8_t *model, size_t model_n, int *anims, char *names,
+                          size_t names_cap, char *missing, size_t missing_cap, char *why, size_t why_cap) {
+    if (names && names_cap) names[0] = 0;
+    if (missing && missing_cap) missing[0] = 0;
+    if (!b || n < 0x100 || memcmp(b, "FRES    ", 8)) return say(why, why_cap, "not a BFRES file");
+    if (((r32(b + 8) >> 16) & 0xff) != 10) return say(why, why_cap, "a BFRES of version %u, not 10", (r32(b + 8) >> 16) & 0xff);
+    if (r32(b + 0x1c) > n) return say(why, why_cap, "a BFRES whose size field is past its end");
+    n = r32(b + 0x1c);
+    if (r16(b + 0xdc)) return say(why, why_cap, "a BFRES with a model in it: an animation file has none");
+    const uint32_t count = r16(b + 0xe2);
+    const uint64_t arr = r64(b + 0x58);
+    if (!count || count > 4096 || !fits(n, arr, (uint64_t)FSKA_SIZE * count)) return say(why, why_cap, "a BFRES with no skeletal animations");
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *a = b + arr + (uint64_t)FSKA_SIZE * i;
+        char nm[256];
+        if (memcmp(a, "FSKA", 4) || !name_at(b, n, r64(a + 8), nm, sizeof nm)) return say(why, why_cap, "animation %u is not one", i);
+        if (names && strlen(names) + strlen(nm) + 3 < names_cap && i < 16) snprintf(names + strlen(names), names_cap - strlen(names), "%s%s", i ? ", " : "", nm);
+        const uint32_t nb = r16(a + 0x4c);
+        const uint64_t ba = r64(a + 0x28);
+        if (nb && !fits(n, ba, (uint64_t)BONE_ANIM_SIZE * nb)) return say(why, why_cap, "animation %s's bones are past the file's end", nm);
+        for (uint32_t j = 0; j < nb; j++) {
+            const uint8_t *bo = b + ba + (uint64_t)BONE_ANIM_SIZE * j;
+            char bone[256];
+            if (!name_at(b, n, r64(bo), bone, sizeof bone)) return say(why, why_cap, "animation %s's bone %u has no name", nm, j);
+            const uint32_t curves = bo[0x2e];
+            if (curves && !fits(n, r64(bo + 8), (uint64_t)CURVE_SIZE * curves)) return say(why, why_cap, "animation %s's curves are past the file's end", nm);
+            for (uint32_t k = 0; k < curves; k++) {   /* (each curve's frames and keys inside the file) */
+                const uint8_t *c = b + r64(bo + 8) + (uint64_t)CURVE_SIZE * k;
+                const uint32_t fl = r16(c + 0x10), keys = r16(c + 0x12), ft = fl & 3, kt = (fl >> 2) & 3;
+                const uint64_t fsz = ft == 0 ? 4 : ft == 1 ? 2 : 1, ksz = (kt == 0 ? 4 : kt == 1 ? 2 : 1) * (fl & 0x80 ? 4 : 2);
+                if (ft == 3 || kt == 3 || !fits(n, r64(c), fsz * keys) || !fits(n, r64(c + 8), ksz * keys))
+                    return say(why, why_cap, "animation %s's curve %u of %s is past the file's end", nm, k, bone);
+            }
+            if (!model || !missing) continue;
+            Find f = {bone, 0};
+            bfres_each_bone(model, model_n, find_bone, &f);
+            if (f.found) continue;
+            const size_t used = strlen(missing);
+            int dup = 0;   /* (a bone once, though several animations move it) */
+            for (const char *q = strstr(missing, bone); q && !dup; q = strstr(q + 1, bone))
+                dup = (q == missing || q[-1] == ' ') && (q[strlen(bone)] == ',' || !q[strlen(bone)]);
+            if (!dup && used + strlen(bone) + 3 < missing_cap) snprintf(missing + used, missing_cap - used, "%s%s", used ? ", " : "", bone);
+        }
+    }
+    if (anims) *anims = (int)count;
+    return 1;
+}

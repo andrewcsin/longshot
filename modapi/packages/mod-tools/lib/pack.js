@@ -37,6 +37,8 @@ export function packFiles(modDir) {
       continue;   // (a test, or types only: nothing the game loads)
     if (/^tsconfig\..*\.json$/.test(top) || /\.tsbuildinfo$/.test(name) || /\.lsmod$/i.test(name))
       continue;
+    if (/\.skeleton\.gltf$/i.test(name))
+      continue;   // (longshot-mod skeleton's: made of the author's own game's model, which never ships)
     out.push({ name, file });
   }
   return out;

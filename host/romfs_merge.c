@@ -1033,8 +1033,47 @@ static int content_model_check(const char *rel, const char *host, const uint8_t 
     const int ok = b && assets.model_check(b, n, fmdb, texture_served, NULL, pack, pack_n, missing, sizeof missing, cwhy, sizeof cwhy);
     free(b);
     if (!ok) return snprintf(why, why_cap, "its model %s: %s", rel, b ? cwhy : "cannot be decompressed"), 0;
-    if (missing[0]) snprintf(note, note_cap, "model lacks bones its components name (they find none): %s", missing);
+    if (missing[0]) snprintf(note, note_cap, "model its model lacks bones its components name (they find none): %s", missing);
     return 1;
+}
+
+/* a new actor's animation files of the mod's ("anim <path>" lines), checked against the model its new pack names (pack:
+   decompressed): what they hold and the bones they move that the model lacks, said (note, for the log and the record).
+   Never refused: the game binds an animation's bones by name, and leaves out those it does not find */
+static void content_anim_check(const char *spec, size_t sn, const char *actor, const uint8_t *pack, size_t pack_n, char *note,
+                               size_t note_cap) {
+    if (!assets.anim_check) return;
+    uint8_t *model = NULL;
+    size_t mn = 0;
+    Byml mi;
+    char file[300], why[300], rel[MAX_PATH], host[MAX_PATH];
+    if (mod_content_component(pack, pack_n, actor, "ModelInfo", &mi, file, sizeof file, why, sizeof why)) {
+        const BymlNode *r = mi.root;
+        const int a = r && r->type == BYML_DICT ? byml_dict_find(r, "ModelProjectName") : -1, b = r && r->type == BYML_DICT ? byml_dict_find(r, "FmdbName") : -1;
+        if (a >= 0 && b >= 0 && r->items[a]->type == BYML_STRING && r->items[b]->type == BYML_STRING &&
+            snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", r->items[a]->str, r->items[b]->str) < (int)sizeof rel && served_host(rel, host, sizeof host))
+            model = hos_zs_read(host, &mn, PART_MAX);
+        byml_free(&mi);
+    }
+    for (const char *l = spec; l && l < spec + sn; l = memchr(l, '\n', (size_t)(spec + sn - l)), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "anim ", 5)) continue;
+        const char *e = memchr(l, '\n', (size_t)(spec + sn - l));
+        snprintf(rel, sizeof rel, "%.*s", (int)((e ? e : spec + sn) - l - 5), l + 5);
+        size_t n = 0;
+        uint8_t *b = served_host(rel, host, sizeof host) ? hos_zs_read(host, &n, PART_MAX) : NULL;
+        int anims = 0;
+        char names[300], missing[300], said[700];
+        if (!b) snprintf(said, sizeof said, "%s is not there", rel);
+        else if (!assets.anim_check(b, n, model, mn, &anims, names, sizeof names, missing, sizeof missing, why, sizeof why))
+            snprintf(said, sizeof said, "%s is no animation file the game reads: %s", rel, why);
+        else
+            snprintf(said, sizeof said, "%s: %d animations (%s)%s%s%s", rel, anims, names, missing[0] ? "; it moves bones the model lacks: " : "",
+                     missing, model ? "" : "; the model's bones not known");
+        const size_t used = strlen(note);
+        snprintf(note + used, note_cap - used, "%s%s", used ? "; " : "model ", said);
+        free(b);
+    }
+    free(model);
 }
 
 #define CONTENT_PACK_RECORD "longshot content pack 1"
@@ -1115,18 +1154,27 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
         k = served_host(model_rel, model_host, sizeof model_host) && modcache_hash_path(model_host, &mh, &ms) ? modcache_mix64(k, mh)
                                                                                                         : modcache_mix64(k, 0);
     }
+    for (const char *l = spec; l && l < spec + sn; l = memchr(l, '\n', (size_t)(spec + sn - l)), l = l ? l + 1 : NULL) {
+        char arel[MAX_PATH], ahost[MAX_PATH];   /* (each animation file's bytes, for its check) */
+        uint64_t ah = 0, as = 0;
+        const char *e = memchr(l, '\n', (size_t)(spec + sn - l));
+        if (strncmp(l, "anim ", 5)) continue;
+        snprintf(arel, sizeof arel, "%.*s", (int)((e ? e : spec + sn) - l - 5), l + 5);
+        k = served_host(arel, ahost, sizeof ahost) && modcache_hash_path(ahost, &ah, &as) ? modcache_mix64(k, ah) : modcache_mix64(k, 0);
+    }
     const char *leaf = strrchr(rel, '/') + 1;
     int ok = modcache_made(k, leaf, path, sizeof path, note, sizeof note);
     if (ok) {
         pc->cached++;
-        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s's model %s", name_of(np->layer), name, note + 6);
+        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s: %s", name_of(np->layer), name, note + 6);
     } else {
         size_t bn = 0, out_n = 0;
         uint8_t *base = hos_zs_read(base_host, &bn, PART_MAX), *out = NULL;
         if (!base) snprintf(why, sizeof why, "%s cannot be decompressed", from_rel);
         else ok = mod_content_pack(base, bn, spec, sn, pack_part, np->dir, &out, &out_n, why, sizeof why);
         if (ok && model_rel[0]) ok = content_model_check(model_rel, model_host, out, out_n, note, sizeof note, why, sizeof why);
-        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s's model %s", name_of(np->layer), name, note + 6);
+        if (ok) content_anim_check(spec, sn, name, out, out_n, note, sizeof note);
+        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s: %s", name_of(np->layer), name, note + 6);
         if (ok && !(ok = modcache_put(k, leaf, out, out_n, note[0] ? note : NULL, path, sizeof path))) snprintf(why, sizeof why, "it cannot be written");
         if (!ok) hos_log("mods: %s: content: %s (a copy of %s) is not added: %s", name_of(np->layer), name, from, why);
         pc->made += ok;

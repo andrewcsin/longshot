@@ -47,6 +47,13 @@ int mod_assets_model_check(const uint8_t *bfres, size_t n, const char *fmdb, int
                            void *ctx, const uint8_t *pack, size_t pack_n, char *missing, size_t missing_cap, char *why,
                            size_t why_cap);
 
+/* An animation file a mod brings (Model/<name>.anim.bfres: a BFRES 10 of skeletal animations, FSKA, and no model: the
+   layout docs/dev/reference/assets.md gives), against the skeleton of the actor's model (model: its file, decompressed;
+   NULL not known). 1 with how many animations (*anims) and their first names (", "-joined into names); the bones it
+   animates that the skeleton lacks in missing (""); or 0 with why: not such a file, a field past its end */
+int mod_assets_anim_check(const uint8_t *anim, size_t n, const uint8_t *model, size_t model_n, int *anims, char *names,
+                          size_t names_cap, char *missing, size_t missing_cap, char *why, size_t why_cap);
+
 #ifdef __cplusplus
 }
 #endif

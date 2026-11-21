@@ -3,6 +3,8 @@
 // pack, shaders, types, dev, lint, add, publish and sites port. There is no build: the game compiles a mod's TypeScript
 // as it loads it (lib/compile.js), and so does the fake game.
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
@@ -55,6 +57,13 @@ const USAGE = `usage: longshot-mod <command> [options]
       content.tree's new nodes ("add") are checked by in the fake game. Made of your own game files: never commit or
       ship them (.gitignore them; pack leaves them out).
 
+  anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop] [--name NAME]
+      Write the glTF's animations (each one named, its channels moving bones by their nodes' names) as an animation
+      file the game reads (<file>.anim.bfres: the curves only, sampled at --fps), for content.actor's "animations"
+      (docs/modding/assets.md). --loop: marked looping.
+  skeleton --game DIR --model <ModelProjectName>.<FmdbName> [--out FILE]
+      Write the skeleton of a model of your own game as a glTF (its bones, their names and rest poses), to animate
+      against. Made of your game's files: never commit or ship it (pack leaves *.skeleton.gltf out).
   dev [folder] [--game DIR | --mods DIR] [--once] [--no-types] [--reload] [--no-log]
       Watch the mod, and at each change check that it compiles, check its types and copy it into the game's mods folder as
       mods/<owner>/<name>/: the game reloads it by itself, dev mode or not (docs/modding/dev.md). The game:
@@ -198,6 +207,52 @@ async function main(argv) {
       return 77;
     }
     throw err;
+  }
+  if (command === "anim") {   // (a glTF's animations as an animation file of the game's: lib/assets.js)
+    let o;
+    try {
+      o = parse(command, rest, ["--loop"], ["--out", "--fps", "--name"]);
+      if (o._.length !== 1)
+        throw new Error("longshot-mod anim: one glTF file");
+    } catch (err) {
+      console.error(`${err.message}\n\n${USAGE}`);
+      return 2;
+    }
+    const { readGltf, sampleGltf, writeAnimFile } = await import("../lib/assets.js");
+    const file = o._[0], fps = o["--fps"] ? Number(o["--fps"]) : 30;
+    const out = o["--out"] ?? file.replace(/\.(gltf|glb)$/i, "") + ".anim.bfres";
+    try {
+      const anims = sampleGltf(readGltf(file), { fps, file });
+      const name = o["--name"] ?? path.basename(out).replace(/\.anim\.bfres(\.zs)?$/, "");
+      fs.writeFileSync(out, writeAnimFile(anims, { name, loop: !!o["--loop"] }));
+      console.log(`wrote ${out}: ${anims.map((a) => `${a.name} (${a.frames} frames, ${a.bones.length} bones)`).join(", ")}`);
+      return 0;
+    } catch (err) {
+      console.error(`longshot-mod anim: ${err.message}`);
+      return 1;
+    }
+  }
+  if (command === "skeleton") {   // (a model's skeleton of the author's own game, as a glTF to animate: never shipped)
+    let o;
+    try {
+      o = parse(command, rest, [], ["--game", "--model", "--out"]);
+      if (!o["--game"] || !o["--model"])
+        throw new Error("longshot-mod skeleton: --game DIR and --model <ModelProjectName>.<FmdbName>");
+    } catch (err) {
+      console.error(`${err.message}\n\n${USAGE}`);
+      return 2;
+    }
+    const { skeletonOf } = await import("../lib/assets.js");
+    try {
+      const json = await skeletonOf(o["--game"], o["--model"]);
+      const out = o["--out"] ?? `${o["--model"]}.skeleton.gltf`;
+      fs.writeFileSync(out, JSON.stringify(json, null, 1) + "\n");
+      console.log(`wrote ${out}: ${json.nodes.length} bones (made of your own game's model: do not commit or ship it)`);
+      return 0;
+    } catch (err) {
+      console.error(`longshot-mod skeleton: ${err.message}`);
+      return err.name === "NoCompilerError" ? 77 : 1;
+    }
   }
   if (command === "types") {
     let o;

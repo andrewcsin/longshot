@@ -33,6 +33,29 @@ export async function check({ modDir = ".", print = (l) => console.log(l) } = {}
       print(`ok - ${manifest.id}: mod.json, and its ${key} ${rel}`);
     }
   }
+  // (the mod's own images and glTF files, as the game and longshot-mod anim take them: docs/modding/assets.md)
+  {
+    const { pngProblem, gltfProblem } = await import("./assets.js");
+    const walk = (dir, rel, depth) => {
+      for (const e of depth < 8 ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
+        if (e.name.startsWith(".") || (!depth && ["node_modules", "test"].includes(e.name)))
+          continue;
+        const r = rel ? `${rel}/${e.name}` : e.name, full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          walk(full, r, depth + 1);
+        } else if (/\.png$/i.test(e.name)) {
+          const why = pngProblem(fs.readFileSync(full));
+          print(why ? `not ok - ${r}: ${why}` : `ok - ${r}: an image the game takes`);
+          failed ||= !!why;
+        } else if (/\.(gltf|glb)$/i.test(e.name)) {
+          const why = gltfProblem(full);
+          print(why ? `not ok - ${r}: ${why}` : `ok - ${r}: its animations as longshot-mod anim takes them`);
+          failed ||= !!why;
+        }
+      }
+    };
+    walk(modDir, "", 0);
+  }
   if (!failed && (typescript || modules.some(([, rel]) => isTypeScript(rel)))) {
     // (the modules compiled with oxc-transform and linked as the game links them)
     let compiler = null;

@@ -31,6 +31,8 @@ const ID = /^[A-Za-z][A-Za-z0-9]*$/;
 const TEXTURE_NAME = /^(?![0-9]+$)[A-Za-z0-9_.-]{1,127}$/;   // (not digits alone: an object's keys keep their order)
 /** a skin's texture's encoding: its "format", "auto" when it has none */
 const skinFormat = (v) => (isObject(v) && v.format !== undefined ? v.format : "auto");
+/** an animation's file: a string, or { file, order }'s */
+const animFile = (a) => (typeof a === "string" ? a : isObject(a) ? a.file : undefined);
 /** a model's texture's file: a string, or { file, format, srgb }'s */
 const modelTextureFile = (t) => (typeof t === "string" ? t : isObject(t) ? t.file : undefined);
 /** the texture a model's texture file is: its file name without .bntx.zs or .png */
@@ -331,8 +333,8 @@ export class ContentPlan {
 
   _actor(d, item) {
     const what = item ? "an item" : "an actor";
-    only(d, item ? ["id", "from", "params", "rows", "model", "skin", ...KIT_FIELDS, "name", "description", "getMessage", "pouch"]
-      : ["id", "from", "params", "rows", "model", "skin", ...KIT_FIELDS], what);
+    only(d, item ? ["id", "from", "params", "rows", "model", "skin", "animations", ...KIT_FIELDS, "name", "description", "getMessage", "pouch"]
+      : ["id", "from", "params", "rows", "model", "skin", "animations", ...KIT_FIELDS], what);
     if (typeof d.from !== "string" || !GAME_NAME.test(d.from))
       throw new Error(`${what}'s "from" names the actor it copies (letters, digits and _)`);
     if (d.model !== undefined && (typeof d.model !== "string" || !this._find("model", d.model)))
@@ -343,6 +345,7 @@ export class ContentPlan {
       throw new Error(`${what}'s name would be over 63 bytes: a shorter id (the actor it copies starts "${cat}_")`);
     kitOk(d, what);
     this._skinOk(d, what);
+    this._animsOk(d, what);
     if (d.rows !== undefined && !isObject(d.rows))
       throw new Error(`${what}'s "rows" is an object of tables`);
     for (const [k, v] of Object.entries(d.rows ?? {})) {
@@ -384,6 +387,27 @@ export class ContentPlan {
     const project = `${this.word}_${d.id}`;
     if (this._find("model", project))
       throw new Error(`${what}'s skin would be the model ${project}, a model of this mod's: another id`);
+  }
+
+  // an actor's "animations" (host/mod_content.c anims_ok)
+  _animsOk(d, what) {
+    if (d.animations === undefined)
+      return;
+    if (!Array.isArray(d.animations) || !d.animations.length || d.animations.length > 8)
+      throw new Error(`${what}'s "animations" is a list of 1 to 8 animation files`);
+    for (const list of ["params", "components"])
+      for (const k of Object.keys(isObject(d[list]) ? d[list] : {}))
+        if (refStem(k) === "Animation")
+          throw new Error(`${what} changes its Animation component and has "animations": the animations go into that component, so one of them`);
+    for (const a of d.animations) {
+      if (isObject(a))
+        only(a, ["file", "order"], "an animation");
+      const f = animFile(a);
+      if (!fileOk(f) || !(f.endsWith(".anim.bfres") || f.endsWith(".anim.bfres.zs")))
+        throw new Error(`${what}'s animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or { file, order }`);
+      if (isObject(a) && a.order !== undefined && !["first", "last"].includes(a.order))
+        throw new Error(`${what}'s animation ${f.split("/").at(-1).slice(0, 60)}: "order" is "first" (before the game's) or "last"`);
+    }
   }
 
   _model(d) {
@@ -726,6 +750,18 @@ export class ContentPlan {
         out[`packs/${d.name}/ModelInfoRef.json`] = { target: "component", ops: [
           { op: "set", path: "ModelProjectName", value: model }, { op: "set", path: "FmdbName", value: model },
           ...Object.entries(mi).map(([p, value]) => ({ op: "set", path: p, value: valueOf(value) }))] };
+      }
+      if (d.def.animations !== undefined) {
+        spec += `component AnimationRef packs/${d.name}/AnimationRef.json\n`;
+        let first = 0;
+        const ops = d.def.animations.map((a, k) => {
+          spec += `anim Model/${this.word}_${d.id}_A${k}.anim.bfres.zs\n`;
+          const f = animFile(a);
+          out[`romfs/Model/${this.word}_${d.id}_A${k}.anim.bfres.zs`] = { from: f.endsWith(".zs") ? f : `zs:${f}` };
+          return { op: "add", path: isObject(a) && a.order === "last" ? "AnimationResources/-" : `AnimationResources/${first++}`,
+            value: { ModelProjectName: `${this.word}_${d.id}_A${k}` } };
+        });
+        out[`packs/${d.name}/AnimationRef.json`] = { target: "component", ops };
       }
       if (d.def.skin !== undefined) {
         const project = `${this.word}_${d.id}`;

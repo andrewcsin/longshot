@@ -55,6 +55,11 @@ export type ContentActor = {
    *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
    *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };
+  /** Animation files of the mod's (`.anim.bfres`, as `longshot-mod anim` makes them from glTF, or `.anim.bfres.zs`; at
+   *  most 8), put in its Animation component's AnimationResources before the game's (`order: "first"`, when left out)
+   *  or after them (`"last"`): an animation named as one the actor plays already can take its place
+   *  (docs/modding/assets.md#animations). */
+  readonly animations?: readonly (string | { readonly file: string; readonly order?: "first" | "last" })[];
 };
 /** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
  *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
@@ -177,7 +182,7 @@ description, and the pouch's row for it. Its game name is what `items.grant` and
 `owner/name:local`). An item gets no slot of its own in the pause menu's grid: an item the menu shows is one of the \
 game's (docs/modding/content.md)."""
 params = [
-  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin? }` \
+  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, animations? }` \
 (docs/modding/content.md#items)""" },
 ]
 ts = "item(def: ContentItem): string"
@@ -192,7 +197,7 @@ doc = """A new actor (an enemy, a character, an object): a copy of an existing a
 with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
 textures (`skin`). Its behaviour is the actor it copies."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }

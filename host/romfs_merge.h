@@ -62,6 +62,9 @@ typedef struct {
     /* a new actor's model of the mod's (its file, decompressed), checked against the actor's new pack */
     int (*model_check)(const uint8_t *bfres, size_t n, const char *fmdb, int (*has_texture)(const char *name, void *ctx), void *ctx,
                        const uint8_t *pack, size_t pack_n, char *missing, size_t missing_cap, char *why, size_t why_cap);
+    /* an animation file of the mod's (decompressed), against the actor's model (decompressed, NULL not known) */
+    int (*anim_check)(const uint8_t *anim, size_t n, const uint8_t *model, size_t model_n, int *anims, char *names, size_t names_cap,
+                      char *missing, size_t missing_cap, char *why, size_t why_cap);
 } RomfsAssets;
 void romfs_merge_assets(const RomfsAssets *makers);
 

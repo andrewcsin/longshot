@@ -422,6 +422,31 @@ typedef struct { const char *dir, *root; int failed, files; uint64_t *key; int k
 static int put_out(const char *rel, const uint8_t *data, size_t n, const char *from, void *ctx) {
     Write *w = (Write *)ctx;
     char path[1100], why[160];
+    if (from && !strncmp(from, "zs:", 3)) {   /* (a plain file of the mod's, an animation's: served as a zstd frame) */
+        if (w->keying) {
+            *w->key = mix_str(mix_str(*w->key, rel), from);
+            snprintf(path, sizeof path, "%s/%s", w->root, from + 3);
+            WIN32_FIND_DATAA a;
+            HANDLE h = FindFirstFileA(path, &a);
+            if (h != INVALID_HANDLE_VALUE) {
+                *w->key = mix(mix(mix(*w->key, &a.nFileSizeLow, 4), &a.nFileSizeHigh, 4), &a.ftLastWriteTime, sizeof a.ftLastWriteTime);
+                FindClose(h);
+            }
+            return 1;
+        }
+        size_t bn = 0;
+        char *bytes = modrt_read_file(w->root, from + 3, ASSET_MAX, &bn, why, sizeof why);
+        snprintf(path, sizeof path, "%s/%s", w->dir, rel);
+        const int ok = bytes && make_dirs(path) && hos_zs_write(path, (const uint8_t *)bytes, bn);
+        free(bytes);
+        if (!ok) {
+            hos_log_at(MODRT_LOG_WARN, "mods: content: %s cannot be served: %s", from + 3, bytes ? "it cannot be written" : why);
+            w->failed = 1;
+            return 1;
+        }
+        w->files++;
+        return 1;
+    }
     if (from && !strncmp(from, "bntx:", 5)) {   /* (a model's PNG texture: keyed by the recipe and the image, made a BNTX) */
         const char *file = strchr(from + 5, ':');
         if (w->keying) {
@@ -486,7 +511,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
     uint32_t grants = 0;
     if (!modrt_content_ready(id, root, sizeof root, &man, &grants, again) || !cache_dir || !*cache_dir) return 0;
     const int64_t t0 = hos_now_ns();
-    static const RomfsAssets makers = {mod_assets_skin, mod_assets_model_check};   /* (the merged-file step's: host/mod_assets.h) */
+    static const RomfsAssets makers = {mod_assets_skin, mod_assets_model_check, mod_assets_anim_check};   /* (the merged-file step's: host/mod_assets.h) */
     romfs_merge_assets(&makers);
     char base[1100], plan_path[1200], dir[1200], tmp[1300], why[320];
     const size_t cl = strlen(cache_dir);

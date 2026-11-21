@@ -211,6 +211,7 @@ static const char *const tables[] = {"ActorInfo", "GameActorInfo", "PouchActorIn
 
 static int file_ok(const char *f);
 static int tail(const char *s, const char *t);
+static const char *leaf(const char *p);
 
 /* a component's name as written ("Life", "LifeRef", "CppExecutorParam") without its "Ref", for telling one named twice */
 static void ref_stem(const char *k, char *out, size_t cap) {
@@ -338,9 +339,43 @@ static int skin_ok(ModContent *c, const ModJson *d, const char *what, const char
     return 1;
 }
 
+/* an actor's "animations": animation files of the mod's (.anim.bfres or .anim.bfres.zs, or { file, order }), at most 8,
+   each served as Model/<word>_<id>_A<n>.anim.bfres.zs and put in its AnimationParam's AnimationResources, before the
+   game's ("first", when left out) or after them ("last"): docs/modding/assets.md#animations */
+static const char *anim_file(const ModJson *v) { return v->type == MOD_JSON_STRING ? v->str : v->type == MOD_JSON_OBJECT ? str_field(v, "file") : NULL; }
+static int anim_last(const ModJson *v) {
+    const char *o = v->type == MOD_JSON_OBJECT ? str_field(v, "order") : NULL;
+    return o && !strcmp(o, "last");
+}
+static int anims_ok(const ModJson *d, const char *what, char *why, size_t cap) {
+    const ModJson *a = mod_json_get(d, "animations");
+    if (!a) return 1;
+    if (a->type != MOD_JSON_ARRAY || !a->count || a->count > 8) return say(why, cap, "%s's \"animations\" is a list of 1 to 8 animation files", what);
+    for (const char *const *l = (const char *const[]){"params", "components", NULL}; *l; l++) {
+        const ModJson *k = mod_json_get(d, *l);
+        for (const ModJson *m = k && k->type == MOD_JSON_OBJECT ? k->child : NULL; m; m = m->next) {
+            char stem[72];
+            ref_stem(m->key, stem, sizeof stem);
+            if (!strcmp(stem, "Animation"))
+                return say(why, cap, "%s changes its Animation component and has \"animations\": the animations go into that component, so one of them", what);
+        }
+    }
+    for (const ModJson *m = a->child; m; m = m->next) {
+        static const char *const known[] = {"file", "order", NULL};
+        if (m->type == MOD_JSON_OBJECT && !only(m, known, "an animation", why, cap)) return 0;
+        const char *f = anim_file(m);
+        if (!f || !file_ok(f) || !(tail(f, ".anim.bfres") || tail(f, ".anim.bfres.zs")))
+            return say(why, cap, "%s's animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or { file, order }", what);
+        const char *o = m->type == MOD_JSON_OBJECT ? str_field(m, "order") : NULL;
+        if (m->type == MOD_JSON_OBJECT && mod_json_get(m, "order") && (!o || (strcmp(o, "first") && strcmp(o, "last"))))
+            return say(why, cap, "%s's animation %.60s: \"order\" is \"first\" (before the game's) or \"last\"", what, leaf(f));
+    }
+    return 1;
+}
+
 static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char *why, size_t cap) {
-    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", "skin", "components", "add", "remove", "scripts", NULL};
-    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "skin", "components", "add", "remove", "scripts",
+    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", "skin", "animations", "components", "add", "remove", "scripts", NULL};
+    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "skin", "animations", "components", "add", "remove", "scripts",
                                              "name", "description", "getMessage", "pouch", NULL};
     const char *what = item ? "an item" : "an actor";
     if (!only(d, item ? known_item : known_actor, what, why, cap)) return 0;
@@ -357,7 +392,7 @@ static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char 
         return say(why, cap, "%s's name would be over 63 bytes: a shorter id (the actor it copies starts \"%s_\")", what, cat);
     if (snprintf(name, MOD_CONTENT_NAME, "%s_%s_%s", cat, c->word, id) >= MOD_CONTENT_NAME) return say(why, cap, "%s's name is too long", what);
     const ModJson *rows = mod_json_get(d, "rows");
-    if (!kit_ok(d, what, why, cap) || !skin_ok(c, d, what, id, why, cap)) return 0;
+    if (!kit_ok(d, what, why, cap) || !skin_ok(c, d, what, id, why, cap) || !anims_ok(d, what, why, cap)) return 0;
     if (rows && rows->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"rows\" is an object of tables", what);
     for (const ModJson *m = rows ? rows->child : NULL; m; m = m->next) {
         int known = 0;
@@ -1198,6 +1233,27 @@ static int pack_specs(const ModContent *c, Out *o) {
             free(p.p);
             if (!ok) return free(b.p), 0;
         }
+        const ModJson *anims = mod_json_get(e->json, "animations");
+        if (anims) {   /* the Animation component's AnimationResources: each file's project, first ones in their order */
+            putf(&b, "component AnimationRef packs/%s/AnimationRef.json\n", e->name);
+            Buf p = {0};
+            puts_(&p, "{\"target\": \"component\", \"ops\": [");
+            int k = 0, first = 0;
+            for (const ModJson *m = anims->child; m; m = m->next, k++) {
+                char path[40];
+                if (anim_last(m)) snprintf(path, sizeof path, "AnimationResources/-");
+                else snprintf(path, sizeof path, "AnimationResources/%d", first++);
+                putf(&p, "%s\n  {\"op\": \"add\", \"path\": \"%s\", \"value\": {\"ModelProjectName\": \"%s_%s_A%d\"}}", k ? "," : "", path,
+                     c->word, e->id, k);
+                putf(&b, "anim Model/%s_%s_A%d.anim.bfres.zs\n", c->word, e->id, k);
+            }
+            puts_(&p, "\n]}\n");
+            char prel[200];
+            snprintf(prel, sizeof prel, "packs/%s/AnimationRef.json", e->name);
+            const int pok = emit(o, prel, &p);
+            free(p.p);
+            if (!pok) return free(b.p), 0;
+        }
         if (skin) {   /* the ModelInfo component's project, the params' changes of it, and each texture's image */
             char project[MOD_CONTENT_NAME];
             snprintf(project, sizeof project, "%s_%s", c->word, e->id);
@@ -1292,6 +1348,14 @@ static int assets(const ModContent *c, Out *o) {
             char rel[300];
             snprintf(rel, sizeof rel, "skins/%s/%d.png", e->name, k);
             if (!o->put(rel, NULL, 0, skin_file(m), o->ctx)) return o->stopped = 1, 0;
+        }
+        const ModJson *anims = e->kind <= K_ACTOR ? mod_json_get(e->json, "animations") : NULL;
+        k = 0;
+        for (const ModJson *m = anims ? anims->child : NULL; m; m = m->next, k++) {   /* (a plain .anim.bfres made a frame: "zs:<file>") */
+            char rel[300], from[400];
+            snprintf(rel, sizeof rel, "romfs/Model/%s_%s_A%d.anim.bfres.zs", c->word, e->id, k);
+            snprintf(from, sizeof from, "%s%s", tail(anim_file(m), ".zs") ? "" : "zs:", anim_file(m));
+            if (!o->put(rel, NULL, 0, from, o->ctx)) return o->stopped = 1, 0;
         }
         if (e->kind != K_MODEL) continue;
         char rel[300];

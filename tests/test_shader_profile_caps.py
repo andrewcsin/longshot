@@ -5,7 +5,9 @@ subgroup operation it allows is invalid SPIR-V on a GPU without it: SignedZeroIn
 shaderSignedZeroInfNanPreserveFloat32 is false (VUID-RuntimeSpirv-shaderSignedZeroInfNanPreserveFloat32-06294),
 DenormPreserve or DenormFlushToZero 32 without shaderDenormPreserveFloat32 or shaderDenormFlushToZeroFloat32 (06297,
 06300), a 64-bit atomic on a storage buffer without shaderBufferInt64Atomics (VUID-RuntimeSpirv-None-06278) and a
-subgroup operation in a stage outside subgroupSupportedStages (VUID-RuntimeSpirv-None-06343). make_profile and
+subgroup operation in a stage outside subgroupSupportedStages (VUID-RuntimeSpirv-None-06343) or outside
+subgroupSupportedOperations (06342): the float adds' subgroup sums (#343, SubgroupCasLoop) need BASIC, BALLOT and
+ARITHMETIC in the compute stage. make_profile and
 profile_pinned are cut out of the source and compiled with a stand-in device; each run sets the device's properties and
 checks the profile against them.
 
@@ -47,6 +49,13 @@ enum VkShaderStageFlagBits : uint32_t {
     VK_SHADER_STAGE_ALL = 0x7fffffff,
 };
 using VkShaderStageFlags = uint32_t;
+enum VkSubgroupFeatureFlagBits : uint32_t {
+    VK_SUBGROUP_FEATURE_BASIC_BIT = 1,
+    VK_SUBGROUP_FEATURE_VOTE_BIT = 2,
+    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT = 4,
+    VK_SUBGROUP_FEATURE_BALLOT_BIT = 8,
+};
+using VkSubgroupFeatureFlags = uint32_t;
 using VkBool32 = uint32_t;
 constexpr VkBool32 VK_FALSE = 0;
 enum VkShaderFloatControlsIndependence {
@@ -58,6 +67,7 @@ constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1;
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0, max_workgroup_subgroups = 32;
     VkShaderStageFlags subgroup_stages = 0;
+    VkSubgroupFeatureFlags subgroup_ops = 0;
     struct {
         VkShaderFloatControlsIndependence denormBehaviorIndependence{}, roundingModeIndependence{};
         VkBool32 shaderSignedZeroInfNanPreserveFloat16{}, shaderSignedZeroInfNanPreserveFloat32{},
@@ -82,7 +92,8 @@ int main(int argc, char** argv) {
     assert(argc == 4);
     using Shader::Stage;
     // (argv: the denorm independence, a mask of the flags the device has (1 signed zero fp16, 2 signed zero fp32, 4 denorm
-    // preserve fp32, 8 denorm flush fp32, 16 64-bit buffer atomics) and supportedStages)
+    // preserve fp32, 8 denorm flush fp32, 16 64-bit buffer atomics; subgroupSupportedOperations' 32 BASIC, 64 BALLOT,
+    // 128 ARITHMETIC) and supportedStages)
     const auto independence = VkShaderFloatControlsIndependence(std::strtoul(argv[1], nullptr, 0));
     const uint32_t flags = uint32_t(std::strtoul(argv[2], nullptr, 0));
     dev.subgroup_stages = uint32_t(std::strtoul(argv[3], nullptr, 0));
@@ -93,6 +104,8 @@ int main(int argc, char** argv) {
     fc.shaderDenormPreserveFloat32 = (flags & 4) != 0;
     fc.shaderDenormFlushToZeroFloat32 = (flags & 8) != 0;
     dev.vk12.shaderBufferInt64Atomics = (flags & 16) != 0;
+    dev.subgroup_ops = ((flags & 32) ? VK_SUBGROUP_FEATURE_BASIC_BIT : 0u) | ((flags & 64) ? VK_SUBGROUP_FEATURE_BALLOT_BIT : 0u) |
+                       ((flags & 128) ? VK_SUBGROUP_FEATURE_ARITHMETIC_BIT : 0u) | VK_SUBGROUP_FEATURE_VOTE_BIT;
     const bool modes = independence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
     const Shader::Profile& p = profile();
     assert(p.support_fp16_signed_zero_nan_preserve == ((flags & 1) != 0));
@@ -111,6 +124,7 @@ int main(int argc, char** argv) {
     assert(p.SupportsSubgroupStage(Stage::Compute) == has(VK_SHADER_STAGE_COMPUTE_BIT));
     assert(p.SupportsSubgroupStage(Stage::Task) == has(VK_SHADER_STAGE_TASK_BIT_EXT));
     assert(p.SupportsSubgroupStage(Stage::Mesh) == has(VK_SHADER_STAGE_MESH_BIT_EXT));
+    assert(p.support_subgroup_float_add == ((flags & 224) == 224 && has(VK_SHADER_STAGE_COMPUTE_BIT)));
     // (the compute profile: the mesh fallback runs task and mesh programs as compute shaders, so the compute stage's support)
     const Shader::Profile& c = profile_pinned();
     for (const Stage s : {Stage::Compute, Stage::Task, Stage::Mesh})
@@ -140,12 +154,15 @@ def main():
         cases = [("1", "31", "0xff"), ("2", "0", "0xff"), ("1", "31", "0x30"), ("2", "0", "0x20"), ("1", "31", "0x10"), ("2", "0", "0"),
                  ("2", "31", "0xff"), ("0", "31", "0xff")]
         cases += [(ind, str(31 & ~bit), "0xff") for ind in ("1", "0") for bit in (1, 2, 4, 8, 16)]
+        # (the subgroup float sums: all three operations with the compute stage, each operation missing alone, no compute stage)
+        cases += [("1", "255", "0xff"), ("1", "255", "0x20"), ("1", "255", "0x10")]
+        cases += [("1", str(255 & ~bit), "0xff") for bit in (32, 64, 128)]
         for independence, flags, stages in cases:
             result = subprocess.run([str(exe), independence, flags, stages], env=env, timeout=10)
             if result.returncode != 0:
                 raise SystemExit(f"FAIL: the profile does not follow the device (independence {independence}, flags {flags}, "
                                  f"subgroup stages {stages})")
-    print("float controls, 64-bit atomics and subgroup stages follow the device ok")
+    print("float controls, 64-bit atomics, subgroup stages and subgroup float sums follow the device ok")
 
 
 if __name__ == "__main__":

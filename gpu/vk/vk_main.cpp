@@ -456,7 +456,8 @@ bool create_device() {
     optional(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, dev.coop_matrix);
     // (longshot) the GPU's own float add on storage buffers: the game's RED/ATOM.ADD.F32 become one OpAtomicFAddEXT instead
     // of a compare-exchange loop, which gives up after CAS_LOOP_MAX_TRIES attempts and loses that add (eden
-    // spirv_emit_context.cpp DefineStorageBuffers). By default with NVIDIA's driver, AMD's Windows driver on 0x1114 from 0x8001a0, and Intel's Windows driver on the
+    // spirv_emit_context.cpp DefineStorageBuffers; a RED's adds are summed per subgroup before the loop there, SubgroupCasLoop,
+    // so a word sees one adder per subgroup: #343, the B580's device lost on driver 101.9150). By default with NVIDIA's driver, AMD's Windows driver on 0x1114 from 0x8001a0, and Intel's Windows driver on the
     // Meteor Lake, Arrow Lake, Panther Lake and Lunar Lake iGPUs and the Arc B-series (native_fadd_wanted); RX_VK_NATIVE_FADD=1 asks for it on any GPU, =0 keeps the loop
     // on every one, the extension not even enabled
     const char* const fadd_env = getenv("RX_VK_NATIVE_FADD");
@@ -690,6 +691,7 @@ bool create_device() {
         dev.subgroup_size = sg.subgroupSize;
         dev.subgroup_min = sc.minSubgroupSize;
         dev.subgroup_stages = sg.supportedStages;
+        dev.subgroup_ops = sg.supportedOperations;
         fc.pNext = nullptr;
         dev.float_controls = fc;
         dev.subgroup_max = sc.maxSubgroupSize > sg.subgroupSize ? sc.maxSubgroupSize : sg.subgroupSize;

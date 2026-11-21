@@ -481,6 +481,73 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     return func;
 }
 
+// (longshot, Longshot issue 343) A float add whose result nothing reads (the game's RED.ADD.F32), made once per word per
+// subgroup: the invocations of a subgroup that add to the same word sum their values with one OpGroupNonUniformFAdd, and
+// the lowest of them adds that sum with the compare-exchange loop (cas_func, CasLoop). With every invocation of a dispatch
+// adding to the same few words, as OoT's 499dbfd0721d2858 adds the sky's light, the plain loop's attempts grow with the
+// square of the adders, as each attempt that fails does so because another adder's succeeded: on an Arc B580 the dispatch
+// outlasted the driver's timeout (the device lost after the opening movie, #343) and adders past CAS_LOOP_MAX_TRIES lost
+// their adds (the exposure's white haze on Panther Lake and Lunar Lake). Here a word sees one adder per subgroup (a 16th
+// to a 32nd of them), the attempts a 256th to a 1024th. Each pass takes the word of the lowest invocation still adding and
+// every invocation adding to that word, so the loop ends in as many passes as the subgroup has words; which invocations
+// are active together does not change the sum, only how many adds the loop makes. Its result is no word's old value:
+// for adds whose result is unused only (EmitStorageAtomicAddF32)
+Id SubgroupCasLoop(EmitContext& ctx, Id cas_func, Id array_pointer) {
+    const Id subgroup{ctx.Const(static_cast<u32>(spv::Scope::Subgroup))};
+    const Id func_type{ctx.TypeFunction(ctx.F32[1], ctx.U32[1], ctx.F32[1], array_pointer)};
+    const Id func{ctx.OpFunction(ctx.F32[1], spv::FunctionControlMask::MaskNone, func_type)};
+    const Id index{ctx.OpFunctionParameter(ctx.U32[1])};
+    const Id value{ctx.OpFunctionParameter(ctx.F32[1])};
+    const Id base{ctx.OpFunctionParameter(array_pointer)};
+    ctx.AddLabel();
+    const Id done_var{ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U1),
+                                           spv::StorageClass::Function)};
+    ctx.OpStore(done_var, ctx.ConstantFalse(ctx.U1));
+    const Id loop_header{ctx.OpLabel()};
+    const Id pass{ctx.OpLabel()};
+    const Id same_word{ctx.OpLabel()};
+    const Id lowest{ctx.OpLabel()};
+    const Id same_word_end{ctx.OpLabel()};
+    const Id pass_end{ctx.OpLabel()};
+    const Id continue_block{ctx.OpLabel()};
+    const Id merge_block{ctx.OpLabel()};
+    ctx.OpBranch(loop_header);
+    ctx.AddLabel(loop_header);
+    ctx.OpLoopMerge(merge_block, continue_block, spv::LoopControlMask::MaskNone);
+    ctx.OpBranch(pass);
+
+    ctx.AddLabel(pass);
+    // (each condition made before its OpSelectionMerge, which must come right before the branch: made as the branch's
+    // argument it landed between the two, invalid SPIR-V that NVIDIA's compiler never finished compiling)
+    const Id first_word{ctx.OpGroupNonUniformBroadcastFirst(ctx.U32[1], subgroup, index)};
+    const Id is_first_word{ctx.OpIEqual(ctx.U1, index, first_word)};
+    ctx.OpSelectionMerge(pass_end, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(is_first_word, same_word, pass_end);
+
+    ctx.AddLabel(same_word);
+    const Id sum{ctx.OpGroupNonUniformFAdd(ctx.F32[1], subgroup, spv::GroupOperation::Reduce, value)};
+    const Id is_lowest{ctx.OpGroupNonUniformElect(ctx.U1, subgroup)};
+    ctx.OpSelectionMerge(same_word_end, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(is_lowest, lowest, same_word_end);
+    ctx.AddLabel(lowest);
+    ctx.OpFunctionCall(ctx.F32[1], cas_func, index, sum, base);
+    ctx.OpBranch(same_word_end);
+    ctx.AddLabel(same_word_end);
+    ctx.OpStore(done_var, ctx.ConstantTrue(ctx.U1));
+    ctx.OpBranch(pass_end);
+
+    ctx.AddLabel(pass_end);
+    ctx.OpBranch(continue_block);
+    ctx.AddLabel(continue_block);
+    const Id done{ctx.OpLoad(ctx.U1, done_var)};
+    ctx.OpBranchConditional(done, merge_block, loop_header);
+
+    ctx.AddLabel(merge_block);
+    ctx.OpReturnValue(ctx.Constant(ctx.F32[1], 0.0f));
+    ctx.OpFunctionEnd();
+    return func;
+}
+
 template <typename Desc>
 std::string NameOf(Stage stage, const Desc& desc, std::string_view prefix) {
     if (desc.count > 1) {
@@ -1993,6 +2060,16 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     if (info.uses_atomic_f32_add && !native_f32_add) {
         f32_add_cas = CasLoop(*this, Operation::FPAdd, storage_types.U32.array,
                               storage_types.U32.element, F32[1], spv::Scope::Device);
+    }
+    // (longshot, #343: SubgroupCasLoop) the adds whose result is unused, summed per subgroup first: in compute programs,
+    // where every invocation is a real one (a fragment stage's helper invocations would add their values too), on a GPU
+    // with the subgroup's elect, broadcast and float sums there (support_subgroup_float_add, make_profile)
+    if (Sirit::ValidId(f32_add_cas) && stage == Stage::Compute && !mesh_fallback &&
+        profile.support_subgroup_float_add && profile.SupportsSubgroupStage(stage)) {
+        AddCapability(spv::Capability::GroupNonUniform);
+        AddCapability(spv::Capability::GroupNonUniformBallot);
+        AddCapability(spv::Capability::GroupNonUniformArithmetic);
+        f32_red_cas = SubgroupCasLoop(*this, f32_add_cas, storage_types.U32.array);
     }
     if (info.uses_atomic_f16x2_add) {
         f16x2_add_cas = CasLoop(*this, Operation::FPAdd, storage_types.U32.array,

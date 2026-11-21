@@ -688,6 +688,11 @@ Shader::Profile make_profile() {
     p.support_demote_to_helper_invocation = true;
     p.support_int64_atomics = dev.vk12.shaderBufferInt64Atomics != VK_FALSE;   // (VUID-RuntimeSpirv-None-06278)
     p.support_float32_atomic_add = dev.float_atomic_add;   // (one OpAtomicFAddEXT for a float add, not a compare-exchange loop: vk_main.cpp)
+    // (the loop's float adds whose result is unused summed per subgroup first, #343: SubgroupCasLoop, compute programs only)
+    {
+        const VkSubgroupFeatureFlags want = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        p.support_subgroup_float_add = (dev.subgroup_ops & want) == want && (dev.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT);
+    }
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
     p.support_scaled_attributes = false;   // (*_UI2F / *_I2F read as integers, converted in the shader: R32 has no scaled format)
@@ -1423,7 +1428,7 @@ uint64_t translator_stamp() {
         const uint32_t no_nonuniform[] = {0x6e6e7561u, missing};   // ("nnua", and which)
         add(no_nonuniform, sizeof no_nonuniform);
     }
-    // (and the float modes, 64-bit atomics and subgroup stages the GPU lacks (make_profile): only when one is missing, so the GPUs
+    // (and the float modes, 64-bit atomics, subgroup stages and subgroup float sums the GPU lacks (make_profile): only when one is missing, so the GPUs
     // that have them all keep their caches)
     {
         const Shader::Profile& p = profile();
@@ -1435,7 +1440,8 @@ uint64_t translator_stamp() {
                                      (p.support_fp16_signed_zero_nan_preserve ? 0u : 2u) | (p.support_fp32_denorm_preserve ? 0u : 4u) |
                                      (p.support_fp32_denorm_flush ? 0u : 8u) |
                                      (p.support_int64_atomics ? 0u : 32u) |
-                                     ((p.supported_subgroup_stages & all_stages) == all_stages ? 0u : 64u)) {
+                                     ((p.supported_subgroup_stages & all_stages) == all_stages ? 0u : 64u) |
+                                     (p.support_subgroup_float_add ? 0u : 128u)) {
             const uint32_t no_caps[] = {0x6e636170u, missing, p.supported_subgroup_stages};   // ("ncap", and which)
             add(no_caps, sizeof no_caps);
         }

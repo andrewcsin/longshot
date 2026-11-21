@@ -72,6 +72,9 @@ struct Value {   // (immediate binding and offset only: what the fixture's one a
     bool IsImmediate() const { return true; }
     u32 U32() const { return value; }
 };
+struct Inst {   // (the add's instruction: its result read, so the plain loop, as for ATOM; test_float_add_subgroup.py has RED's)
+    bool HasUses() const { return true; }
+};
 }
 enum class Operation { Increment, Decrement, FPAdd, FPMin, FPMax };
 struct StorageTypeDefinition { Id array{}; Id element{}; };
@@ -90,6 +93,7 @@ struct EmitContext : Sirit::Module {
     std::array<StorageDefinitions, 1> ssbos{};
     Id f32_add_cas{};
     bool native_f32_add{};
+    Id f32_red_cas{};   // (SubgroupCasLoop's, not made here)
     Id Const(u32 value) { return Constant(U32[1], value); }
     Id Def(const IR::Value&) { return u32_zero_value; }
     void define_storage_buffers(const Info& info);
@@ -136,7 +140,8 @@ int main(int argc, char** argv) {
     if (ctx.native_f32_add) view(ctx.storage_types.F32, &StorageDefinitions::F32, ctx.F32[1]);   // (used_types |= F32)
     const Id main_id{ctx.OpFunction(void_t, spv::FunctionControlMask::MaskNone, ctx.TypeFunction(void_t))};
     ctx.AddLabel();
-    Shader::Backend::SPIRV::EmitStorageAtomicAddF32(ctx, IR::Value{0}, IR::Value{8}, ctx.Constant(ctx.F32[1], 1.0f));
+    IR::Inst add{};
+    Shader::Backend::SPIRV::EmitStorageAtomicAddF32(ctx, &add, IR::Value{0}, IR::Value{8}, ctx.Constant(ctx.F32[1], 1.0f));
     ctx.OpReturn();
     ctx.OpFunctionEnd();
     ctx.AddEntryPoint(spv::ExecutionModel::GLCompute, main_id, "main", interfaces);

@@ -220,7 +220,7 @@ struct State {
     bool psycho_last = false; // A tone mapper or input encoding change discards temporal history.
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
-    // (longshot) RX_VK_CHAIN_LOCKLESS=1: what `cam` says to the draws' test (temporal_note_scene_draw), readable without the
+    // (longshot) RX_VK_CHAIN_LOCKLESS (on): what `cam` says to the draws' test (temporal_note_scene_draw), readable without the
     // lock: the frame it was taken in (kNoCamera: it is not valid) and its target's pixels. Written under the lock by cam_tell,
     // wherever cam is taken (the draw) or let go (cam_drop); not written with the switch off
     std::atomic<uint64_t> cam_frame{~0ull}, cam_area{0};
@@ -327,19 +327,20 @@ State& st() {
     return s;
 }
 
-// (longshot) RX_VK_CHAIN_LOCKLESS=1 (off by default: the saving is not measured): every draw into a target of the scene's size
-// takes the chain's mutex, after asking the Upscaler's mode through a chain of calls, to learn that the frame's camera was
-// taken already (the largest target of the frame wins, and its first draw took it). With the switch on that answer is read
-// from two atomics first. It is the same answer whatever the mode: where they say "this frame's camera, of a target at least
-// this large" the draw returns, and before it returned there too, at the mode's test or at this one under the lock. Off (unset
-// or 0): the draw's decision as before, the atomics neither read nor written
+// (longshot) RX_VK_CHAIN_LOCKLESS (on by default; the saving is not measured yet): every draw into a target of the scene's
+// size takes the chain's mutex, after asking the Upscaler's mode through a chain of calls, to learn that the frame's camera
+// was taken already (the largest target of the frame wins, and its first draw took it). With the switch on that answer is
+// read from two atomics first. It is the same answer whatever the mode: where they say "this frame's camera, of a target at
+// least this large" the draw returns, and before it returned there too, at the mode's test or at this one under the lock.
+// =0: the draw's decision as before, the atomics neither read nor written
 constexpr uint64_t kNoCamera = ~0ull;
 bool chain_lockless() {
     static const bool on = [] {
-        const bool v = env_on("RX_VK_CHAIN_LOCKLESS");
-        logf(v ? "vk: upscaler: RX_VK_CHAIN_LOCKLESS: a scene draw learns that the frame's camera is taken without the chain's lock"
-               : "vk: upscaler: a scene draw learns that the frame's camera is taken under the chain's lock "
-                 "(RX_VK_CHAIN_LOCKLESS=1: without it)");
+        const bool v = env_on_or("RX_VK_CHAIN_LOCKLESS", 1);
+        logf(v ? "vk: upscaler: a scene draw learns that the frame's camera is taken without the chain's lock "
+                 "(RX_VK_CHAIN_LOCKLESS=0: under it, as before)"
+               : "vk: upscaler: a scene draw learns that the frame's camera is taken under the chain's lock, as before "
+                 "(RX_VK_CHAIN_LOCKLESS=0)");
         return v;
     }();
     return on;
@@ -984,7 +985,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // below: the format, the camera's own size and perspective, the largest in the frame, and the upscale's input)
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
     State& s = st();
-    // (longshot) RX_VK_CHAIN_LOCKLESS=1: this frame's camera, of a target at least this large, is taken: what the test under the
+    // (longshot) RX_VK_CHAIN_LOCKLESS (on): this frame's camera, of a target at least this large, is taken: what the test under the
     // lock below says, here without it (chain_lockless, above). The two loads are of one camera as replay_mu holds every
     // writer off (cam_tell)
     if (chain_lockless() && s.cam_frame.load(std::memory_order_acquire) == texture_frame_no() &&

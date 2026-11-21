@@ -75,6 +75,21 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
 #endif"""
 
+# (docs/dev/reference/poll-convention.md) write(poll_preserve=True), nx2/build.py RX_POLL_PRESERVE=1 for the native build:
+# the poll declared with clang's preserve_most. Without it the header is the one above, byte for byte, so the lifted
+# objects' keys stay those of a build without the switch
+POLL_PRESERVE = ("\nvoid a64_poll_cur(void);\n", """
+/* (nx2/rtgen.py, nx2/build.py RX_POLL_PRESERVE=1) the call keeps every general register but R11 for its caller (clang's
+   preserve_most, x86-64 only): a polled loop holds its values in the caller-saved registers across it instead of moving
+   them to callee-saved ones and spilling. Every file that calls or defines the poll includes this header, so callers
+   and the definition (host/mkw_glue.c, which takes the convention from this declaration) agree. */
+#if defined(__clang__) && (defined(__x86_64__) || defined(_M_X64))
+__attribute__((preserve_most)) void a64_poll_cur(void);
+#else
+void a64_poll_cur(void);
+#endif
+""")
+
 SUBST = {
     "a64.h": [
         (THREAD, THREAD.replace("\n} GuestContext;", "\n    uint32_t poll;              "
@@ -91,9 +106,10 @@ SUBST = {
 }
 
 
-def write(out_dir):
+def write(out_dir, poll_preserve=False):
     os.makedirs(out_dir, exist_ok=True)
     for name, subs in SUBST.items():
+        subs = subs + [POLL_PRESERVE] if poll_preserve and name == "a64.h" else subs
         text = open(os.path.join(kit.KIT, "rt", name), encoding="utf-8").read()
         for old, new in subs:
             n = text.count(old)

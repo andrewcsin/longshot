@@ -1202,12 +1202,34 @@ THIRD_PARTY_CPU = ["-march=x86-64-v3", "-ffp-contract=off"] if not os.environ.ge
 OPT = "O1"   # (the lifted code's level; code_hot.c's is RX_HOT_OPT)
 
 
+# (docs/dev/reference/poll-convention.md) RX_POLL_PRESERVE=1: the interrupt poll's call keeps its caller's integer registers
+# (clang's preserve_most), so a polled loop does not move its values to callee-saved registers or spill them for a call
+# that is almost never made. The generated a64.h declares the poll so (rtgen.py write(poll_preserve=True)), and every file
+# that calls or defines it includes that header: the lifted code and host/mkw_glue.c cannot disagree. The native build
+# only: the emulator-hosted DLL polls through a64_poll(c) (A64_POLL_CTX). Off by default: the header main has, byte for
+# byte. Compile only: not in the lift key (make_game.py COMPILE_ONLY_ENV)
+def poll_preserve():
+    return kit.env_on("RX_POLL_PRESERVE")
+
+
+def rt_header(out, dll):
+    """The guest model's generated headers (rtgen.py) in <out>/rt64, the poll's convention as RX_POLL_PRESERVE says for the
+    native build"""
+    return rtgen.write(os.path.join(out, "rt64"), poll_preserve=poll_preserve() and not dll)
+
+
 def flags(gen, rt64, opt, polls):
     return target() + CPU + [
         "-I" + rt64, "-I" + gen, "-I" + os.path.join(kit.KIT, "rt"), "-I" + NX2_RT, "-Wno-everything",
         "-fno-strict-aliasing", "-mcx16", "-" + opt, "-g0", "-mllvm", "-rotation-max-header-size=0",
         "-ffunction-sections", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"] + \
         (["-DA64_POLLING"] if polls else []) + WRITE_TRACK + MARK_BITMAP
+
+
+def host_flags(gen, rt64):
+    """The host's C files' flags (before Tracy's): they include the generated a64.h, as the lifted code does"""
+    return target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
+        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK
 
 
 # LONGSHOT_LIGHT_PASSES (on by default; 0 turns it off): ordinary lifted chunks compile at -O1 without its module passes (the
@@ -1738,7 +1760,10 @@ def main():
     load_hashes(out)
     if kit.env_on("RX_VK_ONLY") or a.dry_run or a.third_party_objects:   # (the Vulkan back end needs no game: built so with no lift)
         os.makedirs(gen, exist_ok=True)
-    rt64 = rtgen.write(os.path.join(out, "rt64"))
+    rt64 = rt_header(out, a.dll)
+    if poll_preserve() and not a.dll:   # (the compiled mode in the build's log: which executable an A/B run took)
+        print("build: RX_POLL_PRESERVE=1: the interrupt poll is called with preserve_most (docs/dev/reference/poll-convention.md)",
+              flush=True)
     cc = toolchain.need(toolchain.find("clang"))
     # (the third-party objects' keys hold the compiler and the headers outside the tree as well: nx2/third_party_objects.py stamp)
     tp_stamp = third_party_objects.stamp(cc, toolchain.find("clang++"), target(), THIRD_PARTY_CPU, vulkan_headers())
@@ -1873,9 +1898,7 @@ def main():
     # lifted headers, and gpu/'s own. (host files include gpu/render/rx.h, rx_nvn.h and gpu/vk/oot_cheat_items.h as well
     # as the three gpu headers the blob named before, so an edit to one of those kept their old objects.) What a file reads
     # from elsewhere (FFmpeg, dav1d, the system's) is in extras, as before
-    host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
-        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
-        (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
+    host_fl = host_flags(gen, rt64) + (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
     host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()

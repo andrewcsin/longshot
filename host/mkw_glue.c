@@ -958,7 +958,10 @@ void hos_gpu_queue_submit(int channel_fd, const uint64_t *entries, uint32_t n, i
 /* (nx2/rtgen.py) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
    compiler keeps guest registers in host registers across the loop header (a call handed the context could change any
    of it). The thread's context is the running one's (hos_ctx: a fiber's while it runs one), which is where the kick
-   (hos_thread.c) set the flag; nothing here reads it */
+   (hos_thread.c) set the flag; nothing here reads it. With RX_POLL_PRESERVE=1 (nx2/build.py) a64.h declares it with
+   clang's preserve_most and this definition takes that convention from the declaration: it saves the integer registers
+   the convention keeps before it calls the checkpoint (which may give the virtual core up and take one again, on this
+   same stack) and restores them after */
 void a64_poll_cur(void) {
     void hos_vcore_checkpoint(void);
     hos_vcore_checkpoint();

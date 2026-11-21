@@ -437,11 +437,18 @@ def renderer_env(work, base_work, environ):
     return dict({"OOT_WORK": work, "RX_RELEASE": "1", "RX_VK_ONLY": "1"}, **renderer_profile(base_work, environ))
 
 
+# (nx2/build.py) the game's compile-only experiments: one turned on (nx2/kit.py env_on's rule: unset, empty, 0, false, off or
+# no is off) builds the game, whatever changed, so a pack of an unchanged tree or of a renderer change is not the base's game
+GAME_COMPILE_SWITCHES = ("RX_POLL_PRESERVE",)
+
+
 def pack_route(how, environ):
     """What a pack builds: route()'s answer for the changed files, except that a profile switch set for this pack makes it build
     even when no file changed. RX_VK_PGO (gen: a renderer that counts, for recording its profile; or another profile) builds
-    the renderer; RX_PGO (the game's hot pieces) and LONGSHOT_TRACY (its client is in the game's executable) the game"""
-    if environ.get("RX_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
+    the renderer; RX_PGO (the game's hot pieces), LONGSHOT_TRACY (its client is in the game's executable) and a
+    GAME_COMPILE_SWITCHES experiment turned on the game"""
+    if environ.get("RX_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0") or \
+            any(environ.get(k, "").strip().lower() not in ("", "0", "false", "off", "no") for k in GAME_COMPILE_SWITCHES):
         return "game"
     if environ.get("RX_VK_PGO") and how is None:
         return "renderer"

@@ -66,6 +66,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `RX_VK_ONLY=1` | The renderer alone |
 | `RX_GAME_ONLY=1` | The game alone, the renderer neither compiled nor linked (`dev.py pack` sets it when a change can't reach the renderer; compile only: not in the lift key) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title (`make_game.py` sets it) |
+| `RX_POLL_PRESERVE=1` | The generated `a64.h` declares the lifted loops' interrupt poll with clang's `preserve_most`, so a polled loop keeps its integer registers across it ([the poll's convention](poll-convention.md)); the lifted code and the host's files include that header. Native build only; read at each build; unset, empty, `0`, `off`, `false` or `no`: off, main's header byte for byte. Compile only (not in the lift key): a build folder whose translated C is gone translates again |
 | `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=0` or `<dir>` | The prebuilt third-party objects a release ships (`0`: compile them) |
 | `LONGSHOT_TRACY=1` | A Tracy build ([profiling](profiling.md#tracy)) |

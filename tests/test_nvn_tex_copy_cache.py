@@ -1,10 +1,10 @@
 """A recording thread's texture copies come from its own small cache when the object at an address still holds what the
-copy holds (HOS_NVN_TEX_COPY_CACHE=1, host/nvn_native.c tex_copy), and are the same copies the table gives.
+copy holds (HOS_NVN_TEX_COPY_CACHE, on unless 0; host/nvn_native.c tex_copy), and are the same copies the table gives.
 
 The real tex_copy, its switch's reader, the copies' table (pins, pin_slots, pin_lock, pin_hash, pin_same, pins_grow) and
 the check that the serial is nvn_tex's last member are cut out of the source with tests/srccut.py and compiled with
 stand-ins: guest addresses are host addresses, the lock counts how often each thread takes it, threads are Windows threads
-on Windows and pthreads elsewhere. Checks, with the switch off (unset, 0, ...) and on (1, ...), each in a process of its
+on Windows and pthreads elsewhere. Checks, with the switch off (0, ...) and on (unset, 1, ...), each in a process of its
 own with the variable set (or removed) in the child's environment:
 
 - the switch's first read is a lookup's; afterwards the variable is set the other way and the answer stays (read once):
@@ -43,8 +43,8 @@ from compiler_command import parse_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
 SWITCH = "HOS_NVN_TEX_COPY_CACHE"
-# (the switch in each run's environment, None: removed; and the answer it gives)
-CASES = ((None, 0), ("0", 0), ("off", 0), ("No", 0), ("false", 0), ("", 0), ("1", 1), ("yes", 1), ("2", 1), ("0", 0))
+# (the switch in each run's environment, None: removed; and the answer it gives: on unless an off word)
+CASES = ((None, 1), ("0", 0), ("off", 0), ("No", 0), ("false", 0), ("", 0), ("1", 1), ("yes", 1), ("2", 1), ("0", 0))
 
 ROOT = Path(__file__).resolve().parents[1]
 

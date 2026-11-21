@@ -3773,6 +3773,20 @@ def check_content_read(exe, tmp, c):
     c.true("content.read: its reader waits for the frames to take its parts (no frame: not done)", "readidle 0" in lines,
            "\n".join(l for l in lines if "read" in l))
 
+    # a mod stopped while its map is delivered: the reader lets the map go at once (with no frame to take its parts, and no
+    # mod running), and a later mod's read is answered
+    (many / "Banc" / "Small").mkdir()
+    (many / "Banc" / "Small" / "Small_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, [("Obj_Small", 0x4, None, None)])))
+    stop_root = write_mod(tmp / "cstop", 'import { read } from "longshot/content";\nread.placements("Many_Child");\n',
+                          imports=False)
+    after_root = write_mod(tmp / "cafter", placements_script([("small", "Small_Child", None)]), imports=False)
+    lines = drive(exe, ["grant content.read", "romfs %s" % many, "run local/cstop %s main.js" % stop_root, "frames 1",
+                        "stopall", "readwait", "run local/cafter %s main.js" % after_root, "frames 1", "readframes", "frames 2"])
+    c.true("content.read: a mod stopped while its map is delivered: the reader lets it go (no frame, no mod running)",
+           "readidle 1" in lines, "\n".join(l for l in lines if "read" in l))
+    c.eq("content.read: after it, another mod's read is answered", said_values(lines, "local/cafter").get("small"),
+         [placed("Obj_Small", 0x4, "dynamic", "Banc/Small/Small_Child_Dynamic.bcett.byml.zs")])
+
     # a game folder whose path is longer than 1100 bytes: its files read whole, not cut
     deep = tmp
     for k in "abcde":

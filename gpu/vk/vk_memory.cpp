@@ -566,28 +566,56 @@ VkBuffer guest_pages_buffer = VK_NULL_HANDLE;
 using TableRun = PageTableRun;   // (page_table_census.h: its host check reads them too)
 thread_local std::vector<TableRun> table_pending;
 thread_local bool table_defer = false;
+std::atomic<uint64_t> table_generation{1};   // (every change of the table, written or not yet: memory_table_cover's remembered checks)
 void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
     if (!guest_pages) return;
+    table_generation.fetch_add(1, std::memory_order_relaxed);
     // (on by default since 11-08: 14 of 14 starts without the device lost, against ~1 in 7 written at once; one-frame flashes
     // 0-1 bright / 4 dark in two 40 s Kokiri runs, as many as without it, and the same fps. One earlier run with 21 dark ones was
     // the runs' spread, not this)
-    // (two windows, as spirv_emit_context.cpp reads them: page_table_census.h)
-    for (const PageWindow& w : kPageWindows) {
-        const uint64_t a0 = std::max(lo, w.base) & ~0xFFFull, a1 = std::min(hi, w.base + w.bytes);
-        if (a0 >= a1) continue;
-        const uint64_t first = w.first + ((a0 - w.base) >> 12), count = (a1 - a0 + 0xFFF) >> 12;
-        const uint64_t at = address ? address + (a0 - lo) : 0;
+    // (its windows, as spirv_emit_context.cpp reads them: page_table_census.h)
+    page_table_runs(lo, hi, address, [](uint64_t first, uint64_t count, uint64_t at) {
         if (table_defer) {
             table_pending.push_back({first, count, at});
-            continue;
+            return;
         }
         for (uint64_t i = 0; i < count; i++) guest_pages[first + i] = at ? at + (i << 12) : 0;
-    }
+    });
 }
-/// (longshot, RX_VK_GP_TABLE's host check) whether the page table has an entry for the pages of [gpu, gpu + n), this thread's
-/// entries not yet written counted (page_table_census.h page_table_maps)
-bool memory_table_maps(uint64_t gpu, uint64_t n) {
-    return guest_pages && page_table_maps(guest_pages, table_pending.data(), table_pending.size(), gpu, n);
+namespace {   // (below: the pools, and a buffer's device address)
+Pool* pool_of(uint64_t guest, uint64_t size);
+VkDeviceAddress buffer_address(VkBuffer buffer);
+}   // namespace
+/// (longshot, RX_VK_GP_TABLE: page_table_census.h page_table_cover) A storage buffer bound at gpu, n bytes, that reads device address
+/// address: where the table does not give its pages that memory, the entries are written so (in this submission's table writes,
+/// as every change of the table). Then a stage that reads global memory through the table alone reads what the storage buffer
+/// search read. A range remembered with the table's generation is not looked at again until the table changes
+TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
+    if (!guest_pages) return TableCover::Outside;
+    struct Seen { uint64_t gpu, n, address, generation; };
+    static thread_local Seen seen[1024]{};
+    Seen& m = seen[((gpu >> 12) ^ (n >> 4) ^ (address >> 12)) & 1023];
+    const uint64_t generation = table_generation.load(std::memory_order_relaxed);
+    if (m.gpu == gpu && m.n == n && m.address == address && m.generation == generation) return TableCover::Held;
+    const PageCover c = page_table_cover(guest_pages, table_pending.data(), table_pending.size(), gpu, n, address);
+    if (c.outside) return TableCover::Outside;
+    if (!c.wrong) {
+        m = {gpu, n, address, generation};
+        return TableCover::Held;
+    }
+    {
+        std::lock_guard lk(pools_mu);
+        // (only a pool's memory or its mirror's: a binding served from a copy in the recording's stream (RX_VK_ASYNC_IMPORT) is
+        // memory reused next submission, never an entry)
+        const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+        const Pool* p = guest ? pool_of(guest, std::max<uint64_t>(n, 1)) : nullptr;
+        if (!p || (address != p->address + (guest - p->lo) &&
+                   !(p->mirror && address == buffer_address(p->mirror) + (guest - p->lo))))
+            return TableCover::Copy;
+        guest_pages_set(gpu, gpu + std::max<uint64_t>(n, 1), address);
+    }
+    m = {gpu, n, address, table_generation.load(std::memory_order_relaxed)};
+    return c.conflicts ? TableCover::Conflict : TableCover::Written;
 }
 void memory_table_begin() {
     if (!table_pending.empty()) {   // (left by a recording that never ended: written now)

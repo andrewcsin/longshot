@@ -95,6 +95,9 @@
 #include "shaders/shadow_stab_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
+namespace Shader::Optimization {   // (collect_shader_info_pass.cpp: RX_VK_GP_TABLE=2's programs left unchecked)
+extern std::atomic<uint32_t> g_table_check_unchecked;
+}
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -337,51 +340,65 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
     }
     return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
 }
-/// (longshot, RX_VK_GP_TABLE) the storage buffers bound to vertex, fragment and compute stages that read global memory, as the search had
-/// them: the table holds the same memory (a pool, or its mirror once made: vk_memory.cpp), but not a virtual pool's (from 1 TB) or
-/// a pool outside its windows (page_table_census.h), or on pages it has no entry for, where a load through it reads 0. Counted,
-/// the first ten programs named
-std::atomic<uint64_t> gp_reach_bound{0}, gp_reach_outside{0};
-void gp_table_reach(uint64_t prog, const Stage& st, uint64_t addr, uint64_t size) {
-    static const bool on = [] {
-        const char* e = getenv("RX_VK_GP_TABLE");
-        return e && atoi(e) != 0;
-    }();
-    if (!on || !addr || !st.info.uses_global_memory || st.info.uses_render_area) return;
-    if (st.vk_stage != VK_SHADER_STAGE_VERTEX_BIT && st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT &&
-        st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT)
-        return;
-    gp_reach_bound.fetch_add(1, std::memory_order_relaxed);
-    const bool virt = addr >= (1ull << 40), outside = !virt && page_table_outside(addr, addr + std::max<uint64_t>(size, 4));
-    if (!virt && !outside && memory_table_maps(addr, size)) return;
-    gp_reach_outside.fetch_add(1, std::memory_order_relaxed);
+/// (longshot, RX_VK_GP_TABLE: vk_memory.cpp memory_table_cover) the storage buffers bound to a stage that reads global memory
+/// through the guest page table: each binding's pages made to give its memory there, so a load through the table reads what the
+/// search read. Counted by what it took; the programs whose bindings could not be covered (outside the table's windows, or no
+/// device address) or were covered over another binding's this submission are named, the first ten, and gp_table_check_log
+/// sums them up
+std::atomic<uint64_t> gp_cover_count[5]{};   // (TableCover: held, written, conflict, outside, copy)
+void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, const BufferRef& b) {
+    if (!Shader::Backend::SPIRV::graphics_table_loads || !st.info.uses_global_memory || st.info.uses_render_area) return;
+    // (what the binding reads: its buffer's device address, the pool's or its mirror's; 0 for one without, a copy)
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = b.buffer;
+    const VkDeviceAddress at = vkGetBufferDeviceAddress(dev.device, &da);
+    const uint64_t address = at ? at + b.offset : 0;
+    const TableCover c = memory_table_cover(base, n, address);
+    gp_cover_count[(int)c].fetch_add(1, std::memory_order_relaxed);
+    if (c == TableCover::Held || c == TableCover::Written) return;
     static std::mutex named_mu;
     static std::unordered_set<uint64_t> named;   // (each program named once, the first ten)
     {
         std::lock_guard lk(named_mu);
         if (named.size() >= 10 || !named.insert(prog).second) return;
     }
-    logf("vk: page table check: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
-         (unsigned long long)addr, (unsigned long long)size,
-         virt ? "in a virtual pool (from 1 TB), which the table does not map"
-              : outside ? "outside the table's windows" : "on pages the table has no entry for");
+    logf("vk: page table: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
+         (unsigned long long)base, (unsigned long long)n,
+         c == TableCover::Conflict ? "whose pages another binding gave other memory this submission: its loads through the table "
+                                     "read what was bound last"
+         : c == TableCover::Copy || !address ? "served from a copy: its loads through the table read the pool's memory"
+         : base >= (1ull << 40)    ? "in a virtual pool past the table's window: its loads through the table read 0"
+                                   : "outside the table's windows: its loads through the table read 0");
 }
-/// (longshot, RX_VK_GP_TABLE=2) the vertex and fragment loads the guest page table answers otherwise than the bound buffer, by
-/// program, from the miss buffer: a line every 30 s, the first programs with their addresses
-void gp_table_check_log() {
+/// (longshot, RX_VK_GP_TABLE) how the storage buffers of the stages reading through the guest page table were covered
+/// (gp_table_cover), a line every 30 s with RX_VK_GP_TABLE set, else when bindings could not be covered or conflicted; and with
+/// =2 the loads the table answers otherwise than the bound buffer, by program, from the miss buffer. final (at close): the GPU
+/// waited for and the buffer invalidated first, so the counts are the whole run's
+void gp_table_check_log(bool final) {
     static const int mode = [] {
         const char* e = getenv("RX_VK_GP_TABLE");
         return e ? atoi(e) : 0;
     }();
-    if (mode != 1 && mode != 2) return;
+    if (!Shader::Backend::SPIRV::graphics_table_loads) return;
     static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     const auto now = std::chrono::steady_clock::now();
-    if (now < next) return;
+    if (!final && now < next) return;
     next = now + std::chrono::seconds(30);
-    logf("vk: page table check: %llu storage buffer bindings of stages that read global memory, %llu of them "
-         "where the table maps nothing", (unsigned long long)gp_reach_bound.load(std::memory_order_relaxed),
-         (unsigned long long)gp_reach_outside.load(std::memory_order_relaxed));
-    if (mode != 2) return;
+    uint64_t c[5];
+    for (int i = 0; i < 5; i++) c[i] = gp_cover_count[i].load(std::memory_order_relaxed);
+    static uint64_t told_bad = 0;
+    if (mode == 1 || mode == 2 || final || c[2] + c[3] + c[4] != told_bad) {
+        told_bad = c[2] + c[3] + c[4];
+        logf("vk: page table%s: %llu storage buffer bindings of stages reading through it: %llu held, %llu written to give their "
+             "memory, %llu over another binding's this submission, %llu outside its windows, %llu served from a copy",
+             final ? " (close)" : "", (unsigned long long)(c[0] + c[1] + c[2] + c[3] + c[4]), (unsigned long long)c[0],
+             (unsigned long long)c[1], (unsigned long long)c[2], (unsigned long long)c[3], (unsigned long long)c[4]);
+    }
+    if (Shader::Backend::SPIRV::graphics_table_loads != 2) return;
+    if (final) {   // (what the shaders wrote, all of it: no submission running, the buffer seen as the GPU left it)
+        std::lock_guard lk(dev.present_mu);
+        device_wait_idle_locked();
+    }
     std::vector<std::pair<uint32_t, uint64_t>> rows;   // (disagreements, program)
     std::string first;
     uint64_t total = 0;
@@ -389,6 +406,7 @@ void gp_table_check_log() {
     {
         std::lock_guard ml(miss_mu);
         if (!miss_map) return;
+        if (final) invalidate_mapped(miss_mem, (uint64_t)kMissSlice * kMissSlices);
         checked = miss_slot.size();
         for (const auto& [prog, slot] : miss_slot)
             if (const uint32_t m = miss_map[(size_t)slot * (kMissSlice / 4)]) rows.emplace_back(m, prog), total += m;
@@ -401,8 +419,12 @@ void gp_table_check_log() {
             first += t;
         }
     }
-    logf("vk: page table check: %llu loads of %zu of %zu checked programs read otherwise through the table%s%s",
-         (unsigned long long)total, rows.size(), checked, rows.empty() ? "" : ": ", first.c_str());
+    const uint32_t unchecked = Shader::Optimization::g_table_check_unchecked.load(std::memory_order_relaxed);
+    char none[128] = "";
+    if (unchecked)
+        snprintf(none, sizeof none, "; %u programs not checked: no room for the check's buffer among their storage buffers", unchecked);
+    logf("vk: page table check%s: %llu loads of %zu of %zu checked programs read otherwise through the table%s%s%s",
+         final ? " (close)" : "", (unsigned long long)total, rows.size(), checked, rows.empty() ? "" : ": ", first.c_str(), none);
 }
 /// (RX_VK_DRAW_STATS_PROGS) a stage's uniform and storage buffers as recorded, hex (first 1 KB each), once per program
 void stats_dump_stage(uint64_t prog, const NvnState& s, int stage) {
@@ -4523,7 +4545,6 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
                 BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
-                if (b) gp_table_reach(p.key, st, addr, size);
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)
@@ -4557,6 +4578,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // pointer table's, a wide binding's): not copied back, but a GPU write hazard for the readback refresh of a later
                 // recording in the submission (vk_memory.cpp memory_rb_refresh)
                 if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);
+                if (b) gp_table_cover(p.key, st, base, n, b);   // (as bound at last, the smaller retry's and the wide one's)
                 {   // (EvilOOT) the wanted programs' storage descriptors in order, once: descriptor n = the IR's "#n"
                     static std::mutex lm;
                     static std::unordered_set<uint64_t> told;
@@ -6903,7 +6925,7 @@ void stats_code_keys(FILE* f, uint32_t n) {
 }
 /// (each draw) arms a capture when the trigger file is there; writes the results once the measured frame is long done
 void stats_tick() {
-    gp_table_check_log();
+    gp_table_check_log(false);
     const char* dir = stats_dir();
     if (!dir) return;
     const int64_t frame = (int64_t)texture_frame_no();
@@ -7383,6 +7405,8 @@ void StatsQuery::copy_args(VkCommandBuffer cmd, const DrawArgs& d, uint32_t inde
     }
 }
 } // namespace
+/// (RX_VK_GP_TABLE) the page table's last line, at close
+void page_table_check_close() { gp_table_check_log(true); }
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why (vk_draw.h)
 void occ_draw_counts(uint64_t out[3]) {
     for (int i = 0; i < 3; i++) out[i] = occ_not_begun[i].exchange(0, std::memory_order_relaxed);

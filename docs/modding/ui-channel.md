@@ -57,7 +57,8 @@ The renderer posts events as the player acts; the host hands each mod its own at
 | `change` | Toggle (bool), Choice (the option's index), Slider (number), TextInput (its text, as typed), Keybind (the key's name: `"F6"`, `"A"`, `"Num1"`), List (the item's index, as the selection moves), Tabs (the tab's index) | the value |
 | `submit` | TextInput (`onSubmit`): Enter or the controller's confirm | the text |
 | `focus`, `blur` | inputs with `onFocus` / `onBlur` | null |
-| `close` | a window closed by the player (its close box, Esc, the controller's back): a notice, after the fact | null |
+| `close` | a window or a debug page closed by the player (its close box, Esc, the controller's back, a debug page's key): a notice, after the fact | null |
+| `open` | a debug page opened by the player (its Debug line in the Mods tab, or its key): the renderer posts `MKWVK_UI_EVENT_OPEN` on its node (`MkwVkUiSurface.node`), the host opens it (one notice; on anything else, no event) | null |
 | `layout` | any node with `onLayout`: its laid-out size, when it changes | `{width, height}` (virtual px) |
 | `move` | a Window with `onMove`, dropped where the player dragged it by its title bar (once, as the drag ends) | `{x, y}`: its frame's top-left as drawn, kept on the screen (virtual px) |
 | `resize` | a `resizable` Window with `onResize`, resized by the player by its corner (once, as the drag ends) | `{width, height}`: its width and its body's height (the `height` prop's) |
@@ -72,7 +73,9 @@ the player drags or resizes it: the renderer keeps where it was dropped, and its
 by the renderer at once (before any round trip), and the host marks its mount closed when the event reaches it (not in
 the snapshot, and no event of its nodes after the `close`, in the order they came; a second `close` is dropped), whatever
 the mod does with `close`: a mod cannot keep a window open, and mounting it again opens it again. The reconciler marks its
-handle closed before the Window's `onClose` runs.
+handle closed before the Window's `onClose` runs. A debug page is the same both ways: mounted closed, opened by `open`
+and closed by `close`, a notice each, nothing from its nodes while it is closed; the reconciler's handle says open or
+closed before `onOpen` or `onClose` runs, and keeps it mounted.
 
 At most 256 events wait for the next frame, all mods together; more are dropped and the log says how many.
 
@@ -168,6 +171,7 @@ along its parent's axis) and `onLayout`.
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen, its body between its title bar and a status bar the renderer draws at the bottom, the prompt strip's height at the menu's size (`modui::kStatusBar`, 86 at the default: a 1920 x 940 body on 16:9), with the focused control's help and the prompts; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
+| `DebugPage` | `title`, `gap`, `padding` (a window's by default), `align`, `justify`, `onOpen`, `onClose` | any | (mounted as the debug page) |
 | `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"`, `"none"` or `"depth"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
 "The input props": `disabled`, `help` (shown while it has the focus, 1 KiB: in the help box by a window, in a fullscreen window's status bar), `focusKey`, `autoFocus`,
@@ -256,6 +260,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 | Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default false; true: it takes the focus each time it opens) | floating over the game; the game draws its title bar (its title and the mod's `name`, followed by its id where another mod showing a UI has the same name) and its close box |
 | World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade`, `occlude` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |
+| Debug page | `["mount", id, "debug"]` | none; one a mod, `ui.settings`'s | closed until the player opens it (`open`); then over the whole screen as a fullscreen window with the focus. The snapshot (version 10) lists it whether open or not (`MKWVK_UI_SURFACE_DEBUG`, after the settings pages): closed, its `root` is -1 and nothing of its tree is in it, `node` naming it for the renderer's `MKWVK_UI_EVENT_OPEN`; open, its root with `fullscreen`, `focus`, `title` (the DebugPage's) and `key` `MKWVK_UI_DEBUG_KEY` set, drawn and closed as a window (`vk_modui.cpp` `is_window`) |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
 A mount needs its surface's permission (`ui.hud` for the HUD and World, `ui.window`, `ui.settings`; a slot any one of them): the host
@@ -350,7 +355,9 @@ At the end of each acquire phase (`host/modapi/loader.c` on_update, after the re
 builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tree, the slots filled, the mods in load
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
 copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place
-and resizing, `MkwVkUiSurface.placed`, `x`, `y`, `resizable` and `fullscreen`, appended; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
+and resizing, `MkwVkUiSurface.placed`, `x`, `y`, `resizable` and `fullscreen`, appended; 10 since a debug page, its
+surface kind and `MkwVkUiSurface.node`, the `open` event and `MKWVK_UI_DEBUG_PAGE` appended; the structs only grow at
+their ends). It is published with an atomic exchange; the renderer takes it with
 `MkwVkHost.ui_snapshot` (version 37) once a present and reads it until its next call; the older one goes back on a
 lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.

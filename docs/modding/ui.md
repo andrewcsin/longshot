@@ -1,8 +1,9 @@
 # Mods' UI
 
 A script mod draws its own UI with **components written in TSX** (or plain JavaScript), a closed set of elements, and
-five places to show them: the **HUD**, **labels in the world** (`World`), **windows**, the mod's **settings page** in the
-Mods tab, and **slots** other mods (or the mod itself) declare. It is the Modding API spec's section 11. This page is for mod authors; how the UI gets to
+six places to show them: the **HUD**, **labels in the world** (`World`), **windows**, the mod's **settings page** in the
+Mods tab, its **debug page** (the whole screen, opened by the player), and **slots** other mods (or the mod itself)
+declare. It is the Modding API spec's section 11. This page is for mod authors; how the UI gets to
 the screen (the ops, the host's rules and caps, the renderer) is [the channel, for contributors](ui-channel.md).
 
 > **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
@@ -210,8 +211,8 @@ Canvas (its mount goes, as for any component that throws).
 mount(element, options?): Mounted
 ```
 
-shows a tree. Its surface is its root's: a `Hud`, a `World`, a `Window` or a `SettingsPage` (a component that returns one
-counts).
+shows a tree. Its surface is its root's: a `Hud`, a `World`, a `Window`, a `SettingsPage` or a `DebugPage` (a component
+that returns one counts).
 What it shows is sent at the end of the frame's `update`, so it is on the screen from the next frame.
 
 | Surface | Root | Notes |
@@ -220,10 +221,11 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 | World | `<World at offset maxDistance fade occlude billboard metres>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
 | Window | `<Window id title width height onClose>` | floating (or the whole screen, `fullscreen`), with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
+| Debug page | `<DebugPage title onOpen onClose>` | the whole screen, as a fullscreen window with the input, opened by the player alone: its **Debug** line at the bottom of the mod's page in the Mods tab, or its key in play ([below](#a-debug-page)); one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
 Each surface needs its permission in `mod.json`: `ui.hud` for a HUD or a World, `ui.window` for a window, `ui.settings`
-for a settings page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
+for a settings page or a debug page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
 every call does; the game refuses the batch too. A mod that only sometimes shows a surface can list it in
 `optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
 mounts. A settings page opens from a line of the mod's page in the Mods tab, beside its
@@ -237,6 +239,40 @@ The handle: `update(element)` shows another element in the same place (component
 and state are kept), `isOpen` says which, and `mount(el, { open: true })` opens it at once.
 
 Mount from the top of the module, a handler or an effect; not while a component renders.
+
+### A debug page
+
+A `DebugPage` is a page of the mod's own for what it shows while you test it (a table of what it sees, switches to show
+more), without a window of its own or a key of its own to manage. Mount it once; it **starts closed**, and only the
+player opens and closes it:
+
+- **Mods > the mod > Debug**, a line at the bottom of its About section, there while the page is mounted. Enter (or a
+  click) opens it over the whole screen; Back (Esc, B, a right click, its close box) comes back to the mod's page in the
+  Mods tab, on its Debug line.
+- **Its key in play.** While the page is mounted, the mod's page has an **Open debug page** keybind under its Settings,
+  set by the player (no key and no button until then). The key opens the page; Back, or the key again, closes it back to
+  the game. It is kept with the mod's settings (the host's row `$debugKey`, as the Sound volume is), not by the mod.
+
+It is drawn as a fullscreen window: the game's title bar (its `title`, the mod's name), its body under it, the help of the
+control with the focus and the prompts in the status bar at the bottom; it has the input while open (the game gets none).
+`onOpen` and `onClose` hear the player, and the handle's `isOpen` follows them (`open()` and `close()` do nothing for it).
+**Render its contents only while it is open**, so that a closed page costs no frame: closed, nothing of its tree is sent
+to the renderer or drawn, but a component that polls (`useGame`, `useFrame`) still runs while it is rendered.
+
+```tsx
+function Debug() {
+  const [open, setOpen] = useState(false);
+  return (
+    <DebugPage title="Enemies" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+      {open ? <EnemyTable /> : null}
+    </DebugPage>
+  );
+}
+mount(<Debug />);
+```
+
+[enemy-names](../../modapi/examples/enemy-names) has one: the enemies it sees in a table, and a toggle for those it gives
+no label.
 
 ### The HUD with the game's
 
@@ -584,6 +620,7 @@ export default {
 |---|---|
 | `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
+| `debugPage()`, `openDebugPage(from?)`, `closeDebugPage()`, `setDebugKey(key)`, `debugBackTo` | the debug page: `{ root, title, open, from }` (null without one); the player opens it from its Debug line (`"mods"`, the default) or by its key (`"key"`, once `setDebugKey("F9")` set one; `game.input.holdKey("F9")` does too, and closes it again); `closeDebugPage()` says where the player is then: `"mods"` (the mod's page in the Mods tab) or `"game"` |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, point, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without; `point`: its `at` plus its `offset`, where an `occlude="depth"` root stands in the scene, null while hidden), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's: 1920 x 940, between the title bar and the status bar); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |

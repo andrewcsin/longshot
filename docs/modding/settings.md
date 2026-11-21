@@ -3,7 +3,8 @@
 A mod declares its settings in `mod.json`, and the game draws them in the mod's page of the Mods tab, with the menu's
 own rows: the player changes them there (or in the launcher, with the game closed), and the mod reads them with
 `longshot/settings`. There is no settings file to write and no menu to draw; a mod that wants a page of its own mounts a
-`SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones.
+`SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones; one that wants a page
+for testing mounts a `DebugPage` ([A debug page](ui.md#a-debug-page)), which the Mods tab opens from its Debug line.
 
 The example is [rupee-alarm](../../modapi/examples/rupee-alarm). The rules here are the game's manifest reader's
 (`host/mod_manifest.c`), which the launcher and the fake game (`modapi/packages/mod-tools/lib/settings.js`) keep too:
@@ -152,8 +153,11 @@ keybind that waits for a key after Enter (Backspace: none; Esc: no change). R or
 (while a text field is being typed in, or a keybind waits for its key, R types or binds R), and a row changed from its
 default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
 has one more row after its own, the game's: **Sound volume** (0 to 100%), how loud its sounds are
-([Audio](audio.md#options)); the mod does not declare it and cannot read it. Then its own settings page, when it
-mounts one, its cheats, and "About": its version and author, its state, its files and notes. Its help box shows who made
+([Audio](audio.md#options)); the mod does not declare it and cannot read it. A mod with a debug page mounted has one
+more, the game's too: **Open debug page**, a keybind with no key until the player sets one, kept in the mod's settings
+store as `$debugKey` (not longshot_options.ini; for a mod that asks for `ui.settings`), which opens the page in play; the
+mod cannot read it either. Then its own settings page, when it mounts one, its cheats, and "About": its version and
+author, its state, its files and notes, and last, while it has a debug page mounted, **Debug**, which opens it. Its help box shows who made
 it and what its script costs a frame. The Permissions page lists each permission in its words with its risk; an optional
 one is switched there ([Permissions](scripting.md#permissions)).
 

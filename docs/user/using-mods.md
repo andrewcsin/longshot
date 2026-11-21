@@ -136,7 +136,8 @@ Its name (its id beside it, in small type: `local/enemy-names`), then these rows
 2. **Permissions**: "N of M granted". Enter opens its page (below).
 3. **Settings**: the mod's own options, drawn as the menu's own rows. **R** (or Delete) puts the selected one back to
    its default; while you type in a text setting, or a keybind waits for its key, R is typed or bound as usual. Then
-   **Its own settings page** (Open) for a mod that has one. A mod that plays sounds also has a **Sound volume** row.
+   **Its own settings page** (Open) for a mod that has one. A mod that plays sounds also has a **Sound volume** row,
+   and one with a debug page an **Open debug page** key (none until you set one: then that key opens the page in play).
 4. **Cheats**, for a mod that was on when the game started and has cheats: each switched at once.
 5. **About**: **Version** (and its author), **State**, **Has** (what the mod holds) and **Notes**. The help box shows
    each in full.
@@ -144,6 +145,8 @@ Its name (its id beside it, in small type: `local/enemy-names`), then these rows
 7. **Reload**, in [dev mode](../modding/dev.md), for a running folder mod.
 8. **Move in the list** (not for built-in mods): back to the list with the mod picked up. Up and Down move it; Enter or
    Back puts it down ([When two mods change the same file](#when-two-mods-change-the-same-file)).
+9. **Debug**, for a mod that has a debug page: Enter opens it over the whole screen (the mod's own page for testing);
+   Back (Esc, B or a right click) comes back here.
 
 Back returns to the list, with that mod selected.
 

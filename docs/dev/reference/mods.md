@@ -583,13 +583,17 @@ It has three pages, one shown at a time (`mods_view`):
 | Page | Lines (`ModLine.kind`) |
 |---|---|
 | The list (`MODS_LIST`) | Safe start's line (`S`, `HOS_NO_MODS`), **Built in** (`b`) and **Your mods** (`u`) over the mods (`m`, a short status from `mod_status`), **Restart now** (`R`) under them while a switch waits for a restart |
-| A mod's page (`MODS_PAGE`) | its name (`t`), **Enabled** (`e`), **Permissions** (`p`), **Settings** (`g`, `v`, `P` its own settings page), **Cheats** (`h`, `s`, `c`), **About** (`a`, `i`: Version, State, Has, Notes), **Start again** (`x`), **Reload** (`L`, dev mode), **Move in the list** (`M`, not for a system mod) |
+| A mod's page (`MODS_PAGE`) | its name (`t`), **Enabled** (`e`), **Permissions** (`p`), **Settings** (`g`, `v`, `P` its own settings page), **Cheats** (`h`, `s`, `c`), **About** (`a`, `i`: Version, State, Has, Notes), **Start again** (`x`), **Reload** (`L`, dev mode), **Move in the list** (`M`, not for a system mod), **Debug** (`D`, while it has a debug page mounted: `mods_open_debug`; the Open debug page key is a `v` line, `sub` `MKWVK_MOD_SETTING_DEBUG_KEY`) |
 | Its Permissions (`MODS_PERMS`) | the title (`t`), a permission each (`q`): its words, a risk mark, an optional one's switch; a system mod's read only |
 
 - **Opening and Back.** Enter (or a click: `mods_click_press`) on a mod's line, on Permissions or on Move goes to its
   page (`mods_go`). Back (`mods_back`, from `menu_tick` before Esc closes the menu) puts a picked-up mod down, closes a
   code warning, a keybind's wait or the mod's own settings page, else goes up a page and selects the line it came from
-  (`mods_select`): the Permissions line, then the mod's line on the list. On the list Back closes the menu.
+  (`mods_select`): the Permissions line, then the mod's line on the list. On the list Back closes the menu. The Debug
+  line closes the menu under the mod's debug page (`vk_modui.h` `modui_open_debug`); the page's close calls
+  `menu_mods_debug_closed`, and the next `menu_tick` opens the menu on the mod's page, the Debug line selected
+  (`mods_debug_reopen`, `mods_debug_back`), before any key is read, so the press that closed it is not Back too. In play,
+  `mods_debug_keys` takes each debug page's key (read again only when the pages change or the menu closes).
 - **The page follows its mod by name** (`mods_view_valid`): found again when its place changed, the list when it went.
 - **The switch** keeps the tab's rules: a code mod's warning before On (`mod_code`, `mod_edit` op 4), Off for a library
   running mods need asked twice (`mod_dependents`), a script mod's switch at once (`mod_live`), the host's refusals

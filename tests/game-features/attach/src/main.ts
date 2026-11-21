@@ -5,7 +5,8 @@
 // attached again (to the bone the flag names then); "Mc2887b0a.Detach" detaches it. Each change of attached() is
 // logged, with the pot's key ("pot <key>"); "Mc2887b0a.Found" is the game test telling which bone the pot followed
 // (logged). "Mc2887b0a.Answer" (1 on, 0 off; 2 on, with an Octorok spawned 3 m ahead of Link first) answers isDead true
-// for every Octorok within 4 m of Link (their own trees are told they are dead), logging the first actor it says so of;
+// for every Octorok within 4 m of Link (the query's output in their trees that ask it; what a tree does then is its
+// own), logging the first actor it says so of;
 // and the mod logs each Octorok and pot removed (only those: a line for every actor of a map is more than the log's 100
 // a second).
 //

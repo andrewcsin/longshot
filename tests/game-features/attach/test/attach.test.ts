@@ -1,6 +1,6 @@
 // longshot/actors' attaching in both places: the game's own model bind made at the child's update (host/game/attach.c,
-// as the action OneShotModelBindSetModelBind makes it), detach, and attached(); and answer(): an Octorok's own tree told
-// it is dead (host/game/queries.c, at QueryDeathIsDead's store of its answer).
+// as the action OneShotModelBindSetModelBind makes it), detach, and attached(); and answer(): an Octorok's own tree
+// given the mod's isDead answer (host/game/queries.c, at QueryDeathIsDead's store of its answer).
 
 import type { FakeGame, Tests } from "@longshot/mod-tools";
 
@@ -46,7 +46,7 @@ export default {
     assert.deepEqual(game.attached.ended.map((a) => [a.child, a.why]), [["pot2", "gone"]]);
   } },
 
-  "answer tells the near Octoroks' trees they are dead": { fake: true, run: async (game, assert) => {
+  "answer gives the near Octoroks' trees its isDead answer": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("near", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 3, y: 0, z: 0 } })
       .setActor("far", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 30, y: 0, z: 0 } });
@@ -113,19 +113,25 @@ export default {
     assert.ok(left === null || left >= 1.5, `once detached it stays where it was (${left?.toFixed(1)} m from Link)`);
   } },
 
-  // (UNCONFIRMED in the game: no game run has answered a query for a mod yet. QueryDeathIsDead's store is the site; what
-  // an Octorok's tree does when told it is dead is its own (its death, then gone, is what the notes expect). This spawns
-  // an Octorok 3 m ahead of Link, answers isDead true for it, and waits for it to be removed. A failure says whether the
-  // mod's hook answered true at all; the host's "mods: answers: isDead" lines say whether the answer was published and
-  // whether the query's site was reached, and of the Octorok)
-  "an Octorok told it is dead by its own tree goes": { game: true, timeout: 3600, run: async (game, assert) => {
+  // (What an answer does, and all it does: the query's output, in the trees that ask it. The first game run, on
+  // 2026-11-20, showed the site reached and the mod's answer taken in place of the game's for the Octorok, and the
+  // Octorok fighting on: its tree asks QueryDeathIsDead but does not die of a true by itself. So this checks the hook,
+  // not what the enemy does: an Octorok spawned 3 m ahead of Link, the mod's hook answering isDead true for it, and the
+  // host telling the mod (in its log) that the game's trees asked it of an answered actor and took an answer not the
+  // game's. A failure says how far it got; the host's "mods: answers: isDead" lines say more)
+  "an Octorok's own tree takes the mod's isDead answer": { game: true, timeout: 3600, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
     const made = game.waitFor(() => said(game, "octorok: ").length > 0, 1200);
     game.setFlag(ANSWER, 2);
     await made;
     assert.deepEqual(said(game, "octorok: "), ["octorok: true"]);
-    const gone = await game.waitFor(() => said(game, "removed Enemy_Octorok").length > 0, 1800).then(() => true, () => false);
-    assert.ok(gone, `the Octorok stayed 30 s: ${said(game, "answered isDead true").length ? "the hook answered true for it"
-      : "the hook never answered true (it was not within 4 m of Link, or not asked)"}`);
+    const took = () => said(game, "answers: isDead: ")
+      .map((l) => Number(/took an answer not the game's (\d+) times/.exec(l)?.[1] ?? 0)).find((n) => n > 0);
+    const seen = await game.waitFor(took, 1800).then(() => true, () => false);
+    const hooked = said(game, "answered isDead true").length > 0;
+    assert.ok(seen, `no tree took the answer in 30 s: ${hooked ? "the hook answered true for it" : "the hook never "
+      + "answered true (it was not within 4 m of Link, or not asked)"}; ${said(game, "answers: isDead: ").slice(-1)[0]
+      ?? "the host told the mod nothing (no tree asked it of an answered actor)"}`);
+    assert.ok(hooked, "the hook answered true for the Octorok");
   } },
 } satisfies Tests;

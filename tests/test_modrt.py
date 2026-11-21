@@ -1952,6 +1952,17 @@ def check_answer(exe, tmp, c):
          if l.startswith("answers ") and not l.endswith(" 0")], [])
     c.true("answer: each is the mod's fault, named", sum("longshot/actors answer() hook" in l for l in lines) >= 3,
            "\n".join(lines))
+    # (what an answer does is the query's output, in the trees that ask it: the mod is told, in its own log, how often
+    #  the game's trees asked it of an answered actor and took an answer not the game's; the scripted site's counts are
+    #  2 and 1. Once a query for a mod with two hooks on it, only while its table is up, and after 120 frames)
+    told = ('import { answer } from "longshot/actors";\n'
+            'answer("isDead", { type: "Enemy_Keese" }, () => true);\n'
+            'answer("isDead", { type: "Enemy_Octorok" }, () => true);\n')
+    lines = run_direct(exe, tmp / "told", "answert", told, grant=grant, before=scene, after=["frames 125"])
+    c.eq("answer: the mod told what the game's trees took, once for its two hooks",
+         [l for l in mod_lines(lines, "local/answert") if l.startswith("answers: ")],
+         ["answers: isDead: the game's trees asked it 2 times of an answered actor and took an answer not the game's 1 "
+          "times (since the start; what a tree does with it is its own)"])
 
 
 ACTOR_MORE = r"""

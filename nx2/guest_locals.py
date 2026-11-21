@@ -102,6 +102,24 @@ def keep_not_ran(lifter, ran=None):
     return len(cold)
 
 
+def keep_context(lifter, mentioned, ran=None):
+    """The functions that keep their context (lifter.no_local), whenever a lift writes registers or flags other than the
+    kit's way: main's locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS) or nx2/flag_fuse.py (A64_FLAG_FUSE, which leaves the same
+    functions alone): spliced code, an entry above the first block, an address the patches name (mentioned), and with
+    nx2/ran_funcs.txt the functions play did not run (ran: keep_not_ran's). Returns the lines nx2/lift.py prints"""
+    import flag_fuse
+    if not (a64_lift.local_regs() or a64_lift.local_flags() or flag_fuse.enabled()):
+        return []
+    lines = ["locals: %d functions with spliced code kept in the context" % keep_spliced(lifter),
+             "locals: %d functions entered above their first block kept in the context" % keep_entered_below(lifter),
+             "locals: %d functions that hold an address the patches name kept in the context" % (
+                 keep_mentioned(lifter, mentioned))]
+    cold = keep_not_ran(lifter, ran)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
+    lines.append("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None
+                 else "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
+    return lines
+
+
 def keep_mentioned(lifter, addresses):
     """the functions that hold one of `addresses` (an entry, or an instruction's address) keep the context: into
     lifter.no_local. Returns how many (nx2/oot_patches.py's mentioned_addresses: the places its edits are pinned to)"""

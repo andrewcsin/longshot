@@ -7,7 +7,8 @@ found in review of #1576). Such a function now keeps its registers and flags in 
 
 Checked here, without the game:
   - the rule: an entry above its first block joins no_local; an entry at its first block, a PLT stub and an empty body do not;
-  - the lift asks it, before the functions are written and only when locals are on;
+  - the lift asks it, before the functions are written and only when locals (or nx2/flag_fuse.py) are on
+    (guest_locals.keep_context);
   - the shape it avoids: a head, the goto, then a declaration that loads a local is what must never be written, and a
     function in no_local is written without such a declaration (the kit's localize_regs is not called for it).
 
@@ -68,11 +69,14 @@ class EnteredBelow(unittest.TestCase):
 
     def test_the_lift_asks_before_it_writes(self):
         lift = (ROOT / "nx2" / "lift.py").read_text(encoding="utf-8")
-        ask = lift.index("local_regs.keep_entered_below(L)")
-        guard = lift.rindex("if a64_lift.local_regs() or a64_lift.local_flags():", 0, ask)
-        self.assertLess(ask - guard, 600, "keep_entered_below is asked under the locals' own condition")
-        self.assertLess(ask, lift.index("local_regs.check_patched(gen)"), "and before the written files are checked")
+        ask = lift.index("local_regs.keep_context(L,")   # (guest_locals.keep_context asks keep_entered_below)
+        self.assertLess(ask, lift.index("local_regs.check_patched(gen)"), "before the written files are checked")
         self.assertLess(lift.index("discover.discover(L"), ask, "after the functions are known")
+        source = (ROOT / "nx2" / "guest_locals.py").read_text(encoding="utf-8")
+        keep = source[source.index("def keep_context("):]
+        guard = keep.index("if not (a64_lift.local_regs() or a64_lift.local_flags() or flag_fuse.enabled()):\n"
+                           "        return []")
+        self.assertLess(guard, keep.index("keep_entered_below(lifter)"), "asked only when locals or flag fusion are on")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,10 @@ The run from the first setter to the last fused reader is one block, `{ uint64_t
 top level keeps every label, as nx2/split_giants.py needs). The text a b.cond gets is COND[FUSED] (a marker) until this
 module's emit_function puts in its condition and closes the block.
 No fused site joins one of nx2/fastfp.py's fast float regions (install() wraps its ff_eligible): a region is a straight
-run emitted twice in a block of its own, which a fused run's block, closed at a b.cond outside it, would cross.
+run emitted twice in a block of its own, which a fused run's block, closed at a b.cond outside it, would cross. So a run
+is fused only where that costs no fast float op: one whose sites would cut a region the switch off makes (ff_regions_off)
+into a part with fewer than A64_FASTFP_MIN ops is left as it is (four float ops, a CMP, four more and a B.cond stay one
+region of eight; eight, a CMP and eight are two regions of eight, the CMP fused between them).
 
 Exact: the fused conditions and the builtin are AArch64's flag definitions over the same operands (C is NOT borrow for SUB,
 carry out for ADD; the W forms on uint32_t). tests/test_flag_fuse.py checks both against the old formulas for every
@@ -174,7 +177,8 @@ def plan(L, e, texts):
             j += 1
         if last:
             runs.append(run[:last])
-        i = run[last - 1][0] + 1 if last else i + 1
+        # (no reader up to j: a run from any setter before j stops at j too, so those are not scanned again)
+        i = run[last - 1][0] + 1 if last else max(j, i + 1)
     return runs
 
 
@@ -210,13 +214,77 @@ def kind_of(m):
     return ("sub" if m.group(3) == "_fa>=_fb" else "add"), m.group(1)
 
 
+def ff_regions_off(L, e, texts):
+    """The fast float regions nx2/fastfp.py's emit_function makes in function e with this switch off: [[(pc, float ops)]],
+    each a straight run of instructions that join one (ff_joins, with the dead flags of the unfused text) holding at least
+    ff_min() float ops. (A run holding guest stores may be cut further by ff_split: counted whole here, so a fused site
+    is kept out of it when in doubt)"""
+    import fastfp
+    if not fastfp.fastfp_mode() or (fastfp.ff_only() is not None and L.fname(e) not in fastfp.ff_only()):
+        return []
+    body, labels = L.funcs[e]
+    pcs = sorted(body)
+    dead = {} if os.environ.get("A64_KEEP_FLAGS") else L.dead_flags(body, pcs, texts)
+    stores = fastfp.ff_stores() and not fastfp.ff_patched(e, body, pcs)
+    least, regions, run = fastfp.ff_min(), [], []
+
+    def flush():
+        if sum(n for _, n in run) >= least:
+            regions.append(list(run))
+        del run[:]
+    for pc in pcs:
+        k, w = body[pc]
+        joins = False
+        if k[0] == "op" and pc not in L.after and pc not in labels:
+            t, f = texts[(w, pc) if a64_lift.pc_relative(w) else w]
+            if not f & (fastfp.a64emit.UNHANDLED | fastfp.a64emit.TERMINATOR):
+                joins = fastfp.ff_joins(t, dead.get(pc, 0), stores)
+        if joins:
+            run.append((pc, fastfp.ff_convs(t)))
+        else:
+            flush()
+    flush()
+    return regions
+
+
+def costs_ff(regions, cut, least):
+    """whether fused sites at the pcs in cut leave a part of a region with some float ops but fewer than least: ops the
+    switch off makes fast and on would not"""
+    for region in regions:
+        part = 0
+        for pc, n in region + [(None, 0)]:
+            if pc is None or pc in cut:
+                if 0 < part < least:
+                    return True
+                part = 0
+            else:
+                part += n
+    return False
+
+
 def fuse(L, e, texts):
-    """(the function's body and texts with its runs fused, the b.cond conditions in order, and which close a run)"""
+    """(the function's body and texts with its runs fused, the b.cond conditions in order, which close a run, the flag
+    reads fused, the runs left unfused for a fast float region)"""
     runs = plan(L, e, texts)
     if not runs:
         return None
     body = L.funcs[e][0]
     pcs = sorted(body)
+    regions = ff_regions_off(L, e, texts)
+    if regions:   # (a run fused only where its sites cost no fast float op: costs_ff)
+        import fastfp
+        least, in_region, cut, kept = fastfp.ff_min(), {pc for r in regions for pc, _ in r}, set(), []
+        for run in runs:
+            sites = {pcs[i] for i, role, _ in run if role != "bcond"} & in_region
+            if sites and costs_ff(regions, cut | sites, least):
+                continue
+            cut |= sites
+            kept.append(run)
+        skipped, runs = len(runs) - len(kept), kept
+        if not runs:
+            return None
+    else:
+        skipped = 0
     new_body, extra, conds, n, reads = dict(body), {}, [], 0, 0
     for run in runs:
         state = None   # (kind, ty, ccmp NZCV or None): what _ffa/_ffb (and _ffk) hold
@@ -264,7 +332,7 @@ def fuse(L, e, texts):
             key = w | n << 32
             new_body[pc] = (k, key)
             extra[key] = (text, fl)
-    return new_body, Texts(texts, extra), conds, reads
+    return new_body, Texts(texts, extra), conds, reads, skipped
 
 
 def finish(text, conds):
@@ -324,7 +392,7 @@ def install():
         fused = fuse(self, e, texts)
         if fused is None:
             return base_emit(self, e, texts)
-        new_body, new_texts, conds, reads = fused
+        new_body, new_texts, conds, reads, skipped = fused
         saved = self.funcs[e]
         self.funcs[e] = (new_body, saved[1])
         try:
@@ -332,6 +400,11 @@ def install():
         finally:
             self.funcs[e] = saved
         self.stats["fused_flag_reads"] += reads
+        self.stats["fused_runs_kept_for_fastfp"] += skipped
+        if self.comments:   # (a fused site's body word is its text's key, word | n << 32: the comment shows the guest's word)
+            for pc, (k, key) in new_body.items():
+                if key >> 32:
+                    text = text.replace("/* %08x: %08x */" % (pc, key), "/* %08x: %08x */" % (pc, key & 0xFFFFFFFF), 1)
         return finish(text, conds), refs
 
     a64_lift.Lifter.emit_function = emit_function

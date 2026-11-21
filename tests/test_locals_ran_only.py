@@ -9,7 +9,8 @@ Checked here, without the game:
   - the rule: a function not on the list joins no_local; one on it, and a PLT stub, do not; what was there stays;
   - A64_LOCAL_FUNCS=all, or no list, gives every function its locals (no_local unchanged);
   - the committed list reads: f_ names, sorted, one a line, nothing else (addresses only: no game code);
-  - the lift asks it under the locals' own condition, after the functions are known and before they are written;
+  - the lift asks it when locals (or nx2/flag_fuse.py) are on (guest_locals.keep_context), after the functions are known
+    and before they are written;
   - the list is in the lift key: a .txt in nx2/, which make_game.py's lift_sources hashes.
 
 python -I -B tests/test_locals_ran_only.py
@@ -81,11 +82,14 @@ class RanOnly(unittest.TestCase):
 
     def test_the_lift_asks_before_it_writes(self):
         lift = (ROOT / "nx2" / "lift.py").read_text(encoding="utf-8")
-        ask = lift.index("local_regs.keep_not_ran(L)")
-        guard = lift.rindex("if a64_lift.local_regs() or a64_lift.local_flags():", 0, ask)
-        self.assertLess(ask - guard, 900, "keep_not_ran is asked under the locals' own condition")
+        ask = lift.index("local_regs.keep_context(L,")   # (guest_locals.keep_context asks keep_not_ran)
         self.assertLess(lift.index("discover.discover(L"), ask, "after the functions are known")
         self.assertLess(ask, lift.index("chunks.write(L"), "before they are written")
+        source = (ROOT / "nx2" / "guest_locals.py").read_text(encoding="utf-8")
+        keep = source[source.index("def keep_context("):]
+        guard = keep.index("if not (a64_lift.local_regs() or a64_lift.local_flags() or flag_fuse.enabled()):\n"
+                           "        return []")
+        self.assertLess(guard, keep.index("keep_not_ran(lifter, ran)"), "asked only when locals or flag fusion are on")
 
     def test_in_the_lift_key(self):
         make_game = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")

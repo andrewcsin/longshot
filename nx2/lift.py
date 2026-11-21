@@ -203,16 +203,9 @@ def main():
         import oot_jitter   # (the temporal upscalers' camera jitter, DLSS's and FSR 3.1's: none unless one runs, host/rx_backend.c)
         oot_jitter.install(L, img)
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
-    if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
-        print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
-        print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
-    if a64_lift.local_regs() or a64_lift.local_flags() or flag_fuse.enabled():   # (flag fusion leaves them alone too)
-        print("locals: %d functions that hold an address the patches name kept in the context" % (
-            local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
-    if a64_lift.local_regs() or a64_lift.local_flags():
-        cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
-        print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
-              "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
+    # (the functions that keep the context, with main's locals or flag fusion on: nx2/guest_locals.py keep_context)
+    for line in local_regs.keep_context(L, oot_patches.mentioned_addresses()):
+        print(line)
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
     last[0] = time.time()
 
@@ -263,8 +256,10 @@ def main():
         if a.standalone:   # (nx2/entry_hooks.py: one per hook the lift found a function for)
             print("entry hooks spliced: %d" % L.stats["entry_hooks"])
         print("interrupt polls: %d loop headers in %d functions" % (poll.stats["polls"], poll.stats["functions"]))
-        if flag_fuse.enabled():   # (nx2/flag_fuse.py)
-            print("flag fusion: %d flag reads fused with their compare" % L.stats["fused_flag_reads"])
+        if flag_fuse.enabled():   # (nx2/flag_fuse.py; with the fast float regions it shares sites with, for an A/B)
+            print("flag fusion: %d flag reads fused with their compare, %d runs left unfused for a fast float region; "
+                  "fast float: %d regions, %d float ops" % (L.stats["fused_flag_reads"], L.stats["fused_runs_kept_for_fastfp"],
+                                                          L.stats.get("ff_regions", 0), L.stats.get("ff_ops", 0)))
         print("wrote %d code files to %s (%.0fs)" % (len(files), gen, time.time() - t0))
     print("done (%.0fs)" % (time.time() - t0))
 

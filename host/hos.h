@@ -208,8 +208,9 @@ int hos_cores(void);
 /* virtual cores (hos_thread.c, HOS_VCORES=1): a guest thread gives its core up for a block (hos_vcore_away: 1 if it
    held one, or ran without one since an escape) and takes one again after it: hos_vcore_back after host-only work (a
    present, a replay, a file read), hos_vcore_back_guest after a wait of the guest's own, where the console blocks too (a
-   timer, a poll, OoT's job barrier: the regular time slice, HOS_VCORE_SERIAL_SPIN); checkpoints hand it to a better
-   waiter that asked. hos_vcore_env: their switches, read once at startup, before the game's first thread */
+   timer, a poll, OoT's job barrier, an NVN sync wait, queue finish or window acquire: the regular time slice,
+   HOS_VCORE_SERIAL_SPIN); checkpoints hand it to a better waiter that asked. hos_vcore_env: their switches, read once
+   at startup, before the game's first thread */
 int hos_vcores_on(void);
 int hos_vcore_away(void);
 void hos_vcore_back(void);

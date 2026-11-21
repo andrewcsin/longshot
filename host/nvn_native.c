@@ -1191,7 +1191,7 @@ NV(nvnSyncWait) {
     const int64_t t0 = hos_now_ns();
     const int ok = rx_nvn_wait(s->fence, block ? ~0ull >> 1 : U64(1));
     wait_note(ok ? 0 : 1, t0);
-    if (away) hos_vcore_back();
+    if (away) hos_vcore_back_guest();   /* (the game's own wait, where the console blocks too: HOS_VCORE_SERIAL_SPIN) */
     RET(ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
 }
 NV(nvnEventBuilderSetDefaults) { memset(P(0), 0, sizeof(nvn_event_builder)); }
@@ -1288,7 +1288,7 @@ NV(nvnQueueFinish) {
     const int64_t t0 = hos_now_ns();
     rx_nvn_finish();
     wait_note(2, t0);
-    if (away) hos_vcore_back();
+    if (away) hos_vcore_back_guest();   /* (the game's own wait, where the console blocks too: HOS_VCORE_SERIAL_SPIN) */
 }
 NV(nvnQueueSetDebugLabel) {}
 
@@ -2646,7 +2646,7 @@ NV(nvnWindowAcquireTexture) {
 #endif
         const int away = hos_vcore_away();
         hos_vi_native_acquire(o->active ? o->active : o->ntex);
-        if (away) hos_vcore_back();
+        if (away) hos_vcore_back_guest();   /* (the game's frame pacing, where the console blocks too) */
     }
     /* the acquire sync: this texture is no longer read by the display path (presents copy it in GPU order) */
     if (s) s->fenced = 3, s->fence = 0;

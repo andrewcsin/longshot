@@ -2286,8 +2286,9 @@ static void vc_back(int owed) {
    back from it asks a holder as good as itself at once (HOS_VCORE_SERIAL_SPIN) */
 void hos_vcore_back(void) { vc_back(1); }
 /* the way back from the guest's own waits: its sleeps and waits here (hos_cv_sleep, hos_thread_wait, a join, a thread's
-   start) and in the other files (a timer event, a poll, OoT's job barrier). The console blocks there too, so a holder as
-   good as the thread keeps the core for its slice (HOS_VCORE_SERIAL_SPIN) */
+   start) and in the other files (a timer event, a poll, OoT's job barrier, NVN's sync wait, queue finish and window
+   acquire). The console blocks there too, so a holder as good as the thread keeps the core for its slice
+   (HOS_VCORE_SERIAL_SPIN) */
 void hos_vcore_back_guest(void) { vc_back(0); }
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
    mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never

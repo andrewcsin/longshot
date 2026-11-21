@@ -150,15 +150,26 @@ static int section0(const Fres *f, Locs *o, uint64_t *next, char *why, size_t ca
     if (!fits(f, eb + 8ull * ei, 8ull * ec)) return say(why, cap, "a BFRES whose relocation entries are past its end");
     o->n = 0, o->v = NULL;
     int cap_ = 0;
+    /* (each pointer is 8 bytes of the file, inside it: no more of them than the file has room for, and an entry whose last
+       one is past its end is refused before anything is kept) */
+    const uint64_t most = f->n / 8 < (1u << 24) ? f->n / 8 : (1u << 24);
     for (uint32_t e = ei; e < ei + ec; e++) {
         const uint8_t *p = f->b + eb + 8ull * e;
         const uint32_t at = r32(p), structs = r16(p + 4), offs = p[6], pad = p[7];
+        if (structs && offs && !fits(f, at + 8ull * ((uint64_t)(structs - 1) * (offs + pad) + offs - 1), 8)) {
+            free(o->v), o->v = NULL;
+            return say(why, cap, "a BFRES whose relocated pointers are past its end");
+        }
+        if ((uint64_t)o->n + (uint64_t)structs * offs > most) {
+            free(o->v), o->v = NULL;
+            return say(why, cap, "a BFRES whose relocation table names more pointers than the file holds");
+        }
         for (uint32_t k = 0; k < structs; k++)
             for (uint32_t j = 0; j < offs; j++) {
                 if (o->n == cap_) {
                     cap_ = cap_ ? cap_ * 2 : 1024;
                     uint64_t *g = (uint64_t *)realloc(o->v, sizeof *g * (size_t)cap_);
-                    if (!g || cap_ > (1 << 24)) return free(o->v), o->v = NULL, say(why, cap, "out of memory");
+                    if (!g) return free(o->v), o->v = NULL, say(why, cap, "out of memory");   /* (o->v still the block) */
                     o->v = g;
                 }
                 o->v[o->n++] = at + 8ull * (k * (offs + pad) + j);

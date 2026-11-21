@@ -21,6 +21,15 @@ void f_85751000(Ctx *A64_NOESC);
 void f_801c0d7c(Ctx *__restrict A64_NOESC c) {
     c->memory[0]++;
 }
+void f_804f8990(Ctx *__restrict A64_NOESC c) {
+    c->memory[0] += 2;
+}
+void f_80825860(Ctx *__restrict A64_NOESC c) {
+    c->memory[0] += 3;
+}
+void f_80171890(Ctx *__restrict A64_NOESC c) {
+    c->memory[0] += 4;
+}
 void f_8003d320(Ctx *__restrict A64_NOESC c) {
     c->x[30] = 0x8003d8d0ULL; f_85751000(c);
     c->x[30] = 0x8003d8e4ULL; f_85751000(c);

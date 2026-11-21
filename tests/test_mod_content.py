@@ -780,6 +780,30 @@ def read_checks(h):
         out = h.run("placements", d / "map.byml", "dynamic", "", "Enemy_Octorok")
         got = json.loads(out.split("placements ", 1)[1])
         check([p["actor"] for p in got] == ["Enemy_Octorok"], "read: the filter by actor keeps the Octorok alone: %s" % got)
+    # a position is three finite numbers or the placement is left out (none at all is [0, 0, 0]); a zero Hash is no id
+    odd = {"Actors": [
+        {"Gyaml": "Obj_Good", "Hash": mp.U64(11), "Translate": [mp.F(1.0), mp.F(2.0), mp.F(3.0)]},
+        {"Gyaml": "Obj_Ints", "Hash": mp.U64(12), "Translate": [mp.I(1), mp.U(2), mp.DBL(-3.5)]},
+        {"Gyaml": "Obj_NoPos", "Hash": mp.U64(13)},
+        {"Gyaml": "Obj_Two", "Hash": mp.U64(14), "Translate": [mp.F(1.0), mp.F(2.0)]},
+        {"Gyaml": "Obj_Four", "Hash": mp.U64(15), "Translate": [mp.F(1.0), mp.F(2.0), mp.F(3.0), mp.F(4.0)]},
+        {"Gyaml": "Obj_NaN", "Hash": mp.U64(16), "Translate": [mp.F(float("nan")), mp.F(0.0), mp.F(0.0)]},
+        {"Gyaml": "Obj_Inf", "Hash": mp.U64(17), "Translate": [mp.DBL(float("inf")), mp.F(0.0), mp.F(0.0)]},
+        {"Gyaml": "Obj_Str", "Hash": mp.U64(18), "Translate": ["a", "b", "c"]},
+        {"Gyaml": "Obj_Nest", "Hash": mp.U64(19), "Translate": [[mp.F(1.0)], mp.F(0.0), mp.F(0.0)]},
+        {"Gyaml": "Obj_Dict", "Hash": mp.U64(20), "Translate": {"X": mp.F(1.0), "Y": mp.F(2.0), "Z": mp.F(3.0)}},
+        {"Gyaml": "Obj_Num", "Hash": mp.U64(21), "Translate": mp.F(1.0)},
+        {"Gyaml": "Obj_Zero", "Hash": mp.U64(0), "Translate": [mp.F(1.0), mp.F(2.0), mp.F(3.0)]},
+        {"Gyaml": "Obj_Zero32", "Hash": mp.U(0)},
+    ]}
+    for be in (False, True):
+        (d / "odd.byml").write_bytes(mp.byml(odd, be=be))
+        out = h.run("placements", d / "odd.byml", "dynamic")
+        check(out.startswith("count 3"), "read: only the three placements with a good position and an id count (%s)" % out)
+        got = json.loads(out.split("placements ", 1)[1])
+        check([(p["actor"], p["position"]) for p in got] == [("Obj_Good", [1, 2, 3]), ("Obj_Ints", [1, 2, -3.5]),
+                                                             ("Obj_NoPos", [0, 0, 0])],
+              "read: a position not three finite numbers, or a zero Hash, is left out (big-endian %s): %s" % (be, got))
     (d / "noactors.byml").write_bytes(mp.byml({"Other": mp.I(1)}))
     check("refused" in h.run("placements", d / "noactors.byml", "dynamic"), "read: a file without Actors is not refused")
     check("refused" in h.run("placements", d / "bad.byml", "dynamic"), "read: a file that is no BYML is not refused")

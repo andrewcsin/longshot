@@ -1,29 +1,40 @@
-# The tools: dev, lint, add, types, anim, publish and sites port
+# The tools: longshot mod
 
-`longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`test`,
-`check`, `pack`, `shaders`) and those below: `dev`, `lint`, `add`, `publish` and `sites port`, which take a mod from
-your editor into the game and out to players, and [`types`](#types), [`anim` and `skeleton`](#anim-and-skeleton). `longshot-mod --help` lists every command and its options.
-None of them sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
+The game is the mod tool. Its exe answers `longshot mod <command>`, and runs mod-tools' JavaScript inside itself, from
+the game folder's `sdk/tools/`, so a game the launcher built is all a mod author needs: no Node, Python, npm or
+checkout. None of the commands sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
-says so and stops.
+says so and stops. `longshot mod help` lists every command and its options.
 
-They run on Node 22 or later; Node 26 is the one to use. Install [mise](https://mise.jdx.dev), then in the mod's folder
-run `mise use node@26`: it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later
-works too, from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
-not through mise. It is the type checker only: `check` and `dev` find the mod's `tsc` in its `node_modules`, else at
-`LONGSHOT_TSC`, else on the PATH ([checking types](scripting.md#checking-types)). Nothing is built: the game compiles a
-mod's TypeScript itself, and `test` and `dev` need no `tsc`. The fake game compiles with `oxc-transform`, the npm build
-of the game's compiler at the game's version, which `@longshot/mod-tools` depends on; else the mod's own
-`node_modules/oxc-transform`, else `LONGSHOT_OXC_TRANSFORM` (a folder that holds `node_modules/oxc-transform`, or the
-package's folder itself). Neither is ever taken from a `node_modules` in a folder above the mod's, and `test`, `check`
-and `dev` print which they took and where it is: `using oxc-transform 0.157.0 from @longshot/mod-tools' own dependency
-(...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
+`longshot` is the game folder's `bin/longshot` (Linux: `./longshot` in the folder too); on Windows, `longshot.exe` in
+the game folder (`bin\longshot.exe` in a folder that has a `bin`). `longshot mod where` prints its exact path as `exe`.
 
-## The game's own commands: `longshot mod`
+| Command | What it does | Needs |
+|---|---|---|
+| `where [--json]`, `doctor` | Where the game, its mods, saves, logs, SDK, Dev profile and the running game are; what is missing | the game |
+| `new <name>` | A new mod in the game's `mods/<owner>/<name>/` | the game |
+| `run`, `attach`, `status`, `reload`, `log`, `stop` | The game in its Dev profile with the control bridge, and its mods while it runs | the game |
+| `check` | mod.json, the modules compiled with the game's compiler and linked as the game links them, the mod's images and glTF files, and the types | the game; `tsc` 7 for the types (optional) |
+| `lint`, `pack` | [lint](#lint): what the game, the launcher and the portal would say; [pack](scripting.md#the-dev-loop): the `.lsmod` | the game |
+| [`dev`](#dev) | Each change checked, and the running game asked to reload it; its log lines | the game |
+| `test --game` | The mod's tests in the game's test mode ([testing](testing.md)) | the game |
+| [`types`](#types), [`add`](#add), [`publish --dry-run`](#publish), [`anim`, `skeleton`](#anim-and-skeleton) | Types from mod.json and your game's files, dependencies, a release record, animations | the game; `tsc` for a library's `mod.d.ts` |
+| `test` (no `--game`) | The tests against the fake game | **Node** |
+| [`shaders`](#shaders-and-sites-port-node) | A screen effect's `.glsl` compiled with glslang | **Node**, glslang |
+| [`sites port`](#sites-port) | An unsafe mod's hook sites found in another build | **Node**, a checkout's Python |
 
-The game exe has a command line of its own for the work that needs the game: `longshot mod <command>`
-(`bin/longshot` in the game folder, `bin\longshot.exe` on Windows; `./longshot mod` in a Linux game folder too). It
-runs mod-tools' JavaScript inside the game, from the folder's `sdk/tools/`, so it needs no Node, Python or checkout:
+The three Node ones say so when the game is asked for them, and where to get Node: they run with `longshot-mod`, the
+same tools from a Longshot checkout ([below](#from-a-checkout-longshot-mod-on-node)).
+
+**`tsc`** (TypeScript 7) is the type checker only, and optional: `check` and `dev` take the mod's own (its
+`node_modules/typescript`: `npm i -D typescript@7.0.2` in the mod's folder), else `LONGSHOT_TSC`, else a `tsc` on the
+PATH (`npm i -g typescript@7.0.2`), never one in a folder above the mod's ([checking types](scripting.md#checking-types)).
+Under the game they run TypeScript 7's native program, which npm installs beside the package, so no Node runs it.
+Without one, `check` says the types were not checked and checks the rest. Nothing is built: the game compiles a mod's
+TypeScript itself. `check` and `dev` print which compiler and `tsc` they took: `using oxc 0.157.0 from the game's own
+compiler (...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
+
+## The game's own commands
 
 - `where [--json]`: the game folder, its version and mods API, the SDK (`sdk/`: these docs, the types, the examples),
   `mods/`, the player's user folder, the Dev profile, the logs, the running game and the tools found.
@@ -38,21 +49,24 @@ runs mod-tools' JavaScript inside the game, from the folder's `sdk/tools/`, so i
 - `attach`, `status [--json]`: the game `run` started, its mods' state and faults, a question that waits for the player.
 - `reload [id]`, `log [id] [--follow] [--lines N]`, `stop`: a folder mod loaded again, its last lines and then the new
   ones, the game closed. `id` defaults to the `mod.json` of the folder here.
+- `check`, `lint`, `pack [--out FILE]`, `types [--game DIR]`, `dev`, `test --game [DIR] [--save NAME] [--window]`,
+  `add`, `publish [--dry-run]`, `anim`, `skeleton --model NAME [--game DIR]`: below; each takes the mod's folder
+  (default: here). `skeleton`'s and `test`'s game is this one unless given.
 
-`longshot-mod` (the npm package) forwards these commands to the game the mod belongs to (`--game`, `LONGSHOT_GAME`, the
-mods folder the mod is in, `.longshot-mod.json`, the launcher's default build); without such a game, in a checkout, it
-runs them in Node. `longshot --version [--json]` and `longshot --help` answer too, before anything of the game starts.
-What `longshot mod` runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/modtool.md).
+`longshot --version [--json]` and `longshot --help` answer too, before anything of the game starts. What `longshot mod`
+runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/modtool.md).
 
 ## What the tools run on your PC
 
-**`longshot-mod test`, `check` and `dev` run the mod's code on your PC, as `npm test` does.** `test` runs the mod and
-its test files in Node, with your rights: the fake game is not a sandbox, and a test file can do anything a program of
-yours can (read your files, use the network, start programs). `check` and `dev` compile the mod's modules and run the
-`tsc` in its `node_modules`, and `dev` copies the mod into your game. So run them only on mods you trust, as you would
-`npm install` and `npm test` on a project you cloned: read a mod's tests and its `package.json` before you run them on
-a mod someone else wrote. `lint` and `pack` read the mod's files and run nothing of it; `types` runs a `tsc` as
-`check` does, the mod's own first. In the game, a mod runs only with the permissions you granted it; these commands are not the game.
+**`check` and `dev` compile the mod's modules and run its `tsc`, and the fake game's `test` runs the mod's code on your
+PC, as `npm test` does.** `test` against the fake game runs the mod and its test files in Node, with your rights: the
+fake game is not a sandbox, and a test file can do anything a program of yours can (read your files, use the network,
+start programs). `check` and `dev` link the mod's modules without running them, but run the `tsc` in its
+`node_modules`. `test --game` runs the mod and its tests in the game, with the permissions its manifest lists (never an
+unsafe one you did not grant: [testing](testing.md#what-a-test-run-grants)). So run them only on mods you trust, as you
+would `npm install` and `npm test` on a project you cloned: read a mod's tests and its `package.json` before you run
+them on a mod someone else wrote. `lint` and `pack` read the mod's files and run nothing of it; `types` runs a `tsc` as
+`check` does, the mod's own first. In the game, a mod runs only with the permissions you granted it.
 
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:
@@ -64,49 +78,46 @@ Each takes the mod's folder (with `mod.json`; default: here). The tools' own set
 ## dev
 
 ```sh
-longshot-mod dev --game /path/to/the/game/folder
+longshot mod dev
 ```
 
-Watches the mod's folder; at each change it checks its types (`tsc --noEmit`, with the mod's `tsc`), and copies what a
-package of the mod would hold (`mod.json`, `src/`, your assets: the same files as
-[pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. The game reloads the
-mod by itself ([hot reload](dev.md), dev mode or not): it watches the mods folder
-and reloads a folder mod once its files have been still for 0.3 s, so the copy is the signal. A module that does not
-compile, or a type error, is printed, and nothing is copied until it is fixed (`--no-types` copies with type errors).
-Lines of the game's log that name the mod (`logs/longshot_log.txt`:
-its `log.info` lines, its faults, its reloads) are printed as they come.
+In the mod's folder: watches it (a look at its files' sizes and times every half second), and at each change checks it
+as the game would load it: `mod.json`, its modules compiled and linked ([check](#the-tools-longshot-mod)), and its
+types when there is a `tsc` (`--no-types` skips them). When it would load, `dev` asks the running game to load it
+again, through the control bridge (`mod_reload`); when it would not, it prints why and the game keeps the code it has.
+It prints the mod's log lines as the game writes them (the bridge's `mod_log`: its `log.info` lines, its faults, its
+reloads). The game is the one `longshot mod run` started; with none answering, `dev` says so and checks each change
+meanwhile, and attaches when the game comes.
+
+A mod made by `longshot mod new` lives in the game's `mods/` already, so nothing is copied. A mod kept elsewhere (`dev
+--game DIR` in its folder) is copied into the game's `mods/<owner>/<name>/` at each change first: what a package of it
+would hold (`mod.json`, `src/`, your assets: the same files as [pack](scripting.md#the-dev-loop)), only the files that
+differ, each through a dot file renamed over the old one, so the game never reads half a file. The copy has a
+`.longshot-dev` file in it; `dev` replaces only such a folder, or one holding the same mod.
 
 | Option | |
 |---|---|
-| `--game DIR` | The game's folder (a runtime, with `longshot_version.txt`); the copy goes into its `mods` folder. Else `LONGSHOT_GAME`, else `"game"` in `.longshot-mod.json` |
-| `--mods DIR` | The mods folder itself, for a game started with `HOS_MODS=<dir>` |
-| `--once` | One round (types, copy) and stop: for a script, or to put the mod in place before the game starts |
-| `--no-types` | Copy without the type check (no `tsc` needed) |
-| `--reload` | With `--once`: when nothing changed, touch the copy's `mod.json`, so the game reloads the mod anyway |
-| `--no-log` | Do not print the game's log lines |
+| `--game DIR` | The game's folder (default: this game; from `longshot-mod`, `LONGSHOT_GAME`, else `"game"` in `.longshot-mod.json`) |
+| `--once` | One round (the checks, a copy) and stop: for a script, or to put the mod in place before the game starts |
+| `--no-types` | Without the type check (no `tsc` needed) |
+| `--reload` | Ask for a reload at the first round too, even when nothing changed |
+| `--no-log` | Do not print the mod's log lines |
 
 What to know:
 
-- **Only what changed is written**, each file through a dot file renamed over the old one, so the game never reads half
-  a file; files gone from the mod are removed from the copy. A round that changes nothing copies nothing and the game
-  does not reload. The game compiles the changed module again at the reload.
 - **`mod.json` is read at the game's start only.** When its permissions, settings, entry, exports, dependencies or
-  other fields a start reads change, `dev` says that the change takes a restart of the game; a reload runs the new code
-  with the old manifest.
+  other fields a start reads change, `dev` says that the change takes a restart of the game (`longshot mod stop`, then
+  `run`); a reload runs the new code with the old manifest.
 - **A mod new to the game** is found while the game runs (or at its next start), and is off until you turn it on in the
-  Mods tab and grant what it asks for, like any mod found for the first time. A script mod then starts at once when the
-  game runs confined, which it does when a script mod was on as it started; else it waits for a restart
+  Mods tab and grant what it asks for, like any mod found for the first time
   ([Changes while you play](../user/using-mods.md#changes-while-you-play)).
-- The copy has a `.longshot-dev` file in it. `dev` replaces only such a folder, or one holding the same mod; a folder
-  of another mod, or of files that are no mod, at that place is left alone and named.
-- The folder copy wins over a packed `.lsmod` of the same id in the mods folder, which is what development wants.
-- Not there yet: the control bridge's `mod.reload` and `mod.eval` (spec 13), so `dev` cannot ask a running game to
-  reload; it relies on the game's watch of the mods folder.
+- The game also reloads a folder mod by itself when its files change ([hot reload](dev.md)); `dev`'s reload comes
+  only after the checks pass.
 
 ## lint
 
 ```sh
-longshot-mod lint
+longshot mod lint
 ```
 
 What the game, the launcher and the portal would say of the mod, without running any of it. `not ok` lines fail it
@@ -143,8 +154,8 @@ What the game, the launcher and the portal would say of the mod, without running
 ## add
 
 ```sh
-longshot-mod add mooki/item-names
-longshot-mod add "mooki/item-names >= 2.0" --optional
+longshot mod add mooki/item-names
+longshot mod add "mooki/item-names >= 2.0" --optional
 ```
 
 Adds another mod as a dependency. From the registry it takes the newest **published** release (not one waiting for
@@ -162,7 +173,7 @@ review, not a withdrawn one) that is for your mod's `api` and fits the version y
 `types/` and `longshot-lock.json` are yours, not the mod's: `pack` leaves them out. Your tests stand the library in with
 `game.fakeMod(id, { exports })` ([mods together](mods-together.md)), so `add` never downloads its code.
 
-`longshot-mod add system/discord` (one of Longshot's [system mods](system-mods.md#system-mods-as-libraries)) writes only
+`longshot mod add system/discord` (one of Longshot's [system mods](system-mods.md#system-mods-as-libraries)) writes only
 `mod.json`'s entry (`"system/discord"`, `"? system/discord"` with `--optional`, a version only when you give one): it
 comes with Longshot, so nothing is fetched or locked, and its types are `@longshot/api`'s already. In the fake game a mod
 that depends on a system mod runs beside this checkout's copy of it (`modapi/system/<name>`), as in the game:
@@ -197,7 +208,7 @@ portal's index will be signed; a local one is your own and carries no signature,
 ## types
 
 ```sh
-longshot-mod types
+longshot mod types
 ```
 
 Writes `longshot-env.d.ts` beside `mod.json` from its `requires` and `settings` (`check` and `dev` write it too), so
@@ -208,7 +219,7 @@ needs the mod's `tsc` for that (without one it says so and writes only `longshot
 `types` again when an export changes (`check` says when the committed one is out of date): `pack` puts it in the
 package, `publish` names it in the release record, and the portal publishes it with the release.
 
-`longshot-mod types --game DIR` (a dump's folder, its RomFS, or a runtime's) also reads your own game: its actor
+`longshot mod types --game DIR` (a dump's folder, its RomFS, or a runtime's) also reads your own game: its actor
 components into `longshot-components.d.ts` and `.json` (`content.actor`'s `components` typed, and checked by the fake
 game: [Content](content.md#components)), and its behaviour trees' node classes into `longshot-ainb-schema.txt` (what the
 fake game checks a tree's [new nodes](behaviour.md#new-nodes) against). They are made of your game's files: never
@@ -216,15 +227,15 @@ commit or ship them (`.gitignore` them; `pack` leaves them out).
 
 ## anim and skeleton
 
-`longshot-mod anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop] [--name NAME]` writes a glTF's named animations as an animation
-file the game reads (the curves only: it ships with the mod), and `longshot-mod skeleton --game DIR --model
-<ModelProjectName>.<FmdbName> [--out FILE]` writes a model of your own game's skeleton as a glTF to animate against (never shipped).
+`longshot mod anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop] [--name NAME]` writes a glTF's named animations as an animation
+file the game reads (the curves only: it ships with the mod), and `longshot mod skeleton --model
+<ModelProjectName>.<FmdbName> [--game DIR] [--out FILE]` (default: this game) writes a model of your own game's skeleton as a glTF to animate against (never shipped).
 `check` reads the mod's PNGs and glTF files as the game takes them. [Assets](assets.md#animations) has the workflow.
 
 ## publish
 
 ```sh
-longshot-mod publish --dry-run
+longshot mod publish --dry-run
 ```
 
 Makes a release as the portal will take it (spec 15.3, 15.4), on this PC:
@@ -248,6 +259,13 @@ Who approves, as the portal will decide it: a person approves every release with
 more (`state.write`, `items.grant`, `input.write`, `actors.write`, `actors.spawn`, ...) that the last one did not
 have. Anything else goes out on the
 automatic checks.
+
+## shaders and sites port: Node
+
+`longshot-mod shaders [folder] [--check]` compiles a mod's screen effects, every `.glsl` in its folder, into a
+`.glsl.spv` beside each with glslang ([screen effects](gfx.md)), and `longshot-mod sites port` (below) runs a
+checkout's Python: both are `longshot-mod`'s, on Node ([from a checkout](#from-a-checkout-longshot-mod-on-node)).
+`longshot mod shaders` and `longshot mod sites` say so.
 
 ## sites port
 
@@ -276,9 +294,28 @@ The search is the lift's own (`nx2/hooks.py`), so a site `sites port` finds is o
 `nx2/mod_sites_port.py` of a Longshot checkout with Python 3.11 or newer (`--longshot <folder>`, else `LONGSHOT_DIR`,
 else the checkout `@longshot/mod-tools` sits in; `LONGSHOT_PYTHON` names the Python).
 
+## From a checkout: longshot-mod on Node
+
+The same commands run on Node 22 or later (26 is the one to use: [mise](https://mise.jdx.dev)'s `mise use node@26` in
+the mod's folder), as `longshot-mod`, the `bin` of `@longshot/mod-tools` in a Longshot checkout
+(`modapi/packages/mod-tools`; nothing is on npm: a mod's `package.json` names it as
+`"file:../Longshot/modapi/packages/mod-tools"`, [getting started](getting-started.md#without-a-game-or-in-ci-the-tools-from-a-checkout)).
+That is where `test` against the fake game, `shaders` and `sites port` run, and how a CI job with no game runs the
+rest.
+
+`longshot-mod` hands every command of the game's to the game the mod belongs to (`--game` of `dev`, `test` and the
+game's own commands, `LONGSHOT_GAME`, the mods folder the mod is in, `.longshot-mod.json`, the launcher's default
+build), so they run as that game runs them, and warns when that game's mods API is not the mod's `api`. In a checkout,
+or with `LONGSHOT_MOD_NODE=1`, or with no game found, it runs them in Node instead. The fake game compiles with
+`oxc-transform`, the npm build of the game's compiler at the game's version, which `@longshot/mod-tools` depends on;
+else the mod's own `node_modules/oxc-transform`, else `LONGSHOT_OXC_TRANSFORM` (a folder that holds
+`node_modules/oxc-transform`, or the package's folder itself). The two hosts give the same output, exit codes, files
+and package bytes for every example (`tests/test_modtool_parity.py`); only the line naming the compiler differs.
+
 ## What a run in the game must still confirm
 
-These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`). In the game, one run
-should confirm that a mod `longshot-mod dev --game <runtime>` copies is reloaded by the running game (hot reload is on
-by default) when a source changes, once per copy, that the game compiles the changed module again, and that its log
-lines reach the terminal.
+These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod_sites_port.py`,
+`tests/test_modtool_cli.py`, `tests/test_modtool_parity.py`). In the game, one run should confirm that `longshot mod dev`
+in a mod's folder makes the game `longshot mod run` started reload it at each change (and not at a change that does not
+link), that its log lines reach the terminal, and that `longshot mod test --game` runs the mod's tests in the game's
+test mode and prints its results.

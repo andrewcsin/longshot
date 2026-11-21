@@ -19,11 +19,11 @@ Most mods are script mods, often with some files of their own.
 
 ## Where to start
 
-1. **[Your first mod](getting-started.md)**: a tutorial, from an empty folder to a packed mod: the tools, `mod.json`, a
-   script, the game's hot reload, tests in the fake game, a HUD, a setting, lint and pack. The setup: install
-   [mise](https://mise.jdx.dev), then in the mod's folder `mise use node@26` (any Node 22 or later works too); TypeScript
-   7, the type checker, comes with each mod through npm, pinned in its `package.json`. There is no build step: the game
-   compiles a mod's TypeScript itself.
+1. **[Your first mod](getting-started.md)**: a tutorial, from `longshot mod new` to a packed mod: `mod.json`, a
+   script, the game's reload, tests in the game, a HUD, a setting, lint and pack. It needs only a game the launcher
+   built: its folder has these guides, the API's types and the `longshot mod` commands ([the tools](tools.md)). No
+   Node, no checkout, no build step: the game compiles a mod's TypeScript itself. TypeScript 7, the type checker, is
+   optional.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
    filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
 3. **[The example mods](examples.md)**: forty small mods with their tests, from
@@ -32,7 +32,8 @@ Most mods are script mods, often with some files of their own.
    and test mods that break every rule.
 
 With a coding agent: [making mods with a coding agent](agents.md). The game's own `longshot mod` commands find the
-game, make a mod in its `mods/` folder, start it in a Dev profile and reload the mod and read its log while it runs.
+game, make a mod in its `mods/` folder, check, lint and pack it, start the game in a Dev profile, reload the mod and
+read its log while it runs, and run its tests in the game.
 
 ## Guides
 
@@ -51,7 +52,7 @@ How to do one thing, each starting with an example:
 - [The game's moments](game-events.md): maps loading, saves, flags changing, the pause.
 - [Content](content.md): adding items, actors (and their components), models, placements, texts and flags.
 - [Assets](assets.md): skins (PNG images on a copied actor's model), models of your own and animations (glTF, through
-  `longshot-mod anim`).
+  `longshot mod anim`).
 - [Audio](audio.md): the mod's own sounds, played as they are or placed in the world.
 - [A mod's own files](data-files.md): JSON modules (`import t from "./t.json" with { type: "json" }`) and
   `longshot/files`, its data read as text, bytes or JSON.
@@ -70,8 +71,9 @@ How to do one thing, each starting with an example:
 - [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, dev mode (`longshot mod run`), source maps, timers.
 - [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
   presses, replays, waits), and the game's test mode (`longshot --mod-tests`).
-- [The tools](tools.md): every `longshot-mod` command (`test`, `check`, `pack`, `types`, `shaders`, `anim`, `skeleton`,
-  `dev`, `lint`, `add`, `publish`, `sites port`).
+- [The tools](tools.md): every `longshot mod` command (`check`, `lint`, `pack`, `types`, `dev`, `test --game`, `add`,
+  `publish`, `anim`, `skeleton`, and `new`, `run`, `reload`, `log` and the others), and the three that need Node
+  (`longshot-mod test` against the fake game, `shaders`, `sites port`).
 - [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
@@ -87,9 +89,10 @@ How to do one thing, each starting with an example:
 ## Not built yet
 
 - **The mod portal** (milestone M12 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)):
-  no browsing or publishing yet. `longshot-mod publish --dry-run` makes the release record it will take.
-- **Published packages**: `@longshot/api` and `@longshot/mod-tools` are used from a Longshot checkout, and there is no
-  project template (`npm create longshot-mod`, `longshot-mod new`) yet.
+  no browsing or publishing yet. `longshot mod publish --dry-run` makes the release record it will take.
+- **Published packages**: nothing is on npm. The game's `sdk/` and `longshot mod` are the way (`longshot mod new` is
+  the project template); `@longshot/api` and `@longshot/mod-tools` are used from a Longshot checkout, for the fake game
+  and CI.
 - **Co-op** ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)), and with it the API for game modes in a
   room.
 

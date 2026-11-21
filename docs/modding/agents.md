@@ -10,8 +10,9 @@ This page is for you and for the agent. Tell the agent "I want to make a mod for
 
 ## The game's command line
 
-The game exe answers `longshot mod <command>`. It is `bin/longshot` in a game folder the launcher built
-(`bin\longshot.exe` on Windows); on Linux `./longshot mod ...` in the folder works too.
+The game exe answers `longshot mod <command>`. It is `bin/longshot` in a game folder the launcher built (on Linux
+`./longshot mod ...` in the folder works too); on Windows, `longshot.exe` in the game folder. `longshot mod where`
+prints its exact path as `exe`. Every command below is the game's own: no Node, npm or checkout.
 
 | Command | What it does |
 |---|---|
@@ -23,6 +24,12 @@ The game exe answers `longshot mod <command>`. It is `bin/longshot` in a game fo
 | `longshot mod reload [id]` | Load a folder mod again (the game also does it by itself when a file changes) |
 | `longshot mod log [id] [--follow]` | A mod's last log lines and faults, then the new ones |
 | `longshot mod stop` | Close the running game |
+| `longshot mod check` | The mod as the game would load it: `mod.json`, its modules compiled with the game's compiler and linked, and its types when a `tsc` 7 is found |
+| `longshot mod lint` | The manifest's rules, and the permissions the code uses against those it declares |
+| `longshot mod dev` | Watch the mod: each change checked, then the running game asked to reload it; its log lines as they come |
+| `longshot mod test --game` | The mod's tests in the game's test mode (the newest save, no window) |
+| `longshot mod pack` | The `.lsmod` a player installs |
+| `longshot mod types`, `add`, `publish --dry-run`, `anim`, `skeleton` | [The tools](tools.md) |
 
 `longshot --version --json` says which Longshot it is. Every command prints plain text, and `--json` where it says so,
 to its standard output, so an agent reads it as it reads any tool's; on Windows the game sends it where the caller
@@ -45,14 +52,17 @@ points it (a pipe or a file), else to the console it was started from.
 1. `longshot mod new my-mod` writes `mods/local/my-mod/`: `mod.json`, `src/main.ts` (it logs Link's hearts), a test,
    `tsconfig.json` with the SDK's types in `.longshot/types/` (no npm needed), and `AGENTS.md` with this loop and its
    rules for the agent (`CLAUDE.md` points at it).
-2. `longshot mod run` starts the game. The game asks you to turn the new mod on and to accept its code: you answer it,
+2. `longshot mod check` and `longshot mod lint` after each change: what would stop the game loading the mod, and the
+   permissions it uses. With a `tsc` 7 (`npm i -D typescript@7.0.2` in the mod's folder, `LONGSHOT_TSC`, or one on the
+   PATH) `check` checks the types too; without, it says so.
+3. `longshot mod run` starts the game. The game asks you to turn the new mod on and to accept its code: you answer it,
    in the game.
-3. The agent changes `src/`. The game compiles the TypeScript itself and reloads the mod when a file changes;
-   `longshot mod reload` asks for it at once.
-4. `longshot mod log --follow` shows what the mod logs and its faults; `longshot mod status` the state of every mod.
-5. Tests: `longshot-mod test` runs the mod's `test/` against the fake game, with no game ([testing](testing.md)). It
-   needs Node and `npm i -D @longshot/mod-tools` in the mod's folder for now.
-6. `longshot mod stop` when you are done.
+4. `longshot mod dev` in the mod's folder: the agent changes `src/`, and each change is checked and the running game
+   reloads it; the mod's log lines and faults print as they come. Without it, `longshot mod reload` and
+   `longshot mod log --follow`; `longshot mod status` says the state of every mod.
+5. Tests: `longshot mod test --game` runs the mod's `test/` in the game ([testing](testing.md)). The fake game
+   (`longshot-mod test`: seconds, no game run) needs Node and a Longshot checkout's tools, and is optional.
+6. `longshot mod pack` for the `.lsmod`; `longshot mod stop` when you are done.
 
 Keep the mod's folder under version control (`git init` in it). The launcher gives a build's folder a new name when it
 updates it; the mod moves with the build, and `longshot mod where` finds it again.
@@ -86,9 +96,8 @@ anything posted. Tests use made-up map names.
 
 ## Not here yet
 
-- `lint`, `check`, `pack`, `types`, `test` and the rest are `longshot-mod`'s, which runs on Node: the npm package
-  `@longshot/mod-tools`, or a Longshot checkout's. Its `where`, `new`, `run`, `status`, `reload`, `log` and `stop` are
-  these commands: it finds the game and runs them there. They move into the game too in a later step.
+- On Node only (`longshot-mod`, from a Longshot checkout): the tests against the fake game, `shaders` and `sites port`.
+  `longshot mod` says so when asked for them.
 - Running a line of JavaScript in a running mod, pressing buttons and taking a picture from `longshot mod` come later;
   the [control bridge](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/control-bridge.md)
   already presses buttons and takes pictures for test scripts.

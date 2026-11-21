@@ -254,18 +254,19 @@ declare module "longshot" {
 ### Checking types
 
 ```sh
-npm run check        # longshot-mod check: mod.json, its entry, the imports, then tsc --noEmit
+longshot mod check   # mod.json, its entry, the imports, then tsc --noEmit (npm run check, with longshot-mod)
 ```
 
-Nothing checks your types before the game runs the mod: the game, like `longshot-mod test`, only strips them. A type
+Nothing checks your types before the game runs the mod: the game, like the fake game, only strips them. A type
 error is a mistake the game finds when the line runs, or never. Checking is optional, and recommended:
-`longshot-mod check [folder]` reads `mod.json` and its entry, compiles your modules as the game does and links them
+`longshot mod check [folder]` reads `mod.json` and its entry, compiles your modules with the game's compiler and links them
 without running them (so an import of a file that is not there, of a name a module does not export, or of an API module
 this version does not have fails here), writes `longshot-env.d.ts`, then runs `tsc --noEmit` with your `tsconfig.json`.
 The `tsc` is the mod's own, `node_modules/typescript` in the mod's folder (its `devDependencies`, after `npm install`;
 never one in a folder above it); else `LONGSHOT_TSC`, the path of a `tsc`; else a `tsc` on the PATH. The check prints
 which one it ran (`using typescript 7.0.2 from the mod's node_modules (...)`). The examples pin TypeScript 7.0.2. Without
-a `tsc` the check stops with exit code 77 and says what to install. `longshot-mod dev` checks types at each change too.
+a `tsc` the check says the types were not checked, and how to get one (`npm i -D typescript@7.0.2`), and checks the
+rest. `longshot mod dev` checks types at each change too.
 
 There is no `longshot-mod build`: the game compiles your sources, so there is nothing to build, and no `dist/` to keep
 in step with them.
@@ -307,7 +308,7 @@ same options, so a test runs the very JavaScript the game would; the TypeScript 
 themselves, are compiled by it too. Nothing checks types here (`longshot-mod check` does). Without `oxc-transform` the
 command says what to install and exits 77.
 
-The same test files run in the real game too: `longshot-mod test --game <game folder>` starts the game in its test mode
+The same test files run in the real game too: `longshot mod test --game` starts the game in its test mode
 and prints the results the same way. A test reaches the state it needs through the setup API (`game.loadSave`,
 `game.teleport`, `game.press`, `game.waitFor`, ...), which both places have; one that needs the fake game's own helpers
 marks itself `{ fake: true, run }`. [Testing your mod](testing.md) has all of it.
@@ -374,28 +375,31 @@ for the network (`game.net.server`: [the network](net.md)) are there, and so are
 
 ## The dev loop
 
-The loop is: edit, `longshot-mod test` (and your editor's red marks, or `longshot-mod check`), `longshot-mod dev`
-beside the game to try it there, `longshot-mod lint` before you share it, and `longshot-mod pack` (or
-`publish`) to share it.
+The loop is: edit, `longshot mod check` (and your editor's red marks), `longshot mod dev` beside the game that
+`longshot mod run` started to try it there, `longshot mod test --game` for its tests in the game, `longshot mod lint`
+before you share it, and `longshot mod pack` (or `publish`) to share it. Each is the game's own command
+([the tools](tools.md)); `longshot-mod`, the same tools on Node from a checkout, also runs the tests against the fake
+game.
 
 | Command | Does |
 |---|---|
-| `longshot-mod test [folder] [--filter TEXT] [--echo]` | Runs the tests in the fake game, which compiles `src/` as the game does |
-| `longshot-mod check [folder]` | `mod.json`, its entry and the imports, then `tsc --noEmit` with the mod's `tsc` ([Checking types](#checking-types)) |
-| `longshot-mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
-| `longshot-mod dev [folder] --game DIR` | Watches, checks types and copies the mod into the game's `mods` folder, where the game reloads it, dev mode or not ([the tools](tools.md#dev)) |
-| `longshot-mod lint [folder]` | The manifest, the permissions the code uses against those it declares, `mod:` imports, the game's own files, budget hints ([the tools](tools.md#lint)) |
-| `longshot-mod types [folder] [--game DIR]` | `longshot-env.d.ts` from the manifest; a library's `mod.d.ts`; with `--game`, the types of the game's actor components ([the tools](tools.md#types)) |
-| `longshot-mod shaders [folder] [--check]` | Compiles the mod's screen effects (`.glsl`) to SPIR-V with glslang ([screen effects](gfx.md)) |
-| `longshot-mod add <owner/name> [folder]` | Another mod as a dependency, with its types ([the tools](tools.md#add)) |
-| `longshot-mod publish [folder] [--dry-run]` | Lint, pack and the release record; the upload waits for the portal ([the tools](tools.md#publish)) |
-| `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port)) |
+| `longshot mod check [folder]` | `mod.json`, its entry, its modules compiled with the game's compiler and linked, then `tsc --noEmit` with the mod's `tsc` when there is one ([Checking types](#checking-types)) |
+| `longshot mod dev [folder]` | Watches; checks each change and asks the running game to reload it; the mod's log lines ([the tools](tools.md#dev)) |
+| `longshot mod test --game [folder]` | Runs the tests in the game's test mode ([testing](testing.md)) |
+| `longshot-mod test [folder] [--filter TEXT] [--echo]` | Runs the tests in the fake game, which compiles `src/` as the game does (Node) |
+| `longshot mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
+| `longshot mod lint [folder]` | The manifest, the permissions the code uses against those it declares, `mod:` imports, the game's own files, budget hints ([the tools](tools.md#lint)) |
+| `longshot mod types [folder] [--game DIR]` | `longshot-env.d.ts` from the manifest; a library's `mod.d.ts`; with `--game`, the types of the game's actor components ([the tools](tools.md#types)) |
+| `longshot-mod shaders [folder] [--check]` | Compiles the mod's screen effects (`.glsl`) to SPIR-V with glslang ([screen effects](gfx.md); Node) |
+| `longshot mod add <owner/name> [folder]` | Another mod as a dependency, with its types ([the tools](tools.md#add)) |
+| `longshot mod publish [folder] [--dry-run]` | Lint, pack and the release record; the upload waits for the portal ([the tools](tools.md#publish)) |
+| `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port); Node) |
 
-`longshot-mod pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
+`pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
 and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`), and leaves out `test/`, `node_modules/`,
-dot files, `package.json` and its lock files, `tsconfig.json`, `longshot-env.d.ts`, and what `longshot-mod add` writes for you (`types/`, `longshot-lock.json`). It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
+dot files, `package.json` and its lock files, `tsconfig.json`, `longshot-env.d.ts`, `AGENTS.md` and `CLAUDE.md`, and what `add` writes for you (`types/`, `longshot-lock.json`). It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
 and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
-stamps, so the same files make the same package).
+stamps, so the same files make the same package, byte for byte, in the game and in Node).
 
 In the game, a folder mod reloads when its files change ([hot reload](dev.md), for everyone), keeping what you ask it
 to across the reload (`dev.keep`), and the mod inspector (F8) shows each mod's frame time, heap and faults;

@@ -8,10 +8,9 @@ those ideas, each with a short example and a link to where it is explained in fu
 [the reference](reference.md).
 
 A mod needs no build: the game compiles its TypeScript itself as it loads it
-([how TypeScript runs](scripting.md#how-typescript-runs)). To test and check a mod you need its tools, which run on
-Node: install [mise](https://mise.jdx.dev), then in your mod's folder `mise use node@26` (any Node 22 or later you
-have works too). TypeScript 7, the type checker, comes per mod through npm, pinned in its `package.json`
-(`"typescript": "7.0.2"`), not through mise ([your first mod](getting-started.md#1-install-the-tools)).
+([how TypeScript runs](scripting.md#how-typescript-runs)). Its tools are the game's own: `longshot mod check`, `dev`,
+`test --game`, `lint` and `pack`, run by the game exe, with no Node ([the tools](tools.md)). TypeScript 7, the type
+checker, is optional: `check` uses one when it finds it ([your first mod](getting-started.md#1-what-you-need)).
 
 **Contents:** [The modules](#the-modules) · [Events are values](#events-are-values) ·
 [Handles](#handles-release-and-stalehandleerror) · [Game objects](#game-objects-answer-null-once-gone) ·

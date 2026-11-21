@@ -32,7 +32,7 @@ them (`host/hos_main.c` `env_line_allowed` refuses any name that starts with `HO
 
 Once it listens, the game writes `logs/control.json` in its folder, the discovery file a tool reads to find the running
 game, and takes it away as it quits: `{"protocol": 1, "pid", "socket", "version", "dev", "capabilities"}`. One left by a
-game that was killed names a pid that does not run. `longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands-longshot-mod))
+game that was killed names a pid that does not run. `longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands))
 starts the game with the bridge on a private socket of its own.
 
 ```sh

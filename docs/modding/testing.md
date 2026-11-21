@@ -4,9 +4,9 @@ A mod's tests are one file format, run in two places:
 
 | | The fake game | The real game |
 |---|---|---|
-| Command | `longshot-mod test` | `longshot-mod test --game <game folder>` |
+| Command | `longshot-mod test` | `longshot mod test --game` (or `longshot-mod test --game <game folder>`) |
 | What runs it | Node, with the fake game (`@longshot/mod-tools`) | Longshot itself, in its test mode |
-| Needs | Node (22 or later), no game, no dump | the game, a save, a few minutes |
+| Needs | Node (22 or later) and a Longshot checkout's tools, no game, no dump | the game, a save, a few minutes; no Node |
 | `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
 | Good for | every change, in seconds | confirming the mod does what it should in the game |
 
@@ -100,7 +100,8 @@ What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `
 ## Running your tests in the game
 
 ```sh
-longshot-mod test --game ~/Games/Longshot                     # Linux
+longshot mod test --game                                       # in the mod's folder: this game
+longshot-mod test --game ~/Games/Longshot                      # on Node, a game folder named
 longshot-mod test --game "C:\Games\Longshot" --save kokiri-start
 ```
 

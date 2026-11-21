@@ -1,6 +1,6 @@
 # The mod tool: `longshot mod`
 
-The game exe's command line for mod authors and their coding agents ([the commands](../../modding/tools.md#the-games-own-commands-longshot-mod),
+The game exe's command line for mod authors and their coding agents ([the commands](../../modding/tools.md#the-games-own-commands),
 [making mods with an agent](../../modding/agents.md)). `host/hos_main.c` hands `mod`, `--version` and `--help` to
 `host/modtool/` first in both mains, before the broker, the crash window's helper, the settings or the sandbox: nothing
 of the game starts.
@@ -11,14 +11,32 @@ of the game starts.
   `third_party/quickjs-ng`), with a module loader for files, `node:*` and `longshot:*`, and a loop for promise jobs and
   timers. `LONGSHOT_SDK=<folder>` runs another SDK's tools (the tests use it).
 - `host/modtool/shim.js` (embedded with `#embed`) makes the `node:*` modules out of `longshot:native`;
-  `host/modtool/natives.c` is that module: files, the process, a socket client, processes, deflate, SHA-256.
+  `host/modtool/natives.c` is that module: files, the process, a socket client, processes, deflate (miniz), zstd's
+  decoder (`third_party/zstd`, as the game links it), SHA-256.
 - `longshot:host` is the game's own parts: `version()`, `gameDir()` (the exe's folder, or its parent when the exe is
   in `bin/` beside `image.bin`, as `host/hos_paths.h`), `exePath()`, `transform(source, file)` (the game's TypeScript
-  compiler, `host/ts`, when the build links it), `tsVersion()` and `manifest(text)` (`host/mod_manifest.c`).
-- The JavaScript is mod-tools' (`modapi/packages/mod-tools/lib/`): `game-cli.js` (the commands), `game-find.js`
-  (finding the game and its paths), `control-client.js` (the control bridge's client) and `host.js`, which takes
-  `host-game.js` under the game and `host-node.js` in Node. The npm `longshot-mod` forwards the same commands to the game
-  and runs them in Node when there is none.
+  compiler, `host/ts`, when the build links it), `tsVersion()`, `helper(name)` (oxc's runtime helpers the game serves a
+  compiled module, as `host/modapi/ts.c`), `manifest(text)` (`host/mod_manifest.c`), `link(entry, resolve)` and
+  `evalScript(text, file)`.
+- `link` is the link check of `check` and `dev` (mod-tools' `lib/link.js`, which decides what each import resolves
+  to): the modules are compiled in a context of their own (a realm, the same runtime), with the check's module loader
+  set while it runs. Each module's code gets one more import at its end, of a stop module whose body throws: linking
+  is part of evaluating, and a module runs only after all it imports has, so the first module evaluated is a stop and
+  nothing of the mod runs. A link error is thrown back; the stop's throw means it linked. `host-game.js` says QuickJS's
+  "Could not find export" as Node's "does not provide an export named", so the check prints the same in both.
+- The two native modules are also `globalThis.__longshotNatives` (`modtool.c`'s start sets it), which `host-game.js`
+  reads instead of importing them, so Node loads that file too. `host.js` imports both sides and picks one: no
+  top-level await anywhere in the tools, since QuickJS-ng 0.18 never settles a module imported after an async module
+  (one with a top-level await, or importing one) was evaluated. `import.meta.url` is the module's `file:` URL, as Node's.
+- The JavaScript is mod-tools' (`modapi/packages/mod-tools/lib/`): `game-cli.js` (the game's commands),
+  `mod-commands.js` (those on a mod's folder: check, lint, pack, types, dev, test --game, add, publish, anim,
+  skeleton), `dev-loop.js` (dev over the bridge: polling, `mod_reload`, `mod_log`), `game-run.js` (the test mode's run),
+  `game-find.js` (finding the game and its paths), `control-client.js` (the control bridge's client) and `host.js`
+  (`host-game.js` under the game, `host-node.js` in Node). The commands' own code is the same lib/ the Node tools run:
+  `manifest.js` reads `mod.json` and `json-module.js` holds the fake game's one node:vm part, so nothing a command
+  imports needs node:vm. `pack` deflates with `deflate.js`, the same bytes from either host. The npm `longshot-mod`
+  forwards every one of these commands to the game, and runs them in Node in a checkout, with `LONGSHOT_MOD_NODE=1`, or
+  when there is no game; the fake game's `test`, `shaders` and `sites port` are Node's alone.
 - Windows: the release game is GUI-subsystem. For these commands its standard handles are kept when the caller gave
   some (a pipe, a file); else it attaches to the parent's console, else makes one. A console shell does not wait for a
   GUI program: run it with its output piped or redirected (as an agent's tool does), or `start /wait`.
@@ -31,20 +49,21 @@ results.
 
 | Module | Members |
 |---|---|
-| `node:fs` | `readFileSync` `writeFileSync` `appendFileSync` `existsSync` `statSync` `lstatSync` `readdirSync` (`withFileTypes`, `recursive`) `mkdirSync` (`recursive`) `rmSync` (`recursive`, `force`) `rmdirSync` `unlinkSync` `renameSync` `copyFileSync` `cpSync` `realpathSync` `mkdtempSync` `accessSync` `constants`, and `fs.promises`' `readFile` `writeFile` `appendFile` `mkdir` `readdir` `stat` `lstat` `rm` `rename` `copyFile` `access` `realpath` `cp` |
+| `node:fs` | `readFileSync` `writeFileSync` `appendFileSync` `existsSync` `statSync` `lstatSync` `readdirSync` (`withFileTypes`, `recursive`) `mkdirSync` (`recursive`) `rmSync` (`recursive`, `force`) `rmdirSync` `unlinkSync` `renameSync` `copyFileSync` `cpSync` `realpathSync` `mkdtempSync` `accessSync` `constants`; `openSync` `readSync` `fstatSync` `closeSync` (reading only: the file is read whole when opened), and `fs.promises`' `readFile` `writeFile` `appendFile` `mkdir` `readdir` `stat` `lstat` `rm` `rename` `copyFile` `access` `realpath` `cp` |
 | `node:path` | `posix` and `win32`, each: `resolve` `normalize` `join` `relative` `dirname` `basename` `extname` `isAbsolute` `parse` `format` `sep` `delimiter` `toNamespacedPath` |
 | `node:os` | `platform` `homedir` `tmpdir` `hostname` `arch` `type` `EOL` |
-| `node:zlib` | `deflateRawSync` `inflateRawSync` `deflateSync` `inflateSync` `gzipSync` `gunzipSync` `crc32` `constants` (miniz) |
+| `node:zlib` | `deflateRawSync` `inflateRawSync` `deflateSync` `inflateSync` `gzipSync` `gunzipSync` `crc32` `constants` (miniz); `zstdDecompressSync` (`dictionary`; zstd's decoder: `types --game`) |
 | `node:crypto` | `createHash("sha256")` `randomBytes` `randomUUID` |
 | `node:child_process` | `spawnSync` (`cwd`, `env`, `input`, `stdio: "inherit"`, `encoding`) `execFileSync` `spawn` (`detached` with `stdio: "ignore"` only) |
 | `node:process`, `process` | `argv` `env` `exit` `exitCode` `cwd` `chdir` `platform` `arch` `pid` `version` `versions` `execPath` `stdout` `stderr` `stdin` `nextTick` `hrtime.bigint` (`on` does nothing) |
-| `node:buffer`, `Buffer` | `from` `alloc` `allocUnsafe` `concat` `isBuffer` `isEncoding` `byteLength` `compare`; `toString` and `write` in `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii`, `utf16le`; the integer and float reads and writes; `equals` `compare` `copy` `fill` `indexOf` `includes` `slice` `toJSON` |
+| `node:buffer`, `Buffer` | `from` `alloc` `allocUnsafe` `concat` `isBuffer` `isEncoding` `byteLength` `compare`; `toString` and `write` in `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii`, `utf16le`; the integer and float reads and writes (`readUIntLE`/`BE`, the 64-bit and `BE` float reads too); `equals` `compare` `copy` `fill` `indexOf` `includes` `slice` `toJSON` |
 | `node:url` | `fileURLToPath` `pathToFileURL` |
 | `node:util` | `format` `inspect` |
+| `node:module` | `createRequire` (a `require` that finds nothing: the game folder has no `node_modules`; `compile.js` looks for oxc-transform with it) `builtinModules` `isBuiltin` |
 | globals | `console` `setTimeout` `clearTimeout` `setInterval` `clearInterval` `setImmediate` `queueMicrotask` `TextEncoder` `TextDecoder` |
 
-No `node:net`, `node:vm`, `node:worker_threads` or `node:http`: the fake game (`longshot-mod test`) and the link check
-need `node:vm`, so they stay Node's for now.
+No `node:net`, `node:vm`, `node:worker_threads` or `node:http`: the fake game (`longshot-mod test`) needs `node:vm`, so
+it stays Node's for now (phase 4); the link check is `longshot:host`'s `link` instead.
 
 ## The SDK
 
@@ -58,6 +77,11 @@ AppImage carry what it is made of, and a pull request built in the launcher take
 ## Tests
 
 - `tests/test_modtool_cli.py`: the commands against a fake game folder with the SDK installed and a stand-in for the
-  running game's bridge (`tests/fake_bridge_game.py`), and the npm package's forwarding.
+  running game's bridge (`tests/fake_bridge_game.py`): `dev`'s reloads and log, `test --game`'s run, and the npm
+  package's forwarding.
 - `tests/test_modtool_shim.py`: the node:* subset against Node.
+- `tests/test_modtool_parity.py`: `lint`, `pack` (the bytes), `types` (and `--game` over a made-up RomFS) and `check`
+  of every example, and `check` of broken mods, the same from Node and from the game's QuickJS host. The one line
+  meant to differ is the compiler's (`using oxc-transform ...` / `using oxc ... from the game's own compiler`) and
+  tsc's (its path: the game runs TypeScript 7's native program).
 - `tests/test_control.py` (its `mods` case) and `tests/test_control_prompts.py`: the bridge's side.

@@ -21,7 +21,7 @@ instead of asking the system.
 
 ## Dev runs: `longshot mod run`
 
-`longshot mod run` ([the game's commands](tools.md#the-games-own-commands-longshot-mod)) starts the game in dev mode
+`longshot mod run` ([the game's commands](tools.md#the-games-own-commands)) starts the game in dev mode
 (`--mod-dev`), in a Dev profile of its own (`dev/` in the game folder: a mods list, a trust file and a user folder
 seeded with a copy of the player's newest save) and with the control bridge on, so `longshot mod reload`, `log` and
 `status` reach it. The player's own list and saves are left as they are. A mod made with `longshot mod new` is in the

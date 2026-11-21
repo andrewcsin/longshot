@@ -35,7 +35,7 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 `w` write, `x` run, `c` create, `i` device ioctls, `s` reach a socket, `S` make one), then what stays open on this kernel,
 then `sandbox: confined` or what was not.
 
-`longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands-longshot-mod)) starts every dev
+`longshot mod run` ([the game's commands](../../modding/tools.md#the-games-own-commands)) starts every dev
 run with `HOS_SANDBOX=1`, so a mod is made under the rules players run it under. Nor can `longshot_env.txt` turn on the
 control bridge or any of its switches (`HOS_CONTROL*`): those are the real environment's too.
 

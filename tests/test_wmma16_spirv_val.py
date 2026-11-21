@@ -1,8 +1,8 @@
 """The 16x16x16 cooperative matrix multiply DefineWmma16MatrixFunction emits (AMD RDNA 3/4: mma_layout.h mma_wmma16)
 must be valid SPIR-V for Vulkan 1.3.
 
-DefineWmma16MatrixFunction is cut out of emit_spirv_warp.cpp into a Sirit fixture whose compute shader calls it once
-and writes the two words it returns to a storage buffer, with the capabilities and memory model EmitSPIRV gives a
+The single and fused functions and planner are cut out of emit_spirv_warp.cpp into a Sirit fixture whose compute shader
+calls them and writes their results to a storage buffer, with the capabilities and memory model EmitSPIRV gives a
 program that uses cooperative matrices. It is built for each kind of program the game's networks are: one and two
 subgroups, with and without the program's own shared memory in an explicit layout (the tiles then follow it in an
 Aliased block), and with mma_wmma16_fast off (two K halves) and on (one multiply). Every module must pass spirv-val.
@@ -40,6 +40,9 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <list>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <sirit/sirit.h>
 #include "shader_recompiler/backend/spirv/mma_layout.h"
@@ -47,15 +50,54 @@ FIXTURE = r"""
 namespace Shader::Backend::SPIRV {
 using Sirit::Id;
 using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+enum class Stage { Compute, Fragment };
 namespace IR {
+enum class Opcode { Input, MatrixMulAddF16, CompositeExtractU32x2, CompositeConstructU32x4, Identity,
+	Barrier, WorkgroupMemoryBarrier, DeviceMemoryBarrier };
+struct Inst;
+struct Value {
+	IR::Inst* inst{};
+	u32 immediate{};
+	bool is_immediate{};
+	Value() = default;
+	Value(IR::Inst* i) : inst(i) {}
+	Value(u32 v) : immediate(v), is_immediate(true) {}
+	Value Resolve() const { return *this; }
+	bool IsImmediate() const { return is_immediate; }
+	bool IsEmpty() const { return !is_immediate && !inst; }
+	u32 U32() const { return immediate; }
+	IR::Inst* Inst() const { return inst; }
+};
+struct Inst {
+	Opcode op;
+	std::vector<Value> args;
+	Id definition{};
+	Opcode GetOpcode() const { return op; }
+	size_t NumArgs() const { return args.size(); }
+	Value Arg(size_t i) const { return args.at(i); }
+	void SetDefinition(Id id) { definition = id; }
+};
+struct Block {
+	std::list<Inst> instructions;
+	auto& Instructions() { return instructions; }
+	Inst* Add(Opcode op, std::initializer_list<Value> args = {}) {
+		instructions.push_back({op, args});
+		return &instructions.back();
+	}
+};
 struct Program {   // (what Wmma16Fits and DefineWmma16MatrixFunction read)
+	Stage stage = Stage::Compute;
 	std::array<u32, 3> workgroup_size{};
 	u32 shared_memory_size{};
 	struct { bool uses_int8{}, uses_int16{}; } info;
+	std::vector<Block*> blocks;
 };
 }
 struct Profile {
 	bool support_explicit_workgroup_layout{}, support_workgroup_layout_8bit_access{}, support_workgroup_layout_16bit_access{};
+	bool warp_size_potentially_larger_than_guest{};
+	u32 max_subgroup_size = 32;
 };
 struct EmitContext : Sirit::Module {
 	using Sirit::Module::Module;
@@ -66,8 +108,24 @@ struct EmitContext : Sirit::Module {
 	bool uses_explicit_workgroup_layout{};
 	Profile profile;
 	std::vector<Id> interfaces;
+	struct Wmma16Step {
+		enum class Kind { Skip, Single, Pair };
+		Kind kind{Kind::Single};
+		IR::Inst *m0{}, *m1{};
+		std::vector<IR::Inst*> deferred_extracts;
+	};
+	struct {
+		bool active{};
+		Id pair_fn{};
+		std::unordered_map<const IR::Inst*, Wmma16Step> steps;
+		std::unordered_set<const IR::Inst*> skip_insts;
+	} wmma16_fused;
 	Id Const(u32 value) { return Constant(U32[1], value); }
+	Id Def(IR::Value value) { return value.IsImmediate() ? Const(value.U32()) : value.Inst()->definition; }
 };
+Id EmitMatrixMulAddF16(EmitContext& ctx, Id a, Id b, Id c) {
+	return ctx.OpFunctionCall(ctx.U32[2], ctx.wmma16_function, a, b, c);
+}
 @@FUNCTION@@
 }
 
@@ -80,6 +138,7 @@ int main(int argc, char** argv) {
 	mma_wmma16_fast = argv[5][0] == '1';
 	mma_wmma16_full_subgroups = argv[6][0] == '1';
 	mma_wmma16_shared_limit = std::atoi(argv[7]);
+	mma_wmma16_max_subgroups = 2;
 	EmitContext ctx{0x00010600};
 	ctx.AddCapability(spv::Capability::Shader);
 	ctx.AddCapability(spv::Capability::Float16);
@@ -112,6 +171,20 @@ int main(int argc, char** argv) {
 	IR::Program program;
 	program.workgroup_size = {width, 1, 1};
 	program.shared_memory_size = own;
+	IR::Block block;
+	program.blocks.push_back(&block);
+	using IR::Opcode;
+	const auto a = block.Add(Opcode::Input), other_a = block.Add(Opcode::Input);
+	const auto b = block.Add(Opcode::Input), c = block.Add(Opcode::Input);
+	const auto m0 = block.Add(Opcode::MatrixMulAddF16, {a, b, c});
+	const auto ext = block.Add(Opcode::CompositeExtractU32x2, {m0, u32(0)});
+	const auto identity = block.Add(Opcode::Identity, {ext});
+	const auto m1 = block.Add(Opcode::MatrixMulAddF16, {a, b, c});
+	const auto m2 = block.Add(Opcode::MatrixMulAddF16, {a, b, c});
+	const auto m3 = block.Add(Opcode::MatrixMulAddF16, {a, b, m2});
+	const auto m4 = block.Add(Opcode::MatrixMulAddF16, {other_a, b, c});
+	block.Add(Opcode::Barrier);
+	const auto m5 = block.Add(Opcode::MatrixMulAddF16, {other_a, b, c});
 	Id own_shared{};
 	if (explicit_layout) {   // (as DefineSharedMemory's make with an explicit layout)
 		ctx.uses_explicit_workgroup_layout = true;
@@ -132,15 +205,30 @@ int main(int argc, char** argv) {
 		std::puts("software");
 		return 0;
 	}
+	DefineWmma16PairFunction(ctx, program);
+	const auto& fs = ctx.wmma16_fused;
+	using Kind = EmitContext::Wmma16Step::Kind;
+	if (!fs.active || fs.steps.size() != 2 || fs.steps.at(m0).kind != Kind::Skip ||
+		fs.steps.at(m1).kind != Kind::Pair || fs.steps.at(m1).m0 != m0 ||
+		fs.steps.at(m1).m1 != m1 || fs.steps.at(m1).deferred_extracts != std::vector<IR::Inst*>{ext, identity} ||
+		fs.skip_insts.size() != 2 || !fs.skip_insts.contains(ext) || !fs.skip_insts.contains(identity) ||
+		fs.steps.contains(m2) || fs.steps.contains(m3) || fs.steps.contains(m4) || fs.steps.contains(m5)) return 3;
 	const Id main_fn{ctx.OpFunction(void_t, spv::FunctionControlMask::MaskNone, ctx.TypeFunction(void_t))};
 	ctx.AddLabel();
 	const Id one{ctx.Const(1)};
-	const Id a{ctx.OpCompositeConstruct(ctx.U32[4], one, one, one, one)};
+	const Id av{ctx.OpCompositeConstruct(ctx.U32[4], one, one, one, one)};
 	const Id bc{ctx.OpCompositeConstruct(ctx.U32[2], one, one)};
-	const Id d{ctx.OpFunctionCall(ctx.U32[2], ctx.wmma16_function, a, bc, bc)};
+	a->SetDefinition(av); other_a->SetDefinition(av); b->SetDefinition(bc); c->SetDefinition(bc);
+	for (IR::Inst& inst : block.Instructions()) {
+		if (fs.skip_insts.contains(&inst)) continue;
+		if (inst.GetOpcode() == Opcode::MatrixMulAddF16) EmitMatrixMulAddF16Fused(ctx, &inst);
+	}
 	const Id lane{ctx.OpLoad(ctx.U32[1], ctx.subgroup_local_invocation_id)};
 	const Id word_ptr{ctx.TypePointer(spv::StorageClass::StorageBuffer, ctx.U32[1])};
-	ctx.OpStore(ctx.OpAccessChain(word_ptr, ssbo, ctx.u32_zero_value, lane), ctx.OpCompositeExtract(ctx.U32[1], d, 0U));
+	for (IR::Inst* result : {m0, m1, m2, m3, m4, m5})
+		ctx.OpStore(ctx.OpAccessChain(word_ptr, ssbo, ctx.u32_zero_value, lane),
+			ctx.OpCompositeExtract(ctx.U32[1], result->definition, 0U));
+	ctx.OpStore(ctx.OpAccessChain(word_ptr, ssbo, ctx.u32_zero_value, lane), identity->definition);
 	if (own_shared.value != 0) {   // (the program's own words are used too)
 		const Id own_ptr{ctx.TypePointer(spv::StorageClass::Workgroup, ctx.U32[1])};
 		ctx.OpStore(ctx.OpAccessChain(own_ptr, own_shared, ctx.u32_zero_value, ctx.u32_zero_value), lane);
@@ -165,6 +253,7 @@ CASES = (
 	("two subgroups, own shared memory, explicit layout", 64, 1, 100, 0, 1, 0, "wmma16"),
 	("one subgroup, own shared memory, explicit layout, one multiply", 32, 1, 64, 1, 1, 0, "wmma16"),
 	("48 lanes wide", 48, 0, 0, 0, 1, 0, "software"),
+	("above subgroup pin limit", 96, 0, 0, 0, 1, 0, "software"),
 	("no full subgroups", 64, 0, 0, 0, 0, 0, "software"),
 	("two subgroups, tiles fill the shared memory", 64, 0, 0, 0, 1, 2 * 2048 + 4, "wmma16"),
 	("two subgroups, tiles past the shared memory", 64, 0, 0, 0, 1, 2 * 2048, "software"),
@@ -186,7 +275,8 @@ def main():
 		raise SystemExit("FAIL: emit_spirv_warp.cpp has no DefineWmma16MatrixFunction")
 	if "bool Wmma16Fits(" not in warp:
 		raise SystemExit("FAIL: emit_spirv_warp.cpp has no Wmma16Fits")
-	fixture = FIXTURE.replace("@@FUNCTION@@", block(warp, "bool Wmma16Fits(") + "\n" + block(warp, marker))
+	fixture = FIXTURE.replace("@@FUNCTION@@", "\n".join((block(warp, "bool Wmma16Fits("), block(warp, marker),
+		block(warp, "void DefineWmma16PairFunction("), block(warp, "void EmitMatrixMulAddF16Fused("))))
 	sirit = vk / "sirit"
 	with tempfile.TemporaryDirectory(prefix="wmma16-spirv-val-") as tmp:
 		tmp = Path(tmp)

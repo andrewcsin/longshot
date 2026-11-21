@@ -656,15 +656,16 @@ void DefineSoftwareMatrixFunction(EmitContext& ctx) {
 bool Wmma16Fits(const Profile& profile, const IR::Program& program) {
     // (only where every subgroup is full: the cooperative matrix operations and the subgroup barriers then run with all
     // 32 lanes, as the startup test checked them. Otherwise the software multiply)
-    if (!mma_wmma16_full_subgroups || program.workgroup_size[0] == 0 || program.workgroup_size[0] % 32 != 0) return false;
-    const u32 threads = std::max(1U, program.workgroup_size[0] * program.workgroup_size[1] * program.workgroup_size[2]);
-    const u32 subgroups = (threads + 31) / 32;
+    if (program.stage != Stage::Compute || !mma_wmma16_full_subgroups || program.workgroup_size[0] == 0 || program.workgroup_size[0] % 32 != 0) return false;
+    const uint64_t threads = uint64_t(program.workgroup_size[0]) * program.workgroup_size[1] * program.workgroup_size[2];
+    if (!threads || threads > 32ull * mma_wmma16_max_subgroups || profile.warp_size_potentially_larger_than_guest || profile.max_subgroup_size != 32) return false;
+    const uint64_t subgroups = (threads + 31) / 32;
     // (EmitContext::DefineSharedMemory uses_explicit_workgroup_layout)
     const bool explicit_layout = profile.support_explicit_workgroup_layout &&
                                  (!program.info.uses_int8 || profile.support_workgroup_layout_8bit_access) &&
                                  (!program.info.uses_int16 || profile.support_workgroup_layout_16bit_access) &&
                                  program.shared_memory_size != 0;
-    const u32 own_bytes = explicit_layout ? (program.shared_memory_size + 15U) & ~15U : (program.shared_memory_size + 3U) & ~3U;
+    const uint64_t own_bytes = explicit_layout ? (uint64_t(program.shared_memory_size) + 15) & ~15ull : (uint64_t(program.shared_memory_size) + 3) & ~3ull;
     return mma_wmma16_shared_limit == 0 || own_bytes + subgroups * mma_wmma16_tile_words * 4 + 4 <= mma_wmma16_shared_limit;
 }
 

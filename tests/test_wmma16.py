@@ -64,7 +64,7 @@ def wiring():
          "the program cache's stamp does not tell WMMA16 programs apart")
     gate_line = [l for l in shader.split("\n") if "dev.policy.networks_left_out &&" in l and "network_left_out" not in l]
     need(len(gate_line) == 1, "the network gate was not found (%d)" % len(gate_line))
-    need("(dev.policy.networks_left_out && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(), t->program)))" in gate_line[0],
+    need("Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program)" in gate_line[0],
          "a network the WMMA16 tiles do not run is kept on AMD, and compiled as the software multiply the gate leaves out")
     need("inline bool mma_wmma16_full_subgroups = false;" in layout, "mma_layout.h lacks mma_wmma16_full_subgroups")
     wi = block(coop, "void wmma16_init(")
@@ -78,11 +78,13 @@ def wiring():
     need(call in fn and "const u32 threads" in fn and fn.index(call) < fn.index("const u32 threads"),
          "DefineWmma16MatrixFunction does not take its tiles exactly where Wmma16Fits says")
     fits = block(warp, "bool Wmma16Fits(")
-    gate = fits[:fits.index("const u32 threads")] if "const u32 threads" in fits else ""
+    gate = fits[:fits.index("const uint64_t threads")] if "const uint64_t threads" in fits else ""
     need("profile.support_explicit_workgroup_layout" in fits and "mma_wmma16_shared_limit" in fits,
          "Wmma16Fits does not follow the explicit layout and the shared memory limit")
     need("!mma_wmma16_full_subgroups" in gate and "program.workgroup_size[0] % 32 != 0" in gate and "return false;" in gate,
          "DefineWmma16MatrixFunction runs the tiles in a workgroup whose subgroups may lack lanes")
+    need("program.stage != Stage::Compute" in gate and "32ull * mma_wmma16_max_subgroups" in fits,
+         "WMMA16 must use a pinned compute workgroup within the subgroup limit")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     pin = block(draw, "void pin_subgroup(")
     need("!(workgroup_x % 32) && dev.vk13.computeFullSubgroups" in pin and "REQUIRE_FULL_SUBGROUPS_BIT" in pin,

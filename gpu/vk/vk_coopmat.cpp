@@ -47,6 +47,10 @@ float from_half(uint16_t h) {
     return f;
 }
 
+bool wmma16_result_matches(float got, float want) {
+    return std::isfinite(got) && std::fabs(got - want) <= 1e-4f;
+}
+
 // the console's fragment positions: lane t (g = t/4, i = t%4), element e (two a register, low half first)
 void console_a(int t, int e, int& r, int& k) { const int g = t / 4, i = t % 4; r = g + ((e >> 1) & 1) * 8; k = 2 * i + (e & 1) + (e >> 2) * 8; }
 void console_b(int t, int e, int& k, int& n) { const int g = t / 4, i = t % 4; k = 2 * i + (e & 1) + (e >> 1) * 8; n = g; }
@@ -430,7 +434,7 @@ bool test_multiply_wmma16() {
                 const float got = from_half((uint16_t)(e & 1 ? w >> 16 : w & 0xffff));
                 // (RDNA 3/3.5 gfx11 v_wmma_f16 can leave a <=2^-22 f16 subnormal residual on exact cancellation to 0;
                 // any layout or tile bug is off by >= 1.0 on these integer inputs, so 1e-4 catches every wrong lane)
-                if (std::fabs(got - want_d) > 1e-4f && bad++ < 4)
+                if (!wmma16_result_matches(got, want_d) && bad++ < 4)
                     logf("vk: WMMA 16x16x16 test: lane %d element %d (D[%d][%d]) %g, the CPU %g", t, e, r, n, got, want_d);
             }
     if (bad) logf("vk: WMMA 16x16x16 test: %d of 256 elements differ", bad);
@@ -630,8 +634,8 @@ void wmma16_init() {
         software_multiplies("RX_VK_MMA_WMMA16=0");
         return;
     }
-    if (dev.props.vendorID == 0x1002 && (dev.policy.nan_bits || !(dev.facts.rdna3() || dev.facts.rdna4()))) {
-        software_multiplies("pre-RDNA 3 AMD GPU (WMMA 16x16x16 requires RDNA 3+)");
+    if (dev.props.vendorID != 0x1002 || dev.policy.nan_bits || !(dev.facts.rdna3() || dev.facts.rdna4())) {
+        software_multiplies("WMMA 16x16x16 requires an AMD RDNA 3/4 GPU");
         return;
     }
     if (!dev.vk12.shaderFloat16) {
@@ -647,6 +651,7 @@ void wmma16_init() {
         return;
     }
     mma_wmma16_full_subgroups = true;
+    mma_wmma16_max_subgroups = dev.max_workgroup_subgroups;
     mma_wmma16_fast = env_on("RX_VK_MMA_WMMA16_FAST");
     const char* fuse_env = std::getenv("RX_VK_MMA_WMMA16_FUSE");
     mma_wmma16_fused = !fuse_env || !env_value_off(fuse_env);

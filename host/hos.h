@@ -217,7 +217,7 @@ void hos_vcore_checkpoint(void);
    thread-local and a call. The kick's test reads the record's vc_kick at HOS_THREAD_VC_KICK (asserted there) atomically,
    relaxed, as hos_vcore_checkpoint does: a waiting thread sets it (vc_acquire) while this one runs. A set kick goes to
    hos_vcore_checkpoint, which reads it again as it always has */
-#define HOS_THREAD_VC_KICK 272
+#define HOS_THREAD_VC_KICK sizeof(HosThreadHead)   /* (vc_kick: right after the record's head, its first member) */
 static inline HosThread *hos_ctx_thread(const Ctx *c) { return (HosThread *)c->thread; }
 static inline void hos_vcore_checkpoint_at(const Ctx *c) {
     const char *t = (const char *)c->thread;

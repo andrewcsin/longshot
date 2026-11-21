@@ -217,10 +217,12 @@ static int cv_sleep(CONDITION_VARIABLE *cv, SRWLOCK *lk, unsigned ms) {   /* 1 w
     return woken;
 }
 static LONG InterlockedIncrement(volatile LONG *v) { return __atomic_add_fetch(v, 1, __ATOMIC_SEQ_CST); }
-/* (a thread's record: its vc_kick, a better waiter's request for its core, where host/hos.h's hos_vcore_checkpoint_at
-   reads it) */
+/* (a thread's record: its head (nx2/rtgen.py's HosThreadHead, the generated a64.h's) first, as host/hos_thread.c's;
+   its vc_kick, a better waiter's request for its core, right after it, where host/hos.h's hos_vcore_checkpoint_at reads
+   it) */
+@HEAD@
 @VC_KICK@
-struct HosThread { unsigned char head[HOS_THREAD_VC_KICK]; int vc_kick; int id; };
+struct HosThread { HosThreadHead head; int vc_kick; int id; };
 typedef struct HosThread HosThread;
 _Static_assert(offsetof(HosThread, vc_kick) == HOS_THREAD_VC_KICK, "the record's kick where host/hos.h reads it");
 static _Thread_local HosThread me;
@@ -996,6 +998,9 @@ def main():
     hos_h = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
     kick_at = find(hos_h, "#define HOS_THREAD_VC_KICK ")
     parts["@VC_KICK@"] = hos_h[kick_at:hos_h.index("\n", kick_at)]
+    rtgen = (ROOT / "nx2" / "rtgen.py").read_text(encoding="utf-8")
+    head_at = find(rtgen, "typedef struct HosThreadHead {")
+    parts["@HEAD@"] = rtgen[head_at:rtgen.index("} HosThreadHead;", head_at) + len("} HosThreadHead;")]
     parts["@HOS_H@"] = "\n".join(block(hos_h, m) for m in HOS_H)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 

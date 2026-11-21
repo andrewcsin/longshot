@@ -4238,6 +4238,12 @@ bool sparse_buffer_for(uint64_t n, VkBufferUsageFlags usage, VkBuffer& buffer, V
         return true;
     }
     if (!create_sparse_buffer(n, usage, buffer, req)) return false;
+    if (req.alignment & (req.alignment - 1)) {   // (never: Vulkan's alignments are powers of two. block_span divides then,
+                                                 // not shifts; told here, before an allocation or a bind can fail)
+        static std::atomic<int> told{0};
+        if (told++ < 4) logf("vk: sparse buffer of %llu bytes: block of %llu bytes, not a power of two", (unsigned long long)n,
+                             (unsigned long long)req.alignment);
+    }
     st_spare_made++;
     return true;
 }
@@ -4383,11 +4389,6 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
     }
     p.sparse = true;
     p.sparse_block_bytes = req.alignment, p.sparse_size = req.size, p.sparse_types = req.memoryTypeBits;
-    if (req.alignment & (req.alignment - 1)) {   // (never: Vulkan's alignments are powers of two. block_span divides then, not shifts)
-        static std::atomic<int> told{0};
-        if (told++ < 4) logf("vk: sparse mirror of %#llx: block of %llu bytes, not a power of two", (unsigned long long)p.lo,
-                             (unsigned long long)req.alignment);
-    }
     p.has.assign(nb, 0);
     p.wanted.assign(nb, 0);
     p.block_dead_since.assign(nb, 0);

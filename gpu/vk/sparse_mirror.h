@@ -40,16 +40,23 @@ std::vector<uint8_t> live_blocks(uint64_t lo, uint64_t hi, uint64_t block, It fi
     return live;
 }
 
-/// The blocks [off, off + size) reaches: [*first, *end)
+/// The blocks [off, off + size) reaches: [*first, *end), at most nblocks. off + size may reach 2^64: the end comes from
+/// the range's last byte, off + size - 1, which does not wrap there (off + size + block - 1 did)
 inline void block_span(uint64_t off, uint64_t size, uint64_t block, size_t nblocks, size_t* first, size_t* end) {
     if (block && !(block & (block - 1))) {   // (a power of two, as a Vulkan alignment always is: shifts, not two divisions)
         const unsigned sh = (unsigned)__builtin_ctzll(block);
+        const uint64_t last = (off + size - 1) >> sh;
         *first = (size_t)std::min<uint64_t>(off >> sh, nblocks);
-        *end = size ? (size_t)std::min<uint64_t>((off + size + block - 1) >> sh, nblocks) : *first;
+        *end = !size ? *first : last < nblocks ? (size_t)last + 1 : nblocks;
         return;
     }
     *first = (size_t)std::min<uint64_t>(off / block, nblocks);
-    *end = size ? (size_t)std::min<uint64_t>((off + size + block - 1) / block, nblocks) : *first;
+    if (!size) {
+        *end = *first;
+        return;
+    }
+    const uint64_t last = (off + size - 1) / block;
+    *end = last < nblocks ? (size_t)last + 1 : nblocks;
 }
 
 /// Runs of consecutive blocks whose state is `want` (get(i)): emit(first, count) each

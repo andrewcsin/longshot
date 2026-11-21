@@ -34,7 +34,7 @@ function before it), and a lift with main's locals on (A64_LOCAL_REGS, A64_LOCAL
 What a full integration still needs: docs/dev/reference/pin-regs.md.
 
 Isolated: the lift (nx2/lift.py) does not import this module and nx2/rtgen.py is main's, so the game's lift, its lift
-key, its generated a64.h and its object keys are as without it. Only tests/test_pin_regs.py runs the pass, over programs
+key, its generated a64.h and its object keys are as without it. Only nx2/pin_regs_fixture.py (by hand) runs the pass, over programs
 the real lifter emits from a made-up image, and builds them against write_rt's pinned runtime.
 """
 import os
@@ -240,7 +240,7 @@ def pin_dir(gen):
     return stats
 
 
-# The pinned runtime, for tests/test_pin_regs.py only: nx2/rtgen.py's a64.h and a64_rt.c (the game's, unchanged), then these.
+# The pinned runtime, for nx2/pin_regs_fixture.py only: nx2/rtgen.py's a64.h and a64_rt.c (the game's, unchanged), then these.
 A64FN = "typedef void (*A64Fn)(Ctx *A64_NOESC);"
 PIN_FN = r"""#include "a64_pin.h"   /* (nx2/pin_regs.py: the lift's pinned registers) */
 /* clang's preserve_none: the context and up to 10 guest registers in host registers. musttail needs the one signature
@@ -295,7 +295,7 @@ RT_SUBST = {
 
 def write_rt(out_dir):
     """The pinned runtime into out_dir: rt64's a64.h and a64_rt.c as nx2/rtgen.py writes them for the game, with the
-    pinned forms (a64_pin.h, from the pinned lift's folder, included). For tests/test_pin_regs.py: nothing of the
+    pinned forms (a64_pin.h, from the pinned lift's folder, included). For nx2/pin_regs_fixture.py: nothing of the
     game's build calls it"""
     import rtgen
     rtgen.write(out_dir)

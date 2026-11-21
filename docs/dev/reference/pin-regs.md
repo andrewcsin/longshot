@@ -5,10 +5,18 @@ pass over lifted C driven by `A64_PIN_REGS=<registers>`. This page is what it do
 integration would still need. Nothing of the game's build runs it: the lift ([nx2/lift.py](../../../nx2/lift.py)) does not
 import it and [nx2/rtgen.py](../../../nx2/rtgen.py) writes the game's runtime without it, so the game's lift key, its
 generated `a64.h` and its object keys are what they are without this page's code. Only
-[tests/test_pin_regs.py](../../../tests/test_pin_regs.py) runs the pass, over programs the real lifter emits from a
+[nx2/pin_regs_fixture.py](../../../nx2/pin_regs_fixture.py) runs the pass, over programs the real lifter emits from a
 made-up image, and builds them against the pinned runtime `pin_regs.write_rt` writes. The game could not be built with
 it anyway (the pass stops at the game's setjmp callers and at the gameplay HUD wrapper, and the host's callers of lifted
 functions do not compile against the pinned signature: [below](#what-a-full-integration-still-needs)).
+
+The fixture is not one of `tests/run_all.py`'s checks (it runs `tests/test_*.py` and `nx2/test_*.py`): it needs Clang 19 or later for
+`preserve_none`, and the standard suite's Linux jobs install Ubuntu 24.04's Clang 18. Run it by hand:
+
+```sh
+python -I -B nx2/pin_regs_fixture.py                    # Windows: the Builder's llvm-mingw, through LONGSHOT_MINGW
+python3 -I -B nx2/pin_regs_fixture.py --cc clang-19     # Ubuntu 24.04: apt install clang-19
+```
 
 ## What it does
 
@@ -74,7 +82,7 @@ build's results were checked against Unicorn and against the plain build on four
 
 The timings come from two scratch harnesses that are not in the repository (`work/lift-probe`, `work/regpin`), so they
 cannot be repeated from the tree. What the tree reproduces is the equivalence, not the timing:
-[tests/test_pin_regs.py](../../../tests/test_pin_regs.py) builds made-up programs plain and pinned, for each contract
+[nx2/pin_regs_fixture.py](../../../nx2/pin_regs_fixture.py) builds made-up programs plain and pinned, for each contract
 (exact on any callees, ABI on callees that keep AAPCS64), at -O1 and -O2, and compares what they leave behind.
 
 The workload through `work/lift-probe/probe.py --ab --rounds 5` (best ms a frame; dynamic counts single-stepped; the
@@ -105,7 +113,7 @@ pinning live guest registers gives part of it back: every one a function keeps l
 **No-go.** The best case on the synthetic workload is about -2% to -4% of lifted-code time, inside the run-to-run
 spread of the hot build, and exact ten-register pinning is slower (+12.9% hot at -O2). Static counts of instructions,
 spills and context accesses over the game's own lifted functions pointed the same way: every variant grew. The
-per-function counts were taken locally and are not published; the made-up programs of tests/test_pin_regs.py are
+per-function counts were taken locally and are not published; the made-up programs of nx2/pin_regs_fixture.py are
 authored code on which such a comparison can be made again. `A64_LOCAL_REGS` (in the tree) and the store-mark work give
 more for less.
 
@@ -127,7 +135,7 @@ line numbers are the branch's, at the time of the measurement.
   `void f(Ctx *)` behind the hooks' trampolines, and need nothing; `a64_icall` from the host stays as it is.
 - **`A64_PIN_ABI`'s host boundary.** `a64_run` hands back only x0 and x1 there: a host caller that reads any other
   pinned register from the context after a guest function returns (an out-of-ABI helper, a thread's exit state) reads
-  its value from before the call. Each such caller needs auditing, or the exact contract. tests/test_pin_regs.py
+  its value from before the call. Each such caller needs auditing, or the exact contract. nx2/pin_regs_fixture.py
   compares only what AAPCS64 defines after the run for these builds.
 - **Host functions in the call-site caches** (`a64_lookup_host`, host/hos_hostcall.c): they are `void f(Ctx *)`, not the
   pinned signature, so with `A64_PIN` a64_lookup no longer answers them and every NVN proc call goes the slow way
@@ -169,7 +177,7 @@ line numbers are the branch's, at the time of the measurement.
   pins llvm-mingw 20261104, not installed on the measuring PC). clang documents `preserve_none` as "still unstable":
   every lifted object, the runtime and the host callers must come from one compiler (the object store keys on the
   compiler already). msys2's GCC 14 ignores the attribute with a warning, so a pinned lift is clang only, as the
-  lifted code's build is; a pinned build would first probe its compiler and target as tests/test_pin_regs.py does
+  lifted code's build is; a pinned build would first probe its compiler and target as nx2/pin_regs_fixture.py does
   (`preserve_none` with warnings as errors, an indirect `musttail` with the context and ten registers).
 - **The emulator-hosted DLL build** (nx2/rt/eden_shim.c) hands `a64_lookup`'s functions to its host as `MkwFn`
   (`mkw_recomp_lookup`): that host would have to call them the pinned way too, and its `A64_POLL_CTX` callback would

@@ -24,11 +24,17 @@ be equal. Exact pinning is checked on callees that write any register; A64_PIN_A
 (they change x0, x1 and the scratch registers only), the contract it relies on: there, in the plain build too, the
 context after the run leaves out x2-x18 and x30, which AAPCS64 leaves undefined after a return (the host gets x0, x1).
 
-The compiler: --cc, else $CC, else LONGSHOT_MINGW's clang when it is set (run_all.py sets it to the clone's llvm-mingw),
-else clang on PATH; one that is missing, is not Clang, or does not take preserve_none with an indirect musttail as
-written (probed with warnings as errors before anything is built) fails the check.
+The compiler: --cc, else $CC, else LONGSHOT_MINGW's clang when it is set (the Builder's llvm-mingw), else clang on
+PATH; one that is missing, is not Clang, or does not take preserve_none with an indirect musttail as written (probed
+with warnings as errors before anything is built: Clang 19 or later) fails the check.
 
-    python -I -B tests/test_pin_regs.py [--cc clang] [--cflags "--target=x86_64-w64-windows-gnu"]
+Not one of tests/run_all.py's checks (it runs tests/test_*.py and nx2/test_*.py; beside nx2/pin_regs.py, not in tests/,
+where any other .py counts as a shared helper and runs the whole suite): the experiment is no part of the game's build,
+and the standard suite's Linux jobs install Ubuntu 24.04's clang, Clang 18, which has no preserve_none, so the strict
+probe would fail there. Run it by hand with a Clang 19 or later:
+
+    python -I -B nx2/pin_regs_fixture.py [--cc clang-19] [--cflags "--target=x86_64-w64-windows-gnu"]
+    (Windows: the Builder's llvm-mingw is found through LONGSHOT_MINGW; Ubuntu 24.04: apt install clang-19, --cc clang-19)
 """
 import argparse
 import os

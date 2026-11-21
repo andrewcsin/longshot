@@ -1464,7 +1464,28 @@ static void audio_mono(int16_t *pcm, int frames, int channels, int enabled) {
 }
 
 /* ---- the renderer thread --------------------------------------------------------------------------------------- */
-static uint64_t renderer_event;   /* (atomic: set once its event is initialised, read by the renderer thread) */
+/* The game's event for the renderer (OpenAudioRenderer's SystemEvent, by its guest address): the renderer thread
+   signals it after each frame (renderer_signal) only for the renderer the frame was rendered for. The signal (the
+   address read, the event looked up and signalled) holds renderer_event_lk, and Open and Close change the event and
+   start a new renderer life under it, so a signal is made before a Close or an Open goes on or not at all; and a frame
+   rendered before them, whose life (read at the frame's start) is no longer the renderer's, signals nothing. A frame
+   of a closed renderer thus never signals (with HOS_EVENT_HANDOFF=1, never hands over) an event opened again at the
+   same address. One uncontended shared lock a frame (5 ms) */
+static SRWLOCK renderer_event_lk = SRWLOCK_INIT;
+static uint64_t renderer_event;   /* (under renderer_event_lk) */
+static unsigned renderer_life;    /* (written under renderer_event_lk, read atomically) */
+static void renderer_signal(unsigned life) {
+    AcquireSRWLockShared(&renderer_event_lk);
+    if (renderer_event && __atomic_load_n(&renderer_life, __ATOMIC_RELAXED) == life) hos_system_event_signal(renderer_event);
+    ReleaseSRWLockShared(&renderer_event_lk);
+}
+static void renderer_event_set(uint64_t key) {   /* Open: its event (initialized here), Close: 0 */
+    AcquireSRWLockExclusive(&renderer_event_lk);
+    __atomic_store_n(&renderer_life, renderer_life + 1, __ATOMIC_RELEASE);
+    if (key) hos_system_event_init(key, 1);
+    renderer_event = key;
+    ReleaseSRWLockExclusive(&renderer_event_lk);
+}
 static volatile int renderer_running;
 static volatile int64_t elapsed_frames;
 static HANDLE renderer_thread;
@@ -1480,6 +1501,7 @@ static DWORD WINAPI renderer_main(void *p) {
     for (;;) {
         hos_sleep_ns(next - hos_now_ns());
         next = audio_mix_deadline(hos_now_ns(), next, period);
+        const unsigned life = __atomic_load_n(&renderer_life, __ATOMIC_ACQUIRE);   /* (this frame's renderer) */
         if (!renderer_running) continue;
         output_route_update();
         au_lock();
@@ -1492,8 +1514,7 @@ static DWORD WINAPI renderer_main(void *p) {
         audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);
         output_frame(pcm);
         elapsed_frames++;
-        const uint64_t ev = __atomic_load_n(&renderer_event, __ATOMIC_ACQUIRE);
-        if (ev) hos_system_event_signal(ev);
+        renderer_signal(life);
     }
 }
 
@@ -1502,10 +1523,7 @@ static DWORD WINAPI renderer_main(void *p) {
 HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm) {
     G64(ARG(0)) = 1;
     /* nn::os::SystemEvent (the C++ class) starts with its SystemEventType: key the event on that address */
-    /* (the renderer thread signals it once published: taken away while it is made again, given back after) */
-    __atomic_store_n(&renderer_event, 0, __ATOMIC_RELEASE);
-    hos_system_event_init(ARG(1), 1);
-    __atomic_store_n(&renderer_event, ARG(1), __ATOMIC_RELEASE);
+    renderer_event_set(ARG(1));
     au_lock();
     au_unlock();
     if (!renderer_thread) renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
@@ -1516,7 +1534,7 @@ HLE(_ZN2nn5audio18StartAudioRendererENS0_19AudioRendererHandleE) { renderer_runn
 HLE(_ZN2nn5audio17StopAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; }
 HLE(_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE) {
     renderer_running = 0;
-    __atomic_store_n(&renderer_event, 0, __ATOMIC_RELEASE);
+    renderer_event_set(0);
     dump_finish();
 }
 HLE(_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19AudioRendererConfigE) {

@@ -2306,22 +2306,26 @@ static void vc_acquire(HosThread *t) {
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls). The holders are read once each:
            with HOS_VCORE_FAST a slot can change under the lock, and a thread read here cannot be freed before the lock is
-           let go (vc_exited) */
+           let go (vc_exited). A slot is read only for a core t may use: each is a cache line of its own, and a waiter
+           pinned to one core reads one, also at each timed look again */
         const unsigned m = vc_allowed(t);
         HosThread *worst = NULL;
         for (int k = 0; k < vc_cores(); k++) {
+            if (!(m >> k & 1)) continue;
             HosThread *h = vc_holder(k);
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if (h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
         }
         if (!worst && hos_now_ns() - t0 > slice)
             for (int k = 0; k < vc_cores() && !worst; k++) {
+                if (!(m >> k & 1)) continue;
                 HosThread *h = vc_holder(k);
-                if ((m >> k & 1) && h && h->priority == t->priority) worst = h;
+                if (h && h->priority == t->priority) worst = h;
             }
         if (!worst && t->vc_starved)
             for (int k = 0; k < vc_cores(); k++) {
+                if (!(m >> k & 1)) continue;
                 HosThread *h = vc_holder(k);
-                if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
+                if (h && (!worst || h->priority > worst->priority)) worst = h;
             }
         if (worst) {
             if (!__atomic_load_n(&worst->vc_kick, __ATOMIC_RELAXED)) {

@@ -33,8 +33,13 @@ static inline float sqrt1(float x) {
 /* FRSQRTE's table (the Arm pseudocode's RecipSqrtEstimate on 9 bits: the exponent's parity and the top eight fraction
    bits), made once; single precision, positive normal input only */
 static uint8_t rsq_tab[512];
-static int rsq_made;
+static int rsq_made;   /* 0: unstarted, 1: being made, 2: ready */
 static void rsq_make(void) {
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&rsq_made, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&rsq_made, __ATOMIC_ACQUIRE) != 2) { }
+        return;
+    }
     for (uint32_t idx = 0; idx < 512; idx++) {
         const uint32_t a = idx >= 256 ? 2 * (128 + ((idx & 0xff) >> 1)) + 1 : 2 * ((256 + idx) | 1);
         uint32_t lo = 512, hi = 1024;
@@ -44,7 +49,7 @@ static void rsq_make(void) {
         }
         rsq_tab[idx] = (uint8_t)(((lo + 1) / 2) & 255);
     }
-    __atomic_store_n(&rsq_made, 1, __ATOMIC_RELEASE);   /* (two threads at once write the same bytes) */
+    __atomic_store_n(&rsq_made, 2, __ATOMIC_RELEASE);
 }
 static inline float frsqrte1(float x) {
     const uint32_t u = fb(x), e = u >> 23, f = u & 0x7fffffu;
@@ -65,7 +70,7 @@ static inline unsigned in_class(uint32_t u) {
 
 int fxt_mtx_8012ba70(const uint8_t *src, FxtMtxRegs *r) {
     static const uint8_t x_from[7] = {0x38, 0x28, 0x18, 0x30, 0x20, 0x10, 0x00};   /* x8..x14: the copy's loads */
-    if (!__atomic_load_n(&rsq_made, __ATOMIC_ACQUIRE)) rsq_make();
+    if (__atomic_load_n(&rsq_made, __ATOMIC_ACQUIRE) != 2) rsq_make();
     float m[4][4];
     uint32_t mu[3][4];
     memcpy(m, src, 64);

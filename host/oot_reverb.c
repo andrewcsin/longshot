@@ -1,8 +1,8 @@
 /* (longshot) HOS_NATIVE_REVERB: the game's reverb on host code (host/reverb_kernel.c), sample for sample and bit for
    bit. Off by default. A switch of its own, apart from HOS_NATIVE_FXTRIGGERS, so that it can be listened to alone.
 
-   nx2/oot_patches.py (patch_fxtriggers, the supported build only) puts a gate first in the lifted f_8372a5a0:
-     if (__builtin_expect(hos_reverb_on_8372a5a0, 0) && hos_reverb_8372a5a0(c, f_8372a5a0, f_8372af30)) return;
+   nx2/oot_patches.py (patch_fxtriggers, the supported build only) wraps the lifted f_8372a5a0 with a gate:
+     if (__builtin_expect(hos_reverb_on_8372a5a0, 0) && hos_reverb_8372a5a0(c, reverb_lifted_8372a5a0, f_8372af30)) return;
    hos_reverb_on_8372a5a0 is 1 until the first call has read the switch, then 0 unless the switch is on.
 
    f_8372a5a0 (reverb_kernel.h) runs on the audio engine's low-priority worker, one queued buffer a call, under the

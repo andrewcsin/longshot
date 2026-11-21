@@ -10,6 +10,7 @@ nx2/oot_patches.py patch_fxtriggers), compiled as they are over a small stand-in
   bytes it stores), on rotations times scales, zero axes of both signs, fourth lanes, single-lane axes and scales to
   the class's edges: equal; it declines, writing nothing, on a NaN, an infinity, a subnormal or a value outside
   [2^-31, 2^31) in an axis, and takes any bits in the fourth row;
+- concurrent first calls to the emitter kernel agree with the instruction model;
 - the hook: unset or 0, it answers nothing and its gate reads 0 after the first call; on, it writes the copy, the 80
   result bytes, x8..x14, v0..v7, v16..v19 and NZCV, marks both blocks written, and touches nothing else (FPSR as it
   was); a matrix inside the object is read as the game reads it (on the copy's place; on its later words), and one
@@ -92,6 +93,11 @@ FIXTURE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include "hos.h"
 #include "fxt_kernels.h"
 int hos_fxt_8012ba70(Ctx *c, A64Fn lifted);
@@ -243,6 +249,50 @@ static FxtMtxRegs regs0(void) {
     memset(&r, 0xa5, sizeof r);
     for (int i = 0; i < 4; i++) r.w[i][0] = ((uint64_t)rnd() << 32) | rnd(), r.w[i][1] = ((uint64_t)rnd() << 32) | rnd();
     return r;
+}
+
+/* All threads enter the kernel together before any other call has made its estimate table. */
+static int concurrent_ready, concurrent_go;
+#ifdef _WIN32
+static DWORD WINAPI concurrent_mtx(LPVOID unused) {
+#else
+static void *concurrent_mtx(void *unused) {
+#endif
+    (void)unused;
+    const float m[4][4] = {{1.0f, 2.0f, 3.0f, 4.0f}, {2.0f, 3.0f, 4.0f, 5.0f},
+                           {3.0f, 4.0f, 5.0f, 6.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    FxtMtxRegs got, want;
+    memset(&got, 0, sizeof got);
+    want = got;
+    model((const uint8_t *)m, &want);
+    __atomic_add_fetch(&concurrent_ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&concurrent_go, __ATOMIC_ACQUIRE)) { }
+    CHECK(fxt_mtx_8012ba70((const uint8_t *)m, &got));
+    CHECK(!memcmp(got.x, want.x, sizeof got.x) && !memcmp(got.v, want.v, sizeof got.v) &&
+          !memcmp(got.w, want.w, sizeof got.w) && got.nzcv == want.nzcv && !memcmp(got.out, want.out, sizeof got.out));
+    return 0;
+}
+
+static void concurrent_first(void) {
+    enum { N = 16 };
+#ifdef _WIN32
+    HANDLE threads[N];
+    for (int i = 0; i < N; i++) CHECK((threads[i] = CreateThread(NULL, 0, concurrent_mtx, NULL, 0, NULL)) != NULL);
+#else
+    pthread_t threads[N];
+    for (int i = 0; i < N; i++) CHECK(pthread_create(&threads[i], NULL, concurrent_mtx, NULL) == 0);
+#endif
+    while (__atomic_load_n(&concurrent_ready, __ATOMIC_ACQUIRE) != N) { }
+    __atomic_store_n(&concurrent_go, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < N; i++) {
+#ifdef _WIN32
+        CHECK(WaitForSingleObject(threads[i], INFINITE) == WAIT_OBJECT_0);
+        CHECK(CloseHandle(threads[i]));
+#else
+        CHECK(pthread_join(threads[i], NULL) == 0);
+#endif
+    }
+    puts("PASS: concurrent first emitter calls match the model");
 }
 
 static void kernels(void) {
@@ -731,6 +781,7 @@ int main(int argc, char **argv) {
     CHECK(window != NULL);
     angle_image();
     if (!strcmp(mode, "kernels")) {
+        concurrent_first();
         kernels();
         angle_kernel();
         return 0;
@@ -851,7 +902,7 @@ def main():
             exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
             subprocess.run([cc, "-x", "c", "-std=gnu11", "-O2", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-include",
                             ENV_ON_H, "-I", str(tmp)] + extra + [str(tmp / "fixture.c"), str(tmp / "oot_fxtriggers.c"),
-                            str(tmp / "fxt_kernels.c"), "-lm", "-o", str(exe)], check=True)
+                            str(tmp / "fxt_kernels.c"), "-lm"] + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_NATIVE_FXTRIGGERS")}
             print("the kernels built with %s:" % tag)
             for mode, value in (("kernels", None), ("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):

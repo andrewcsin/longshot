@@ -1257,13 +1257,14 @@ def patch_cloth_solve(s):
 # returns 1 when it answered.
 FXT_GATES = ("8012ba70", "806fe5f0")
 # The game's reverb (0x8372a5a0, the audio engine's low-priority worker) that host/oot_reverb.c answers natively, sample
-# for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c): the same kind of gate
+# for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c). A wrapper holds the gate,
+# leaving the lifted body eligible for the same register locals as main.
 REVERB_GATES = ("8372a5a0",)
-REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, f_%s, f_8372af30)) return;   "
+REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, reverb_lifted_%s, f_8372af30)) return;   "
                "/* (nx2/oot_patches.py: HOS_NATIVE_REVERB, host/oot_reverb.c) */\n")
 REVERB_DECL = ("extern volatile int hos_reverb_on_%s;\n"
                "extern int hos_reverb_%s(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper);\n"
-               "void f_8372af30(Ctx *__restrict A64_NOESC c);\n")
+               "void f_" "8372af30(Ctx *__restrict A64_NOESC c);\n")
 FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
 FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
@@ -1283,6 +1284,15 @@ def patch_fxtriggers(source):
             found += 1
             gate = gate_text % (addr, addr, addr)
             if gate in out:   # (made before: a lift patched again)
+                continue
+            if addrs is REVERB_GATES:
+                # The body is emitted first, with its own locals; the public entry and its gate follow it.
+                at = _function(out, head)
+                end = at[1]
+                body = out[start:end].replace(head, "static __attribute__((noinline)) void reverb_lifted_%s(Ctx *__restrict A64_NOESC c) {\n" % addr, 1)
+                wrapper = "\n" + head + gate + "    reverb_lifted_%s(c);\n}\n" % addr
+                out = out[:start] + body + wrapper + out[end:]
+                out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl_text % (addr, addr), 1)
                 continue
             at = start + len(head)
             out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + decl_text % (addr, addr) + FXT_FWD % addr, 1)
@@ -2068,6 +2078,9 @@ def touches(text):
     flags in the context, which is the text the patches find their places in and the context the host code they call
     reads. Such a function is left that way by the lift; the rest get locals. Asked of every function as it is
     written (about 40 microseconds each: a second of a lift), so no list of patched functions is kept by hand"""
+    # The reverb wrapper touches only the entry, before any locals are loaded; its lifted body needs no context kept.
+    if text.startswith("void f_%s(" % REVERB_GATES[0]):
+        return False
     text = '#include "a64.h"' + "\n" + text   # (as a file of its own: some edits want the line their declaration goes under)
     return patch_file(text, "", True)[0] != text or output_size_file(text, "")[0] != text
 
@@ -2084,7 +2097,7 @@ def mentioned_addresses():
     declaration goes under, its other functions): the lift leaves each such function as the edits expect it. An address
     named for another reason costs one function its locals"""
     with open(os.path.abspath(__file__[:-1] if __file__.endswith(".pyc") else __file__), encoding="utf-8") as f:
-        return {int(a, 16) for a in _ADDRESS.findall(f.read())}
+        return {int(a, 16) for a in _ADDRESS.findall(f.read())} - {int(REVERB_GATES[0], 16)}
 
 
 def check_output_size(found, required=False):

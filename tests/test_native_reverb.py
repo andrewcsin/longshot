@@ -3,8 +3,8 @@ nx2/oot_patches.py
 patch_fxtriggers), compiled as it is over a small stand-in guest memory (no game data: the constant vectors, the
 interpolation table and every parameter are made here):
 
-- nx2/oot_patches.py puts the gate first in f_8372a5a0 (once, again on a patched text changes nothing), with its
-  declarations, on the supported build only;
+- nx2/oot_patches.py wraps f_8372a5a0 (once, again on a patched text changes nothing), leaving its body eligible for
+  register locals, with its declarations on the supported build only;
 - the kernel through the hook (HOS_NATIVE_REVERB=1) against a second model of the routine written here by what it
   computes (plain C, one float at a time, fmaf for the fused steps), on SEQUENCES of calls that carry the state: an
   effect object with fourteen delay lines, hundreds of consecutive buffers of 1 to 300 samples, both stages on and
@@ -656,6 +656,11 @@ def main():
     g = oot_patches.REVERB_GATE % (("8372a5a0",) * 3)
     assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_8372a5a0's first statement"
     assert out.count(oot_patches.REVERB_DECL % ("8372a5a0", "8372a5a0")) == 1
+    assert "static __attribute__((noinline)) void reverb_lifted_8372a5a0(Ctx *__restrict A64_NOESC c) {\n    c->x[8]=recomp_load8(c,c->x[0] + 672);\n}" in out
+    assert "    reverb_lifted_8372a5a0(c);\n" in out
+    assert not oot_patches.touches(LIFTED.split('#include "a64.h"\n', 1)[1].split("void f_8372af30", 1)[0])
+    assert int("8372a5a0", 16) not in oot_patches.mentioned_addresses()
+    assert int("8372af30", 16) not in oot_patches.mentioned_addresses()
     assert "hos_reverb_" not in out[out.index("void f_8372af30(Ctx *__restrict A64_NOESC c) {"):], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and counts2["fxtriggers gates"] == 1, "a second run changed the text"

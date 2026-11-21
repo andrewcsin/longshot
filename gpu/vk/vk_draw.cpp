@@ -456,7 +456,7 @@ struct GrassPrivate {
     GrassPrivate(bool pool, uint32_t maximum)
         : policy(pool ? Shader::Optimization::kGrassPoolCap : Shader::Optimization::kGrassBladeCap,
                  pool ? 32u : 64u, maximum,
-                 getenv("RX_VK_GRASS_SUBSTOCK") ? 0u :
+                 env_on("RX_VK_GRASS_SUBSTOCK") ? 0u :
                  (pool ? Shader::Optimization::kGrassPoolCap : Shader::Optimization::kGrassBladeCap)) {}
 };
 struct GrassRetired { VkBuffer buf; VmaAllocation mem; uint64_t after; };
@@ -465,6 +465,10 @@ constexpr size_t kGrassPrivateMax = 8, kGrassSamplesPerRecording = 256;
 std::mutex grass_mu;
 std::vector<GrassPrivate> grass_private[2];   // [0] the blade lists, [1] the pools
 std::vector<GrassRetired> grass_retired;
+bool grass_adaptive() {
+    static const bool on = env_on_or("RX_VK_GRASS_ADAPTIVE", 1);
+    return on;
+}
 // (what the bindings found, whole run: a line every 600 frames when it changed. "lost" is a reader that found nothing for an
 // address that had a private one before, taken since for another: it reads the game's buffer, records nobody wrote)
 struct GrassTally {
@@ -6467,19 +6471,21 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     RecordingRes& r = res[slot];
     // This slot's previous recording is complete (the recorder waited before reusing it), so its sampled raw reservation
     // counters can drive the next safe resize without ever stalling this recording for a GPU readback.
-    if (r.grass_readback_mem && r.grass_readback_map && !r.grass_samples.empty()) {
-        invalidate_mapped(r.grass_readback_mem, r.grass_samples.size() * sizeof(uint32_t));
-        for (size_t i = 0; i < r.grass_samples.size(); i++) {
-            const GrassSample& sample = r.grass_samples[i];
-            grass_observe(sample.addr, sample.pool, r.grass_readback_map[i], sample.frame);
+    if (grass_adaptive()) {
+        if (r.grass_readback_mem && r.grass_readback_map && !r.grass_samples.empty()) {
+            invalidate_mapped(r.grass_readback_mem, r.grass_samples.size() * sizeof(uint32_t));
+            for (size_t i = 0; i < r.grass_samples.size(); i++) {
+                const GrassSample& sample = r.grass_samples[i];
+                grass_observe(sample.addr, sample.pool, r.grass_readback_map[i], sample.frame);
+            }
+            r.grass_samples.clear();
         }
-        r.grass_samples.clear();
-    }
-    if (!r.grass_readback) {
-        void* mapped = nullptr;
-        if (create_buffer(kGrassSamplesPerRecording * sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true,
-                          r.grass_readback, r.grass_readback_mem, &mapped))
-            r.grass_readback_map = static_cast<uint32_t*>(mapped);
+        if (!r.grass_readback) {
+            void* mapped = nullptr;
+            if (create_buffer(kGrassSamplesPerRecording * sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true,
+                              r.grass_readback, r.grass_readback_mem, &mapped))
+                r.grass_readback_map = static_cast<uint32_t*>(mapped);
+        }
     }
     if (!r.pool) {
         r.pool_shift = pool_shift_first();

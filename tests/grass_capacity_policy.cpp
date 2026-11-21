@@ -43,6 +43,14 @@ int main() {
     lean.installed();
     CHECK(lean.observe(1, 1302));
     CHECK(lean.target() == 64);
+
+    // Shrinking uses the highest demand in the whole quiet window, not an unusually low final sample.
+    Policy variable{143360, 64, 1048576, 0};
+    CHECK(!variable.observe(20000, 1));
+    CHECK(!variable.observe(30000, 300));
+    CHECK(variable.observe(10000, 602));
+    CHECK(variable.target() == 37504);
+
     CHECK(blades.observe(143360, 3));
     blades.installed();
     CHECK(blades.capacity() == 179200);

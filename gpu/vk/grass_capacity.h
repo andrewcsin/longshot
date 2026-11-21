@@ -22,7 +22,7 @@ public:
     constexpr bool observe(uint32_t requested, uint64_t frame) noexcept {
         const bool pressure = static_cast<uint64_t>(requested) * 8 >= static_cast<uint64_t>(capacity_) * 7;
         if (pressure) {
-            low_since_ = 0;
+            low_since_ = 0, low_peak_ = 0;
             last_pressure_ = frame;
             const uint32_t wanted = demand_target(requested);
             if (wanted > capacity_) return target_ = wanted, true;
@@ -30,20 +30,23 @@ public:
         }
 
         // A setting/area transition may make the old peak irrelevant. Wait 600 texture frames before releasing its
-        // headroom, and only shrink when the new demand fits in less than half the current buffer.
+        // headroom, and only shrink when the new demand fits in less than half the current buffer. Size from the
+        // quiet window's high-water demand rather than its final sample, so ordinary variation does not immediately
+        // grow the buffer again.
         if (static_cast<uint64_t>(requested) * 2 < capacity_) {
-            if (!low_since_) low_since_ = frame;
+            if (!low_since_) low_since_ = frame, low_peak_ = requested;
+            else low_peak_ = std::max(low_peak_, requested);
             if (frame >= low_since_ + kShrinkQuietFrames && frame >= last_pressure_ + kShrinkQuietFrames) {
-                const uint32_t wanted = std::max(minimum_, demand_target(requested));
+                const uint32_t wanted = std::max(minimum_, demand_target(low_peak_));
                 if (wanted < capacity_) return target_ = wanted, true;
             }
         } else {
-            low_since_ = 0;
+            low_since_ = 0, low_peak_ = 0;
         }
         return false;
     }
 
-    constexpr void installed() noexcept { capacity_ = target_; low_since_ = 0; }
+    constexpr void installed() noexcept { capacity_ = target_; low_since_ = 0; low_peak_ = 0; }
     constexpr void install_failed() noexcept { target_ = capacity_; }
 
 private:
@@ -61,6 +64,7 @@ private:
     uint32_t maximum_;
     uint32_t capacity_;
     uint32_t target_;
+    uint32_t low_peak_ = 0;
     uint64_t last_pressure_ = 0;
     uint64_t low_since_ = 0;
 };

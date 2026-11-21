@@ -853,7 +853,7 @@ or not ([hot reload](dev.md)); a script mod's switch in the Mods tab applies at 
 | 4,194,304 elements for `Array.prototype` methods | The engine's array methods do not check the clock while they walk a length, so a length above this (an array-like `{ length: 2 ** 53 - 1 }`, or `a.length = 2 ** 32 - 1`) throws `RangeError` before they start. A mutating method (`reverse`, `splice`, `sort`...) called on an object whose `length` is not a plain number of its own throws `TypeError` |
 | Promise jobs | Run after the callback that queued them, within its 5 ms; what is left when the time is up stays queued for the mod's next callback, and the call counts as a fault |
 | 2 ms of one mod's script in a frame | Warned about in the log, at most every 10 seconds |
-| 8 ms of one mod's script in a frame | A fault |
+| 8 ms of one mod's script in a frame | A fault: the callback that crosses it is interrupted there, and the mod's callbacks after it wait for the next frame |
 | 4 ms of every mod's script together in a frame | Warned about in the log |
 | 3 faults in a minute | The mod is stopped for the session: its subscriptions end, its interpreter is freed, and the log and the Mods tab say why |
 | 1 s for the entry module, its imports included | The mod does not start |

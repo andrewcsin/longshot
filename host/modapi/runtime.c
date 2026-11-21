@@ -901,6 +901,24 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
     if (result) *result = JS_UNDEFINED;
     if (thrown) *thrown = JS_UNDEFINED;
     if (m->stopped) return 0;
+    /* (the frame's budget, kept during the frame: a mod's outermost call gets no more than what is left of its
+       MODRT_MOD_FRAME_FAULT_NS, so the interrupt cuts the call that crosses it; once it is spent, the mod's callbacks are
+       not run until the next frame, with one fault for the frame. Not a worker's (a pool thread's, with budgets of its
+       own) nor an export's (its time is its caller's, together.c)) */
+    int frame_cut = 0;
+    if (!m->depth && !m->parent && !m->fault_to) {
+        const int64_t left = MODRT_MOD_FRAME_FAULT_NS - m->frame_ns;
+        if (left <= 0) {
+            if (!m->frame_faulted) {
+                char what[200];
+                snprintf(what, sizeof what, "its script ran %.1f ms in one frame, over %lld ms of CPU: its callbacks wait for "
+                         "the next frame", (double)m->frame_ns / 1e6, MODRT_MOD_FRAME_FAULT_NS / 1000000);
+                modrt_fault(m, where, what);
+            }
+            return 0;
+        }
+        if (left < budget_ns) budget_ns = left, frame_cut = 1;
+    }
     JS_UpdateStackTop(m->rt);
     /* (what the call costs is counted for the outermost call of the mod's only: a call inside one is in its time) */
     const int outer = !m->depth;
@@ -978,6 +996,9 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
                  (double)wall_cap / 1e6);
         ok = 0, over = 1;
     }
+    if (frame_cut && (over || timed_out))   /* (cut by what was left of the frame's budget, not by the callback's own) */
+        snprintf(what, sizeof what, "its script ran %.1f ms in one frame, over %lld ms of CPU",
+                 (double)(m->frame_ns + (outer ? 0 : took)) / 1e6, MODRT_MOD_FRAME_FAULT_NS / 1000000);
     if ((over || timed_out) && outer) {   /* (where the time went: only now, as it is told) */
         modrt_cost_say(&m->cost, &before, m->last_cost, sizeof m->last_cost);   /* (kept for inspect(): its breakdown) */
         const size_t n = strlen(what);

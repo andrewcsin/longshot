@@ -212,18 +212,16 @@ function startPlaythrough(): void {
   for (const [item, count] of Object.entries(seed.grants ?? seed.startingItems)) {
     const dungeon = dungeonActor(item);   // (a key, a boss key, a map, a compass: the game's DungeonInfo flags)
     if (dungeon) {
-      grant(dungeon, { count, key: `start:${seed.digest.slice(0, 16)}:${slot}:${item}` });
-      n++;
+      if (grant(dungeon, { count, key: `start:${seed.digest.slice(0, 16)}:${slot}:${item}` }) === "queued") n++;
       continue;
     }
     for (let i = 0; i < count; i++) {
       const actor = tierActor(item, i);
       if (!actor) continue;
-      grant(actor, { key: `start:${seed.digest.slice(0, 16)}:${slot}:${item}:${i}` });
-      n++;
+      if (grant(actor, { key: `start:${seed.digest.slice(0, 16)}:${slot}:${item}:${i}` }) === "queued") n++;
     }
   }
-  if (n) log.info(`starting items: ${n} granted to slot ${slot}`);
+  if (n) log.info(`starting items: ${n} granted to slot ${slot}`);   // (a key given before is "known": not counted again)
   // the world's states the seed's settings open (world.setState: the game's own switches), once a playthrough
   if (!save.get("world") && has("world.setState")) {
     const on = worldStates(seed);

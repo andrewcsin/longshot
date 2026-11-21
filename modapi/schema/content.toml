@@ -197,7 +197,7 @@ doc = """A new actor (an enemy, a character, an object): a copy of an existing a
 with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
 textures (`skin`). Its behaviour is the actor it copies."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }

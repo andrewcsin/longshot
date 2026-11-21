@@ -5,7 +5,7 @@ mod give him items. It is what a tracker, a randomizer's client or a multiworld 
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
 [docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; in the game so far only through the feature tests ([game tests](../dev/game-tests.md)). [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's code; the feature tests ([game tests](../dev/game-tests.md)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## Two events: a check, and an item

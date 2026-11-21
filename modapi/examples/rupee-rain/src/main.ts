@@ -14,8 +14,8 @@ import log from "longshot/log";
 const SWITCH = "example.rupee-rain";
 const STEP = 5;          // rupees a drop
 const EVERY = 0.5;       // seconds between drops
-// player.set refuses a count above 999 until the game reads the wallet's size (player.state().maxRupees); then the
-// wallet's, which is never more
+// player.set refuses a count above 999 (the flag's bound); the wallet the player has may hold less, so the drop stops
+// at player.state().maxRupees too
 const MOST = 999;
 
 let wait = 0;            // seconds to the next drop

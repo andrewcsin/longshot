@@ -8,7 +8,7 @@ does), and Longshot makes the game's own kinds of files of it on your PC. The re
 [docs/dev/reference/content.md](../dev/reference/content.md). The example is
 [seven-rupee](../../modapi/examples/seven-rupee).
 
-> **Preview.** Built from reading the game's files; in the game so far only through the feature tests ([game tests](../dev/game-tests.md)). [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
+> **Preview.** Built from reading the game's files; the feature tests ([game tests](../dev/game-tests.md)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/content.md](../dev/reference/content.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## In short

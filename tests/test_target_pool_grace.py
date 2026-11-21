@@ -1,17 +1,20 @@
 """RX_VK_IMAGE_REUSE and RX_VK_TARGET_POOL_GRACE (gpu/vk/vk_texture.cpp pool_trim): an image put in the render target pool
-in the last few presents is not counted out by the pool's bound, so the dead targets a present lets go of are taken by the
-next presents' targets instead of being destroyed and made new.
-No game or GPU required.
+in the last few presents is not counted out by the pool's bound while the pool holds no more than twice it, so the dead
+targets a present lets go of are taken by the next presents' targets instead of being destroyed and made new. No game or
+GPU required.
 
 Runs the real pool (struct Pooled, pool_put, pool_destroy, pool_trim, image_reuse_on, pool_grace), cut from vk_texture.cpp
-with target_pool.h, against stand-ins for the driver:
+with target_pool.h, against stand-ins for the driver, each case in a process of its own with RX_VK_TARGET_POOL_GRACE,
+RX_VK_POOL_IDLE and RX_VK_IMAGE_REUSE taken out of its environment and set as the case says:
 
   - over the bound, images within their grace stay; past it, the oldest go until the pool is under the bound;
   - the idle limit (RX_VK_POOL_IDLE) still takes an image whatever its grace;
   - while VRAM is short (pool_pressure) there is no grace;
-  - RX_VK_TARGET_POOL_GRACE=0 and RX_VK_IMAGE_REUSE=0: the bound counts every image, as before.
-
-Then reads the source: the grace stays under RX_VK_POOL_IDLE's default (else the bound could give nothing back).
+  - RX_VK_TARGET_POOL_GRACE=0 (an image put in at this very present counted out too) and RX_VK_IMAGE_REUSE=0: the bound
+    counts every image, as before;
+  - a grace at or over the idle limit (RX_VK_TARGET_POOL_GRACE=8, or RX_VK_POOL_IDLE=2) is kept under it: the bound acts
+    on an image as old as the idle limit;
+  - over twice the bound the images in their grace go too, oldest first, and the most held over the bound is counted.
 
 python -I -B tests/test_target_pool_grace.py [--cxx g++]
 """
@@ -119,6 +122,34 @@ ON = r"""
     pool_pressure = 0;
 """
 
+GRACE0 = r"""
+    // RX_VK_TARGET_POOL_GRACE=0: no grace, even for what came in at this very present
+    frame_no = 10;
+    put(1, 60), put(2, 60), put(3, 60);
+    CHECK(pool_trim() == 2 && pool_n == 1);
+"""
+
+GRACE_AT_IDLE = r"""
+    // a grace not under the idle limit (8 = RX_VK_POOL_IDLE's 8, or the 4 default over RX_VK_POOL_IDLE=2): kept under it, so
+    // the bound counts out an image as old as the idle limit
+    const uint64_t idle = getenv("RX_VK_POOL_IDLE") ? 2 : target_pool::kIdlePresents;
+    frame_no = 10;
+    put(1, 60), put(2, 60), put(3, 60);
+    frame_no = 10 + idle - 1;
+    CHECK(pool_trim() == 0 && pool_n == 3);   // (in the grace, idle limit less one)
+    frame_no = 10 + idle;
+    CHECK(pool_trim() == 2 && pool_n == 1);   // (not idle yet, past the grace: the bound)
+"""
+
+CEILING = r"""
+    // over twice the bound (200): the images in their grace go too, the oldest first, to that
+    frame_no = 10;
+    put(1, 60), put(2, 60), put(3, 60), put(4, 60);
+    frame_no = 11;
+    CHECK(pool_trim() == 1 && pool_n == 3 && pool_bytes == 180);
+    CHECK(st_pool_over_peak == 80);   // (the most held over the bound after a trim, for the 600-present line)
+"""
+
 OFF = r"""
     reuse_on = false;
     frame_no = 10;
@@ -133,18 +164,29 @@ def need(ok, why):
         raise SystemExit("FAIL: " + why)
 
 
-def compiled(cxx, name, source):
+POOL_SWITCHES = ("RX_VK_TARGET_POOL_GRACE", "RX_VK_POOL_IDLE", "RX_VK_IMAGE_REUSE")
+
+
+def compiled(cxx, name, source, env=None):
+    """Compiles and runs one case; its process has the pool's switches taken out of the environment (whatever their case on
+    Windows), then `env` set. Returns what failed, or None"""
+    child = {k: v for k, v in os.environ.items() if k.upper() not in POOL_SWITCHES}
+    child.update(env or {})
     with tempfile.TemporaryDirectory(prefix="target-pool-grace-") as temp:
         src = Path(temp) / (name + ".cpp")
         exe = Path(temp) / (name + ".exe")   # (the name llvm-mingw writes on Windows; any name runs on Linux)
         src.write_text(source, encoding="utf-8")
         # (-Wno-unused-variable: the pool's counters the trim does not touch come with the cut, as pool_take_memory's)
-        subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                        "-Wno-missing-field-initializers", "-I", str(ROOT / "gpu" / "vk"), str(src), "-o", str(exe)], check=True)
-        r = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30)
-        print(r.stdout, end="")
+        built = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                "-Wno-unused-variable", "-Wno-missing-field-initializers", "-I", str(ROOT / "gpu" / "vk"), str(src),
+                                "-o", str(exe)], text=True, capture_output=True)
+        if built.returncode:
+            return "%s: does not compile: %s" % (name, built.stderr.strip()[-1500:])
+        r = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30, env=child)
+        print(name + ": " + r.stdout, end="")
         if r.returncode:
-            raise SystemExit(r.stderr or "FAIL: " + name)
+            return "%s %s: %s" % (name, env or "", (r.stderr or "exit %d" % r.returncode).strip())
+        return None
 
 
 def default_cxx():
@@ -219,15 +261,18 @@ def main():
                 + block(tex, "size_t pool_trim()"))
     base = (FIXTURE.replace("/* DEAD */", block(tex, "struct Dead {") + ";").replace("/* SWITCHES */", switches)
             .replace("/* POOL */", pool).replace("/* PUT_TRIM */", put_trim))
-    compiled(a.cxx, "pool_grace", base.replace("/* MAIN */", ON))
-    compiled(a.cxx, "pool_grace_off", base.replace("/* MAIN */", OFF))
-
-    grace = block(tex, "uint64_t pool_grace() {")
-    need('getenv("RX_VK_TARGET_POOL_GRACE")' in grace and "uint64_t{4}" in grace, "RX_VK_TARGET_POOL_GRACE no longer defaults to 4")
-    target_pool = (ROOT / "gpu" / "vk" / "target_pool.h").read_text(encoding="utf-8")
-    need("inline constexpr uint64_t kIdlePresents = 8;" in target_pool and
-         "inline constexpr uint64_t kIdlePresentsReuse = 64;" in target_pool,
-         "RX_VK_POOL_IDLE's defaults changed: the grace (4) must stay under them, or the bound gives nothing back")
+    fails = [f for f in (
+        compiled(a.cxx, "pool_grace", base.replace("/* MAIN */", ON)),
+        compiled(a.cxx, "pool_grace_0", base.replace("/* MAIN */", GRACE0), {"RX_VK_TARGET_POOL_GRACE": "0"}),
+        compiled(a.cxx, "pool_grace_at_idle", base.replace("/* MAIN */", GRACE_AT_IDLE), {"RX_VK_TARGET_POOL_GRACE": "8"}),
+        compiled(a.cxx, "pool_grace_idle_2", base.replace("/* MAIN */", GRACE_AT_IDLE), {"RX_VK_POOL_IDLE": "2"}),
+        compiled(a.cxx, "pool_grace_ceiling", base.replace("/* MAIN */", CEILING)),
+        compiled(a.cxx, "pool_grace_off", base.replace("/* MAIN */", OFF), {"RX_VK_TARGET_POOL_GRACE": "4"}),
+    ) if f]
+    for f in fails:
+        print("FAIL: " + f)
+    if fails:
+        raise SystemExit(1)
     print("PASS: RX_VK_IMAGE_REUSE, RX_VK_TARGET_POOL_GRACE")
 
 

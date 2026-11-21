@@ -196,7 +196,11 @@ void vkDestroyImage(VkDevice, VkImage i, const void*) { destroyed_images.push_ba
 @POOLED@;
 @DEAD@;
 uint8_t pool_pressure;
-uint64_t cap_bytes = 1ull << 30, st_pool_destroyed, st_pool_trim_cap, st_pool_trim_idle;
+uint64_t cap_bytes = 1ull << 30, st_pool_destroyed, st_pool_trim_cap, st_pool_trim_idle, st_pool_over_peak;
+// (RX_VK_IMAGE_REUSE's switches as pool_trim reads them, fixed here whatever the environment: off, no grace, the trim as
+// before them; tests/test_target_pool_grace.py runs the grace)
+bool image_reuse_on() { return false; }
+uint64_t pool_grace() { return 0; }
 uint64_t pool_cap() { return cap_bytes; }
 // (the reaper's thread destroys them later, vk_vma.cpp: counted here as destroyed when handed to it)
 void destroy_image_later(VkImage i, VmaAllocation, std::vector<VkImageView> views) {

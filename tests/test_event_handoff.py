@@ -12,8 +12,12 @@ With the hand-off on also:
   the signal times out: only the earlier sleeper may take it, and does once it is let go.
 - timeout: a timed sleeper handed the signal before its deadline and held past it returns the signal, and nothing is
   left behind.
-- lat (HOS_WAKE_LAT): two signals 30 ms apart hand the event to two held sleepers; each one's latency is from its own
-  signal, so one of them is 30 ms or more.
+- expired: a timed sleeper whose wait has ended at its deadline is held on its way back (its virtual core busy); a
+  signal after the deadline is not handed to it: the event is set (WaitAny poked) and a TryWait takes it; the sleeper
+  then times out.
+- lat (HOS_WAKE_LAT): two signals 30 ms apart hand the event to two held sleepers, released 20 ms after the second, on
+  a controlled clock: the two latencies must be exactly 50 and 20 ms (each from its own signal). Controls that must
+  fail it: every hand-off timed by the event's last signal, and every hand-off timed by the first.
 
 python -I -B tests/test_event_handoff.py [--cxx <C++ compiler>]
 """
@@ -47,7 +51,7 @@ struct Obj {
     uint64_t key{}; int signaled{}, autoclear{}, mwait{}; EventHandoff *ho{}; int64_t sig_ns{};
     std::mutex lk; std::condition_variable_any cv;
 };
-std::atomic<int> wakes{}, parked{}, passed{};
+std::atomic<int> wakes{}, parked{}, passed{}, gated{};
 constexpr unsigned INFINITE = UINT_MAX;
 #define HOS_CHAIN(...) ((void)0)
 int hos_chain_on = 0;
@@ -70,14 +74,18 @@ void WakeAllConditionVariable(std::condition_variable_any* cv) { ++wakes;
     if (model_cores) runnable |= 3;
     cv->notify_all();
 }
-void poke_multiwait(Obj*) {}
+std::atomic<int> pokes{};
+void poke_multiwait(Obj*) { ++pokes; }
 bool lat_on = false;
 std::mutex lat_mu;
 std::vector<int64_t> lats;
 int wake_lat_on() { return lat_on; }
 void wake_lat_note(int how, int64_t lat) { if (how == 2) { std::lock_guard<std::mutex> l(lat_mu); lats.push_back(lat); } }
 int spin_until_set(Obj*, volatile int*) { return 0; }
-int64_t hos_now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// (a controlled clock: the time the cases set, where they set it)
+std::atomic<bool> fake_clock{false};
+std::atomic<int64_t> fake_ns{0};
+int64_t hos_now_ns() { if (fake_clock) return fake_ns; return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void hos_cv_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms) {
     ++parked;
     if (model_cores) {
@@ -86,7 +94,7 @@ void hos_cv_sleep(std::condition_variable_any* cv, std::mutex* m, unsigned ms) {
         if (core == 0) cv->wait(*m, [] { return core0_available; });
     } else if (ms == INFINITE) cv->wait(*m);
     else cv->wait_for(*m,std::chrono::milliseconds(ms));
-    if (core == 2) cv->wait(*m, [] { return gate_open; });
+    if (core == 2) { ++gated; cv->wait(*m, [] { return gate_open; }); --gated; }
     --parked;
 }
 int wait_until(Obj* e,int64_t deadline,int park) {
@@ -184,20 +192,37 @@ static void case_timeout(Obj& e) {
     A.join();
     CHECK(a==1 && e.ho && e.ho->grants==0 && !event_peek(&e));
 }
+static void case_expired(Obj& e) {
+    e.autoclear=1; gate_open=false; fake_clock=true; fake_ns=1000000000;
+    std::atomic<int> a{-1};
+    std::thread A([&] { core=2; a=event_wait(&e,30000000,0); });   // (30 ms on the controlled clock)
+    while (gated!=1) std::this_thread::yield();                     // (its wait ended; held on its way back)
+    fake_ns+=60000000;                                              // (its deadline has passed)
+    const int p0=pokes;
+    event_signal(&e);                                               // (after the deadline)
+    const bool ready=event_wait(&e,0,1);                            // (a TryWait)
+    if (!ready) FAIL("a signal after a timed sleeper's deadline was handed to it while it had not yet returned: a TryWait could not take it");
+    if (pokes==p0) FAIL("a signal after a timed sleeper's deadline did not tell WaitAny");
+    open_gate(e);
+    A.join();
+    CHECK(a==0 && (!e.ho || e.ho->grants==0) && !event_peek(&e));
+}
 static void case_lat(Obj& e) {
-    e.autoclear=1; gate_open=false; lat_on=true;
+    e.autoclear=1; gate_open=false; lat_on=true; fake_clock=true; fake_ns=1000000000;
     std::vector<std::thread> workers;
     for (int i=0;i<2;++i) workers.emplace_back([&] { core=2; CHECK(event_wait(&e,0,0)); });
     while (parked!=2) std::this_thread::yield();
-    event_signal(&e);
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    event_signal(&e);
+    event_signal(&e);                 // (at 1.000 s)
+    fake_ns+=30000000;
+    event_signal(&e);                 // (at 1.030 s)
+    fake_ns+=20000000;                // (both let go at 1.050 s)
     open_gate(e);
     for(auto& w:workers) w.join();
     CHECK(lats.size()==2);
     const int64_t hi=std::max(lats[0],lats[1]), lo=std::min(lats[0],lats[1]);
     std::printf("lat: %lld and %lld us\n",(long long)(lo/1000),(long long)(hi/1000));
-    if (hi<25000000) FAIL("both sleepers' latencies are from the last signal (HOS_WAKE_LAT understates the first)");
+    if (hi!=50000000 || lo!=20000000)
+        FAIL("the two sleepers' latencies are not 50 and 20 ms, each from its own signal (HOS_WAKE_LAT took another signal's time)");
 }
 int main(int argc, char** argv) {
     if (argc!=3) FAIL("usage: <0|1> <case>");
@@ -208,13 +233,20 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(c,"busy")) case_busy(e);
     else if (!std::strcmp(c,"late")) case_late(e);
     else if (!std::strcmp(c,"timeout")) case_timeout(e);
+    else if (!std::strcmp(c,"expired")) case_expired(e);
     else if (!std::strcmp(c,"lat")) case_lat(e);
     else FAIL("no such case");
     std::printf("ok\n");
 }
 """
 
-RUNS = (("0", "basic"), ("0", "busy"), ("1", "basic"), ("1", "busy"), ("1", "late"), ("1", "timeout"), ("1", "lat"))
+RUNS = (("0", "basic"), ("0", "busy"), ("1", "basic"), ("1", "busy"), ("1", "late"), ("1", "timeout"), ("1", "expired"),
+        ("1", "lat"))
+# (source text, its replacement, what passing would mean, the case): each must fail its case
+CONTROLS = (("signaled_at = h->grant[g].ns;", "signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);",
+             "every hand-off timed by the event's last signal passes", "lat"),
+            ("h->grant[h->grants].ns = now;", "h->grant[h->grants].ns = h->grants ? h->grant[0].ns : now;",
+             "every hand-off timed by the first signal passes", "lat"))
 
 
 def main():
@@ -226,27 +258,44 @@ def main():
                           ("struct EventHandoff {", "static int event_peek(", "static void event_clear(", "static void event_signal(",
                            "static int event_wait("))
     failed = []
+    text = HARNESS + functions + CASES
     with tempfile.TemporaryDirectory() as tmp:
-        cpp = Path(tmp) / "handoff.cpp"
-        exe = cpp.with_suffix(".exe")
-        cpp.write_text(HARNESS + functions + CASES)
-        subprocess.run([args.cxx, "-std=c++17", "-O2", "-pthread", str(cpp), "-o", str(exe)], check=True)
-        for on, case in RUNS:
-            name = "HOS_EVENT_HANDOFF %s, %s" % ("on" if on == "1" else "off", case)
+        def build(name, cpp_text):
+            cpp = Path(tmp) / (name + ".cpp")
+            exe = cpp.with_suffix(".exe")
+            cpp.write_text(cpp_text)
+            subprocess.run([args.cxx, "-std=c++17", "-O2", "-pthread", str(cpp), "-o", str(exe)], check=True)
+            return exe
+
+        def run(exe, on, case):
             try:
                 r = subprocess.run([str(exe), on, case], capture_output=True, text=True, timeout=15)
-                out = (r.stdout + r.stderr).strip().replace("\n", " | ")
-                if r.returncode != 0 or not r.stdout.strip().endswith("ok"):
-                    failed.append("%s: %s" % (name, out))
+                return r.returncode == 0 and r.stdout.strip().endswith("ok"), (r.stdout + r.stderr).strip().replace("\n", " | ")
             except subprocess.TimeoutExpired:
-                out = "stalled (no exit in 15 s)"
+                return False, "stalled (no exit in 15 s)"
+
+        exe = build("handoff", text)
+        for on, case in RUNS:
+            name = "HOS_EVENT_HANDOFF %s, %s" % ("on" if on == "1" else "off", case)
+            ok, out = run(exe, on, case)
+            if not ok:
                 failed.append("%s: %s" % (name, out))
             print("%s: %s" % (name, out))
+        for i, (old, new, what, case) in enumerate(CONTROLS):
+            if text.count(old) != 1:
+                failed.append("control: '%s' is not in the cut source once" % old)
+                continue
+            ok, out = run(build("control%d" % i, text.replace(old, new)), "1", case)
+            if ok:
+                failed.append("control: " + what)
+            else:
+                print("control fails as it should (%s): %s" % (what.split(" passes")[0], out))
     if failed:
         raise SystemExit("FAIL:\n" + "\n".join(failed))
     print("PASS: main's event behaviour with the hand-off off and on, including the busy virtual core; with it on, "
-          "only a sleeper from before the signal takes it, a reservation made before a deadline is the outcome, and "
-          "each hand-off's latency is from its own signal")
+          "only a sleeper from before the signal takes it, a reservation made before a deadline is the outcome, a signal "
+          "after a deadline is set for a TryWait or WaitAny, and each hand-off's latency is from its own signal; the "
+          "controls fail")
 
 
 if __name__ == "__main__":

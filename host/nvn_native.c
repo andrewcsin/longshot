@@ -1858,7 +1858,8 @@ NV(nvnCommandBufferEndRecording) {
     }
     rec_buckets_make();
     /* (longshot, HOS_NVN_COPY_LOCK_ONCE) the control memory added before this recording lets its old recordings go in
-       this section (nvnCommandBufferAddControlMemory), before the new one goes in */
+       this section (nvnCommandBufferAddControlMemory), before the new one goes in. The waiting range (rel_*) is read
+       before the lock and after it alike: only this command buffer's recording thread writes it */
     const int waiting = r->rel_hi > r->rel_lo;
     AcquireSRWLockExclusive(&copy_lock);
     if (waiting) {

@@ -26,8 +26,6 @@
 #include "vk_framegen.h"
 #include "vk_internal.h"
 #include "vk_new.h"
-#include "presenter_queue.h"
-static_assert(mkwvk::kQueueGraphics == VK_QUEUE_GRAPHICS_BIT && mkwvk::kQueueCompute == VK_QUEUE_COMPUTE_BIT);
 #include "gpu_choice.h"
 #include "vk_menu.h"
 #include "vk_bug_report.h"
@@ -138,6 +136,7 @@ std::string device_name_text() { return std::string(dev.props.deviceName, strnle
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+std::atomic<int> native_zstd_default{0};
 std::atomic<int64_t> last_log_ms{0};   // (when logf last wrote: the preparation's status line comes after a silence)
 static void vlogf(LogLevel level, const char* fmt, std::va_list a) {
     static const char* const tags[] = {"[error] ", "[warn] ", "", "[debug] ", "[trace] "};
@@ -206,6 +205,8 @@ void new_refuse_test(int64_t presents) {   // (the replay's present, its count)
 }
 
 namespace {
+
+const char* mesh_note = "not offered by the driver";   // (the device line's: mesh_rule::device_note, set by create_device)
 
 bool has_extension(const std::vector<VkExtensionProperties>& all, const char* name) {
     for (const auto& e : all)
@@ -401,10 +402,11 @@ bool create_device() {
     // (longshot) RADV's native task/mesh path deadlocks the GPU: the gfx ring and RADV's gang compute ring
     // end up waiting on each other, and a mesh-only draw hangs with the compute queue empty (devcoredumps on an
     // RX 6800: no VM fault; waves stuck on gfx in the second). Task + mesh draws alone on the fallback still crash, so
-    // only full Compute is stable there, and the reports span Navi 2x (RX 6800, RX 6600 XT) and the RDNA3 APUs (Steam
-    // Deck OLED, Rog Xbox Ally X). With RADV, Automatic picks Compute; Native stays a choice (RX_VK_MESH_SHADERS=native).
-    // RDNA1 and older have no mesh shaders on RADV: for them a no-op. (By the driver, device_policy.h mesh_mode: AMDVLK,
-    // which does not show the deadlock, keeps native as its Automatic)
+    // only full Compute is stable there, and the reports span Navi 2x (RX 6800, RX 6600 XT) and the APUs (the Steam Deck
+    // OLED's Van Gogh, RDNA2; the ROG Xbox Ally X, RDNA3.5). With RADV, Automatic picks Compute; Native stays a choice
+    // (RX_VK_MESH_SHADERS=native). RDNA1 and older have no mesh shaders on RADV: for them a no-op. The log says the driver
+    // offers them all the same (mesh_rule::device_note). (By the driver, device_policy.h mesh_mode: AMDVLK, which does
+    // not show the deadlock, keeps native as its Automatic)
     // (the card's own, before the mode below: whether it has task and mesh shaders, for the Quality preset Auto (this PC), which
     // must not put a card that has them on Minimum because this run uses Compute)
     if (has_extension(exts, VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
@@ -415,6 +417,7 @@ bool create_device() {
     }
     int mesh_mode_used = mesh_mode;
     if (mesh_mode_used == 0 && fadd_driver.driverID == VK_DRIVER_ID_MESA_RADV) mesh_mode_used = 2;
+    const bool radv_compute = mesh_mode == 0 && mesh_mode_used == 2;
     if (mesh_mode_used == 2) dev.mesh_shader = false;
     else optional(VK_EXT_MESH_SHADER_EXTENSION_NAME, dev.mesh_shader);
     optional(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, dev.external_memory_host);
@@ -512,20 +515,6 @@ bool create_device() {
             if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
                 compute_family = i;
     }
-    // (longshot) The presenter thread's own queue (vk_replay.cpp; RX_VK_PRESENT_THREAD=0: none): a second queue of the replay's
-    // family (NVIDIA's has 16), else a queue of a compute-only family (RADV: one graphics queue), its family's next free one. A
-    // device without either presents on the game's thread, as before
-    const char* pt_env = getenv("RX_VK_PRESENT_THREAD");
-    // (hookshot) NVIDIA Optimus: enable dedicated presentation thread/queue by default on NVIDIA dGPUs (0x10DE)
-    // to decouple swapchain presentation over PCIe from the replay render loop.
-    const bool presenter_wanted = pt_env ? (atoi(pt_env) != 0) : (dev.props.vendorID == 0x10DE);
-    uint32_t presenter_family = UINT32_MAX, presenter_index = 0;
-    if (presenter_wanted) {   // (presenter_queue.h: never a queue another part of the renderer takes)
-        std::vector<QueueFamilyInfo> qf(n);
-        for (uint32_t i = 0; i < n; i++) qf[i] = {(uint32_t)families[i].queueFlags, families[i].queueCount};
-        if (!presenter_queue_pick(qf.data(), n, dev.queue_family, compute_family, presenter_family, presenter_index))
-            presenter_family = UINT32_MAX;
-    }
     static const float priorities[2] = {1.0f, 1.0f};
     std::vector<VkDeviceQueueCreateInfo> qs;
     auto queues = [&](uint32_t family, uint32_t count) {
@@ -537,10 +526,9 @@ bool create_device() {
     };
     queues(dev.queue_family, 1);
     if (compute_family != UINT32_MAX) queues(compute_family, 1);
-    if (presenter_family != UINT32_MAX) queues(presenter_family, presenter_index + 1);
     (void)q;
-    // (and the presenter's waits for its presents to be shown: VK_KHR_present_id + VK_KHR_present_wait, where the driver has them)
-    const bool want_present_wait = presenter_family != UINT32_MAX && has_extension(exts, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+    // (the presenter thread's waits for its presents to be shown: VK_KHR_present_id + VK_KHR_present_wait, where the driver has them)
+    const bool want_present_wait = has_extension(exts, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                                    has_extension(exts, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
     if (want_present_wait)
         for (const char* name : { VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME }) {
@@ -678,7 +666,9 @@ bool create_device() {
     {   // (longshot, after TotK Recomp's vk_caps.c) NVN's programs are written for 32 lanes: the translator is told 32, and the lane
         // shuffles of OoT's networks and the lane masks of its mesh programs depend on it. NVIDIA's GPUs have no other size; AMD's
         // default to 64 where they like, and the networks' output came out as coloured noise (Longshot issues 10 and 14)
+        VkPhysicalDeviceFloatControlsProperties fc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
         VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        drv.pNext = &fc;
         VkPhysicalDeviceSubgroupSizeControlProperties sc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
         sc.pNext = &drv;
         VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
@@ -691,6 +681,9 @@ bool create_device() {
         dev.max_workgroup_subgroups = sc.maxComputeWorkgroupSubgroups;
         dev.subgroup_size = sg.subgroupSize;
         dev.subgroup_min = sc.minSubgroupSize;
+        dev.subgroup_stages = sg.supportedStages;
+        fc.pNext = nullptr;
+        dev.float_controls = fc;
         dev.subgroup_max = sc.maxSubgroupSize > sg.subgroupSize ? sc.maxSubgroupSize : sg.subgroupSize;
         dev.driver_id = drv.driverID;
         // (RADV on GCN 1-4, GFX6-8: no 16-bit shader inputs and outputs there, which RADV has from GFX9 (packed 16-bit math) on.
@@ -698,6 +691,10 @@ bool create_device() {
         dev.radv_gcn = drv.driverID == VK_DRIVER_ID_MESA_RADV && !f11.storageInputOutput16;
         logf("vk: subgroups: default %u lanes, %u-%u, pinned to 32 on stages %#x; RADV on GCN 1-4: %s", sg.subgroupSize, sc.minSubgroupSize,
              sc.maxSubgroupSize, (unsigned)dev.sg32_stages, dev.radv_gcn ? "yes" : "no");
+        logf("vk: shader caps: subgroup stages %#x; denorm independence %d, fp32 denorm preserve %u flush %u, signed zero fp16 %u fp32 %u; "
+             "int64 buffer atomics %u", (unsigned)sg.supportedStages, (int)fc.denormBehaviorIndependence, fc.shaderDenormPreserveFloat32,
+             fc.shaderDenormFlushToZeroFloat32, fc.shaderSignedZeroInfNanPreserveFloat16, fc.shaderSignedZeroInfNanPreserveFloat32,
+             dev.vk12.shaderBufferInt64Atomics);
         if (drv.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && getenv("shader_spilling_rate"))
             logf("vk: Mesa's Intel compiler spills at rate %s (driconf shader_spilling_rate: 2 unless set)", getenv("shader_spilling_rate"));
     }
@@ -713,7 +710,9 @@ bool create_device() {
     // (longshot) RDNA1 and older GPUs: no mesh shaders, but task and mesh programs run as compute shaders
     // that write their vertices to buffers, drawn through an ordinary graphics pipeline. It needs buffer device addresses.
     dev.mesh_fallback = !dev.mesh_shader && f12.bufferDeviceAddress && !env_on("RX_VK_NO_MESH_FALLBACK");
-    if (dev.mesh_fallback) logf("vk: no mesh shaders: task and mesh programs run as compute shaders (issue 640 fallback)");
+    if (dev.mesh_fallback)
+        logf("vk: mesh shaders %s: task and mesh programs run as compute shaders (issue 640 fallback)",
+             dev.mesh_capable ? "offered by the driver but not used" : "not offered by the driver");
     bool task_mesh_fallback = false;
 #ifdef _WIN32
     // AMD's Windows driver can time out on Navi 21 to 23 on task + mesh draws and on mesh-only draws: mesh_mode.h
@@ -730,7 +729,10 @@ bool create_device() {
     logf("vk: mesh shaders: %s, from %s: %s", mesh_mode == 2 ? "Compute" : mesh_mode == 1 ? "Native" : "Automatic",
          mesh_choice.why, dev.mesh_shader ? (dev.mesh_only_fallback ? "mesh-only and task + mesh draws on the compute path"
                             : dev.task_mesh_fallback ? "native, task + mesh draws on the compute path" : "native")
-                         : dev.mesh_fallback ? "the compute path" : "none");
+                         : dev.mesh_fallback ? (radv_compute ? "the compute path (RADV's own can hang the GPU, issue 2245)"
+                                                            : "the compute path")
+                                             : "none");
+    mesh_note = mesh_rule::device_note(dev.mesh_capable, dev.mesh_shader, mesh_mode, radv_compute);
     if (robust) logf("vk: robust buffer access %s", robust_ok ? "on" : "not supported");
     f.features.robustBufferAccess = robust_ok ? VK_TRUE : VK_FALSE;   // (off by default: the game's accesses stay in their buffers)
     dev.features = f.features;
@@ -810,6 +812,7 @@ bool create_device() {
         // (longshot) the translation's vendor and driver workarounds (device_policy.h fetch_bounds, nan_bits, gather_offset),
         // each forced by its RX_VK_ switch
         device_policy_fixes_env(dev.policy, [](const char* name) -> const char* { return getenv(name); });
+        native_zstd_default.store(dev.policy.native_zstd_keep_core ? 2 : 1, std::memory_order_release);
         logf("vk: vendor fixes for %s (%s): out-of-bounds texel fetches 0 %d, NaN tests by bits %d, gather offset %d",
              dev.driver.driverName, dev.driver.driverInfo, (int)dev.policy.fetch_bounds, (int)dev.policy.nan_bits,
              (int)dev.policy.gather_offset);
@@ -839,16 +842,10 @@ bool create_device() {
     dev.present_queue = VK_NULL_HANDLE;
     dev.present_family = dev.queue_family;
     if (compute_family != UINT32_MAX) vkGetDeviceQueue(dev.device, compute_family, 0, &dev.present_queue), dev.present_family = compute_family;
-    dev.presenter_queue = VK_NULL_HANDLE;
-    if (presenter_family != UINT32_MAX) {
-        vkGetDeviceQueue(dev.device, presenter_family, presenter_index, &dev.presenter_queue), dev.presenter_family = presenter_family;
+    {
         const VkPhysicalDevicePresentIdFeaturesKHR* pid = reflex_present_id_features();
         dev.present_wait = want_present_wait && (pid ? pid->presentId : present_id.presentId) && present_wait.presentWait;
-        logf("vk: the presenter thread's queue: family %u, queue %u%s; waits for its presents to be shown: %s", presenter_family,
-             presenter_index, presenter_family == dev.queue_family ? " (the replay's family)" : " (a compute family)",
-             dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
-    } else if (presenter_wanted) {
-        logf("vk: no second queue for the presenter thread: presents on the game's thread");
+        logf("vk: the presenter thread waits for its presents to be shown: %s", dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
     }
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
@@ -951,6 +948,15 @@ void retire_swapchain() {
 
 bool invalidate_lost_surface(VkResult result) {
     if (result != VK_ERROR_SURFACE_LOST_KHR) return false;
+    // (longshot, review) the same rule as the close and create_swapchain, at this third choke:
+    // retire clears the vector the presenter thread reads after its waits. A present in the making
+    // keeps surface and chain: handled anyway — the next frame asks again (acquire answers lost
+    // again, present_out reports again), so a wedge costs frames, never a destroyed chain
+    if (!swapchain_made_ready()) {
+        static unsigned told = 0;
+        if (told++ < 8) logf("vk: the surface is lost but a present is in the making: surface and chain wait for it");
+        return true;
+    }
     retire_swapchain();
     if (dev.surface) vkDestroySurfaceKHR(dev.instance, dev.surface, nullptr);
     dev.surface = VK_NULL_HANDLE;
@@ -967,7 +973,12 @@ int system_hdr_on(std::string* display);
 }
 
 bool create_swapchain(uint32_t width, uint32_t height) {
-    present_thread_drain();   // (no present of the old swapchain still being made on the presenter thread)
+    // (longshot, review) the drain's answer is not decoration: the presenter thread holds this
+    // chain's image index across its fence and shown-waits and reads dev.swap_rendered[index]
+    // after, and this function's retire (oldSwapchain passes even on a failed create) destroys the
+    // chain and clears that vector. A present still in the making keeps its chain: answer not-made,
+    // and the resize path re-publishes its request for the next frame (vk_replay.cpp)
+    if (!swapchain_made_ready()) return false;
     if (!dev.surface) {
         window_size(&width, &height);
         if (!width || !height) return false;
@@ -1160,7 +1171,6 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         sharing[sharing_n++] = family;
     };
     if (dev.present_queue_supported) share(dev.present_family);
-    if (dev.presenter_supported) share(dev.presenter_family);   // (the presenter thread's queue)
     if (sharing_n > 1) {   // (presented from another family: no ownership moves)
         ci.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
         ci.queueFamilyIndexCount = sharing_n;
@@ -1746,12 +1756,6 @@ bool started_up() {
 }
 // (the window's surface made: the presents' own queue kept where its family can present to it, create_device)
 static void choose_present_queue() {
-    dev.presenter_supported = false;
-    if (dev.presenter_queue) {
-        VkBool32 ok = VK_FALSE;
-        dev.presenter_supported = vkGetPhysicalDeviceSurfaceSupportKHR(dev.physical, dev.presenter_family, dev.surface, &ok) == VK_SUCCESS && ok;
-        if (!dev.presenter_supported) logf("vk: the presenter thread's queue family %u cannot present to the window: presents on the game's thread", dev.presenter_family);
-    }
     dev.present_queue_supported = false;
     if (!dev.present_queue) return;
     VkBool32 ok = VK_FALSE;
@@ -1808,8 +1812,7 @@ void auto_profile() {
     hw.mesh_native = dev.mesh_capable;   // (the card's, not this run's mode: Linux AMD's Automatic is Compute)
     hw.mesh_as_compute = dev.mesh_capable && !dev.mesh_shader;
     hw.rtx = hw.vendor == ::auto_settings::NVIDIA && strstr(p.deviceName, "RTX");
-    // (RDNA 4: "AMD Radeon RX 9070 XT", RADV's "(RADV GFX1201)")
-    hw.rdna4 = hw.vendor == ::auto_settings::AMD && (strstr(p.deviceName, "RX 9") || strstr(p.deviceName, "GFX12"));
+    hw.rdna4 = is_rdna4(p.vendorID, p.deviceID, p.deviceName);
     // (the Steam Deck's APU, LCD and OLED, or Steam's flag on an integrated GPU: Steam sets SteamDeck=1 wherever it runs as on a
     // Deck, Gaming Mode sessions on desktops with a discrete card too, which are no handheld)
     const char* deck = getenv("SteamDeck");
@@ -1869,7 +1872,15 @@ int start(void* hwnd) {
     if (!open_window_surface(true)) return 0;
     RECT r{};
     GetClientRect((HWND)hwnd, &r);
-    if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
+    {
+        // (longshot) the same guard as the SDL path below: hos_win runs the renderer on its own
+        // thread, so the window's close (display.c, main thread) can be asked while the initial
+        // chain is being made. The close takes present_image_mu through its retire; take it here
+        // and check its flag — a window already closing gets no chain.
+        std::lock_guard pi(present_image_mu);
+        if (dev.closing.load(std::memory_order_acquire)) return 0;
+        if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
+    }
 #else
     const MkwVkWindow* w = (const MkwVkWindow*)hwnd;
     prep_window = w;
@@ -1884,9 +1895,18 @@ int start(void* hwnd) {
         logf("vk: SDL returned zero drawable size %dx%d", width, height);
         return 0;
     }
-    if (!create_swapchain((uint32_t)width, (uint32_t)height)) {
-        logf("vk: swapchain creation failed for drawable %dx%d", width, height);
-        return 0;
+    {
+        // (longshot) the close (mkwvk_close_asked) can be asked while the renderer is still coming
+        // up: SDL runs it on the window's thread. present_image's guard covers presents, but the
+        // initial chain is made here, outside any present — so take the same lock the close takes
+        // and check its flag, the same order present_image uses (present_image_mu, then present_mu
+        // inside). A window already closing gets no chain: the host ends the process next either way.
+        std::lock_guard pi(present_image_mu);
+        if (dev.closing.load(std::memory_order_acquire)) return 0;
+        if (!create_swapchain((uint32_t)width, (uint32_t)height)) {
+            logf("vk: swapchain creation failed for drawable %dx%d", width, height);
+            return 0;
+        }
     }
 #endif
     if (!started_up()) {
@@ -1951,6 +1971,50 @@ void mkwvk_close_asked(void) {
         if (WaitForSingleObject(prep_ended, 10000) != WAIT_OBJECT_0) logf("vk: the preparation did not stop within 10 s: closing anyway");
     }
     dlss_fg_close();   // (NVIDIA DLSS Frame Generation through NGX: its feature let go before the process exits, vk_dlss.cpp)
+    // (longshot) let go of the window's swapchain and everything it pins while the process is still here. The compositor
+    // (gamescope on the Deck, any Wayland/X server) reprograms the display right as the window goes away, and on the Deck an
+    // atomic commit there failed with ENOMEM after a long run had this process holding most of the system's memory: the
+    // commit's own allocation failed, the modeset failed, and the player saw the emulator's last frames as garbage over the
+    // Game Mode UI until the display was rebuilt by a mode switch. Freeing the swapchain's images (the VRAM they hold) and
+    // idling the device before we exit is that headroom. Deliberate, not a crash path: dev.closing above tells every
+    // presenter not to make a chain again; the lost-surface path stays for when the compositor itself dies. The presenter
+    // thread is drained first and present_image_mu is held through the retire (the same lock order present_image itself
+    // uses: present_image_mu, then present_mu), so no present is mid-acquire on an image being destroyed.
+    dev.closing.store(true, std::memory_order_release);
+    // (longshot) a present can hold this mutex for as long as its fences run (the lost-window
+    // acquire waits UINT64_MAX under it): the close must not hang behind one and stop the window
+    // from closing at all. Take the mutex with a few seconds of patience; no mutex, or a presenter
+    // thread that does not land its hand-offed present, leaves the chain to the process exit —
+    // which is exactly what happened before this block existed — rather than destroy under a
+    // present that is still running (present_commit's swapchain check guards the stale one, not
+    // one mid-flight).
+    const auto give_up_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // (one patience budget for both locks)
+    std::unique_lock pi(present_image_mu, std::try_to_lock);   // (vk_replay.cpp: every present, direct and frame generated, is under this)
+    for (int waited = 0; !pi.owns_lock() && waited < 5000; waited += 50) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::unique_lock attempt(present_image_mu, std::try_to_lock);
+        if (attempt.owns_lock()) pi = std::move(attempt);
+    }
+    if (!pi.owns_lock() || !present_thread_drain()) {
+        logf("vk: the window is closing with a present still running: the swapchain goes with the process, as it always did");
+        return;
+    }
+    // (longshot) and the queue's lock on the same patience: queue_flush holds dev.present_mu across
+    // vkQueueSubmit2 (vk_replay.cpp), so a submit the driver stalled leaves the image mutex free and the
+    // presenter idle: both checks above pass and an unbounded wait here would hold the window thread
+    // open instead of letting the window close. No lock: the chain goes with the process, as the two
+    // checks above already do (the DLSS close waits for this same mutex the same way).
+    std::unique_lock qk(dev.present_mu, std::defer_lock);
+    while (!qk.try_lock() && std::chrono::steady_clock::now() < give_up_at) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!qk.owns_lock()) {
+        logf("vk: the window is closing with the queue busy: the swapchain goes with the process, as it always did");
+        return;
+    }
+    const bool had = dev.swapchain != VK_NULL_HANDLE;   // (a window that never presented: nothing was ever made)
+    retire_swapchain();   // (device_wait_idle_locked, the rendered semaphores, the chain: vk_main.cpp above)
+    if (had) logf("vk: the window is closing: the swapchain is let go with its images (what the compositor needs back for its final frames)");
 }
 
 static MkwVkHost host_storage;
@@ -1997,7 +2061,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
     }
     logf("vk: %s, Vulkan %u.%u, driver %#x; mesh shaders %s, host memory import %s, pipeline libraries %s",
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
-         dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",
+         dev.props.driverVersion, mesh_note, dev.external_memory_host ? "yes" : "no",
          dev.graphics_pipeline_library ? "yes" : "no");
     logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: nx2/pipeline_share.py)
     // (what this PC is, what it gets for it, and which of those a switch set: device_policy.h)

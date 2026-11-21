@@ -327,6 +327,19 @@ void reflex_presented() {
     r.presenting = 0;
 }
 
+void reflex_present_handed_off() {
+    Reflex& r = rx();
+    std::lock_guard lk(r.mu);
+    r.presenting = 0;   // (its end is the presenter thread's: reflex_present_end)
+}
+
+void reflex_present_end(uint64_t id) {
+    Reflex& r = rx();
+    std::lock_guard lk(r.mu);
+    if (!on() || !id) return;
+    mark(VK_LATENCY_MARKER_PRESENT_END_NV, id);
+}
+
 void reflex_sleep() {
     Reflex& r = rx();
     uint64_t generation, value;
@@ -346,6 +359,7 @@ void reflex_sleep() {
     w.semaphoreCount = 1, w.pSemaphores = &r.wake, w.pValues = &value;
     {
         const gpu_wait_stats::Exclude pacing;   // (the driver schedules simulation; not completion of GPU resource work)
+        const rec::Settled settled;   // (RX_VK_RECORDER_PARTS: the driver signals it, no part of the replay's)
         vkWaitSemaphores(dev.device, &w, 100000000ull);   // (100 ms at most: a driver that never wakes it does not stop the game)
     }
     std::lock_guard lk(r.mu);

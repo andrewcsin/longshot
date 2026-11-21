@@ -119,6 +119,7 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ITEMS_GRANT:
     case LSAPI_FEATURE_ITEMS_PENDING: return (items & GAME_ITEMS_GIVE) != 0;
     case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
+    case LSAPI_FEATURE_ITEMS_REMOVE: return (items & GAME_ITEMS_GIVE) != 0;   /* (the give's action, a negative count) */
     /* data rules (host/modapi/rules.c over host/game/rules.h): the damage path their sites are at */
     case LSAPI_FEATURE_RULES:
     case LSAPI_FEATURE_RULES_REMOVE: return game_rules_features() != 0;

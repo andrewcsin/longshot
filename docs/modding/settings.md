@@ -120,6 +120,13 @@ declare module "longshot" {
 so `settings.get("threshold")` is a `number`, `settings.set("style", 2)` and `settings.get("nope")` do not compile, and
 `useSetting("enabled")` gives a `boolean`. A mod with no settings takes any string and any value.
 
+### In the content module
+
+The content module (`"content"` in mod.json, [Content](content.md)) may `get` the mod's settings too, read only: `set`
+and `changed` there are `ContextError`. A content module runs once at the start, and its declarations are kept by the
+mod's files and the values of its settings marked `restart`: a change of one of those runs it again at the next start.
+Mark every setting the content module reads `restart`, so the Mods tab tells the player when a change takes effect.
+
 ## Scopes
 
 A setting's value is kept with the mod's [storage](storage.md#the-three-scopes), in a store of its own beside the mod's

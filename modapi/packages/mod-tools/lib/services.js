@@ -206,6 +206,19 @@ export const services = {
   "game.after": (game, seconds, cb) => game._timer(seconds, cb, { game: true, what: "longshot/game after()" }),
 
   "items.grant": (game, item, options = {}) => game._grantItem(item, options),
+  // (taken at the call, as host/modapi/items.c: in play only (the fake game's state), never below none; a song at most one)
+  "items.remove": (game, item, options = {}) => {
+    item = game._contentName(item);
+    itemName(item);
+    const count = options.count ?? 1;
+    if (!Number.isInteger(count) || count < 1 || count > 999)
+      throw new ApiError("ArgumentError", `longshot/items remove(): a remove's count is 1 to 999, not ${count}`);
+    if (game._state.mode !== "play")
+      return false;
+    game._held.set(item, Math.max(0, (game._held.get(item) ?? 0) - count));
+    (game.removals ??= []).push({ item, count });
+    return true;
+  },
   "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
   "items.held": (game, item) => {
     item = game._contentName(item);

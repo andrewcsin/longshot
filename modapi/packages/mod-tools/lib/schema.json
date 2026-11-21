@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "60ab399683b7433881419f51f6183573135416cc458e34dc3e776521d994d2b9",
+ "schemaSha256": "6047a6e40eb0145a1e5fb7c86fb1348f3a1d1cfe0a9dca87079e88f8f6d9a306",
  "version": "0.1",
  "modules": [
   {
@@ -962,6 +962,10 @@
   },
   {
    "name": "items.pending",
+   "kind": "function"
+  },
+  {
+   "name": "items.remove",
    "kind": "function"
   },
   {
@@ -4962,6 +4966,19 @@
    ]
   },
   {
+   "name": "RemoveOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "count",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "PlacementsOptions",
    "options": true,
    "fields": [
@@ -7003,6 +7020,60 @@
      "handle": null,
      "method": null,
      "dispose": false
+    },
+    {
+     "name": "remove",
+     "path": "items.remove",
+     "permission": "items.grant",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.remove",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RemoveOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RemoveOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -7046,7 +7117,8 @@
      "path": "settings.get",
      "permission": "none",
      "contexts": [
-      "mod"
+      "mod",
+      "content"
      ],
      "feature": "settings.get",
      "params": [

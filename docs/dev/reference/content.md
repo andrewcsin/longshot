@@ -79,8 +79,12 @@ own), and `actors.list({ type })` too.
 
 The content module runs in context `content` (`modapi/schema/api.toml`): its own QuickJS runtime
 (`modrt_create_content`), made once while the game starts (`hos_mods_init`, before the game's first file is opened) and
-destroyed when its module returns. It imports only `longshot`, `longshot/log`, `longshot/content` and the mod's own files
-(`host/modapi/runtime.c` `content_module`). A mod's entry imports `longshot/content` too, for its `read`
+destroyed when its module returns. It imports only `longshot`, `longshot/log`, `longshot/content`, `longshot/settings` and
+the mod's own files (`host/modapi/runtime.c` `content_module`); of the settings only `get` has the context `content`
+(`modapi/generate.py` allows that one function and no other of a game namespace), and it reads the values the store
+has at the start (`host/modapi/settings.c` `modrt_setting_value`). The plan's key (`content.c` `plan_key`) holds the
+values of the settings marked `restart`, so a change of one runs the module again at the next start; the others are
+not in the key (a change of one is seen only when the module runs again for another reason). A mod's entry imports `longshot/content` too, for its `read`
 ([below](#reading-the-merged-data)); the declarations' context is `content`, so they are `ContextError` there. A mod with `"content"` needs
 `"runtime": "js"`, the permission `content.add` (medium: "Can add new items, characters and places to your game"), and
 `"multiplayer"` other than `"local"` (what it adds is part of the world). A mod with a content module and no `entry`

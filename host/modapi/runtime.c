@@ -315,7 +315,8 @@ static int worker_module(const char *name) {
 }
 /* What the content module may (spec 6.2): no game, no frames, the version and errors, the log and longshot/content */
 static int content_module(const char *name) {
-    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/content");
+    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/content")
+        || !strcmp(name, "longshot/settings");   /* (its get only: the schema's contexts refuse the rest) */
 }
 
 static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
@@ -335,7 +336,7 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
         }
         if (m->api.where == LSAPI_CONTEXT_CONTENT && !content_module(name)) {
             JS_ThrowReferenceError(cx, "import \"%s\" in the content module: it runs before the game, with no game API; it "
-                                   "imports \"longshot\", \"longshot/log\", \"longshot/content\" and its mod's own files "
+                                   "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\" and its mod's own files "
                                    "(spec 6.2)", name);
             return NULL;
         }

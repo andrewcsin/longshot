@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
 import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 
-export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content"]);
+export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content", "longshot/settings"]);
 const ID_MAX = 24;
 const NAME_MAX = 64;
 const DECLS_MAX = 1024;
@@ -631,7 +631,7 @@ export class FakeContentStage {
       if (specifier === "longshot" || specifier.startsWith("longshot/")) {
         if (!CONTENT_MODULES.has(specifier))
           throw new Error(`import "${specifier}" in the content module: it runs before the game, with no game API; it `
-            + "imports \"longshot\", \"longshot/log\", \"longshot/content\" and its mod's own files (spec 6.2)");
+            + "imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\" and its mod's own files (spec 6.2)");
         const obj = realm.modules[specifier];
         const names = Object.keys(obj);
         return new vm.SyntheticModule([...names, "default"], function init() {
@@ -687,6 +687,8 @@ export class FakeContentStage {
                 throw err;
               throw new ApiError("ArgumentError", `${what}: ${err.message}`);
             }
+          } else if (a === "settings.get") {   // (the mod's settings as the game has them: read only, the schema's contexts)
+            value = services[a](this.owner, ...args);
           } else {   // (has() and log: the game's own fakes, the lines in the mod's log under "content")
             value = services[a]({ hasFeature: (n) => this.owner.hasFeature(n),
               _log: (level, parts) => this.owner._log(level, parts, "content") }, ...args);

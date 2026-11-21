@@ -316,6 +316,32 @@ lsapi_status lsapi_impl_items_held(lsapi_ctx *ctx, lsapi_str item, bool *present
     return LSAPI_OK;
 }
 
+lsapi_status lsapi_impl_items_remove(lsapi_ctx *ctx, lsapi_str item, const lsapi_remove_options *options, bool *out) {
+    char name[GAME_ITEM_NAME];
+    *out = false;
+    item = mod_item(ctx, item);
+    if (!game_item_name_ok(item.ptr, item.len)) {
+        modrt_message(ctx, "\"%.*s\" is not an item's name (the game's actor names: letters, digits and _, as Item_Bomb)",
+                      (int)(item.len > 64 ? 64 : item.len), item.ptr);
+        return LSAPI_E_UNKNOWN_NAME;
+    }
+    const int64_t count = options && options->has_count ? options->count : 1;
+    if (count < 1 || count > 999) {
+        modrt_message(ctx, "a remove's count is 1 to 999, not %lld", (long long)count);
+        return LSAPI_E_ARGUMENT;
+    }
+    memcpy(name, item.ptr, item.len), name[item.len] = 0;
+    if (!game_items_ready()) return LSAPI_OK;   /* (out of play, in an event, loading: nothing taken, false) */
+    const int r = game_items_take(name, (int)count);
+    if (r < 0) {
+        modrt_message(ctx, "the game takes no \"%s\" (no pouch content of that name, or this build cannot)", name);
+        return LSAPI_E_UNKNOWN_NAME;
+    }
+    *out = r == 1;
+    if (*out) hos_log_at(MODRT_LOG_INFO, "items: %s took %lld %s", ctx->mod->id, (long long)count, name);
+    return LSAPI_OK;
+}
+
 /* ---- the frame: the service's events, then one grant given ---- */
 
 static void on_checked(void *user, const GameItemCheck *e) {

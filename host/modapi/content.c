@@ -193,9 +193,20 @@ static void walk(const char *root, const char *rel, int depth, Names *out) {
     FindClose(h);
 }
 
-static uint64_t plan_key(const char *root) {
+int modrt_setting_value(const char *mod, const char *setting, char **json);   /* settings.c */
+
+/* the plan's key: the mod's script files and mod.json, and the values of its settings marked restart (the content
+   module may read them: a change of one runs it again at the next start) */
+static uint64_t plan_key(const char *id, const char *root, const ModManifest *man) {
     uint64_t h = mix_str(0xcbf29ce484222325ull, "longshot content plan 1");
     h = mix_str(mix_str(h, LSAPI_VERSION), "content " "1");
+    for (int i = 0; man && i < man->nsettings; i++) {
+        if (!man->settings[i].restart) continue;
+        char *v = NULL;
+        h = mix_str(h, man->settings[i].id);
+        h = modrt_setting_value(id, man->settings[i].id, &v) > 0 && v ? mix_str(h, v) : mix_str(h, "(none)");
+        free(v);
+    }
     Names names = {NULL, 0};
     walk(root, "", 0, &names);
     if (names.n) qsort(names.v, (size_t)names.n, sizeof *names.v, name_cmp);
@@ -303,7 +314,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
     char base[1100], plan_path[1200], dir[1200], tmp[1300], why[320];
     const size_t cl = strlen(cache_dir);
     snprintf(base, sizeof base, "%.*s/content", (int)(cl && (cache_dir[cl - 1] == '/' || cache_dir[cl - 1] == '\\') ? cl - 1 : cl), cache_dir);
-    const uint64_t pk = plan_key(root);
+    const uint64_t pk = plan_key(id, root, man);
     snprintf(plan_path, sizeof plan_path, "%s/plans/%016llx.json", base, (unsigned long long)pk);
     /* the declarations: the plan made before of the same files, else the content module run now */
     ModContent *c = NULL;

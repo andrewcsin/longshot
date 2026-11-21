@@ -679,6 +679,8 @@ export declare class FakeGame {
   readonly gfx: FakeGfx;
   /** The save slot the playthrough is in (what storage.save.slot() answers a script), or null on the title screen. */
   readonly saveSlot: number | null;
+  /** What items.remove took, in order (the fake game's record). */
+  readonly removals?: readonly { readonly item: string; readonly count: number }[];
   /** The mod's grants (items.grant) as the game's queue keeps them. */
   readonly grants: readonly GrantRecord[];
   /** An actor in the game's tree (a key of the test's): spawned at the next frame's poll, changed fields after. */

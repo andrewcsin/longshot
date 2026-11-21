@@ -51,8 +51,13 @@ it does the entry ([How TypeScript runs](scripting.md#how-typescript-runs)). It 
 file, and never again in that session:
 
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),
-  `longshot/log`, `longshot/content` and the mod's own files. The entry imports `longshot/content` too, for
-  [`read`](#reading-the-games-data), but declares nothing: a declaration there is `ContextError`.
+  `longshot/log`, `longshot/content`, `longshot/settings` (its `get` only: the mod's own values, read only) and the
+  mod's own files. The entry imports `longshot/content` too, for [`read`](#reading-the-games-data), but declares
+  nothing: a declaration there is `ContextError`.
+- What it declares is kept by the mod's files and the values of its settings marked `restart`: change one of those
+  (in the Mods tab, the launcher, or the mod's own `settings.set`) and the content module runs again at the next start,
+  with the new values. A setting without `restart` is read as it is at the start, and a later change of it is not seen
+  until the files or a restart setting change. A setting of scope `save` reads its default there (no save is loaded).
 - It needs the permission **`content.add`** (the player is asked: "Can add new items, characters and places to your
   game"). Without the grant it does not run, and nothing is added.
 - A mod with content cannot be `"multiplayer": "local"`: what it adds is part of the world everyone plays in.

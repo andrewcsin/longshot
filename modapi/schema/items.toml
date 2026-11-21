@@ -48,6 +48,24 @@ returns = { type = "int?", doc = "How many; nothing when the game cannot say now
 throws = ["UnknownNameError"]
 unknown_name = { list = "items", param = "item" }
 
+[[function]]
+name = "remove"
+since = "0.1"
+permission = "items.grant"
+contexts = ["mod"]
+doc = """Takes items from Link, at the call: a pouch content through the game's own action (the one that adds, with a \
+negative count: `OneShotAddOrRemovePouchContent`, which takes what Link has, down to none), a song by clearing his \
+knowing it (its saved flag, through the game's own setter, so the save's copy follows). Only in play, out of a \
+cutscene and a load (as a grant is given): elsewhere nothing is taken and it answers false. Nothing is queued or \
+kept: a remove is not given back by a load, and the game's own events (`granted`) do not report it."""
+params = [
+  { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
+  { name = "options", type = "RemoveOptions", optional = true, doc = "How many; left out, one." },
+]
+returns = { type = "bool", doc = "True when the game took it (or Link had none to take); false when the game could not now." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "items", param = "item" }
+
 [[event]]
 name = "checked"
 since = "0.1"

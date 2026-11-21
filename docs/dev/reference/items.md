@@ -164,6 +164,9 @@ for events from worker-thread sites. They are off (one byte load) until somethin
   service watches (its add site on) such a give answers GAME_ITEMS_FULL, and the API keeps the grant queued and tries it
   again 300 frames later.
 - `game_items_held(name)` is the pouch's count (the Debug tab's) or a song's flag.
+- `game_items_take(name, count)` (`items.remove`) is the same action with a negative count (the Debug tab's remove), which
+  takes what Link has, down to none, and makes no add (nothing is reported); a song's flag goes back to 0 through the
+  same setter as a give, marked so that the poll does not read the flag back to 0 as a load.
 
 ## The API's side (`host/modapi/items.c`)
 
@@ -175,6 +178,9 @@ for events from worker-thread sites. They are off (one byte load) until somethin
 which reads as a load, and the first game run of the feature suite (2026-11-20) saw a bomb bag given 428 times so. A grant with a key is kept
 `saved` for ever, so the key stays known. One grant is given a frame, only to a running mod that holds `items.grant`,
 only while `game_items_ready()` (in play, no event, nothing loading).
+
+`items.remove` takes at the call, out of the queue: only while `game_items_ready()` (else it answers false and takes
+nothing), and nothing about it is kept, so a load gives back what the save had.
 
 What this does not get right:
 
@@ -212,6 +218,10 @@ in Kokiri Forest and the Deku Tree, with the log open:
    was loaded before the mod's start keeps its item until the map is loaded again. If nothing is swapped, read whether
    `[actor + 0x3d8]` is set when the drop is read (the log says how many drops were rewarded, as the count grows), and whether chests use
    `Drop__DropActor` at all.
+
+8. **Remove** (a mod calling `items.remove("Item_Bomb", { count: 3 })` and `items.remove("Item_Melody_SariaSong")` in
+   play): the pouch's bombs go down by three (to none when he had fewer), the pause menu's song is gone, the log has no
+   "a save was loaded" for the song, and a save then a load keeps it gone.
 
 ## Not covered, and next
 

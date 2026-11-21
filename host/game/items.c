@@ -217,6 +217,8 @@ static signed char song_was[SONGS];   /* -1 not known yet */
 /* a song a mod gave through the game's own setter (game_items_give): its grant's tag, reported by the poll when the flag
    is seen set (the setter applies at the game's next update), 0 none */
 static uint32_t song_tag[SONGS];
+/* a song a mod took away (game_items_take): its flag going back to 0 is the mod's doing, not a load */
+static unsigned char song_taken[SONGS];
 static uint32_t loads_seen, saves_seen;
 
 void game_items_watch(int on) {
@@ -225,6 +227,7 @@ void game_items_watch(int on) {
         loads_seen = __atomic_load_n(&loads, __ATOMIC_ACQUIRE), saves_seen = __atomic_load_n(&saves, __ATOMIC_ACQUIRE);
         memset(song_was, -1, sizeof song_was);
         memset(song_tag, 0, sizeof song_tag);
+        memset(song_taken, 0, sizeof song_taken);
         __atomic_store_n(&watching, 1, __ATOMIC_RELEASE);
         hos_site_set("items.pouchAdd", game_items_site_add);
         hos_site_set("items.pouchAdded", game_items_site_added);
@@ -298,7 +301,10 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
     for (int i = 0; i < SONGS; i++) {
         int v;
         song_now[i] = game_flag_bool(mgr, song_flag(i), &v) ? v : -1;
-        if (song_now[i] == 0 && song_was[i] == 1) reloaded = 1;   /* (a song is never forgotten but by a load) */
+        if (song_now[i] == 0 && song_was[i] == 1) {
+            if (song_taken[i]) song_taken[i] = 0;   /* (a mod took it: game_items_take) */
+            else reloaded = 1;                      /* (a song is never forgotten but by a load) */
+        }
     }
     for (int i = 0; i < SONGS; i++) {
         if (!reloaded && song_now[i] == 1 && song_was[i] == 0) {
@@ -412,4 +418,23 @@ int game_items_give(const char *name, int count, uint32_t tag) {
     if (status < 0) return 0;
     if (status != 2) return -1;
     return added || !__atomic_load_n(&watching, __ATOMIC_RELAXED) ? 1 : GAME_ITEMS_FULL;
+}
+
+int game_items_take(const char *name, int count) {
+    if (!name || !game_item_name_ok(name, strlen(name)) || count < 1 || count > 999) return -1;
+    const int song = song_of(name);
+    if (song >= 0) {
+        const uint64_t mgr = game_flags_mgr();
+        int v;
+        if (!game_flag_bool(mgr, song_flag(song), &v)) return 0;
+        if (!v) return 1;   /* (he does not know it: nothing to take) */
+        /* the game's own Bool setter, as a grant's (the save's copy follows); the poll sees the flag go to 0 as this, not a load */
+        song_taken[song] = 1;
+        if (!game_flag_set_bool_queued(mgr, song_flag(song), 0)) return song_taken[song] = 0, 0;
+        return 1;
+    }
+    if (!(game_items_features() & GAME_ITEMS_GIVE)) return -1;
+    const int status = game_items_pouch_change(own_ctx(), name, -count);   /* (the action takes what he has, down to none) */
+    if (status < 0) return 0;
+    return status == 2 ? 1 : -1;
 }

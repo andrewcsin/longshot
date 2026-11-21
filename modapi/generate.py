@@ -516,7 +516,11 @@ def load():
             fail(where, "contexts must name some of %s" % ", ".join(sorted(ctxs)))
         if ns == "content" and f["contexts"] != ["content"]:   # (the content stage's own: no game, no frames)
             fail(where, "content's functions run in the content context only (spec 6.2)")
-        if ns not in (ROOT_NS, "log", "content") and f["contexts"] != ["mod"]:   # (an interface's too: its bindings are game data)
+        # (an interface's too: its bindings are game data. settings.get alone also in the content module: the mod's own
+        #  values, read only, which its plan is kept by)
+        if ns == "settings" and f["name"] == "get" and f["contexts"] == ["mod", "content"]:
+            pass
+        elif ns not in (ROOT_NS, "log", "content") and f["contexts"] != ["mod"]:
             fail(where, "only longshot and log are callable from a worker or the content module (spec 7.4, 6.2)")
         params, pseen = [], set()
         for j, p in enumerate(f.get("params", [])):

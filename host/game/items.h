@@ -92,6 +92,11 @@ int game_items_ready(void);
 #define GAME_ITEMS_FULL 2
 int game_items_give(const char *name, int count, uint32_t tag);
 
+/* Takes count of the item from Link (the acquire phase, the main thread, game_items_ready): a pouch content through the same
+   action with a negative count, a song by clearing its IsGet flag (marked, so the poll does not read it as a load). 1 done
+   (or nothing to take), 0 not now, -1 refused (no such item, or this build cannot) */
+int game_items_take(const char *name, int count);
+
 /* How many of the item Link holds now: a pouch content's count, 1 or 0 for a song; -1 when not known (no save loaded,
    this build cannot, or not a guest thread). The acquire phase or a guest thread (it calls the game) */
 int game_items_held(const char *name);

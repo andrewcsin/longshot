@@ -1501,6 +1501,15 @@ params = [{ name = "position", type = "Vec3", doc = "The point, in metres." }]
 returns = { type = "bool", doc = "True when it plays; false once it has ended." }
 
 [[record]]
+name = "RemoveOptions"
+since = "0.1"
+options = true
+doc = """The options of `items.remove`. Never null: leave a field out instead."""
+fields = [
+  { name = "count", type = "int", doc = "How many, 1 to 999; left out, 1 (a song: any count takes it)." },
+]
+
+[[record]]
 name = "PlacementsOptions"
 since = "0.1"
 options = true

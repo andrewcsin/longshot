@@ -51,7 +51,7 @@ void romfs_patch(const char *file, const char *host, uint64_t size, uint64_t mti
 void romfs_content_pack(const char *spec_host, const char *dir, int layer);
 
 /* (longshot) The makers of a content pack's assets (host/mod_assets.h), set by the content stage (host/modapi/content.c) when
-   a mod has a content module: a new actor's skin (its copied model with the skin's textures). NULL (the default, and with
+   a mod has a content module: a new actor's skin (its copied model with the skin's textures) and the check of a model a mod brings. NULL (the default, and with
    no content module): a pack spec's skin lines are said and not made. Kept as hooks so the merged-file step links without
    the encoders (the mods' checks build it alone) */
 struct ModContentSkin;
@@ -59,6 +59,9 @@ typedef struct {
     int (*skin)(const uint8_t *model, size_t model_n, const char *project, const char *fmdb, const struct ModContentSkin *s,
                 int count, uint8_t *(*read)(const char *rel, size_t *n, void *ctx), void *rctx,
                 int (*put)(const char *rel, const uint8_t *data, size_t n, void *ctx), void *pctx, char *why, size_t why_cap);
+    /* a new actor's model of the mod's (its file, decompressed), checked against the actor's new pack */
+    int (*model_check)(const uint8_t *bfres, size_t n, const char *fmdb, int (*has_texture)(const char *name, void *ctx), void *ctx,
+                       const uint8_t *pack, size_t pack_n, char *missing, size_t missing_cap, char *why, size_t why_cap);
 } RomfsAssets;
 void romfs_merge_assets(const RomfsAssets *makers);
 

@@ -1002,6 +1002,41 @@ static int content_skin(NewPack *np, const char *spec, size_t sn, const char *na
     return ok;
 }
 
+/* a pack spec's model of the mod's ("model <project> <fmdb>"): 1 with its path, Model/<project>.<fmdb>.bfres.zs */
+static int model_of(const char *spec, size_t sn, char *rel, size_t cap) {
+    for (const char *l = spec; l && l < spec + sn; l = memchr(l, '\n', (size_t)(spec + sn - l)), l = l ? l + 1 : NULL) {
+        if (strncmp(l, "model ", 6)) continue;
+        const char *e = memchr(l, '\n', (size_t)(spec + sn - l)), *sp = memchr(l + 6, ' ', (size_t)((e ? e : spec + sn) - l - 6));
+        if (!sp) return 0;
+        return snprintf(rel, cap, "Model/%.*s.%.*s.bfres.zs", (int)(sp - l - 6), l + 6, (int)((e ? e : spec + sn) - sp - 1), sp + 1) < (int)cap;
+    }
+    return 0;
+}
+static int texture_served(const char *name, void *ctx) {
+    (void)ctx;
+    char rel[MAX_PATH], host[MAX_PATH];
+    snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name);
+    return served_host(rel, host, sizeof host);
+}
+/* a new actor's model of the mod's, checked against the new pack (host/mod_assets.h mod_assets_model_check): 1 when it
+   can be used (note: "model <what is missing>" for the log, or empty), 0 with why. No check (the makers not set): 1 */
+static int content_model_check(const char *rel, const char *host, const uint8_t *pack, size_t pack_n, char *note, size_t note_cap,
+                               char *why, size_t why_cap) {
+    if (!assets.model_check) return 1;
+    if (!host[0]) return snprintf(why, why_cap, "its model %s is not a file of the mod's", rel), 0;
+    size_t n = 0;
+    uint8_t *b = hos_zs_read(host, &n, PART_MAX);
+    char missing[400] = "", cwhy[300] = "", fmdb[MAX_PATH];
+    const char *dot = strrchr(rel, '/') ? strchr(strrchr(rel, '/'), '.') : NULL;
+    snprintf(fmdb, sizeof fmdb, "%s", dot ? dot + 1 : "");
+    if (strlen(fmdb) > 9) fmdb[strlen(fmdb) - 9] = 0;   /* (".bfres.zs" left out) */
+    const int ok = b && assets.model_check(b, n, fmdb, texture_served, NULL, pack, pack_n, missing, sizeof missing, cwhy, sizeof cwhy);
+    free(b);
+    if (!ok) return snprintf(why, why_cap, "its model %s: %s", rel, b ? cwhy : "cannot be decompressed"), 0;
+    if (missing[0]) snprintf(note, note_cap, "model lacks bones its components name (they find none): %s", missing);
+    return 1;
+}
+
 #define CONTENT_PACK_RECORD "longshot content pack 1"
 /* one new pack made (or found made) and served: 1, 0 when its copied actor's pack is not served yet (another new pack's,
    made later) or it failed (said) */
@@ -1074,16 +1109,25 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
         k = actor_pack_host(donors[d], host, sizeof host) && modcache_hash_path(host, &dh, &dsz) ? modcache_mix64(k, dh)
                                                                                                  : modcache_mix64(k, 0);
     }
+    char model_rel[MAX_PATH] = "", model_host[MAX_PATH] = "", note[MODCACHE_NOTE] = "";
+    if (model_of(spec, sn, model_rel, sizeof model_rel)) {   /* (a model of the mod's: its bytes are the pack's too, for its check) */
+        uint64_t mh = 0, ms = 0;
+        k = served_host(model_rel, model_host, sizeof model_host) && modcache_hash_path(model_host, &mh, &ms) ? modcache_mix64(k, mh)
+                                                                                                        : modcache_mix64(k, 0);
+    }
     const char *leaf = strrchr(rel, '/') + 1;
-    int ok = modcache_made(k, leaf, path, sizeof path, NULL, 0);
+    int ok = modcache_made(k, leaf, path, sizeof path, note, sizeof note);
     if (ok) {
         pc->cached++;
+        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s's model %s", name_of(np->layer), name, note + 6);
     } else {
         size_t bn = 0, out_n = 0;
         uint8_t *base = hos_zs_read(base_host, &bn, PART_MAX), *out = NULL;
         if (!base) snprintf(why, sizeof why, "%s cannot be decompressed", from_rel);
         else ok = mod_content_pack(base, bn, spec, sn, pack_part, np->dir, &out, &out_n, why, sizeof why);
-        if (ok && !(ok = modcache_put(k, leaf, out, out_n, NULL, path, sizeof path))) snprintf(why, sizeof why, "it cannot be written");
+        if (ok && model_rel[0]) ok = content_model_check(model_rel, model_host, out, out_n, note, sizeof note, why, sizeof why);
+        if (!strncmp(note, "model ", 6)) hos_log("mods: %s: content: %s's model %s", name_of(np->layer), name, note + 6);
+        if (ok && !(ok = modcache_put(k, leaf, out, out_n, note[0] ? note : NULL, path, sizeof path))) snprintf(why, sizeof why, "it cannot be written");
         if (!ok) hos_log("mods: %s: content: %s (a copy of %s) is not added: %s", name_of(np->layer), name, from, why);
         pc->made += ok;
         free(base), free(out);

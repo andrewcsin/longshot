@@ -31,6 +31,10 @@ const ID = /^[A-Za-z][A-Za-z0-9]*$/;
 const TEXTURE_NAME = /^(?![0-9]+$)[A-Za-z0-9_.-]{1,127}$/;   // (not digits alone: an object's keys keep their order)
 /** a skin's texture's encoding: its "format", "auto" when it has none */
 const skinFormat = (v) => (isObject(v) && v.format !== undefined ? v.format : "auto");
+/** a model's texture's file: a string, or { file, format, srgb }'s */
+const modelTextureFile = (t) => (typeof t === "string" ? t : isObject(t) ? t.file : undefined);
+/** the texture a model's texture file is: its file name without .bntx.zs or .png */
+const textureNameOf = (f) => f.split("/").at(-1).replace(/\.bntx\.zs$|\.png$/, "");
 /** a skin's texture's image: its value, or its "file" */
 const skinFile = (v) => (typeof v === "string" ? v : v.file);
 
@@ -388,13 +392,26 @@ export class ContentPlan {
       throw new Error("a model's \"file\" is its .bfres.zs file in the mod's folder (\"models/x.bfres.zs\")");
     if (d.textures !== undefined && (!Array.isArray(d.textures) || d.textures.length > 64))
       throw new Error("a model's \"textures\" is a list of at most 64 files");
+    const seen = [];
     for (const t of d.textures ?? []) {
-      if (!fileOk(t) || !t.endsWith(".bntx.zs"))
-        throw new Error("a model's textures are .bntx.zs files in the mod's folder");
-      const leaf = t.split("/").at(-1);
+      const f = modelTextureFile(t);
+      const png = typeof f === "string" && f.endsWith(".png");
+      if (isObject(t))
+        only(t, ["file", "format", "srgb"], "a model's texture");
+      if (!fileOk(f) || !(png || (typeof t === "string" && f.endsWith(".bntx.zs"))))
+        throw new Error("a model's textures are .bntx.zs files in the mod's folder, or .png images (\"x.png\" or { file, format, srgb })");
+      const leaf = f.split("/").at(-1);
       if (!leaf.startsWith(this.word + "_"))
-        throw new Error(`a model's texture file is named ${this.word}_<name>.bntx.zs, so it is no game texture and no other `
+        throw new Error(`a model's texture file is named ${this.word}_<name>${png ? ".png" : ".bntx.zs"}, so it is no game texture and no other `
           + `mod's ("${leaf.slice(0, 60)}")`);
+      if (isObject(t) && t.format !== undefined && !["bc7", "rgba8"].includes(t.format))
+        throw new Error(`a model's texture ${leaf.slice(0, 60)}: "format" is "bc7" or "rgba8"`);
+      if (isObject(t) && t.srgb !== undefined && typeof t.srgb !== "boolean")
+        throw new Error(`a model's texture ${leaf.slice(0, 60)}: "srgb" is true (colour) or false (data: normals, masks)`);
+      const name = textureNameOf(f);
+      if (seen.includes(name))
+        throw new Error(`a model names the texture ${name.slice(0, 60)} twice`);
+      seen.push(name);
     }
     const name = `${this.word}_${d.id}`;
     const skinned = this.decls.find((e) => ["item", "actor"].includes(e.kind) && e.def.skin !== undefined && e.id === d.id);
@@ -730,8 +747,11 @@ export class ContentPlan {
     for (const d of this.decls)
       if (d.kind === "model") {
         out[`romfs/Model/${d.name}.${d.name}.bfres.zs`] = { from: d.def.file };
-        for (const t of d.def.textures ?? [])
-          out[`romfs/Tex/${t.split("/").at(-1)}`] = { from: t };
+        for (const t of d.def.textures ?? []) {
+          const f = modelTextureFile(t);
+          out[`romfs/Tex/${textureNameOf(f)}.bntx.zs`] = { from: f.endsWith(".png")
+            ? `bntx:${(isObject(t) && t.format) || "bc7"}-${isObject(t) && t.srgb === false ? "unorm" : "srgb"}:${f}` : f };
+        }
       }
     out["plan.json"] = this.plan();
     return out;

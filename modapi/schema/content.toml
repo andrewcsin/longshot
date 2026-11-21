@@ -111,9 +111,13 @@ export type ContentModel = {
   readonly id: string;
   /** The model file in the mod's folder: `models/lantern.bfres.zs`. */
   readonly file: string;
-  /** Texture files in the mod's folder (`models/Lantern_Alb.bntx.zs`), served as Tex/<their file name>. */
-  readonly textures?: readonly string[];
+  /** Its textures, files in the mod's folder named `<word>_<name>` (at most 64): `.bntx.zs` files, served as
+   *  Tex/<their file name>, or `.png` images, made BNTX files on the player's PC (docs/modding/assets.md#models). */
+  readonly textures?: readonly (string | ContentModelTexture)[];
 };
+/** A model's PNG texture and how it is made: `"bc7"` (when left out) or `"rgba8"` (not compressed), sRGB colour
+ *  (`srgb`, when left out) or data (`srgb: false`: normal maps, masks). At most 4096 a side. */
+export type ContentModelTexture = { readonly file: string; readonly format?: "bc7" | "rgba8"; readonly srgb?: boolean };
 export type ContentPlace = {
   readonly id: string;
   /** The map: `KokiriForest` (Banc/<map>/). */
@@ -198,8 +202,10 @@ name = "model"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
-doc = """A model of the mod's own: its `.bfres.zs` file (and the `.bntx.zs` textures its materials name), served under a \
-name made of its id, for an item or actor's `model`."""
+doc = """A model of the mod's own: its `.bfres.zs` file (and the `.bntx.zs` or `.png` textures its materials name), served \
+under a name made of its id, for an item or actor's `model`. It is checked before an actor uses it: a BFRES 10 of one model \
+named as its file, every texture its materials name the mod's or the game's; the bones the actor's components name that \
+its skeleton lacks are said in the log."""
 params = [
   { name = "def", type = "value", doc = "The model: `{ id, file, textures? }` (docs/modding/content.md#models)" },
 ]

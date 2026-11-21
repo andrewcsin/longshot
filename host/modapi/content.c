@@ -20,11 +20,13 @@
 #endif
 #include "modrt.h"
 #include "modrt_internal.h"
+#include "bntx_write.h"
 #include "mod_assets.h"
 #include "mod_content.h"
 #include "mod_ainb_add.h"
 #include "mod_manifest.h"
 #include "modcache.h"
+#include "png_decode.h"
 #include "restbl.h"
 #include "romfs_merge.h"
 
@@ -387,10 +389,62 @@ static void ainb_schema(const char *romfs) {
 }
 
 /* ---- the outputs written ---- */
+int hos_zs_write(const char *path, const uint8_t *data, size_t n);   /* zs.c */
+/* a model's PNG texture made a BNTX (from: "bntx:<bc7|rgba8>-<srgb|unorm>:<file>", host/mod_content.c): its name the
+   output's file name without .bntx.zs, written as a zstd frame at path. 1, or 0 with why */
+static int make_bntx(const char *root, const char *rel, const char *from, const char *path, char *why, size_t cap) {
+    const char *fmt = from + 5, *file = strchr(fmt, ':');
+    if (!file) return snprintf(why, cap, "not a texture's recipe"), 0;
+    file++;
+    const int bc7 = !strncmp(fmt, "bc7-", 4), srgb = !strncmp(fmt + (bc7 ? 4 : 6), "srgb", 4);
+    char name[300];
+    const char *l = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
+    snprintf(name, sizeof name, "%.*s", (int)(strlen(l) > 8 ? strlen(l) - 8 : 0), l);
+    size_t pn = 0, bn = 0;
+    char rwhy[160];
+    char *png = modrt_read_file(root, file, ASSET_MAX, &pn, rwhy, sizeof rwhy);
+    if (!png) return snprintf(why, cap, "%s cannot be read: %s", file, rwhy), 0;
+    uint32_t pw = 0, ph = 0;
+    uint8_t *rgba = png_decode_rgba((const uint8_t *)png, pn, MOD_ASSETS_SIDE, &pw, &ph, rwhy, sizeof rwhy), *bntx = NULL;
+    free(png);
+    if (!rgba) return snprintf(why, cap, "%s: %s", file, rwhy), 0;
+    static const uint8_t comp[4] = {2, 3, 4, 5};
+    const uint32_t format = bc7 ? (srgb ? BNTX_BC7_SRGB : BNTX_BC7_UNORM) : (srgb ? BNTX_RGBA8_SRGB : BNTX_RGBA8_UNORM);
+    int ok = bntx_from_rgba(name, format, comp, rgba, pw, ph, &bntx, &bn, rwhy, sizeof rwhy);
+    free(rgba);
+    if (!ok) snprintf(why, cap, "%s: %s", file, rwhy);
+    else if (!(ok = make_dirs(path) && hos_zs_write(path, bntx, bn))) snprintf(why, cap, "%s cannot be written", path);
+    free(bntx);
+    return ok;
+}
+
 typedef struct { const char *dir, *root; int failed, files; uint64_t *key; int keying; } Write;
 static int put_out(const char *rel, const uint8_t *data, size_t n, const char *from, void *ctx) {
     Write *w = (Write *)ctx;
     char path[1100], why[160];
+    if (from && !strncmp(from, "bntx:", 5)) {   /* (a model's PNG texture: keyed by the recipe and the image, made a BNTX) */
+        const char *file = strchr(from + 5, ':');
+        if (w->keying) {
+            *w->key = mix_str(mix_str(*w->key, rel), from);
+            snprintf(path, sizeof path, "%s/%s", w->root, file ? file + 1 : "");
+            WIN32_FIND_DATAA a;
+            HANDLE h = FindFirstFileA(path, &a);
+            if (h != INVALID_HANDLE_VALUE) {
+                *w->key = mix(mix(mix(*w->key, &a.nFileSizeLow, 4), &a.nFileSizeHigh, 4), &a.ftLastWriteTime, sizeof a.ftLastWriteTime);
+                FindClose(h);
+            }
+            return 1;
+        }
+        char mwhy[400];
+        snprintf(path, sizeof path, "%s/%s", w->dir, rel);
+        if (!make_bntx(w->root, rel, from, path, mwhy, sizeof mwhy)) {
+            hos_log_at(MODRT_LOG_WARN, "mods: content: a model's texture is not made: %s", mwhy);
+            w->failed = 1;
+            return 1;   /* (the rest is still made: the model then names a texture that is not there) */
+        }
+        w->files++;
+        return 1;
+    }
     if (w->keying) {   /* (the key pass: the mod's files by their size and last write, the made ones by their bytes) */
         *w->key = mix_str(*w->key, rel);
         if (data) *w->key = mix(*w->key, data, n);
@@ -432,7 +486,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
     uint32_t grants = 0;
     if (!modrt_content_ready(id, root, sizeof root, &man, &grants, again) || !cache_dir || !*cache_dir) return 0;
     const int64_t t0 = hos_now_ns();
-    static const RomfsAssets makers = {mod_assets_skin};   /* (the merged-file step's makers of a skin: host/mod_assets.h) */
+    static const RomfsAssets makers = {mod_assets_skin, mod_assets_model_check};   /* (the merged-file step's: host/mod_assets.h) */
     romfs_merge_assets(&makers);
     char base[1100], plan_path[1200], dir[1200], tmp[1300], why[320];
     const size_t cl = strlen(cache_dir);

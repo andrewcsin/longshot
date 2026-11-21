@@ -398,6 +398,24 @@ static int tail(const char *s, const char *t) {
 }
 static const char *leaf(const char *p) { return strrchr(p, '/') ? strrchr(p, '/') + 1 : p; }
 
+/* a model's texture: its file (a string, or { file, format, srgb }) */
+static const char *model_texture_file(const ModJson *t) {
+    return t->type == MOD_JSON_STRING ? t->str : t->type == MOD_JSON_OBJECT ? str_field(t, "file") : NULL;
+}
+/* the texture a model's texture file is: its file name without .bntx.zs or .png */
+static void texture_name_of(const char *f, char *out, size_t cap) {
+    const char *l = leaf(f);
+    const size_t n = strlen(l), cut = tail(l, ".bntx.zs") ? 8 : tail(l, ".png") ? 4 : 0;
+    snprintf(out, cap, "%.*s", (int)(n - cut), l);
+}
+/* how a model's PNG texture is made (the output's "from": "bntx:<format>:<file>", host/modapi/content.c): bc7 or rgba8,
+   sRGB (colour, the default) or unorm */
+static void model_png_from(const ModJson *t, char *out, size_t cap) {
+    const char *f = t->type == MOD_JSON_OBJECT ? str_field(t, "format") : NULL;
+    const ModJson *srgb = t->type == MOD_JSON_OBJECT ? mod_json_get(t, "srgb") : NULL;
+    snprintf(out, cap, "bntx:%s-%s:%s", f ? f : "bc7", srgb && srgb->type == MOD_JSON_FALSE ? "unorm" : "srgb", model_texture_file(t));
+}
+
 static int model_ok(ModContent *c, const ModJson *d, char *name, char *why, size_t cap) {
     static const char *const known[] = {"id", "file", "textures", NULL};
     if (!only(d, known, "a model", why, cap)) return 0;
@@ -407,11 +425,26 @@ static int model_ok(ModContent *c, const ModJson *d, char *name, char *why, size
     const ModJson *tex = mod_json_get(d, "textures");
     if (tex && (tex->type != MOD_JSON_ARRAY || tex->count > 64)) return say(why, cap, "a model's \"textures\" is a list of at most 64 files");
     for (const ModJson *t = tex ? tex->child : NULL; t; t = t->next) {
-        if (t->type != MOD_JSON_STRING || !file_ok(t->str) || !tail(t->str, ".bntx.zs"))
-            return say(why, cap, "a model's textures are .bntx.zs files in the mod's folder");
-        if (strncmp(leaf(t->str), c->word, 9) || leaf(t->str)[9] != '_')
-            return say(why, cap, "a model's texture file is named %s_<name>.bntx.zs, so it is no game texture and no other "
-                       "mod's (\"%.60s\")", c->word, leaf(t->str));
+        static const char *const known_png[] = {"file", "format", "srgb", NULL};
+        const char *f = model_texture_file(t);
+        const int png = f && tail(f, ".png");
+        if (t->type == MOD_JSON_OBJECT && !only(t, known_png, "a model's texture", why, cap)) return 0;
+        if (!f || !file_ok(f) || !(png || (t->type == MOD_JSON_STRING && tail(f, ".bntx.zs"))))
+            return say(why, cap, "a model's textures are .bntx.zs files in the mod's folder, or .png images (\"x.png\" or { file, "
+                       "format, srgb })");
+        if (strncmp(leaf(f), c->word, 9) || leaf(f)[9] != '_')
+            return say(why, cap, "a model's texture file is named %s_<name>%s, so it is no game texture and no other "
+                       "mod's (\"%.60s\")", c->word, png ? ".png" : ".bntx.zs", leaf(f));
+        const ModJson *fmt = t->type == MOD_JSON_OBJECT ? mod_json_get(t, "format") : NULL, *srgb = t->type == MOD_JSON_OBJECT ? mod_json_get(t, "srgb") : NULL;
+        if (fmt && (fmt->type != MOD_JSON_STRING || (strcmp(fmt->str, "bc7") && strcmp(fmt->str, "rgba8"))))
+            return say(why, cap, "a model's texture %.60s: \"format\" is \"bc7\" or \"rgba8\"", leaf(f));
+        if (srgb && srgb->type != MOD_JSON_TRUE && srgb->type != MOD_JSON_FALSE)
+            return say(why, cap, "a model's texture %.60s: \"srgb\" is true (colour) or false (data: normals, masks)", leaf(f));
+        char a[300], b[300];
+        texture_name_of(f, a, sizeof a);
+        for (const ModJson *u = tex->child; u != t; u = u->next)
+            if (model_texture_file(u) && (texture_name_of(model_texture_file(u), b, sizeof b), !strcmp(a, b)))
+                return say(why, cap, "a model names the texture %.60s twice", a);
     }
     snprintf(name, MOD_CONTENT_NAME, "%s_%s", c->word, str_field(d, "id"));
     for (int i = 0; i < c->n; i++)
@@ -1265,9 +1298,13 @@ static int assets(const ModContent *c, Out *o) {
         snprintf(rel, sizeof rel, "romfs/Model/%s.%s.bfres.zs", e->name, e->name);
         if (!o->put(rel, NULL, 0, str_field(e->json, "file"), o->ctx)) return o->stopped = 1, 0;
         const ModJson *tex = mod_json_get(e->json, "textures");
-        for (const ModJson *t = tex ? tex->child : NULL; t; t = t->next) {
-            snprintf(rel, sizeof rel, "romfs/Tex/%s", leaf(t->str));
-            if (!o->put(rel, NULL, 0, t->str, o->ctx)) return o->stopped = 1, 0;
+        for (const ModJson *t = tex ? tex->child : NULL; t; t = t->next) {   /* (a PNG made a BNTX: "bntx:<format>:<file>") */
+            char name[300], from[400];
+            texture_name_of(model_texture_file(t), name, sizeof name);
+            snprintf(rel, sizeof rel, "romfs/Tex/%.250s.bntx.zs", name);
+            if (tail(model_texture_file(t), ".png")) model_png_from(t, from, sizeof from);
+            else snprintf(from, sizeof from, "%s", model_texture_file(t));
+            if (!o->put(rel, NULL, 0, from, o->ctx)) return o->stopped = 1, 0;
         }
     }
     return 1;

@@ -1,5 +1,6 @@
 // Custom Enemy's content module: run once while the game starts (docs/modding/content.md). A new enemy, the Brave Octorok:
-// a copy of the game's Octorok with three times its life, a drop of its own, a behaviour tree of its own, and the mod's
+// a copy of the game's Octorok with three times its life, a drop of its own, a behaviour tree of its own (with two new
+// nodes: a hop before what its first command runs), and the mod's
 // scripted component "custom-enemy.Flee" (src/flee.ts) on every one. Nothing of the game is in this file: the actor it
 // copies is named, and its pack, on the player's PC, is what the new one is made of.
 
@@ -11,7 +12,19 @@ import log from "longshot/log";
 // the copy behaves as the Octorok's own tree. Put yours in it ({ op: "param", node: 3, name: ..., value: ... }), read
 // from your own copy of the tree (docs/modding/behaviour.md#trees); the fake game's test shows the form.
 const TWEAKS: { op: "param"; node: number | string; name: string; value: number }[] = [];
-const brave = tree({ id: "BraveAction", from: "AI/Enemy_Octorok.action.root.ainb", patch: TWEAKS });
+// Two new nodes (docs/modding/behaviour.md#new-nodes): a sequence that its first command now starts at, which runs a hop
+// (one of the game's OneShot nodes, an upward push of its rigid body) and then what the command ran before ({ command: 0
+// }, the node it started at in the Octorok's tree). The game makes them only if its own trees use that class, which the
+// content stage checks against the player's game when it makes the pack; a game run is what shows the hop.
+const brave = tree({
+  id: "BraveAction",
+  from: "AI/Enemy_Octorok.action.root.ainb",
+  add: [
+    { id: "Start", kind: "sequence", children: ["Hop", { command: 0 }] },
+    { id: "Hop", class: "OneShotPhysicsRigidBodySetVelocityMps", inputs: { LinearVelocity: [0, 3, 0] } },
+  ],
+  patch: [{ op: "root", command: 0, to: "Start" }, ...TWEAKS],
+});
 
 const octorok = actor({
   id: "Brave",

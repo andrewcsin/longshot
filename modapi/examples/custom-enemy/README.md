@@ -8,8 +8,10 @@ life, drop, behaviour tree and a behaviour written in TypeScript.
   - its life three times the Octorok's (`components.Life`, a path through the file the life component names, and a
     relative value, `{ $mul: 3 }`);
   - its drop: three blue rupees in place of a green one (`components.Drop`, three files down);
-  - its behaviour tree, a copy of the Octorok's (`tree()`), in its main slot (`components.BSA`). The copy has no change
-    here: a tree's nodes and parameters are the game's data, which this repository does not hold; put yours in `TWEAKS`;
+  - its behaviour tree, a copy of the Octorok's (`tree()`), in its main slot (`components.BSA`), with two new nodes
+    (`add`): a sequence its first command now starts at, of a hop (one of the game's OneShot classes, an upward push)
+    and then what the command ran before. The tree's own nodes and parameters are the game's data, which this
+    repository does not hold; put your changes of them in `TWEAKS`;
   - its name, "Brave Octorok" (`text()`);
   - the mod's scripted component `custom-enemy.Flee` on every one (`scripts`).
 - [src/flee.ts](src/flee.ts) is that component: below half its life, an enemy runs from Link for three seconds
@@ -18,9 +20,9 @@ life, drop, behaviour tree and a behaviour written in TypeScript.
   for one 3 s after Link enters a map, 8 m from him ([spawning](../../../docs/modding/actors.md#spawning): `spawn({ type:
   ":Brave", ... })`, the mod's own actor by its id, under `actors.spawn`); the game takes it with its map.
 
-`longshot-mod types --game <your dump>` writes `longshot-components.d.ts` from your own game, and the `components`
-above are then checked by TypeScript and the fake game: it is made of your game files, so it stays out of git and out
-of the package.
+`longshot-mod types --game <your dump>` writes `longshot-components.d.ts` and `longshot-ainb-schema.txt` from your own
+game, and the `components` above are then checked by TypeScript and the fake game, and the tree's new nodes by the fake
+game as the game checks them: they are made of your game files, so they stay out of git and out of the package.
 
 `longshot-mod test` runs [test/custom-enemy.test.ts](test/custom-enemy.test.ts) in the fake game: the content stage's
 files, then the component's dispatch. What a game run must confirm is in

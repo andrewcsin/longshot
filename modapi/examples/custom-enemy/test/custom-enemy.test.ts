@@ -32,9 +32,14 @@ export default {
       [{ op: "set", path: "LifeParameters/MaxLife", value: { $mul: 3 } }]);
     assert.deepEqual(patch(game, `packs/${BRAVE}/BSA.json`).ops,
       [{ op: "set", path: "ActionSlotMainAin", value: `Work/AI/Root/${TREE}.ain` }]);
-    const tree = content(game).outputs[`trees/${TREE}.json`] as unknown as { from: string; patch: unknown[] };
+    const tree = content(game).outputs[`trees/${TREE}.json`] as unknown as { from: string; add: unknown[]; patch: unknown[] };
     assert.equal(tree.from, "AI/Enemy_Octorok.action.root.ainb");
-    assert.deepEqual(tree.patch, []);
+    assert.deepEqual(tree.add, [
+      { id: "Start", kind: "sequence", children: ["Hop", { command: 0 }] },
+      { id: "Hop", class: "OneShotPhysicsRigidBodySetVelocityMps", inputs: { LinearVelocity: [0, 3, 0] } }]);
+    assert.deepEqual(tree.patch, [{ op: "root", command: 0, to: "Start" }]);
+    // (with longshot-mod types --game's tree schema beside mod.json, the fake game checks the new nodes as the game does)
+    assert.deepEqual(content(game).problems.filter((p) => p.startsWith("tree ")), []);
     assert.deepEqual(patch(game, "patches/texts-USen-0.json").texts, [{ op: "set", label: `${BRAVE}_Name`, text: "Brave Octorok" }]);
   },
 

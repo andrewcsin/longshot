@@ -17,16 +17,19 @@ All of it runs with HOS_VCORE_FAST off (unset) and on (=1). Then: a take and a r
 vc_lock when on and one each when off; a release, a better thread's kick and a yield hand a core to the right waiter
 either way (the other thread's turn comes while the waiter sleeps: a hook in the sleep), and the waiter's long-wait cause
 names the thread that let the core go, through both release paths; vc_lock is never taken twice, a wait for a core
-sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its own; the 5 s
-line counts every take, a destroyed thread's last ones too. With it on, two interleavings a take without vc_lock has
-(a hook in the clock, between its steps): a second thread takes the core it chose before its compare-and-swap (that one
-loses and takes the other core), and a waiter queues between its two looks at the queue (it is given the core at once);
-and a destroyed thread's record waits for vc_lock once.
+sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its own, as vc_lock
+has (no other static on its line: in the host build short_pollers and vc_fast_takes, written in play, were); the 5 s
+line counts every take, a destroyed thread's last ones too, and those without vc_lock apart (with it on, all of them;
+off, none). With it on, two interleavings a take without vc_lock has (a hook in the clock, between its steps): a second
+thread takes the core it chose before its compare-and-swap (that one loses and takes the other core), and a waiter
+queues between its two looks at the queue (it is given the core at once); and a destroyed thread's record waits for
+vc_lock once.
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -237,6 +240,9 @@ int main(int argc, char **argv) {
     vc_lock_at = &vc_lock;
     check(sizeof vc_owner[0] == 64 && (uintptr_t)&vc_owner[0] % 64 == 0,
           "each core's slot has a cache line of its own (a take on one core does not take the others' line)");
+    check(sizeof vc_lock == 64 && alignof(decltype(vc_lock)) == 64 && (uintptr_t)&vc_lock % 64 == 0 &&
+              (uintptr_t)&vc_fast_takes / 64 != (uintptr_t)&vc_lock / 64,
+          "vc_lock has a cache line of its own (no static written in play, as vc_fast_takes, shares it)");
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
         if (!bad) puts("ok");
@@ -418,9 +424,10 @@ int main(int argc, char **argv) {
         cur = &t; hos_vcore_away();
     }
 
-    /* the 5 s line counts every take, a thread's last ones too (HOS_VCORE_FAST: each thread adds its own 64 at a time, and
-       the rest when it is destroyed, vc_exited); and vc_exited passes vc_lock once with HOS_VCORE_FAST, so a holder read
-       under the lock is not freed meanwhile (off: a release waits for the lock itself, and vc_exited takes none) */
+    /* the 5 s line counts every take, a thread's last ones too, and those without vc_lock apart (HOS_VCORE_FAST: each
+       thread adds its own 64 at a time, and the rest when it is destroyed, vc_exited); and vc_exited passes vc_lock once
+       with HOS_VCORE_FAST, so a holder read under the lock is not freed meanwhile (off: a release waits for the lock
+       itself, and vc_exited takes none) */
     thread(&h0, "counted", 16, 1);
     memset(vc_owner, 0, sizeof vc_owner);
     memset(&vc_st, 0, sizeof vc_st);
@@ -437,6 +444,8 @@ int main(int argc, char **argv) {
     now_ns += 5000000000LL;
     vc_stats_locked(now_ns);
     check(strstr(last_log, "vcores: 70 takes") != NULL, "the 5 s line counts every take, a destroyed thread's last ones too");
+    check(strstr(last_log, fast ? "vcores: 70 takes, 70 of them without vc_lock" : "vcores: 70 takes, 0 of them without vc_lock") != NULL,
+          "the 5 s line counts the takes without vc_lock apart (HOS_VCORE_FAST: all 70 here; off: none)");
 
     starvation(0);
     if (!bad) puts("ok");
@@ -452,7 +461,7 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
-    start = src.index("static SRWLOCK vc_lock = SRWLOCK_INIT;")
+    start = re.search(r"^static [^\n]*\bvc_lock = ", src, re.M).start()
     end = src.index("\n#else", src.index("int hos_cv_sleep(void *cv, void *lk, unsigned ms) {", start))
     fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + "\ntypedef struct HosThread HosThread;")
                .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {"))

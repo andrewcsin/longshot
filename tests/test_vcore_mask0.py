@@ -25,6 +25,7 @@ python -I -B tests/test_vcore_mask0.py [--cxx clang++]
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -412,7 +413,7 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
-    start = src.index("static SRWLOCK vc_lock = SRWLOCK_INIT;")
+    start = re.search(r"^static [^\n]*\bvc_lock = ", src, re.M).start()
     end = src.index("\n#else", src.index("int hos_cv_sleep(void *cv, void *lk, unsigned ms) {", start))
     fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + "\ntypedef struct HosThread HosThread;")
                .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {"))

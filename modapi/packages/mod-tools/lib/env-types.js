@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { readManifest, schema } from "./fake-game.js";
+import { readManifest, schema } from "./manifest.js";
 import { readSettings, tsType } from "./settings.js";
 
 const FEATURES = new Set(schema.features.map((f) => f.name));

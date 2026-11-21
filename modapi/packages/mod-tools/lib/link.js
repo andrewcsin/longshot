@@ -2,12 +2,16 @@
 // lib/compile.js) and linked, not run, as the game links them, so an import that names no file of the mod, an API
 // module this version does not have, or a name a module does not export (a type imported without `import type`) fails
 // here, not in the game. The API's modules are linked by their export lists (lib/schema.json).
+//
+// The linking is the host's (lib/host.js linkModules): node:vm's SourceTextModule in Node, the game's own QuickJS-ng under
+// the game exe (host/modtool/natives.c link). Here is what a mod's import resolves to, the same for both: each module a
+// record, {id, code} (a module's JavaScript) or {id, names} (one that exports these names and runs nothing).
 
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
-import { pathToFileURL, fileURLToPath } from "node:url";
-import { schema } from "./fake-game.js";
+import { fileURLToPath } from "node:url";
+import host from "./host.js";
+import { schema } from "./manifest.js";
 import { compileSource, helperSource, isTypeScript, resolveSourceImport } from "./compile.js";
 import { importKind, parseJson, pathProblem, textOf } from "./fake-files.js";
 
@@ -40,8 +44,7 @@ function jsModuleExports(source, specifier) {
     let made = null;
     try {
       const file = path.join(path.dirname(fileURLToPath(import.meta.url)), JS_LIB[source]);
-      const context = vm.createContext(Object.create(null));
-      const factory = new vm.Script(fs.readFileSync(file, "utf8"), { filename: file }).runInContext(context);
+      const factory = host.runScript(fs.readFileSync(file, "utf8"), file);   // (in a realm of its own)
       const stub = () => ({});
       const native = new Proxy(Object.create(null), {
         get: (t, k) => (k === "context" ? "mod" : k === "self" ? "local/check" : stub),
@@ -59,27 +62,20 @@ function jsModuleExports(source, specifier) {
 /**
  * Links a mod's module (entryRel: its path in the mod's folder, "src/main.ts") and what it imports as the game would,
  * without running them. files (optional): rel -> source text, for modules not on disk (a test's). Throws what fails;
- * false when the check could not be made (another mod's exports, or no vm modules), true when it linked.
+ * false when the check could not be made (another mod's exports, or no linking here), true when it linked.
  */
 export async function linkCheck(modDir, compiler, entryRel, files = null) {
-  if (typeof vm.SourceTextModule !== "function")
-    return false;   // (needs --experimental-vm-modules, which bin/longshot-mod.js passes)
+  if (!host.linkModules)
+    return false;   // (Node without --experimental-vm-modules, which bin/longshot-mod.js passes)
   modDir = path.resolve(modDir);
-  const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
-  const modules = new Map();
-  let crossMod = false;
+  let crossMod = false, anon = 0;
   const read = (rel) => (files ? files.get(rel) : fs.readFileSync(path.join(modDir, ...rel.split("/")), "utf8"));
-  const load = (rel) => {
-    if (!modules.has(rel)) {
-      const text = read(rel);
-      const code = isTypeScript(rel) ? compileSource(compiler, text, rel).code : text;
-      modules.set(rel, new vm.SourceTextModule(code, {
-        context, identifier: pathToFileURL(path.join(modDir, ...rel.split("/"))).href,
-      }));
-    }
-    return modules.get(rel);
+  // (a module of the mod: its id is its path in the mod's folder)
+  const source = (rel) => {
+    const text = read(rel);
+    return { id: rel, code: isTypeScript(rel) ? compileSource(compiler, text, rel).code : text };
   };
-  const resolve = (target) => {
+  const resolveFile = (target) => {
     if (!files)
       return resolveSourceImport(path.join(modDir, ...target.split("/")))
         ?.slice(modDir.length + 1).split(path.sep).join("/") ?? null;
@@ -91,11 +87,10 @@ export async function linkCheck(modDir, compiler, entryRel, files = null) {
         return c;
     return null;
   };
-  const linker = async (specifier, referencing, extra) => {
-    const from = path.relative(modDir, fileURLToPath(referencing.identifier)).split(path.sep).join("/");
+  const resolve = (specifier, from, attributes) => {
     let json;
     try {
-      json = importKind(specifier, extra?.attributes);
+      json = importKind(specifier, attributes);
     } catch (err) {
       throw new Error(`${from}: ${err.message}`);
     }
@@ -103,19 +98,19 @@ export async function linkCheck(modDir, compiler, entryRel, files = null) {
       const names = apiExports(specifier);
       if (!names && schema.modules.some((x) => x.name === specifier && x.js)) {
         crossMod = true;   // (a module the host ships as JavaScript whose names could not be read here: not checked)
-        return new vm.SyntheticModule([], () => {}, { context });
+        return { id: `\0unknown:${++anon}`, names: [] };
       }
       if (!names)
         throw new Error(`${from} imports "${specifier}": API ${schema.version} has no such module, or keeps it `
           + "for a later version");
-      return new vm.SyntheticModule([...names, "default"], () => {}, { context, identifier: `longshot:${specifier}` });
+      return { id: `longshot:${specifier}`, names: [...names, "default"] };
     }
     const helper = helperSource(specifier);   // (a runtime helper the game provides: `using`'s)
     if (helper !== null)
-      return new vm.SourceTextModule(helper, { context, identifier: specifier });
+      return { id: specifier, code: helper };
     if (specifier.startsWith("mod:")) {
       crossMod = true;
-      return new vm.SyntheticModule([], () => {}, { context });
+      return { id: `\0unknown:${++anon}`, names: [] };
     }
     if (!specifier.startsWith("./") && !specifier.startsWith("../"))
       throw new Error(`${from} imports "${specifier}": a mod imports the API's modules ("longshot/game"), its own `
@@ -137,17 +132,16 @@ export async function linkCheck(modDir, compiler, entryRel, files = null) {
       const j = text === null ? { why: "not UTF-8 text" } : parseJson(text);
       if (j.why)
         throw new Error(`${from} imports "${specifier}": ${target}: ${j.why}`);
-      return new vm.SyntheticModule(["default"], () => {}, { context, identifier: pathToFileURL(path.join(modDir, ...target.split("/"))).href });
+      return { id: `json:${target}`, names: ["default"] };
     }
-    const found = resolve(target);
+    const found = resolveFile(target);
     if (!found)
       throw new Error(`${from} imports "${specifier}", and the mod has no ${target}`
         + (/\.m?js$/.test(target) ? ` (nor its .ts${target.endsWith(".mjs") ? "" : " or .tsx"})` : ""));
-    return load(found);
+    return source(found);
   };
-  const entry = load(entryRel);
   try {
-    await entry.link(linker);
+    await host.linkModules(source(entryRel), resolve);
   } catch (err) {
     if (crossMod)
       return false;   // (another mod's exports are not known here: the check is the game's)

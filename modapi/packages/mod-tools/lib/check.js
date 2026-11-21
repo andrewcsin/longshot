@@ -3,13 +3,12 @@
 // version has, and every name imported is exported), and its types: `tsc --noEmit` with the mod's tsc (TypeScript 7,
 // lib/compile.js: its node_modules, else LONGSHOT_TSC, else the PATH) and tsconfig.json (spec 13: type checking is plain
 // tsc). Nothing needs it to run (the game compiles TypeScript without checking types), and every mod should pass it.
-// A TypeScript mod without tsc cannot be type-checked, which is a failure; a plain JavaScript mod without it is checked
-// without types. Before tsc it writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js), as
+// tsc is optional: without one, the types are not checked (a warning that says how to get one) and the rest is. Before tsc it writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js), as
 // `longshot-mod types` does.
 
 import fs from "node:fs";
 import path from "node:path";
-import { readManifest } from "./fake-game.js";
+import { readManifest } from "./manifest.js";
 import { writeEnvTypes } from "./env-types.js";
 import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, toolLine, tsconfigOf, tsconfigWarnings }
   from "./compile.js";
@@ -83,12 +82,13 @@ export async function check({ modDir = ".", print = (l) => console.log(l) } = {}
   }
   const tsc = findTsc(modDir);
   if (!tsc) {
-    if (typescript) {
-      print("not ok - types not checked: no tsc for the mod. In the mod's folder: npm install (or npm install "
-        + "--save-dev typescript@7); or set LONGSHOT_TSC to a tsc, or put one on the PATH");
-      return 1;
-    }
-    print("ok - (no tsc for the mod: a plain JavaScript mod, types not checked)");
+    // (tsc is optional: the game compiles without checking types, and a player's game has no tsc)
+    if (typescript)
+      print("warning: types not checked: no tsc for the mod (TypeScript 7). To check them: npm install --save-dev "
+        + "typescript@7 in the mod's folder (or npm install, with a package.json that has it), or set LONGSHOT_TSC to a "
+        + "tsc, or put one on the PATH. Everything else above was checked");
+    else
+      print("ok - (no tsc for the mod: a plain JavaScript mod, types not checked)");
     return failed ? 1 : 0;
   }
   print(toolLine(tsc));

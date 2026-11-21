@@ -19,7 +19,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { schema, systemModFolder } from "./fake-game.js";
+import { schema, systemModFolder } from "./manifest.js";
 import { chooseRelease, openRegistry, parseDependencyFull, PortalNotThereError, registryLocation, sha256 } from "./registry.js";
 
 export const LOCK_FILE = "longshot-lock.json";

@@ -20,7 +20,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { readManifest } from "./fake-game.js";
+import { readManifest } from "./manifest.js";
 import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, toolLine } from "./compile.js";
 import { writeEnvTypes } from "./env-types.js";
 import { linkCheck } from "./link.js";

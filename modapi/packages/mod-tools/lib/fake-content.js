@@ -16,7 +16,8 @@ import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
 import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
-import { importKind, jsonModule } from "./fake-files.js";
+import { importKind } from "./fake-files.js";
+import { jsonModule } from "./json-module.js";
 
 // (content.change's file: a map's file of placements, as the host's reader names it)
 const CHANGE_FILE = /^Banc\/[A-Za-z0-9_]{1,63}\/[A-Za-z0-9_]{1,63}_(Dynamic|Static)\.bcett\.byml\.zs$/;

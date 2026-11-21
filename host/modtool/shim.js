@@ -5,20 +5,25 @@
 //
 //   node:fs             readFileSync writeFileSync appendFileSync existsSync statSync lstatSync readdirSync mkdirSync
 //                       rmSync rmdirSync unlinkSync renameSync copyFileSync cpSync realpathSync mkdtempSync accessSync
+//                       openSync readSync closeSync fstatSync (reading only)
 //                       and fs.promises (readFile writeFile appendFile mkdir readdir stat lstat rm rename copyFile access)
 //   node:path           posix and win32: resolve normalize join relative dirname basename extname isAbsolute parse format
 //                       sep delimiter toNamespacedPath
 //   node:os             platform homedir tmpdir hostname arch type EOL
 //   node:zlib           deflateRawSync inflateRawSync deflateSync inflateSync gzipSync gunzipSync crc32
+//                       zstdDecompressSync (with { dictionary })
 //   node:crypto         createHash("sha256") randomBytes randomUUID
 //   node:child_process  spawnSync execFileSync spawn (detached and stdio "ignore" only)
 //   node:process        argv env exit exitCode cwd chdir platform arch pid version versions execPath stdout stderr stdin
 //                       nextTick on (a no-op)
 //   node:buffer         Buffer (a Uint8Array: from alloc allocUnsafe concat isBuffer byteLength compare; toString and
-//                       write in utf8, hex, base64, base64url, latin1, ascii; the integer reads and writes; equals copy
+//                       write in utf8, hex, base64, base64url, latin1, ascii; the integer reads and writes, readUIntLE
+//                       and BE, the 64-bit and float ones; equals copy
 //                       fill indexOf includes toJSON)
 //   node:url            fileURLToPath pathToFileURL
 //   node:util           format inspect
+//   node:module         createRequire (a require that finds nothing: the game folder has no node_modules)
+//                       builtinModules
 //   globals             process Buffer console setTimeout clearTimeout setInterval clearInterval setImmediate
 //                       queueMicrotask TextEncoder TextDecoder
 import * as N from "longshot:native";
@@ -688,6 +693,21 @@ class Buffer extends Uint8Array {
   readFloatLE(o = 0) { return this._view.getFloat32(o, true); }
   readDoubleLE(o = 0) { return this._view.getFloat64(o, true); }
   readBigUInt64LE(o = 0) { return this._view.getBigUint64(o, true); }
+  readBigUInt64BE(o = 0) { return this._view.getBigUint64(o, false); }
+  readBigInt64LE(o = 0) { return this._view.getBigInt64(o, true); }
+  readBigInt64BE(o = 0) { return this._view.getBigInt64(o, false); }
+  readFloatBE(o = 0) { return this._view.getFloat32(o, false); }
+  readDoubleBE(o = 0) { return this._view.getFloat64(o, false); }
+  readUIntLE(o, n) {
+    let v = 0;
+    for (let i = n - 1; i >= 0; i--) v = v * 256 + this.readUInt8(o + i);
+    return v;
+  }
+  readUIntBE(o, n) {
+    let v = 0;
+    for (let i = 0; i < n; i++) v = v * 256 + this.readUInt8(o + i);
+    return v;
+  }
   writeUInt8(v, o = 0) { this._view.setUint8(o, v); return o + 1; }
   writeInt8(v, o = 0) { this._view.setInt8(o, v); return o + 1; }
   writeUInt16LE(v, o = 0) { this._view.setUint16(o, v, true); return o + 2; }
@@ -699,10 +719,12 @@ class Buffer extends Uint8Array {
   writeFloatLE(v, o = 0) { this._view.setFloat32(o, v, true); return o + 4; }
   writeDoubleLE(v, o = 0) { this._view.setFloat64(o, v, true); return o + 8; }
   writeBigUInt64LE(v, o = 0) { this._view.setBigUint64(o, v, true); return o + 8; }
+  writeBigInt64LE(v, o = 0) { this._view.setBigInt64(o, v, true); return o + 8; }
 }
 for (const [a, b] of [["readUint8", "readUInt8"], ["readUint16LE", "readUInt16LE"], ["readUint32LE", "readUInt32LE"],
   ["writeUint8", "writeUInt8"], ["writeUint16LE", "writeUInt16LE"], ["writeUint32LE", "writeUInt32LE"],
-  ["readUint32BE", "readUInt32BE"], ["writeUint32BE", "writeUInt32BE"]])
+  ["readUint32BE", "readUInt32BE"], ["writeUint32BE", "writeUInt32BE"], ["readUintLE", "readUIntLE"],
+  ["readUintBE", "readUIntBE"], ["readBigUint64LE", "readBigUInt64LE"], ["readBigUint64BE", "readBigUInt64BE"]])
   Buffer.prototype[a] = Buffer.prototype[b];
 const asBuffer = (ab) => new Buffer(ab, 0, ab.byteLength);
 const bytesOf = (data, enc) => (typeof data === "string" ? bytesOfString(data, enc) : data);
@@ -853,8 +875,36 @@ const fs = {
   accessSync(p) {
     if (!N.stat(pathArg(p), true)) throw enoent("access", p);
   },
+  // (reading only: a file opened is read whole once, and readSync copies from it)
+  openSync(p, flags = "r") {
+    p = pathArg(p);
+    if (flags !== "r" && flags !== "rs")
+      throw new Error(`fs.openSync: longshot mod opens a file for reading only, not "${flags}"`);
+    const bytes = asBuffer(N.readFile(p));
+    const fd = nextFd++;
+    openFiles.set(fd, { path: p, bytes, at: 0 });
+    return fd;
+  },
+  readSync(fd, buf, offset = 0, length = buf.length - offset, position = null) {
+    if (typeof offset === "object" && offset !== null) ({ offset = 0, length = buf.length - offset, position = null } = offset);
+    const f = openFiles.get(fd);
+    if (!f) throw Object.assign(new Error("EBADF: bad file descriptor, read"), { code: "EBADF" });
+    const from = position === null || position === undefined ? f.at : Number(position);
+    const part = f.bytes.subarray(from, Math.min(f.bytes.length, from + length));
+    buf.set(part, offset);
+    if (position === null || position === undefined) f.at += part.length;
+    return part.length;
+  },
+  fstatSync(fd) {
+    const f = openFiles.get(fd);
+    if (!f) throw Object.assign(new Error("EBADF: bad file descriptor, fstat"), { code: "EBADF" });
+    return fs.statSync(f.path);
+  },
+  closeSync(fd) { openFiles.delete(fd); },
   constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
 };
+let nextFd = 100;
+const openFiles = new Map();
 fs.promises = {};
 for (const [name, sync] of [["readFile", "readFileSync"], ["writeFile", "writeFileSync"], ["appendFile", "appendFileSync"],
   ["mkdir", "mkdirSync"], ["readdir", "readdirSync"], ["stat", "statSync"], ["lstat", "lstatSync"], ["rm", "rmSync"],
@@ -904,6 +954,7 @@ const zlib = {
     if (flags & 2) at += 2;
     return asBuffer(N.inflate(d.subarray(at, d.length - 8), false));
   },
+  zstdDecompressSync: (b, o) => asBuffer(N.zstdDecompress(bytesOf(b), o?.dictionary ? bytesOf(o.dictionary) : null)),
   constants: { Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1 },
 };
 
@@ -1102,8 +1153,27 @@ if (typeof globalThis.TextDecoder !== "function") {
   };
 }
 
+// node:module: what mod-tools reads of it (lib/compile.js looks for oxc-transform beside itself with createRequire; under
+// the game the compiler is the game's own, so nothing is found)
+const builtinModules = ["buffer", "child_process", "crypto", "fs", "fs/promises", "module", "os", "path", "path/posix",
+  "path/win32", "process", "url", "util", "zlib"];
+const nodeModule = {
+  builtinModules,
+  createRequire(from) {
+    const notFound = (id) => {
+      const e = new Error(`Cannot find module '${id}' (longshot mod loads no package: the game folder has none)`);
+      e.code = "MODULE_NOT_FOUND";
+      return e;
+    };
+    const require = (id) => { throw notFound(id); };
+    require.resolve = (id) => { throw notFound(id); };
+    return require;
+  },
+  isBuiltin: (id) => builtinModules.includes(String(id).replace(/^node:/, "")),
+};
+
 const buffer = { Buffer };
-const modules = { fs, path, os, zlib, crypto, child_process, process, buffer, url, util,
+const modules = { fs, path, os, zlib, crypto, child_process, process, buffer, url, util, module: nodeModule,
   "fs/promises": fs.promises, "path/posix": posix, "path/win32": win32 };
 // (modtool.c's loader: a node:<name> module is made of this object's keys, default the object itself)
 globalThis.__modtoolExports = (name) => (Object.hasOwn(modules, name) ? Object.keys(modules[name]) : null);

@@ -15,7 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { schema } from "./fake-game.js";
+import { schema } from "./manifest.js";
 import { lintMod } from "./lint.js";
 import { pack } from "./pack.js";
 import { compareVersions, openRegistry, parseVersion, portalUpload, registryLocation, sha256 } from "./registry.js";

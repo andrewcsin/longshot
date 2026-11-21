@@ -61,8 +61,9 @@ NX2_RT = os.path.join(kit.HERE, "rt")
 HOST = os.path.join(kit.HERE, "..", "host")
 OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
-ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_containers.c")   # (the host files that use it: a
-# mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker classes; the boss heart
+ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "natives.c", "oot_heart_containers.c")   # (the host files
+# that use it: a mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker
+# classes; `longshot mod types --game`'s reading of the player's game files, host/modtool/natives.c; the boss heart
 # containers' ids, read from the map files for player.state()'s heartPieces)
 MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
 MINIZ_HOST = ("mod_archive.c", "png_decode.c", "texture_packs.c")   # (the host files that use it: a mod's package or plain .zip,

@@ -1,11 +1,31 @@
-// host.js in Node (a checkout, the npm package): the same interface over node:net and node:child_process
-import { spawn } from "node:child_process";
+// host.js in Node (a checkout, the npm package): the same interface over node:net, node:child_process and node:vm
 import fs from "node:fs";
-import net from "node:net";
+import { createRequire } from "node:module";
+
+// (Node's own modules, taken when a call needs them: the game exe loads this file too, which has no node:net or node:vm)
+const require = createRequire(import.meta.url);
+const inNode = !!globalThis.process?.versions?.node;
+const vmOf = () => require("node:vm");
+
+// lib/link.js's linking: each record a vm module of one realm, linked and never run. Needs --experimental-vm-modules
+// (bin/longshot-mod.js passes it): without, there is none
+async function linkModules(entry, resolve) {
+  const vm = vmOf();
+  const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
+  const made = new Map();
+  const make = (r) => {
+    if (!made.has(r.id))
+      made.set(r.id, r.code !== undefined ? new vm.SourceTextModule(r.code, { context, identifier: r.id })
+        : new vm.SyntheticModule(r.names, () => {}, { context, identifier: r.id }));
+    return made.get(r.id);
+  };
+  await make(entry).link((specifier, referencing, extra) => make(resolve(specifier, referencing.identifier,
+    extra?.attributes ?? {})));
+}
 
 function connect(path) {
   return new Promise((resolve, reject) => {
-    const s = net.createConnection(path);
+    const s = require("node:net").createConnection(path);
     const lines = [];
     let buf = "", ended = false, waiter = null;
     const wake = () => {
@@ -45,13 +65,18 @@ function connect(path) {
 
 export default {
   inGame: false,
+  linkModules: inNode && typeof vmOf().SourceTextModule === "function" ? linkModules : null,
+  /** A script's completion value, run in a realm of its own */
+  runScript: (text, filename) => new (vmOf().Script)(text, { filename }).runInContext(vmOf().createContext(Object.create(null))),
+  compiler: () => null,     // (Node's is oxc-transform: lib/compile.js finds it)
+  helperSource: () => null,
   gameDir: () => null,
   exePath: () => null,
   version: () => null,
   connect,
   spawnDetached(file, args, o = {}) {
     const out = o.log ? fs.openSync(o.log, "w") : "ignore";
-    const c = spawn(file, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ["ignore", out, out] });
+    const c = require("node:child_process").spawn(file, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ["ignore", out, out] });
     c.unref();
     return c.pid;
   },

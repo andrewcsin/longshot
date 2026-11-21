@@ -9,8 +9,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
-import { readManifest } from "./fake-game.js";
+import { deflateRaw } from "./deflate.js";
+import { readManifest } from "./manifest.js";
 import { listFiles } from "./compile.js";
 
 // Top-level names that are the author's tools, not the mod.
@@ -119,7 +119,7 @@ export function makeZip(entries) {
     let method = 0;
     let body = data;
     if (data.length) {
-      const deflated = zlib.deflateRawSync(data, { level: 9 });
+      const deflated = deflateRaw(data);   // (lib/deflate.js: the same bytes from every host and Node)
       // (stored when deflate gains nothing, or would pass the reader's 200 to 1 for a file over 1 MiB)
       if (deflated.length < data.length && !(data.length > 1 << 20 && data.length / deflated.length > 200)) {
         method = 8;

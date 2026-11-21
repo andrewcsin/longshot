@@ -2,8 +2,11 @@
    (docs/modding/tools.md), dispatched by host/hos_main.c before anything of the game starts, as --broker is.
 
    `mod` runs mod-tools' JavaScript, shipped in the game folder's sdk/tools/ (nx2/sdk.py), in QuickJS-ng: lib/game-cli.js's
-   main(argv), the commands that need the game (where, doctor, new, run, attach, status, reload, log, stop). Its node:*
-   imports are shim.js's (embedded here) over natives.c; "longshot:host" is the game's own parts. LONGSHOT_SDK=<folder>
+   main(argv): the commands that need the game (where, doctor, new, run, attach, status, reload, log, stop) and those on a
+   mod's folder (check, lint, pack, types, dev, test --game, add, publish, anim, skeleton). Its node:* imports are
+   shim.js's (embedded here) over natives.c; "longshot:host" is the game's own parts (its compiler, the link check). The
+   two are also globalThis.__longshotNatives, which mod-tools' lib/host-game.js reads (no import of them, so Node loads
+   it too: no top-level await, which QuickJS-ng does not settle for a module imported after an async one ran). LONGSHOT_SDK=<folder>
    runs another sdk/ (a checkout's modapi/packages/mod-tools: tests, and a developer of the tools).
 
    Windows: the release game is a GUI-subsystem program, so it has no console. For these commands its output goes where
@@ -51,6 +54,13 @@ static const char usage[] =
     "  longshot mod reload [id]         a folder mod loaded again (the mod of this folder by default)\n"
     "  longshot mod log [id] [--follow] a mod's last lines, and then the new ones\n"
     "  longshot mod stop                the running game closed\n"
+    "  longshot mod check [folder]      the mod checked as the game loads it (compile, link; types with a tsc)\n"
+    "  longshot mod lint [folder]       what the game, the launcher and the portal would say\n"
+    "  longshot mod pack [folder]       its .lsmod\n"
+    "  longshot mod types [folder]      longshot-env.d.ts (--game DIR: your game's component types too)\n"
+    "  longshot mod dev [folder]        each change checked, and the running game reloads it\n"
+    "  longshot mod test --game         the mod's tests in this game\n"
+    "  longshot mod add, publish --dry-run, anim, skeleton\n"
     "\n"
     "  longshot mod help                every command and option\n";
 
@@ -123,7 +133,7 @@ static int is_sep(char c) { return c == '/' || c == '\\'; }
 static char *normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
     (void)opaque;
     static const char *const bare[] = {"fs", "path", "os", "zlib", "crypto", "child_process", "process", "buffer", "url",
-                                       "util", "fs/promises", "path/posix", "path/win32"};
+                                       "util", "fs/promises", "path/posix", "path/win32", "module"};
     if (!strncmp(name, "node:", 5) || !strncmp(name, "longshot:", 9)) return js_strdup(cx, name);
     for (size_t i = 0; i < sizeof bare / sizeof *bare; i++)
         if (!strcmp(name, bare[i])) {
@@ -156,6 +166,24 @@ static char *normalize(JSContext *cx, const char *base, const char *name, void *
             break;
         }
     }
+    return out;
+}
+
+/* a path as a file: URL (malloc'd): / for \\, a / before a drive letter, and what is not a URL's own character
+   percent-encoded (as Node's pathToFileURL) */
+static char *file_url(const char *path) {
+    const size_t n = strlen(path);
+    char *out = (char *)malloc(n * 3 + 16), *o = out;
+    if (!out) return NULL;
+    o += sprintf(o, "file://%s", is_sep(path[0]) ? "" : "/");
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        const unsigned char c = *p == '\\' ? '/' : *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/-._~!$&'()*+,;=:@", c))
+            *o++ = (char)c;
+        else
+            o += sprintf(o, "%%%02X", c);
+    }
+    *o = 0;
     return out;
 }
 
@@ -233,13 +261,17 @@ static JSModuleDef *load(JSContext *cx, const char *name, void *opaque) {
     if (len > 1 && src[0] == '#' && src[1] == '!') src[0] = '/', src[1] = '/';
     JSModuleDef *m = compile(cx, name, src, len);
     free(src);
-    if (m) {   /* (import.meta.url: the module's path, which the tools read their own folder from) */
+    if (m) {   /* (import.meta.url: the module's file: URL, as Node's, which the tools read their own folder from) */
+        char *url = file_url(name);
         JSValue meta = JS_GetImportMeta(cx, m);
-        if (!JS_IsException(meta)) JS_SetPropertyStr(cx, meta, "url", JS_NewString(cx, name));
+        if (!JS_IsException(meta)) JS_SetPropertyStr(cx, meta, "url", JS_NewString(cx, url ? url : name));
         JS_FreeValue(cx, meta);
+        free(url);
     }
     return m;
 }
+
+void modtool_set_loader(JSRuntime *rt) { JS_SetModuleLoaderFunc(rt, normalize, load, NULL); }
 
 static void report(JSContext *cx, JSValue exc) {
     const char *s = JS_ToCString(cx, exc);
@@ -265,7 +297,7 @@ static int run_entry(const char *entry, int argc, char **argv, int first) {
     JSRuntime *rt = JS_NewRuntime();
     JSContext *cx = rt ? JS_NewContext(rt) : NULL;
     if (!cx) return fprintf(stderr, "longshot mod: out of memory\n"), 1;
-    JS_SetModuleLoaderFunc(rt, normalize, load, NULL);
+    modtool_set_loader(rt);
     /* (the entry's main, given the arguments; its promise's value is the exit code) */
     char boot[4600];
     char quoted[4200];
@@ -277,6 +309,9 @@ static int run_entry(const char *entry, int argc, char **argv, int first) {
     quoted[k] = 0;
     snprintf(boot, sizeof boot,
              "import \"longshot:shim\";\n"
+             "import * as native from \"longshot:native\";\n"
+             "import * as host from \"longshot:host\";\n"
+             "globalThis.__longshotNatives = { native, host };\n"
              "const { main } = await import(\"%s\");\n"
              "globalThis.__modtoolCode = await main(process.argv.slice(%d));\n", quoted, first);
     JSValue v = JS_Eval(cx, boot, strlen(boot), "<longshot mod>", JS_EVAL_TYPE_MODULE);

@@ -22,7 +22,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readGltf, sampleGltf, writeAnimFile } from "./assets.js";
-import { readManifest, schema } from "./fake-game.js";
+import { readManifest, schema } from "./manifest.js";
 import { isTypeScriptMod, listFiles } from "./compile.js";
 import { packFiles } from "./pack.js";
 import { originDecl, originOf, parseDependency } from "./together.js";

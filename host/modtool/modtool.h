@@ -14,5 +14,7 @@ JSModuleDef *modtool_native_module(JSContext *cx, int argc, char **argv);
 /* natives.c: the module "longshot:host": the game's own parts (its version, its folder, the TypeScript compiler, the
    manifest reader) */
 JSModuleDef *modtool_host_module(JSContext *cx);
+/* modtool.c: the tools' module loader set on rt (natives.c's link check sets its own while it runs, then this) */
+void modtool_set_loader(JSRuntime *rt);
 /* natives.c: the game's folder (UTF-8, no separator at its end), "" when unknown */
 const char *modtool_game_dir(void);

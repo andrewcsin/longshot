@@ -1,7 +1,10 @@
-// `longshot mod <command>`: the commands that need the game (docs/modding/tools.md). The game exe runs this file in
-// QuickJS-ng (host/modtool/: <game>/sdk/tools/lib/game-cli.js), and the npm package's longshot-mod forwards these
-// commands to it (bin/longshot-mod.js); in a checkout Node runs it directly. Only node:* modules of the game's listed
-// subset (host/modtool/shim.js) and host.js are imported.
+// `longshot mod <command>`: the game's own commands for mod authors (docs/modding/tools.md). The game exe runs this file
+// in QuickJS-ng (host/modtool/: <game>/sdk/tools/lib/game-cli.js), and the npm package's longshot-mod forwards these
+// commands to it (bin/longshot-mod.js); in a checkout (or with LONGSHOT_MOD_NODE=1) Node runs it directly. Only node:*
+// modules of the game's listed subset (host/modtool/shim.js) and host.js are imported, here and by what it imports.
+//
+// Those that need the game, here; those that work on a mod's folder (check, lint, pack, types, dev, test --game, add,
+// publish, anim, skeleton), lib/mod-commands.js's.
 //
 //   where [--json]       the game folder, its version, mods, saves, logs, SDK, Dev profile and the running game
 //   doctor               the same as checks, each with what to do
@@ -14,8 +17,10 @@
 //   stop                 the running game closed
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import host from "./host.js";
 import { connectBridge } from "./control-client.js";
+import { MOD_COMMANDS, USAGE as MOD_USAGE, UsageError } from "./mod-commands.js";
 import { controlOf, devProfile, devSocket, exeOf, findGame, isGameFolder, launcherBuilds, launcherHome, onPath, playerUser,
   readJson, readStamp, sdkOf } from "./game-find.js";
 
@@ -39,12 +44,11 @@ const USAGE = `usage: longshot mod <command> [options]
                                     A mod's last lines (its log, its faults), then with --follow the new ones as they
                                     come, until the game closes.
   stop                              Close the running game.
+${MOD_USAGE}
 
   id: a mod's id (owner/name); default the mod.json of --mod DIR, else of the folder here.
   --game DIR: the game folder (default: the game this command is, else LONGSHOT_GAME, the mod's folder, the
   launcher's default build).`;
-
-class UsageError extends Error {}
 
 function parse(rest, flags, valued) {
   const o = { _: [] };
@@ -409,9 +413,13 @@ function cmdStop(rest) {
   });
 }
 
-const COMMANDS = { where: cmdWhere, doctor: cmdDoctor, new: cmdNew, run: cmdRun, attach: cmdAttach, status: cmdStatus,
+const OWN = { where: cmdWhere, doctor: cmdDoctor, new: cmdNew, run: cmdRun, attach: cmdAttach, status: cmdStatus,
   reload: cmdReload, log: cmdLog, stop: cmdStop };
-export const GAME_COMMANDS = Object.keys(COMMANDS);
+/** The commands that need the game (where, doctor, new, run...) */
+export const GAME_COMMANDS = Object.keys(OWN);
+const COMMANDS = { ...OWN, ...MOD_COMMANDS };
+/** Every command this file answers (the npm package forwards them all to the game) */
+export const COMMAND_NAMES = Object.keys(COMMANDS);
 
 export async function main(argv) {
   const [command, ...rest] = argv;
@@ -421,23 +429,24 @@ export async function main(argv) {
   }
   const fn = COMMANDS[command];
   if (!fn) {
-    warn(`longshot mod: ${command} is not a command of the game's (${GAME_COMMANDS.join(", ")}); `
-      + "the others (test, check, lint, pack...) are longshot-mod's, in Node for now\n\n" + USAGE);
+    warn(`longshot mod: ${command} is not a command (${COMMAND_NAMES.join(", ")})\n\n` + USAGE);
     return 2;
   }
   try {
     return await fn(rest);
   } catch (e) {
     if (e instanceof UsageError) {
-      warn(`longshot mod ${command}: ${e.message}`);
+      warn(`longshot mod ${command}: ${e.message.replace(new RegExp(`^${command}: `), "")}`);
       return 2;
+    }
+    if (e?.name === "NoCompilerError") {
+      warn(`longshot mod ${command}: ${e.message}`);
+      return 77;
     }
     throw e;
   }
 }
 
 // (run directly by Node in a checkout: node lib/game-cli.js <command> ...)
-if (!host.inGame && process.argv[1] && import.meta.url.startsWith("file:")) {
-  const { fileURLToPath } = await import("node:url");
-  if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((code) => process.exit(code));
-}
+if (!host.inGame && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  main(process.argv.slice(2)).then((code) => process.exit(code));

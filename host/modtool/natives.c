@@ -1,8 +1,10 @@
 /* (longshot) The system calls under `longshot mod`'s JavaScript (host/modtool/modtool.h): the module "longshot:native",
    which shim.js alone imports and makes into node:fs, node:os, node:zlib, node:crypto, node:child_process and process;
    and "longshot:host", the game's own parts. Paths and text are UTF-8 (the W functions on Windows). Plain C over the
-   system, QuickJS-ng, miniz (deflate) and the game's SHA-256 (host/mod_archive.c), TypeScript compiler (host/ts, when the
-   build links it: LONGSHOT_TS) and manifest reader (host/mod_manifest.c).
+   system, QuickJS-ng, miniz (deflate), zstd's decoder and the game's SHA-256 (host/mod_archive.c), TypeScript compiler
+   (host/ts, when the build links it: LONGSHOT_TS) and manifest reader (host/mod_manifest.c). longshot:host also links a
+   mod's modules without running them (link: `longshot mod check`'s link check, mod-tools' lib/link.js) and runs a script
+   in a realm of its own (evalScript).
 
    Each function throws an Error with .code (ENOENT, EEXIST, ENOTDIR, EACCES, EIO, as Node names them) and .path when the
    system says no, so the tools' `catch (e) { if (e.code === "ENOENT") ... }` works as in Node. */
@@ -16,6 +18,7 @@
 #include "ts/longshot_ts.h"
 #endif
 #include "miniz.h"
+#include "zstd.h"   /* (third_party/zstd's decoder, which the game links: zlib.zstdDecompressSync) */
 
 #ifdef _WIN32
 #define _CRT_RAND_S   /* (rand_s: the system's random numbers) */
@@ -505,6 +508,55 @@ static JSValue f_deflate(JSContext *cx, JSValueConst this_val, int argc, JSValue
     }
     JSValue r = JS_NewArrayBufferCopy(cx, (const uint8_t *)out, out_len);
     free(out);   /* (miniz allocates with malloc: MZ_MALLOC) */
+    return r;
+}
+
+/* zstdDecompress(bytes, dict): the frames' content (one after the other, as zstd's command writes them), with a raw or
+   zstd dictionary (bytes, or null); an Error with .code Z_DATA_ERROR when they do not decode */
+static JSValue f_zstd(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    size_t n = 0, dn = 0;
+    const char *tofree = NULL, *dfree = NULL;
+    const uint8_t *p = bytes_arg(cx, argv[0], &n, &tofree);
+    if (!p) return JS_ThrowTypeError(cx, "zstd: bytes");
+    const uint8_t *d = argc > 1 && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1]) ? bytes_arg(cx, argv[1], &dn, &dfree) : NULL;
+    ZSTD_DCtx *z = ZSTD_createDCtx();
+    size_t cap = n * 4 + 4096, len = 0, err = z ? 0 : 1;
+    uint8_t *out = (uint8_t *)malloc(cap);
+    if (!out) err = 1;
+    if (!err && d && ZSTD_isError(ZSTD_DCtx_loadDictionary(z, d, dn))) err = 1;
+    ZSTD_inBuffer in = {p, n, 0};
+    while (!err) {
+        if (len == cap) {
+            uint8_t *g = (uint8_t *)realloc(out, cap *= 2);
+            if (!g) {
+                err = 1;
+                break;
+            }
+            out = g;
+        }
+        ZSTD_outBuffer o = {out + len, cap - len, 0};
+        const size_t r = ZSTD_decompressStream(z, &o, &in);
+        len += o.pos;
+        if (ZSTD_isError(r)) err = r;
+        else if (in.pos == in.size && (r == 0 || o.pos < o.size)) {
+            if (r) err = 1;   /* (all the input taken, a frame not at its end, room left: a frame cut short) */
+            break;
+        }
+    }
+    if (tofree) JS_FreeCString(cx, tofree);
+    if (dfree) JS_FreeCString(cx, dfree);
+    ZSTD_freeDCtx(z);
+    if (err) {
+        free(out);
+        JSValue e = JS_NewError(cx);
+        JS_SetPropertyStr(cx, e, "message", JS_NewString(cx, err != 1 && ZSTD_isError(err) ? ZSTD_getErrorName(err)
+                                                                                        : "zstd: not a whole zstd frame"));
+        JS_SetPropertyStr(cx, e, "code", JS_NewString(cx, "Z_DATA_ERROR"));
+        return JS_Throw(cx, e);
+    }
+    JSValue r = JS_NewArrayBufferCopy(cx, out, len);
+    free(out);
     return r;
 }
 
@@ -1218,6 +1270,7 @@ static const JSCFunctionListEntry native_fns[] = {
     JS_CFUNC_MAGIC_DEF("deflate", 3, f_deflate, 0),
     JS_CFUNC_MAGIC_DEF("inflate", 2, f_deflate, 1),
     JS_CFUNC_DEF("crc32", 2, f_crc32),
+    JS_CFUNC_DEF("zstdDecompress", 2, f_zstd),
     JS_CFUNC_DEF("sha256", 1, f_sha256),
     JS_CFUNC_DEF("randomBytes", 1, f_random_bytes),
     JS_CFUNC_DEF("write", 2, f_write),
@@ -1377,6 +1430,171 @@ static JSValue h_manifest(JSContext *cx, JSValueConst this_val, int argc, JSValu
     return o;
 }
 
+/* ---- the link check: a mod's modules linked as the game links them, never run ---- */
+
+/* (oxc's runtime helpers the game serves a compiled module, as host/modapi/ts.c embeds them) */
+static const char helper_using_ctx[] = {
+#embed "../../third_party/oxc-runtime/src/helpers/esm/usingCtx.js"
+    , 0
+};
+/* helper(name): the source of a runtime helper the game provides ("@oxc-project/runtime/helpers/usingCtx"), or null */
+static JSValue h_helper(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc;
+    const char *name = str_arg(cx, argv[0], "helper", NULL);
+    if (!name) return JS_EXCEPTION;
+    const int known = !strcmp(name, "@oxc-project/runtime/helpers/usingCtx");
+    JS_FreeCString(cx, name);
+    return known ? JS_NewStringLen(cx, helper_using_ctx, sizeof helper_using_ctx - 1) : JS_NULL;
+}
+
+/* The modules of one check, in a context of their own (a realm) of this runtime: its module loader is the check's while
+   it runs (the tools' own is put back after: modtool_set_loader). resolve is the tools' function (lib/link.js), called in
+   their context: (specifier, the importer's id, its attributes) -> {id, code}. Each module's code gets one more import at
+   its end, of STOP, whose body throws: a module runs only after everything it imports has, so the evaluation that linking
+   is part of stops before any module of the mod runs a line. */
+#define LINK_STOP "longshot-link:stop"
+static struct {
+    JSContext *tools;   /* (the tools' context) */
+    JSValue resolve;
+    JSValue records;    /* id -> {id, code}, in the tools' context */
+} link_run;
+
+static char *link_normalize(JSContext *cx, const char *base, const char *name, JSValueConst attributes, void *opaque) {
+    (void)opaque;
+    if (!strcmp(name, LINK_STOP)) return js_strdup(cx, name);
+    JSContext *t = link_run.tools;
+    JSValue args[3] = {JS_NewString(t, name), JS_NewString(t, base),
+                       JS_IsObject(attributes) ? JS_DupValue(t, attributes) : JS_NewObject(t)};
+    JSValue r = JS_Call(t, link_run.resolve, JS_UNDEFINED, 3, args);
+    for (int i = 0; i < 3; i++) JS_FreeValue(t, args[i]);
+    if (JS_IsException(r)) {   /* (the same error, raised in the check's context: lib/link.js gets it back as it threw it) */
+        JS_Throw(cx, JS_GetException(t));
+        return NULL;
+    }
+    JSValue id = JS_GetPropertyStr(t, r, "id");
+    const char *s = JS_IsString(id) ? JS_ToCString(t, id) : NULL;
+    char *out = s ? js_strdup(cx, s) : NULL;
+    if (s) JS_SetPropertyStr(t, link_run.records, s, r), JS_FreeCString(t, s);
+    else JS_FreeValue(t, r), JS_ThrowTypeError(cx, "link: a module's record has no id");
+    JS_FreeValue(t, id);
+    return out;
+}
+
+static JSModuleDef *link_compile(JSContext *cx, const char *name, const char *code, size_t len) {
+    JSValue v = JS_Eval(cx, code, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(v)) return NULL;
+    JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(v);
+    JS_FreeValue(cx, v);
+    return m;
+}
+
+/* a record's code with the stop at its end (malloc'd, NUL-terminated) */
+static char *with_stop(JSContext *t, JSValueConst rec, size_t *len) {
+    JSValue code = JS_GetPropertyStr(t, rec, "code");
+    size_t n = 0;
+    const char *s = JS_IsString(code) ? JS_ToCStringLen(t, &n, code) : NULL;
+    JS_FreeValue(t, code);
+    if (!s) return NULL;
+    static const char stop[] = "\n;import \"" LINK_STOP "\";\n";
+    char *out = (char *)malloc(n + sizeof stop);
+    if (out) memcpy(out, s, n), memcpy(out + n, stop, sizeof stop), *len = n + sizeof stop - 1;
+    JS_FreeCString(t, s);
+    return out;
+}
+
+static JSModuleDef *link_load(JSContext *cx, const char *name, void *opaque, JSValueConst attributes) {
+    (void)opaque, (void)attributes;
+    if (!strcmp(name, LINK_STOP)) {
+        static const char stop[] = "throw \"" LINK_STOP "\";\n";
+        return link_compile(cx, name, stop, sizeof stop - 1);
+    }
+    JSContext *t = link_run.tools;
+    JSValue rec = JS_GetPropertyStr(t, link_run.records, name);
+    size_t len = 0;
+    char *code = JS_IsObject(rec) ? with_stop(t, rec, &len) : NULL;
+    JS_FreeValue(t, rec);
+    if (!code) {
+        JS_ThrowReferenceError(cx, "link: no module %s", name);
+        return NULL;
+    }
+    JSModuleDef *m = link_compile(cx, name, code, len);
+    free(code);
+    return m;
+}
+
+static int link_attrs(JSContext *cx, void *opaque, JSValueConst attributes) {
+    (void)cx, (void)opaque, (void)attributes;
+    return 0;   /* (every attribute taken here: lib/link.js says which the game takes) */
+}
+
+/* link(entry, resolve): the module {id, code} and what it imports, linked; undefined, or the error that stopped it */
+static JSValue h_link(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc;
+    if (!JS_IsObject(argv[0]) || !JS_IsFunction(cx, argv[1])) return JS_ThrowTypeError(cx, "link: (entry, resolve)");
+    JSRuntime *rt = JS_GetRuntime(cx);
+    JSContext *m = JS_NewContext(rt);
+    if (!m) return JS_ThrowOutOfMemory(cx);
+    JSValue id = JS_GetPropertyStr(cx, argv[0], "id");
+    const char *name = JS_IsString(id) ? JS_ToCString(cx, id) : NULL;
+    JS_FreeValue(cx, id);
+    size_t len = 0;
+    char *code = name ? with_stop(cx, argv[0], &len) : NULL;
+    if (!code) {
+        if (name) JS_FreeCString(cx, name);
+        JS_FreeContext(m);
+        return JS_ThrowTypeError(cx, "link: the entry is {id, code}");
+    }
+    link_run.tools = cx, link_run.resolve = argv[1], link_run.records = JS_NewObject(cx);
+    JS_SetModuleLoaderFunc2(rt, NULL, link_load, link_attrs, NULL);
+    JS_SetModuleNormalizeFunc2(rt, link_normalize);
+    JSValue result = JS_UNDEFINED;
+    JSValue v = JS_Eval(m, code, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(code);
+    JS_FreeCString(cx, name);
+    int failed = JS_IsException(v);
+    if (!failed) {
+        failed = JS_ResolveModule(m, v) < 0;
+        if (!failed) {
+            JSValue r = JS_EvalFunction(m, v);   /* (links, then evaluates: the first module evaluated is the stop) */
+            failed = JS_IsException(r);
+            JS_FreeValue(m, r);
+        } else {
+            JS_FreeValue(m, v);
+        }
+    }
+    if (failed) {
+        JSValue e = JS_GetException(m);
+        if (!(JS_IsString(e))) result = JS_Throw(cx, e);   /* (the stop's throw is a string: the link held) */
+        else {
+            const char *s = JS_ToCString(m, e);
+            const int stop = s && !strcmp(s, LINK_STOP);
+            if (s) JS_FreeCString(m, s);
+            result = stop ? (JS_FreeValue(m, e), JS_UNDEFINED) : JS_Throw(cx, e);
+        }
+    }
+    JS_FreeValue(cx, link_run.records);
+    link_run.tools = NULL, link_run.records = JS_UNDEFINED;
+    modtool_set_loader(rt);
+    JS_FreeContext(m);
+    return result;
+}
+
+/* evalScript(text, filename): a script's completion value, run in a context (a realm) of its own */
+static JSValue h_eval_script(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc;
+    size_t len = 0;
+    const char *text = str_arg(cx, argv[0], "evalScript", &len);
+    if (!text) return JS_EXCEPTION;
+    const char *name = str_arg(cx, argv[1], "evalScript", NULL);
+    if (!name) return JS_FreeCString(cx, text), JS_EXCEPTION;
+    JSContext *m = JS_NewContext(JS_GetRuntime(cx));
+    JSValue r = m ? JS_Eval(m, text, len, name, JS_EVAL_TYPE_GLOBAL) : JS_ThrowOutOfMemory(cx);
+    JS_FreeCString(cx, text), JS_FreeCString(cx, name);
+    if (m && JS_IsException(r)) r = JS_Throw(cx, JS_GetException(m));
+    if (m) JS_FreeContext(m);
+    return r;
+}
+
 static const JSCFunctionListEntry host_fns[] = {
     JS_CFUNC_DEF("version", 0, h_version),
     JS_CFUNC_DEF("gameDir", 0, h_game_dir),
@@ -1384,6 +1602,9 @@ static const JSCFunctionListEntry host_fns[] = {
     JS_CFUNC_DEF("transform", 2, h_transform),
     JS_CFUNC_DEF("tsVersion", 0, h_ts_version),
     JS_CFUNC_DEF("manifest", 1, h_manifest),
+    JS_CFUNC_DEF("helper", 1, h_helper),
+    JS_CFUNC_DEF("link", 2, h_link),
+    JS_CFUNC_DEF("evalScript", 2, h_eval_script),
 };
 
 static int host_init(JSContext *cx, JSModuleDef *m) { return JS_SetModuleExportList(cx, m, host_fns, countof(host_fns)); }

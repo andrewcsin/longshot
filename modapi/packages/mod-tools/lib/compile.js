@@ -17,9 +17,14 @@
 // `./format.js` is ./format.js when there is one, else ./format.ts, else ./format.tsx (`.mjs`: `.mts`); `./format.ts`
 // written out works too. Nothing is bundled, nothing downloaded.
 //
+// Under the game exe (`longshot mod check`, host/modtool/) the compiler is the game's own (lib/host.js compiler: host/ts,
+// the library the game compiles a mod with), and nothing is looked for.
+//
 // tsc (TypeScript 7) is for `longshot-mod check` (tsc --noEmit) and a library's declarations (`longshot-mod types`): type
 // checking is recommended, and nothing needs it to run. It is found in this order: the mod's own
-// (node_modules/typescript in the mod's folder, never a folder above it), LONGSHOT_TSC, a tsc on the PATH.
+// (node_modules/typescript in the mod's folder, never a folder above it), LONGSHOT_TSC, a tsc on the PATH. Under the game
+// exe, where there may be no Node, a typescript package's tsc is its native program (@typescript/typescript-<os>-<cpu>
+// beside it, which npm installs with TypeScript 7), else that package's script run by a node on the PATH.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -27,6 +32,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import host from "./host.js";
 
 /** The oxc release the game links (host/ts/Cargo.toml) and this package depends on (package.json). */
 export const OXC_VERSION = "0.157.0";
@@ -116,6 +122,13 @@ async function load(spec, from) {
  * Loaded once per process (an ES module, so this is async); NoCompilerError when there is none.
  */
 export async function loadCompiler(modDir = ".") {
+  if (host.inGame) {   // (the game's own: host/ts)
+    const c = host.compiler();
+    if (!c)
+      throw new NoCompilerError(path.resolve(modDir), " (this game was built without its TypeScript compiler)");
+    current = c;
+    return c;
+  }
   const tries = [];
   // (1. this package's own dependency, resolved from here)
   try {
@@ -170,6 +183,12 @@ function describe(source, rel, e) {
 export function compileSource(compiler, source, rel) {
   if (source.includes("\0"))
     throw new CompileError(`${rel}: a NUL byte in the source`);
+  if (compiler.compile)   // (the game's own, under the game exe: its errors are its own)
+    try {
+      return compiler.compile(source, rel);
+    } catch (e) {
+      throw e?.name === "CompileError" ? new CompileError(e.message) : e;
+    }
   const r = compiler.transform(rel, source, OXC_OPTIONS(rel));
   const err = (r.errors ?? []).find((e) => (e.severity ?? "Error") === "Error");
   if (err)
@@ -192,6 +211,8 @@ export function helperSource(specifier) {
   if (!specifier.startsWith(HELPER_PREFIX) || !OXC_HELPERS.includes(specifier.slice(HELPER_PREFIX.length)))
     return null;
   const name = specifier.slice(HELPER_PREFIX.length);
+  if (host.inGame)   // (the game's own, as it serves them)
+    return host.helperSource(specifier);
   if (!helpers.has(name)) {
     const dirs = [];
     try {
@@ -246,13 +267,30 @@ function isFile(p) {
   }
 }
 
+// The Node a tsc script runs with: this one, or under the game exe (which is no Node) a node on the PATH, or null
+const nodeExe = () => (host.inGame ? onPath("node") : process.execPath);
+
+// TypeScript 7's own program beside a typescript package (npm installs @typescript/typescript-<os>-<cpu> with it, and
+// its tsc script runs that), or null: what the game exe runs, which has no Node to run the script with
+function nativeTsc(pkgDir) {
+  const exe = path.join(path.dirname(pkgDir), "@typescript", `typescript-${process.platform}-${process.arch}`, "lib",
+    process.platform === "win32" ? "tsc.exe" : "tsc");
+  return isFile(exe) ? exe : null;
+}
+
 // A typescript package's tsc, run with this Node: {cmd, path}, or null
 function fromPackage(pkgFile) {
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
     const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.tsc;
     const script = bin && path.join(path.dirname(pkgFile), bin);
-    return script && isFile(script) ? { cmd: [process.execPath, script], path: script } : null;
+    if (!script || !isFile(script))
+      return null;
+    const native = host.inGame ? nativeTsc(path.dirname(pkgFile)) : null;
+    if (native)
+      return { cmd: [native], path: script };
+    const node = nodeExe();
+    return node ? { cmd: [node, script], path: script } : null;
   } catch {
     return null;
   }
@@ -283,8 +321,14 @@ function fromFile(file) {
   } catch {
     return null;
   }
-  if (/\.[cm]?js$/.test(real) || /^#!.*\bnode\b/.test(head.split("\n")[0]))
-    return { cmd: [process.execPath, real], path: file };
+  if (/\.[cm]?js$/.test(real) || /^#!.*\bnode\b/.test(head.split("\n")[0])) {
+    // (a typescript package's bin/tsc: its package's tsc, the native one under the game exe)
+    const pkg = path.join(path.dirname(path.dirname(real)), "package.json");
+    if (host.inGame && path.basename(path.dirname(path.dirname(real))) === "typescript" && isFile(pkg))
+      return fromPackage(pkg);
+    const node = nodeExe();
+    return node ? { cmd: [node, real], path: file } : null;
+  }
   return { cmd: [real], path: file };
 }
 

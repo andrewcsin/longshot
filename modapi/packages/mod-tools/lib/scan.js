@@ -9,7 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { schema } from "./fake-game.js";
+import { schema } from "./manifest.js";
 
 /**
  * The text of a file with its comments made spaces (`code`), and also its strings' contents (`bare`), so a scan of

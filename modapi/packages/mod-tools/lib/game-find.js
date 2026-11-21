@@ -6,7 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-/** this module's own file: import.meta.url is a file: URL in Node, the path itself under the game exe */
+/** this module's own file (import.meta.url is a file: URL in Node and under the game exe; a path in an older game) */
 const HERE = import.meta.url.startsWith("file:") ? fileURLToPath(import.meta.url) : import.meta.url;
 
 const win = process.platform === "win32";

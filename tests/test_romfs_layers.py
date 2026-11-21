@@ -10,7 +10,9 @@ last layer's copy whole. host/romfs_layers.c as it is, with made-up host paths (
   an extra entry of its folder;
 - a path served whatever the layers have: whole (the size table made from the final files) or with the prompts asked;
 - a folder's listing: the entries only the layers have, one level deep, with the name as the mod spells it;
-- the Mods tab's move (romfs_swap) renumbers the copies.
+- the Mods tab's move (romfs_swap) renumbers the copies;
+- a path's first open is logged once when several threads open it at once (the game's threads and content.read's reader
+  resolve the same files): its log line is claimed before it is written, by one of them.
 
 python -I -B tests/test_romfs_layers.py [--cc gcc]
 """
@@ -32,8 +34,25 @@ MAIN = r'''#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 #include "romfs_layers.h"
-void hos_log(const char *f, ...) { va_list ap; va_start(ap, f); printf("log: "); vprintf(f, ap); printf("\n"); va_end(ap); }
+static volatile int racing;
+static volatile LONG race_logs;
+void hos_log(const char *f, ...) {
+    if (racing) {   /* (a slow log: every other thread opens the path while the first one's line is written) */
+        InterlockedIncrement(&race_logs);
+        Sleep(200);
+        return;
+    }
+    va_list ap; va_start(ap, f); printf("log: "); vprintf(f, ap); printf("\n"); va_end(ap);
+}
+static volatile LONG race_go;
+static DWORD WINAPI race_open(LPVOID arg) {
+    char out[256];
+    while (!race_go) Sleep(0);
+    *(int *)arg = hos_romfs_resolve("UI/Race.zs", out, sizeof out) && !strcmp(out, "/m1/romfs/UI/Race.zs");
+    return 0;
+}
 static int prompts_asked, texts_asked;
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     prompts_asked++;
@@ -112,6 +131,18 @@ int main(int argc, char **argv) {
     size_t n = 0;
     for (size_t i = 0; i < romfs_slots(); i++) n += romfs_slot(i) != NULL;
     CHECK(n == romfs_count() && n == 7);
+    /* eight threads open one path at once: its first open logged by one of them */
+    CHECK(romfs_add("ui/race.zs", "/m1/romfs/UI/Race.zs", "UI/Race.zs", 1, 0, 0, 1) == -1);
+    racing = 1;
+    HANDLE th[8];
+    int ok[8] = {0};
+    for (int i = 0; i < 8; i++) CHECK((th[i] = CreateThread(NULL, 0, race_open, &ok[i], 0, NULL)) != NULL);
+    race_go = 1;
+    for (int i = 0; i < 8; i++) WaitForSingleObject(th[i], INFINITE), CloseHandle(th[i]);
+    racing = 0;
+    for (int i = 0; i < 8; i++) CHECK(ok[i]);
+    if (race_logs != 1) fprintf(stderr, "FAIL: a path opened by 8 threads at once was logged %d times, not once\n", (int)race_logs);
+    CHECK(race_logs == 1);
     printf("PASS: the RomFS as layers\n");
     return 0;
 }

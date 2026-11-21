@@ -15,16 +15,25 @@ And an Image's size: its picture's own, one side given and the other in proporti
 loads; and every built-in icon (gpu/vk/modui_icons.cpp) drawn inside its 24 x 24 box, strokes included, with something
 to show.
 
-python -I -B tests/test_modui_layout.py [--cxx g++]
+Then real trees: the mod inspector (modapi/system/mod-inspector), shown in the fake game at each body size a fullscreen window
+has (16:9 at 720 to 1440 lines, the largest menu size's, 21:9, 3440x1440, 16:10) and on each of its tabs
+(tests/modui_inspector_tree.mjs, with Node), applied by the game's own host (host/modapi/ui.c, through
+tests/modui_layout_host.c) and laid out here as the renderer lays a fullscreen window out: its content fits its body (nothing
+scrolls it or passes it), every node is inside its parent (across only, in a Scroll or a List), no two siblings overlap
+(but in a Stack), no text is taller than its box (it would be drawn over what follows), and no button's label is cut. With
+no Node (or no oxc-transform for its TypeScript) that part is skipped and says so.
+
+python -I -B tests/test_modui_layout.py [--cxx g++] [--cc gcc]
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include <cmath>
@@ -389,19 +398,46 @@ int main() {
         const WindowFrame big = window_frame_at(v, 300, 300, 2400, 1200, false);   /* (larger than it: at its top-left) */
         CHECK(near(big.frame.x, 0) && near(big.frame.y, 0));
         CHECK(near(scaled(g, scr.scale, scr.ox, scr.oy).grip.w, kGrip * 2 / 3) && scaled(a, 1, 0, 0).grip.w == 0);
-        /* a fullscreen one: the whole screen (an ultrawide's too), its title bar at the top, no grip */
+        /* a fullscreen one: the whole screen (an ultrawide's too), its title bar at the top, its status bar (the help and
+           the prompts) at the bottom, its body between them, no grip */
         const Rect wide = screen_for(3440, 1440, false).v;
         const WindowFrame fs = window_frame_full(wide);
         CHECK(near(fs.frame.x, 0) && near(fs.frame.y, 0) && near(fs.frame.w, wide.w) && near(fs.frame.h, 1080) && wide.w > 2500);
-        CHECK(near(fs.body.y, kTitleBar) && near(fs.body.h, 1080 - kTitleBar) && near(fs.close.x, wide.w - kTitleBar));
+        CHECK(near(fs.body.y, kTitleBar) && near(fs.body.h, 1080 - kTitleBar - kStatusBar) && near(fs.close.x, wide.w - kTitleBar));
+        CHECK(near(fs.status.y, fs.body.y + fs.body.h) && near(fs.status.h, kStatusBar) && near(fs.status.w, wide.w));
+        CHECK(near(fs.body.h, 940) && near(fs.body.w, wide.w));   /* (the fake game's 1920 x 940: FULLSCREEN_BODY) */
         CHECK(fs.grip.w == 0 && window_at({fs}, fs.frame.w - 3, fs.frame.h - 3, &part) == 0 && part == kBody);
         CHECK(window_at({fs}, 5, 5, &part) == 0 && part == kTitle);
+        const WindowFrame big_menu = window_frame_full(v, 130);   /* (the largest menu size: a taller status bar) */
+        CHECK(near(big_menu.body.h, 1080 - kTitleBar - 130) && near(big_menu.status.y + big_menu.status.h, 1080));
+        CHECK(near(scaled(fs, 2, 0, 0).status.h, 2 * kStatusBar) && scaled(g, 1, 0, 0).status.h == 0);
         float rw = 100, rh = 50;   /* (a resize: kept between the smallest and the screen's room) */
         window_size_clamp(v, &rw, &rh);
         CHECK(near(rw, kWindowMinW) && near(rh, kWindowMinBody));
         rw = 5000, rh = 5000;
         window_size_clamp(v, &rw, &rh);
         CHECK(near(rw, 1920 - 80) && near(rh, 1080 - 80 - kTitleBar));
+    }
+    {   /* a Button's label on one line, wherever it is: no wider than its room, never two lines (cut with an ellipsis as
+           drawn); a Text with wrap false the same; a Text by default wraps to its room */
+        Tree t;
+        const int row = t.add(MKWVK_UI_ROW, -1);
+        const int b = t.add(MKWVK_UI_BUTTON, row), lb = t.text("Slowest of all", b);
+        const int wrapped = t.text("a long line of text", row);
+        const int one = t.text("a long line of text", row);
+        t.n[(size_t)one].flags |= MKWVK_UI_FLAG_HAS_WRAP;   /* (wrap false) */
+        t.width(b, 100), t.width(wrapped, 100), t.width(one, 100);
+        t.snap();
+        CHECK(!text_wraps(t.s, lb) && text_wraps(t.s, wrapped) && !text_wraps(t.s, one));
+        Layout l(t.s, tm, Inputs{});
+        l.place(row, Rect{0, 0, 400, 120}, all);
+        CHECK(near(l.out[(size_t)lb].box.h, 20) && l.out[(size_t)lb].box.w <= 100 - 2 * kButtonPadX + 0.01f);
+        CHECK(near(l.out[(size_t)one].box.h, 20) && near(l.out[(size_t)one].box.w, 100));
+        float w = 0, h = 0;
+        l.measure(wrapped, 100, -1, &w, &h);
+        CHECK(h > 40);
+        t.n[(size_t)lb].flags |= MKWVK_UI_FLAG_HAS_WRAP | MKWVK_UI_FLAG_WRAP;   /* (a label told to wrap: it does) */
+        CHECK(text_wraps(t.s, lb));
     }
     {   /* an Image: its picture's own size; a side given, the other in proportion; no wider than its room; 64 loading */
         static const unsigned char px[4] = {0, 0, 0, 255};
@@ -448,9 +484,166 @@ int main() {
 '''
 
 
+INSPECTOR = r'''#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "modui_layout.h"
+using namespace mkwvk::modui;
+
+extern "C" const MkwVkUiSnapshot* layout_host_apply(const char* batch, size_t len, char* why, size_t why_cap);
+
+/* (the fonts' stand-in, as the fixture's: 0.5 em a byte, wrapped at whole bytes) */
+static void measure(void*, const char* t, size_t n, float px, bool, float wrap, float* w, float* h) {
+    const float cw = 0.5f * px;
+    size_t per = wrap > 0 ? (size_t)std::floor(wrap / cw + 1e-4f) : n;
+    if (per == 0) per = 1;
+    const size_t lines = n ? (n + per - 1) / per : 1;
+    *w = (float)(n < per ? n : per) * cw;
+    *h = ((float)lines * kLine - 0.3f) * px;
+}
+static const TextMeasure tm{nullptr, measure};
+static const char* const kNames[] = {"-", "Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab",
+    "Section", "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas", "Button", "Toggle", "Choice", "Slider",
+    "TextInput", "Keybind", "List", "Hud", "Window", "SettingsPage", "World"};
+static_assert(sizeof kNames / sizeof *kNames == MKWVK_UI_TYPE_COUNT, "a name for each element");
+
+static const MkwVkUiSnapshot* S;
+/* (a node as a failure names it: its path of elements from the window, and its text or its first text's) */
+static std::string where(int i) {
+    std::string path;
+    for (int p = i; p >= 0; p = S->nodes[p].parent) path = std::string(kNames[S->nodes[p].type]) + (path.empty() ? "" : " > ") + path;
+    int t = i;
+    while (t >= 0 && S->nodes[t].type != MKWVK_UI_TEXT) t = S->nodes[t].first;
+    if (t >= 0 && S->nodes[t].text) path += " \"" + std::string(S->nodes[t].text, std::min<size_t>(S->nodes[t].text_len, 48)) + "\"";
+    return path;
+}
+static bool inside(const Rect& a, const Rect& b, bool across_only) {
+    const float e = 0.5f;
+    const bool x = a.x >= b.x - e && a.x + a.w <= b.x + b.w + e;
+    return across_only ? x : x && a.y >= b.y - e && a.y + a.h <= b.y + b.h + e;
+}
+static bool overlap(const Rect& a, const Rect& b) {
+    const Rect c = intersect(a, b);
+    return c.w > 0.5f && c.h > 0.5f;
+}
+
+int main(int argc, char** argv) {
+    std::ifstream in(argc > 1 ? argv[1] : "");
+    std::string head, batch;
+    int cases = 0, failures = 0, cut = 0;
+    size_t nodes = 0;
+    std::vector<std::string> cut_first;   /* (the texts cut in the first tree: said, so a reviewer sees which) */
+    while (std::getline(in, head) && std::getline(in, batch)) {
+        float W = 0, H = 0;
+        int page = 0;
+        if (sscanf(head.c_str(), "%f %f %d", &W, &H, &page) != 3) break;
+        cases++;
+        char why[512] = "";
+        S = layout_host_apply(batch.data(), batch.size(), why, sizeof why);
+        auto fail = [&](const std::string& what) {
+            if (failures++ < 40) fprintf(stderr, "  %gx%g, tab %d: %s\n", W, H, page, what.c_str());
+        };
+        if (!S) { fail(std::string("the host refused the batch: ") + why); continue; }
+        int root = -1;
+        for (uint32_t i = 0; i < S->nsurfaces; i++)
+            if (S->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && S->surfaces[i].fullscreen) root = S->surfaces[i].root;
+        if (root < 0) { fail("no fullscreen window"); continue; }
+        /* (as the renderer lays a fullscreen window out: measured at the body's width, placed in the body or in what it
+           measured when that is taller, the body scrolling then) */
+        Layout l(*S, tm, Inputs{});
+        float cw = 0, ch = 0;
+        l.measure(root, W, -1, &cw, &ch);
+        if (ch > H + 0.5f) fail("its content is " + std::to_string(ch) + " high, past the body's " + std::to_string(H));
+        const Rect body{0, 0, W, H};
+        l.place(root, Rect{0, 0, W, std::max(ch, H)}, body);
+        for (uint32_t i = 0; i < S->nnodes; i++) {
+            const Laid& L = l.out[i];
+            if (L.hidden) continue;
+            nodes++;
+            const MkwVkUiNode& n = S->nodes[i];
+            const int p = n.parent;
+            const int pt = p >= 0 ? S->nodes[p].type : -1;
+            if (!inside(L.box, p >= 0 ? l.out[(size_t)p].box : body, pt == MKWVK_UI_SCROLL || pt == MKWVK_UI_LIST))
+                fail(where((int)i) + ": out of its parent (" + std::to_string(L.box.x) + ", " + std::to_string(L.box.y) + ", " +
+                     std::to_string(L.box.w) + " x " + std::to_string(L.box.h) + ")");
+            bool scrolls = false;   /* (inside a Scroll or a List: what scrolls in it may be below it, cut to it as drawn) */
+            for (int q = p; q >= 0 && !scrolls; q = S->nodes[q].parent)
+                scrolls = S->nodes[q].type == MKWVK_UI_SCROLL || S->nodes[q].type == MKWVK_UI_LIST;
+            if (!inside(L.box, body, scrolls)) fail(where((int)i) + ": past the body");
+            if (n.type != MKWVK_UI_STACK)
+                for (int a = n.first; a >= 0; a = S->nodes[a].next)
+                    for (int b = S->nodes[a].next; b >= 0; b = S->nodes[b].next)
+                        if (!l.out[(size_t)a].hidden && !l.out[(size_t)b].hidden && overlap(l.out[(size_t)a].box, l.out[(size_t)b].box))
+                            fail(where(a) + " and " + where(b) + ": over each other");
+            if (n.type == MKWVK_UI_TEXT) {
+                float tw = 0, th = 0;
+                const bool wraps = text_wraps(*S, (int)i);
+                measure(nullptr, n.text ? n.text : "", n.text_len, text_px(*S, (int)i), false, wraps ? L.box.w : 0, &tw, &th);
+                if (th > L.box.h + 0.5f) fail(where((int)i) + ": its text " + std::to_string(th) + " high in a box " + std::to_string(L.box.h));
+                if (!wraps && tw > L.box.w + 0.5f) {
+                    cut++;
+                    if (cases == 1) cut_first.push_back(std::string(n.text ? n.text : "", std::min<size_t>(n.text_len, 40)));
+                    if (pt == MKWVK_UI_BUTTON) fail(where((int)i) + ": a button's label cut");
+                }
+            }
+        }
+    }
+    printf("the inspector: %d trees, %zu nodes laid out, %d texts cut with an ellipsis; in the first:", cases, nodes, cut);
+    for (const std::string& t : cut_first) printf(" \"%s\"", t.c_str());
+    printf("\n");
+    if (!cases) { fprintf(stderr, "  no trees\n"); return 1; }
+    if (failures) { fprintf(stderr, "  %d problems\n", failures); return 1; }
+    return 0;
+}
+'''
+
+
+def inspector(a, tmp):
+    """The mod inspector's trees, from the fake game, laid out with the game's host and layout (the docstring)"""
+    node = os.environ.get("LONGSHOT_NODE") or shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH (or LONGSHOT_NODE): the mod inspector's layout was not checked")
+        return
+    tree = subprocess.run([node, "--experimental-vm-modules", str(ROOT / "tests/modui_inspector_tree.mjs"), str(ROOT)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=600)
+    if tree.returncode:
+        if "oxc-transform" in tree.stderr:
+            print("SKIP: no oxc-transform for the inspector's TypeScript (LONGSHOT_OXC_TRANSFORM): its layout was not checked")
+            return
+        raise SystemExit("FAIL: tests/modui_inspector_tree.mjs exited %d: %s" % (tree.returncode, tree.stderr[-2000:]))
+    trees = os.path.join(tmp, "inspector-trees.txt")
+    Path(trees).write_text(tree.stdout, encoding="utf-8")
+    objs = []
+    posix = [] if os.name == "nt" else ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]
+    miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
+             "-DMINIZ_NO_TIME"]
+    for c in ["tests/modui_layout_host.c", "host/modapi/ui.c", "host/modapi/ui_images.c", "host/png_decode.c",
+              "third_party/miniz/miniz.c", "host/mod_json.c"] + ([] if os.name == "nt" else ["host/posix/win32_posix.c"]):
+        o = os.path.join(tmp, Path(c).stem + ".o")
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-c", "-DMODUI_NO_JS", "-I", str(ROOT / "host"), "-I", str(ROOT / "host/modapi"),
+                        "-I", str(ROOT / "third_party/quickjs-ng"), "-I", str(ROOT / "third_party/miniz")] + posix + miniz +
+                       [str(ROOT / c), "-o", o], check=True)
+        objs.append(o)
+    src = os.path.join(tmp, "modui_inspector_layout.cpp")
+    exe = os.path.join(tmp, "modui_inspector_layout" + (".exe" if os.name == "nt" else ""))
+    Path(src).write_text(INSPECTOR, encoding="utf-8")
+    subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-I", str(ROOT / "gpu/vk"), src, str(ROOT / "gpu/vk/modui_layout.cpp")]
+                   + objs + ([] if os.name == "nt" else ["-lpthread", "-ldl"]) + ["-lm", "-o", exe], check=True)
+    out = subprocess.run([exe, trees], capture_output=True, text=True, timeout=120)
+    sys.stdout.write(out.stdout)
+    if out.returncode:
+        raise SystemExit("FAIL: the mod inspector's layout: %s" % out.stderr[-4000:])
+    print("PASS: the mod inspector at every body size and tab: it fits its body, nothing outside its parent or over a "
+          "sibling, no text taller than its box, no button's label cut")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
+    p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "modui_layout_test.cpp")
@@ -462,6 +655,7 @@ def main():
         sys.stdout.write(out.stdout)
         if out.returncode:
             raise SystemExit("FAIL: modui_layout_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
+        inspector(a, tmp)
 
 
 if __name__ == "__main__":

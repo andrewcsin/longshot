@@ -3,7 +3,7 @@
 // log lines too), and reads what the mod's mods.control calls asked (game.controls). It trusts this mod as a system mod
 // by its folder, modapi/system/. TypeScript, compiled on the fly by `longshot-mod test`, as src/ is.
 
-import type { DrawCommand, FakeGame, Tests } from "@longshot/mod-tools";
+import type { DrawCommand, FakeGame, Tests, UiNode } from "@longshot/mod-tools";
 
 /** The player presses the inspector's key (F8) once: the window opens at that frame's end (or, while the game has the
  *  input, closes) */
@@ -46,9 +46,22 @@ const ramp = (n: number, f: (i: number) => number): number[] => Array.from({ len
 const SLOW = { frame: 40, faulted: true, cpuMs: 9.1, wallMs: 14.8, apiMs: 9.8, apiCalls: 12,
   calls: [{ name: "actors.list", ms: 7.5, count: 3 }, { name: "game.flags.get", ms: 1.5, count: 8 }], gcMs: 1, gcRuns: 2,
   ownMs: 4, pageFaults: 3 };
-// (the frame graph's width on a 16:9 screen: the body's 1920 less the padding, the table's 1000 and the gaps; and on a
-// 2560-wide one, the table 52% of the width)
-const GRAPH_W = 1920 - 40 - 1000 - 60, WIDE_GRAPH_W = 2560 - 40 - Math.round(2520 * 0.52) - 60;
+// (the frame graph's width on a 16:9 screen: the body's 1920 less the window's padding (2 x 16), the table's least (its
+// columns 748, the Mod column's 220, 7 gaps of 8, the scroll bar's room 14 and its padding 2 x 12: 1062), the gap between
+// the panes (16), the mod pane's padding (2 x 12) and its scroll bar's room (14); and on a 2560-wide one, the table half
+// the width)
+const TABLE_MIN = 748 + 220 + 56 + 14 + 24;
+const GRAPH_W = 1920 - 32 - TABLE_MIN - 16 - 24 - 14, WIDE_GRAPH_W = 2560 - 32 - Math.round(2528 * 0.5) - 16 - 24 - 14;
+// (the bodies a fullscreen window has: 16:9 at 720, 1080 and 1440 lines is 1920 x 940 of virtual px at the default menu size;
+// the largest menu size's taller status bar; 21:9 at 1080 and 1440 lines; a 16:10 screen, taller)
+const BODIES = [{ width: 1920, height: 940 }, { width: 1920, height: 896 }, { width: 2560, height: 940 },
+  { width: 2580, height: 940 }, { width: 1920, height: 1062 }];
+/** The sort arrow a column's title shows ("arrow-down": the most first), or null */
+const arrowOf = (game: FakeGame, title: string): string | null => {
+  const b = game.ui.find({ type: "Button", text: title });
+  const icon = b.children.find((c) => c.type === "Icon");
+  return icon ? String(icon.props.name) : null;
+};
 
 export default {
   "is a system mod, and holds mods.inspect, mods.control and its storage": async (game, assert) => {
@@ -76,8 +89,8 @@ export default {
     assert.equal(windowProps(game).width, undefined, "no size of its own: the screen's");
     assert.equal(game.ui.focused(), "inspector", "the game gets no input while it is open");
     const text = windowText(game);
-    for (const s of ["Scripts this frame", "1.50 ms", "Over a second", "1.25 ms", "a mod's most 9.00 ms", "Mods running", "2 of 2",
-      "Faults", "4 frames over 2 ms", "Heap", "300 KB"])
+    for (const s of ["Mod inspector", "Live: 4 reads a second", "Pause", "Scripts this frame", "1.50 ms", "Over a second",
+      "1.25 ms", "a mod's most 9.00 ms", "Mods running", "2 of 2", "Faults", "4 frames over 2 ms", "Heap", "300 KB"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
     for (const t of ["Mods", "Log", "Frame"])
       assert.equal(game.ui.findAll({ type: "Tab", title: t }).length, 1, `the ${t} tab`);
@@ -104,14 +117,52 @@ export default {
     assert.throws(() => game.ui.move("inspector", { x: 300, y: 200 }), /fullscreen/);
     assert.throws(() => game.ui.resize("inspector", { width: 1000, height: 600 }), /fullscreen/);
     assert.equal(game.ui.find({ type: "Canvas" }).props.width, GRAPH_W);
-    game.ui.layout({ type: "Window" });   // (the screen's: 1920 x 1026)
+    game.ui.layout({ type: "Window" });   // (the screen's: 1920 x 940, between the title bar and the status bar)
     await game.frames(1);
     assert.equal(game.ui.find({ type: "Canvas" }).props.width, GRAPH_W);
-    game.ui.layout({ type: "Window" }, { width: 2560, height: 1026 });   // (an ultrawide's body)
+    game.ui.layout({ type: "Window" }, { width: 2560, height: 940 });   // (an ultrawide's body)
     await game.frames(1);
     assert.equal(game.ui.find({ type: "Canvas" }).props.width, WIDE_GRAPH_W);
     await tab(game, 2);
-    assert.equal(game.ui.find({ type: "Canvas" }).props.width, 2560 - 40 - 460 - 16, "the stacked graph beside its legend");
+    assert.equal(game.ui.find({ type: "Canvas" }).props.width, 2560 - 32 - 420 - 16, "the stacked graph beside its legend");
+  },
+
+  "every body size, from 1280x720 to an ultrawide: what it lays out fits the body, each tab": async (game, assert) => {
+    game.fakeMod("mooki/heart-hud", {});
+    game.modStats("mooki/heart-hud", { history: ramp(120, () => 1), lastSlow: SLOW, native: { frameMs: 0.4, averageMs: 0.4,
+      maxMs: 1, sitesMs: 0.1, siteCalls: 3, totalMs: 4 } });
+    await open(game);
+    await choose(game, 1);
+    for (const body of BODIES) {
+      game.ui.layout({ type: "Window" }, body);
+      await game.frames(1);
+      for (let page = 0; page < 3; page++) {
+        await tab(game, page);
+        const root = game.ui.window("inspector")?.root.children[0];
+        if (!root)
+          throw new Error("no window's column");
+        const h = Number(root.props.height), w = body.width - 32;
+        assert.ok(h + 32 <= body.height, `${body.width}x${body.height}: the column (${h}) inside the body`);
+        const [header, tabs] = root.children;
+        assert.equal(Number(header?.props.height) + 12 + Number(tabs?.props.height), h, "the header, the gap, the tabs");
+        // (each node with a width of its own no wider than the content, each with a height no taller than a tab's page)
+        const walk = (n: UiNode): void => {
+          if (n.props.width !== undefined)
+            assert.ok(Number(n.props.width) <= w, `${body.width}x${body.height}: ${n.type} ${n.props.width} wide, past ${w}`);
+          if (n !== root && n !== tabs && n.props.height !== undefined)
+            assert.ok(Number(n.props.height) <= Number(tabs?.props.height) - 62,
+              `${body.width}x${body.height}: ${n.type} ${n.props.height} high`);
+          n.children.forEach(walk);
+        };
+        walk(tabs!);
+        const canvas = game.ui.query({ type: "Canvas" });
+        if (canvas && page === 0)
+          assert.ok(Number(canvas.props.width) >= 600, "the mod's graph keeps its room");
+        // (the game's own host takes the tree as it is: tests/test_modui_layout.py lays it out with the game's layout)
+        assert.ok(JSON.parse(game.ui.batch("inspector")).length > 100);
+      }
+    }
+    assert.equal(game.ui.refused.length, 0, game.ui.refused.join("; "));
   },
 
   "a column's header sorts the table, again turns it round, again is the load order": async (game, assert) => {
@@ -126,21 +177,25 @@ export default {
         .map((x) => x.n);
     };
     assert.deepEqual(order(), ["Mod inspector", "mooki/aaa", "mooki/bbb"]);
+    assert.equal(arrowOf(game, "1 s"), null);
     game.ui.press("1 s");
     await game.frames(1);
     assert.deepEqual(order(), ["mooki/bbb", "mooki/aaa", "Mod inspector"]);
-    game.ui.press("1 s (most)");
+    assert.equal(arrowOf(game, "1 s"), "arrow-down", "the most first");
+    game.ui.press("1 s");
     await game.frames(1);
     assert.deepEqual(order(), ["Mod inspector", "mooki/aaa", "mooki/bbb"]);
-    game.ui.press("1 s (least)");
+    assert.equal(arrowOf(game, "1 s"), "arrow-up", "the least first");
+    game.ui.press("1 s");
     await game.frames(1);
-    assert.ok(game.ui.query("1 s"), "the load order again");
+    assert.equal(arrowOf(game, "1 s"), null, "the load order again");
     game.ui.press("Mod");
     await game.frames(1);
-    game.ui.press("Mod (least)");
+    assert.equal(arrowOf(game, "Mod"), "arrow-up", "names from A");
+    game.ui.press("Mod");
     await game.frames(1);
     assert.deepEqual(order(), ["mooki/bbb", "mooki/aaa", "Mod inspector"]);
-    assert.ok(game.ui.query("Mod (most)"));
+    assert.equal(arrowOf(game, "Mod"), "arrow-down");
   },
 
   "choosing a row shows it beside the table: its numbers, its claims, its UI": async (game, assert) => {
@@ -154,7 +209,7 @@ export default {
     assert.equal(game.ui.find(TABLE).props.selected, 1);
     const text = windowText(game);
     for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "38% of 8 ms", "2.0 MB", "of 64.0 MB", "0.50 ms", "7 runs",
-      "12 nodes", "40 ops", "camera", "Frames over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
+      "12 nodes", "40 ops", "camera", "Slow frames", "over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
   },
 
@@ -217,7 +272,8 @@ export default {
     await choose(game, 1);
     const canvas = game.ui.find({ type: "Canvas" });
     const w = Number(canvas.props.width);
-    const xOf = (ago: number): number => 64 + (119 - ago + 0.5) * ((w - 64) / 120);   // (the middle of that frame's bar)
+    // (the middle of that frame's bar: the plot between the scale's 64 px at its left and 10 at its right)
+    const xOf = (ago: number): number => 64 + (119 - ago + 0.5) * ((w - 64 - 10) / 120);
     game.ui.pointer(canvas, { x: xOf(19), y: 100 });
     await game.frames(1);
     assert.ok(texts(game.ui.canvas()).includes("19 frames ago: 12.0 ms"), texts(game.ui.canvas()).join(" | "));
@@ -348,7 +404,7 @@ export default {
     assert.equal(game.ui.find({ type: "Tabs" }).props.selected, 2);
     assert.deepEqual([windowProps(game).x, windowProps(game).width, windowProps(game).fullscreen], [undefined, undefined, true]);
     await tab(game, 0);
-    assert.ok(game.ui.query("Heap (most)"), "the sort kept");
+    assert.equal(arrowOf(game, "Heap"), "arrow-down", "the sort kept");
     await choose(game, 0);
     const kept = stored(game);
     assert.deepEqual([kept.page, kept.sort, kept.desc, kept.mod], [0, "heapBytes", true, "system/mod-inspector"]);
@@ -370,7 +426,7 @@ export default {
     await game.frames(1);
     game.modStats("mooki/heart-hud", { frameMs: 3 });
     await game.frames(32);
-    assert.ok(listText(game).includes("2.00 ms") && windowText(game).includes("(paused)"), listText(game));
+    assert.ok(listText(game).includes("2.00 ms") && windowText(game).includes("Paused: numbers held"), listText(game));
     game.ui.press("Resume");
     await game.frames(16);
     assert.ok(listText(game).includes("3.00 ms"), listText(game));

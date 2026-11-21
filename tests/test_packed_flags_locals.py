@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "third_party" / "a64-kit" / "lift"))
 
-NAMES = ("A64_PACKED_FLAGS", "A64_LOCAL_FLAGS")
+NAMES = ("A64_PACKED_FLAGS", "A64_LOCAL_FLAGS", "A64_LOCAL_FUNCS")   # (hot turns the flags' default off)
 # (a CMP's four flag stores, as the emitter writes them: pack_flags packs them only when no value reads the context)
 CMP_FLAGS = "c->n=(uint8_t)(r>>63); c->z=(uint8_t)(r==0); c->c=(uint8_t)(a>=b); c->v=(uint8_t)0;"
 

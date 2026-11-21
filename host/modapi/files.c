@@ -4,8 +4,8 @@
 
    The paths. Relative to the mod's folder (its unpacked folder for a package: host/mod_archive.c unpacks it whole before
    the mod starts, so a package's files are read as its modules are), '/' between folders, UTF-8, 1 to 511 bytes: no empty,
-   "." or ".." part, no '\\', no ':' (a drive letter, a stream), no leading '/', and no name loader.c's part_ok refuses
-   (a device, a control character). Never through a link: every folder on the way and the file itself are looked at
+   "." or ".." part, no '\\', no ':' (a drive letter, a stream), no leading '/', and no name loader.c's modrt_part_ok
+   refuses (a device, a control character, a name ending with '.' or a space), on every OS. Never through a link: every folder on the way and the file itself are looked at
    without following one (an openat walk with O_NOFOLLOW, or the reparse point attribute on Windows). A name's case is
    the disk's: on Windows each part is compared with the name the folder holds, so a path that works there works on Linux.
    Not read, and not listed: a part that starts with '.' (.git, .env: an author's, which longshot-mod pack never ships)
@@ -99,6 +99,9 @@ int modrt_files_path(const char *path, size_t len, int folder, char *out, size_t
         if (hidden(p, n))
             return say(why, why_cap, "\"%s\": a name that starts with '.' and node_modules are never read (the author's, "
                        "which a package never holds)", out);
+        if (!modrt_part_ok(p, n))
+            return say(why, why_cap, "\"%s\" has a part no file of a mod's may have on every system (a Windows device such "
+                       "as CON or COM1, or a name that ends with '.' or a space)", out);
         p += n + (e ? 1 : 0);
     }
     return 1;

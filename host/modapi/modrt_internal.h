@@ -337,6 +337,10 @@ int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const ch
 /* The interrupt's deadline set budget_ns of CPU time from now, and the wall clock's hard cap with it (MODRT_WALL_FACTOR
    times it, at least MODRT_WALL_MIN_NS); the old pair in *saved (2), for modrt_deadline_restore */
 void modrt_deadline_in(ModRt *m, int64_t budget_ns, int64_t saved[2]);
+/* (loader.c) whether one part of a path in a mod's folder, n bytes, is a name every system holds as a file's: not empty,
+   "." or "..", no control character or < > : " | ? * \\, not ending with '.' or a space, not a Windows device (CON, NUL,
+   COM1...); a mod's own file reads and longshot/files hold every part to it */
+int modrt_part_ok(const char *p, size_t n);
 void modrt_deadline_restore(ModRt *m, const int64_t saved[2]);
 /* The same, with the function's own result and throw handed back rather than counted: *result (a new value, or
    JS_UNDEFINED) when it returned, *thrown (a new value) when the function itself threw, which is then not a fault (another

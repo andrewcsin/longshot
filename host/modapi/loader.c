@@ -57,7 +57,7 @@ static int same_ci(const char *a, const char *b, size_t n) {
 
 /* A part of a path inside a mod: what every system can hold as a name, and nothing that leaves the folder or names a
    device (the rules of host/mod_archive.h's names, the ones a relative import can break) */
-static int part_ok(const char *p, size_t n) {
+int modrt_part_ok(const char *p, size_t n) {
     static const char *const devices[] = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
     if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
     if (p[n - 1] == '.' || p[n - 1] == ' ') return 0;
@@ -91,7 +91,7 @@ char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len
     for (const char *p = rel; *p;) {
         const char *e = strchr(p, '/');
         const size_t n = e ? (size_t)(e - p) : strlen(p);
-        if (!part_ok(p, n)) {
+        if (!modrt_part_ok(p, n)) {
             say(why, why_cap, "\"%s\" is not a name a mod's file may have", rel);
             return NULL;
         }

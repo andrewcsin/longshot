@@ -102,9 +102,8 @@ BI int fma1(float a, float b, float z, float *r) {
     const double s = (double)a * (double)b + (double)z;
     uint64_t d;
     memcpy(&d, &s, 8);
-    if ((d & UINT64_C(0x1fffffff)) == UINT64_C(0x10000000)) return 0;   /* (a64_suyu.h RECOMP_FPX_MIDPOINT) */
-    *r = (float)s;
-    return 1;
+    *r = (float)s;   /* (written on a decline too: the callers read it before they look at the answer) */
+    return (d & UINT64_C(0x1fffffff)) != UINT64_C(0x10000000);   /* (a64_suyu.h RECOMP_FPX_MIDPOINT: 0, declined) */
 #endif
 }
 

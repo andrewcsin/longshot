@@ -325,10 +325,13 @@ def differences(ran, version_counts=False):
 # ---- the verdict and the write-up ----
 
 def verdict(a_fps, b_fps):
-    """("gain" | "loss" | "within spread", text) of B's runs against A's, by fps: a gain or a loss only when the runs do
-    not overlap"""
+    """("gain" | "loss" | "within spread" | "too few runs", text) of B's runs against A's, by fps: a gain or a loss only
+    when the runs do not overlap, and never from one run a side, which has no spread to compare with"""
     ma, mb = statistics.median(a_fps), statistics.median(b_fps)
     pct = 100 * (mb / ma - 1)
+    if len(a_fps) < 2 or len(b_fps) < 2:
+        return "too few runs", ("one run a side cannot tell a difference from noise: %+.1f%% fps (%.1f against %.1f); "
+                                "--runs 2 or more" % (pct, mb, ma))
     if min(b_fps) > max(a_fps):
         return "gain", "faster: %+.1f%% fps (median %.1f against %.1f), every B run above every A run" % (pct, mb, ma)
     if max(b_fps) < min(a_fps):

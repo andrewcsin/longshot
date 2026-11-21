@@ -242,6 +242,9 @@ class WriteUp(unittest.TestCase):
         kind, text = ab.verdict([60, 61, 62], [61.5, 62.5, 63])
         self.assertEqual(kind, "within spread")
         self.assertIn("within the runs' spread", text)
+        kind, text = ab.verdict([60], [66])   # (one run a side: no spread to tell a gain from noise)
+        self.assertEqual(kind, "too few runs")
+        self.assertIn("one run a side cannot tell", text)
 
     def test_measurements(self):
         p = plan()
@@ -315,7 +318,7 @@ class WriteUp(unittest.TestCase):
         self.assertIsNone(res["verdict"])
         self.assertTrue(res["problems"])
         runs[1]["ran"] = ran
-        self.assertEqual(ab.summarise(p, runs)["verdict"][0], "within spread")
+        self.assertEqual(ab.summarise(p, runs)["verdict"][0], "too few runs")   # (one run a side)
         runs[1]["error"] = "the game ended"
         self.assertIsNone(ab.summarise(p, runs)["verdict"])
 

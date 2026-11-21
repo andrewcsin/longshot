@@ -173,6 +173,7 @@ checks every file's SHA-256, and asks you to accept the vendor's license first (
 | `python -I scripts/fetch.py fsr [--game <game folder>]` | AMD's FSR 4 runtime (Windows); build with `--upscaler fsr4` |
 | `python -I scripts/fetch.py xess [--game <game folder>]` | Intel's `libxess.dll` (Windows) |
 | `python -I scripts/fetch.py streamline [--game <game folder>]` | NVIDIA Streamline's SDK (Windows), for DLSS Frame Generation through Streamline, in your development folder's `sdk/sl`; build with `LONGSHOT_SL_SDK=<sdk folder>` (no build takes it by itself). `--game` copies its runtime beside that folder's `longshot.exe`, unless a runtime file of another release is there: that one is left alone, nothing is copied, and the output says which |
+| `python -I scripts/fetch.py xefg [--game <game folder>]` | Intel's XeSS Frame Generation and XeLL libraries for the Direct3D 12 back end (Windows), and XeSS-FG's headers in your development folder's `sdk/xefg`, where `dev.py`'s builds take them; for other builds, `LONGSHOT_XEFG_SDK=<sdk folder>`. The headers never go into the repository or a game folder |
 
 Each takes another folder as its last argument. A player's build needs none of this: `longshot-builder --upscaler ...
 --accept-licenses ...` downloads the same pinned files itself ([the upscalers' runtimes](reference/build.md#the-upscalers-runtimes)).

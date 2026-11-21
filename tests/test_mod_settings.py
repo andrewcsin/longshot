@@ -43,8 +43,8 @@ def in_order(text, marks, why):
 def source_checks():
     loader = read("host/modapi/loader.c")
     frame = srccut.block(loader, "static void on_frame(void *user, uint64_t frame) {", "host/modapi/loader.c")
-    in_order(frame, ["modstore_frame();", "modrt_perms_frame();", "start_pending()", "if (!modrt_nrunning) return;",
-                     "modui_frame_begin();", "modrt_promises_settle();", "lsapi_fire_game_frame(&frame_payload);",
+    in_order(frame, ["modstore_frame();", "modrt_perms_frame();", "start_pending()", "if (!modrt_nrunning) {",
+                     "modui_frame_begin();", "modrt_promises_settle();   /* (the API's Promises", "lsapi_fire_game_frame(&frame_payload);",
                      "modstore_fire_loaded();", "modrt_timers_frame("],
              "host/modapi/loader.c on_frame: answers, then Promises before frame, timers after frame and save.loaded")
     update = srccut.block(loader, "static void on_update(void *user, uint64_t frame) {", "host/modapi/loader.c")

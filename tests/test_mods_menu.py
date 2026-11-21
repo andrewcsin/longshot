@@ -395,7 +395,7 @@ def main():
     need(ver >= 35 and all(f in api for f in ("(*mod_info)", "(*mod_edit)", "(*mods_changed)", "(*cheat_info)", "(*cheat_set)")),
          "MkwVkHost has no Mods tab functions (API version 35)")
     need(ver >= 37 and "int (*mod_code)(int i, const char **warning);" in api and
-         re.search(r"hos_cheat_set,\s*host_ab_value,[^\n]*\s*hos_mod_code,", backend) and "host->version >= 37 && host->mod_code" in menu,
+         re.search(r"hos_cheat_set,\s*host_ab_value,[^\n]*\s*(?:nvn_output_preview_request,\s*)?(?:host_input_record,[^\n]*\s*hos_input_recording_at,\s*)?(?:hos_reset_binding,\s*hos_rebind_control,\s*hos_binding_is_default,\s*)?hos_mod_code,", backend) and "host->version >= 37 && host->mod_code" in menu,
          "MkwVkHost has no mod_code (API version 37), or the host or the menu does not use it")
     # (version 37: whether a switched mod's code waits for a build; the restart line and question say "needs a build" for it,
     # and the question what applies when)

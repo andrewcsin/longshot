@@ -324,7 +324,7 @@ def check_wiring(c):
            "stream_copy(s.quads.data()" in run and "stream_copy(pixels, bytes)" in layer)
     c.true("renderer: the scene's camera from the temporal chain", "temporal_world_scene(sc)" in run)
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
-    present = block(replay, "void do_present(const nvn_tex* t, const int crop[4]) {")
+    present = block(replay, "void do_present(const nvn_tex* t, const int crop[4]")
     c.true("renderer: polled once a present, beside the effects", present.index("fx_poll();") < present.index("world_layer_poll();"),
            present[:600])
     temporal = (vk / "vk_temporal.cpp").read_text(encoding="utf-8")

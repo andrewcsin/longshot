@@ -66,7 +66,7 @@ def source_checks():
     check(frame.index("modrt_frame_begin(") < frame.index("modui_frame_begin();")
           < frame.index("lsapi_fire_game_frame(&frame_payload);"),
           "host/modapi/loader.c: the UI's events are not delivered before the frame event (in the frame's budget)")
-    check(frame.index("if (!modrt_nrunning) return;") < frame.index("modui_frame_begin();"),
+    check(frame.index("if (!modrt_nrunning) {") < frame.index("modui_frame_begin();"),
           "host/modapi/loader.c: the UI's events are looked at with no mod running")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
     check(0 <= update.index("modrt_reap(on_gone);") < update.rindex("modui_frame_end();"),

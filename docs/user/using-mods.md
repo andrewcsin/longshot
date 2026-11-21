@@ -293,21 +293,22 @@ A built-in mod's files are checked against the build each time it starts, so a m
 ### The mod inspector
 
 The mod inspector shows what your mods are doing. It is on whenever you have a mod. Press <kbd>F8</kbd> to open it
-(you can bind another key, or turn it off, on its page of the Mods tab). Its window opens without taking the game's
-input, so you keep playing and <kbd>F8</kbd> closes it again; click it to use it with the keyboard or the controller (the
-arrows or the D-pad move, Enter or A presses, Esc or B closes it). Drag it by its title bar and resize it by its corner;
-**Size** picks Compact, Normal or Large, and **Pause** holds the numbers still so you can read a spike. It has four tabs:
+(you can bind another key, or turn it off, on its page of the Mods tab). It opens over the whole screen and takes the
+keyboard and the controller while it is open, so the game waits: the arrows or the D-pad move, Enter or A presses, and
+<kbd>Esc</kbd> or B closes it. Along its top, cards show the mods' time this frame and over a second, how many are
+running, their faults and their memory, in green, amber or red against their budgets; **Pause** holds the numbers still
+so you can read a spike. It has three tabs:
 
-- **Overview**: every mod in a table, with what it is doing (running, starting, waiting for permissions, stopped by
+- **Mods**: every mod in a table, with what it is doing (running, starting, waiting for permissions, stopped by
   faults, did not start, off, not loaded), how much of each frame its script takes against its budget, its faults and
-  its memory, and a totals row. Click a column's header to sort by it; choose a mod to open its Mod tab.
-- **Mod**: one mod. **Restart** for a mod that stopped, **Turn off** or **Turn on**, a graph of its last 120 frames
-  (point at a bar to read that frame, click to mark it), its numbers, its last fault and its last slow frame broken down
-  by where the time went, and its log.
+  its memory, and a totals row. Click a column's header to sort by it. Beside the table is the mod you choose in it:
+  **Restart** for a mod that stopped, **Turn off** or **Turn on**, its numbers, a graph of its last 120 frames (point at
+  a bar to read that frame, click to mark it), its last fault and its last slow frame broken down by where the time
+  went, and its log.
 - **Log**: every mod's last lines together, filtered by mod and by level.
-- **Frame**: every mod's last 120 frames stacked, so you can see which mod made a frame slow.
+- **Frame**: every mod's last 120 frames stacked across the screen, so you can see which mod made a frame slow.
 
-It remembers where you left it, its size, its tab and its filters. Its **Corner line** setting shows a short line
+It remembers its tab, its sort, the mod you chose and its filters. Its **Corner line** setting shows a short line
 (`mods: 1.2 ms, 0 faults`) in the top right corner of the screen, always. With its window closed, the inspector costs
 next to nothing.
 

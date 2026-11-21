@@ -162,32 +162,36 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
 
 ## The mod inspector
 
-`system/mod-inspector` is on whenever the player has a mod. Its key opens its window: **F8** until the player binds
-another in its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives plain F8 up
-and keeps Shift+F8, its reload of every folder mod). The window opens without the focus, so the game keeps its input
-and F8 closes it again; a click on it gives it the keyboard and the controller (the arrows or the D-pad move between
-its controls, Enter or A presses, Esc or B closes it). Its header says the mods' time this frame and over a second, and
-has **Pause**, which holds the numbers still to read a spike, and **Size** (Compact, Normal, Large; Custom once resized).
-The player drags it by its title bar and resizes it by its corner. It has four tabs:
+`system/mod-inspector` is on whenever the player has a mod. Its key opens it: **F8** until the player binds another in
+its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives plain F8 up and keeps
+Shift+F8, its reload of every folder mod). It is a [fullscreen window](ui.md#windows-and-the-games-input) that takes the
+input as it opens: the player opened it on purpose to read it, so the game gets no input while it is open, the arrows or
+the D-pad move between its controls, Enter or A presses, and Esc or B closes it (its key does not reach it then: a mod's
+keys only reach its actions while the game has the input). It fills the screen, an ultrawide's too, and sizes its table,
+graphs and lists from the room the game lays it out in.
+
+Its top is a strip of cards: the mods' scripts' time this frame (green, amber past half the 4 ms all of them may take,
+red past it) and over a second with a mod's most in a frame, a native mod's time (with one), the mods running and those
+stopped, the faults and the frames over the 2 ms warning, and the mods' heap together; beside them **Pause**, which
+holds the numbers still to read a spike. Under it, three tabs:
 
 | Tab | Shows |
 |---|---|
-| **Overview** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first); again turns the order round; again is the load order. Choosing a row opens its Mod tab |
-| **Mod** | one mod (its picker moves to another): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; the mouse over the graph reads the frame under it, and a click marks it; for the keyboard and the controller, **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its numbers (this frame, over a second, the most, the budget used, heap, collector, subscriptions, UI nodes and ops, faults, frames over the warning, claims, its switch); its native code's time (a native mod); its last fault, and its last slow frame (`lastSlow`: over the warning or a fault for time) as bars: each of the API's costliest calls by name, the API's other calls, the collector, its own JavaScript, with its CPU and wall-clock time and major page faults; its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
+| **Mods** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first); again turns the order round; again is the load order. Beside the table, the mod chosen in it (moving the table's selection with the arrows or the D-pad shows each in turn): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; its last fault; its numbers as tiles (this frame, over a second, the most, the budget used, heap, collector, faults, frames over the warning); a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; the mouse over the graph reads the frame under it, and a click marks it; for the keyboard and the controller, **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its subscriptions, UI nodes and ops, claims and switch; its native code's time (a native mod); its last slow frame (`lastSlow`: over the warning or a fault for time) as bars: each of the API's costliest calls by name, the API's other calls, the collector, its own JavaScript, with its CPU and wall-clock time and major page faults; its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
 | **Log** | every mod's last lines together by frame (the newest 200; each mod keeps its last 50), with **Mod** and **Show** filters |
-| **Frame** | every mod's last 120 frames stacked, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; the mouse reads a frame's total, a click or **Frames ago** marks one, and each mod's time in it is listed |
+| **Frame** | every mod's last 120 frames stacked across the screen, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; the mouse reads a frame's total, a click or **Frames ago** marks one, and beside the graph the marked frame's total and each mod's time in it |
 
-The window remembers its place, size, tab, sort, the mod shown and the filters, in its own `storage.global` (the key
-`view`), and opens where the player left it (the game's cascade place until then).
+It remembers its tab, sort, the mod chosen and the filters, in its own `storage.global` (the key `view`).
 
 Its setting **Corner line** shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
 **What it costs.** With the window closed it costs next to nothing: it is unmounted, nothing of it is fetched or sent,
 and only its key's action runs. While it is open it reads `inspect()` four times a second (the corner line twice a
-second), and `logs()` only for the tab that shows them; only the tab shown has its content. The graphs are draw lists
-made from the snapshot's history at each read, a command a frame and a mod at most (some 130 for the Mod tab's, under
-860 for the Frame tab's seven series), sent only when they changed. Sizes are virtual px of the 1920x1080 screen, scaled
-to the picture, so the window takes the same share of a 4K screen and reads the same. Its source is
+second), and `logs()` only for what shows them; only the tab shown has its content, and nothing of it runs a frame
+between those reads but the mouse over a graph. The graphs are draw lists made from the snapshot's history at each read,
+a command a frame and a mod at most (some 140 for a mod's, under 860 for the Frame tab's seven series), sent only when
+they changed. Sizes are virtual px (1080 high, wider on an ultrawide screen), scaled to the picture, so it reads the same
+on a 4K screen. Its source is
 [`modapi/system/mod-inspector/src/main.ts`](../../modapi/system/mod-inspector/src/main.ts), TypeScript that the
 game compiles as it loads it, as any mod's (the game build installs `src/` itself, with no Node), and its tests are in
 `test/`, against the fake game.

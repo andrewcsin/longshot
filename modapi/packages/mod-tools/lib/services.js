@@ -274,6 +274,7 @@ export const services = {
   "rules.damageTaken.add": (game, rule) => game._ruleAdd("taken", rule),
   "rules.damageDealt.add": (game, rule) => game._ruleAdd("dealt", rule),
   "rules.rewards.add": (game, rule) => game._rewardAdd(rule),
+  "rules.skips.add": (game, rule) => game._skipAdd(rule),
   "rules.actorLife.add": (game, rule) => game._ruleAdd("spawn", rule),
 
   // audio (lib/fake-audio.js, as host/modapi/audio.c and audio_mix.c): a Sound's and a Voice's methods get its id first;
@@ -388,6 +389,8 @@ export function checkRule(what, rule) {
 /** The rewards' limits and the check of one, as host/modapi/rules.c makes them (the same messages): the place's id. */
 export const REWARDS_PER_MOD = 4096;
 export const REWARD_HANDLES = 0x100000;   // (a reward's handle id is above it: rules.remove tells the two apart)
+export const SKIP_HANDLES = 0x200000;     // (a skip's handle id is above it: host/modapi/rules.c SKIP_HANDLES_FIRST)
+export const SKIPS_PER_MOD = 64;
 export const ACTOR_WRITES_PER_MOD = 64;
 export const SPAWN_PER_MOD = 16;   // (a mod's actors spawned or waiting at once: host/modapi/spawn.c)
 export const ATTACH_PER_MOD = 16;  // (a mod's actors attached at once: host/modapi/attach.c)

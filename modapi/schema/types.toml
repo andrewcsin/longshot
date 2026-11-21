@@ -1528,3 +1528,15 @@ fields = [
 `en-GB`, `zh-Hant`); left out, the game's own language (language.txt, the Insert menu's Game language).""" },
 ]
 
+
+# ---- skipped events (rules.skips; host/game/skips.h) ----
+
+[[record]]
+name = "SkipRule"
+since = "0.1"
+options = true
+doc = """An event skipped: data the game applies where it starts an event's timelines, as Skip opening does \
+(docs/modding/rules.md#skips). `event` must be given."""
+fields = [
+  { name = "event", type = "string", doc = "The one-shot event, by the game's own name (as a sequence asks for it: `Opening_Introduction`); 1 to 79 bytes of letters, digits and `_`." },
+]

@@ -120,6 +120,28 @@ a placement whose own drop is `item` gives now (the rewards of the last frame's 
 The [chest-swap](../../modapi/examples/chest-swap) example gives two chests other items. Where the game sets up a drop, and
 how sure each part is: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-placement-gives).
 
+## Skips
+
+`rules.skips` skips one-shot events (cutscenes) by the event's name, as the Insert menu's Skip opening skips the
+opening, for randomizers and speedrun mods:
+
+```ts
+import { skips } from "longshot/rules";
+
+skips.add({ event: "Opening_Introduction" });
+```
+
+| | |
+|---|---|
+| What changes | while the latest event a sequence asked for is one a mod skips, none of its timelines start and the event's script is told it was skipped: it takes its own branch for a skip (what the player's skip would set, where it would leave Link) |
+| When | from the frame after `add` (the skips reach the game at the frame's serial point); an event is armed by its request, and the arm goes at the next request of another name or once no event plays |
+| Who | any mod with `state.write`; several mods' skips add up; at most 64 a mod |
+| Not safe for | an event with no branch for a skip: the game may wait for a timeline that never starts. Skip only events a run has shown to end cleanly, and log the names: the game's log says each time an event a mod skips is asked for |
+
+In the fake game, `game.requestEvent(name)` answers `"skipped"` or `"played"` by the skips of the last frame's table,
+and `game.skips` lists them. Where the sites are and what a run has to confirm:
+[docs/dev/reference/hooks.md](../dev/reference/hooks.md) (the opening sites) and host/game/skips.h.
+
 ## Not yet
 
 - **`where.source`**, the attacker's type ("damage from Octoroks"): the game keeps who hit behind a link the host does

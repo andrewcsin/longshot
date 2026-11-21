@@ -3,6 +3,7 @@
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
 #include "game/sites.h"
+#include "game/skips.h"
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -14,17 +15,18 @@
 
 int hos_oot_opening(Ctx *c, int mode);   /* (host/hos_main.c: Skip opening) */
 
-/* opening.request (entry): mode 0 observes the request; the function goes on */
+/* opening.request (entry): mode 0 observes the request (the mods' skips, then Skip opening); the function goes on */
 int hos_site_opening_request(Ctx *A64_NOESC c) {
+    game_skips_site(c, 0);
     hos_oot_opening(c, 0);
     return 0;
 }
 
-/* opening.timeline (entry, can_return): non-zero leaves the timeline unstarted */
-int hos_site_opening_timeline(Ctx *A64_NOESC c) { return hos_oot_opening(c, 1); }
+/* opening.timeline (entry, can_return): non-zero leaves the timeline unstarted (a mod's skip first, host/game/skips.c) */
+int hos_site_opening_timeline(Ctx *A64_NOESC c) { return game_skips_site(c, 1) > 0 ? 1 : hos_oot_opening(c, 1); }
 
-/* opening.skipQuery (entry, can_return): non-zero answers the query (x0 set by hos_oot_opening) */
-int hos_site_opening_skip_query(Ctx *A64_NOESC c) { return hos_oot_opening(c, 2); }
+/* opening.skipQuery (entry, can_return): non-zero answers the query (x0 set by game_skips_site or hos_oot_opening) */
+int hos_site_opening_skip_query(Ctx *A64_NOESC c) { return game_skips_site(c, 2) > 0 ? 1 : hos_oot_opening(c, 2); }
 
 int hos_oot_autoload_watching(void);   /* (host/oot_autoload.c: Skip title screen waits for the title) */
 void hos_oot_autoload_wait(const char *screen);

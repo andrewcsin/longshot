@@ -131,6 +131,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_RULES_ACTOR_LIFE:
     case LSAPI_FEATURE_RULES_ACTOR_LIFE_ADD: return (game_rules_features() & GAME_RULES_SPAWN) != 0;
     /* rewards (host/game/rewards.h): the drop reader whose callers their sites are after */
+    /* (skipped events: the opening sites, host/game/skips.h; every Ocarina of Time build has them) */
+    case LSAPI_FEATURE_RULES_SKIPS:
+    case LSAPI_FEATURE_RULES_SKIPS_ADD: return !hos_game_is_mkw();
     case LSAPI_FEATURE_RULES_REWARDS:
     case LSAPI_FEATURE_RULES_REWARDS_ADD: return game_rewards_features() != 0;
     /* actors (host/modapi/actors.c over host/game/actors.h): the list needs GameActor's method, died the life component */

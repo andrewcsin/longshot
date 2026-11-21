@@ -15,7 +15,7 @@ version = "0.1"
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "storage.save.flags", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
-              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards",
+              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "actors",
               "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "native", "content", "content.read", "audio",
               "lifecycle"]

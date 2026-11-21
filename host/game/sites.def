@@ -23,6 +23,8 @@ HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)
 HOS_SITE_ENGINE(opening_request, "opening.request", hos_site_opening_request)
 HOS_SITE_ENGINE(opening_timeline, "opening.timeline", hos_site_opening_timeline)
 HOS_SITE_ENGINE(opening_skipQuery, "opening.skipQuery", hos_site_opening_skip_query)
+/* ... and the mods' skipped events (rules.skips): a table host/game/skips.c publishes, read by the same three callbacks */
+HOS_TABLE(events_skips, "events.skips", hos_event_skips_table)
 
 /* Skip title screen: host/oot_sites.c over host/oot_autoload.c's hos_oot_autoload_wait (the screen a button wait is on) */
 HOS_SITE_ENGINE(menu_buttonWait, "menu.buttonWait", hos_site_menu_button_wait)

@@ -683,6 +683,12 @@ export declare class FakeGame {
   setDestinations(list: readonly { child?: string | null; adult?: string | null }[]): this;
   /** What world.travel and player.setAge did, in order: Link's age and the map he is in after. */
   readonly travels: readonly { readonly age: string; readonly map: string | null }[];
+  /** The events skipped now (rules.skips: the names the game was last given), sorted. */
+  readonly skips: readonly string[];
+  /** A sequence asks for a one-shot event: "skipped" when a skip names it, else "played". */
+  requestEvent(name: string): "skipped" | "played";
+  /** The events requestEvent found skipped, in order. */
+  readonly eventsSkipped: readonly string[];
   /** What items.remove took, in order (the fake game's record). */
   readonly removals?: readonly { readonly item: string; readonly count: number }[];
   /** The mod's grants (items.grant) as the game's queue keeps them. */

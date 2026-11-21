@@ -24,6 +24,7 @@
 #include "game/flags.h"
 #include "game/items.h"
 #include "game/rewards.h"
+#include "game/skips.h"
 #include "game/rules.h"
 
 #define RULES_MAX 1024     /* every mod's together */
@@ -31,6 +32,7 @@
 #define RULE_LIMIT 1000    /* the most a scale, an add, a min or a max may be (the schema's docs) */
 #define TYPE_MAX 63        /* an actor type's name, in bytes */
 #define REWARD_HANDLES_FIRST 0x100000u   /* (rewards' handle ids are above it: REWARD_HANDLES below) */
+#define SKIP_HANDLES_FIRST 0x200000u     /* (skips' handle ids are above it: rules.skips below) */
 
 typedef struct {
     ModRt *mod;            /* NULL: the slot is free */
@@ -187,10 +189,17 @@ lsapi_status lsapi_impl_rules_actor_life_add(lsapi_ctx *ctx, const lsapi_actor_l
 static int reward_remove(ModRt *m, lsapi_handle rule);
 static void rewards_mod_gone(ModRt *m);
 static void rewards_frame(void);
+static int skip_remove(ModRt *m, lsapi_handle rule);
+static void skips_mod_gone(ModRt *m);
+static void skips_frame(void);
 
 lsapi_status lsapi_impl_rules_remove(lsapi_ctx *ctx, lsapi_handle rule, bool *out) {
     const uint32_t slot = rule.id - 1;
     *out = false;
+    if (rule.id > SKIP_HANDLES_FIRST) {
+        *out = skip_remove(ctx->mod, rule);
+        return LSAPI_OK;
+    }
     if (rule.id > REWARD_HANDLES_FIRST) {
         *out = reward_remove(ctx->mod, rule);
         return LSAPI_OK;
@@ -207,10 +216,12 @@ void modrt_rules_mod_gone(ModRt *m) {
     for (int i = 0; i < RULES_MAX; i++)
         if (slots[i].mod == m) slots[i].mod = NULL, dirty = 1;
     rewards_mod_gone(m);
+    skips_mod_gone(m);
 }
 
 void modrt_rules_frame(void) {
     rewards_frame();
+    skips_frame();
     if (!dirty) return;
     static GameLifeRule table[RULES_MAX];
     static int order[RULES_MAX];
@@ -375,4 +386,80 @@ static void rewards_frame(void) {
     }
     for (int i = 0; i < n; i++) table[i] = rewards[order[i]].reward;
     if (game_rewards_set(table, n)) rewards_dirty = 0, rewards_published = n > 0;
+}
+
+/* ---- skipped events (rules.skips) ---- */
+
+#define SKIPS_PER_MOD 64
+#define SKIPS_MAX GAME_SKIPS_MAX
+
+typedef struct {
+    ModRt *mod;   /* NULL: free */
+    char event[GAME_SKIP_NAME];
+} SkipSlot;
+
+static SkipSlot skips[SKIPS_MAX];
+static uint32_t skip_uses[SKIPS_MAX];
+static int skips_dirty, skips_published;
+
+lsapi_status lsapi_impl_rules_skips_add(lsapi_ctx *ctx, const lsapi_skip_rule *r, lsapi_handle *out) {
+    const lsapi_str e = r->has_event ? r->event : (lsapi_str){"", 0};
+    int ok = e.len > 0 && e.len < GAME_SKIP_NAME;
+    for (size_t i = 0; ok && i < e.len; i++) {
+        const char c = e.ptr[i];
+        ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    }
+    if (!ok) {
+        modrt_message(ctx, "a skip is { event }: the event's name, 1 to %d letters, digits and _", GAME_SKIP_NAME - 1);
+        return LSAPI_E_ARGUMENT;
+    }
+    int have = 0, slot = -1;
+    for (int i = 0; i < SKIPS_MAX; i++) {
+        have += skips[i].mod == ctx->mod;
+        if (slot < 0 && !skips[i].mod) slot = i;
+    }
+    if (have >= SKIPS_PER_MOD || slot < 0) {
+        modrt_message(ctx, have >= SKIPS_PER_MOD ? "a mod may skip %d events at once (remove one first)"
+                                                 : "no room for another skip now (%d mods' skips at most)", SKIPS_PER_MOD);
+        return LSAPI_E_LIMIT;
+    }
+    memset(&skips[slot], 0, sizeof skips[slot]);
+    skips[slot].mod = ctx->mod;
+    memcpy(skips[slot].event, e.ptr, e.len);
+    if (!++skip_uses[slot]) skip_uses[slot] = 1;
+    skips_dirty = 1;
+    out->id = SKIP_HANDLES_FIRST + (uint32_t)slot + 1;
+    out->generation = skip_uses[slot];
+    return LSAPI_OK;
+}
+
+static int skip_remove(ModRt *m, lsapi_handle rule) {
+    const uint32_t slot = rule.id - SKIP_HANDLES_FIRST - 1;
+    if (slot >= SKIPS_MAX || skips[slot].mod != m || skip_uses[slot] != rule.generation) return 0;
+    skips[slot].mod = NULL;
+    skips_dirty = 1;
+    return 1;
+}
+
+static void skips_mod_gone(ModRt *m) {
+    for (int i = 0; i < SKIPS_MAX; i++)
+        if (skips[i].mod == m) skips[i].mod = NULL, skips_dirty = 1;
+}
+
+/* the running mods' skips, each name once, to the game's table; nothing while no skip was ever added */
+static void skips_frame(void) {
+    if (!skips_dirty) return;
+    static char table[SKIPS_MAX][GAME_SKIP_NAME];
+    int n = 0;
+    for (int i = 0; i < SKIPS_MAX; i++) {
+        if (!skips[i].mod || skips[i].mod->stopped) continue;
+        int seen = 0;
+        for (int k = 0; k < n && !seen; k++) seen = !strcmp(table[k], skips[i].event);
+        if (!seen) memcpy(table[n++], skips[i].event, GAME_SKIP_NAME);
+    }
+    if (!n && !skips_published) {
+        skips_dirty = 0;
+        return;
+    }
+    if (game_skips_set((const char (*)[GAME_SKIP_NAME])table, n)) skips_dirty = 0, skips_published = n > 0;
 }

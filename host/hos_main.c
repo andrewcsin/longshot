@@ -21,6 +21,7 @@
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, player.state()'s numbers) */
 #include "game/player.h"  /* (Link's update seen: game_player_seen) */
 #include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
+#include "game/skips.h"   /* (rules.skips: the mods' skipped events, reset with Skip opening's) */
 #include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
 #include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
 #include "game/watch.h"   /* (the save requests told to the mods' saveWriting: host/game/watch.c) */
@@ -1767,7 +1768,10 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     if (movement < HOS_HEAP_BASE + 0x1d50 || recomp_load64(c, movement + 24) != actor ||
         !hos_oot_is_player(c, movement - 0x1d50)) return;
     game_player_seen(actor);   /* (host/game/player.h: Link's actor and when, for the services and hos_oot_player_seen) */
-    if (!oot_event_playing(c)) hos_oot_opening(c, 3);   /* the opening has let Link go: later events keep their own skip */
+    if (!oot_event_playing(c)) {   /* the opening has let Link go: later events keep their own skip (a mod's too) */
+        hos_oot_opening(c, 3);
+        game_skips_site(c, 3);
+    }
     void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */
     hos_oot_note_link(components);

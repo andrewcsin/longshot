@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "51b725dac592f216533967f397308b45b6ca7ef743a921b8915744e7396ecd65",
+ "schemaSha256": "e6dce735a06485d8451aa09d8b15e0670dcdb186b723272acce31ec4760f2a73",
  "version": "0.1",
  "modules": [
   {
@@ -1154,6 +1154,14 @@
   },
   {
    "name": "rules.rewards.add",
+   "kind": "function"
+  },
+  {
+   "name": "rules.skips",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.skips.add",
    "kind": "function"
   },
   {
@@ -5015,6 +5023,19 @@
      "feature": null
     }
    ]
+  },
+  {
+   "name": "SkipRule",
+   "options": true,
+   "fields": [
+    {
+     "name": "event",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
   }
  ],
  "namespaces": [
@@ -8166,6 +8187,60 @@
       "PermissionError",
       "NotAvailableError",
       "ClaimError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "rules.skips",
+   "module": "longshot/rules",
+   "parent": "rules",
+   "member": "skips",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "add",
+     "path": "rules.skips.add",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.skips.add",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "record",
+        "name": "SkipRule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "SkipRule",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Rule"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
       "LimitError"
      ],
      "interface": null,

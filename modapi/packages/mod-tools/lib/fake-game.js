@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, helperSource, isModuleFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ACTOR_WRITES_PER_MOD, ANSWER_ACTORS, ANSWER_HOOKS_PER_MOD, ATTACH_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
+import { ACTOR_WRITES_PER_MOD, ANSWER_ACTORS, ANSWER_HOOKS_PER_MOD, ATTACH_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, SKIPS_PER_MOD, SKIP_HANDLES, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
@@ -509,6 +509,12 @@ export class FakeGame {
     this._rewardUses = [];
     this._rewardsTable = new Map();   // place id -> item
     this._rewardsDirty = false;
+    // skipped events (host/modapi/rules.c over host/game/skips.c): the mod's skips and the names the game was last given
+    this._skips = [];                 // {id, generation, event}
+    this._skipUses = [];
+    this._skipsTable = new Set();
+    this._skipsDirty = false;
+    this.eventsSkipped = [];
 
     // mods together, the network and workers (lib/together.js): this mod's side
     this._listening = new Set();
@@ -1620,6 +1626,7 @@ export class FakeGame {
       for (const m of mods) {
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
         m._publishRewards();
+        m._publishSkips();
       }
       for (const e of order)   // (the game's moments last: what their listeners write is made at the next frame's)
         if (e.order >= LATE_ORDER)
@@ -1722,6 +1729,8 @@ export class FakeGame {
     this._rulesTable = [];
     this._rewards = [];
     this._rewardsTable = new Map();
+    this._skips = [];
+    this._skipsTable = new Set();
     this.actorsWatched = false;
     this._actorList = [];
     this._actorWrites = [];
@@ -2460,6 +2469,8 @@ export class FakeGame {
   }
 
   _ruleRemove(handle) {
+    if (handle.id > SKIP_HANDLES)
+      return this._skipRemove(handle);
     if (handle.id > REWARD_HANDLES)
       return this._rewardRemove(handle);
     const i = this._rules.findIndex((r) => r.id === handle.id && r.generation === handle.generation);
@@ -2530,6 +2541,55 @@ export class FakeGame {
       return;
     this._rewardsDirty = false;
     this._rewardsTable = new Map(this.stopped ? [] : this._rewards.map((r) => [r.place, r.item]));
+  }
+
+  _skipAdd(rule) {
+    const what = memberName("rules.skips.add", "()");
+    const e = rule?.event;
+    if (typeof e !== "string" || !/^[A-Za-z0-9_]{1,79}$/.test(e))
+      throw new ApiError("ArgumentError", `${what}: a skip is { event }: the event's name, 1 to 79 letters, digits and _`);
+    if (this._skips.length >= SKIPS_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod may skip ${SKIPS_PER_MOD} events at once (remove one first)`);
+    let slot = 0;
+    while (this._skips.some((r) => r.id === SKIP_HANDLES + slot + 1))
+      slot++;
+    this._skipUses[slot] = (this._skipUses[slot] ?? 0) + 1;
+    const r = { id: SKIP_HANDLES + slot + 1, generation: this._skipUses[slot], event: e };
+    this._skips.push(r);
+    this._skipsDirty = true;
+    return { $handle: "Rule", id: r.id, generation: r.generation };
+  }
+
+  _skipRemove(handle) {
+    const i = this._skips.findIndex((r) => r.id === handle.id && r.generation === handle.generation);
+    if (i < 0)
+      return false;
+    this._skips.splice(i, 1);
+    this._skipsDirty = true;
+    return true;
+  }
+
+  _publishSkips() {
+    if (!this._skipsDirty)
+      return;
+    this._skipsDirty = false;
+    this._skipsTable = new Set(this.stopped ? [] : this._skips.map((r) => r.event));
+  }
+
+  /** The events skipped now (the names the game was last given), sorted. */
+  get skips() {
+    return [...this._skipsTable].sort();
+  }
+
+  /**
+   * A sequence asks for a one-shot event: "skipped" when a skip the game was given names it (its timelines left
+   * unstarted, its script told it was skipped: host/game/skips.c), else "played". Kept in eventsSkipped.
+   */
+  requestEvent(name) {
+    const skipped = this._skipsTable.has(name);
+    if (skipped)
+      this.eventsSkipped.push(name);
+    return skipped ? "skipped" : "played";
   }
 
   // ---- writes to actors (host/modapi/actors.c over host/game/actors.c: made at the actor's next update) ----

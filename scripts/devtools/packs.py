@@ -248,13 +248,15 @@ def stamped_may_differ(paths, source):
 
 def renderer_untouched(paths, lift_files, environ):
     """Whether a game pack's renderer would be the base's, so the pack builds the game alone (RX_GAME_ONLY): every file the
-    change reaches the build with is a host/ C source the renderer's build does not compile (RENDERER_HOST), or a file of the
-    lift that is not a header (the renderer is built without the game: RX_VK_ONLY), and no switch of the pack reaches the
-    renderer (RX_VK_PGO; LONGSHOT_TRACY's zones). Anything else (a header, gpu/, a build script) builds both. The caller
-    rules out a change link_inputs_changed names: build.py's own scripts can be the lift's too"""
+    change reaches the build with is a host/ C source the renderer's build does not compile (RENDERER_HOST), a hand-written
+    kernel of host/asm (the game's alone: nx2/build.py asm_jobs), or a file of the lift that is not a header (the renderer
+    is built without the game: RX_VK_ONLY), and no switch of the pack reaches the renderer (RX_VK_PGO; LONGSHOT_TRACY's
+    zones). Anything else (a header, gpu/, gpu/asm's kernels, a build script) builds both. The caller rules out a change
+    link_inputs_changed names: build.py's own scripts can be the lift's too"""
     if environ.get("RX_VK_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
         return False
     return all((p.startswith("host/") and p.endswith(".c") and not p.startswith(RENDERER_HOST))
+               or (p.startswith("host/asm/") and p.endswith(".S"))
                or (p in lift_files and not p.endswith(HEADERS)) for p in built_paths(paths))
 
 

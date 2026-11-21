@@ -38,11 +38,14 @@ def main():
                 todo.append(dep)
     copied_render = "cp -a gpu/render/*.h" in script
     copied_vk_loop = "grep -rhoE 'gpu/vk/[A-Za-z0-9_/]+[.]h' host" in script   # (with the folders below gpu/vk: compat/)
+    copied_asm = '\ncp -a gpu/asm "$T/gpu/"\n' in script   # (the hand-written kernels' folder, whole: their declarations)
     missing = []
     for rel in sorted(included):
         if rel.startswith("render/") and rel.endswith(".h") and copied_render:
             continue
         if rel.startswith("vk/") and ("cp -a gpu/vk/%s" % rel[3:] in script or copied_vk_loop):
+            continue
+        if rel.startswith("asm/") and copied_asm:
             continue
         missing.append(rel)
     if missing:

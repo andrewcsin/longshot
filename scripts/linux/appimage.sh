@@ -53,6 +53,9 @@ printf '%s
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"
 cp -a builder/linux "$T/builder/"
 cp -a gpu/render/*.h "$T/gpu/render/"
+# (the hand-written x86-64 kernels' common folder: lsasm.h, which every kernel of host/asm and gpu/vk/asm includes, and the
+# kernels both modules link (nx2/build.py asm_jobs). tests/test_appimage_source_headers.py checks every kernel's includes)
+cp -a gpu/asm "$T/gpu/"
 # (every gpu/vk header the host's sources include: one left out and no Linux build finishes.
 # tests/test_appimage_headers.py checks that this covers what host/ includes)
 for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_/]+[.]h' host | sort -u); do if [ -f "$h" ]; then mkdir -p "$T/$(dirname "$h")" && cp -a "$h" "$T/$h"; fi; done

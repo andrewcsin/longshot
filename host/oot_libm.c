@@ -474,9 +474,9 @@ LIBM_BODY int libm_sincosf(Ctx *c, A64Fn fn) {
     libm_yes(LM_SINCOSF, g);
     if (m == LIBM_ON) {
         memcpy(sp, &sb, 4);
-        HOS_WRITTEN(sp, 4);
+        A64_MARK(c->x[0], 4);
         memcpy(cp, &cb, 4);
-        HOS_WRITTEN(cp, 4);
+        A64_MARK(c->x[1], 4);
         return 1;
     }
     uint64_t fpsr = c->fpsr;

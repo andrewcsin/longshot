@@ -38,6 +38,8 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) written((p), (n))
+extern uint8_t watched[WINDOW >> 12];
+#define A64_MARK(a, n) do { if (watched[(uint64_t)(a) >> 12]) written(GP(a), (n)); } while (0)
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 #define ENTRY_HOOK_SYM_FN(sym) int entry_sym_##sym(Ctx *c, A64Fn fn)
@@ -55,9 +57,21 @@ uint8_t *A64_MEM = mem;
 int stub_calls;
 unsigned saw_mxcsr;
 int writes;
+uint8_t watched[WINDOW >> 12];
+uint8_t dirty[WINDOW >> 12];
+int check_marks;
+uint64_t expect_addr;
+uint32_t expect_value;
 int reentered;
 
-void written(const void *p, size_t n) { (void)p; (void)n; writes++; }
+void written(const void *p, size_t n) {
+    uint64_t a = (const uint8_t *)p - mem;
+    if (check_marks && (a != expect_addr || n != 4 || memcmp(p, &expect_value, 4))) {
+        fprintf(stderr, "sincos mark range or write-before-mark failed\n"); exit(1);
+    }
+    for (uint64_t q = a >> 12; q <= (a + n - 1) >> 12; q++) dirty[q] = 1;
+    writes++;
+}
 int64_t hos_now_ns(void) { return 1; }
 static char logs[4096];
 void hos_log(const char *fmt, ...) {
@@ -160,9 +174,42 @@ int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     _mm_setcsr(0x1F80u);
     memset(&ctx, 0, sizeof ctx);
+    memset(watched, 1, sizeof watched);
     ctx.vreg[0][0] = 0x40000000ull; /* 2.0 */
     ctx.fpsr = 0x9f; /* every sticky flag the family can raise, already set */
     int ret = 0;
+    if (!strcmp(which, "sincos-marks")) {
+        /* Each output independently filtered, including a four-byte store straddling a page.
+           Aliased outputs retain the sine-then-cosine order. */
+        for (unsigned cross = 0; cross < 2; cross++) for (unsigned mask = 0; mask < 4; mask++) {
+            ctx.x[0] = 0x1ffe + (cross ? 0 : 2); ctx.x[1] = 0x4000;
+            memset(watched, 0, sizeof watched); memset(dirty, 0, sizeof dirty); writes = 0;
+            watched[ctx.x[0] >> 12] = mask & 1;
+            watched[ctx.x[1] >> 12] = (mask >> 1) & 1;
+            ret = entry_sym_sincosf(&ctx, lifted_sincos);
+            if (!ret || writes != !!(mask & 1) + !!(mask & 2)) return 2;
+            for (unsigned q = 0; q < WINDOW >> 12; q++) {
+                int want = ((mask & 1) && q >= ctx.x[0] >> 12 && q <= (ctx.x[0] + 3) >> 12) ||
+                           ((mask & 2) && q == ctx.x[1] >> 12);
+                if (dirty[q] != want) return 3;
+            }
+            uint32_t s, co; memcpy(&s, GP(ctx.x[0]), 4); memcpy(&co, GP(ctx.x[1]), 4);
+            if (s != 0x3f800000u || co != 0x40000000u) return 4;
+        }
+        /* Observe each destination at its own mark (only one watched at a time). */
+        check_marks = 1;
+        for (int i = 0; i < 2; i++) {
+            memset(watched, 0, sizeof watched); watched[ctx.x[i] >> 12] = 1;
+            expect_addr = ctx.x[i]; expect_value = i ? 0x40000000u : 0x3f800000u;
+            memset(GP(expect_addr), 0, 4);
+            if (!entry_sym_sincosf(&ctx, lifted_sincos)) return 5;
+        }
+        check_marks = 0;
+        ctx.x[1] = ctx.x[0]; memset(watched, 1, sizeof watched);
+        if (!entry_sym_sincosf(&ctx, lifted_sincos)) return 6;
+        uint32_t co; memcpy(&co, GP(ctx.x[0]), 4); if (co != 0x40000000u) return 7;
+        return 0;
+    }
     if (!strcmp(which, "off")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "on")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "nan")) { ctx.vreg[0][0] = 0x3f800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
@@ -483,6 +530,7 @@ def wrapper(exe):
         fail("reenter: " + str(re))
 
     sc = run_case(exe, "sincos", {"HOS_NATIVE_LIBM": "1"})
+    run_case(exe, "sincos-marks", {"HOS_NATIVE_LIBM": "1"})
     if sc["ret"] != "1" or sc["s0"] != "3f800000" or sc["v1"] != "40000000" or sc["writes"] != "2":
         fail("sincos: " + str(sc))
     bad = run_case(exe, "sincos-bad", {"HOS_NATIVE_LIBM": "1"})

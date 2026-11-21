@@ -104,7 +104,7 @@ int hos_oot_barrier_wait(uint64_t p, uint32_t off1, uint32_t seen1, uint32_t off
     HOS_CHAIN(HOS_CHAIN_WAIT, p);
     const int away = hos_vcore_away();   /* (the core given up, as a sleep does) */
     const int how = oot_barrier_wait(&barrier, p, w, seen, n, full, OOT_BARRIER_TIMEOUT_NS);
-    if (away) hos_vcore_back();
+    if (away) hos_vcore_back_guest();   /* (the guest's SleepThread's way back: HOS_VCORE_SERIAL_SPIN keeps the slice) */
     HOS_CHAIN(HOS_CHAIN_WOKE, p);
     const int64_t waited = hos_now_ns() - t0;
     if (hos_fps_timing) hos_slept_ns[1] += waited;

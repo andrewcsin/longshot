@@ -255,5 +255,6 @@ uint32_t movie_reader_codec(MovieReader *r);   /* the stream's FourCC: 'VP90', '
 /* ---- time */
 uint64_t hos_ticks(void);
 void hos_sleep_ns(int64_t ns);
+void hos_sleep_wait_ns(int64_t ns);   /* (hos_sleep_ns for a guest wait: back as hos_vcore_back_guest) */
 int64_t hos_now_ns(void);
 #endif

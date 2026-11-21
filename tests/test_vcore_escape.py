@@ -263,6 +263,7 @@ static void starvation(int off) {
 /* the holder runs on, and takes its checkpoint (hos_vcore_checkpoint) only once a request's interrupt has reached its poll
    flag (vc_wake_holder): a look at each of the waiter's sleeps */
 static HosThread *asked_holder;
+static int64_t handoff_early;   /* (the 5 s line's early requests in the last handoff) */
 static void checkpoint_when_asked(void) {
     if (!__atomic_load_n(&asked_holder->ctx.poll, __ATOMIC_RELAXED)) return;
     asked_holder->ctx.poll = 0;
@@ -281,12 +282,14 @@ static int handoff(int guest) {
     vc_take(&h0, 0);
     asked_holder = &h0, on_sleep = checkpoint_when_asked;
     const int s0 = sleeps, e0 = escapes_logged;
+    memset(&vc_st, 0, sizeof vc_st), vc_st.since = now_ns;   /* (the 5 s line not due within this wait) */
     cur = &t;
     if (guest) hos_vcore_back_guest(); else hos_vcore_back();
     on_sleep = NULL;
     check(t.vc_held == 1 && h0.vc_held == 2 && vc_owner[0] == &t && vc_owner[1] == &h0 && escapes_logged == e0,
           "the holder as good answers the request at its checkpoint: the serial thread has its core, the holder the other");
     owners_ok("a holder's checkpoint");
+    handoff_early = vc_st.early;
     return sleeps - s0;
 }
 /* a spin longer than the slice (HOS_SPIN_US takes up to 1 s) ends at the slice, where a holder as good is asked */
@@ -367,7 +370,10 @@ static void serial(void) {
     /* back from host-only work (hos_vcore_back) a serial thread asks a holder as good as itself at once, and the holder's
        interrupt reaches it before the waiter's first sleep; back from one of the guest's own waits (hos_vcore_back_guest)
        it asks after the slice (2 ms: the third look), as every thread does, and the holder answers then */
-    const int host = handoff(0), guest = handoff(1);
+    const int host = handoff(0);
+    check(handoff_early == (spin_on ? 1 : 0), "the 5 s line counts the early request (HOS_VCORE_SERIAL_SPIN on)");
+    const int guest = handoff(1);
+    check(handoff_early == 0, "a request after the slice is not an early one");
     if (spin_on ? host != 1 : host < 3) {
         printf("FAIL: back from host-only work the holder answered after %d sleeps (HOS_VCORE_SERIAL_SPIN %s: %s)\n", host,
                spin_on ? "on" : "off", spin_on ? "1, asked before the first" : "3 or more, after the slice");
@@ -395,7 +401,8 @@ static void serial(void) {
           "HOS_VCORE_SERIAL_SPIN: a core freed within a serial thread's spin is taken without a sleep (off: it sleeps at once)");
     if (spin_on)   /* (the grant at the spin's second look at the clock, 2 us of its 20) */
         check(now_ns - n0 < 10000, "the grant seen in the spin ends it at once, not at its end (the poll of vc_held)");
-    check(vc_st.spun == (spin_on ? 1 : 0), "the wait counts as one a serial thread's spin ended");
+    check(vc_st.spun == (spin_on ? 1 : 0) && vc_st.serial_waits == (spin_on ? 1 : 0) && vc_st.early == (spin_on ? 1 : 0),
+          "the wait counts as a serial thread's, one a grant seen in its spin ended, and its request to the holder as early");
     clock_hook = 0, sleep_hook = 0;
 
     /* a spin that runs out ends in the sleep, and the grant comes there */

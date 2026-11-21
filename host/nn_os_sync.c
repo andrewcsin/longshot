@@ -1153,7 +1153,7 @@ HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     int64_t due = t->due_ns;
     ReleaseSRWLockExclusive(&t->lk);
     /* (chrispository, PR 55: a first wait before the start blocks until it, as on Horizon) */
-    hos_sleep_ns(due - hos_now_ns());
+    hos_sleep_wait_ns(due - hos_now_ns());   /* (a guest wait: back as one, hos_vcore_back_guest) */
     AcquireSRWLockExclusive(&t->lk);
     if (t->period_ns > 0) {
         int64_t now = hos_now_ns();

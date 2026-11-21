@@ -234,7 +234,7 @@ HLE(_ZN2nn2oe25TryPopNotificationMessageEPj) {
     nvn_output_preview_poll(c);
     RET(0);
 }
-HLE(_ZN2nn2oe22PopNotificationMessageEv) { for (;;) hos_sleep_ns(1000000000LL); }
+HLE(_ZN2nn2oe22PopNotificationMessageEv) { for (;;) hos_sleep_wait_ns(1000000000LL); }
 
 /* ---- nn::account: one user ------------------------------------------------------------------------------------ */
 static const uint64_t user_uid[2] = {0x0000000000000001ULL, 0x5a3c9e1f0b7d2468ULL};
@@ -295,7 +295,7 @@ static void socket_poll(Ctx *c) {
     if (timeout != 0) {
         const int away = hos_vcore_away();
         hos_sleep_ns((int64_t)(timeout < 0 || timeout > 50 ? 50 : timeout) * 1000000);
-        if (away) hos_vcore_back();
+        if (away) hos_vcore_back_guest();   /* (the guest's poll: a wait of its own) */
     }
     RET(0);
 }

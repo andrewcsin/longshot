@@ -1255,6 +1255,19 @@ static void sleep_away(int64_t ns, int guest) {
     HOS_CHAIN(HOS_CHAIN_AWAKE, (uint64_t)ns);
 }
 void hos_sleep_ns(int64_t ns) { sleep_away(ns, 0); }
+/* hos_sleep_ns for a guest wait made of the host's sleep (WaitTimerEvent, a poll's timeout, a native sync's wait): the
+   same sleep, and back as from one of the guest's own waits (hos_vcore_back_guest: the regular time slice for a holder as
+   good, HOS_VCORE_SERIAL_SPIN). The core is given up here, so the sleep's own away finds none to give up; 0 or less is
+   hos_sleep_ns's yield, which keeps the core */
+void hos_sleep_wait_ns(int64_t ns) {
+    if (ns <= 0) {
+        hos_sleep_ns(ns);
+        return;
+    }
+    const int away = hos_vcore_away();
+    hos_sleep_ns(ns);
+    if (away) hos_vcore_back_guest();
+}
 static void sleep_ns(int64_t ns, int guest) {
     /* A high-resolution waitable timer (one per thread) sleeps to within ~0.5 ms without spinning; Sleep() rounds to
        the timer resolution, so without one the last millisecond is spun (threads that sleep in short steps, the
@@ -1822,7 +1835,11 @@ static SRWLOCK vc_lock = SRWLOCK_INIT;
 static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
-static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, spun, boosts, long_waits, since; } vc_st;
+/* (spun, serial_waits, early: HOS_VCORE_SERIAL_SPIN's, below. A serial thread's waits and those of them a grant seen in
+   its spin ended, counted as each wait ends, in the same 5 s; the requests to a holder as good before the slice) */
+static struct {
+    int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, spun, serial_waits, early, boosts, long_waits, since;
+} vc_st;
 /* (longshot) HOS_VCORE_SERIAL_SPIN=1 (an experiment, off: not measured yet). Off, the frame's serial threads
    (hos_thread_serial) wait for a core as every thread does. On, such a thread spins hos_spin_ns() for the core before it
    sleeps on vc_cv, so a holder that blocks within the spin hands the core over with no wake-up; and back from host-only
@@ -1983,8 +2000,10 @@ static void vc_grant(int c, HosThread *by) {
 static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
-    char spun[80] = "";   /* (HOS_VCORE_SERIAL_SPIN: the waits that ended in a serial thread's spin) */
-    if (vc_serial_spin > 0) snprintf(spun, sizeof spun, "; %lld of the waits ended in a serial thread's spin", (long long)vc_st.spun);
+    char spun[160] = "";
+    if (vc_serial_spin)
+        snprintf(spun, sizeof spun, "; serial threads (HOS_VCORE_SERIAL_SPIN): %lld waits, %lld ended by a grant seen in "
+                 "the spin, %lld early requests", (long long)vc_st.serial_waits, (long long)vc_st.spun, (long long)vc_st.early);
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
             "%lld starved grants, %lld escapes in %.0f s%s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
@@ -2086,20 +2105,24 @@ static void vc_acquire(HosThread *t, int owed) {
         __atomic_store_n(&vc_nq, vc_nq + 1, __ATOMIC_RELEASE);
     }
     vc_st.waits++;
+    int spun = 0;   /* (HOS_VCORE_SERIAL_SPIN: the wait ended by a grant its spin saw) */
     for (;;) {
         /* the worst holder worse than t on a core t may use gives it up at its next checkpoint; after
            HOS_VCORE_SLICE_US (2000) of waiting, a holder as good as t does too (a time slice: Horizon would leave
            it running, but its threads never run two at once on one core, which the game's per-core data needs); once
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls). (HOS_VCORE_SERIAL_SPIN: a
-           serial thread back from a host-only block does not wait for the slice) */
+           serial thread back from host-only work asks a holder as good before the slice: early) */
         const unsigned m = vc_allowed(t);
-        HosThread *worst = NULL;
+        HosThread *worse = NULL;
         for (int k = 0; k < vc_cores(); k++) {
             HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if ((m >> k & 1) && h && h->priority > t->priority && (!worse || h->priority > worse->priority)) worse = h;
         }
-        if (!worst && ((owed && serial) || hos_now_ns() - t0 > vc_slice))
+        HosThread *worst = worse;
+        const int64_t now = hos_now_ns();
+        const int early = owed && serial && now - t0 <= vc_slice;
+        if (!worst && (early || now - t0 > vc_slice))
             for (int k = 0; k < vc_cores() && !worst; k++)
                 if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
         if (!worst && t->vc_starved)
@@ -2110,30 +2133,36 @@ static void vc_acquire(HosThread *t, int owed) {
         if (worst) {
             if (!worst->vc_kick) {
                 __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
-                worst->vc_kick_at = hos_now_ns();
+                worst->vc_kick_at = now;
                 vc_st.kicks++;
+                vc_st.early += early && worst->priority == t->priority;
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
+        /* how long t waits before it runs without a core follows its priority against the holders', not whom it asked
+           when (an early or a starved request asks a holder as good or better): HOS_VCORE_ESCAPE_US when a holder of a
+           core it may use is worse than t, else HOS_VCORE_ESCAPE_EQ_US */
+        const int64_t escape = worse ? vc_esc_better : vc_esc_eq;
         if (spin_ns > 0) {
             /* (HOS_VCORE_SERIAL_SPIN) once, before the first sleep, with the lock let go: t is queued, so a release gives
                it the core under the lock (vc_grant: vc_held set last; the wake-up finds nobody asleep and is not needed).
-               The look at vc_held under the lock after the spin is the one the sleep's loop makes: no grant is missed */
-            const int64_t end = hos_now_ns() + spin_ns;
+               It ends at the next of the scheduler's deadlines for t (the slice, the starved time, the escape), as the
+               sleep's 1 ms would, and the looks after it are the sleep's, under the lock: the grant, a free core, those
+               deadlines; then the loop asks again before it sleeps */
+            int64_t end = now + spin_ns;
+            const int64_t due[3] = {t0 + vc_slice, vc_starve > 0 && !t->vc_starved ? t0 + vc_starve : end, t0 + escape};
+            for (int i = 0; i < 3; i++)
+                if (due[i] > now && due[i] < end) end = due[i];
             spin_ns = 0;
             ReleaseSRWLockExclusive(&vc_lock);
-            for (int got = 0; !got;) {
-                for (int i = 0; i < 16 && !(got = __atomic_load_n(&t->vc_held, __ATOMIC_ACQUIRE)); i++) _mm_pause();
-                if (!got && hos_now_ns() >= end) break;
+            for (int i = 0; !(spun = __atomic_load_n(&t->vc_held, __ATOMIC_ACQUIRE) != 0); i++) {
+                _mm_pause();
+                if ((i & 15) == 15 && hos_now_ns() >= end) break;
             }
             AcquireSRWLockExclusive(&vc_lock);
-            if (t->vc_held) {
-                vc_st.spun++;
-                how = 0;
-                break;
-            }
+        } else {
+            SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
         }
-        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
             break;
@@ -2145,7 +2174,7 @@ static void vc_acquire(HosThread *t, int owed) {
         }
         const int64_t waited = hos_now_ns() - t0;
         if (vc_starve > 0 && waited > vc_starve) t->vc_starved = 1;
-        if (waited > (worst ? vc_esc_better : vc_esc_eq)) {
+        if (waited > escape) {
             vc_dequeue(t);
             t->vc_starved = 0;
             t->vc_escaped = 1;
@@ -2174,6 +2203,7 @@ static void vc_acquire(HosThread *t, int owed) {
 #endif
     HOS_CHAIN(HOS_CHAIN_WOKE, vc_chain_key(t));
     vc_st.wait_ns += waited;
+    if (serial) vc_st.serial_waits++, vc_st.spun += spun;
     if (waited > vc_st.max_ns) vc_st.max_ns = waited;
     if (vc_log_ns() && waited >= vc_log_ns()) vc_long_wait(t, waited, how, vc_allowed(t));
     if (hos_fps_timing) t->vc_wait_total += waited;

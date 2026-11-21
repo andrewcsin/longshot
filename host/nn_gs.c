@@ -31,7 +31,7 @@ HLE(_ZN2nn2gs19TimedWaitNativeSyncERKNS0_16NativeSyncHandleENS_8TimeSpanE) {
     int64_t left = (int64_t)ARG(1);
     int reached;
     while (!(reached = hos_video_sync_reached(handle)) && left > 0) {
-        hos_sleep_ns(left < 1000000 ? left : 1000000);
+        hos_sleep_wait_ns(left < 1000000 ? left : 1000000);   /* (the guest's wait for a sync: back as one) */
         left -= 1000000;
     }
     RET(reached);

@@ -1309,7 +1309,7 @@ RT_USE_NOTES = ["-Wprofile-instr-unprofiled", "-Wprofile-instr-out-of-date", "-W
 RT_NOTES = {}   # (a runtime file built with the profile -> clang's notes on it: compile_one, rt_profile_report)
 # (the notes kept beside the object they came with, <object>.rtfit, and in the object cache beside <key>.o: an object reused
 # from an earlier build, one that stopped before its report, say, brings its notes, so every build reports every file. An
-# object with none is compiled again)
+# object with none is compiled again, and the object's stamp goes before either is replaced: compile_one)
 RT_FIT = ".rtfit"
 
 
@@ -1784,6 +1784,8 @@ def compile_one(job):
     rt = "-Wprofile-instr-unprofiled" in fl
     if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key and (not rt or rt_fit_load(src, obj + RT_FIT)):
         return src, 0.0, None
+    if rt and os.path.exists(stamp):   # (before the object or its notes are replaced, from the cache or by a compile: a build
+        os.remove(stamp)               # that stops before it stamps them leaves no old key that vouches for them)
     cached = os.path.join(OBJ_CACHE, key + ".o")
     # (the same source and flags built for the other target)
     if os.path.exists(cached) and (not rt or rt_fit_load(src, cached[:-2] + RT_FIT)):

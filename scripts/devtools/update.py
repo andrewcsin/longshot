@@ -443,11 +443,32 @@ def back_up(game, tag):
     return d
 
 
+RETRY_S = 20   # (how long a file Windows holds is waited for: an antivirus scan of a just-built game, a closing game)
+
+
+def _swap(stage, dst):
+    """os.replace(stage, dst), tried again for up to RETRY_S when Windows holds dst (a sharing violation: Defender reading a
+    new 500 MB game right after a build held it for seconds here); then the error, the staged copy removed"""
+    t0 = time.time()
+    while True:
+        try:
+            os.replace(stage, dst)
+            return
+        except PermissionError:
+            if time.time() - t0 >= RETRY_S:
+                try:
+                    os.remove(stage)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.5)
+
+
 def _replace_file(src, dst):
     """dst made src's copy, the copy staged beside it and swapped in (a full disk fails before dst changes)"""
     os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
     shutil.copy2(src, dst + ".restore")
-    os.replace(dst + ".restore", dst)
+    _swap(dst + ".restore", dst)
 
 
 def _replace_dir(src, dst):
@@ -455,8 +476,8 @@ def _replace_dir(src, dst):
     shutil.copytree(src, dst + ".restore", symlinks=True)
     had = os.path.lexists(dst)
     if had:
-        os.replace(dst, dst + ".old")
-    os.replace(dst + ".restore", dst)
+        _swap(dst, dst + ".old")
+    _swap(dst + ".restore", dst)
     if had:
         shutil.rmtree(dst + ".old")
 
@@ -488,7 +509,11 @@ def put_back(d, keep_settings=False):
     with open(os.path.join(d, "backup.json"), encoding="utf-8") as f:
         b = json.load(f)
     game, present = b["game"], set(b["present"])
-    for rel in sorted(set(tracked(game) + list(BUILT_DIRS)) | {p.replace("/", os.sep) for p in present}):
+    # (the folder's marks and installed-file note last: a restore that stops on a file it can't replace leaves them
+    # describing the build that is still there)
+    last = (MARK, PICKS, OPEN, ".longshot_installed.json")
+    for rel in sorted(set(tracked(game) + list(BUILT_DIRS)) | {p.replace("/", os.sep) for p in present},
+                      key=lambda r: (r in last, r)):
         if keep_settings and rel in USER_SETTINGS:
             continue
         src, dst = os.path.join(d, "files", rel), os.path.join(game, rel)
@@ -563,7 +588,11 @@ def recover():
             die("the stopped update's folder %s is running its game: close it, then run dev.py update again to put the "
                 "folder back" % game)
         say("the update to %s did not finish: %s is put back as it was" % (p.get("commit", "?")[:8], game))
-        put_back(p["backup"])
+        try:
+            put_back(p["backup"])
+        except OSError as e:
+            die("putting %s back stopped on %s (%s): close what holds it and run dev.py update again (the record of the "
+                "stopped update is kept)" % (game, getattr(e, "filename", None) or "a file", e.strerror or e))
     os.remove(pending_file())
 
 
@@ -744,7 +773,11 @@ def update_locked(a, s, game, locked):
             die("there is no backup of %s to put back" % game)
         if running_in(game):
             die("the game in %s is running: close it first" % game)
-        put_back(b[0], keep_settings=True)
+        try:
+            put_back(b[0], keep_settings=True)
+        except OSError as e:
+            die("the rollback stopped on %s (%s): close what holds it and run --rollback again; the folder's marks still "
+                "describe the build that is there" % (getattr(e, "filename", None) or "a file", e.strerror or e))
         say("%s is back as it was in %s (your longshot_options.ini and longshot_env.txt kept as they are now)" %
             (game, os.path.basename(b[0])))
         return 0

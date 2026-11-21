@@ -649,6 +649,40 @@ class Update(unittest.TestCase):
             update.put_back(bk)
         self.assertEqual(self.read(EXE), "current")   # (the live file untouched by a failed copy)
 
+    def test_rollback_waits_for_a_held_file_and_keeps_the_marks_true(self):
+        with self.fake_build():
+            update.cmd_update(args(game=self.game))
+        new = self.read(update.MARK)
+        real = os.replace
+        held = {"n": 2}
+
+        def briefly_held(src, dst):   # (Windows holding the just-built game for a moment, as Defender did here)
+            if dst.endswith(EXE) and held["n"]:
+                held["n"] -= 1
+                raise PermissionError(32, "The process cannot access the file", dst)
+            return real(src, dst)
+        with mock.patch.object(update.os, "replace", briefly_held), mock.patch.object(update.time, "sleep", lambda s: None):
+            update.cmd_update(args(rollback=True))
+        self.assertEqual(self.read(EXE), "old game")
+        self.assertFalse(os.path.exists(os.path.join(self.game, update.MARK)))
+        # (held for good: the rollback stops with what held it, the game and its marks still the update's)
+        with self.fake_build():
+            update.cmd_update(args(force=True))
+        built = self.read(EXE)
+
+        def held_for_good(src, dst):
+            if dst.endswith(EXE):
+                raise PermissionError(32, "The process cannot access the file", dst)
+            return real(src, dst)
+        clock = iter(range(0, 10000, 30))
+        with mock.patch.object(update.os, "replace", held_for_good), mock.patch.object(update.time, "sleep", lambda s: None), \
+                mock.patch.object(update.time, "time", lambda: next(clock)), self.assertRaises(SystemExit) as e:
+            update.cmd_update(args(rollback=True))
+        self.assertIn(EXE, str(e.exception.code))
+        self.assertEqual(self.read(EXE), built)
+        self.assertEqual(self.read(update.MARK), new)   # (the marks were to go last: still the build that is there)
+        self.assertFalse(os.path.exists(os.path.join(self.game, EXE + ".restore")))
+
     def real_running_in(self, game):
         return REAL_RUNNING_IN(game)
 

@@ -1,10 +1,10 @@
 """Check the recording table and guest core are available while the periodic log sink is blocked.
 
-Run python -I -B tests/test_recording_log_handoff.py [--cc clang]. The fixture compiles
-the publication section of EndRecording and holds its log call until the parent replies.
+Run python -I -B tests/test_recording_log_handoff.py [--cc <C compiler>] (default: tests/cccmd.py: $CC, else on
+Windows LONGSHOT_MINGW's clang, else clang, gcc or cc). The fixture compiles the publication section of EndRecording and
+holds its log call until the parent replies.
 """
 import argparse
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,20 +12,21 @@ import tempfile
 from threading import Timer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import between, block
+from cccmd import c_compiler  # noqa: E402
+from srccut import between, block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN_ALL_ARGS = ["--cc", "gcc"]
 
 FIXTURE = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;
 typedef struct { uint32_t n; } rec_list;
 static rec_list slots[1], *rec_buckets = slots;
 enum { REC_BUCKETS = 1, SWEEP_EVERY = 1024 };
 static unsigned rec_shift;
-static size_t ncopies, npins;
+static size_t ncopies, npins, rec_room, rec_grown, rec_moved;
 static long long copy_bytes, seg_count, seg_bytes;
 static int copy_lock, core, away_calls, back_calls, debug_sweep;
 static void copy_track(uint64_t ctl, uint8_t *copy, int marked) { (void)ctl, (void)copy, (void)marked; if (!copy_lock) abort(); ncopies++; }
@@ -72,15 +73,17 @@ int main(int argc, char **argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
+                                     "gcc or cc)")
     args = parser.parse_args()
+    cc = c_compiler(args.cc, "test_recording_log_handoff")
     source = (ROOT / "host/nvn_native.c").read_text()
     func = block(source, "NV(nvnCommandBufferEndRecording)")
     publish = between(func, "    AcquireSRWLockExclusive(&copy_lock);", "    if (watch_draw_cmd")
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture.exe"
         c.write_text(FIXTURE.replace("/* PUBLISH */", publish))
-        subprocess.run([args.cc, "-std=gnu11", str(c), "-o", str(exe)], check=True)
+        subprocess.run(cc + ["-std=gnu11", str(c), "-o", str(exe)], check=True)
         for held, sweep in ((1, 0), (0, 0), (1, 1), (0, 1)):
             with subprocess.Popen([str(exe), str(held), str(sweep)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True) as process:

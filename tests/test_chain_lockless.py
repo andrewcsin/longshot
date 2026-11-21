@@ -10,10 +10,12 @@ Cut from vk_temporal.cpp and compiled with a stand-in State: kNoCamera, chain_lo
 temporal_note_scene_draw before its lock and its test under the lock. Over a sequence of frames, cameras taken, cameras let
 go (by the real cam_drop) and draws of every size, a draw returns before the mode and the lock exactly when the test under
 the lock would have returned (s.cam.valid, this frame, no larger), never otherwise; off (0) every draw goes on to the mode
-and the lock as before, the frame is not read before it and the atomics are never written. The source: no write to the
-camera but the draw that takes it (which tells the atomics at its end) and cam_drop. tests/test_psychov35_off.py runs Off's
-real stretch with a camera told to the atomics and checks it is let go there too. And the switch's reader, in fresh
-processes.
+and the lock as before, the frame is not read before it and the atomics are never written. With RX_VK_PROF_FINE=1 each
+scene draw is counted once, by the way it went (returned by the lockless test, or on to the lock), and the frame log's
+"a frame (fine)" line gives both counts a frame (temporal_scene_draw_report, which fine_report calls); unset or 0, nothing
+is counted or logged. The source: no write to the camera but the draw that takes it (which tells the atomics at its end)
+and cam_drop. tests/test_psychov35_off.py runs Off's real stretch with a camera told to the atomics and checks it is let
+go there too. And the switch's reader, in fresh processes.
 
 python -I -B tests/test_chain_lockless.py [--cxx clang++]
 """
@@ -35,12 +37,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = r'''#include "longshot_env.h"
 #include <atomic>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 namespace fx {
-void logf(const char*, ...) {}
+char said[512];   // (the last line logged)
+void logf(const char* f, ...) {
+    va_list a;
+    va_start(a, f);
+    std::vsnprintf(said, sizeof said, f, a);
+    va_end(a);
+}
 struct Camera { bool valid = false; uint64_t frame = 0; uint32_t width = 0, height = 0; };
 struct State {
     Camera cam;
@@ -60,20 +70,28 @@ bool temporal_fg_inputs() { return false; }
 '''
 
 MAIN = r'''
-/// The part of temporal_note_scene_draw before its lock: true when the draw went on to it
+/// The part of temporal_note_scene_draw before its lock: true when the draw went on to it. Counted (RX_VK_PROF_FINE=1, the
+/// run says so): the draw once, by the way it went: returned by the lockless test, or on to the lock; else nothing counted
+bool counted = false;
 bool reaches_lock(uint32_t w, uint32_t h) {
     const int before = mode_asks;
+    const int64_t short0 = scene_draws_lockless.load(), lock0 = scene_draws_locked.load();
     frame_reads = 0;
     Texture t;
     const Texture* color0 = &t;
     reached = false;
     note(color0, w, h);
     if (!chain_lockless()) CHECK(frame_reads == 0);   // (off: the frame is read under the lock alone, as before)
-    return reached && mode_asks > before;
+    const bool on = reached && mode_asks > before;
+    const int64_t shortcut = scene_draws_lockless.load() - short0, locked = scene_draws_locked.load() - lock0;
+    if (counted) CHECK(shortcut == (on ? 0 : 1) && locked == (on ? 1 : 0));
+    else CHECK(shortcut == 0 && locked == 0);
+    return on;
 }
 } // namespace fx
-int main() {
+int main(int argc, char** argv) {
     using namespace fx;
+    counted = argc > 1 && argv[1][0] == '1';
     const bool lockless = chain_lockless();
     State& s = state;
     uint32_t seed = 12345;
@@ -100,7 +118,20 @@ int main() {
         if (!lockless) CHECK(s.cam_frame.load() == kNoCamera && s.cam_area.load() == 0);   // (off: never written)
     }
     if (lockless) CHECK(returned > 0 && locked > 0);
-    std::printf("PASS: %s: %d draws returned without the lock, %d went on to it\n", lockless ? "on" : "off", returned, locked);
+    if (counted) CHECK(scene_draws_lockless.load() == returned && scene_draws_locked.load() == locked);
+    // (the frame log's line, "a frame (fine)": the counts since the last line, a frame; then nothing since it)
+    said[0] = 0;
+    temporal_scene_draw_report(10.0);
+    char want[160];
+    std::snprintf(want, sizeof want, "%.1f returned without the chain's lock (RX_VK_CHAIN_LOCKLESS), %.1f went on to the lock",
+                  returned / 10.0, locked / 10.0);
+    if (counted) CHECK(std::strstr(said, "vk: a frame (fine): scene draws at the camera's test: ") == said && std::strstr(said, want));
+    else CHECK(said[0] == 0);
+    said[0] = 0;
+    temporal_scene_draw_report(10.0);
+    if (counted) CHECK(std::strstr(said, "0.0 returned without the chain's lock (RX_VK_CHAIN_LOCKLESS), 0.0 went on to the lock"));
+    std::printf("PASS: %s: %d draws returned without the lock, %d went on to it; counted %lld and %lld\n", lockless ? "on" : "off",
+                returned, locked, (long long)scene_draws_lockless.load(), (long long)scene_draws_locked.load());
 }
 '''
 
@@ -183,6 +214,9 @@ def main():
     a = p.parse_args()
     a.cxx = compiler(a.cxx)
     chain = (ROOT / "gpu" / "vk" / "vk_temporal.cpp").read_text(encoding="utf-8")
+    draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    if "temporal_scene_draw_report(frames);" not in block(draw, "void fine_report(double frames) {"):
+        raise SystemExit("vk_draw.cpp fine_report: the scene draws' counts are not in the frame log's (fine) lines")
     note = block(chain, "void temporal_note_scene_draw(const Texture*")
     early = between(note, "    State& s = st();", "    std::lock_guard lk(s.mu);")
     if "chain_lockless()" not in early or early.index("chain_lockless()") > early.index("temporal_scene_format("):
@@ -216,6 +250,10 @@ def main():
         block(chain, "bool chain_lockless() {"),
         block(chain, "void cam_tell(State& s) {"),
         block(chain, "void cam_drop(State& s) {"),
+        # (RX_VK_PROF_FINE=1: the scene draws counted by the way they went)
+        between(chain, "std::atomic<int64_t> scene_draws_lockless", "\n"),
+        block(chain, "bool scene_draw_counts_on() {"),
+        block(chain, "void temporal_scene_draw_report(double frames) {"),
         # (the part before the lock, as a function of the draw's target: `reached` set where the lock would be taken)
         "bool reached = false;\nvoid note(const Texture* color0, uint32_t width, uint32_t height) {\n" + early +
         "    reached = true;\n}",
@@ -230,13 +268,19 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-Wno-unused-parameter", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(src), "-o", str(exe)],
                        check=True, timeout=120)
-        clean = {k: v for k, v in os.environ.items() if k.upper() != "RX_VK_CHAIN_LOCKLESS"}
+        clean = {k: v for k, v in os.environ.items() if k.upper() not in ("RX_VK_CHAIN_LOCKLESS", "RX_VK_PROF_FINE")}
         for value, way in ((None, "on"), ("0", "off"), ("1", "on")):
-            env = clean if value is None else dict(clean, RX_VK_CHAIN_LOCKLESS=value)
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=env)
-            if run.returncode or not run.stdout.startswith("PASS: %s:" % way):
-                raise SystemExit("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stderr or run.stdout))
-            print("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stdout.strip()))
+            for fine in (None, "0", "1"):   # (RX_VK_PROF_FINE: the scene draws counted only with it on)
+                env = dict(clean)
+                if value is not None:
+                    env["RX_VK_CHAIN_LOCKLESS"] = value
+                if fine is not None:
+                    env["RX_VK_PROF_FINE"] = fine
+                run = subprocess.run([str(exe), "1" if fine == "1" else "0"], capture_output=True, text=True, timeout=30, env=env)
+                case = "RX_VK_CHAIN_LOCKLESS=%s RX_VK_PROF_FINE=%s" % (value, fine)
+                if run.returncode or not run.stdout.startswith("PASS: %s:" % way):
+                    raise SystemExit("%s: %s" % (case, run.stderr or run.stdout))
+                print("%s: %s" % (case, run.stdout.strip()))
         check_switch(a.cxx, chain, "chain_lockless", "RX_VK_CHAIN_LOCKLESS", 1, True, tmp)
 
 

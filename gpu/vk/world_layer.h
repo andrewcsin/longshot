@@ -12,6 +12,7 @@
 // Standard library only.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,7 +28,7 @@ struct Quad {
                       // (metres, or px at 1080 lines, a local unit)
     float b[4];       // a line: xyz its to. A billboard: its corners in local units from its point, x0 y0 x1 y1 (y up)
     float uv[4];      // u0 v0 u1 v1 (v down) of its texture
-    float d[4];       // far, fade (metres along the view), unused, unused
+    float d[4];       // far, fade (metres along the view), unused (a label's depth: its order), unused
     uint32_t e[4];    // x: its colour 0xRRGGBBAA (sRGB); y: its flags (kFlag*); z, w: unused
 };
 static_assert(sizeof(Quad) == 80, "the shaders' Quad is 80 bytes");
@@ -42,6 +43,8 @@ enum : uint32_t {
     kTexBits = 3 << 2,
     kOccludeShift = 4,       // (MKWVK_WORLD_OCCLUDE_*: bits 4-5)
     kPixels = 1 << 6,        // (a billboard sized on the screen)
+    kTexLabel = 3 << 2,      //   (texture bits 3) a World root's label from the labels' atlas: premultiplied colour
+    kLabelSrgb = 1 << 7,     // (the atlas sampled through an sRGB view: its colour linear already, not sRGB codes)
 };
 
 constexpr float kNear = 0.05f;        // (metres: what is nearer the camera than this is cut off)
@@ -295,5 +298,162 @@ inline void build(const MkwVkWorldList& l, const Glyph* glyphs, float atlas_w, f
         out.insert(out.end(), by[t].begin(), by[t].end());
     }
 }
+
+
+// ---- World roots drawn in the scene (a <World occlude="depth">, vk_modui.cpp): their labels from one atlas, as quads ----
+//
+// The thread that presents lays each such root out and draws it, as it draws a World root over the picture, into a cell of
+// one atlas (Atlas below) of the overlays' own format, at its laid-out size times the screen's scale; the world layer draws
+// each cell as one quad standing on the root's point and facing the camera, its bottom edge's middle on the point (where the
+// label stands over the picture), tested pixel by pixel against the scene's depth at the point's own depth (bias, behind_scene
+// above). Sized as the label is on the screen (pixels: the same at any distance), or `metres` high in the world.
+
+/// A World root drawn in the scene, as the thread that presents hands it to the world layer (vk_world_layer.h
+/// world_labels_publish)
+struct Label {
+    float point[3];     // where it stands (metres, the game's world): MkwVkUiSurface.point
+    float height;       // its height: px at 1080 lines of the picture, or metres when in_metres
+    float aspect;       // its width over its height
+    float uv[4];        // its cell's texels in the atlas, u0 v0 u1 v1 (v down)
+    float alpha;        // its fade (0 to 1): MkwVkUiSurface.alpha
+    float depth;        // metres along the view (the host's): farther ones drawn first
+    bool in_metres;     // height is metres in the world (its metres prop): smaller the farther it is
+};
+
+/// A label's height on the screen as px at 1080 lines of the picture (the world layer's pixel unit), from its height h in
+/// virtual px drawn at scale pixels a virtual px over a picture pic_h pixels high on the window: as high as it is drawn
+/// over the picture now, the same at any distance
+inline float label_px_1080(float h, float scale, float pic_h) { return pic_h > 0 && h > 0 ? h * scale * 1080.0f / pic_h : 0.0f; }
+
+/// A label as the world layer's quad: a billboard on its point, a unit its height, its corners -aspect/2..aspect/2 by 0..1
+/// (its bottom edge's middle on the point), in pixels unless in metres, cut by the scene in front of it (occlude hide), never
+/// faded by distance here (alpha is the host's fade), its texture the atlas (kTexLabel: premultiplied colour; srgb: sampled
+/// through an sRGB view, so already linear)
+inline Quad label_quad(const Label& l, bool srgb) {
+    Quad q;
+    std::memset(&q, 0, sizeof q);
+    std::memcpy(q.a, l.point, sizeof l.point);
+    q.a[3] = l.height;
+    q.b[0] = -l.aspect * 0.5f, q.b[1] = 0, q.b[2] = l.aspect * 0.5f, q.b[3] = 1;
+    std::memcpy(q.uv, l.uv, sizeof q.uv);
+    q.d[0] = 1e30f, q.d[1] = 0, q.d[2] = l.depth;   // (d[2]: unused by the shaders; the order it is drawn in)
+    const float a = l.alpha < 0 ? 0 : l.alpha > 1 ? 1 : l.alpha;
+    q.e[0] = 0xFFFFFF00u | (uint32_t)(a * 255.0f + 0.5f);
+    q.e[1] = kFlagQuad | kTexLabel | ((uint32_t)MKWVK_WORLD_OCCLUDE_HIDE << kOccludeShift) | (l.in_metres ? 0u : (uint32_t)kPixels) |
+             (srgb ? (uint32_t)kLabelSrgb : 0u);
+    return q;
+}
+
+/// The frame's labels as quads, farther ones first (nearer ones are drawn over them, as over the picture)
+inline void build_labels(const std::vector<Label>& labels, bool srgb, std::vector<Quad>& out) {
+    out.clear();
+    for (const Label& l : labels)
+        if (l.height > 0 && l.aspect > 0 && l.alpha > 0.004f && out.size() < (size_t)MKWVK_WORLD_ITEMS) out.push_back(label_quad(l, srgb));
+    std::stable_sort(out.begin(), out.end(), [&](const Quad& x, const Quad& y) { return x.d[2] > y.d[2]; });
+}
+
+/// What a label's texel (premultiplied: the atlas is cleared to nothing and the label blended in) gives the fragment: its
+/// colour unmultiplied, made linear when sampled as sRGB codes (srgb false), its coverage as alpha. As world.frag
+inline void label_texel(const float t[4], bool srgb, float out[4]) {
+    for (int i = 0; i < 3; i++) {
+        float c = t[3] > 0 ? t[i] / t[3] : 0.0f;
+        c = c > 1 ? 1 : c;
+        out[i] = srgb ? c : srgb_linear(c);
+    }
+    out[3] = t[3];
+}
+
+/// The atlas the labels are drawn into: kW x kH texels in shelves, each of a height class (16 to 1024 px, steps of about
+/// 1.5), each label a cell of its own kept while its size fits it (so a label is drawn where it was, frame after frame); at
+/// most kLabels cells. A cell let go is free again kReuse presents later: a recording made before it was let go may still
+/// name it on its way to the queue. A label that finds no cell is drawn over the picture instead (vk_modui.cpp)
+struct Atlas {
+    static constexpr int kW = 2048, kH = 1024, kLabels = 64, kReuse = 8, kPad = 1;
+    struct Cell {
+        int x = 0, y = 0, w = 0, h = 0, shelf = -1;   // (texels: the cell's whole room, its kPad edge left clear)
+        bool ok() const { return shelf >= 0; }
+    };
+    struct Range {
+        int x0, x1;
+    };
+    struct Shelf {
+        int y, h;
+        std::vector<Range> used;   // (sorted by x0)
+    };
+    struct Freed {
+        int shelf, x0;
+        uint64_t at;
+    };
+    std::vector<Shelf> shelves;
+    std::vector<Freed> freed;
+    int bottom = 0;   // (the first row under the last shelf)
+    int cells = 0;
+
+    /// The height class a cell of h texels takes; past the largest, h itself (no cell fits it)
+    static int height_class(int h) {
+        static const int k[] = {16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024};
+        for (int c : k)
+            if (h <= c) return c;
+        return h;
+    }
+    /// The width a cell of w texels takes: room to grow by a quarter (a number gaining a digit keeps its cell), on 16s
+    static int width_class(int w) { return (w + w / 4 + 2 * kPad + 15) / 16 * 16; }
+    /// A label of w x h texels may stay in c: it fits, its height class is c's, and it is over half c's width
+    static bool keeps(const Cell& c, int w, int h) {
+        return c.ok() && w + 2 * kPad <= c.w && height_class(h + 2 * kPad) == c.h && 2 * (w + 2 * kPad) > c.w;
+    }
+    /// The cells let go kReuse presents before now freed; empty shelves at the bottom given back
+    void tick(uint64_t now) {
+        for (size_t i = 0; i < freed.size();) {
+            if (now - freed[i].at < (uint64_t)kReuse) {
+                i++;
+                continue;
+            }
+            std::vector<Range>& u = shelves[(size_t)freed[i].shelf].used;
+            for (size_t k = 0; k < u.size(); k++)
+                if (u[k].x0 == freed[i].x0) {
+                    u.erase(u.begin() + (long)k);
+                    break;
+                }
+            freed[i] = freed.back();
+            freed.pop_back();
+        }
+        while (!shelves.empty() && shelves.back().used.empty()) bottom = shelves.back().y, shelves.pop_back();
+    }
+    /// A cell for a label of w x h texels, or none (no room, or kLabels cells taken)
+    Cell take(int w, int h, uint64_t now) {
+        tick(now);
+        Cell c;
+        if (w <= 0 || h <= 0 || cells >= kLabels) return c;
+        const int cw = width_class(w), ch = height_class(h + 2 * kPad);
+        if (cw > kW || ch > kH) return c;
+        for (size_t s = 0; s <= shelves.size(); s++) {
+            if (s == shelves.size()) {   // (a new shelf under the others)
+                if (bottom + ch > kH) return c;
+                shelves.push_back(Shelf{bottom, ch, {}});
+                bottom += ch;
+            }
+            Shelf& sh = shelves[s];
+            if (sh.h != ch) continue;
+            int x = 0;
+            size_t at = 0;
+            for (; at < sh.used.size() && sh.used[at].x0 - x < cw; at++) x = sh.used[at].x1;
+            if (at == sh.used.size() && kW - x < cw) continue;
+            sh.used.insert(sh.used.begin() + (long)at, Range{x, x + cw});
+            c.x = x, c.y = sh.y, c.w = cw, c.h = ch, c.shelf = (int)s;
+            cells++;
+            return c;
+        }
+        return c;
+    }
+    /// c let go at present now: free from now + kReuse
+    void give(const Cell& c, uint64_t now) {
+        if (!c.ok()) return;
+        freed.push_back(Freed{c.shelf, c.x, now});
+        cells--;
+    }
+    /// Every cell let go at once (the atlas made anew)
+    void clear() { shelves.clear(), freed.clear(), bottom = 0, cells = 0; }
+};
 
 }  // namespace world_layer

@@ -37,6 +37,7 @@
 #include "modui_layout.h"
 #include "modui_icons.h"
 #include "vk_world_depth.h"   // (World roots tested against the scene's depth)
+#include "vk_world_layer.h"   // (World roots drawn in the scene: occlude "depth")
 #include "world_depth.h"
 
 namespace mkwvk {
@@ -180,6 +181,38 @@ float occlusion_share(const Occlusion& o) {
     return o.known ? o.share : occlusion_present - o.since > kOcclusionUnknown ? 1.0f : 0.0f;
 }
 
+// ---- World roots drawn in the scene (occlude "depth": vk_world_layer.h world_labels_*). Each present their labels are drawn
+// into the world layer's atlas, a cell each kept while its size fits (world_layer::Atlas), and published with where each
+// stands; the world layer draws them in the scene. A root with no cell (the atlas full, or no world layer here) is drawn over
+// the picture as "hide" instead. Nothing of it before the first such root ----
+
+struct SceneLabel {
+    world_layer::Atlas::Cell cell;
+    uint64_t seen = 0;   // (the present it was last drawn at: occlusion_present)
+};
+world_layer::Atlas scene_atlas;                         // (its cells)
+std::unordered_map<uint64_t, SceneLabel> scene_labels;   // (a World root's key)
+std::vector<world_layer::Label> scene_out;               // (this present's, published at its end; its room kept)
+ImDrawList* scene_list = nullptr;   // (the labels' draw list, drawn into the atlas: made at the first, kept)
+uint64_t scene_gen = 0;             // (the atlas's generation the cells are of)
+uint64_t scene_gen_drawn = 0;       // (the generation the overlays have drawn into once: its layout is not UNDEFINED now)
+uint64_t scene_gen_queued = 0;      // (the generation the last frame asked to draw into: vk_imgui.h offscreen_drawn says)
+uint64_t scene_last = 0;            // (the present a root in the scene was last wanted at; 0 none since the atlas was let go)
+constexpr uint64_t kSceneKeep = 600;   // (presents with none before the atlas is let go)
+/// A root of occlude "depth" drawn in the scene at the last present (so not tested at its point now)
+bool in_scene(uint64_t key) {
+    const auto it = scene_labels.find(key);
+    return it != scene_labels.end() && it->second.seen + 1 >= occlusion_present;
+}
+/// No root in the scene this present: nothing published; after kSceneKeep presents, the atlas and every cell let go
+void scene_none() {
+    world_labels_publish(nullptr, 0, 0);   // (one relaxed load when none was)
+    if (!scene_last || occlusion_present - scene_last < kSceneKeep) return;
+    world_labels_release();
+    scene_labels.clear(), scene_atlas.clear();
+    scene_gen = scene_gen_drawn = scene_gen_queued = scene_last = 0;
+}
+
 // ---- events ----
 
 void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a = 0, double b = 0, const std::string* text = nullptr) {
@@ -199,17 +232,22 @@ void occlusion_tick() {
     occlusion_present++;
     static std::vector<WorldAnchor> anchors;
     anchors.clear();
+    bool scene = false;   // (a root of occlude "depth" is shown)
     if (snap)
         for (uint32_t i = 0; i < snap->nsurfaces; i++) {
             const MkwVkUiSurface& sf = snap->surfaces[i];
             if (sf.kind != MKWVK_UI_SURFACE_WORLD || !sf.visible || sf.occlude == MKWVK_UI_OCCLUDE_NONE) continue;
             const uint64_t k = key_of(sf.root);
-            anchors.push_back(WorldAnchor{k, sf.fx, sf.fy, sf.depth, sf.occlude});
+            const bool depth = sf.occlude == MKWVK_UI_OCCLUDE_DEPTH;
+            scene |= depth;
+            if (depth && in_scene(k)) continue;   // (drawn in the scene: each pixel tested there, not its point here)
+            anchors.push_back(WorldAnchor{k, sf.fx, sf.fy, sf.depth, depth ? (uint8_t)MKWVK_UI_OCCLUDE_HIDE : sf.occlude});
             Occlusion& o = occlusion[k];
             if (!o.seen) o.since = occlusion_present;
             o.seen = occlusion_present;
         }
     world_depth_publish(anchors);
+    if (!scene) scene_none();
     if (occlusion.empty()) return;
     static std::vector<std::pair<uint64_t, float>> got;
     if (world_depth_collect(got))
@@ -1183,6 +1221,7 @@ void modui_tick() {
         drawn.clear();
         post_rects(false);   // (no window for the window's thread to hand a click to; the mouse goes back with captures)
         if (!occlusion.empty()) occlusion.clear(), world_depth_publish({});   // (nothing tested from now on)
+        if (scene_last) occlusion_present++, scene_none();   // (nothing in the scene either, and its atlas let go in time)
         return;
     }
     // (a snapshot of moved World points only has the last one's trees: the same nodes at the same indexes)
@@ -1396,6 +1435,50 @@ void modui_tick() {
     }
 }
 
+/// A World root of occlude "depth" laid out and drawn into its cell of the labels' atlas (taken, or kept while its size fits),
+/// and listed for the world layer (scene_out) where it stands: its point, as high as it is drawn over the picture now (px at
+/// 1080 lines of the picture: the same at any distance) or its metres in the world. False: no cell for it (the atlas full, or
+/// it is larger than a cell can be), and it is drawn over the picture instead, tested at its point as "hide"
+static bool scene_label(Draw& d, modui::Layout& lay, const MkwVkUiSurface& sf, const Rect& pic, float max_w,
+                        const WorldLabelAtlas& atlas) {
+    namespace wl = world_layer;
+    float w = 0, h = 0;
+    lay.measure(sf.root, max_w, -1, &w, &h);
+    const uint64_t key = key_of(sf.root);
+    const float tw = w * d.scr.scale, th = h * d.scr.scale;   // (texels: drawn at the size it is drawn at over the picture)
+    if (!(tw >= 1) || !(th >= 1)) return true;   // (nothing to draw)
+    SceneLabel& L = scene_labels[key];
+    if (!wl::Atlas::keeps(L.cell, (int)std::ceil(tw), (int)std::ceil(th))) {
+        scene_atlas.give(L.cell, occlusion_present);
+        L.cell = scene_atlas.take((int)std::ceil(tw), (int)std::ceil(th), occlusion_present);
+    }
+    if (!L.cell.ok()) {
+        scene_labels.erase(key);
+        static bool told = false;
+        if (!told)
+            told = true, logf("vk: mods' World roots drawn in the scene: one found no room in their atlas (%d at most, %d x %d): "
+                              "drawn over the picture instead; said once", wl::Atlas::kLabels, wl::Atlas::kW, wl::Atlas::kH);
+        return false;
+    }
+    L.seen = occlusion_present;
+    const float cx = (float)(L.cell.x + wl::Atlas::kPad), cy = (float)(L.cell.y + wl::Atlas::kPad);   // (texels)
+    const Rect cell{((float)L.cell.x - d.scr.ox) / d.scr.scale, ((float)L.cell.y - d.scr.oy) / d.scr.scale,
+                    (float)L.cell.w / d.scr.scale, (float)L.cell.h / d.scr.scale};
+    lay.place(sf.root, Rect{(cx - d.scr.ox) / d.scr.scale, (cy - d.scr.oy) / d.scr.scale, w, h}, cell);
+    Draw into = d;
+    into.k.d = scene_list;
+    draw_node(into, sf.root, ui::kInk, true);
+    wl::Label l{};
+    std::memcpy(l.point, sf.point, sizeof l.point);
+    l.in_metres = sf.metres > 0;
+    l.height = l.in_metres ? sf.metres : wl::label_px_1080(h, d.scr.scale, pic.h);
+    l.aspect = w / h;
+    l.uv[0] = cx / (float)atlas.w, l.uv[1] = cy / (float)atlas.h, l.uv[2] = (cx + tw) / (float)atlas.w, l.uv[3] = (cy + th) / (float)atlas.h;
+    l.alpha = std::clamp(sf.alpha, 0.0f, 1.0f), l.depth = sf.depth;
+    scene_out.push_back(l);
+    return true;
+}
+
 // The key of a layout's measures: the snapshot (its serial), the text's scale and the tabs shown (FNV-1a over them)
 static uint64_t memo_key_of(uint64_t serial, float scale, const std::vector<int>& tabs) {
     uint64_t h = 1469598103934665603ull;
@@ -1445,14 +1528,34 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             const auto now = std::chrono::steady_clock::now();
             const float dt = std::min(0.25f, std::chrono::duration<float>(now - last).count());
             last = now;
+            // (occlude "depth": drawn in the scene, into the world layer's atlas, each a cell of it; published below)
+            WorldLabelAtlas atlas{};
+            bool scene = false;
+            for (int i : worlds) scene |= snap->surfaces[i].occlude == MKWVK_UI_OCCLUDE_DEPTH;
+            if (scene) {
+                if (scene_gen_queued && ui::offscreen_drawn()) scene_gen_drawn = scene_gen_queued;   // (the last frame's is in)
+                scene_gen_queued = 0;
+                scene = world_labels_atlas(ui::overlay_format(), &atlas);
+            }
+            if (scene) {
+                if (atlas.generation != scene_gen) scene_labels.clear(), scene_atlas.clear(), scene_gen = atlas.generation;
+                if (!scene_list) scene_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+                scene_list->_ResetForNewFrame();
+                scene_list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+                scene_list->PushClipRect(ImVec2(0, 0), ImVec2((float)atlas.w, (float)atlas.h), false);
+                scene_out.clear();
+                scene_last = occlusion_present;
+            }
             for (int i : worlds) {
                 const MkwVkUiSurface& sf = snap->surfaces[i];
+                if (scene && sf.occlude == MKWVK_UI_OCCLUDE_DEPTH && scene_label(d, lay, sf, pic, std::min(whole.w, 960.0f), atlas))
+                    continue;   // (drawn in the scene)
                 float occluded_by = 1.0f;
-                if (sf.occlude != MKWVK_UI_OCCLUDE_NONE)
+                const uint8_t mode = sf.occlude == MKWVK_UI_OCCLUDE_DEPTH ? (uint8_t)MKWVK_UI_OCCLUDE_HIDE : sf.occlude;
+                if (mode != MKWVK_UI_OCCLUDE_NONE)
                     if (const auto it = occlusion.find(key_of(sf.root)); it != occlusion.end()) {
                         Occlusion& o = it->second;
-                        o.factor = world_depth::ease(o.factor, world_depth::target((world_depth::Mode)sf.occlude,
-                                                                                    occlusion_share(o)), dt);
+                        o.factor = world_depth::ease(o.factor, world_depth::target((world_depth::Mode)mode, occlusion_share(o)), dt);
                         occluded_by = o.factor;
                     }
                 if (std::clamp(sf.alpha, 0.0f, 1.0f) * occluded_by < 0.004f) continue;   // (wholly behind the scene: not drawn)
@@ -1482,6 +1585,14 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                         const ImU32 a = (ImU32)((float)((col >> IM_COL32_A_SHIFT) & 0xff) * alpha + 0.5f);
                         col = (col & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
                     }
+            }
+            if (scene) {
+                for (auto it = scene_labels.begin(); it != scene_labels.end();)   // (roots not drawn now: their cells let go)
+                    if (it->second.seen != occlusion_present) scene_atlas.give(it->second.cell, occlusion_present), it = scene_labels.erase(it);
+                    else ++it;
+                const bool fresh = scene_gen_drawn != atlas.generation;   // (never drawn into: UNDEFINED, nothing to show yet)
+                if (!scene_out.empty()) ui::offscreen(scene_list, atlas.image, atlas.view, atlas.w, atlas.h, fresh), scene_gen_queued = atlas.generation;
+                world_labels_publish(scene_out.data(), fresh ? 0 : scene_out.size(), atlas.generation);
             }
         }
     }

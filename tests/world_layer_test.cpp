@@ -5,7 +5,10 @@
 // large at twice the distance in metres and the same size in pixels; the distance fade; sRGB to linear; the scene's depth
 // against a fragment's with its bias, each occlude mode, and the texel under a picture pixel; UTF-8 to code points; a text
 // laid out centred above its point; and the host's list made into quads grouped by texture (a line, an image as wide as its
-// shape, a text's background before its letters, an image still loading left out).
+// shape, a text's background before its letters, an image still loading left out); World roots drawn in the scene
+// (occlude "depth"): a label's quad standing on its point as the label stands over the picture, its size in pixels at any
+// distance or in metres, its texel unmultiplied, nearer ones drawn last, and the atlas's cells (kept while their size holds,
+// by height class, freed only presents after they are let go, capped).
 #include "../gpu/vk/world_layer.h"
 #include "../gpu/vk/world_depth.h"
 
@@ -216,6 +219,98 @@ int main() {
         std::vector<wl::Group> g2;
         wl::build(l, nullptr, 0, 0, 0, 0, q2, g2);
         check(q2.size() == 3, "build: with no font, texts are left out");
+    }
+
+    // ---- World roots drawn in the scene (occlude "depth"): their labels as quads, the atlas's cells ----
+    {
+        // its size: as high on the screen as it is drawn over the picture (virtual px times the screen's scale, over the
+        // picture's height on the window), as px at 1080 lines
+        check(near(wl::label_px_1080(40, 1, 1080), 40, 1e-5) && near(wl::label_px_1080(40, 2, 2160), 40, 1e-5),
+              "label_px_1080: a label 40 virtual px high is 40 px at 1080 lines, at any window size");
+        check(near(wl::label_px_1080(40, 1, 810), 40 * 1080.0 / 810, 1e-4), "label_px_1080: a picture with bars above and below");
+        check(wl::label_px_1080(40, 1, 0) == 0, "label_px_1080: no picture, nothing");
+        wl::Label l{};
+        l.point[0] = 1, l.point[1] = 2, l.point[2] = -20;
+        l.height = 50, l.aspect = 3, l.alpha = 0.5f, l.depth = 20;
+        l.uv[0] = 0.25f, l.uv[1] = 0.5f, l.uv[2] = 0.375f, l.uv[3] = 0.5625f;
+        const wl::Quad q = wl::label_quad(l, false);
+        check((q.e[1] & wl::kKindMask) == wl::kFlagQuad && (q.e[1] & wl::kTexBits) == wl::kTexLabel && (q.e[1] & wl::kPixels) &&
+                  !(q.e[1] & wl::kLabelSrgb) && ((q.e[1] >> wl::kOccludeShift) & 3) == MKWVK_WORLD_OCCLUDE_HIDE,
+              "label_quad: a billboard of the atlas, in pixels, cut by the scene in front of it (each pixel tested)");
+        check(q.a[0] == 1 && q.a[1] == 2 && q.a[2] == -20 && q.a[3] == 50 && q.b[0] == -1.5f && q.b[2] == 1.5f && q.b[1] == 0 &&
+                  q.b[3] == 1,
+              "label_quad: on its point, its height a unit, as wide as its label (3:1)");
+        check(q.uv[0] == 0.25f && q.uv[3] == 0.5625f && q.e[0] == 0xFFFFFF80u && q.d[0] > 1e29f,
+              "label_quad: its cell's uv, white at its fade's alpha, never faded by distance here (the host's fade is its alpha)");
+        check(wl::label_quad(l, true).e[1] & wl::kLabelSrgb, "label_quad: an sRGB atlas is sampled as linear colour");
+        l.in_metres = true, l.height = 0.6f;
+        check(!(wl::label_quad(l, false).e[1] & wl::kPixels) && wl::label_quad(l, false).a[3] == 0.6f, "label_quad: metres high");
+        // placed as the label over the picture: its bottom edge's middle on the point, its height in px at any distance, or
+        // in metres smaller far away; its top is its cell's top (v0)
+        const float uv[4] = {q.uv[0], q.uv[1], q.uv[2], q.uv[3]};
+        float dist = 0, t[2];
+        for (const float z : {8.0f, 80.0f}) {
+            const float p[3] = {1, 2, -z};
+            const wl::V4 c = wl::project(m, p, none);
+            const wl::V4 top = wl::quad_vertex(c, q.b, 0, q.a[3], true, m[0], m[5], 1, W, H, &dist, t, uv);
+            check(t[0] == uv[0] && t[1] == uv[1], "label: its top left corner samples its cell's top left");
+            const wl::V4 bl = wl::quad_vertex(c, q.b, 5, q.a[3], true, m[0], m[5], 1, W, H, &dist, t, uv);
+            const wl::V4 br = wl::quad_vertex(c, q.b, 2, q.a[3], true, m[0], m[5], 1, W, H, &dist, t, uv);
+            check(near((top.y / top.w - bl.y / bl.w) * H * 0.5, 50, 1e-3), "label: 50 px high at any distance");
+            check(near((br.x / br.w - bl.x / bl.w) * W * 0.5, 150, 1e-3), "label: as wide as its label (3:1)");
+            check(near(bl.y / bl.w, c.y / c.w, 1e-6) && near((bl.x / bl.w + br.x / br.w) * 0.5, c.x / c.w, 1e-6),
+                  "label: its bottom edge's middle on its point");
+            check(near(dist, z, 1e-4), "label: tested at its point's depth, every pixel of it");
+        }
+        // the fragment's colour: premultiplied in the atlas, unmultiplied, sRGB codes made linear (unless an sRGB view)
+        const float half[4] = {0.5f, 0.25f, 0, 0.5f};
+        float o[4];
+        wl::label_texel(half, true, o);
+        check(near(o[0], 1, 1e-6) && near(o[1], 0.5, 1e-6) && o[2] == 0 && o[3] == 0.5f, "label_texel: unmultiplied, its coverage kept");
+        wl::label_texel(half, false, o);
+        check(near(o[1], wl::srgb_linear(0.5f), 1e-6), "label_texel: sRGB codes made linear");
+        const float none4[4] = {0.3f, 0.3f, 0.3f, 0};
+        wl::label_texel(none4, false, o);
+        check(o[0] == 0 && o[3] == 0, "label_texel: nothing where the label is not");
+        // nearer labels drawn over farther ones
+        std::vector<wl::Label> ls(3, l);
+        ls[0].depth = 5, ls[1].depth = 30, ls[2].depth = 10, ls[2].alpha = 0;
+        std::vector<wl::Quad> qs;
+        wl::build_labels(ls, false, qs);
+        check(qs.size() == 2 && qs[0].d[2] == 30 && qs[1].d[2] == 5, "build_labels: farther first; one faded out left out");
+
+        // the atlas: cells kept while their size holds, by height class, freed only kReuse presents after they are let go
+        wl::Atlas a;
+        check(wl::Atlas::height_class(10) == 16 && wl::Atlas::height_class(17) == 24 && wl::Atlas::height_class(1024) == 1024 &&
+                  wl::Atlas::height_class(1025) == 1025,
+              "Atlas: height classes from 16 to 1024");
+        const wl::Atlas::Cell c1 = a.take(200, 40, 1);
+        check(c1.ok() && c1.x == 0 && c1.y == 0 && c1.h == 48 && c1.w >= 200 + 2 * wl::Atlas::kPad && c1.w % 16 == 0,
+              "Atlas: the first cell at the top left, a height class high, room to grow");
+        check(wl::Atlas::keeps(c1, 200, 40) && wl::Atlas::keeps(c1, 230, 44) && !wl::Atlas::keeps(c1, 200, 60) &&
+                  !wl::Atlas::keeps(c1, 60, 40) && !wl::Atlas::keeps(c1, c1.w, 40),
+              "Atlas: a cell kept while its label fits it, in its height class and over half its width");
+        const wl::Atlas::Cell c2 = a.take(100, 40, 1), c3 = a.take(100, 100, 1);
+        check(c2.ok() && c2.y == 0 && c2.x == c1.x + c1.w && c3.ok() && c3.y == 48 && c3.h == 128,
+              "Atlas: the same height class on its shelf, another on a shelf under it");
+        a.give(c1, 2);
+        const wl::Atlas::Cell c4 = a.take(200, 40, 3);
+        check(c4.ok() && c4.x != c1.x, "Atlas: a cell let go is not taken again at once (a recording may still name it)");
+        const wl::Atlas::Cell c5 = a.take(200, 40, 2 + wl::Atlas::kReuse);
+        check(c5.ok() && c5.x == c1.x && c5.y == c1.y, "Atlas: taken again kReuse presents after");
+        check(!a.take(wl::Atlas::kW + 1, 10, 20).ok() && !a.take(10, wl::Atlas::kH + 1, 20).ok(), "Atlas: none larger than it");
+        wl::Atlas b;
+        int n = 0;
+        while (b.take(20, 10, 1).ok()) n++;
+        check(n == wl::Atlas::kLabels, "Atlas: kLabels cells at most");
+        wl::Atlas f;
+        int tall = 0;
+        while (f.take(1500, 300, 1).ok()) tall++;
+        check(tall == wl::Atlas::kH / 384, "Atlas: no cell past its bottom");
+        const wl::Atlas::Cell last = f.take(1500, 300, 1);
+        check(!last.ok(), "Atlas: full, none (the label is drawn over the picture instead)");
+        f.clear();
+        check(f.take(1500, 300, 1).ok() && f.cells == 1, "Atlas: cleared, all of it free");
     }
 
     if (failed) {

@@ -7,6 +7,11 @@
 // out, each fragment tested against the scene's depth at its pixel. Nothing of a mod's runs on the GPU but data: no shader of
 // a mod's, and nothing is read back. With no list held, or one with nothing in it, world_layer_any() is false and nothing here
 // runs: the poll is one call of the host's world_take, which answers from one relaxed load.
+//
+// World roots drawn in the scene (a <World occlude="depth">: vk_world_layer.h world_labels_*) are drawn by the same pass: the
+// thread that presents draws their labels into one atlas made here (world_labels_atlas) and publishes where each stands
+// (world_labels_publish); each is one quad of the frame (world_layer.h label_quad), drawn after the shapes, the nearest last.
+// Before the first such root there is no atlas and the labels' bit of world_layer_any() stays clear.
 #include "vk_world_layer.h"
 
 #include <algorithm>
@@ -93,13 +98,33 @@ struct State {
     std::vector<Dead> dead;
     const char* told = nullptr;   // (the last reason the layer was not drawn, said when it changes)
     bool drew_once = false;
+    // World roots drawn in the scene (world_labels_*): the atlas the thread that presents draws their labels into, and the
+    // labels it published last
+    Img atlas;
+    VkFormat atlas_format = VK_FORMAT_UNDEFINED;
+    uint64_t atlas_gen = 0;
+    bool atlas_srgb = false;
+    bool atlas_failed = false;          // (it could not be made: said once, not tried again)
+    const char* labels_off = nullptr;   // (why this device draws no label in the scene: found once, kept)
+    const char* labels_told = nullptr;  // (the last reason a label was not taken, said when it changes)
+    std::vector<wl::Label> labels;
+    uint64_t labels_gen = 0;
+    std::vector<wl::Quad> label_quads;  // (this frame's, made from labels at each draw; their room kept)
+    std::vector<Img> atlas_gone;        // (let go by the thread that presents: dropped at the next poll, on the replay's
+                                        // thread, which knows the timeline's value past their last use)
 };
 State& st() {
     static State* s = new State;   // (never destroyed: the renderer's threads may still ask at exit)
     return *s;
 }
-std::atomic<bool> any_on{false};
+enum : uint8_t { kAnyList = 1, kAnyLabels = 2 };   // (any_on's bits: a list with something to draw; labels published)
+std::atomic<uint8_t> any_on{0};
+void any_set(uint8_t bit, bool on) {
+    if (on) any_on.fetch_or(bit, std::memory_order_relaxed);
+    else any_on.fetch_and((uint8_t)~bit, std::memory_order_relaxed);
+}
 std::atomic<bool> polled{false};   // (a list was ever taken: until then the poll asks the host only)
+std::atomic<bool> labels_made{false};   // (a labels' atlas was ever made: the poll lets old ones go from then on)
 
 bool kill_switch() {   // (RX_VK_WORLD=0: no mod's world layer is drawn, for an A/B)
     static const bool off = [] {
@@ -361,35 +386,121 @@ const char* not_drawable(State& s, const Texture* t) {
     return nullptr;
 }
 
+
+/// The overlays' formats an atlas of labels can be: 8 bits a channel, alpha too (srgb: sampled as linear colour)
+bool labels_format(VkFormat f, bool* srgb) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return *srgb = false, true;
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return *srgb = true, true;
+    default: return false;
+    }
+}
+void labels_refused(State& s, const char* why) {   // (s.mu held)
+    if (why == s.labels_told) return;
+    s.labels_told = why;
+    logf("vk: mods' World roots drawn in the scene (occlude \"depth\"): drawn over the picture instead, tested at their "
+         "point (%s); said again when the reason changes", why);
+}
 } // namespace
 
-bool world_layer_any() { return any_on.load(std::memory_order_relaxed); }
+bool world_layer_any() { return any_on.load(std::memory_order_relaxed) != 0; }
 
 void world_layer_poll() {
     if (!host || host->version < 37 || !host->world_take || !host->world_give) return;
     State& s = st();
     const uint64_t have = polled.load(std::memory_order_relaxed) ? s.have : 0;
     const MkwVkWorldList* l = host->world_take(have);   // (one relaxed load in the host while no mod ever drew in the world)
-    if (!l && !polled.load(std::memory_order_relaxed)) return;
+    if (!l && !polled.load(std::memory_order_relaxed) && !labels_made.load(std::memory_order_relaxed)) return;
     std::lock_guard lk(s.mu);
+    for (Img& im : s.atlas_gone) drop_img(s, im);   // (the labels' atlas let go: later, past the timeline's value now)
+    s.atlas_gone.clear();
     free_dead(s);
     if (!l) return;
     polled.store(true, std::memory_order_relaxed);
     if (l->version != MKWVK_WORLD_VERSION) {   // (another host's list: given back at once, nothing drawn)
         host->world_give(l);
-        any_on.store(false, std::memory_order_relaxed);
+        any_set(kAnyList, false);
         return;
     }
     if (s.held) host->world_give(s.held);
     s.held = l, s.have = l->serial;
-    any_on.store(l->nitems > 0 && !kill_switch(), std::memory_order_relaxed);
+    any_set(kAnyList, l->nitems > 0 && !kill_switch());
+}
+
+bool world_labels_atlas(VkFormat format, WorldLabelAtlas* out) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    bool srgb = false;
+    const char* why = kill_switch() ? "RX_VK_WORLD=0: no world layer"
+                      : !dev.push_descriptor || !vkCmdPushDescriptorSetKHR ? "the device has no push descriptors"
+                      : dev.hdr ? "an HDR window: the overlays are drawn in its own codes"
+                      : !labels_format(format, &srgb) ? "the overlays' format is not one of 8 bits a channel"
+                      : s.labels_off ? s.labels_off
+                      : s.atlas_failed ? "their atlas could not be made"
+                                       : nullptr;
+    if (why) return labels_refused(s, why), false;
+    if (s.atlas.image && s.atlas_format != format) {   // (the window's format changed: made again, the old one let go)
+        s.atlas_gone.push_back(s.atlas), s.atlas = {};
+        s.labels.clear(), any_set(kAnyLabels, false);
+    }
+    if (!s.atlas.image) {
+        Img& im = s.atlas;
+        VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {(uint32_t)wl::Atlas::kW, (uint32_t)wl::Atlas::kH, 1};
+        ic.mipLevels = 1, ic.arrayLayers = 1, ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = format, vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (!create_image(ic, im.image, im.memory) || ((vc.image = im.image),
+                                                       vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS)) {
+            if (im.image) destroy_image(im.image, im.memory);
+            im = {}, s.atlas_failed = true;
+            return labels_refused(s, "their atlas could not be made"), false;
+        }
+        im.w = ic.extent.width, im.h = ic.extent.height, im.ready = true;
+        s.atlas_format = format, s.atlas_srgb = srgb, s.atlas_gen++;
+        labels_made.store(true, std::memory_order_relaxed);
+        logf("vk: mods' World roots drawn in the scene: their atlas made (%u x %u, format %d, %.0f MB)", im.w, im.h, (int)format,
+             (double)im.w * im.h * 4 / (1 << 20));
+    }
+    s.labels_told = nullptr;
+    out->image = s.atlas.image, out->view = s.atlas.view, out->w = s.atlas.w, out->h = s.atlas.h;
+    out->generation = s.atlas_gen, out->srgb = s.atlas_srgb;
+    return true;
+}
+
+void world_labels_publish(const world_layer::Label* labels, size_t n, uint64_t generation) {
+    if (!n && !(any_on.load(std::memory_order_relaxed) & kAnyLabels)) return;   // (none, as before: not even the lock)
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    s.labels.assign(labels, labels + n);   // (its room kept from one present to the next)
+    s.labels_gen = generation;
+    any_set(kAnyLabels, n && s.atlas.image && generation == s.atlas_gen && !kill_switch());
+}
+
+void world_labels_release() {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    any_set(kAnyLabels, false);
+    std::vector<wl::Label>().swap(s.labels), std::vector<wl::Quad>().swap(s.label_quads);
+    if (!s.atlas.image) return;
+    s.atlas_gone.push_back(s.atlas), s.atlas = {};   // (destroyed once the GPU and the presents in flight are past it)
+    s.atlas_format = VK_FORMAT_UNDEFINED;
+    logf("vk: mods' World roots drawn in the scene: none for a while, their atlas let go");
 }
 
 bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
     if (!any_on.load(std::memory_order_relaxed)) return false;
     State& s = st();
     std::lock_guard lk(s.mu);
-    if (!s.held) return false;
+    const uint8_t on = any_on.load(std::memory_order_relaxed);
+    const bool list = (on & kAnyList) && s.held;
+    const bool labels = (on & kAnyLabels) && s.atlas.image && s.labels_gen == s.atlas_gen && !s.labels.empty();
+    if (!list && !labels) return false;
     TemporalScene sc{};
     if (!temporal_world_scene(sc)) return not_drawn(s, "no 3D scene this frame"), false;
     if (const char* why = not_drawable(s, picture)) return not_drawn(s, why), false;
@@ -399,11 +510,17 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
         return not_drawn(s, "the scene's depth is not an image it can sample"), false;
     const world_depth::Model model = world_depth::model_of(sc.projection);
     if (!model.ok) return not_drawn(s, "the scene's projection is not a perspective one"), false;
-    if (!make_shared(s)) return not_drawn(s, "the renderer cannot draw the world layer on this device"), false;
+    if (!make_shared(s)) {
+        s.labels_off = "the renderer cannot draw the world layer on this device";   // (World roots: over the picture from now on)
+        return not_drawn(s, s.labels_off), false;
+    }
     const VkPipeline pipe = pipeline_for(s, picture->format);
-    if (!pipe) return not_drawn(s, "its pipeline was not made"), false;
-    if (s.built != s.held->serial) rebuild(s);
-    if (s.quads.empty()) return false;   // (everything still waiting: images loading)
+    if (!pipe) return s.labels_off = "the world layer's pipeline was not made", not_drawn(s, "its pipeline was not made"), false;
+    if (list && s.built != s.held->serial) rebuild(s);
+    if (labels) wl::build_labels(s.labels, s.atlas_srgb, s.label_quads);
+    else s.label_quads.clear();
+    const bool shapes = list && !s.quads.empty();   // (empty: everything still waiting, images loading)
+    if (!shapes && s.label_quads.empty()) return false;
     const VkImageView target = view_of(s, picture->image, picture->format, VK_IMAGE_ASPECT_COLOR_BIT);
     const VkImageView depth_view = view_of(s, depth->image, depth->format, VK_IMAGE_ASPECT_DEPTH_BIT);
     if (!target || !depth_view) return not_drawn(s, "no view of the picture or of the scene's depth"), false;
@@ -418,27 +535,29 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
         if (!upload(cmd, s.white, &texel, 4, &budget)) drop_img(s, s.white);
     }
     if (!s.white.ready) return not_drawn(s, "its white texture could not be made"), false;
-    if (s.needs_font && !s.font.ready && !s.font_pixels.empty() && !s.font.failed) {
+    if (shapes && s.needs_font && !s.font.ready && !s.font_pixels.empty() && !s.font.failed) {
         if (!s.font.image) make_img(s.font, s.font_w, s.font_h, VK_FORMAT_R8_UNORM);
         if (s.font.image && upload(cmd, s.font, s.font_pixels.data(), 1, &budget)) s.font_pixels = {};
     }
-    const MkwVkWorldList& l = *s.held;
-    std::vector<const Img*> tex(2 + l.nimages, nullptr);
+    std::vector<const Img*> tex(2 + (shapes ? s.held->nimages : 0), nullptr);
     tex[0] = &s.white, tex[1] = s.font.ready ? &s.font : nullptr;
-    for (uint32_t i = 0; i < l.nimages; i++) {
-        const MkwVkUiImage& im = l.images[i];
+    for (uint32_t i = 0; shapes && i < s.held->nimages; i++) {
+        const MkwVkUiImage& im = s.held->images[i];
         if (im.state != MKWVK_UI_IMAGE_READY || !im.rgba || !im.w || !im.h) continue;
         Img& t = s.images[im.id];
         if (!t.image && !t.failed) make_img(t, im.w, im.h, VK_FORMAT_R8G8B8A8_SRGB);   // (sampled as linear colour)
         if (t.image && !t.ready) upload(cmd, t, im.rgba, 4, &budget);
         if (t.ready) tex[2 + i] = &t;
     }
-    const BufferRef quads = stream_copy(s.quads.data(), (uint64_t)s.quads.size() * sizeof(wl::Quad));
-    if (!quads) return not_drawn(s, "no room in the recording's stream"), false;
+    BufferRef quads{}, label_quads{};
+    if (shapes) quads = stream_copy(s.quads.data(), (uint64_t)s.quads.size() * sizeof(wl::Quad));
+    if (!s.label_quads.empty()) label_quads = stream_copy(s.label_quads.data(), (uint64_t)s.label_quads.size() * sizeof(wl::Quad));
+    if ((shapes && !quads) || (!s.label_quads.empty() && !label_quads)) return not_drawn(s, "no room in the recording's stream"), false;
     if (s.told) s.told = nullptr, logf("vk: mods' world layer: drawn again");
     if (!s.drew_once)
-        s.drew_once = true, logf("vk: mods' world layer: drawn (%zu quads in %zu groups) on the picture, %ux%u, the scene %ux%u",
-                                 s.quads.size(), s.groups.size(), picture->width, picture->height, sc.width, sc.height);
+        s.drew_once = true, logf("vk: mods' world layer: drawn (%zu quads in %zu groups, %zu World roots in the scene) on the "
+                                 "picture, %ux%u, the scene %ux%u", shapes ? s.quads.size() : 0, shapes ? s.groups.size() : 0,
+                                 s.label_quads.size(), picture->width, picture->height, sc.width, sc.height);
     full_barrier(cmd, "mods' world layer: the picture and the scene's depth, written before");
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = target, ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -460,12 +579,11 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
     pc[24] = (float)std::min(sc.width, depth->width), pc[25] = (float)std::min(sc.height, depth->height);
     pc[26] = (float)h / 1080.0f;
     vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, kPushBytes, pc);
-    const VkDescriptorBufferInfo bi{quads.buffer, quads.offset, quads.size};
     const VkDescriptorImageInfo di{s.point, depth_view, VK_IMAGE_LAYOUT_GENERAL};
-    for (const wl::Group& g : s.groups) {
-        const Img* t = g.texture < tex.size() ? tex[g.texture] : nullptr;
-        if (!t) continue;   // (an image still uploading, or a font that did not bake)
-        const VkDescriptorImageInfo ti{s.linear, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    // (one group: its quads, its texture, and the scene's depth pushed, then its quads drawn, six vertices each)
+    const auto draw = [&](const BufferRef& b, const Img& t, uint32_t first, uint32_t count) {
+        const VkDescriptorBufferInfo bi{b.buffer, b.offset, b.size};
+        const VkDescriptorImageInfo ti{s.linear, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet wr[3]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
                                    {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
         wr[0].dstBinding = 0, wr[0].descriptorCount = 1, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -475,12 +593,21 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
         wr[2].dstBinding = 2, wr[2].descriptorCount = 1, wr[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         wr[2].pImageInfo = &di;
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 3, wr);
-        vkCmdDraw(cmd, g.count * 6, 1, g.first * 6, 0);
+        vkCmdDraw(cmd, count * 6, 1, first * 6, 0);
+    };
+    for (const wl::Group& g : s.groups) {
+        if (!shapes) break;
+        const Img* t = g.texture < tex.size() ? tex[g.texture] : nullptr;
+        if (!t) continue;   // (an image still uploading, or a font that did not bake)
+        draw(quads, *t, g.first, g.count);
     }
+    // the World roots drawn in the scene, after the shapes (as the UI over them), farther ones first: the atlas the thread that
+    // presents drew them into, on an earlier submit of this queue (vk_imgui.cpp offscreen; full_barrier above), in
+    // SHADER_READ_ONLY_OPTIMAL as it leaves it
+    if (!s.label_quads.empty()) draw(label_quads, s.atlas, 0, (uint32_t)s.label_quads.size());
     vkCmdEndRendering(cmd);
     full_barrier(cmd, "mods' world layer: drawn into the picture");
     texture_written(picture);   // (no reason: the picture is the upscale's output, as the effects after it write it)
     return true;
 }
-
 } // namespace mkwvk

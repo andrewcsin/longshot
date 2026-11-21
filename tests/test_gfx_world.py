@@ -17,6 +17,10 @@ docs/modding/world.md; docs/modding/ui.md World; docs/modding/textures.md#upscal
   - World billboard and metres (host/modapi/ui.c): the props taken, metres turned into the height on the screen at the
     point through the view, the snapshot's version moved on; the renderer scaling the root about its point
     (gpu/vk/modui_layout.cpp world_scale);
+  - World roots with occlude "depth": the value taken, the point and metres in the snapshot; their labels drawn into an
+    atlas by the overlays before the window's pass and by the world layer after its shapes, nothing with none (one relaxed
+    load), the atlas let go past the timeline; not tested at their point while drawn in the scene (the math and the atlas's
+    cells: tests/world_layer_test.cpp);
   - the wiring, in the source: the world layer drawn at upscale_written before the screen effects after the upscale, on
     every path that writes the picture (the gate of upscale_picture and the stub's); the scene camera kept for it; nothing
     of it with no list (one relaxed load: world_layer_any; the poll one host call); no wait on the GPU in it; the shaders'
@@ -312,8 +316,9 @@ def check_wiring(c):
     for wait in ("vkWaitForFences", "vkWaitSemaphores", "vkQueueWaitIdle", "vkDeviceWaitIdle", "vk_timeline_wait"):
         c.true("renderer: the world layer never waits on the GPU (%s)" % wait, wait not in layer)
     poll = block(layer, "void world_layer_poll() {")
-    c.true("renderer: the poll asks the host once and returns while no list was ever taken",
-           "if (!l && !polled.load(std::memory_order_relaxed)) return;" in poll, poll)
+    c.true("renderer: the poll asks the host once and returns while no list was ever taken (nor a labels' atlas made)",
+           "if (!l && !polled.load(std::memory_order_relaxed) && !labels_made.load(std::memory_order_relaxed)) return;" in poll,
+           poll)
     c.true("renderer: a list held is given back when a newer one is taken", "if (s.held) host->world_give(s.held);" in poll, poll)
     c.true("renderer: stream_copy for the quads and the uploads (the recording's stream, flushed with it)",
            "stream_copy(s.quads.data()" in run and "stream_copy(pixels, bytes)" in layer)
@@ -339,7 +344,9 @@ def check_wiring(c):
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     c.eq("vk_api.h: the world layer's two functions last in MkwVkHost", re.findall(r"\(\*(\w+)\)", host)[-2:],
          ["world_take", "world_give"])
-    c.true("vk_api.h: MKWVK_API_VERSION stays 37", "#define MKWVK_API_VERSION 37" in api)
+    av = re.search(r"#define MKWVK_API_VERSION (\d+)", api)
+    c.true("vk_api.h: MKWVK_API_VERSION 37 or later (37 brought world_take and world_give)", av is not None and
+           int(av.group(1)) >= 37)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
@@ -373,9 +380,52 @@ def check_wiring(c):
     c.true("ui: the renderer scales a World root with metres about its point", "modui::world_scale(sf.metres_px, h)" in modui)
     camera = (ROOT / "host/modapi/camera.c").read_text(encoding="utf-8")
     c.true("ui: px_per_metre from the view's field of view", "out->px_per_metre = vh / (2.0 * d * pv.tan_half);" in camera)
+    check_scene_labels(c, layer, run, poll, ui, snapshot, modui)
     mods = (ROOT / "host/mods.c").read_text(encoding="utf-8")
     c.true("recipes: read before the texture packs (an upscale's job is theirs)",
            mods.index("modrt_recipes_start(ids, n);") < mods.index("hos_texture_packs_start(game_dir, cache_dir, ids, n);"))
+
+
+def check_scene_labels(c, layer, run, poll, ui, snapshot, modui):
+    """World roots with occlude "depth": drawn in the scene by the world layer from an atlas the overlays draw into"""
+    vk = ROOT / "gpu/vk"
+    c.true("ui: occlude takes \"depth\" (MKWVK_UI_OCCLUDE_DEPTH, the fourth)",
+           'occlude_names[] = {"hide", "fade", "none", "depth", NULL}' in ui and
+           "MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE, MKWVK_UI_OCCLUDE_DEPTH" in snapshot)
+    sv = re.search(r"#define MKWVK_UI_SNAPSHOT_VERSION (\d+)", snapshot)
+    c.true("ui: the snapshot's version moved on for a World root's point and metres", sv is not None and int(sv.group(1)) >= 7
+           and "float point[3];" in snapshot and "float metres;" in snapshot)
+    resolve = block(ui, "static int world_resolve(void) {")
+    c.true("ui: the point is at plus offset as projected, 0 while hidden", "mt->point[k] = vis ? (float)w[k] : 0.0f;" in resolve)
+    publish = block(layer, "void world_labels_publish(")
+    c.true("renderer: publishing no label with none published is one relaxed load",
+           publish[publish.index("{") + 1:].lstrip().startswith(
+               "if (!n && !(any_on.load(std::memory_order_relaxed) & kAnyLabels)) return;"), publish[:300])
+    c.true("renderer: world_layer_any() is one relaxed load of both bits (the shapes, the labels)",
+           "bool world_layer_any() { return any_on.load(std::memory_order_relaxed) != 0; }" in layer)
+    c.true("renderer: the labels are drawn after the shapes, from the atlas, in the same pass",
+           run.index("draw(quads, *t, g.first, g.count);") < run.index("draw(label_quads, s.atlas, 0,") <
+           run.index("vkCmdEndRendering(cmd);"))
+    c.true("renderer: an atlas let go is destroyed past the timeline's value, on the replay's thread (the poll)",
+           "for (Img& im : s.atlas_gone) drop_img(s, im);" in poll and "s.atlas_gone.push_back(s.atlas)" in
+           block(layer, "void world_labels_release() {"))
+    imgui = (vk / "vk_imgui.cpp").read_text(encoding="utf-8")
+    rec = block(imgui, "void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {")
+    c.true("overlays: the labels' list is drawn after the frame's textures are up and before the window's pass",
+           rec.index("update_texture(cmd, tex);") < rec.index("draw_offscreen(cmd, off);") <
+           rec.index("ImGui_ImplVulkan_RenderDrawData(dd, cmd);"), rec[-1500:])
+    c.true("overlays: twice the backend's vertex buffers (a frame may draw twice)",
+           "ii.ImageCount = 2 * (kPresentSlotsMax + 1);" in imgui)
+    occ = block(modui, "void occlusion_tick() {")
+    c.true("ui: a root drawn in the scene is not tested at its point; one that is not, is tested as hide",
+           "if (depth && in_scene(k)) continue;" in occ and "depth ? (uint8_t)MKWVK_UI_OCCLUDE_HIDE : sf.occlude" in occ)
+    draw = block(modui, "void modui_draw(ui::Ctx& c, bool menu_open) {")
+    c.true("ui: depth roots go to the atlas, the others (and one with no cell) over the picture",
+           "scene_label(d, lay, sf, pic, std::min(whole.w, 960.0f), atlas)" in draw and
+           "world_labels_publish(scene_out.data(), fresh ? 0 : scene_out.size(), atlas.generation);" in draw)
+    frag = (vk / "shaders/world.frag").read_text(encoding="utf-8")
+    c.true("shaders: a label's texel unmultiplied, made linear unless the atlas is sRGB (world_layer.h label_texel)",
+           "min(s.rgb / s.a, vec3(1.0))" in frag and "(v_flags & 128u) == 0u" in frag)
 
 
 def check_world_scale(cxx, tmp, c):

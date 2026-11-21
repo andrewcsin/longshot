@@ -8,6 +8,7 @@
 #include "vk_ui_fonts.h"
 
 struct ImTextureData;
+struct ImDrawList;
 
 namespace mkwvk::ui {
 
@@ -33,6 +34,19 @@ void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int col
 void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision = 0);
 /// A present with nothing drawn: what record let go is destroyed once the GPU is done with it, all the same
 void idle();
+/// (longshot) The format the overlays are drawn in (the window images' views, or headless RGBA8; UNDEFINED before the
+/// first frame): an image offscreen draws into is of it
+VkFormat overlay_format();
+/// (longshot) A draw list of this frame's own (made with ImGui::GetDrawListSharedData(), filled inside the frame) drawn into an
+/// image of its own instead of over the window's: vk_modui.cpp's World roots drawn in the scene (vk_world_layer.h
+/// world_labels_atlas). At this frame's record, on the present's command buffer, after its textures are up and before the
+/// window's pass: all of image (w x h of overlay_format(), colour attachment and sampled) cleared to nothing and the list
+/// drawn, its colours as over the window's image (made linear for an sRGB one). Its layout before: UNDEFINED when fresh,
+/// else SHADER_READ_ONLY_OPTIMAL; after: SHADER_READ_ONLY_OPTIMAL. One a frame: a later call replaces it
+void offscreen(ImDrawList* list, VkImage image, VkImageView view, uint32_t w, uint32_t h, bool fresh);
+/// (longshot) The last frame recorded drew the offscreen list it was given (false: none, or its textures were not all up and
+/// nothing of the frame was drawn: the image is as it was)
+bool offscreen_drawn();
 /// The glyphs (printable ASCII) of every font at these pixel sizes, baked a few sizes a frame from the next begin on: the
 /// menu's sizes, before it is first opened (no hitch then). Replaces the sizes asked for before; these stay marked used on
 /// every frame drawn, so ImGui does not let them go before the menu opens

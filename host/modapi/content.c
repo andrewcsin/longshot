@@ -18,7 +18,10 @@
 #include "modrt.h"
 #include "modrt_internal.h"
 #include "mod_content.h"
+#include "mod_ainb_add.h"
 #include "mod_manifest.h"
+#include "modcache.h"
+#include "restbl.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -30,6 +33,7 @@
 #include <windows.h>   /* (host/posix's on Linux: the folder walk, the folders made and moved) */
 
 int modrt_content_ready(const char *id, char *root, size_t cap, const ModManifest **man, uint32_t *grants, int again);   /* loader.c */
+uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 
 #define PLAN_FILES 512                 /* script files a mod's plan key reads */
 #define SCRIPT_MAX ((size_t)8 << 20)   /* (MODRT_MODULE_MAX) */
@@ -266,6 +270,117 @@ static void facts_of(const char *romfs, Facts *f) {
     }
 }
 
+/* ---- the game's behaviour-tree schema (host/mod_ainb_add.h), made the first time a mod's tree adds nodes ---- */
+typedef struct { char rel[200]; uint64_t size, stamp; } RomFile;
+typedef struct { RomFile *v; int n, cap; } RomFiles;
+static int romfile_cmp(const void *a, const void *b) { return strcmp(((const RomFile *)a)->rel, ((const RomFile *)b)->rel); }
+/* the RomFS's packs (Pack/, Pack/Actor/...) and its loose trees and NodeDefinition files (AI/, Logic/, Sequence/) */
+static void rom_walk(const char *romfs, const char *rel, int depth, RomFiles *out) {
+    char pat[1100];
+    snprintf(pat, sizeof pat, "%s/%s/*", romfs, rel);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = depth < 4 ? FindFirstFileA(pat, &fd) : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char sub[200];
+        if (snprintf(sub, sizeof sub, "%s/%s", rel, fd.cFileName) >= (int)sizeof sub) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            rom_walk(romfs, sub, depth + 1, out);
+            continue;
+        }
+        if (!ends(sub, ".pack.zs") && !ends(sub, ".ainb") && !ends(sub, ".aidefn.byml.zs")) continue;
+        if (out->n == out->cap) {
+            const int cap = out->cap ? out->cap * 2 : 1024;
+            RomFile *g = (RomFile *)realloc(out->v, sizeof *g * (size_t)cap);
+            if (!g) break;
+            out->v = g, out->cap = cap;
+        }
+        RomFile *f = &out->v[out->n++];
+        snprintf(f->rel, sizeof f->rel, "%s", sub);
+        f->size = (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+        memcpy(&f->stamp, &fd.ftLastWriteTime, sizeof f->stamp < sizeof fd.ftLastWriteTime ? sizeof f->stamp : sizeof fd.ftLastWriteTime);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+static void schema_member(const char *name, const uint8_t *data, size_t size, void *ctx) {
+    if (ends(name, ".ainb")) mod_ainb_schema_tree((ModAinbSchemaBuild *)ctx, name, data, size);
+}
+static int schema_checked;
+/* modcache/ainb-schema.txt made from romfs when it is not there, or was made of other files (its key: every file it reads,
+   by its path, size and last write) */
+static void ainb_schema(const char *romfs) {
+    if (schema_checked++ || !romfs || !*romfs) return;
+    const int64_t t0 = hos_now_ns();
+    RomFiles fs = {NULL, 0, 0};
+    static const char *const tops[] = {"Pack", "AI", "Logic", "Sequence"};
+    for (int t = 0; t < 4; t++) rom_walk(romfs, tops[t], 0, &fs);
+    if (fs.n) qsort(fs.v, (size_t)fs.n, sizeof *fs.v, romfile_cmp);
+    uint64_t key = mix_str(0xcbf29ce484222325ull, "longshot ainb schema 1");
+    for (int i = 0; i < fs.n; i++) key = mix(mix(mix_str(key, fs.v[i].rel), &fs.v[i].size, 8), &fs.v[i].stamp, 8);
+    char path[1100], keyline[40], tmp[1200];
+    snprintf(keyline, sizeof keyline, "%016llx", (unsigned long long)key);
+    if (!modcache_path(MOD_AINB_SCHEMA_FILE, path, sizeof path, 1)) {
+        free(fs.v);
+        return;
+    }
+    size_t on = 0;
+    char *old = read_all(path, (size_t)64 << 20, &on), want[64];
+    snprintf(want, sizeof want, "longshot ainb schema 1\nkey %s\n", keyline);
+    const int fresh = old && on >= strlen(want) && !strncmp(old, want, strlen(want));
+    free(old);
+    if (fresh || !fs.n) {
+        if (!fs.n) hos_log_at(MODRT_LOG_WARN, "mods: content: the RomFS has no behaviour trees to make the tree schema of: new nodes are refused");
+        free(fs.v);
+        return;
+    }
+    ModAinbSchemaBuild *b = mod_ainb_schema_begin();
+    int defs = 0, packs = 0;
+    char cat[32], last_def[3][200] = {"", "", ""};
+    for (int i = 0; b && i < fs.n; i++) {   /* (each category's NodeDefinition: its last by name) */
+        const char *r = fs.v[i].rel;
+        for (int t = 1; t < 4; t++)
+            if (!strncmp(r, tops[t], strlen(tops[t])) && !strncmp(r + strlen(tops[t]), "/NodeDefinition/", 16) && ends(r, ".aidefn.byml.zs"))
+                snprintf(last_def[t - 1], sizeof last_def[0], "%s", r);
+    }
+    for (int t = 0; b && t < 3; t++) {
+        if (!last_def[t][0]) continue;
+        size_t n = 0;
+        snprintf(tmp, sizeof tmp, "%s/%s", romfs, last_def[t]);
+        uint8_t *d = hos_zs_read(tmp, &n, (size_t)64 << 20);
+        snprintf(cat, sizeof cat, "%s", tops[t + 1]);
+        defs += d && mod_ainb_schema_definitions(b, cat, d, n);
+        free(d);
+    }
+    for (int i = 0; b && i < fs.n; i++) {
+        const char *r = fs.v[i].rel;
+        snprintf(tmp, sizeof tmp, "%s/%s", romfs, r);
+        size_t n = 0;
+        if (ends(r, ".ainb")) {
+            char *d = read_all(tmp, (size_t)16 << 20, &n);
+            if (d) mod_ainb_schema_tree(b, NULL, (const uint8_t *)d, n);
+            free(d);
+        } else if (ends(r, ".pack.zs")) {
+            uint8_t *d = hos_zs_read(tmp, &n, (size_t)256 << 20);
+            if (d && restbl_sarc_each(d, n, schema_member, b)) packs++;
+            free(d);
+        }
+    }
+    int trees = 0, unread = 0;
+    if (b) mod_ainb_schema_counts(b, &trees, &unread);
+    size_t sn = 0;
+    char *text = b ? mod_ainb_schema_end(b, keyline, &sn) : NULL;
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    if (text && write_all(tmp, text, sn) && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING))
+        hos_log_at(MODRT_LOG_INFO, "mods: content: the game's tree schema made (modcache/%s): %d NodeDefinition files, %d trees "
+                   "(%d of %d packs; %d not read), %.1f ms", MOD_AINB_SCHEMA_FILE, defs, trees, packs, fs.n, unread,
+                   (double)(hos_now_ns() - t0) / 1e6);
+    else
+        DeleteFileA(tmp), hos_log_at(MODRT_LOG_WARN, "mods: content: the game's tree schema cannot be made: new nodes are refused");
+    free(text);
+    free(fs.v);
+}
+
 /* ---- the outputs written ---- */
 typedef struct { const char *dir, *root; int failed, files; uint64_t *key; int keying; } Write;
 static int put_out(const char *rel, const uint8_t *data, size_t n, const char *from, void *ctx) {
@@ -349,6 +464,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
         }
         free(plan);
     }
+    if (mod_content_adds_nodes(c)) ainb_schema(romfs_dir);   /* (its packs' trees are checked by it: romfs_merge.c) */
     /* the outputs: made before of the same plan, game files and asset files, else made now (into a folder of their own,
        moved into place whole) */
     Facts f;

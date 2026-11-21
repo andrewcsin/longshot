@@ -19,6 +19,7 @@
 // its own; calls, events, registries, the network and workers between them are lib/together.js's.
 
 import { checkComponents, readComponentTypes } from "./components.js";
+import { checkTreeAdds, readTreeSchema } from "./ainb.js";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -3141,6 +3142,11 @@ export class FakeGame {
       if (types)
         for (const d of plan.decls.filter((x) => x.kind === "item" || x.kind === "actor"))
           this.content.problems.push(...checkComponents(types, d));
+      // (a tree's new nodes against the player's own game's tree schema, when longshot-mod types --game wrote it: lib/ainb.js)
+      const trees = plan.decls.some((x) => x.kind === "tree" && x.def.add?.length) ? readTreeSchema(this.modDir) : null;
+      if (trees)
+        for (const d of plan.decls.filter((x) => x.kind === "tree"))
+          this.content.problems.push(...checkTreeAdds(trees, d));
       // its flags in the game's list from the start, as the game's own (host/mod_patch.c "flags"): game.flags reads a bool,
       // an int, a uint and an enum (its value's hash), as the host's reader does; a float or string flag it does not
       for (const d of this.romfs.flags ? plan.decls.filter((x) => x.kind === "flag") : []) {

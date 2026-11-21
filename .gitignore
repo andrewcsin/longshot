@@ -63,3 +63,4 @@ CppProperties.json
 # longshot-mod types --game: a mod's component types, made of the player's own game files (never committed)
 longshot-components.d.ts
 longshot-components.json
+longshot-ainb-schema.txt

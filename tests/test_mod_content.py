@@ -279,7 +279,7 @@ class Harness:
         self.tmp = tmp
         (tmp / "content_harness.c").write_text(HARNESS, encoding="utf-8")
         self.exe = tmp / ("content_harness.exe" if WINDOWS else "content_harness")
-        srcs = ["mod_content.c", "mod_content_pack.c", "mod_ainb.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c",
+        srcs = ["mod_content.c", "mod_content_pack.c", "mod_ainb.c", "mod_ainb_model.c", "mod_ainb_add.c", "mod_json.c", "mod_patch.c", "mod_text.c", "byml.c",
                 "restbl.c", "mod_read.c"]
         subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(tmp / "content_harness.c")]
                        + [str(ROOT / "host" / f) for f in srcs] + ["-o", str(self.exe), "-lm"], check=True)

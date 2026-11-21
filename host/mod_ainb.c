@@ -1,5 +1,6 @@
 /* (longshot) AINB behaviour trees read, shown and changed in place: host/mod_ainb.h has the format and the rules. */
 #include "mod_ainb.h"
+#include "mod_ainb_add.h"
 #include "mod_json.h"
 #include "restbl.h"
 #include <math.h>
@@ -30,6 +31,12 @@ struct ModAinb {
     size_t n, cap;
     uint32_t pool, nodes_at, ncmd, nnodes;
     size_t grown;
+    uint16_t *roots;       /* each command's root as read: what {"command": n} names */
+    uint8_t *touched;      /* the nodes a change named (a tree that gained nodes checks the others are as they were) */
+    int bb_changed;
+    const char (*ids)[32]; /* (a tree that gained nodes) their ids, nodes id_base + k */
+    int nids;
+    uint32_t id_base;
 };
 
 static int fits(const ModAinb *a, size_t o, size_t len) { return o <= a->n && len <= a->n - o; }
@@ -77,6 +84,9 @@ ModAinb *mod_ainb_read(const uint8_t *data, size_t n, char *why, size_t why_cap)
         else if (!str_at(a, u32(a, node_at(a, i) + 8))) bad = "a node's name is not a string of the pool";
     }
     if (!bad && !str_at(a, u32(a, 8))) bad = "its name is not a string of the pool";
+    if (!bad && (!(a->roots = (uint16_t *)calloc(a->ncmd + 1, sizeof *a->roots)) || !(a->touched = (uint8_t *)calloc(a->nnodes + 1, 1))))
+        bad = "out of memory";
+    for (uint32_t c = 0; !bad && c < a->ncmd; c++) a->roots[c] = u16(a, HEADER + (size_t)COMMAND * c + 0x14);
     if (bad) {
         mod_ainb_free(a);
         return say(why, why_cap, "%s", bad), NULL;
@@ -86,6 +96,7 @@ ModAinb *mod_ainb_read(const uint8_t *data, size_t n, char *why, size_t why_cap)
 
 void mod_ainb_free(ModAinb *a) {
     if (!a) return;
+    free(a->roots), free(a->touched);
     free(a->b);
     free(a);
 }
@@ -321,13 +332,24 @@ static const char *jstr(const ModJson *o, const char *k) {
     return v && v->type == MOD_JSON_STRING ? v->str : NULL;
 }
 
-/* a node by its index or its name (one node of that name): its index, or -1 with why */
+static int64_t command_ref(const ModAinb *a, const ModJson *v);
+/* a node by its index or its name (one node of that name), a new node's id (a tree that gained nodes), or {"command": n}
+   (the node command n, its index or its name, starts at in the file read): its index, or -1 with why */
 static int64_t node_ref(const ModAinb *a, const ModJson *v, const char *what, char *why, size_t cap) {
     if (v && v->type == MOD_JSON_NUMBER) {
         if (v->num >= 0 && v->num < a->nnodes && v->num == (double)(uint32_t)v->num) return (int64_t)v->num;
         return say(why, cap, "%s: the tree has no node %.0f (it has %u)", what, v->num, (unsigned)a->nnodes), -1;
     }
+    if (v && v->type == MOD_JSON_OBJECT) {
+        const int64_t c = command_ref(a, mod_json_get(v, "command"));
+        if (c < 0 || v->count != 1)
+            return say(why, cap, "%s: {\"command\": ...} names one of the tree's %u commands, by its index or name", what, (unsigned)a->ncmd), -1;
+        if (a->roots[c] >= a->nnodes) return say(why, cap, "%s: command %d starts at no node", what, (int)c), -1;
+        return a->roots[c];
+    }
     if (!v || v->type != MOD_JSON_STRING || !*v->str) return say(why, cap, "%s: a node is its index or its name", what), -1;
+    for (int k = 0; k < a->nids; k++)
+        if (!strcmp(a->ids[k], v->str)) return (int64_t)a->id_base + k;
     int64_t at = -1;
     for (uint32_t i = 0; i < a->nnodes; i++) {
         const char *nm = mod_ainb_node_name(a, (int)i);
@@ -337,6 +359,16 @@ static int64_t node_ref(const ModAinb *a, const ModJson *v, const char *what, ch
     }
     if (at < 0) say(why, cap, "%s: the tree has no node %.80s", what, v->str);
     return at;
+}
+
+/* a command by its index or its name: its index, -1 none */
+static int64_t command_ref(const ModAinb *a, const ModJson *v) {
+    if (v && v->type == MOD_JSON_NUMBER) return v->num >= 0 && v->num < a->ncmd && v->num == (double)(uint32_t)v->num ? (int64_t)v->num : -1;
+    for (uint32_t c = 0; v && v->type == MOD_JSON_STRING && c < a->ncmd; c++) {
+        const char *nm = str_at(a, u32(a, HEADER + (size_t)COMMAND * c));
+        if (nm && !strcmp(nm, v->str)) return c;
+    }
+    return -1;
 }
 
 /* value v written at o as type t (0 int ... 4 vec3): 1, or 0 with why */
@@ -397,6 +429,7 @@ static int change_param(ModAinb *a, const ModJson *o, int input, char *why, size
                            (flags >> 24) == 0xC2 ? "an expression's result" : "bound to the blackboard");
             if (input && (int16_t)u16(a, e + 4) != -1)
                 return say(why, cap, "%s is fed by another node (%d): its value is not used", w, (int16_t)u16(a, e + 4));
+            a->touched[i] = 1;
             return write_value(a, t, input ? e + 12 : e + 8, mod_json_get(o, "value"), w, why, cap);
         }
     }
@@ -420,6 +453,7 @@ static int change_blackboard(ModAinb *a, const ModJson *o, char *why, size_t cap
             if (as_type[s] < 0) return say(why, cap, "%s has no default (a pointer)", w);
             const size_t at = g + 0x38 + 8 * (size_t)total + voff + (size_t)slot_size[s] * k;
             if (!fits(a, at, slot_size[s]) || at >= a->pool) return say(why, cap, "%s's default is outside the file", w);
+            a->bb_changed = 1;
             return write_value(a, as_type[s], at, mod_json_get(o, "value"), w, why, cap);
         }
     }
@@ -440,6 +474,17 @@ static int change_link(ModAinb *a, const ModJson *o, char *why, size_t cap) {
     const size_t e = u32(a, body + BODY + 4 * (size_t)(first + (unsigned)l->num));
     if (!fits(a, e, 8) || e >= a->pool) return say(why, cap, "link: node %u's link is outside the file", (unsigned)i);
     put32(a, e, (uint32_t)to);
+    a->touched[i] = 1;
+    return 1;
+}
+
+static int change_root(ModAinb *a, const ModJson *o, char *why, size_t cap) {
+    const int64_t c = command_ref(a, mod_json_get(o, "command"));
+    if (c < 0) return say(why, cap, "root: \"command\" is one of the tree's %u commands, by its index or name", (unsigned)a->ncmd);
+    const int64_t to = node_ref(a, mod_json_get(o, "to"), "root's \"to\"", why, cap);
+    if (to < 0) return 0;
+    const size_t at = HEADER + (size_t)COMMAND * (size_t)c + 0x14;
+    a->b[at] = (uint8_t)to, a->b[at + 1] = (uint8_t)(to >> 8);
     return 1;
 }
 
@@ -452,7 +497,8 @@ int mod_ainb_change(ModAinb *a, const char *text, size_t len, char *why, size_t 
     if (op && (!strcmp(op, "param") || !strcmp(op, "input"))) ok = change_param(a, o, op[0] == 'i', why, why_cap);
     else if (op && !strcmp(op, "blackboard")) ok = change_blackboard(a, o, why, why_cap);
     else if (op && !strcmp(op, "link")) ok = change_link(a, o, why, why_cap);
-    else ok = say(why, why_cap, "a change's \"op\" is param, input, blackboard or link");
+    else if (op && !strcmp(op, "root")) ok = change_root(a, o, why, why_cap);
+    else ok = say(why, why_cap, "a change's \"op\" is param, input, blackboard, link or root");
     mod_json_free(o);
     return ok;
 }
@@ -464,27 +510,43 @@ static void find_one(const char *name, const uint8_t *data, size_t size, void *c
     if (!strcmp(name, f->name)) f->data = data, f->size = size, f->found++;
 }
 
-int mod_ainb_tree(const uint8_t *pack, size_t pack_n, const char *spec, size_t spec_n, uint8_t **out, size_t *out_n, char *why,
-                  size_t why_cap) {
+int mod_ainb_tree(const uint8_t *pack, size_t pack_n, const char *spec, size_t spec_n, const char *schema, size_t schema_n,
+                  uint8_t **out, size_t *out_n, char *why, size_t why_cap) {
     *out = NULL, *out_n = 0;
     char jw[160];
     ModJson *s = mod_json_parse(spec, spec_n, jw, sizeof jw);
     if (!s) return say(why, why_cap, "its changes are not JSON: %s", jw);
     const char *from = jstr(s, "from"), *name = jstr(s, "name");
-    const ModJson *patch = mod_json_get(s, "patch");
+    const ModJson *patch = mod_json_get(s, "patch"), *add = mod_json_get(s, "add");
     int ok = 1;
     Find f = {from ? from : "", NULL, 0, 0};
-    if (!from || !name || (patch && patch->type != MOD_JSON_ARRAY)) ok = say(why, why_cap, "not a tree's changes");
+    if (!from || !name || (patch && patch->type != MOD_JSON_ARRAY) || (add && add->type != MOD_JSON_ARRAY))
+        ok = say(why, why_cap, "not a tree's changes");
     else if (!restbl_sarc_each(pack, pack_n, find_one, &f) || f.found != 1)
         ok = say(why, why_cap, "the pack has no %s to copy", from);
-    ModAinb *a = ok ? mod_ainb_read(f.data, f.size, why, why_cap) : NULL;
+    /* new nodes first (appended: no node of the tree moves), then the changes, which may name them by their ids */
+    uint8_t *grown = NULL;
+    size_t gn = 0;
+    const int adding = ok && add && add->count;
+    if (adding) ok = mod_ainb_add(f.data, f.size, add, schema, schema_n, &grown, &gn, why, why_cap);
+    ModAinb *a = ok ? mod_ainb_read(adding ? grown : f.data, adding ? gn : f.size, why, why_cap) : NULL;
     if (ok && !a) ok = 0;
+    char (*ids)[32] = NULL;
+    if (ok && adding) {
+        ids = (char(*)[32])calloc((size_t)add->count, sizeof *ids);
+        int k = 0;
+        for (const ModJson *d = add->child; ids && d; d = d->next, k++) snprintf(ids[k], sizeof ids[0], "%s", jstr(d, "id"));
+        if (!ids) ok = say(why, why_cap, "out of memory");
+        a->ids = (const char(*)[32])ids, a->nids = add->count, a->id_base = a->nnodes - (uint32_t)add->count;
+    }
     if (ok && !mod_ainb_rename(a, name)) ok = say(why, why_cap, "out of memory");
     int i = 0;
     for (const ModJson *c = patch ? patch->child : NULL; ok && c; c = c->next, i++) {
         char w[220];
-        if (!mod_ainb_change(a, spec + c->start, c->end - c->start, w, sizeof w)) ok = say(why, why_cap, "change %d: %s", i + 1, w);
+        if (!mod_ainb_change(a, spec + c->start, c->end - c->start, w, sizeof w)) ok = say(why, why_cap, "patch[%d]: %s", i, w);
     }
+    if (ok && adding && !mod_ainb_add_check(f.data, f.size, a->b, a->n, add->count, a->touched, a->bb_changed, why, why_cap)) ok = 0;
+    free(ids), free(grown);
     if (ok) {
         if ((*out = (uint8_t *)malloc(a->n)) != NULL) memcpy(*out, a->b, a->n), *out_n = a->n;
         else ok = say(why, why_cap, "out of memory");

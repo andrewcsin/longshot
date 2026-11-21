@@ -51,8 +51,9 @@ const USAGE = `usage: longshot-mod <command> [options]
       and dev write it too. A library (mod.json's "exports") also gets mod.d.ts, its published declarations (with
       tsc), which pack carries and a dependent includes. --game: also read the actor components of the game at DIR (a
       dump's folder, its romfs, or a runtime's) into longshot-components.d.ts and .json: content.actor's "components"
-      typed, and checked by the fake game. Made of your own game files: never commit or ship them (.gitignore them;
-      pack leaves them out).
+      typed, and checked by the fake game; and its behaviour trees' node classes into longshot-ainb-schema.txt: what
+      content.tree's new nodes ("add") are checked by in the fake game. Made of your own game files: never commit or
+      ship them (.gitignore them; pack leaves them out).
 
   dev [folder] [--game DIR | --mods DIR] [--once] [--no-types] [--reload] [--no-log]
       Watch the mod, and at each change check that it compiles, check its types and copy it into the game's mods folder as
@@ -232,6 +233,15 @@ async function main(argv) {
           + "do not commit or ship them)");
       } catch (err) {
         console.error(`longshot-mod types --game: ${err.message}`);
+        return err.name === "NoCompilerError" ? 77 : 1;
+      }
+      const { writeTreeSchema } = await import("../lib/ainb.js");
+      try {
+        const r = writeTreeSchema(o.modDir, o["--game"]);
+        console.log(`wrote ${r.file}: ${r.classes} node classes a tree's new nodes may be, of ${r.trees} trees (your game's `
+          + "files: do not commit or ship it)");
+      } catch (err) {
+        console.error(`longshot-mod types --game: the tree schema: ${err.message}`);
         return err.name === "NoCompilerError" ? 77 : 1;
       }
     }

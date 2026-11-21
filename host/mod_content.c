@@ -1,5 +1,6 @@
 /* (longshot) The content stage's declarations, names and outputs: host/mod_content.h has the rules. */
 #include "mod_content.h"
+#include "mod_ainb_add.h"
 #include "mod_json.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -479,42 +480,132 @@ static const char *tree_rest(const char *from) {
 static int number_or(const ModJson *v) {
     return v && (v->type == MOD_JSON_NUMBER || v->type == MOD_JSON_STRING || v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE);
 }
-/* a tree's node: its index (a whole number) or its name (a string) */
+/* a tree's node: its index (a whole number), its name or a new node's id (a string), or {"command": its index or name} */
 static int node_ref_ok(const ModJson *v) {
+    if (v && v->type == MOD_JSON_OBJECT) {
+        const ModJson *c = mod_json_get(v, "command");
+        return v->count == 1 && c && ((c->type == MOD_JSON_NUMBER && c->num >= 0 && c->num < 4096 && c->num == (double)(long)c->num) ||
+                                      (c->type == MOD_JSON_STRING && *c->str && strlen(c->str) < 128));
+    }
     return v && ((v->type == MOD_JSON_NUMBER && v->num >= 0 && v->num < 65536 && v->num == (double)(long)v->num) ||
                  (v->type == MOD_JSON_STRING && *v->str && strlen(v->str) < 128));
 }
+static int value_ok(const ModJson *v) {   /* a number, a bool, a string or [x, y, z] */
+    if (number_or(v)) return 1;
+    if (!v || v->type != MOD_JSON_ARRAY || v->count != 3) return 0;
+    for (const ModJson *e = v->child; e; e = e->next)
+        if (e->type != MOD_JSON_NUMBER) return 0;
+    return 1;
+}
+/* one of a tree's new nodes (its add[i]): its fields' shapes (what they name is checked against the player's game's
+   schema when the pack is made: host/mod_ainb_add.h) */
+static int add_ok(const ModJson *d, int i, char ids[][MOD_CONTENT_ID + 1], char *why, size_t cap) {
+    static const char *const known[] = {"id", "kind", "class", "params", "inputs", "children", "cases", "default", "weights", NULL};
+    static const char *const kinds_[] = {"sequence", "simultaneous", "selector.bool", "selector.int", "selector.random"};
+    char w[64];
+    snprintf(w, sizeof w, "a tree's add[%d]", i);
+    if (d->type != MOD_JSON_OBJECT) return say(why, cap, "%s is a new node: { id, kind or class, ... }", w);
+    if (!only(d, known, w, why, cap)) return 0;
+    const char *id = str_field(d, "id"), *kind = str_field(d, "kind"), *cls = str_field(d, "class");
+    if (!mod_content_id_ok(id)) return say(why, cap, "%s has \"id\": a letter, then letters and digits, at most %d", w, MOD_CONTENT_ID);
+    for (int q = 0; q < i; q++)
+        if (!strcmp(ids[q], id)) return say(why, cap, "%s: the id %s is there twice", w, id);
+    snprintf(ids[i], MOD_CONTENT_ID + 1, "%s", id);
+    int k = -1;
+    for (int q = 0; kind && q < 5; q++)
+        if (!strcmp(kind, kinds_[q])) k = q;
+    if (!!mod_json_get(d, "kind") == !!mod_json_get(d, "class") || (mod_json_get(d, "kind") && k < 0) ||
+        (mod_json_get(d, "class") && (!cls || !*cls || strlen(cls) > 127)))
+        return say(why, cap, "%s has a \"kind\" (sequence, simultaneous, selector.bool, selector.int, selector.random) or a "
+                   "\"class\" (one of the game's), not both", w);
+    for (int pk = 0; pk < 2; pk++) {
+        const ModJson *o = mod_json_get(d, pk ? "inputs" : "params");
+        if (!o) continue;
+        if (o->type != MOD_JSON_OBJECT || o->count > 64) return say(why, cap, "%s's \"%s\" is an object of at most 64 names and values", w, pk ? "inputs" : "params");
+        for (const ModJson *v = o->child; v; v = v->next)
+            if (!*v->key || strlen(v->key) > 127 || !value_ok(v))
+                return say(why, cap, "%s's %s %.40s is a number, a bool, a string or [x, y, z]", w, pk ? "input" : "parameter", v->key);
+    }
+    const ModJson *ch = mod_json_get(d, "children"), *cases = mod_json_get(d, "cases"), *def = mod_json_get(d, "default"),
+                  *weights = mod_json_get(d, "weights");
+    if ((cases || def) && k != 3) return say(why, cap, "%s: \"cases\" and \"default\" are a selector.int's", w);
+    if (weights && k != 4) return say(why, cap, "%s: \"weights\" are a selector.random's", w);
+    if (k == 0 || k == 1 || k == 4) {
+        if (!ch || ch->type != MOD_JSON_ARRAY || ch->count < 1 || ch->count > 255) return say(why, cap, "%s's \"children\" is a list of 1 to 255 nodes", w);
+        for (const ModJson *e = ch->child; e; e = e->next)
+            if (!node_ref_ok(e)) return say(why, cap, "%s's children are nodes: an index, a name or id, or {\"command\": n}", w);
+        if (weights && (weights->type != MOD_JSON_ARRAY || weights->count != ch->count))
+            return say(why, cap, "%s's \"weights\" are one number above 0 a child", w);
+        for (const ModJson *e = weights ? weights->child : NULL; e; e = e->next)
+            if (e->type != MOD_JSON_NUMBER || !(e->num > 0) || e->num > 3.4e38) return say(why, cap, "%s's \"weights\" are one number above 0 a child", w);
+    } else if (k == 2) {
+        if (!ch || ch->type != MOD_JSON_OBJECT || ch->count != 2 || !node_ref_ok(mod_json_get(ch, "true")) || !node_ref_ok(mod_json_get(ch, "false")))
+            return say(why, cap, "%s's \"children\" is { true: <node>, false: <node> }", w);
+    } else if (k == 3) {
+        if (ch) return say(why, cap, "%s: a selector.int's children are its \"cases\" and \"default\"", w);
+        if (!cases || cases->type != MOD_JSON_ARRAY || cases->count < 1 || cases->count > 254 || !node_ref_ok(def))
+            return say(why, cap, "%s has \"cases\" (1 to 254 of { is, child }) and \"default\": a node", w);
+        for (const ModJson *e = cases->child; e; e = e->next) {
+            const ModJson *is = e->type == MOD_JSON_OBJECT ? mod_json_get(e, "is") : NULL;
+            if (!is || e->count != 2 || is->type != MOD_JSON_NUMBER || is->num != (double)(int32_t)is->num || !node_ref_ok(mod_json_get(e, "child")))
+                return say(why, cap, "%s's cases are { is: <a whole number>, child: <node> }", w);
+        }
+    } else if (ch) {
+        if (ch->type != MOD_JSON_OBJECT || ch->count > 16) return say(why, cap, "%s's \"children\" is an object of its class's slots and nodes", w);
+        for (const ModJson *e = ch->child; e; e = e->next)
+            if (!node_ref_ok(e)) return say(why, cap, "%s's children are nodes: an index, a name or id, or {\"command\": n}", w);
+    }
+    return 1;
+}
 static int tree_ok(ModContent *c, const ModJson *d, char *name, char *why, size_t cap) {
-    static const char *const known[] = {"id", "from", "patch", NULL};
+    static const char *const known[] = {"id", "from", "add", "patch", NULL};
     if (!only(d, known, "a tree", why, cap)) return 0;
     const char *from = str_field(d, "from"), *rest = tree_rest(from);
     if (!rest) return say(why, cap, "a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\"");
-    const ModJson *patch = mod_json_get(d, "patch");
+    const ModJson *patch = mod_json_get(d, "patch"), *add = mod_json_get(d, "add");
     if (patch && (patch->type != MOD_JSON_ARRAY || patch->count > 256)) return say(why, cap, "a tree's \"patch\" is a list of at most 256 changes");
+    if (add && (add->type != MOD_JSON_ARRAY || add->count > MOD_AINB_ADD_MAX))
+        return say(why, cap, "a tree's \"add\" is a list of at most %d new nodes", MOD_AINB_ADD_MAX);
+    {
+        char (*ids)[MOD_CONTENT_ID + 1] = add && add->count ? (char(*)[MOD_CONTENT_ID + 1])calloc((size_t)add->count, sizeof *ids) : NULL;
+        if (add && add->count && !ids) return say(why, cap, "out of memory");
+        int i = 0, ok = 1;
+        for (const ModJson *o = add ? add->child : NULL; ok && o; o = o->next, i++) ok = add_ok(o, i, ids, why, cap);
+        free(ids);
+        if (!ok) return 0;
+    }
     int i = 0;
     for (const ModJson *o = patch ? patch->child : NULL; o; o = o->next, i++) {
         const char *op = o->type == MOD_JSON_OBJECT ? str_field(o, "op") : NULL;
         static const char *const k_param[] = {"op", "node", "name", "value", NULL}, *const k_bb[] = {"op", "name", "value", NULL},
-                                 *const k_link[] = {"op", "node", "link", "to", NULL};
+                                 *const k_link[] = {"op", "node", "link", "to", NULL}, *const k_root[] = {"op", "command", "to", NULL};
         const char *const *known_op = !op ? NULL : !strcmp(op, "param") || !strcmp(op, "input") ? k_param
-                                      : !strcmp(op, "blackboard") ? k_bb : !strcmp(op, "link") ? k_link : NULL;
-        if (!known_op) return say(why, cap, "a tree's change %d has \"op\" \"param\", \"input\", \"blackboard\" or \"link\"", i + 1);
+                                      : !strcmp(op, "blackboard") ? k_bb : !strcmp(op, "link") ? k_link
+                                      : !strcmp(op, "root") ? k_root : NULL;
+        if (!known_op) return say(why, cap, "a tree's patch[%d] has \"op\" \"param\", \"input\", \"blackboard\", \"link\" or \"root\"", i);
         char w[64];
-        snprintf(w, sizeof w, "a tree's change %d", i + 1);
+        snprintf(w, sizeof w, "a tree's patch[%d]", i);
         if (!only(o, known_op, w, why, cap)) return 0;
         const char *pname = str_field(o, "name");
-        if (known_op != k_link && (!pname || !*pname || strlen(pname) > 127))
-            return say(why, cap, "a tree's change %d has \"name\", the parameter's name", i + 1);
-        if (known_op != k_bb && !node_ref_ok(mod_json_get(o, "node")))
-            return say(why, cap, "a tree's change %d has \"node\": the node's index, or its name", i + 1);
-        if (known_op != k_link && !number_or(mod_json_get(o, "value")) && !(mod_json_get(o, "value") && mod_json_get(o, "value")->type == MOD_JSON_ARRAY))
-            return say(why, cap, "a tree's change %d has \"value\": a number, a bool, a string or [x, y, z]", i + 1);
+        if ((known_op == k_param || known_op == k_bb) && (!pname || !*pname || strlen(pname) > 127))
+            return say(why, cap, "a tree's patch[%d] has \"name\", the parameter's name", i);
+        if ((known_op == k_param || known_op == k_link) && !node_ref_ok(mod_json_get(o, "node")))
+            return say(why, cap, "a tree's patch[%d] has \"node\": the node's index, or its name", i);
+        if ((known_op == k_param || known_op == k_bb) && !value_ok(mod_json_get(o, "value")))
+            return say(why, cap, "a tree's patch[%d] has \"value\": a number, a bool, a string or [x, y, z]", i);
         if (known_op == k_link) {
             const ModJson *l = mod_json_get(o, "link");
             if (!l || l->type != MOD_JSON_NUMBER || l->num < 0 || l->num > 255 || l->num != (double)(long)l->num)
-                return say(why, cap, "a tree's change %d has \"link\": which of the node's links (0, 1...)", i + 1);
-            if (!node_ref_ok(mod_json_get(o, "to"))) return say(why, cap, "a tree's change %d has \"to\": the node it leads to", i + 1);
+                return say(why, cap, "a tree's patch[%d] has \"link\": which of the node's links (0, 1...)", i);
         }
+        if (known_op == k_root) {
+            const ModJson *cm = mod_json_get(o, "command");
+            if (!cm || !((cm->type == MOD_JSON_NUMBER && cm->num >= 0 && cm->num < 4096 && cm->num == (double)(long)cm->num) ||
+                         (cm->type == MOD_JSON_STRING && *cm->str && strlen(cm->str) < 128)))
+                return say(why, cap, "a tree's patch[%d] has \"command\": the command's index, or its name", i);
+        }
+        if ((known_op == k_link || known_op == k_root) && !node_ref_ok(mod_json_get(o, "to")))
+            return say(why, cap, "a tree's patch[%d] has \"to\": the node it leads to", i);
     }
     const size_t rl = strlen(rest) - 5;   /* (".ainb" left out) */
     if (snprintf(name, MOD_CONTENT_NAME, "%s_%s.%.*s", c->word, str_field(d, "id"), (int)rl, rest) >= MOD_CONTENT_NAME)
@@ -1027,7 +1118,16 @@ static int pack_specs(const ModContent *c, Out *o) {
     return 1;
 }
 
-/* each tree's changes (trees/<name>.json), for the packs of the actors that name it: {"tree": 1, "name", "from", "patch"} */
+int mod_content_adds_nodes(const ModContent *c) {
+    for (int i = 0; c && i < c->n; i++) {
+        const ModJson *add = c->v[i].kind == K_TREE ? mod_json_get(c->v[i].json, "add") : NULL;
+        if (add && add->count) return 1;
+    }
+    return 0;
+}
+
+/* each tree's changes (trees/<name>.json), for the packs of the actors that name it: {"tree": 1, "name", "from", "add"
+   (when it has new nodes), "patch"} */
 static int tree_specs(const ModContent *c, Out *o) {
     for (int i = 0; i < c->n; i++) {
         const Decl *e = &c->v[i];
@@ -1037,6 +1137,8 @@ static int tree_specs(const ModContent *c, Out *o) {
         put_str(&b, e->name);
         puts_(&b, ", \"from\": ");
         put_str(&b, str_field(e->json, "from"));
+        const ModJson *add = mod_json_get(e->json, "add");
+        if (add && add->count) puts_(&b, ", \"add\": "), put_raw(&b, e, add);
         puts_(&b, ", \"patch\": ");
         const ModJson *patch = mod_json_get(e->json, "patch");
         if (patch) put_raw(&b, e, patch);

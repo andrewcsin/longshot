@@ -657,10 +657,14 @@ int mod_content_pack(const uint8_t *base, size_t base_n, const char *spec_text, 
             break;
         }
         uint8_t *made = NULL;
-        size_t mn = 0;
-        char twhy[256] = "";
-        ok = mod_ainb_tree(base, base_n, text, tn, &made, &mn, twhy, sizeof twhy);
-        free(text);
+        size_t mn = 0, sn = 0;
+        char twhy[320] = "";
+        /* (a tree that adds nodes: the player's game's schema, read("schema:ainb"), what its new nodes are checked by) */
+        int adds = 0;
+        for (size_t q = 0; !adds && q + 5 <= tn; q++) adds = !memcmp(text + q, "\"add\"", 5);
+        char *schema = adds ? read("schema:ainb", &sn, ctx) : NULL;
+        ok = mod_ainb_tree(base, base_n, text, tn, schema, sn, &made, &mn, twhy, sizeof twhy);
+        free(text), free(schema);
         if (!ok) {
             say(why, why_cap, "the tree %s: %s", l->ref, twhy);
             break;

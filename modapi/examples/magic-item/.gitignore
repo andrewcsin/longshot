@@ -7,3 +7,4 @@ longshot-env.d.ts
 # Written by longshot-mod types --game from your own game files: never commit or ship them.
 longshot-components.d.ts
 longshot-components.json
+longshot-ainb-schema.txt

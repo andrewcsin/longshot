@@ -3,6 +3,7 @@
    operations on keys, folded over the base in load order"). */
 #include "hos.h"
 #include "byml.h"
+#include "mod_ainb_add.h"
 #include "mod_content.h"
 #include "mod_patch.h"
 #include "mod_text.h"
@@ -312,7 +313,7 @@ static uint8_t *read_whole(const char *path, size_t *n, size_t limit) {
     uint8_t *b = size >= 0 && size <= (long long)limit ? (uint8_t *)malloc((size_t)size + 1) : NULL;
     if (b && fread(b, 1, (size_t)size, f) != (size_t)size) free(b), b = NULL;
     fclose(f);
-    if (b) *n = (size_t)size;
+    if (b) *n = (size_t)size, b[size] = 0;   /* (NUL after it: a text file read so is a C string) */
     return b;
 }
 
@@ -870,13 +871,16 @@ static int actor_pack_host(const char *actor, char *out, size_t cap) {
 }
 
 /* a content pack's component patch, by its path in the stage's folder (mod_content_pack's read); "pack:<actor>" that
-   actor's pack, decompressed (a component copied from it) */
+   actor's pack, decompressed (a component copied from it); "schema:ainb" the game's tree schema the content stage made in
+   modcache/ (host/mod_ainb_add.h: what a tree's new nodes are checked by) */
 static char *pack_part(const char *rel, size_t *n, void *ctx) {
     char path[MAX_PATH];
     if (!strncmp(rel, "pack:", 5)) {
         if (!actor_pack_host(rel + 5, path, sizeof path)) return NULL;
         return (char *)hos_zs_read(path, n, PART_MAX);
     }
+    if (!strcmp(rel, "schema:ainb"))
+        return modcache_path(MOD_AINB_SCHEMA_FILE, path, sizeof path, 0) ? (char *)read_whole(path, n, (size_t)64 << 20) : NULL;
     if (strstr(rel, "..") || (size_t)snprintf(path, sizeof path, "%s/%s", (const char *)ctx, rel) >= sizeof path) return NULL;
     return (char *)read_whole(path, n, MOD_PATCH_MAX);
 }
@@ -934,6 +938,12 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
                 size_t pn = 0;
                 char *bytes = pack_part(part, &pn, np->dir);
                 k = bytes ? modcache_mix(k, bytes, pn) : modcache_mix64(k, 0);
+                if (tree && bytes && strstr(bytes, "\"add\"")) {   /* (a tree that adds nodes: by the schema it is checked by) */
+                    size_t sn = 0;
+                    char *schema = pack_part("schema:ainb", &sn, np->dir);
+                    k = schema ? modcache_mix(k, schema, sn) : modcache_mix64(k, 1);
+                    free(schema);
+                }
                 free(bytes);
             }
         }

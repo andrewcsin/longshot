@@ -31,7 +31,8 @@
                       away: refused when the actor's own behaviour trees have a node of its name), "tree <id> <file>
                       <member>" (trees/<name>.json: a behaviour tree of the pack copied and changed, host/mod_ainb.h, put in
                       as AI/<name>.ainb) and "model <project> <fmdb>"
-     trees/<name>.json each tree's changes: {"tree": 1, "name", "from": "AI/<x>.ainb", "patch": [...]}
+     trees/<name>.json each tree's changes: {"tree": 1, "name", "from": "AI/<x>.ainb", "add": [...] (its new nodes, when
+                      it has any: host/mod_ainb_add.h), "patch": [...]}
      romfs/...        the mod's own model and texture files, at the paths the game reads them (Model/, Tex/)
      plan.json        the declarations as the content module made them: {"content": 1, "mod": id, "decls": [...]}
 
@@ -78,6 +79,8 @@ ModContent *mod_content_from_plan(const char *mod_id, const char *default_langua
    "owner/name:id") and the log */
 int mod_content_count(const ModContent *c);
 int mod_content_entry(const ModContent *c, int i, const char **kind, const char **id, const char **name);
+/* 1 when a tree of c adds nodes (its "add"): the content stage then makes the game's tree schema (host/mod_ainb_add.h) */
+int mod_content_adds_nodes(const ModContent *c);
 /* The i-th declaration's k-th scripted component ("mymod.Flee", its "scripts"), NULL past the last: longshot/behaviour
    attaches them to the actor's game name */
 const char *mod_content_script(const ModContent *c, int i, int k);
@@ -99,7 +102,8 @@ int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContent
 
 /* (host/mod_content_pack.c) A new actor's pack: base (the decompressed pack of the actor it copies, as the layers serve
    it), spec (packs/<name>.txt's text) and its component patches (read(rel, &n, ctx): a patch file's text by its path in the
-   output folder, malloc'd; NULL none; "pack:<actor>": that actor's pack, decompressed, for an add-from). Its new ActorParam
+   output folder, malloc'd; NULL none; "pack:<actor>": that actor's pack, decompressed, for an add-from; "schema:ainb": the
+   player's game's tree schema, for a tree that adds nodes, host/mod_ainb_add.h). Its new ActorParam
    (Actor/<name>.engine__actor__ActorParam.bgyml: $parent the copied actor's, Components its changed, added and removed
    references) and changed components (each the copied actor's file of that reference, patched, under the new name, with
    the files a change goes through), the components copied from other actors and the trees added to the copy. 1 with the

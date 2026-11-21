@@ -96,6 +96,7 @@ function srtHash(values) {   // (FNV-1a 32 over the floats' bytes: the game's ow
 const g9 = (x) => Number(x.toPrecision(9));   // (printf's %.9g, as the C side writes them)
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const idOk = (id) => typeof id === "string" && ID.test(id) && id.length <= ID_MAX;
 const bytes = (s) => enc.encode(s).length;
 
 function fileOk(f) {
@@ -216,7 +217,70 @@ function treeRest(from) {
   return dot > 3 && dot < from.length - 5 ? from.slice(dot + 1) : null;
 }
 const nodeRefOk = (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 65536)
-  || (typeof v === "string" && v.length > 0 && bytes(v) < 128);
+  || (typeof v === "string" && v.length > 0 && bytes(v) < 128)
+  || (isObject(v) && Object.keys(v).length === 1 && "command" in v && ((Number.isInteger(v.command) && v.command >= 0
+    && v.command < 4096) || (typeof v.command === "string" && v.command.length > 0 && bytes(v.command) < 128)));
+const treeValueOk = (v) => ["number", "string", "boolean"].includes(typeof v)
+  || (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number"));
+const ADD_MAX = 256;
+const KINDS = ["sequence", "simultaneous", "selector.bool", "selector.int", "selector.random"];
+/** One of a tree's new nodes, add[i] (host/mod_content.c add_ok): its fields' shapes. */
+function addOk(d, i, ids) {
+  const w = `a tree's add[${i}]`;
+  if (!isObject(d))
+    throw new Error(`${w} is a new node: { id, kind or class, ... }`);
+  only(d, ["id", "kind", "class", "params", "inputs", "children", "cases", "default", "weights"], w);
+  if (!idOk(d.id))
+    throw new Error(`${w} has "id": a letter, then letters and digits, at most ${ID_MAX}`);
+  if (ids.includes(d.id))
+    throw new Error(`${w}: the id ${d.id} is there twice`);
+  ids.push(d.id);
+  const k = typeof d.kind === "string" ? KINDS.indexOf(d.kind) : -1;
+  if (("kind" in d) === ("class" in d) || ("kind" in d && k < 0)
+    || ("class" in d && (typeof d.class !== "string" || !d.class || bytes(d.class) > 127)))
+    throw new Error(`${w} has a "kind" (sequence, simultaneous, selector.bool, selector.int, selector.random) or a "class" (one of the game's), not both`);
+  for (const f of ["params", "inputs"]) {
+    if (!(f in d))
+      continue;
+    if (!isObject(d[f]) || Object.keys(d[f]).length > 64)
+      throw new Error(`${w}'s "${f}" is an object of at most 64 names and values`);
+    for (const [key, v] of Object.entries(d[f]))
+      if (!key || bytes(key) > 127 || !treeValueOk(v))
+        throw new Error(`${w}'s ${f === "inputs" ? "input" : "parameter"} ${key.slice(0, 40)} is a number, a bool, a string or [x, y, z]`);
+  }
+  if (("cases" in d || "default" in d) && k !== 3)
+    throw new Error(`${w}: "cases" and "default" are a selector.int's`);
+  if ("weights" in d && k !== 4)
+    throw new Error(`${w}: "weights" are a selector.random's`);
+  const ch = d.children;
+  const refs = `${w}'s children are nodes: an index, a name or id, or {"command": n}`;
+  if (k === 0 || k === 1 || k === 4) {
+    if (!Array.isArray(ch) || ch.length < 1 || ch.length > 255)
+      throw new Error(`${w}'s "children" is a list of 1 to 255 nodes`);
+    if (!ch.every(nodeRefOk))
+      throw new Error(refs);
+    if ("weights" in d && (!Array.isArray(d.weights) || d.weights.length !== ch.length
+      || !d.weights.every((x) => typeof x === "number" && x > 0 && x <= 3.4e38)))
+      throw new Error(`${w}'s "weights" are one number above 0 a child`);
+  } else if (k === 2) {
+    if (!isObject(ch) || Object.keys(ch).length !== 2 || !nodeRefOk(ch.true) || !nodeRefOk(ch.false))
+      throw new Error(`${w}'s "children" is { true: <node>, false: <node> }`);
+  } else if (k === 3) {
+    if ("children" in d)
+      throw new Error(`${w}: a selector.int's children are its "cases" and "default"`);
+    if (!Array.isArray(d.cases) || d.cases.length < 1 || d.cases.length > 254 || !nodeRefOk(d.default))
+      throw new Error(`${w} has "cases" (1 to 254 of { is, child }) and "default": a node`);
+    for (const c of d.cases)
+      if (!isObject(c) || Object.keys(c).length !== 2 || !Number.isInteger(c.is) || c.is < -2147483648 || c.is > 2147483647
+        || !nodeRefOk(c.child))
+        throw new Error(`${w}'s cases are { is: <a whole number>, child: <node> }`);
+  } else if ("children" in d) {
+    if (!isObject(ch) || Object.keys(ch).length > 16)
+      throw new Error(`${w}'s "children" is an object of its class's slots and nodes`);
+    if (!Object.values(ch).every(nodeRefOk))
+      throw new Error(refs);
+  }
+}
 
 /** The declarations of one mod, checked and named as host/mod_content.c does, and the files made of them. */
 export class ContentPlan {
@@ -404,31 +468,37 @@ export class ContentPlan {
   }
 
   _tree(d) {
-    only(d, ["id", "from", "patch"], "a tree");
+    only(d, ["id", "from", "add", "patch"], "a tree");
     const rest = treeRest(d.from);
     if (!rest)
       throw new Error("a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\"");
     if (d.patch !== undefined && (!Array.isArray(d.patch) || d.patch.length > 256))
       throw new Error("a tree's \"patch\" is a list of at most 256 changes");
+    if (d.add !== undefined && (!Array.isArray(d.add) || d.add.length > ADD_MAX))
+      throw new Error(`a tree's "add" is a list of at most ${ADD_MAX} new nodes`);
+    const ids = [];
+    (d.add ?? []).forEach((o, i) => addOk(o, i, ids));
     (d.patch ?? []).forEach((o, i) => {
       const op = isObject(o) && typeof o.op === "string" ? o.op : null;
       const known = op === "param" || op === "input" ? ["op", "node", "name", "value"] : op === "blackboard" ? ["op", "name", "value"]
-        : op === "link" ? ["op", "node", "link", "to"] : null;
+        : op === "link" ? ["op", "node", "link", "to"] : op === "root" ? ["op", "command", "to"] : null;
       if (!known)
-        throw new Error(`a tree's change ${i + 1} has "op" "param", "input", "blackboard" or "link"`);
-      only(o, known, `a tree's change ${i + 1}`);
-      if (op !== "link" && (typeof o.name !== "string" || !o.name || bytes(o.name) > 127))
-        throw new Error(`a tree's change ${i + 1} has "name", the parameter's name`);
-      if (op !== "blackboard" && !nodeRefOk(o.node))
-        throw new Error(`a tree's change ${i + 1} has "node": the node's index, or its name`);
-      if (op !== "link" && !["number", "string", "boolean"].includes(typeof o.value) && !Array.isArray(o.value))
-        throw new Error(`a tree's change ${i + 1} has "value": a number, a bool, a string or [x, y, z]`);
-      if (op === "link") {
-        if (!(typeof o.link === "number" && Number.isInteger(o.link) && o.link >= 0 && o.link <= 255))
-          throw new Error(`a tree's change ${i + 1} has "link": which of the node's links (0, 1...)`);
-        if (!nodeRefOk(o.to))
-          throw new Error(`a tree's change ${i + 1} has "to": the node it leads to`);
-      }
+        throw new Error(`a tree's patch[${i}] has "op" "param", "input", "blackboard", "link" or "root"`);
+      only(o, known, `a tree's patch[${i}]`);
+      const valued = op !== "link" && op !== "root";
+      if (valued && (typeof o.name !== "string" || !o.name || bytes(o.name) > 127))
+        throw new Error(`a tree's patch[${i}] has "name", the parameter's name`);
+      if ((op === "param" || op === "input" || op === "link") && !nodeRefOk(o.node))
+        throw new Error(`a tree's patch[${i}] has "node": the node's index, or its name`);
+      if (valued && !treeValueOk(o.value))
+        throw new Error(`a tree's patch[${i}] has "value": a number, a bool, a string or [x, y, z]`);
+      if (op === "link" && !(typeof o.link === "number" && Number.isInteger(o.link) && o.link >= 0 && o.link <= 255))
+        throw new Error(`a tree's patch[${i}] has "link": which of the node's links (0, 1...)`);
+      if (op === "root" && !((Number.isInteger(o.command) && o.command >= 0 && o.command < 4096)
+        || (typeof o.command === "string" && o.command.length > 0 && bytes(o.command) < 128)))
+        throw new Error(`a tree's patch[${i}] has "command": the command's index, or its name`);
+      if ((op === "link" || op === "root") && !nodeRefOk(o.to))
+        throw new Error(`a tree's patch[${i}] has "to": the node it leads to`);
     });
     const name = `${this.word}_${d.id}.${rest.slice(0, -5)}`;
     if (bytes(name) >= NAME_MAX)
@@ -608,7 +678,8 @@ export class ContentPlan {
     }
     for (const d of this.decls)
       if (d.kind === "tree")
-        out[`trees/${d.name}.json`] = { tree: 1, name: d.name, from: d.def.from, patch: d.def.patch ?? [] };
+        out[`trees/${d.name}.json`] = { tree: 1, name: d.name, from: d.def.from, ...(d.def.add?.length ? { add: d.def.add } : {}),
+          patch: d.def.patch ?? [] };
     for (const d of this.decls)
       if (d.kind === "model") {
         out[`romfs/Model/${d.name}.${d.name}.bfres.zs`] = { from: d.def.file };

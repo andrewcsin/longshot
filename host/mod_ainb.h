@@ -20,7 +20,9 @@
 
    A change keeps the file's layout: a value is written where it is, a new string appended to the pool, so a file read
    and written with no change is the same bytes (checked on every AINB of the game on this PC; tests/test_mod_ainb.py on
-   made-up files). Adding nodes or links is not done: a tree's changes are values and existing links' targets. */
+   made-up files). New nodes (a tree's "add") go through the whole-file model instead (host/mod_ainb_model.h), appended
+   after the tree's own so no index moves, each checked against the player's game's schema (host/mod_ainb_add.h); the
+   changes are then made in place over that file, and may name the new nodes by their ids. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -52,6 +54,9 @@ char *mod_ainb_json(const ModAinb *a, size_t *len);
      {"op": "input", ...the same...}      an input's own value, used while it is not connected
      {"op": "blackboard", "name": <entry>, "value": ...}  its default
      {"op": "link", "node": ..., "link": <which of its children, 0...>, "to": <index or name>}
+     {"op": "root", "command": <index or name>, "to": <node>}   the node a command starts at
+   A node is its index, its name (one node of that name), a new node's id (a tree that gained nodes) or {"command": n}
+   (the node command n starts at in the file read).
    A value takes the parameter's type (an int a whole number, a bool true or false, a vec3 [x, y, z]); a parameter bound
    to the blackboard or an expression, an input fed by another node and a user-defined value are refused (its source,
    not its value, is what the tree uses) */
@@ -59,11 +64,13 @@ int mod_ainb_change(ModAinb *a, const char *op, size_t len, char *why, size_t wh
 /* The file's own name (header +0x08) set to name (a new string): a copied tree is told from its source */
 int mod_ainb_rename(ModAinb *a, const char *name);
 
-/* (host/mod_content_pack.c) A content stage's tree: spec ({"tree": 1, "name", "from", "patch": [...]}, mod_content.h's
-   trees/<name>.json) applied to its "from" member of the pack (decompressed SARC), named "name". 1 with the file
-   (malloc'd), 0 with why */
-int mod_ainb_tree(const uint8_t *pack, size_t pack_n, const char *spec, size_t spec_n, uint8_t **out, size_t *out_n, char *why,
-                  size_t why_cap);
+/* (host/mod_content_pack.c) A content stage's tree: spec ({"tree": 1, "name", "from", "add": [...], "patch": [...]},
+   mod_content.h's trees/<name>.json) applied to its "from" member of the pack (decompressed SARC), named "name": its new
+   nodes (mod_ainb_add, against schema: the player's game's, modcache/ainb-schema.txt; NULL when none was made, which
+   refuses an "add"), then its changes, then, when it gained nodes, mod_ainb_add_check. 1 with the file (malloc'd), 0 with
+   why ("add[1] (wait): ...", "patch[0]: ...") */
+int mod_ainb_tree(const uint8_t *pack, size_t pack_n, const char *spec, size_t spec_n, const char *schema, size_t schema_n,
+                  uint8_t **out, size_t *out_n, char *why, size_t why_cap);
 
 #ifdef __cplusplus
 }

@@ -13,6 +13,11 @@ that no bound buffer holds reads 0, and whether the game has such pools was neve
   once, what is outside now and where they lie; with none outside it says so, with the pools in the table;
 - page_table_cover, the entry every page of a binding needs (its memory, 4 KB a page), every page looked at: held, wrong, a
   conflict with a run not written yet, or impossible (outside the windows, past the address space's end, no device address);
+- PR #2103's review, L1 (the table-only path reads 0 for a bound buffer outside the windows or in a virtual pool), with the game's
+  own cases: a pool at 506 GB the census saw outside the old windows is mapped by its import now, and program 26fe0c70's
+  virtual-pool buffer reads 0 through the table until it is covered at its binding, then its own memory; and the table writes
+  that answer rests on (a pool's import, a mirror made or given back, a pool retired) are in vk_memory.cpp, the cover in
+  vk_draw.cpp by the shared rule and after the binding is final;
 - the invariant that makes the table route read what the storage buffer search read, in a model of the renderer's memory: pools
   read in place or through mirrors made and given back, virtual pages mapped and moved, storage buffers bound a submission at a
   time and covered as memory_table_cover covers them: every byte of every binding is found through the table at the binding's
@@ -127,11 +132,46 @@ int main() {
         c = page_table_cover(e.data(), other, 1, a, 4 * KB, 0xabc000ull);   // (another binding's run this submission)
         CHECK(c.wrong == 1 && c.conflicts == 1);
     }
+    {   // (PR #2103's review, L1: "the table-only path returns zero for a valid bound buffer outside the two windows or in a
+        // virtual pool, whereas the old search reads the binding". Both cases as the game had them, through the renderer's rules)
+        std::vector<uint64_t> e(kPageTableEntries, 0);
+        auto set = [&](uint64_t lo, uint64_t hi, uint64_t address) {
+            page_table_runs(lo, hi, address, [&](uint64_t first, uint64_t count, uint64_t at) {
+                for (uint64_t i = 0; i < count; i++) e[first + i] = at ? at + (i << 12) : 0;
+            });
+        };
+        auto reads = [&](uint64_t at) -> uint64_t {   // (what page_load reads at a guest address: the entry, 0 where none)
+            const int64_t i = page_table_index(at);
+            return i < 0 || !e[(size_t)i] ? 0 : e[(size_t)i] + (at & 0xFFF);
+        };
+        // (a pool the census saw outside the old windows, at 506 GB (0x7e95460000, 12 of 627 runs): inside the second window now,
+        // so its import's table write maps it, and a binding there needs nothing more)
+        const uint64_t pool = 0x7e95460000ull, pool_mem = 0x40000000ull;
+        CHECK(page_table_outside(pool, pool + 1 * MB) == 0);
+        set(pool, pool + 1 * MB, pool_mem);   // (its import: vk_memory.cpp guest_pages_set(p.lo, p.hi, p.address))
+        CHECK(!page_table_cover_wanted(pool + 64 * KB, false));   // (a guest pool's binding: left alone by default)
+        for (uint64_t at = pool; at < pool + 1 * MB; at += 256) CHECK(reads(at) == pool_mem + (at - pool));
+        // (a virtual pool's storage buffer, as program 26fe0c70ab9fc547 bound it: 0x10001ef0600, 1,843,200 bytes, its pages backed
+        // by guest memory. Before its cover the table reads 0 there: L1 exactly. Covered at its binding, it reads the binding)
+        const uint64_t v = 0x10001ef0600ull, vn = 1843200, backing = 0x40800600ull;   // (the memory the binding reads)
+        CHECK(page_table_cover_wanted(v, false));
+        for (uint64_t at = v; at < v + vn; at += 4096) CHECK(reads(at) == 0);
+        const PageCover before = page_table_cover(e.data(), nullptr, 0, v, vn, backing);
+        CHECK(!before.outside && before.wrong == before.pages && before.pages == 451);
+        set(v, v + vn, backing);   // (gp_table_cover: memory_table_cover's write)
+        CHECK(!page_table_cover(e.data(), nullptr, 0, v, vn, backing).wrong);
+        for (uint64_t at = v; at < v + vn; at += 64) CHECK(reads(at) == backing + (at - v));
+        // (and outside every window, which the census never saw: the cover says so, and the log names it)
+        CHECK(page_table_cover(e.data(), nullptr, 0, 0x2000000000ull, 4096, 0x1000ull).outside);
+        CHECK(page_table_cover_wanted(0x2000000000ull, true) && !page_table_cover_wanted(0x2000000000ull, false));
+        std::printf("L1 checked\n");
+    }
     {   // (the invariant, in a model of the renderer's memory: guest pools in the windows, each read in place or through a mirror made
-        // and given back, virtual pages mapped onto them and moved, and storage buffers bound over all of it, a submission at a time.
-        // Each binding is covered as memory_table_cover covers it (runs not written yet, then written at the next submission). After
-        // every binding, and for every binding of the submission when it is done, every byte the binding holds is found through the
-        // table at the very memory the binding reads: what the storage buffer search read)
+        // and given back (the table following each, as vk_memory.cpp's writes do), virtual pages mapped onto them and moved, and
+        // storage buffers bound over all of it, a submission at a time. A pool's binding finds its memory in the table already; a
+        // virtual pool's is covered as gp_table_cover covers it (runs not written yet, then written at the next submission). For
+        // every binding of the submission when it is done, every byte the binding holds is found through the table at the very
+        // memory the binding reads: what the storage buffer search read)
         uint64_t rng = 0x9e3779b97f4a7c15ull;
         auto next = [&]() { rng += 0x9e3779b97f4a7c15ull; uint64_t z = rng; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
                             z = (z ^ (z >> 27)) * 0x94d049bb133111ebull; return z ^ (z >> 31); };
@@ -197,7 +237,10 @@ int main() {
                 }
                 const PageCover c = page_table_cover(e.data(), pending.data(), pending.size(), b.gpu, b.n, b.address);
                 CHECK(!c.outside && !c.conflicts);
-                if (c.wrong) set(b.gpu, b.gpu + b.n, b.address), written++;
+                // (a pool's binding needs nothing: the table followed the pool's import and its mirror as they happened. Only a
+                // virtual pool's is covered, as gp_table_cover covers it)
+                if (b.gpu < 0x10000000000ull) CHECK(!c.wrong);
+                else if (c.wrong) set(b.gpu, b.gpu + b.n, b.address), written++;
                 CHECK(!page_table_cover(e.data(), pending.data(), pending.size(), b.gpu, b.n, b.address).wrong);
                 bound.push_back(b);
                 bindings++;
@@ -209,7 +252,7 @@ int main() {
                     CHECK(i >= 0 && e[(size_t)i] && e[(size_t)i] + (at & 0xFFF) == b.address + (at - b.gpu));
                 }
         }
-        CHECK(bindings > 1000 && written > 50);   // (the model reached both: bindings already held, and ones that needed writing)
+        CHECK(bindings > 1000 && written > 50);   // (the model reached both: bindings already held, and virtual ones written)
         std::printf("MODEL %d bindings, %d written\n", bindings, written);
     }
     return 0;
@@ -257,6 +300,22 @@ def source_checks(vk, fails):
         fails.append("vk_memory.cpp guest_pages_set: its windows are not page_table_census.h's kPageWindows")
     if "const uint64_t bytes = kPageTableEntries * 8;" not in block(memory, "uint64_t memory_guest_pages("):
         fails.append("vk_memory.cpp memory_guest_pages: the table is not sized by page_table_census.h's kPageTableEntries")
+    # (L1's answer rests on the table following the pools by itself: their import, a mirror made (whole or sparse), a mirror given
+    # back, a pool retired; and on the cover of a virtual pool's bindings after the binding is made, by the shared rule)
+    for line, why in (("guest_pages_set(p.lo, p.hi, p.address);", "a pool's import maps its memory"),
+                      ("guest_pages_set(p->lo, p->hi, ma);", "a mirror made moves the pool's pages to it"),
+                      ("sparse_table(*p, ma, 0, p->has.size());", "a sparse mirror made moves its blocks with memory to it"),
+                      ("if (live != imported.end() && &live->second == &p) guest_pages_set(p.lo, p.hi, p.address);",
+                       "a mirror given back moves the pool's pages back"),
+                      ("guest_pages_set(old->lo, old->hi, 0);", "a pool retired leaves the table")):
+        if line not in memory:
+            fails.append("vk_memory.cpp: %s no longer (%s): the table may not follow the pools, check RX_VK_GP_TABLE's cover" % (why, line))
+    draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
+    cover = block(draw, "void gp_table_cover(")
+    if "page_table_cover_wanted(base, every)" not in cover or "memory_table_cover(base, n, address)" not in cover:
+        fails.append("vk_draw.cpp gp_table_cover: not by page_table_cover_wanted, or not through memory_table_cover")
+    if "if (b) gp_table_cover(p.key, st, base, n, b);" not in draw or draw.index("if (b) gp_table_cover(") < draw.index("if (b && wide_n) {"):
+        fails.append("vk_draw.cpp: the cover is not on the binding as finally made (after the smaller retry and the wide one)")
     sync = block(memory, "void memory_sync(")
     refresh, swap = sync.find("page_census.refresh(next)"), sync.find("guest_pools.swap(next);")
     if refresh < 0 or swap < 0 or refresh > swap or "page_census_mu" not in sync:
@@ -306,6 +365,8 @@ def main():
                         fails.append("kPageTableEntries is not the three windows' 4 KB pages")
                     if not any(line.startswith("MODEL ") for line in out):
                         fails.append("the cover's model did not run")
+                    if "L1 checked" not in out:
+                        fails.append("the review's L1 cases did not run")
                     parts, at = {}, None
                     for line in out:
                         if line.startswith("REFRESH "):

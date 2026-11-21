@@ -1519,10 +1519,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                     const Id x{OpBitwiseXor(U32[1], a, b)};
                     differ = i == 0 ? x : OpBitwiseOr(U32[1], differ, x);
                 }
+                // (the condition before the merge: OpSelectionMerge must come right before its branch, or RADV crashes)
+                const Id differs{OpINotEqual(U1, differ, zero)};
                 const Id then_label{OpLabel()};
                 const Id end_label{OpLabel()};
                 OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);
-                OpBranchConditional(OpINotEqual(U1, differ, zero), then_label, end_label);
+                OpBranchConditional(differs, then_label, end_label);
                 AddLabel(then_label);
                 record_miss(addr);
                 OpBranch(end_label);

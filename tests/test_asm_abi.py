@@ -12,9 +12,10 @@ runs with rsp 16-byte aligned (Win64 asks it of a function with a frame), with a
 frame over a page (4096 bytes) stops the assembly: no store of it can skip Windows' stack guard page. clang's assembler
 takes the macros for ELF and COFF.
 
-python -I -B tests/test_asm_abi.py --cxx <compiler>
+python -I -B tests/test_asm_abi.py [--cxx <compiler>] [--clang <clang>]
 """
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -190,13 +191,14 @@ def frame_bound(cxx, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++", help="the C++ compiler (default: CXX, else g++)")
+    parser.add_argument("--clang", help="the clang of the cross assembly (default: beside --cxx, else on PATH)")
     args = parser.parse_args()
     if not asm_kit.x86_64():
         print("SKIP: not an x86-64 host")
         return
     with tempfile.TemporaryDirectory(prefix="asm-abi-") as tmp:
-        asm_kit.run_fixture(args.cxx, "asm_abi", FIXTURE, [asm_kit.ROOT / "tests/asm_abi_probe.S"], tmp)
+        asm_kit.run_fixture(args.cxx, "asm_abi", FIXTURE, [asm_kit.ROOT / "tests/asm_abi_probe.S"], tmp, clang=args.clang)
         frame_bound(args.cxx, tmp)
 
 

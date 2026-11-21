@@ -36,6 +36,45 @@ def fail(msg):
     raise SystemExit(1)
 
 
+def live_code(text):
+    """text as the compiler sees it: comments blanked (string and character literals kept whole, so a `/*` or `//` in one
+    is not a comment) and `#if 0` ... `#endif` blocks blanked, up to an `#else`/`#elif` of their own"""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+        elif text[i] in "\"'":
+            j = i + 1
+            while j < n and text[j] not in (text[i], "\n"):
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        else:
+            out.append(text[i])
+            i += 1
+            continue
+        out.append(re.sub(r"[^\n]", " ", text[i:j]))
+        i = j
+    kept, depth = [], 0
+    for line in "".join(out).split("\n"):
+        d = line.strip()
+        if depth:
+            if re.match(r"#\s*if", d):
+                depth += 1
+            elif re.match(r"#\s*endif", d) or (depth == 1 and re.match(r"#\s*(?:else|elif)\b", d)):
+                depth -= 1
+            line = ""
+        elif re.match(r"#\s*if\s+0\b", d):
+            depth, line = 1, ""
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def source_checks(src):
     draw = (src / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     replay = (src / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
@@ -71,20 +110,16 @@ def source_checks(src):
         fail("vk_replay.cpp: the scan after the op that ended the last one is not made once the op (and a part's end) is recorded")
     if "da.op = p;" not in between(replay, "        case NOP_DRAW_MESH: {", "        case NOP_DISPATCH: {"):
         fail("vk_replay.cpp: a mesh draw does not carry its op")
-    at = block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end")
-    # (the list and the Ops made from it, as the replay makes them: `static const` before the table, `static constexpr` with it)
-    heads = list(re.finditer(r"static (?:const|constexpr) uint32_t pass_ops\[\] = \{", at))
-    mades = list(re.finditer(r"static (?:const|constexpr) mesh_conv::Ops ops\s*(?:=\s*([^;]*?)|(\{[^;]*?\}));", at))
-    if not heads or not mades:
-        fail("vk_replay.cpp mesh_conv_at_barrier: no `static const(expr) uint32_t pass_ops[] = {` or no "
-             "`static const(expr) mesh_conv::Ops ops` made from it")
-    # (exactly one of each, and not in a comment: a commented-out copy beside the live one would be cut instead of it, and
-    # the model would test that copy's list and Ops while the replay uses another)
-    for what, found in (("pass_ops[]", heads), ("mesh_conv::Ops ops", mades)):
-        line = at[at.rfind("\n", 0, found[0].start()) + 1:found[0].start()]
-        if len(found) != 1 or line.strip() or at[:found[0].start()].count("/*") != at[:found[0].start()].count("*/"):
-            fail("vk_replay.cpp mesh_conv_at_barrier: the `static const(expr) %s` declaration is not alone on its line or "
-                 "is found %d times (a commented-out copy would be tested instead of the replay's)" % (what, len(found)))
+    # (the list and the Ops made from it, as the replay makes them: `static const` before the table, `static constexpr` with
+    # it; cut from the code the compiler sees, and exactly one of each: a commented-out or disabled copy beside the live one
+    # would otherwise be cut instead of it, and the model would test that copy while the replay uses another)
+    at = live_code(block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end"))
+    heads = list(re.finditer(r"\bstatic\s+(?:const|constexpr)\s+uint32_t\s+pass_ops\s*\[\s*\]\s*=\s*\{", at))
+    mades = list(re.finditer(r"\bstatic\s+(?:const|constexpr)\s+mesh_conv::Ops\s+ops\s*(?:=\s*([^;]*?)|(\{[^;]*?\}));", at))
+    if len(heads) != 1 or len(mades) != 1:
+        fail("vk_replay.cpp mesh_conv_at_barrier: `static const(expr) uint32_t pass_ops[] = {` found %d times and "
+             "`static const(expr) mesh_conv::Ops ops` made from it %d times in its live code, not once each"
+             % (len(heads), len(mades)))
     head, made = heads[0], mades[0]
     ops = at[head.end():at.index("};", head.end())]
     return ops, " ".join((made.group(1) or made.group(2)).split())

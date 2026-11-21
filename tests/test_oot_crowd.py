@@ -9,8 +9,8 @@ nx2/oot_patches.py patch_crowd_native).
   wrong one, on made-up townspeople and capsules of every kind (behind, beside, inside, beyond an end, thin) and pairs of
   townspeople (apart, overlapping, a zero weight, the neighbour first by priority), and f_820e3140's loop entered at its
   head (no monitor stream, a stream that is off; declined with the stream on, no monitor yet, not the first entry):
-  - off (unset or 0): the hook answers 0, writes nothing, calls nothing;
-  - on: a call is answered with the kernel's bytes (its answer into a buffer says what they are), x0, NZCV, FPSR ORed,
+  - off (0 or off): the hook answers 0, writes nothing, calls nothing;
+  - on (unset or 1): a call is answered with the kernel's bytes (its answer into a buffer says what they are), x0, NZCV, FPSR ORed,
     the pages written marked; which buffers a call writes follows the geometry (none when the character is behind the
     capsule or s0 is 0, the score table, the accumulator too when the character is inside); MXCSR is as it was;
     another float mode, FPSR.IXC clear, a zero-length capsule, memory past the window, a score table over the
@@ -619,7 +619,7 @@ def main():
                            [str(tmp / "fixture.c"), str(tmp / "crowd_kernels.c"), "-o", str(exe)] +
                            ([] if os.name == "nt" else ["-lm"]), check=True)
             env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CROWD"}
-            for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+            for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check")):
                 run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CROWD=value)
                 r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True, cwd=str(tmp))
                 if tag == "native":

@@ -17,8 +17,8 @@
    They run on the collision avoidance worker (NavMeshCAStepDepWorker1, priority 22), off the frame's critical path in
    the profiles measured: what a native routine saves is CPU time, not frame time.
 
-     HOS_NATIVE_CROWD unset / 0  every call runs as lifted (the hook asks the switch and returns at once)
-     HOS_NATIVE_CROWD=1          a call on the host when the kernel can prove the game's bits; else the lifted routine
+     HOS_NATIVE_CROWD unset / 1  a call on the host when the kernel can prove the game's bits; else the lifted routine
+     HOS_NATIVE_CROWD=0          every call runs as lifted, as on main (the hook asks the switch and returns at once)
      HOS_NATIVE_CROWD=check      the kernel's answer into a copy, then the lifted routine for real, then both compared:
                                  the bytes the call writes, x0, FPSR, v8 / v9 (NZCV apart: the lift keeps only the flags a
                                  later instruction reads). The lifted result is the one kept. Slow: for a look in the game
@@ -47,10 +47,10 @@ static int crowd_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_CROWD");
         int unset = -1;
-        m = !env_on("HOS_NATIVE_CROWD") ? CROWD_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? CROWD_MODE_CHECK : CROWD_MODE_ON;
+        m = !env_on_or("HOS_NATIVE_CROWD", 1) ? CROWD_MODE_OFF : (v && (v[0] | 0x20) == 'c') ? CROWD_MODE_CHECK : CROWD_MODE_ON;
         if (__atomic_compare_exchange_n(&crowd_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
             hos_log("oot: crowd: collision avoidance routines on the host (HOS_NATIVE_CROWD%s)",
-                    m == CROWD_MODE_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
+                    m == CROWD_MODE_CHECK ? "=check: each call compared with the lifted code, which is kept" : ", on by default; =0 runs them lifted");
         m = __atomic_load_n(&crowd_mode_now, __ATOMIC_RELAXED);
     }
     return m;

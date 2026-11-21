@@ -48,7 +48,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   capsule obstacles' time to impact over the candidate velocities (f_820e2520) and the neighbours' time to collision and
   penalty (f_820e1d60), both leaves, get a hook first; the best candidate's choice (f_820e3140) one at its loop's head and
   one at the loop's exit (its Havok timer calls and other callees stay lifted). Each answers only where the host gives
-  the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a
+  the game's bits; on by default (HOS_NATIVE_CROWD=0 runs all of it lifted), and anything the host does not take runs as lifted. The supported build only; a
   function not hooked once is reported.
 """
 import collections

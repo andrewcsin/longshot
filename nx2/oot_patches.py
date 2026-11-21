@@ -26,11 +26,6 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   GameDataMgr whether the option was written (f_80a9d1c0) and applies it only then; option.sav's value replaces the
   option without a write, so a saved choice would never be applied. The call goes through hos_oot_voice_option,
   which also says yes when the option's value is not the one of the update before. The supported build only.
-- Four leaf routines of the physics glue on host code with HOS_NATIVE_GLUE (host/oot_glue.c, host/glue_kernels.c): a
-  rotation matrix to a quaternion (f_801c0d7c, and its byte-for-byte copy f_804f8990), a box under a transform rounded
-  outwards (f_80825860) and a point under a QsTransform (f_80171890) get a hook first; f_8003d320's two powf calls go
-  through a memo that replays what the last call with the same arguments did (hos_glue_powf_memo). Each answers only where the host gives the game's bits; off by default, and
-  anything the host does not take runs as lifted. The supported build only; report() names a routine not hooked once.
 - The texture data heap's compaction asked for once in a while (host/oot_tex_compact.h): the manager's per-frame step
   (f_80797240) asks the Compaction thread for a round whenever none runs (its flag bit 1, always set), and each texture a
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
@@ -1450,66 +1445,6 @@ def patch_heap_retry(s):
     return s, found
 
 
-# HOS_NATIVE_GLUE (host/oot_glue.c, host/glue_kernels.c): four leaf routines of the physics glue (the game's side of
-# Havok), each with a hook first in its lifted function that answers the call when the host can give the game's bits (and
-# returns 0 at once while the switch is off). Leaves: no calls, no stack, so the hook replaces the whole call or nothing.
-GLUE_NATIVE = ("801c0d7c", "804f8990", "80825860", "80171890")   # (rotation to quaternion twice, a box, a point under a transform)
-GLUE_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_GLUE, host/oot_glue.c) */\n"
-GLUE_NATIVE_HOOK = "    if (hos_glue_%s(c, f_%s)) return;"
-GLUE_NATIVE_DECL = "extern int hos_glue_%s(Ctx *A64_NOESC c, A64Fn lifted);\n"
-GLUE_NATIVE_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (the function a hook passes: split_giants.py writes a giant function's pieces before it)
-
-
-def patch_glue_native(s):
-    """GLUE_NATIVE's hooks first in each of those functions found in s: (s, the routines found, hooked now or before)"""
-    found = []
-    for addr in GLUE_NATIVE:
-        head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % addr
-        at = s.find(head)
-        if at < 0:
-            continue
-        found.append(addr)
-        hook = GLUE_NATIVE_HOOK % (addr, addr) + GLUE_NATIVE_TAG
-        at += len(head)
-        if not s.startswith(hook, at):   # (made before: a lift patched again)
-            s = s[:at] + hook + s[at:]
-        if GLUE_NATIVE_DECL % addr not in s:
-            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + GLUE_NATIVE_DECL % addr + GLUE_NATIVE_FWD % addr, 1)
-    return s, found
-
-
-# HOS_NATIVE_GLUE's powf memo (host/oot_glue.c hos_glue_powf_memo): f_8003d320, the per-particle damping after the cloth
-# wind callback, calls powf twice a particle with arguments that are mostly the same for every particle of a call. Both
-# calls go through the memo, which runs the lifted powf or replays what its last call with the same s0, s1 and FPCR did
-# to the registers. The function is patched whole (both calls) or not at all.
-GLUE_POWF_HEAD = "void f_8003d320(Ctx *__restrict A64_NOESC c) {\n"
-GLUE_POWF_CALLS = (("c->x[30] = 0x8003d8d0ULL; f_85751000(c);", 0), ("c->x[30] = 0x8003d8e4ULL; f_85751000(c);", 1))
-GLUE_POWF_NEW = ("c->x[30] = 0x%s; if ((uint32_t)c->vreg[1][0] == 0x3f800000u) f_85751000(c); else hos_glue_powf_memo(c, "
-                 "f_85751000, %d);   /* (nx2/oot_patches.py: HOS_NATIVE_GLUE, host/oot_glue.c; y = 1 straight to powf) */")
-GLUE_POWF_DECL = "extern void hos_glue_powf_memo(Ctx *A64_NOESC c, A64Fn powf, int site);\n"
-
-
-def patch_glue_powf(s):
-    """GLUE_POWF_CALLS made memo calls in f_8003d320 when the function is in s: (s, 1 when they are there now, -1 when the
-    function is there without exactly one of each call (left as it is), 0 when the function is not there)"""
-    at = _function(s, GLUE_POWF_HEAD)
-    if at is None:
-        return s, 0
-    head, end = at
-    body = s[head:end]
-    news = [GLUE_POWF_NEW % (old.split("0x")[1].split(";")[0], site) for old, site in GLUE_POWF_CALLS]
-    if all(body.count(n) == 1 for n in news):   # (made before: a lift patched again)
-        return s, 1
-    if not all(body.count(old) == 1 for old, _ in GLUE_POWF_CALLS):
-        return s, -1
-    for (old, _), new in zip(GLUE_POWF_CALLS, news):
-        body = body.replace(old, new)
-    s = s[:head] + body + s[end:]
-    if GLUE_POWF_DECL not in s:
-        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + GLUE_POWF_DECL, 1)
-    return s, 1
-
-
 # The voice resource's update (f_80a9ca30) asks GameDataMgr whether OptionData.VoiceLanguage was written (f_80a9d1c0, its one
 # call there, by its return address) and reads and applies the option only then. Made through host/oot_voice.c
 # hos_oot_voice_option, which calls the game's own and also answers yes when the option's value changed without a write
@@ -1806,14 +1741,6 @@ def patch_file(s, name, protect_hearts=False):
     if voice != out:
         lines.append("oot_patches: the Voice Language option followed after option.sav is read in " + name)
     out = voice
-    glue, found = patch_glue_native(out) if protect_hearts else (out, [])
-    for addr in found:
-        counts["glue native " + addr] += 1
-    glue, memo = patch_glue_powf(glue) if protect_hearts else (glue, 0)
-    counts["glue powf memo" if memo > 0 else "glue powf memo missed"] += abs(memo)
-    if glue != out:
-        lines.append("oot_patches: the physics glue routines' host hooks (HOS_NATIVE_GLUE) in %s: %s" % (name, " ".join("f_" + a for a in found)))
-    out = glue
     out, whole = patch_whole_frames(out)
     counts["whole sites"] += out.count(WHOLE_MARK)   # (made now, or by an earlier run over this file)
     if whole:
@@ -1925,14 +1852,6 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES)]:   # (the supported build's functions)
         print("oot_patches: WARNING: the OptimizeChangeBank allocations were found %s times, not once each: a full heap is "
               "not tried again" % heap_sites)
-    for addr in GLUE_NATIVE if protect_hearts else ():   # (HOS_NATIVE_GLUE: a routine not hooked once runs as lifted)
-        if total["glue native " + addr] != 1:
-            print("oot_patches: WARNING: the physics glue routine f_%s was hooked %d times, not once: it runs as lifted with "
-                  "HOS_NATIVE_GLUE" % (addr, total["glue native " + addr]))
-    if protect_hearts and total["glue powf memo"] != 1:   # (HOS_NATIVE_GLUE: f_8003d320's powf calls not memoised)
-        print("oot_patches: WARNING: f_8003d320's powf calls were made memo calls %d times, not once%s: they run as lifted "
-              "with HOS_NATIVE_GLUE" % (total["glue powf memo"], " (a call it needs is not there)" if total["glue powf memo missed"]
-                                        else ""))
     step_sites = total["step sites"]   # (the divides with the hook)
     step_files = [p for p, c in zip(paths, counts) if c["step sites"]]   # (the files that have it)
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)

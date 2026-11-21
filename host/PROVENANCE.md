@@ -54,8 +54,8 @@ Later additions taken from other projects:
   `engine/host/hl_math.c`; written by Sacrappy in commit `7412a10f`, fixed in `1bc4239a` and `4bb9c91d`, read at
   `62b2cb69`), as merged into Hookshot by NotRexed (commit `732c2bd1`, the same code at Hookshot's `upstream/main`
   `29619a1c`), ported from C++20 to C operation for operation. Changed: Longshot's gate, the 16-byte answer marked
-  (`HOS_WRITTEN`), the float gate `FP_OPEN`, an answer only while the lanes' pointer holds the block the function's
-  starts read directly.
+  (`A64_MARK`, with the lifted store's watched-page filter), the float gate `FP_OPEN`, an answer only while the lanes'
+  pointer holds the block the function's starts read directly.
 
 Licensing follows a64-kit: GPL, through suyu's translator in the lifted code (see
 `third_party/a64-kit/NOTICE.TOTKPort.md`).

@@ -257,6 +257,16 @@ static void sprint_toggle_case(void) {
     physical_buttons = 0;
     bridge_active = 1; bridge_buttons = 0; packet(0, 0, 32767, 0);
     now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0);
+    physical_buttons = a; packet(0, 0, 32767, 0); /* physical tap starts the gap */
+    physical_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_buttons = a; packet(0, 0, 32767, 0); /* injected tap joins it */
+    bridge_buttons = 0; packet(0, 0, 32767, 0);
+    previous = G64(72);
+    bridge_active = 1; packet(0, 0, 32767, 0); /* movement-only exclusive takeover */
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
+    now_ns += 60000000; packet(0, 0, 32767, 0);
     bridge_up = 1;
     bridge_buttons = 1ULL << B_SPRINT; packet(a, 0, 32767, 0);
     bridge_buttons = 0; packet(0, 0, 32767, 0);

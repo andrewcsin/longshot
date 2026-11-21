@@ -1043,6 +1043,7 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
         gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
         pending = 1, pending_injected = injected;
     }
+    if (pending && injected) pending_injected = 1;   /* (an injected A can join a physical tap's gap) */
     running = 0;
     if (pending && now < gap_until) {
         *buttons &= ~(1ULL << B_A);
